@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "2394c812b15b";
+      var CLIENT_BUNDLE_HASH = "552fcf7ac732";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -97,6 +97,7 @@ var ROLE_THEME = {
   "worker.dev": "#7b61ff",
   "worker.research": "#14c9c9",
   "worker.errand": "#0ea5e9",
+  "companion.brain": "#0ea5e9",
   qa: "#ff7d00",
   "qa.blackbox": "#ff7d00"
 };
@@ -135,6 +136,7 @@ function roleThemeColor(roleId, roleName) {
   var keys = Object.keys(ROLE_THEME);
   for (var i = 0; i < keys.length; i += 1) if (id.indexOf(keys[i]) === 0) return ROLE_THEME[keys[i]];
   if (/qa|review|验收/.test(id) || /qa|review|验收/.test(name)) return ROLE_THEME.qa;
+  if (/companion\.brain|随身主脑/.test(id) || /companion\.brain|随身主脑/.test(name)) return ROLE_THEME["companion.brain"];
   if (/errand|外勤/.test(id) || /errand|外勤/.test(name)) return ROLE_THEME["worker.errand"];
   if (/research|科研/.test(id) || /research|科研/.test(name)) return ROLE_THEME["worker.research"];
   if (/coordinator|lead|main|主控/.test(id) || /coordinator|lead|main|主控/.test(name)) return ROLE_THEME.coordinator;
@@ -514,7 +516,7 @@ var CSS_TEXT = [
   ".dsh-wb-root{position:fixed;top:0;left:0;width:0;height:0;pointer-events:none;overflow:visible;z-index:850;font-family:inherit;color:var(--dsw-alias-label-primary,#1f2329);-webkit-font-smoothing:antialiased}",
   ".dsh-wb-root *{box-sizing:border-box}",
   ".dsh-wb-root button{font-family:inherit}",
-  ".wb-drawer-anchor{position:fixed;right:18px;bottom:72px;display:inline-flex;align-items:center;pointer-events:auto;z-index:948}",
+  ".wb-drawer-anchor{position:fixed;right:18px;bottom:16px;display:inline-flex;align-items:center;pointer-events:auto;z-index:948}",
   /* host-reloader side-strip: small capsule neighbour, never a full-screen mask. */
   ".wb-reload-strip{display:inline-flex;align-items:center;gap:6px;margin-right:6px;padding:5px 8px 5px 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(255,255,255,.86);backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);box-shadow:0 4px 14px rgba(16,24,40,.08);color:var(--dsw-alias-label-secondary,#646a73);font-size:11px;line-height:1;white-space:nowrap}",
   ".wb-reload-strip[data-phase=counting]{border-color:rgba(217,119,6,.45);color:#b45309}",
@@ -526,11 +528,11 @@ var CSS_TEXT = [
   ".wb-capsule:hover{background:rgba(255,255,255,.99);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 10px 26px rgba(16,24,40,.16)}",
   ".wb-capsule[data-open=true]{background:rgba(255,255,255,.99);color:var(--dsw-alias-label-primary,#1f2329);border-color:rgba(51,112,255,.4)}",
   ".wb-count{min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-label-link,#3370ff);color:#fff;font-size:10.5px;font-weight:600;display:flex;align-items:center;justify-content:center}",
-  ".wb-drawer{position:absolute;bottom:calc(100% + 8px);right:0;width:300px;max-height:min(70vh,640px);overflow:auto;padding:11px;display:flex;flex-direction:column;gap:9px;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:rgba(255,255,255,.98);backdrop-filter:blur(16px) saturate(1.6);-webkit-backdrop-filter:blur(16px) saturate(1.6);box-shadow:0 18px 46px rgba(16,24,40,.17),0 4px 12px rgba(16,24,40,.07);animation:wb-in .16s ease-out}",
+  ".wb-drawer{position:absolute;bottom:calc(100% + 8px);right:0;width:300px;max-height:min(70vh,640px);overflow:auto;padding:11px;display:flex;flex-direction:column;gap:9px;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:#ffffff;box-shadow:0 18px 46px rgba(16,24,40,.17),0 4px 12px rgba(16,24,40,.07);animation:wb-in .16s ease-out}",
   "@keyframes wb-in{from{opacity:0;transform:translateY(6px) scale(.995)}to{opacity:1;transform:none}}",
   ".wb-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary,#646a73)}",
   ".wb-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}",
-  ".wb-tile{display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:rgba(0,0,0,.02);cursor:pointer;text-align:left;font:inherit;color:inherit;transition:border-color .14s,background .14s}",
+  ".wb-tile{display:flex;flex-direction:column;gap:2px;min-width:0;padding:8px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:#f6f7f9;cursor:pointer;text-align:left;font:inherit;color:inherit;transition:border-color .14s,background .14s}",
   ".wb-tile:hover{border-color:var(--dsw-alias-label-link,#3370ff);background:#fff}",
   ".wb-tile[data-open=true]{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.08)}",
   ".wb-tile-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329);white-space:nowrap;overflow:hidden}",
@@ -582,7 +584,7 @@ var CSS_TEXT = [
   ".wb-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:1;min-height:0;height:100%}",
   ".wb-board-body{display:flex;flex-direction:column;flex:1;min-height:0;height:100%;gap:8px}",
   ".wb-col{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:5px;flex:1;min-height:0;overflow-y:auto;background:rgba(255,255,255,.35)}",
-  ".wb-col-title{font-size:10px;font-weight:600;margin-bottom:4px;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-col-title{font-size:11px;font-weight:700;margin-bottom:4px;color:var(--dsw-alias-label-primary,#1f2329)}",
   ".wb-ticket{display:block;width:100%;text-align:left;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:10px;padding:4px 5px;margin-bottom:3px;cursor:pointer;overflow:hidden}",
   ".wb-ticket[data-sel=true]{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06);color:var(--dsw-alias-label-link,#3370ff)}",
   ".wb-ticket-id{font-weight:600;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
@@ -678,12 +680,12 @@ var CSS_TEXT = [
   ".wb-prefix-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}",
   ".wb-pill{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));background:transparent;color:var(--dsw-alias-label-secondary,#646a73);border-radius:999px;padding:1px 8px;font:inherit;font-size:10.5px;cursor:pointer}",
   ".wb-pill[data-active=true]{border-color:var(--dsw-alias-label-link,#3370ff);color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.1)}",
-  darkCss(".wb-drawer", "background:rgba(28,30,36,.97);border-color:rgba(255,255,255,.12)"),
+  darkCss(".wb-drawer", "background:#1e2028;border-color:rgba(255,255,255,.14)"),
   darkCss(".wb-panel", "background:rgba(28,30,36,.86);border-color:rgba(255,255,255,.12)"),
   darkCss(".wb-panel-header", "background:rgba(255,255,255,.04)"),
   darkCss(".wb-capsule", "background:rgba(28,30,36,.92);color:#c9d1e0"),
   darkCss(".wb-reload-strip", "background:rgba(28,30,36,.9);color:#c9d1e0"),
-  darkCss(".wb-tile", "background:rgba(255,255,255,.05)"),
+  darkCss(".wb-tile", "background:#2a2d38"),
   darkCss(".wb-btn", "background:rgba(255,255,255,.06);color:#e6ebf5"),
   darkCss(".wb-card", "background:rgba(255,255,255,.04)"),
   darkCss(".wb-mini", "background:rgba(24,26,32,.97);border-color:rgba(255,255,255,.14)"),
@@ -702,6 +704,7 @@ var CSS_TEXT = [
   darkCss(".wb-manual-pre", "background:rgba(0,0,0,.28)"),
   darkCss(".wb-input", "background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.16);color:#e6ebf5"),
   darkCss(".wb-col", "background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.1)"),
+  darkCss(".wb-col-title", "color:#e6ebf5"),
 ].join("\n");
 
 /** Inject once or update in-place on HMR reload; no-op in non-DOM environments. */
@@ -734,7 +737,7 @@ var CSS_DOCK = [
   ".wb-icon-btn[data-dsh-dock-split][data-active=true]{color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.12)}",
   ".wb-panel-body{padding:11px 12px;gap:10px;scrollbar-width:thin}",
   /* Segmented dock tab bar */
-  ".wb-dock-bar{display:flex;align-items:center;gap:4px;padding:5px 8px;background:rgba(235,240,247,.82);border-bottom:1px solid rgba(15,23,42,.07);overflow-x:auto;scrollbar-width:none;flex-shrink:0}",
+  ".wb-dock-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:5px 8px;background:rgba(235,240,247,.82);border-bottom:1px solid rgba(15,23,42,.07);overflow-x:auto;scrollbar-width:none;flex-shrink:0}",
   ".wb-dock-bar::-webkit-scrollbar{display:none}",
   ".wb-dock-tab{position:relative;display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary,#5a6270);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .14s,color .14s,box-shadow .14s}",
   ".wb-dock-tab:hover{background:rgba(255,255,255,.6);color:var(--dsw-alias-label-primary,#1f2329)}",
@@ -764,7 +767,10 @@ var CSS_DOCK = [
   ".wb-bp-note{padding:6px 9px;border-radius:0 8px 8px 0;background:rgba(245,158,11,.09);border-left:3px solid #f59e0b}",
   /* Kanban & compact dock swimlanes */
   ".wb-col{padding:7px;border-radius:10px;background:rgba(255,255,255,.78);border:1px solid rgba(15,23,42,.08)}",
-  ".wb-panel[data-compact=true] .wb-board{grid-template-columns:1fr;gap:7px;height:auto;align-content:start}",
+  ".wb-board{min-height:180px}",
+  ".wb-panel[data-compact=true] .wb-board{grid-template-columns:1fr;gap:7px;min-height:0;height:auto;flex:none;align-content:start}",
+  ".wb-panel[data-compact=true] .wb-board-body{height:auto}",
+  ".wb-panel[data-compact=true] .wb-fleet-mini-svg{display:none}",
   ".wb-panel[data-compact=true] .wb-col{flex:none}",
   ".wb-panel[data-compact=true] .wb-col[data-empty=true]{padding:5px 9px;background:rgba(255,255,255,.48);opacity:.72}",
   ".wb-panel[data-compact=true] .wb-col[data-empty=true] .wb-col-title{margin-bottom:0}",
@@ -800,10 +806,10 @@ CSS_TEXT = CSS_TEXT + "\n" + CSS_DOCK;
 /* Formation Topology Graph, Screen-Space Neural Link Beams, and Holographic Tactical Cursors 2.0. */
 var CSS_FLEET = [
   /* Formation Mini-Bar inside Task Board */
-  ".wb-fleet-mini{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:10px;background:linear-gradient(135deg,#0f172a 0%,#162033 100%);border:1px solid rgba(56,189,248,.24);box-shadow:0 4px 14px rgba(15,23,42,.14),inset 0 1px 0 rgba(255,255,255,.08);color:#e2e8f0;flex-shrink:0}",
-  ".wb-fleet-mini-left{display:flex;align-items:center;gap:7px;min-width:0;font-size:11px;font-weight:600}",
-  ".wb-fleet-mini-svg{width:138px;height:20px;flex-shrink:0;overflow:visible}",
-  ".wb-fleet-mini-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}",
+  ".wb-fleet-mini{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px;border-radius:10px;background:linear-gradient(135deg,#0f172a 0%,#162033 100%);border:1px solid rgba(56,189,248,.24);box-shadow:0 4px 14px rgba(15,23,42,.14),inset 0 1px 0 rgba(255,255,255,.08);color:#e2e8f0;flex-shrink:0}",
+  ".wb-fleet-mini-left{display:flex;align-items:center;gap:7px;min-width:0;font-size:11px;font-weight:600;white-space:nowrap}",
+  ".wb-fleet-mini-svg{width:68px;height:20px;flex-shrink:0;overflow:visible}",
+  ".wb-fleet-mini-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;white-space:nowrap}",
   ".wb-fleet-mini-btn{border:1px solid rgba(56,189,248,.34);background:rgba(56,189,248,.12);color:#7dd3fc;border-radius:999px;padding:2px 8px;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,border-color .14s,transform .12s}",
   ".wb-fleet-mini-btn:hover{background:rgba(56,189,248,.24);border-color:#38bdf8;color:#fff;transform:translateY(-1px)}",
   /* Deep-Space Formation Topology Panel */
@@ -865,7 +871,7 @@ var CSS_FLEET = [
   /* Cursor chat pill + Role Floating Chat & Bidirectional Bubbles */
   ".wb-cursor-chat-btn{margin-left:3px;padding:0 5px;border-radius:999px;border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.18);color:#bae6fd;font:inherit;font-size:9.5px;font-weight:700;line-height:1.4;cursor:pointer;flex-shrink:0}",
   ".wb-cursor-chat-btn:hover{background:rgba(56,189,248,.36);color:#fff}",
-  ".wb-role-chat{position:fixed;width:min(440px,92vw);height:min(500px,72vh);display:flex;flex-direction:column;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out;z-index:934}",
+  ".wb-role-chat{position:fixed;width:min(440px,92vw);height:min(500px,72vh);max-height:calc(100vh - 124px);display:flex;flex-direction:column;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out;z-index:934}",
   ".wb-chat-wrap{display:flex;flex-direction:column;height:100%;min-height:0;gap:8px}",
   ".wb-chat-feed{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:2px 2px 4px}",
   ".wb-chat-row{display:flex;flex-direction:column;align-items:flex-start;gap:3px;max-width:88%}",
@@ -1233,6 +1239,7 @@ var hostCtx = null;
 /** Keep the host context so "↗ 回到主控" can switch the built-in session like a native action. */
 function setHostContext(ctx) {
   if (ctx && typeof ctx.get === "function") hostCtx = ctx;
+  if (typeof installWebDirPicker === "function") installWebDirPicker(hostCtx);
 }
 var SSE_EVENT_NAMES = [
   "agent.cursor", "surface.changed", "surface.cursor", "surface.draft",
@@ -1240,14 +1247,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
-  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
+  "bridge.updated", "remote.updated", "remote.notify", "remote.approval", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "mobile.updated", "offpeak.updated"
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "remote.approval", "mobile.updated", "offpeak.updated"
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -1433,10 +1440,11 @@ function loadState() {
       };
     }
     if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
-    if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion;
-    else if (fullSnap) patch.mobileCompanion = null;
+    if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion; else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.sessionActivity && typeof b.sessionActivity === "object") patch.sessionActivity = b.sessionActivity;
+    if (Array.isArray(b.pendingApprovals)) patch.pendingApprovals = b.pendingApprovals; else if (fullSnap) patch.pendingApprovals = [];
+    if (b.unavailableModels !== undefined) patch.unavailableModels = b.unavailableModels;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
       if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }
@@ -1456,6 +1464,7 @@ function loadParts() {
   fetchJson(withContextQuery(URLS.config)).then(function (c) {
     if (!c || typeof c !== "object") return;
     var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {}, availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [] };
+    if (c.unavailableModels !== undefined) patch.unavailableModels = c.unavailableModels;
     if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
     store.set(patch);
   }).catch(function () {});
@@ -1589,11 +1598,11 @@ function openMiniTicket(ticketId, initialTab) {
   var vp = viewport();
   var size = (prev && prev.size) || {
     w: Math.min(560, Math.max(360, vp.w - 48)),
-    h: Math.min(540, Math.max(300, vp.h - 140)),
+    h: Math.min(540, Math.max(280, vp.h - 124)),
   };
   var pos = (prev && prev.pos) || {
-    x: Math.max(16, Math.floor((vp.w - size.w) / 2)),
-    y: Math.max(56, Math.floor((vp.h - size.h) / 2)),
+    x: Math.max(16, vp.w - size.w - 16),
+    y: 56,
   };
   var nextTab = initialTab || (prev && prev.tab) || "chat";
   store.set({
@@ -1822,12 +1831,26 @@ function focusCoordinatorInput() {
   return false;
 }
 
-/** Try the host surfaces that can activate a built-in session, in decreasing specificity. */
-function switchHostSession(sessionId) {
+var switchSessionRetryTimer = null;
+function clearSwitchSessionRetry() {
+  if (switchSessionRetryTimer !== null) {
+    try { clearTimeout(switchSessionRetryTimer); } catch (e) {}
+    switchSessionRetryTimer = null;
+  }
+}
+
+function trySwitchHostSessionNow(sessionId) {
   if (!hostCtx || typeof hostCtx.get !== "function" || !sessionId) return false;
-  var candidates = [];
-  try { candidates.push(hostCtx.get("uiWorkspace")); } catch (e) {}
-  try { candidates.push(hostCtx.get("sessions")); } catch (e) {}
+  var uiWs = null;
+  var sessionsSvc = null;
+  try { uiWs = hostCtx.get("uiWorkspace"); } catch (e) {}
+  try { sessionsSvc = hostCtx.get("sessions"); } catch (e) {}
+  if (uiWs && typeof uiWs.openSession === "function") {
+    try {
+      if (uiWs.openSession(sessionId) !== false) return true;
+    } catch (e) {}
+  }
+  var candidates = [uiWs, sessionsSvc];
   var setters = ["setActiveSession", "selectSession", "openSession", "open"];
   for (var i = 0; i < candidates.length; i += 1) {
     var target = candidates[i];
@@ -1835,10 +1858,44 @@ function switchHostSession(sessionId) {
     for (var j = 0; j < setters.length; j += 1) {
       var fn = target[setters[j]];
       if (typeof fn === "function") {
-        try { fn.call(target, sessionId); return true; } catch (e) {}
+        try {
+          if (fn.call(target, sessionId) !== false) return true;
+        } catch (e) {}
       }
     }
   }
+  return false;
+}
+
+/** Try the host surfaces that can activate a built-in session, refreshing & retrying with backoff if unknown yet. */
+function switchHostSession(sessionId) {
+  clearSwitchSessionRetry();
+  if (!hostCtx || typeof hostCtx.get !== "function" || !sessionId) return false;
+  if (trySwitchHostSessionNow(sessionId)) {
+    focusCoordinatorInput();
+    return true;
+  }
+  var sessionsSvc = null;
+  try { sessionsSvc = hostCtx.get("sessions"); } catch (e) {}
+  if (sessionsSvc && typeof sessionsSvc.refresh === "function") {
+    try { sessionsSvc.refresh(); } catch (e) {}
+  }
+  var ticks = [80, 220, 500, 1000];
+  var attempt = function (idx) {
+    if (idx >= ticks.length || typeof setTimeout !== "function") return;
+    switchSessionRetryTimer = setTimeout(function () {
+      switchSessionRetryTimer = null;
+      if (trySwitchHostSessionNow(sessionId)) {
+        focusCoordinatorInput();
+        return;
+      }
+      var s = null;
+      try { s = hostCtx && typeof hostCtx.get === "function" ? hostCtx.get("sessions") : null; } catch (e) {}
+      if (s && typeof s.refresh === "function") { try { s.refresh(); } catch (e) {} }
+      attempt(idx + 1);
+    }, ticks[idx]);
+  };
+  attempt(0);
   return false;
 }
 
@@ -2004,6 +2061,248 @@ function restartNow() {
   });
 }
 
+/* Web-mode directory picker modal + uiWorkspace.pickDirectory & /api/directoryPicker/pick bridge (pure ES5). */
+var FS_DIRS_URL = API + "/fs-dirs";
+var dirPickerRetryTimer = null;
+var activeDirPickerPromise = null;
+var dirPickerEscapeHandler = null;
+
+function isWebDirPickerMode() {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  if (window.__DSH_DIRECTORY_PICKER__) return false;
+  var ua = (typeof navigator !== "undefined" && navigator && navigator.userAgent) ? String(navigator.userAgent) : "";
+  return !/Electron/i.test(ua);
+}
+
+function clearDirPickerTimers() {
+  if (dirPickerRetryTimer !== null) {
+    try { clearTimeout(dirPickerRetryTimer); } catch (e) {}
+    dirPickerRetryTimer = null;
+  }
+}
+
+function normalizeDirEntries(res) {
+  var raw = (res && (res.dirs || res.folders || res.entries || res.items)) || [];
+  if (!Array.isArray(raw)) return [];
+  var out = [];
+  for (var i = 0; i < raw.length; i += 1) {
+    var item = raw[i];
+    if (!item) continue;
+    if (typeof item === "string") out.push({ name: item, path: item });
+    else if (typeof item === "object") {
+      var nm = String(item.name || item.label || item.path || "").trim();
+      var pt = String(item.path || item.fullPath || nm).trim();
+      if (pt) out.push({ name: nm || pt, path: pt });
+    }
+  }
+  return out;
+}
+
+function normalizeQuickJumps(res) {
+  var out = [], seen = {};
+  var push = function (label, p) {
+    var ps = String(p || "").trim();
+    if (!ps || seen[ps]) return;
+    seen[ps] = true;
+    out.push({ label: String(label || ps), path: ps });
+  };
+  var list = (res && (res.quickJumps || res.shortcuts || res.roots)) || [];
+  if (Array.isArray(list)) {
+    for (var i = 0; i < list.length; i += 1) {
+      var x = list[i];
+      if (typeof x === "string") push(x, x);
+      else if (x && typeof x === "object" && x.path) push(x.label || x.name || x.path, x.path);
+    }
+  }
+  if (res && (res.homeDir || res.home)) push("用户主目录", res.homeDir || res.home);
+  if (res && (res.desktopDir || res.desktop)) push("桌面", res.desktopDir || res.desktop);
+  if (res && (res.documentsDir || res.documents)) push("文档", res.documentsDir || res.documents);
+  var drives = res && Array.isArray(res.drives) ? res.drives : [];
+  for (var j = 0; j < drives.length; j += 1) push(drives[j], drives[j]);
+  return out;
+}
+
+function dpEl(tag, css, text, attrs) {
+  var el = document.createElement(tag);
+  if (css && el.style) Object.keys(css).forEach(function (k) { el.style[k] = css[k]; });
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  if (attrs && typeof el.setAttribute === "function") Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+  return el;
+}
+
+function dpBtn(text, css, onClick, attrs) {
+  var b = dpEl("button", css, text, attrs);
+  b.type = "button";
+  if (typeof onClick === "function") b.onclick = onClick;
+  return b;
+}
+
+function fsDirsRequest(payload) {
+  if (typeof fetch !== "function") return Promise.reject(new Error("当前环境不支持网络请求"));
+  return postJson(withContextQuery(FS_DIRS_URL), payload);
+}
+
+function openWorkbenchDirPickerModal(opts) {
+  if (activeDirPickerPromise) return activeDirPickerPromise;
+  if (typeof document === "undefined" || typeof document.createElement !== "function" || !document.body) return Promise.resolve(null);
+  activeDirPickerPromise = new Promise(function (resolve) {
+    var settled = false;
+    var st = { currentPath: (opts && opts.defaultPath) ? String(opts.defaultPath) : "", parentPath: "", dirs: [], jumps: [], loading: true, error: "", mkdirOpen: false };
+    var btnCss = { padding: "5px 10px", borderRadius: "7px", border: "1px solid rgba(15,23,42,0.16)", background: "#f8fafc", cursor: "pointer", fontSize: "12px" };
+    var pillBtn = { padding: "5px 12px", borderRadius: "999px", border: "1px solid rgba(15,23,42,0.16)", background: "#ffffff", cursor: "pointer", fontSize: "12px" };
+    var backdrop = dpEl("div", { position: "fixed", left: "0", top: "0", width: "100vw", height: "100vh", background: "rgba(15,23,42,0.52)", zIndex: "9999", display: "flex", alignItems: "center", justifyContent: "center", padding: "16px", boxSizing: "border-box" }, null, { "data-wb-dir-picker": "true" });
+    var card = dpEl("div", { width: "min(560px, 94vw)", maxHeight: "82vh", display: "flex", flexDirection: "column", gap: "10px", padding: "14px 16px", borderRadius: "14px", background: "#ffffff", color: "#1f2329", border: "1px solid rgba(15,23,42,0.14)", boxShadow: "0 24px 60px rgba(15,23,42,0.28)", fontFamily: "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif", fontSize: "12.5px", boxSizing: "border-box" });
+    var finish = function (val) {
+      if (settled) return;
+      settled = true;
+      activeDirPickerPromise = null;
+      if (dirPickerEscapeHandler && typeof window.removeEventListener === "function") window.removeEventListener("keydown", dirPickerEscapeHandler);
+      dirPickerEscapeHandler = null;
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+      resolve(val || null);
+    };
+    var head = dpEl("div", { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+    head.appendChild(dpEl("strong", { fontSize: "14px" }, "📁 选择工作区文件夹"));
+    head.appendChild(dpBtn("×", { border: "none", background: "transparent", cursor: "pointer", fontSize: "16px", color: "#646a73", padding: "2px 6px" }, function () { finish(null); }));
+    var jumpsRow = dpEl("div", { display: "flex", flexWrap: "wrap", gap: "6px" });
+    var pathRow = dpEl("div", { display: "flex", alignItems: "center", gap: "6px" });
+    var pathInput = dpEl("input", { flex: "1", minWidth: "0", padding: "6px 9px", borderRadius: "7px", border: "1px solid rgba(15,23,42,0.18)", fontSize: "12px", outline: "none" }, null, { "data-dir-picker-input": "true" });
+    pathInput.type = "text"; pathInput.placeholder = "输入完整文件夹路径后按回车…";
+    var upBtn = dpBtn("↑ 上一级", btnCss, function () { if (st.parentPath) loadDir(st.parentPath); });
+    pathRow.appendChild(pathInput);
+    pathRow.appendChild(dpBtn("前往", btnCss, function () { loadDir(String(pathInput.value || "").trim()); }));
+    pathRow.appendChild(upBtn);
+    var statusEl = dpEl("div", { fontSize: "11.5px", color: "#646a73", minHeight: "16px" }, "");
+    var listEl = dpEl("div", { maxHeight: "240px", minHeight: "140px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px", padding: "6px", borderRadius: "9px", border: "1px solid rgba(15,23,42,0.1)", background: "#f8fafc" });
+    var mkdirRow = dpEl("div", { display: "none", alignItems: "center", gap: "6px" });
+    var mkdirInput = dpEl("input", { flex: "1", minWidth: "0", padding: "5px 8px", borderRadius: "7px", border: "1px solid rgba(51,112,255,0.4)", fontSize: "12px", outline: "none" }, null, { "data-dir-picker-mkdir-input": "true" });
+    mkdirInput.type = "text"; mkdirInput.placeholder = "输入新文件夹名称…";
+    var doMkdir = function () {
+      var name = String(mkdirInput.value || "").trim();
+      if (!name) return;
+      st.loading = true; st.error = ""; renderModal();
+      fsDirsRequest({ action: "mkdir", path: st.currentPath, parentPath: st.currentPath, name: name }).then(function (res) {
+        if (settled) return;
+        mkdirInput.value = ""; st.mkdirOpen = false;
+        loadDir((res && (res.createdPath || res.path || res.currentPath)) || st.currentPath);
+      }).catch(function (err) {
+        if (settled) return;
+        st.loading = false; st.error = String((err && err.message) || err || "新建文件夹失败"); renderModal();
+      });
+    };
+    mkdirRow.appendChild(mkdirInput);
+    mkdirRow.appendChild(dpBtn("创建", { padding: "5px 11px", borderRadius: "7px", border: "1px solid #3370ff", background: "#3370ff", color: "#fff", cursor: "pointer", fontSize: "12px" }, doMkdir));
+    var foot = dpEl("div", { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", paddingTop: "4px" });
+    var footRight = dpEl("div", { display: "flex", alignItems: "center", gap: "8px" });
+    footRight.appendChild(dpBtn("取消", pillBtn, function () { finish(null); }, { "data-dir-picker-cancel": "true" }));
+    footRight.appendChild(dpBtn("选择此文件夹", Object.assign({}, pillBtn, { border: "1px solid #3370ff", background: "#3370ff", color: "#ffffff", fontWeight: "600" }), function () { finish(String(st.currentPath || pathInput.value || "").trim() || null); }, { "data-dir-picker-confirm": "true" }));
+    foot.appendChild(dpBtn("+ 新建文件夹", pillBtn, function () {
+      st.mkdirOpen = !st.mkdirOpen; renderModal();
+      if (st.mkdirOpen && typeof mkdirInput.focus === "function") mkdirInput.focus();
+    }, { "data-dir-picker-new": "true" }));
+    foot.appendChild(footRight);
+    card.appendChild(head); card.appendChild(jumpsRow); card.appendChild(pathRow); card.appendChild(statusEl); card.appendChild(listEl); card.appendChild(mkdirRow); card.appendChild(foot);
+    backdrop.appendChild(card);
+
+    function renderModal() {
+      pathInput.value = st.currentPath || "";
+      upBtn.disabled = !st.parentPath || st.loading;
+      mkdirRow.style.display = st.mkdirOpen ? "flex" : "none";
+      statusEl.textContent = st.error ? ("⚠️ " + st.error) : (st.loading ? "正在读取目录…" : (st.currentPath || "请选择目录"));
+      statusEl.style.color = st.error ? "#dc2626" : "#646a73";
+      jumpsRow.innerHTML = "";
+      st.jumps.forEach(function (j) {
+        jumpsRow.appendChild(dpBtn(j.label, { padding: "3px 9px", borderRadius: "999px", border: "1px solid rgba(51,112,255,0.28)", background: "rgba(51,112,255,0.07)", color: "#2563eb", cursor: "pointer", fontSize: "11.5px" }, function () { loadDir(j.path); }));
+      });
+      listEl.innerHTML = "";
+      if (st.loading && !st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#646a73" }, "正在加载子文件夹…"));
+      else if (!st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#646a73" }, "此目录下暂无子文件夹，可直接点右下角「选择此文件夹」"));
+      else st.dirs.forEach(function (d) {
+        listEl.appendChild(dpBtn("📁 " + d.name, { display: "flex", alignItems: "center", gap: "8px", width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: "7px", border: "1px solid rgba(15,23,42,0.08)", background: "#ffffff", cursor: "pointer", fontSize: "12px", color: "#1f2329" }, function () { loadDir(d.path); }));
+      });
+    }
+    function loadDir(targetPath) {
+      st.loading = true; st.error = ""; renderModal();
+      fsDirsRequest({ action: "list", path: targetPath || "" }).then(function (res) {
+        if (settled) return;
+        st.loading = false;
+        st.currentPath = String((res && (res.path || res.currentPath || res.cwd)) || targetPath || "");
+        st.parentPath = (res && (res.parentPath !== undefined ? res.parentPath : res.parent)) || "";
+        st.dirs = normalizeDirEntries(res);
+        var jumps = normalizeQuickJumps(res);
+        if (jumps.length) st.jumps = jumps;
+        renderModal();
+      }).catch(function (err) {
+        if (settled) return;
+        st.loading = false; st.error = String((err && err.message) || err || "读取目录失败"); renderModal();
+      });
+    }
+    backdrop.onclick = function (e) { if (e && e.target === backdrop) finish(null); };
+    mkdirInput.onkeydown = function (e) { if (e && e.key === "Enter") { if (e.preventDefault) e.preventDefault(); doMkdir(); } };
+    pathInput.onkeydown = function (e) { if (e && e.key === "Enter") { if (e.preventDefault) e.preventDefault(); loadDir(String(pathInput.value || "").trim()); } };
+    dirPickerEscapeHandler = function (e) { if (e && e.key === "Escape") finish(null); };
+    if (typeof window.addEventListener === "function") window.addEventListener("keydown", dirPickerEscapeHandler);
+    document.body.appendChild(backdrop);
+    loadDir(st.currentPath);
+  });
+  return activeDirPickerPromise;
+}
+
+function wrapUiWorkspacePicker(ctx) {
+  var c = ctx || (typeof hostCtx !== "undefined" ? hostCtx : null);
+  if (!c || typeof c.get !== "function") return false;
+  var ws = null;
+  try { ws = c.get("uiWorkspace"); } catch (e) { ws = null; }
+  if (!ws || typeof ws !== "object") return false;
+  if (ws.__wbDirPickerWrapped) return true;
+  var orig = typeof ws.pickDirectory === "function" ? ws.pickDirectory : null;
+  ws.__wbDirPickerWrapped = true;
+  ws.pickDirectory = function (opts) {
+    if (isWebDirPickerMode()) return openWorkbenchDirPickerModal(opts);
+    return orig ? orig.apply(ws, arguments) : Promise.resolve(null);
+  };
+  return true;
+}
+
+function installWebFetchDirPicker() {
+  if (!isWebDirPickerMode() || typeof window.fetch !== "function" || window.fetch.__wbDirPickerWrapped) return;
+  var origFetch = window.fetch;
+  var wrapped = function (input) {
+    var url = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");
+    if (url && url.indexOf("/api/directoryPicker/pick") >= 0) {
+      return openWorkbenchDirPickerModal().then(function (chosen) {
+        var payload = { ok: true, value: chosen || null };
+        var bodyStr = JSON.stringify(payload);
+        if (typeof Response === "function") return new Response(bodyStr, { status: 200, headers: { "content-type": "application/json" } });
+        return { ok: true, status: 200, json: function () { return Promise.resolve(payload); }, text: function () { return Promise.resolve(bodyStr); } };
+      });
+    }
+    return origFetch.apply(window, arguments);
+  };
+  wrapped.__wbDirPickerWrapped = true;
+  window.fetch = wrapped;
+}
+
+function scheduleDirPickerRetry(ctx, idx) {
+  var ticks = [120, 400, 1200, 2500];
+  if (idx >= ticks.length || typeof setTimeout !== "function") return;
+  clearDirPickerTimers();
+  dirPickerRetryTimer = setTimeout(function () {
+    dirPickerRetryTimer = null;
+    if (!isWebDirPickerMode()) return;
+    installWebFetchDirPicker();
+    if (!wrapUiWorkspacePicker(ctx)) scheduleDirPickerRetry(ctx, idx + 1);
+  }, ticks[idx]);
+}
+
+function installWebDirPicker(ctx) {
+  if (!isWebDirPickerMode()) return false;
+  installWebFetchDirPicker();
+  var wrapped = wrapUiWorkspacePicker(ctx);
+  if (!wrapped && document && document.body) scheduleDirPickerRetry(ctx, 0);
+  return wrapped;
+}
+
 /* Human control panel body: part toggles, project binding, concurrency, model overrides. */
 var ROLE_SPECS = [
   { id: "coordinator", label: "主控代理（规划与派单）" },
@@ -2015,10 +2314,14 @@ var MODEL_GUIDE_PROMPT =
   "请按 DSH 外骨骼工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已装好的 ACP CLI（如支持 acp/--stdio 的命令）和外部模型 API Key 环境变量（只报变量名和可用渠道，绝不读取或打印密钥明文）；经我确认后接入 externalRouters 并刷新外骨骼工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
 
 function roleModelSpecs(state) {
-  var out = ROLE_SPECS.slice();
+  var roles = Array.isArray(state.roles) ? state.roles : [];
+  var byId = {};
+  roles.forEach(function (r) { if (r && r.id) byId[r.id] = r; });
+  var out = ROLE_SPECS.map(function (r) {
+    return Object.assign({}, r, { defaultModel: byId[r.id] && byId[r.id].model ? byId[r.id].model : undefined });
+  });
   var seen = {};
   out.forEach(function (r) { seen[r.id] = true; });
-  var roles = Array.isArray(state.roles) ? state.roles : [];
   roles.forEach(function (r) {
     if (!r || !r.id || r.builtin || seen[r.id]) return;
     seen[r.id] = true;
@@ -2026,16 +2329,26 @@ function roleModelSpecs(state) {
       id: r.id,
       label: (r.icon || "🎭") + " " + (r.name || r.id) + "（自定义 · " + r.id + "）",
       isChild: !!r.extends,
+      defaultModel: r.model,
     });
   });
   return out;
 }
 
 function encodeRoleModelValue(entry, groups) {
-  if (!entry || typeof entry !== "object" || !entry.model) return "";
-  var model = String(entry.model || "").trim();
+  if (!entry) return "";
+  var model = "";
+  var provider = "";
+  if (typeof entry === "string") {
+    var raw = String(entry).trim();
+    var sep = raw.indexOf("::");
+    if (sep >= 0) { provider = raw.slice(0, sep).trim(); model = raw.slice(sep + 2).trim(); }
+    else model = raw;
+  } else if (typeof entry === "object" && entry.model) {
+    model = String(entry.model || "").trim();
+    provider = String(entry.provider || "").trim();
+  }
   if (!model) return "";
-  var provider = String(entry.provider || "").trim();
   if (provider) return provider + "::" + model;
   var list = Array.isArray(groups) ? groups : [];
   for (var i = 0; i < list.length; i += 1) {
@@ -2046,6 +2359,34 @@ function encodeRoleModelValue(entry, groups) {
     }
   }
   return "::" + model;
+}
+
+function roleModelDisplayLabel(entry) {
+  if (!entry) return "";
+  if (typeof entry === "string") return String(entry).replace("::", " / ");
+  if (typeof entry === "object" && entry.model) {
+    return entry.provider ? (entry.provider + " / " + entry.model) : String(entry.model);
+  }
+  return "";
+}
+
+function isModelUnavailable(state, roleId, curVal) {
+  var um = state && state.unavailableModels;
+  if (!um || !curVal) return false;
+  var modelOnly = curVal.indexOf("::") >= 0 ? curVal.slice(curVal.indexOf("::") + 2) : curVal;
+  if (Array.isArray(um)) {
+    for (var i = 0; i < um.length; i += 1) {
+      var x = um[i];
+      if (!x) continue;
+      if (typeof x === "string" && (x === curVal || x === modelOnly || x === roleId)) return true;
+      if (typeof x === "object" && ((x.provider ? x.provider + "::" + x.model : x.model) === curVal || x.model === modelOnly || x.roleId === roleId)) return true;
+    }
+    return false;
+  }
+  if (typeof um === "object") {
+    return !!(um[curVal] || um[modelOnly] || (roleId && um[roleId]));
+  }
+  return false;
 }
 
 function hasEncodedModelOption(groups, encoded) {
@@ -2125,7 +2466,7 @@ function coordinatorSwitchBack(state) {
   if (sid.indexOf("external:") !== 0) return null;
   return h("button", {
     type: "button", className: "wb-link wb-link-primary", "data-bind-switch-back": "true",
-    disabled: state.busyId === "__bind__", title: "以当前对话强制接管主控（POST /bind force=true）",
+    disabled: state.busyId === "__bind__", title: "以当前对话接管主控工作台",
     onClick: function () { bindCurrentProject(true); },
   }, "切换回当前对话接管主控");
 }
@@ -2168,17 +2509,18 @@ function controlsBody(state, expandedByDefault) {
       h("p", { className: "wb-muted", style: { margin: "2px 0 6px" } }, "选项自动同步本机已启用的 DSH 渠道与 ACP 模型；想接入新渠道时点右上角引导词发给 AI 自动扫出即可，不必手敲模型代号。"),
       h("div", { className: "wb-form-grid" }, roleModelSpecs(state).map(function (r) {
         var groups = Array.isArray(state.availableModelGroups) ? state.availableModelGroups : [];
-        var savedEntry = state.roleModels ? state.roleModels[r.id] : null;
+        var savedEntry = (state.roleModels && state.roleModels[r.id]) || r.defaultModel || null;
         var curVal = encodeRoleModelValue(savedEntry, groups);
-        var curLabel = savedEntry && savedEntry.model ? (savedEntry.provider ? savedEntry.provider + " / " + savedEntry.model : savedEntry.model) : "";
+        var curLabel = roleModelDisplayLabel(savedEntry);
+        var missingOrUnavail = curVal && (!hasEncodedModelOption(groups, curVal) || isModelUnavailable(state, r.id, curVal));
         return h("label", { key: r.id, className: "wb-field" }, r.label,
           h("select", {
             className: "wb-input", value: curVal, "data-role-model": r.id,
             onChange: function (e) { selectRoleModel(r.id, e.target.value); },
           },
           h("option", { key: "__default__", value: "" }, r.isChild ? "默认（沿用父角色或当前主控模型）" : "默认（沿用当前主控会话模型）"),
-          curVal && !hasEncodedModelOption(groups, curVal)
-            ? h("option", { key: "__stale__", value: curVal }, "⚠ " + curLabel + "（当前未检测到，派单将自动回退）")
+          missingOrUnavail && !hasEncodedModelOption(groups, curVal)
+            ? h("option", { key: "__stale__", value: curVal }, "⚠ " + curLabel + "（未检出/已失效）")
             : null,
           groups.map(function (g) {
             var models = Array.isArray(g && g.models) ? g.models : [];
@@ -2187,6 +2529,7 @@ function controlsBody(state, expandedByDefault) {
               models.map(function (m) {
                 var optVal = g.provider + "::" + m.id;
                 var label = (m.name || m.id) + (m.name && m.id && m.name !== m.id ? " (" + m.id + ")" : "") + (m.badge ? " · " + m.badge : "");
+                if (isModelUnavailable(state, r.id, optVal)) label = "⚠ " + label + "（未检出/已失效）";
                 return h("option", { key: optVal, value: optVal }, label);
               }));
           })));
@@ -2207,7 +2550,7 @@ function controlsBody(state, expandedByDefault) {
           ? (parts.length
             ? h("div", { style: { display: "grid", gap: 6, marginTop: 6 } }, parts.map(function (p) { return partRow(state, p); }))
             : h("p", { className: "wb-muted" }, "暂未读取到零件列表，请点「刷新状态」。"))
-          : h("p", { className: "wb-muted" }, "正在读取 /api/workbench-v2/parts …"))
+          : h("p", { className: "wb-muted" }, "正在加载已装入零件列表…"))
         : null));
 }
 
@@ -2227,12 +2570,22 @@ function roleIdFromName(name) {
   return "worker." + (slug || ("custom-" + String(Date.now()).slice(-5)));
 }
 
+function humanizeIsolation(iso) {
+  var raw = String(iso || "none").trim().toLowerCase();
+  if (raw === "git-worktree") return "独立代码隔间";
+  if (raw === "shadow-dir") return "独立副本目录";
+  return "共享主目录";
+}
+
 function roleToolText(role) {
   var tools = role.tools || {};
   var allow = Array.isArray(tools.allow) ? tools.allow : [];
   var deny = Array.isArray(tools.deny) ? tools.deny : [];
+  var mapTool = function (t) {
+    return typeof humanizeToolName === "function" ? humanizeToolName(t) : String(t || "");
+  };
   if (allow.length) return "工具白名单 " + allow.length + " 项";
-  if (deny.length) return "禁用 " + deny.join(" / ");
+  if (deny.length) return "禁用 " + deny.map(mapTool).join(" / ");
   return "工具面全开";
 }
 
@@ -2259,7 +2612,7 @@ function roleRow(state, role) {
       onClick: function () { deleteRole(role.id); },
     }, "删除") : null),
   h("div", { className: "wb-muted" },
-    role.id + (role.extends ? " · 继承自 " + role.extends : "") + " · " + roleToolText(role) + " · 隔离 " + (role.isolation || "none")),
+    role.id + (role.extends ? " · 继承自 " + role.extends : "") + " · " + roleToolText(role) + " · " + humanizeIsolation(role.isolation)),
   steps.length ? h("div", { className: "wb-muted" }, "固定步骤 → " + steps.join(" → ")) : null);
 }
 
@@ -2828,17 +3181,18 @@ function syncViewport() {
   if (panels) patch.panels = panels;
   if (cur.miniTicket && !cur.miniTicket.maximized) {
     var vp = viewport();
-    var mPos = cur.miniTicket.pos || { x: 180, y: 96 };
     var mSize = cur.miniTicket.size;
     var nw = mSize ? Math.max(360, Math.min(vp.w - 16, mSize.w)) : null;
-    var nh = mSize ? Math.max(260, Math.min(vp.h - 68, mSize.h)) : null;
+    var nh = mSize ? Math.max(260, Math.min(vp.h - 124, mSize.h)) : null;
+    var mPos = cur.miniTicket.pos || { x: Math.max(16, vp.w - (nw || 520) - 16), y: 56 };
     var nx = Math.max(8, Math.min(vp.w - (nw || 360) - 8, mPos.x));
-    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - (nh || 260) - 8, mPos.y));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - (nh || 260) - 16, mPos.y));
     patch.miniTicket = Object.assign({}, cur.miniTicket, {
       pos: { x: nx, y: ny },
     }, mSize ? { size: { w: nw, h: nh } } : null);
   }
   if (Object.keys(patch).length) store.set(patch);
+  if (typeof applyHostMainPush === "function") applyHostMainPush(store.get());
 }
 
 var capsuleDragMovedAt = 0;
@@ -2866,7 +3220,7 @@ function beginCapsuleDrag(ev) {
     var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function" ? ev.currentTarget.getBoundingClientRect() : null;
     var vp = viewport();
     startX = rect ? rect.left : (vp.w - 116);
-    startY = rect ? rect.top : (vp.h - 108);
+    startY = rect ? rect.top : (vp.h - 52);
   }
   var moved = false;
   trackDragListeners(
@@ -2922,6 +3276,140 @@ function beginResize(id, ev) {
   );
 }
 
+/* Non-occluding right-side host push + visible pending human-approval safety cards (pure ES5). */
+var pushedHostMain = null;
+
+function resetHostMainPush() {
+  if (pushedHostMain && pushedHostMain.style) {
+    pushedHostMain.style.paddingRight = "";
+  }
+  pushedHostMain = null;
+}
+
+function applyHostMainPush(state) {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+  var rb = null;
+  var hostMain = null;
+  try { rb = document.querySelector("[data-rightbar-col]"); } catch (e) { rb = null; }
+  hostMain = rb && rb.previousElementSibling ? rb.previousElementSibling : null;
+  if (!hostMain) {
+    try { hostMain = document.querySelector(".dsh-main"); } catch (e2) { hostMain = null; }
+  }
+  if (!hostMain || !hostMain.style) {
+    resetHostMainPush();
+    return;
+  }
+  if (pushedHostMain && pushedHostMain !== hostMain) resetHostMainPush();
+  var vp = viewport();
+  var reserve = 0;
+  var hasVisibleDock = state && !state.dockCollapsed && typeof visibleDockMap === "function" && Object.keys(visibleDockMap(state)).length > 0;
+  if (hasVisibleDock && vp.w >= 768) {
+    var dockR = dockRect(0, 1, state.dockWidth);
+    reserve = Math.max(0, vp.w - dockR.x + 10);
+    if (rb && typeof rb.getBoundingClientRect === "function") {
+      var rbRect = rb.getBoundingClientRect();
+      var rbW = rbRect && typeof rbRect.width === "number" ? Math.round(rbRect.width) : 0;
+      if (rbW > 0) reserve = Math.max(0, reserve - rbW);
+    }
+    var mainRect = typeof hostMain.getBoundingClientRect === "function" ? hostMain.getBoundingClientRect() : null;
+    var totalW = mainRect && typeof mainRect.width === "number" && mainRect.width > 0 ? mainRect.width : vp.w;
+    reserve = Math.min(reserve, Math.max(0, Math.round(totalW - 380)));
+  }
+  hostMain.style.boxSizing = "border-box";
+  hostMain.style.paddingRight = reserve > 0 ? (reserve + "px") : "";
+  pushedHostMain = reserve > 0 ? hostMain : null;
+}
+
+function submitApprovalDecision(approvalId, decision) {
+  var aid = String(approvalId || "").trim();
+  if (!aid || typeof fetch !== "function") return Promise.resolve(null);
+  store.set({ busyId: "apr:" + aid });
+  return postJson(withContextQuery(URLS.remote + "/approve"), { approvalId: aid, decision: decision }).then(function (res) {
+    var list = Array.isArray(store.get().pendingApprovals) ? store.get().pendingApprovals : [];
+    var remaining = list.filter(function (item) { return item && String(item.approvalId || item.id || "") !== aid; });
+    store.set({ busyId: null, pendingApprovals: remaining });
+    flash(decision === "approved" ? "已允许本次安全操作继续执行" : "已拒绝并拦截该安全操作");
+    if (typeof loadState === "function") loadState();
+    return res;
+  }).catch(function (err) {
+    store.set({ busyId: null });
+    flash("审批提交失败：" + String((err && err.message) || err));
+    return null;
+  });
+}
+
+function renderApprovalButtons(item, compact) {
+  var aid = String((item && (item.approvalId || item.id)) || "").trim();
+  if (!aid) return null;
+  var busy = store.get().busyId === ("apr:" + aid);
+  var pad = compact ? { padding: "2px 8px", fontSize: 10.5 } : undefined;
+  return h("div", { className: "wb-row", style: { gap: 5 } },
+    h("button", {
+      type: "button", className: "wb-btn", "data-approval-allow": aid,
+      disabled: busy ? true : undefined,
+      style: Object.assign({ borderColor: "rgba(22,163,74,0.5)", color: C.ok }, pad || {}),
+      onClick: function () { submitApprovalDecision(aid, "approved"); },
+    }, "✅ 允许本次执行"),
+    h("button", {
+      type: "button", className: "wb-btn", "data-approval-deny": aid,
+      disabled: busy ? true : undefined,
+      style: Object.assign({ borderColor: "rgba(220,38,38,0.45)", color: C.danger }, pad || {}),
+      onClick: function () { submitApprovalDecision(aid, "rejected"); },
+    }, "❌ 拒绝并拦截"));
+}
+
+function renderPendingApprovalsBanner(state) {
+  var list = state && Array.isArray(state.pendingApprovals) ? state.pendingApprovals : [];
+  if (!list.length) return null;
+  return h("div", {
+    className: "wb-question-bar", "data-pending-approvals-banner": "true",
+    style: { borderColor: "rgba(217,119,6,0.48)", background: "rgba(245,158,11,0.1)" },
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+    h("strong", { style: { fontSize: 11.5, color: C.warn } }, "⏳ 等待你确认安全操作 (" + list.length + ")")),
+  list.map(function (item, idx) {
+    var aid = String((item && (item.approvalId || item.id)) || idx);
+    var role = item.roleName || item.roleId || item.role || "执行代理";
+    var ticket = item.ticketId || item.ticket || "";
+    var detail = item.reason || item.summary || item.command || item.toolName || "需要人类授权执行高权限操作";
+    return h("div", {
+      key: aid,
+      style: { display: "grid", gap: 4, padding: "6px 8px", borderRadius: 7, background: "rgba(255,255,255,0.65)", border: "1px solid rgba(217,119,6,0.28)" },
+      "data-approval-item": aid,
+    },
+    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+      h("span", { style: { fontSize: 11, fontWeight: 600, color: C.text } }, role + (ticket ? (" · " + ticket) : "")),
+      item.toolName ? h("span", { className: "wb-muted", style: { fontSize: 10 } }, item.toolName) : null),
+    h("p", { className: "wb-muted", style: { color: C.text, margin: 0 } }, detail),
+    renderApprovalButtons(item, false));
+  }));
+}
+
+function renderPendingApprovalsStrip(state) {
+  var list = state && Array.isArray(state.pendingApprovals) ? state.pendingApprovals : [];
+  if (!list.length) return null;
+  var dockOpen = state && !state.dockCollapsed && typeof visibleDockMap === "function" && Object.keys(visibleDockMap(state)).length > 0;
+  if (dockOpen) return null;
+  var first = list[0] || {};
+  var role = first.roleName || first.roleId || first.role || "代理";
+  var ticket = first.ticketId || first.ticket || "";
+  var detail = first.reason || first.summary || first.toolName || "安全操作待确认";
+  return h("div", {
+    "data-pending-approvals-strip": "true",
+    style: {
+      position: "fixed", right: "18px", bottom: "60px", maxWidth: "min(420px, 92vw)",
+      padding: "8px 11px", borderRadius: "11px", pointerEvents: "auto", zIndex: 947,
+      background: "rgba(255,251,235,0.97)", border: "1px solid rgba(217,119,6,0.5)",
+      boxShadow: "0 10px 28px rgba(15,23,42,0.18)", display: "grid", gap: 5, color: "#1f2329",
+    },
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between", fontSize: 11.5 } },
+    h("strong", { style: { color: C.warn } }, "⏳ 等待你确认安全操作" + (list.length > 1 ? (" (" + list.length + ")") : "")),
+    h("span", { style: { fontSize: 10.5, color: "#646a73" } }, role + (ticket ? (" · " + ticket) : ""))),
+  h("div", { style: { fontSize: 11, color: "#1f2329", lineHeight: 1.45 } }, detail),
+  renderApprovalButtons(first, true));
+}
+
 /* Right-side Studio Dock geometry, tab switching, vertical split, edge peek rail, and undock/redock. */
 function isPanelDocked(panel) {
   return !!(panel && panel.docked !== false && !panel.maximized);
@@ -2942,7 +3430,7 @@ function dockRect(slotIdx, slotTotal, customW) {
   var baseW = customW && customW >= 320 ? customW : Math.round(vp.w * 0.255);
   var w = clamp(baseW, 348, Math.min(430, Math.round(vp.w * 0.42)));
   var x = Math.max(12, vp.w - 14 - w);
-  var availH = Math.max(MIN_H, vp.h - TOP_Y - 78);
+  var availH = Math.max(MIN_H, vp.h - TOP_Y - 64);
   if (slotTotal === 2) {
     var halfH = Math.max(180, Math.floor((availH - 10) / 2));
     var y = TOP_Y + (slotIdx === 1 ? halfH + 10 : 0);
@@ -3041,7 +3529,7 @@ function undockPanel(id) {
   var nextActive = cur.activeDockId === id ? (remDocked[remDocked.length - 1] || null) : cur.activeDockId;
   store.set({ panels: next, activeDockId: nextActive });
   persistLayout();
-  flash("已拆为独立浮窗（点 ⇥ 可归位）");
+  flash("已拆为独立浮窗（点 ◨ 可归位）");
 }
 
 function redockPanel(id) {
@@ -3106,7 +3594,7 @@ function drawerTile(state, spec) {
     key: spec.id, type: "button", className: "wb-tile", "data-dsh-tile": spec.id,
     "data-open": open ? "true" : "false",
     title: open ? spec.title + "（已打开，点击收回）" : spec.title + "（点击呼出独立浮窗）",
-    onClick: function () { togglePanel(spec.id); },
+    onClick: function () { togglePanel(spec.id); store.set({ drawerOpen: false }); },
   },
   h("span", { className: "wb-tile-top" },
     h("span", null, (spec.icon || "▦") + " " + spec.title),
@@ -3154,6 +3642,7 @@ function drawer(state) {
         onClick: function () {
           if (store.get().panels[SETTINGS_PANEL.id]) closePanel(SETTINGS_PANEL.id);
           else { openPanel(SETTINGS_PANEL.id, { pinned: true }); loadParts(); }
+          store.set({ drawerOpen: false });
         },
       }, "⚙ 设置与零件"),
       h("div", { style: { display: "flex", gap: 2 } },
@@ -3229,6 +3718,16 @@ function capsule(state) {
 
 /* Fleet Star-Map live tool telemetry dial, idle-unsubmitted warning, and single-slot recycle wrench (ES5). */
 var RECYCLE_URL = API + "/sessions/recycle";
+var TOOL_HUMAN_LABELS = {
+  present: "呈递页面", wb_python: "运行分析", wb_review: "黑盒验收", wb_plan: "规划蓝图",
+  wb_ticket: "管理工单", wb_submit: "提交验收", wb_sync: "角色同步", wb_role: "配置角色",
+  wb_bridge: "外部触手", wb_remote: "手机遥控", wb_mobile: "移动副屏", wb_surface: "呈递面板",
+  run_command: "运行命令", read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
+};
+function humanizeToolName(name) {
+  var raw = String(name || "").trim();
+  return raw ? (TOOL_HUMAN_LABELS[raw] || raw) : "";
+}
 
 function cloneActivityEntry(ev) {
   return {
@@ -3259,6 +3758,7 @@ function applySessionActivityEvent(s, ev) {
 
 function scoreActivityEntry(entry) {
   if (!entry) return -1;
+  if (entry.turnState === "awaiting_approval") return 4;
   if (entry.activeTool && entry.activeTool.name) return 3;
   if (entry.turnState === "idle_unsubmitted") return 2;
   if (entry.lastTool && entry.lastTool.name) return 1;
@@ -3313,14 +3813,17 @@ function formatElapsedShort(isoAt) {
 
 function fleetNodeTelemetrySub(state, roleKey, ticketId, fallbackSub) {
   var act = resolveSessionActivity(state, roleKey, ticketId, "");
+  if (act && act.turnState === "awaiting_approval") {
+    return "⏳ 等待人工确认";
+  }
   if (act && act.activeTool && act.activeTool.name) {
-    return "🛠️ " + act.activeTool.name + " · " + formatElapsedShort(act.activeTool.startedAt);
+    return "🛠️ " + humanizeToolName(act.activeTool.name) + " · " + formatElapsedShort(act.activeTool.startedAt);
   }
   if (act && act.turnState === "idle_unsubmitted") {
     return "⏸️ 已停轮次·未交单";
   }
   if (act && act.lastTool && act.lastTool.name) {
-    return (act.lastTool.ok === false ? "⚠️ 失败 " : "✓ ") + act.lastTool.name + " · " + fallbackSub;
+    return (act.lastTool.ok === false ? "⚠️ 失败 " : "✓ ") + humanizeToolName(act.lastTool.name) + " · " + fallbackSub;
   }
   return fallbackSub;
 }
@@ -3328,6 +3831,7 @@ function fleetNodeTelemetrySub(state, roleKey, ticketId, fallbackSub) {
 function fleetNodeTelemetryTone(state, roleKey, ticketId) {
   var act = resolveSessionActivity(state, roleKey, ticketId, "");
   if (!act) return "";
+  if (act.turnState === "awaiting_approval") return "warn";
   if (act.activeTool && act.activeTool.name) return "active";
   if (act.turnState === "idle_unsubmitted") return "warn";
   return "";
@@ -3336,12 +3840,20 @@ function fleetNodeTelemetryTone(state, roleKey, ticketId) {
 function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
   var act = resolveSessionActivity(state, roleKey, ticketId, sessionId);
   if (!act) return null;
+  if (act.turnState === "awaiting_approval") {
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "awaiting_approval",
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.14)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.32)" },
+    }, "⏳ 等待人工确认（请在安全确认条允许或拒绝后再继续）");
+  }
   if (act.activeTool && act.activeTool.name) {
-    var sum = act.activeTool.summary && act.activeTool.summary !== act.activeTool.name ? (" · " + act.activeTool.summary) : "";
+    var activeLbl = humanizeToolName(act.activeTool.name);
+    var activeRawSum = String(act.activeTool.summary || "").trim();
+    var sum = activeRawSum && activeRawSum !== act.activeTool.name && activeRawSum !== activeLbl ? (" · " + activeRawSum) : "";
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "active",
       style: { padding: "4px 10px", fontSize: 11, background: "rgba(51,112,255,.08)", color: C.link, borderBottom: "1px solid " + C.border },
-    }, "🛠️ " + act.activeTool.name + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
+    }, "🛠️ " + activeLbl + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
   }
   if (act.turnState === "idle_unsubmitted") {
     return h("div", {
@@ -3350,12 +3862,16 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
     }, "⏸️ 已停轮次·未交单（可点右上角「🔄 重拉工位」保留代码换新会话续接）");
   }
   if (act.lastTool && act.lastTool.name) {
-    var lastSum = act.lastTool.summary ? (" · " + act.lastTool.summary) : "";
+    var rawName = String(act.lastTool.name || "").trim();
+    var tLbl = humanizeToolName(rawName);
+    var rawSum = String(act.lastTool.summary || "").trim();
+    var dupSum = !rawSum || rawSum === rawName || rawSum === tLbl || rawSum === ("完成 " + rawName) || rawSum === ("完成 " + tLbl);
+    var lastSum = dupSum ? "" : (" · " + rawSum);
     var fail = act.lastTool.ok === false;
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "last",
       style: { padding: "4px 10px", fontSize: 11, background: fail ? "rgba(220,38,38,.08)" : C.bgSoft, color: fail ? C.danger : C.muted, borderBottom: "1px solid " + C.border },
-    }, (fail ? "⚠️ 失败 " : "✓ ") + act.lastTool.name + lastSum);
+    }, (fail ? "⚠️ 失败 " : "✓ ") + tLbl + lastSum);
   }
   return null;
 }
@@ -3413,7 +3929,7 @@ function renderRecycleButton(opts) {
     type: "button", className: "wb-btn", "data-slot-recycle": "true",
     "data-recycle-target": tid || rk || sid, "data-tone": "warn",
     disabled: busy ? true : undefined,
-    title: "中止当前卡住会话，完整保留 Worktree 半成品代码并换新会话续接",
+    title: "中止当前卡住会话，完整保留独立隔间半成品代码并换新会话续接",
     style: { padding: "2px 8px", fontSize: 10.5 },
     onClick: function (e) {
       if (e && typeof e.stopPropagation === "function") e.stopPropagation();
@@ -3428,14 +3944,25 @@ function renderStarMapRecycleBar(state) {
   Object.keys(map).forEach(function (sid) {
     var act = map[sid];
     if (!act || isCoordinatorTarget({ roleKey: act.roleId })) return;
-    if (!(act.activeTool && act.activeTool.name) && act.turnState !== "idle_unsubmitted") return;
+    var isAppr = act.turnState === "awaiting_approval";
+    var isIdle = act.turnState === "idle_unsubmitted";
+    var hasTool = !!(act.activeTool && act.activeTool.name);
+    if (!hasTool && !isIdle && !isAppr) return;
     slots.push(act);
   });
   if (!slots.length) return null;
   return h("div", { className: "wb-row", "data-starmap-recycle-bar": "true", style: { marginTop: 6, gap: 6, flexWrap: "wrap" } },
     slots.slice(0, 4).map(function (act) {
-      var warn = act.turnState === "idle_unsubmitted";
-      var lbl = (act.ticketId || act.roleId || act.sessionId) + " · " + (warn ? "⏸️ 已停轮次·未交单" : ("🛠️ " + act.activeTool.name));
+      var isAppr = act.turnState === "awaiting_approval";
+      var isIdle = act.turnState === "idle_unsubmitted";
+      var hasTool = !!(act.activeTool && act.activeTool.name);
+      var startedMs = hasTool && act.activeTool.startedAt ? Date.parse(act.activeTool.startedAt) : NaN;
+      var isLong = hasTool && !isNaN(startedMs) && (Date.now() - startedMs > 120000);
+      var warn = isIdle || isAppr || isLong;
+      var statusText = isAppr
+        ? "⏳ 等待人工确认"
+        : (isIdle ? "⏸️ 已停轮次·未交单" : ("🛠️ " + humanizeToolName(act.activeTool.name) + (isLong ? (" · ⏱️ " + formatElapsedShort(act.activeTool.startedAt)) : "")));
+      var lbl = (act.ticketId || act.roleId || act.sessionId) + " · " + statusText;
       return h("div", {
         key: act.sessionId, className: "wb-row",
         style: { padding: "2px 6px", borderRadius: 999, background: warn ? "rgba(217,119,6,.16)" : "rgba(56,189,248,.12)", border: "1px solid " + (warn ? "rgba(217,119,6,.45)" : "rgba(56,189,248,.3)"), gap: 6 },
@@ -3729,6 +4256,7 @@ function chatRoleMeta(actor, data) {
   if (/coordinator|lead|main|主控/.test(raw)) return { label: "🧭 主控", short: "主控", color: "#3370ff", side: "left" };
   if (/qa|review|验收|黑盒/.test(raw)) return { label: "🔍 黑盒 QA", short: "QA", color: "#ff7d00", side: "left" };
   if (/research|科研/.test(raw)) return { label: "🔬 科研" + (tid ? " · " + tid : ""), short: tid || "科研", color: "#14c9c9", side: "left" };
+  if (/companion\.brain|随身主脑/.test(raw)) return { label: "📱 随身主脑", short: "随身", color: "#0ea5e9", side: "left" };
   if (/errand|外勤/.test(raw)) return { label: "🏃 外勤" + (tid ? " · " + tid : ""), short: tid || "外勤", color: "#0ea5e9", side: "left" };
   if (/dialogue-router|system|系统/.test(raw)) return { label: "⚡ 调度", short: "调度", color: "#64748b", side: "left" };
   return { label: "🛠️ 施工" + (tid ? " · " + tid : ""), short: tid || "Worker", color: "#7b61ff", side: "left" };
@@ -3845,10 +4373,10 @@ function openRoleChat(opts) {
   var vp = viewport();
   var prev = store.get().roleChatTarget;
   var w = Math.min(440, Math.max(300, vp.w - 32));
-  var ht = Math.min(500, Math.max(320, vp.h - 100));
+  var ht = Math.min(500, Math.max(280, vp.h - 124));
   var pos = (prev && prev.pos) || {
-    x: clamp(Math.floor((vp.w - w) / 2), 12, Math.max(12, vp.w - w - 12)),
-    y: clamp(Math.floor((vp.h - ht) / 2), TOP_SAFE_Y, Math.max(TOP_SAFE_Y, vp.h - ht - 16))
+    x: Math.max(16, vp.w - w - 16),
+    y: 56
   };
   store.set({
     roleChatTarget: {
@@ -3863,9 +4391,9 @@ function closeRoleChat() { store.set({ roleChatTarget: null }); }
 function openRoleChatForCursor(c) {
   if (!c) return;
   var rk = String(c.roleId || c.roleName || c.agentId || "");
-  var isC = /coordinator|主控/i.test(rk), isQ = /qa|review|验收/i.test(rk);
-  var target = c.ticketId ? ("@" + c.ticketId) : isC ? "@coordinator" : isQ ? "@qa.blackbox" : ("@" + (c.roleId || c.agentId || "worker.dev"));
-  var label = c.ticketId ? ((c.roleName || "执行代理") + " · " + c.ticketId) : isC ? "主控编排" : isQ ? "黑盒 QA" : (c.roleName || c.roleId || "执行代理");
+  var isC = /coordinator|主控/i.test(rk), isQ = /qa|review|验收/i.test(rk), isCb = /companion\.brain|随身主脑/i.test(rk);
+  var target = c.ticketId ? ("@" + c.ticketId) : isC ? "@coordinator" : isQ ? "@qa.blackbox" : isCb ? "@companion.brain" : ("@" + (c.roleId || c.agentId || "worker.dev"));
+  var label = c.ticketId ? ((c.roleName || "执行代理") + " · " + c.ticketId) : isC ? "主控编排" : isQ ? "黑盒 QA" : isCb ? "随身主脑" : (c.roleName || c.roleId || "执行代理");
   openRoleChat({ target: target, ticketId: c.ticketId || "", label: label, roleKey: rk, accent: c.color || "#3370ff" });
 }
 function openFleetNodeChat(n) {
@@ -3964,7 +4492,8 @@ function roleChatWindow(state) {
   var rc = state.roleChatTarget;
   if (!rc) return null;
   var vp = viewport();
-  var pos = rc.pos || { x: Math.max(16, Math.floor((vp.w - 440) / 2)), y: Math.max(TOP_SAFE_Y, Math.floor((vp.h - 500) / 2)) };
+  var w = Math.min(440, Math.max(300, vp.w - 32));
+  var pos = rc.pos || { x: Math.max(16, vp.w - w - 16), y: 56 };
   var setRc = function (patch) {
     var cur = store.get().roleChatTarget;
     if (cur) store.set({ roleChatTarget: Object.assign({}, cur, patch) });
@@ -4250,6 +4779,7 @@ function boardBody(state) {
   ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
   tickets.forEach(function (t) { var k = t.nodeId || "quick"; if (!bpGroups[k]) bpGroups[k] = []; bpGroups[k].push(t); });
   return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
+    typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
         tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
@@ -4263,7 +4793,7 @@ function boardBody(state) {
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
         var bpNode = bpNodesById[nid];
-        var groupLabel = nid === "quick" ? "轻量直派 (quick)" : (bpNode ? (bpNode.title + " (" + nid + ")") : ("蓝图节点：" + nid));
+        var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
         return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {
@@ -4349,7 +4879,7 @@ function toggleMiniMaximize(mt) {
   if (cur.maximized) {
     var vp = viewport();
     var rSize = cur.prevSize || cur.size || null;
-    var rPos = cur.prevPos || cur.pos || { x: 180, y: 96 };
+    var rPos = cur.prevPos || cur.pos || { x: Math.max(16, vp.w - ((rSize && rSize.w) || 520) - 16), y: 56 };
     var nx = Math.max(8, Math.min(vp.w - Math.min(360, (rSize && rSize.w) || 360) - 8, rPos.x));
     var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, rPos.y));
     store.set({ miniTicket: Object.assign({}, cur, { maximized: false, pos: { x: nx, y: ny }, size: rSize, prevPos: null, prevSize: null }) });
@@ -4384,7 +4914,7 @@ function startResizeMini(mt, ev) {
     ? ev.currentTarget.parentElement.getBoundingClientRect() : null;
   var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
   var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
-  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
+  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: Math.max(16, vp.w - ow - 16), y: 56 });
   var sx = ev.clientX, sy = ev.clientY;
   store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
   bindMiniPointer(
@@ -4474,7 +5004,9 @@ function ticketMiniWindow(state) {
       setMt(ok ? { sending: false, note: "" } : { sending: false });
     });
   };
-  var pos = mt.pos || { x: 180, y: 96 };
+  var vp = viewport();
+  var mw = (mt.size && mt.size.w) || Math.min(520, Math.max(360, vp.w - 48));
+  var pos = mt.pos || { x: Math.max(16, vp.w - mw - 16), y: 56 };
   var maxed = mt.maximized === true;
   var miniStyle = maxed
     ? {
@@ -4482,7 +5014,7 @@ function ticketMiniWindow(state) {
       maxHeight: "none", zIndex: 930,
     }
     : Object.assign(
-      { left: pos.x + "px", top: pos.y + "px", zIndex: 930 },
+      { left: pos.x + "px", top: pos.y + "px", maxHeight: Math.max(280, vp.h - 124) + "px", zIndex: 930 },
       mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null
     );
 
@@ -5025,16 +5557,28 @@ function clientBridgeBody(state, compact) {
 var MOBILE_DISCOVER_URL = API + "/remote/mobile/discover";
 var MOBILE_PAIR_URL = API + "/remote/mobile/pair";
 
+function humanizeCompanionError(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  if (/127\.0\.0\.1:18953/i.test(s)) return "手机伴侣尚未接入（未发现可用的局域网连接地址）";
+  if (/ECONNREFUSED/i.test(s)) return "手机伴侣未在对应地址监听或已被防火墙拦截，请确认手机端已开启服务";
+  if (/ETIMEDOUT|timeout|timed out/i.test(s)) return "连接手机伴侣超时，请确认手机与电脑处于同一局域网";
+  if (/fetch failed|network|ENOTFOUND|EHOSTUNREACH/i.test(s)) return "无法触达手机伴侣网络，请检查 Wi-Fi 或局域网地址";
+  return s;
+}
+
 function companionDiscover() {
   if (typeof fetch !== "function") return Promise.resolve(null);
   store.set({ remoteBusy: "mobile-discover" });
   return remotePostJson(MOBILE_DISCOVER_URL, {}).then(function (res) {
-    var firstHost = (res && (res.found || res.phoneHost))
-      || (res && Array.isArray(res.devices) && res.devices[0] && res.devices[0].host)
-      || (res && Array.isArray(res.candidates) && res.candidates[0]) || "";
-    var pairErr = (res && res.pairError) ? String(res.pairError) : "";
+    var firstHost = (res && (res.found || res.phoneHost)) ? String(res.found || res.phoneHost).trim() : "";
+    var pairErr = (res && res.pairError) ? humanizeCompanionError(res.pairError) : "";
     var patch = { remoteBusy: "", companionScanResult: res || {}, companionPairError: pairErr };
-    if (firstHost) patch.companionHostDraft = String(firstHost);
+    if (firstHost) {
+      patch.companionHostDraft = firstHost;
+    } else if (String(store.get().companionHostDraft || "").trim() === "127.0.0.1:18953") {
+      patch.companionHostDraft = "";
+    }
     store.set(patch);
     var msg = pairErr
       ? ((firstHost ? ("发现手机 " + firstHost + "：") : "") + pairErr + "（请填入手机显示的 6 位配对码后点「直连配对」）")
@@ -5044,7 +5588,7 @@ function companionDiscover() {
     return res;
   }).catch(function (err) {
     store.set({ remoteBusy: "" });
-    flash("扫描局域网手机失败：" + String((err && err.message) || err));
+    flash("扫描局域网手机失败：" + humanizeCompanionError((err && err.message) || err));
     return null;
   });
 }
@@ -5067,7 +5611,7 @@ function companionPair(phoneHost, pairingCode) {
     return res;
   }).catch(function (err) {
     store.set({ remoteBusy: "" });
-    flash("直连配对失败：" + String((err && err.message) || err));
+    flash("直连配对失败：" + humanizeCompanionError((err && err.message) || err));
     return null;
   });
 }
@@ -5105,7 +5649,7 @@ function buildRemoteAiBootstrapCard(state, rc, tok) {
     "- 本机动态端点发现文件: ~/.dsh/workbench-v2/runtime-endpoint.json",
   ];
   if (man) {
-    var cName = String(man.name || (mob && mob.deviceName) || "无线移动伴侣客户端");
+    var cName = String(man.name || (mob && mob.deviceName) || "ShellMind（随身外骨骼）");
     var cBase = (mob && mob.companionUrl) ? String(mob.companionUrl).replace(/\/+$/, "") : "";
     if (man.skillPath) {
       var sPath = String(man.skillPath);
@@ -5179,7 +5723,7 @@ function renderCompanionOutboundControls(state, mc) {
   var codeVal = state && state.companionCodeDraft !== undefined ? state.companionCodeDraft : "";
   var scan = state && state.companionScanResult && typeof state.companionScanResult === "object" ? state.companionScanResult : null;
   var devs = collectCompanionCandidates(scan);
-  var pairErr = (state && state.companionPairError !== undefined) ? state.companionPairError : (scan && scan.pairError ? String(scan.pairError) : "");
+  var pairErr = (state && state.companionPairError !== undefined) ? state.companionPairError : (scan && scan.pairError ? humanizeCompanionError(scan.pairError) : "");
   var badgeText = active ? "🟢 免防火墙直连在线" : "📡 自动探测局域网手机 (UDP / 子网 / 本地隧道)";
   return h("div", {
     style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 8, borderTop: "1px dashed " + C.border },
@@ -5194,7 +5738,7 @@ function renderCompanionOutboundControls(state, mc) {
   manifestLine ? h("span", { className: "wb-muted", "data-companion-manifest": "true" }, manifestLine) : null,
   active && ob.companionUrl ? h("span", { className: "wb-muted" },
     "直连地址：" + ob.companionUrl + (ob.paired ? " · 已配对" : "") + (typeof ob.relayedCount === "number" ? (" · 已中继 " + ob.relayedCount + " 次") : "")) : null,
-  ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + ob.error) : null,
+  ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + humanizeCompanionError(ob.error)) : null,
   pairErr ? h("span", { className: "wb-muted", "data-companion-pair-error": "true", style: { color: C.warn } }, "配对提示：" + pairErr) : null,
   devs.length ? h("div", { className: "wb-row", style: { gap: 4 } }, devs.slice(0, 3).map(function (d, idx) {
     var hst = String((d && d.host) || d || "");
@@ -5210,7 +5754,7 @@ function renderCompanionOutboundControls(state, mc) {
       onChange: function (e) { store.set({ companionHostDraft: e && e.target ? e.target.value : "" }); },
     }),
     h("input", {
-      className: "wb-input", style: { width: 96 }, "data-companion-code-input": "true",
+      className: "wb-input", style: { width: 128 }, "data-companion-code-input": "true",
       value: codeVal, placeholder: "6位配对码(选填)",
       onChange: function (e) { store.set({ companionCodeDraft: e && e.target ? e.target.value : "" }); },
     }),
@@ -5402,7 +5946,7 @@ function remoteCompanionCard(state, rc) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（未装入）"),
         h("span", { className: "wb-chip", style: { color: C.muted } }, "热插拔扩展")),
-      h("p", { className: "wb-muted" }, "装入后零重启热长出局域网网关（默认 :8952）、wb_mobile 副屏工具与 worker.errand 外勤轻骑角色，支持任意兼容无线伴侣客户端。"),
+      h("p", { className: "wb-muted" }, "装入后零重启自动启用局域网无线网关、手机副屏操控与外勤轻骑角色，支持 ShellMind（随身外骨骼）及任意兼容移动伴侣客户端。"),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
         disabled: installing, onClick: remoteInstallCompanion
@@ -5446,7 +5990,7 @@ function remoteCommanderBody(state, compact) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
           h("h4", { className: "wb-card-title" }, "📱 手机遥控与远程通知"),
-          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持移动伴侣客户端或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
+          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持 ShellMind（随身外骨骼）或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); } }, "打开配置向导")));
   }
   var enabled = rc.enabled === true;
@@ -5461,13 +6005,13 @@ function remoteCommanderBody(state, compact) {
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
   var webhookVal = (state.remoteWebhookDraft !== undefined && state.remoteWebhookDraft !== null) ? String(state.remoteWebhookDraft) : (rc.webhookUrl || "");
   var mc = state && state.mobileCompanion;
-  var lanUiUrl = (rc && rc.lanMobileUiUrl) || (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0] ? (mc.candidateUrls[0] + "/ui") : "");
+  var lanUiUrl = (rc && rc.lanMobileUiUrl) || (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0] ? (mc.candidateUrls[0] + API + "/remote/ui") : "");
   var activeQr = (state && state.remoteQrUrl) || "";
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
       h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),
-      h("p", { className: "wb-muted" }, "移动伴侣客户端、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
+      h("p", { className: "wb-muted" }, "ShellMind（随身外骨骼）、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
       h("div", { className: "wb-row" },
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
         h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),
@@ -5554,67 +6098,41 @@ function remoteCommanderBody(state, compact) {
           }, "保存"))) : null));
 }
 
-/* Responsive 1:1 SVG multi-agent formation topology, workflow stages, and mini telemetry bar. */
+/* Star-Map formation data model: responsive layout, 8th companion.brain node, and edge geometry (ES5). */
 function trimLabel(text, maxChars) {
   var s = String(text || "").trim();
-  if (!s || s.length <= maxChars) return s;
-  return s.slice(0, Math.max(4, maxChars - 1)) + "…";
+  return (!s || s.length <= maxChars) ? s : (s.slice(0, Math.max(4, maxChars - 1)) + "…");
 }
-
 function modelTag(entry, maxChars) {
   return entry && entry.model ? trimLabel(entry.model, maxChars) : "";
 }
-
 function cursorActiveForRole(cursors, matchFn) {
   var keys = Object.keys(cursors || {});
-  for (var i = 0; i < keys.length; i += 1) {
-    if (matchFn(cursors[keys[i]])) return cursors[keys[i]];
-  }
+  for (var i = 0; i < keys.length; i += 1) { if (matchFn(cursors[keys[i]])) return cursors[keys[i]]; }
   return null;
 }
-
 function edgePathAndMid(e, wide) {
-  var a = e.from;
-  var b = e.to;
-  var x1, y1, x2, y2, cx1, cy1, cx2, cy2;
+  var a = e.from, b = e.to, x1, y1, x2, y2;
   if (e.rework) {
-    x1 = a.x; y1 = a.y - a.h / 2;
-    x2 = b.x; y2 = b.y - b.h / 2;
+    x1 = a.x; y1 = a.y - a.h / 2; x2 = b.x; y2 = b.y - b.h / 2;
     var topY = Math.max(8, Math.min(y1, y2) - 34);
-    return {
-      d: "M " + x1 + " " + y1 + " C " + x1 + " " + topY + ", " + x2 + " " + topY + ", " + x2 + " " + y2,
-      mx: Math.round((x1 + x2) / 2),
-      my: Math.round(topY + 6),
-    };
+    return { d: "M " + x1 + " " + y1 + " C " + x1 + " " + topY + ", " + x2 + " " + topY + ", " + x2 + " " + y2, mx: Math.round((x1 + x2) / 2), my: Math.round(topY + 6) };
+  }
+  if (Math.abs(a.x - b.x) < 10 && b.y > a.y) {
+    x1 = a.x; y1 = a.y + a.h / 2; x2 = b.x; y2 = b.y - b.h / 2;
+    return { d: "M " + x1 + " " + y1 + " L " + x2 + " " + y2, mx: x1, my: Math.round((y1 + y2) / 2) };
   }
   if (!wide && e.kind === "coord-worker") {
-    x1 = a.x; y1 = a.y + a.h / 2;
-    x2 = b.x + b.w / 2; y2 = b.y;
-    return {
-      d: "M " + x1 + " " + y1 + " C " + x1 + " " + Math.round((y1 + y2) / 2) + ", " + Math.round(x2 + 28) + " " + y2 + ", " + x2 + " " + y2,
-      mx: Math.round((x1 + x2) / 2),
-      my: Math.round((y1 + y2) / 2),
-    };
+    x1 = a.x; y1 = a.y + a.h / 2; x2 = b.x + b.w / 2; y2 = b.y;
+    return { d: "M " + x1 + " " + y1 + " C " + x1 + " " + Math.round((y1 + y2) / 2) + ", " + Math.round(x2 + 28) + " " + y2 + ", " + x2 + " " + y2, mx: Math.round((x1 + x2) / 2), my: Math.round((y1 + y2) / 2) };
   }
   if (!wide && e.kind === "qa-ship") {
-    x1 = a.x; y1 = a.y + a.h / 2;
-    x2 = b.x; y2 = b.y - b.h / 2;
-    return {
-      d: "M " + x1 + " " + y1 + " L " + x2 + " " + y2,
-      mx: x1,
-      my: Math.round((y1 + y2) / 2),
-    };
+    x1 = a.x; y1 = a.y + a.h / 2; x2 = b.x; y2 = b.y - b.h / 2;
+    return { d: "M " + x1 + " " + y1 + " L " + x2 + " " + y2, mx: x1, my: Math.round((y1 + y2) / 2) };
   }
-  x1 = a.x + a.w / 2; y1 = a.y;
-  x2 = b.x - b.w / 2; y2 = b.y;
+  x1 = a.x + a.w / 2; y1 = a.y; x2 = b.x - b.w / 2; y2 = b.y;
   var dx = Math.max(20, Math.abs(x2 - x1) * 0.48);
-  cx1 = Math.round(x1 + dx); cy1 = y1;
-  cx2 = Math.round(x2 - dx); cy2 = y2;
-  return {
-    d: "M " + x1 + " " + y1 + " C " + cx1 + " " + cy1 + ", " + cx2 + " " + cy2 + ", " + x2 + " " + y2,
-    mx: Math.round((x1 + x2) / 2),
-    my: Math.round((y1 + y2) / 2),
-  };
+  return { d: "M " + x1 + " " + y1 + " C " + Math.round(x1 + dx) + " " + y1 + ", " + Math.round(x2 - dx) + " " + y2 + ", " + x2 + " " + y2, mx: Math.round((x1 + x2) / 2), my: Math.round((y1 + y2) / 2) };
 }
 
 function buildFleetModel(state, panelRect) {
@@ -5625,7 +6143,6 @@ function buildFleetModel(state, panelRect) {
   var bpNodes = (state.blueprint && Array.isArray(state.blueprint.nodes) && state.blueprint.nodes) || [];
   var previews = (state.previews && Array.isArray(state.previews.versions) && state.previews.versions) || [];
   var events = Array.isArray(state.events) ? state.events : [];
-
   var cw = clamp(Math.round(((panelRect && panelRect.w) || 396) - 44), 312, 2200);
   var wide = cw >= 620;
   var panelH = (panelRect && panelRect.h) || 760;
@@ -5633,50 +6150,42 @@ function buildFleetModel(state, panelRect) {
 
   var coordCur = cursorActiveForRole(cursors, function (c) { return /coordinator|主控/i.test(String(c.roleId || c.roleName || "")); });
   var qaCur = cursorActiveForRole(cursors, function (c) { return /qa|review|验收/i.test(String(c.roleId || c.roleName || "")); });
-  var workerCur = cursorActiveForRole(cursors, function (c) { return !/coordinator|主控|qa|review|验收/i.test(String(c.roleId || c.roleName || "")); });
+  var cbCur = cursorActiveForRole(cursors, function (c) { return /companion\.brain|随身主脑/i.test(String(c.roleId || c.roleName || "")); });
+  var workerCur = cursorActiveForRole(cursors, function (c) { return !/coordinator|主控|qa|review|验收|companion\.brain|随身主脑/i.test(String(c.roleId || c.roleName || "")); });
 
   var inProg = tickets.filter(function (t) { return columnOf(t) === "inProgress"; });
   var inRev = tickets.filter(function (t) { return columnOf(t) === "inReview"; });
   var doneList = tickets.filter(function (t) { return columnOf(t) === "done"; });
   var ordered = inProg.concat(inRev).concat(tickets.filter(function (t) { return columnOf(t) === "backlog"; })).concat(doneList);
-
   var rolesById = {};
   roles.forEach(function (r) { if (r && r.id) rolesById[r.id] = r; });
+  var hasCb = !!(rolesById["companion.brain"] || state.mobileCompanion);
 
   var midSpecs = [];
   if (ordered.length > 0) {
     ordered.slice(0, 5).forEach(function (t) {
-      var col = columnOf(t);
-      var role = rolesById[t.roleId];
-      var hasCur = !!liveCursorForTicket(state, t.ticketId);
-      var skipQa = Boolean(t.skipQa || (role && role.skipQa === true));
+      var col = columnOf(t), role = rolesById[t.roleId], fb = trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11);
       midSpecs.push({
         id: "tk-" + t.ticketId, ticketId: t.ticketId, roleKey: t.roleId || "worker.dev",
-        icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"),
-        label: t.ticketId, sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, t.roleId || "worker.dev", t.ticketId, trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11)) : trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11),
+        icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"), label: t.ticketId,
+        sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, t.roleId || "worker.dev", t.ticketId, fb) : fb,
         color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
-        active: col === "inProgress" || hasCur || !!state.fleetRehearsing,
-        rework: Number(t.reworkCount || 0) > 0, skipQa: skipQa, tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, t.roleId || "worker.dev", t.ticketId) : ""
+        active: col === "inProgress" || !!liveCursorForTicket(state, t.ticketId) || !!state.fleetRehearsing,
+        rework: Number(t.reworkCount || 0) > 0, skipQa: Boolean(t.skipQa || (role && role.skipQa === true)),
+        tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, t.roleId || "worker.dev", t.ticketId) : ""
       });
     });
   } else {
     var workerRoles = roles.filter(function (r) { return r && r.category === "worker"; });
     if (!workerRoles.length) {
-      workerRoles = [
-        { id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" },
-        { id: "worker.research", name: "科研分析", icon: "🔬", color: "#14c9c9" }
-      ];
-      if (state.mobileCompanion) {
-        workerRoles.push({ id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true });
-      }
+      workerRoles = [{ id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" }, { id: "worker.research", name: "科研分析", icon: "🔬", color: "#14c9c9" }];
+      if (state.mobileCompanion) workerRoles.push({ id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true });
     }
     workerRoles.slice(0, 5).forEach(function (r) {
       midSpecs.push({
         id: "role-" + r.id, roleKey: r.id, chatTarget: "@" + r.id, chatLabel: r.name || r.id,
-        icon: r.icon || "⚒️", label: r.name || r.id,
-        sub: modelTag(roleModels[r.id], subCap) || trimLabel(r.id, subCap),
-        color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff",
-        active: !!workerCur || !!state.fleetRehearsing, rework: false, skipQa: r.skipQa === true
+        icon: r.icon || "⚒️", label: r.name || r.id, sub: modelTag(roleModels[r.id], subCap) || trimLabel(r.id, subCap),
+        color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff", active: !!workerCur || !!state.fleetRehearsing, rework: false, skipQa: r.skipQa === true
       });
     });
   }
@@ -5686,107 +6195,109 @@ function buildFleetModel(state, panelRect) {
   var baseWideH = clamp(Math.round(panelH * 0.34), 220, 276);
   var ch = wide
     ? (midSpecs.length > 3 ? Math.max(baseWideH, 54 + midSpecs.length * 56) : baseWideH)
-    : Math.max(204, 102 + (midSpecs.length - 1) * 62 + 34);
+    : Math.max(204, (hasCb ? 132 : 102) + Math.max(0, midSpecs.length - 1) * (hasCb ? 52 : 62) + 34);
   var cy = Math.round(ch / 2);
   var padX = wide ? Math.max(18, Math.round(cw * 0.032)) : 10;
-  var lx = Math.round(padX + nw / 2);
-  var rx = Math.round(cw - padX - nw / 2);
+  var lx = Math.round(padX + nw / 2), rx = Math.round(cw - padX - nw / 2);
 
   var rc = state.remoteCommander || {};
   var mc = state.mobileCompanion && typeof state.mobileCompanion === "object" ? state.mobileCompanion : null;
   var mob = mc && mc.mobileDevice && typeof mc.mobileDevice === "object" ? mc.mobileDevice : null;
-  var humanSub = mob && mob.online
-    ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap)
-    : (mc ? (mc.lanListening ? "伴侣网关就绪" : "伴侣零件待连") : (rc.enabled ? "桥接在线" : "桌面指令"));
-  var human = {
-    id: "human", x: lx, y: wide ? cy : 32, w: nw, h: nh, icon: "📱", label: "人类/远控",
-    sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online))
-  };
-  var coord = {
-    id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator",
-    x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : 32, w: nw, h: nh, icon: "🧭", label: "主控编排",
-    sub: modelTag(roleModels.coordinator, subCap) || "Coordinator",
-    color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing)
-  };
-  var qa = {
-    id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox",
-    x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA",
-    sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")) : (modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票")),
-    color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : ""
-  };
-  var ship = {
-    id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入",
-    sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"),
-    color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing)
-  };
+  var humanSub = mob && mob.online ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap) : (mc ? (mc.lanListening ? "伴侣网关就绪" : "伴侣零件待连") : (rc.enabled ? "桥接在线" : "桌面指令"));
+  var human = { id: "human", x: lx, y: wide ? (hasCb ? Math.max(38, cy - 48) : cy) : (hasCb ? 28 : 32), w: nw, h: nh, icon: "📱", label: "人类/远控", sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online)) };
+  var coord = { id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : (hasCb ? 28 : 32), w: nw, h: nh, icon: "🧭", label: "主控编排", sub: modelTag(roleModels.coordinator, subCap) || "Coordinator", color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing) };
+  var qaFb = modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票");
+  var qa = { id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA", sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", qaFb) : qaFb, color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : "" };
+  var ship = { id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入", sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"), color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing) };
 
-  var nodes = [human, coord, qa, ship];
-  var workerNodes = [];
-  var count = midSpecs.length;
-  var maxSpan = Math.max(0, ch - 68);
-  var span = count > 1 ? Math.min(maxSpan, (count - 1) * 68) : 0;
-  var y0 = Math.round(cy - span / 2);
-  var stepY = count > 1 ? span / (count - 1) : 0;
+  var nodes = [human], companionBrain = null;
+  if (hasCb) {
+    var cbRole = rolesById["companion.brain"];
+    var cbFb = modelTag(roleModels["companion.brain"], subCap) || (mob && mob.online ? "随身协同在线" : "移动主脑待命");
+    companionBrain = {
+      id: "companion.brain", chatTarget: "@companion.brain", chatLabel: (cbRole && cbRole.name) || "随身主脑", roleKey: "companion.brain",
+      x: lx, y: wide ? Math.min(ch - 38, cy + 48) : 78, w: nw, h: nh, icon: (cbRole && cbRole.icon) || "📱", label: (cbRole && cbRole.name) || "随身主脑",
+      sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "companion.brain", "", cbFb) : cbFb,
+      color: (cbRole && cbRole.color) || "#0ea5e9", active: !!(cbCur || (mob && mob.online) || state.fleetRehearsing),
+      tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "companion.brain", "") : ""
+    };
+    nodes.push(companionBrain);
+  }
+  nodes.push(coord, qa, ship);
+
+  var workerNodes = [], count = midSpecs.length, maxSpan = Math.max(0, ch - 68), span = count > 1 ? Math.min(maxSpan, (count - 1) * 68) : 0, y0 = Math.round(cy - span / 2), stepY = count > 1 ? span / (count - 1) : 0;
   for (var i = 0; i < count; i += 1) {
     var ms = midSpecs[i];
-    var wn = {
-      id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa,
-      x: wide ? Math.round(cw * 0.635) : lx,
-      y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : (102 + i * 62),
-      w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone
-    };
-    nodes.push(wn);
-    workerNodes.push(wn);
+    var wn = { id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa, x: wide ? Math.round(cw * 0.635) : lx, y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : ((hasCb ? 132 : 102) + i * (hasCb ? 52 : 62)), w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone };
+    nodes.push(wn); workerNodes.push(wn);
   }
 
-  var edges = [
-    { id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }
-  ];
+  var edges = [{ id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }];
+  if (companionBrain) {
+    edges.push({ id: "e-h-cb", from: human, to: companionBrain, color: "#0ea5e9", active: !!companionBrain.active, tag: "" });
+    edges.push({ id: "e-cb-c", from: companionBrain, to: coord, color: "#0ea5e9", active: !!(companionBrain.active || coordCur), tag: wide ? "随身协同" : "" });
+  }
   for (var j = 0; j < workerNodes.length; j += 1) {
     var wnode = workerNodes[j];
     edges.push({ id: "e-cw-" + wnode.id, from: coord, to: wnode, kind: "coord-worker", color: "#3370ff", active: !!(wnode.active || coordCur), tag: wide && j === 0 ? "拆单派发" : "" });
-    if (wnode.skipQa) {
-      edges.push({ id: "e-ws-" + wnode.id, from: wnode, to: ship, kind: "worker-ship", color: wnode.color, active: !!(wnode.active || ship.active), tag: wide ? "免QA直结" : "" });
-    } else {
+    if (wnode.skipQa) edges.push({ id: "e-ws-" + wnode.id, from: wnode, to: ship, kind: "worker-ship", color: wnode.color, active: !!(wnode.active || ship.active), tag: wide ? "免QA直结" : "" });
+    else {
       edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
-      if (wnode.rework) {
-        edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
-      }
+      if (wnode.rework) edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
     }
   }
   edges.push({ id: "e-qs", from: qa, to: ship, kind: "qa-ship", color: "#10b981", active: !!(ship.active || qaCur), tag: wide ? "合入" : "" });
 
-  var activeWorkers = inProg.length + (workerCur ? 1 : 0);
-  var stages = [
-    { label: "① 蓝图", active: bpNodes.length > 0 || !!state.fleetRehearsing },
-    { label: "② 施工", active: inProg.length > 0 || !!workerCur || !!state.fleetRehearsing },
-    { label: "③ 核验", active: inRev.length > 0 || !!qaCur || !!state.fleetRehearsing },
-    { label: "④ 合入", active: doneList.length > 0 || previews.length > 0 },
-  ];
-  var syncArcs = typeof buildFleetSyncArcs === "function" ? buildFleetSyncArcs(state, nodes) : [];
   return {
-    cw: cw, ch: ch, wide: wide, nodes: nodes, edges: edges, syncArcs: syncArcs, stages: stages,
+    cw: cw, ch: ch, wide: wide, nodes: nodes, edges: edges,
+    syncArcs: typeof buildFleetSyncArcs === "function" ? buildFleetSyncArcs(state, nodes) : [],
+    stages: [
+      { label: "① 蓝图", active: bpNodes.length > 0 || !!state.fleetRehearsing },
+      { label: "② 施工", active: inProg.length > 0 || !!workerCur || !!state.fleetRehearsing },
+      { label: "③ 核验", active: inRev.length > 0 || !!qaCur || !!state.fleetRehearsing },
+      { label: "④ 合入", active: doneList.length > 0 || previews.length > 0 },
+    ],
     kpis: [
       { val: String(Math.max(roles.length, 3)), lbl: "在岗角色", color: "#38bdf8" },
-      { val: String(activeWorkers), lbl: "并行工位", color: "#a78bfa" },
+      { val: String(inProg.length + (workerCur ? 1 : 0)), lbl: "并行工位", color: "#a78bfa" },
       { val: doneList.length + "/" + tickets.length, lbl: "工单闭环", color: "#34d399" },
       { val: String(events.length), lbl: "通信脉冲", color: "#fbbf24" },
     ],
   };
 }
 
+/* Responsive 1:1 SVG Star-Map renderer, Chinese live status, clipped node labels, and mini bar (ES5). */
+function fleetCanvasStatus(state) {
+  var aprs = state && Array.isArray(state.pendingApprovals) ? state.pendingApprovals : [];
+  if (aprs.length > 0) return "⏳ 等待人工确认";
+  var map = (state && state.sessionActivity && typeof state.sessionActivity === "object") ? state.sessionActivity : {};
+  var keys = Object.keys(map), hasIdle = false;
+  for (var i = 0; i < keys.length; i += 1) {
+    var act = map[keys[i]];
+    if (!act) continue;
+    if (act.turnState === "awaiting_approval") return "⏳ 等待人工确认";
+    if (act.turnState === "idle_unsubmitted") hasIdle = true;
+  }
+  if (hasIdle) return "⏸️ 存在停摆待续跑";
+  return (state && state.fleetRehearsing) ? "✨ 协同演练中" : "🟢 实时协同在线";
+}
+
 function renderFleetSvg(model) {
-  var titleSize = model.wide ? "12" : "10.5";
-  var subSize = model.wide ? "10" : "9";
+  var titleSize = model.wide ? "12" : "10.5", subSize = model.wide ? "10" : "9";
   return h("svg", {
-    viewBox: "0 0 " + model.cw + " " + model.ch,
-    width: model.cw, height: model.ch,
-    style: { width: "100%", height: model.ch + "px" },
-    className: "wb-fleet-svg", "data-dsh-fleet-svg": "true",
+    viewBox: "0 0 " + model.cw + " " + model.ch, width: model.cw, height: model.ch,
+    style: { width: "100%", height: model.ch + "px" }, className: "wb-fleet-svg", "data-dsh-fleet-svg": "true",
   },
+  h("defs", null, model.nodes.map(function (n, idx) {
+    var nx = Math.round(n.x - n.w / 2), ny = Math.round(n.y - n.h / 2), clickable = !!(n.ticketId || n.chatTarget);
+    var titleW = Math.max(24, n.w - (clickable ? (model.wide ? 66 : 28) : 14));
+    return [
+      h("clipPath", { key: "ct-" + idx, id: "wb-fn-t-" + idx }, h("rect", { x: nx + 6, y: ny, width: titleW, height: n.h })),
+      h("clipPath", { key: "cs-" + idx, id: "wb-fn-s-" + idx }, h("rect", { x: nx + 6, y: ny, width: Math.max(20, n.w - 14), height: n.h })),
+    ];
+  })),
   model.edges.map(function (e) {
-    var geom = edgePathAndMid(e, model.wide);
-    var cls = e.rework ? "wb-fleet-edge-rework" : (e.active ? "wb-fleet-edge-active" : "wb-fleet-edge-idle");
+    var geom = edgePathAndMid(e, model.wide), cls = e.rework ? "wb-fleet-edge-rework" : (e.active ? "wb-fleet-edge-active" : "wb-fleet-edge-idle");
     return h("g", { key: e.id },
       h("path", { d: geom.d, className: cls, style: e.active ? { stroke: e.color } : undefined }),
       e.active ? h("circle", { r: "3.2", fill: "#fff", style: { filter: "drop-shadow(0 0 4px " + e.color + ")" } },
@@ -5801,41 +6312,33 @@ function renderFleetSvg(model) {
       arc.label ? h("text", { x: arc.mx, y: arc.my - 4, textAnchor: "middle", fill: arc.color, className: "wb-fleet-arc-lbl" }, arc.label) : null);
   }),
   typeof renderFleetBeamPulses === "function" ? renderFleetBeamPulses(model) : null,
-  model.nodes.map(function (n) {
-    var nx = Math.round(n.x - n.w / 2);
-    var ny = Math.round(n.y - n.h / 2);
-    var clickable = !!(n.ticketId || n.chatTarget);
+  model.nodes.map(function (n, idx) {
+    var nx = Math.round(n.x - n.w / 2), ny = Math.round(n.y - n.h / 2), clickable = !!(n.ticketId || n.chatTarget);
     var strokeColor = n.tone === "warn" ? C.warn : (n.active ? n.color : "rgba(148,163,184,.35)");
+    var dispLabel = trimLabel(n.label, model.wide ? (clickable ? 7 : 10) : (clickable ? 6 : 8));
     return h("g", {
-      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id, "data-telemetry-tone": n.tone || "",
-      "data-clickable": clickable ? "true" : "false",
+      key: n.id, className: "wb-fleet-node", "data-fleet-node": n.id, "data-telemetry-tone": n.tone || "", "data-clickable": clickable ? "true" : "false",
       onClick: clickable ? function () { if (typeof openFleetNodeChat === "function") openFleetNodeChat(n); else if (n.ticketId) openMiniTicket(n.ticketId, "chat"); } : undefined,
     },
     clickable ? h("title", null, "点击打开「" + n.label + "」💬 双向对话") : null,
-    (n.active || n.tone === "warn") ? h("rect", {
-      x: nx - 3, y: ny - 3, width: n.w + 6, height: n.h + 6, rx: 11,
-      fill: "none", stroke: n.tone === "warn" ? C.warn : n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura",
-    }) : null,
-    h("rect", {
-      x: nx, y: ny, width: n.w, height: n.h, rx: 9, className: "wb-fleet-node-box",
-      fill: "#111c33", stroke: strokeColor, strokeWidth: (n.active || n.tone === "warn") ? "1.5" : "1",
-    }),
+    (n.active || n.tone === "warn") ? h("rect", { x: nx - 3, y: ny - 3, width: n.w + 6, height: n.h + 6, rx: 11, fill: "none", stroke: n.tone === "warn" ? C.warn : n.color, strokeWidth: "1.4", className: "wb-fleet-node-aura" }) : null,
+    h("rect", { x: nx, y: ny, width: n.w, height: n.h, rx: 9, className: "wb-fleet-node-box", fill: "#111c33", stroke: strokeColor, strokeWidth: (n.active || n.tone === "warn") ? "1.5" : "1" }),
     h("rect", { x: nx, y: ny + 6, width: 3, height: n.h - 12, rx: 1.5, fill: n.tone === "warn" ? C.warn : n.color }),
-    h("text", { x: nx + 11, y: ny + (model.wide ? 21 : 18), fill: "#f8fafc", fontSize: titleSize, fontWeight: "700" }, n.icon + " " + n.label),
+    h("g", { clipPath: "url(#wb-fn-t-" + idx + ")" },
+      h("text", { x: nx + 11, y: ny + (model.wide ? 21 : 18), fill: "#f8fafc", fontSize: titleSize, fontWeight: "700" }, n.icon + " " + dispLabel)),
     clickable ? h("text", { x: nx + n.w - 7, y: ny + (model.wide ? 17 : 15), textAnchor: "end", fill: "#93c5fd", fontSize: "8.5", className: "wb-fleet-node-hint" }, model.wide ? "💬 点击对话" : "💬") : null,
-    h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: n.tone === "warn" ? "#fbbf24" : "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || ""));
+    h("g", { clipPath: "url(#wb-fn-s-" + idx + ")" },
+      h("text", { x: nx + 11, y: ny + (model.wide ? 38 : 33), fill: n.tone === "warn" ? "#fbbf24" : "#94a3b8", fontSize: subSize, fontFamily: "ui-monospace,Consolas,monospace" }, n.sub || "")));
   }));
 }
 
 function fleetMiniBar(state) {
-  var cursors = activeCursors(state);
-  var tickets = collectTickets(state);
+  var cursors = activeCursors(state), tickets = collectTickets(state);
   var busy = cursors.length > 0 || tickets.some(function (t) { return columnOf(t) === "inProgress" || columnOf(t) === "inReview"; }) || !!state.fleetRehearsing;
-  var badgeText = cursors.length ? (cursors.length + " 光标协同中") : (busy ? "编队流转中" : "编队待命");
   return h("div", { className: "wb-fleet-mini", "data-dsh-fleet-mini": "true" },
     h("div", { className: "wb-fleet-mini-left" },
       h("span", { className: "wb-fleet-live-dot", style: { background: busy ? "#34d399" : "#38bdf8" } }),
-      h("span", null, badgeText),
+      h("span", null, cursors.length ? (cursors.length + " 光标协同中") : (busy ? "编队流转中" : "编队待命")),
       h("svg", { viewBox: "0 0 138 20", className: "wb-fleet-mini-svg", "aria-hidden": "true" },
         h("path", { d: "M 10 10 L 128 10", stroke: "rgba(148,163,184,.32)", strokeWidth: "1.6", fill: "none" }),
         busy ? h("path", { d: "M 10 10 L 128 10", className: "wb-fleet-edge-active", stroke: "#38bdf8", fill: "none" }) : null,
@@ -5850,19 +6353,16 @@ function fleetMiniBar(state) {
 }
 
 function fleetStreamBody(state, panelRect) {
-  var isGraph = state.fleetView !== "log";
-  var model = buildFleetModel(state, panelRect);
+  var isGraph = state.fleetView !== "log", model = buildFleetModel(state, panelRect);
   return h("div", { className: "wb-fleet-wrap", "data-cursor-anchor": "events" },
+    typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-fleet-toolbar" },
       h("div", { className: "wb-tabs" },
         tabBtn("🕸️ 编队星图", isGraph, function () { store.set({ fleetView: "graph" }); }),
         tabBtn("⚡ 纯日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
       h("div", { className: "wb-row", style: { gap: 6, alignItems: "center" } },
         typeof offpeakFleetBadge === "function" ? offpeakFleetBadge(state) : null,
-        h("button", {
-          type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true",
-          onClick: runFleetDemo,
-        }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转"))),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true", onClick: runFleetDemo }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转"))),
     isGraph ? h("div", { className: "wb-fleet-kpis" }, model.kpis.map(function (k) {
       return h("div", { key: k.lbl, className: "wb-fleet-kpi" },
         h("span", { className: "wb-fleet-kpi-val", style: { color: k.color } }, k.val),
@@ -5870,13 +6370,11 @@ function fleetStreamBody(state, panelRect) {
     })) : null,
     isGraph ? h("div", { className: "wb-fleet-canvas" },
       h("div", { className: "wb-fleet-canvas-head" },
-        h("span", null, "AGENT FORMATION TOPOLOGY"),
-        h("span", { className: "wb-fleet-live-pill" }, h("i", { className: "wb-fleet-live-dot" }), state.fleetRehearsing ? "LIVE CHOREOGRAPHY" : "TELEMETRY READY")),
+        h("span", null, "多角色协作星图"),
+        h("span", { className: "wb-fleet-live-pill" }, h("i", { className: "wb-fleet-live-dot" }), fleetCanvasStatus(state))),
       renderFleetSvg(model), typeof renderStarMapRecycleBar === "function" ? renderStarMapRecycleBar(state) : null) : null,
     isGraph ? h("div", { className: "wb-fleet-stages" }, model.stages.map(function (s) {
-      return h("div", { key: s.label, className: "wb-fleet-stage", "data-active": s.active ? "true" : "false" },
-        h("i", { className: "wb-fleet-stage-dot" }),
-        h("span", null, s.label));
+      return h("div", { key: s.label, className: "wb-fleet-stage", "data-active": s.active ? "true" : "false" }, h("i", { className: "wb-fleet-stage-dot" }), h("span", null, s.label));
     })) : null,
     state.events.length
       ? h("div", { className: "wb-signal-list" }, state.events.slice(0, 40).map(function (ev, i) {
@@ -5911,7 +6409,7 @@ function nextPanelZ(panels, curZTop) {
   return { panels: compressed.panels, z: Math.min(Z_PANEL_MAX, compressed.zTop + 1) };
 }
 function shortPanelTitle(spec) {
-  var map = { "prototype-preview": "沙盘", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "workbench.settings": "设置" };
+  var map = { "prototype-preview": "沙盘", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "workbench.settings": "设置", "remote-commander": "远控", "client-bridge": "触手" };
   return (spec && map[spec.id]) || (spec && spec.title) || "";
 }
 function panelCursorColor(state, id) {
@@ -6044,7 +6542,7 @@ function panelFrame(state, id, maxZ) {
       type: "button", className: "wb-icon-btn", "data-dsh-redock": id,
       title: "归位到右侧停靠坞",
       onClick: function () { redockPanel(id); },
-    }, "⇥") : null),
+    }, "◨") : null),
     h("button", {
       type: "button", className: "wb-icon-btn", "data-dsh-maximize": id,
       "data-maximized": panel.maximized ? "true" : "false",
@@ -6121,7 +6619,7 @@ function runFleetDemo() {
     pushDemoCursor("coordinator", "主控编排", "coordinator", tbAnchor,
       "正在向隔离工位派发工单切片", "intent", { ticketId: firstTicket || null, click: true });
     pushDemoCursor("worker.dev", "执行代理", "worker.dev", tbAnchor,
-      "正在独立 worktree 并发施工", "execution", { ticketId: firstTicket || null, nodeId: firstNode || null });
+      "正在独立工作隔间并发施工", "execution", { ticketId: firstTicket || null, nodeId: firstNode || null });
   });
   arm(2650, function () {
     var qaAnchor = hasPreview ? "preview" : (firstTicket ? ("ticket:" + firstTicket) : "panel:activity-stream");
@@ -6705,6 +7203,7 @@ function resolveFleetSyncNode(token, nodes, ticketHint) {
   }
   if (/coordinator|主控/.test(raw)) return nodes.filter(function (x) { return x.id === "coord"; })[0] || null;
   if (/qa|黑盒|review/.test(raw)) return nodes.filter(function (x) { return x.id === "qa"; })[0] || null;
+  if (/companion\.brain|随身主脑/.test(raw)) return nodes.filter(function (x) { return x.id === "companion.brain"; })[0] || null;
   if (/human|user|ui|人类/.test(raw)) return nodes.filter(function (x) { return x.id === "human"; })[0] || null;
   if (ticketHint) {
     var th = String(ticketHint).toLowerCase();
@@ -6783,6 +7282,9 @@ function disposeRuntime() {
   try { if (typeof clearCursorTrails === "function") clearCursorTrails(); } catch (e) {}
   try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
   try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+  try { if (typeof resetHostMainPush === "function") resetHostMainPush(); } catch (e) {}
+  try { if (typeof clearDirPickerTimers === "function") clearDirPickerTimers(); } catch (e) {}
+  try { if (typeof clearSwitchSessionRetry === "function") clearSwitchSessionRetry(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -6826,6 +7328,7 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
   attachRuntimeListeners();
   connectEvents();
   loadState();
+  loadParts();
   syncReloadTicker(store.get().reloadStatus);
   notifyLive();
   return true;
@@ -6836,13 +7339,22 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
+    loadParts();
+    if (typeof installWebDirPicker === "function") installWebDirPicker(typeof hostCtx !== "undefined" ? hostCtx : null);
     return function () {
       try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
       try { disconnectEvents(); } catch (e) {}
       try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
       try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+      try { if (typeof resetHostMainPush === "function") resetHostMainPush(); } catch (e) {}
+      try { if (typeof clearDirPickerTimers === "function") clearDirPickerTimers(); } catch (e) {}
+      try { if (typeof clearSwitchSessionRetry === "function") clearSwitchSessionRetry(); } catch (e) {}
     };
   }, []);
+  useEffect(function () {
+    if (typeof applyHostMainPush === "function") applyHostMainPush(state);
+    if (typeof installWebDirPicker === "function") installWebDirPicker(typeof hostCtx !== "undefined" ? hostCtx : null);
+  });
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
   var anchorPos = state.capsulePos ? resolveCapsulePos(state.capsulePos) : null;
@@ -6858,6 +7370,7 @@ function Overlay() {
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
   typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
+  typeof renderPendingApprovalsStrip === "function" ? renderPendingApprovalsStrip(state) : null,
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
@@ -7239,7 +7752,7 @@ module.exports = {
     undockPanel: undockPanel, redockPanel: redockPanel,
     buildFleetModel: buildFleetModel, fleetStreamBody: fleetStreamBody, fleetMiniBar: fleetMiniBar,
     openRoleChat: openRoleChat, closeRoleChat: closeRoleChat, openRoleChatForCursor: openRoleChatForCursor,
-    openFleetNodeChat: openFleetNodeChat, sendDialogueMessage: sendDialogueMessage,
+    openFleetNodeChat: openFleetNodeChat, openMiniTicket: openMiniTicket, sendDialogueMessage: sendDialogueMessage,
     fetchRoleDialogue: fetchRoleDialogue, collectDialogueMessages: collectDialogueMessages,
     buildFleetSyncArcs: buildFleetSyncArcs,
     runFleetDemo: runFleetDemo, stopFleetDemo: stopFleetDemo, neuralLinksSvg: neuralLinksSvg,
@@ -7262,6 +7775,12 @@ module.exports = {
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
     loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
+    applyHostMainPush: applyHostMainPush, resetHostMainPush: resetHostMainPush,
+    renderPendingApprovalsBanner: renderPendingApprovalsBanner, renderPendingApprovalsStrip: renderPendingApprovalsStrip,
+    openWorkbenchDirPickerModal: openWorkbenchDirPickerModal, installWebDirPicker: installWebDirPicker,
+    isWebDirPickerMode: isWebDirPickerMode, switchHostSession: switchHostSession,
+    reincarnateCoordinator: reincarnateCoordinator, humanizeCompanionError: humanizeCompanionError,
+    humanizeToolName: humanizeToolName,
   },
 };
 return module.exports;

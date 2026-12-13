@@ -4,6 +4,7 @@ import type { AgentRuntimeDriver, WorkbenchChassis } from "../../core/contracts.
 import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
 import type { RemoteReplyTracker } from "./reply-tracker.ts";
+import { collectDiscoverableWorkspaces, collectPendingApprovals } from "./dialogue-proxy.ts";
 import { isWorkspacePaused, maskToken, type RemoteConfigStore } from "./store.ts";
 import type { BoardStatusSnapshot, DshImLike, OpenQuestionSummary, RemotePublicState } from "./types.ts";
 
@@ -178,7 +179,9 @@ export async function readJsonBody(req: ReqLike, maxBytes = 2 * 1024 * 1024): Pr
   return parsed as Record<string, unknown>;
 }
 
-export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: string): BoardStatusSnapshot {
+export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: string): BoardStatusSnapshot & {
+  activeTickets: Array<{ ticketId: string; title: string; roleId: string; status: string }>;
+} {
   const contributions = chassis.getStateContributions?.() ?? {};
   let rawTickets: Record<string, unknown> = {};
   let rawQuestions: unknown = [];
@@ -213,6 +216,23 @@ export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: strin
         .filter((q) => q.questionId && q.question)
     : [];
 
+  const toActiveTicket = (raw: unknown, status: string) => {
+    if (!raw || typeof raw !== "object") return null;
+    const rec = raw as Record<string, unknown>;
+    const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
+    if (!ticketId) return null;
+    return {
+      ticketId,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : ticketId,
+      roleId: typeof rec.roleId === "string" && rec.roleId.trim() ? rec.roleId.trim() : "worker.dev",
+      status,
+    };
+  };
+  const activeTickets = [
+    ...inProgressList.map((t) => toActiveTicket(t, "inProgress")),
+    ...inReviewList.map((t) => toActiveTicket(t, "inReview")),
+  ].filter((t): t is { ticketId: string; title: string; roleId: string; status: string } => Boolean(t));
+
   return {
     inProgress: typeof counts.inProgress === "number" ? counts.inProgress : inProgressList.length,
     inReview: typeof counts.inReview === "number" ? counts.inReview : inReviewList.length,
@@ -222,22 +242,35 @@ export function readBoardSnapshot(chassis: WorkbenchChassis, workspaceDir: strin
     paused: isWorkspacePaused(workspaceDir),
     busyWorkers,
     questions,
+    activeTickets,
     workspaceName: basename(workspaceDir) || workspaceDir,
   };
 }
 
-export function buildPublicState(deps: RouterDeps): RemotePublicState & { lanMobileUiUrl: string } {
+export function buildPublicState(deps: RouterDeps): RemotePublicState & {
+  lanMobileUiUrl: string;
+  workspaceDir: string;
+  workspaces: ReturnType<typeof collectDiscoverableWorkspaces>;
+  board: ReturnType<typeof readBoardSnapshot>;
+  previews?: unknown;
+  pendingApprovals: ReturnType<typeof collectPendingApprovals>;
+} {
   const cfg = deps.store.getConfig();
   const apiBase = (deps.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const im = deps.getDshIm?.();
   const allEvents = deps.chassis.timeline?.readAll?.() ?? [];
   const latestSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
   let mobileSlice: Record<string, unknown> = {};
+  let previews: unknown;
+  const contributions = deps.chassis.getStateContributions?.() ?? {};
   try {
-    const contrib = deps.chassis.getStateContributions?.()?.mobileCompanion;
+    const contrib = contributions.mobileCompanion;
     const raw = typeof contrib === "function" ? contrib() : undefined;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) mobileSlice = raw as Record<string, unknown>;
   } catch { /* isolate companion slice */ }
+  try {
+    if (typeof contributions.previews === "function") previews = contributions.previews();
+  } catch { /* isolate previews slice */ }
   const candidateUrls = Array.isArray(mobileSlice.candidateUrls) ? mobileSlice.candidateUrls : [];
   const primaryLanRemote = mobileSlice.lanListening === true && typeof candidateUrls[0] === "string"
     ? candidateUrls[0].replace(/\/+$/, "")
@@ -246,6 +279,11 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState & { lanMob
     contractVersion: 2,
     enabled: cfg.enabled,
     paused: isWorkspacePaused(deps.workspaceDir),
+    workspaceDir: deps.workspaceDir,
+    workspaces: collectDiscoverableWorkspaces(deps.workspaceDir),
+    board: readBoardSnapshot(deps.chassis, deps.workspaceDir),
+    ...(previews !== undefined ? { previews } : {}),
+    pendingApprovals: collectPendingApprovals(deps.workspaceDir),
     imAvailable: Boolean(im && (typeof im.send === "function" || typeof im.listBots === "function")),
     targets: cfg.targets,
     webhookUrl: cfg.webhookUrl,

@@ -2,10 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMobileApprovalRequest, listPendingMobileApprovals, resolveMobileApproval } from "../core/remote-approval.ts";
 import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
 import { apply, createBootloader } from "./index.js";
 import { cursorAnchorFor, cursorEventFor, cursorIntentFor } from "./host-bridge.js";
-import { createDshSessionRuntime, resolveWorkbenchHome, toDshParameters } from "./host-config.js";
+import { createDshSessionRuntime, persistRuntimeEndpoint, removeRuntimeEndpoint, resolveWorkbenchHome, toDshParameters } from "./host-config.js";
 
 const tempDirs: string[] = [];
 const makeTemp = () => {
@@ -15,6 +16,15 @@ const makeTemp = () => {
 };
 
 afterEach(() => {
+  const mirror = (globalThis as Record<symbol, Map<string, { resolve?: (d: string) => void }> | undefined>)[
+    Symbol.for("dsh-workbench-v2.remote-approvals")
+  ];
+  if (mirror instanceof Map) {
+    for (const item of [...mirror.values()]) {
+      try { item?.resolve?.("rejected"); } catch { /* ignore */ }
+    }
+    mirror.clear();
+  }
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -70,7 +80,12 @@ describe("loader host integration", () => {
             getRoles: () => [],
           }),
           listParts: () => [],
-          resolveRoleForSession: (sid) => sid === "w-1" ? { id: "worker.dev", category: "worker" } : undefined,
+          resolveRoleForSession: (sid) =>
+            sid === "w-1"
+              ? { id: "worker.dev", category: "worker" }
+              : sid === "c-1"
+                ? { id: "coordinator", category: "coordinator" }
+                : undefined,
           attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, {
             getState: handlers.getState,
             handleSurface: handlers.handleSurface,
@@ -117,6 +132,7 @@ describe("loader host integration", () => {
     const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
     const routes = new Map<string, (req: unknown, res: unknown) => Promise<void>>();
     const agentW1 = { session: { id: "w-1", cwd: join(wsDir, ".worktrees", "slot-1") } };
+    const agentC1 = { session: { id: "c-1", cwd: wsDir } };
     const approvalRequests: unknown[] = [];
 
     const loader = apply(
@@ -152,10 +168,10 @@ describe("loader host integration", () => {
                 },
               };
             }
-            if (name === "agents") return { list: () => [agentW1] };
+            if (name === "agents") return { list: () => [agentW1, agentC1] };
             if (name === "approval") {
               return {
-                approvalStateOf: (s: { id: string }) => ({ turnOpen: s.id === "w-1", policy: "on-request" }),
+                approvalStateOf: (s: { id: string }) => ({ turnOpen: s.id === "w-1" || s.id === "c-1", policy: "on-request" }),
                 request: async (req: unknown) => { approvalRequests.push(req); return "allowed-once"; },
               };
             }
@@ -187,11 +203,24 @@ describe("loader host integration", () => {
     expect(String(blocks[0].text)).toContain("imagesMeta");
     expect(blocks[1]).toEqual({ type: "image", attachment: { id: "att-1", mediaType: "image/png" } });
 
-    // 2. pre-execute forwards roleCategory, workspaceDir, requestApproval preferring exec.agent (maps allowed-once -> approved)
-    const preDecision = await handlers.get("tools/pre-execute")!({ agent: agentW1, tool: { name: "bash" }, args: { cmd: "x" } }, () => "allowed");
+    // 2. pre-execute forwards roleCategory, workspaceDir, requestApproval preferring exec.agent for coordinator (maps allowed-once -> approved)
+    const preDecision = await handlers.get("tools/pre-execute")!({ agent: agentC1, tool: { name: "bash" }, args: { cmd: "x" } }, () => "allowed");
     expect(preDecision).toBe("allowed");
-    expect(checkCalls[0].guardCtx).toMatchObject({ roleCategory: "worker", workspaceDir: wsDir });
+    expect(checkCalls[0].guardCtx).toMatchObject({ roleCategory: "coordinator", workspaceDir: wsDir });
     expect(approvalRequests).toHaveLength(1);
+
+    // 2a. worker.dev child-session approval bridges to remote-approvals instead of calling hidden approval.request
+    const workerPrePromise = handlers.get("tools/pre-execute")!({ agent: agentW1, tool: { name: "bash" }, args: { cmd: "x" } }, () => "allowed-worker");
+    await new Promise((r) => setTimeout(r, 15));
+    expect(approvalRequests).toHaveLength(1);
+    const mirror = (globalThis as Record<symbol, Map<string, { approvalId: string; sessionId: string; resolve: (d: string) => void }>>)[
+      Symbol.for("dsh-workbench-v2.remote-approvals")
+    ];
+    expect(mirror.size).toBe(1);
+    const pendingItem = [...mirror.values()][0];
+    expect(pendingItem.sessionId).toBe("w-1");
+    pendingItem.resolve("approved");
+    expect(await workerPrePromise).toBe("allowed-worker");
 
     // 2b. pendingSpawns matches by exact cwd, never stealing a human's manually opened chat
     const humanChat = { session: { id: "human-chat-1", cwd: wsDir } };
@@ -992,5 +1021,314 @@ describe("toDshParameters manifest contract", () => {
     expect(del).toEqual({ ok: true, removedDirs: 1 });
     expect(existsSync(sessDir)).toBe(false);
     expect(calls).toEqual(["rename:s-del-1:📱 ShellMind 随身大脑", "cancel:s-del-1", "archive:s-del-1"]);
+  });
+
+  it("bridges child approval/request waterfall, updates start-before-check activity, and projects awaiting_approval", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    (globalThis as Record<string, unknown>).__wbTestBridgeEvents = [];
+
+    writeFileSync(
+      join(distDir, "releases", "k-apr.mjs"),
+      `export async function bootKernel(opts) {
+        globalThis.__wbTestAprOpts = opts;
+        const listeners = new Map();
+        const chassis = {
+          getTools: () => [{ name: "wb_ticket", roles: ["coordinator", "worker", "qa"], parameters: {} }],
+          getRoles: () => [],
+          timeline: { append: (ev) => { globalThis.__wbTestBridgeEvents.push({ kind: "timeline", ...ev }); return { id: "t1", seq: 1, ...ev }; } },
+          on: (ev, fn) => {
+            if (!listeners.has(ev)) listeners.set(ev, new Set());
+            listeners.get(ev).add(fn);
+            return () => listeners.get(ev)?.delete(fn);
+          },
+          emit: (ev, p) => {
+            globalThis.__wbTestBridgeEvents.push({ kind: "emit", ev, p });
+            for (const fn of listeners.get(ev) || []) fn(p);
+          },
+        };
+        return {
+          getChassis: () => chassis,
+          listParts: () => [],
+          resolveRoleForSession: (sid) => sid === "w-apr" ? { id: "worker.dev", name: "开发", category: "worker" } : sid === "c-apr" ? { id: "coordinator", name: "主控", category: "coordinator" } : undefined,
+          getOrchestrator: () => ({ snapshot: () => ({ sessions: { "w-apr": { activeTicketId: "T-0077" } } }) }),
+          recordToolActivity: (kind, payload) => { globalThis.__wbTestBridgeEvents.push({ kind: "act:" + kind, ...payload }); return payload; },
+          buildPreExecuteCursor: (input) => ({ activity: { at: input.at, tool: input.toolName, phase: "start", summary: "run " + input.toolName }, cursor: null }),
+          async checkToolCall(_sid, toolName) {
+            globalThis.__wbTestBridgeEvents.push({ kind: "checkToolCall", toolName });
+            if (toolName === "blocked_tool") return { allow: false, reason: "denied by guard" };
+            return { allow: true };
+          },
+          async handleTool(name, args) {
+            globalThis.__wbTestBridgeEvents.push({ kind: "tool:" + name, args });
+            if (name === "wb_ticket" && args.action === "open_question") return { questionId: "Q-linked-1" };
+            return { ok: true };
+          },
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-apr.mjs", prev: null }));
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const typertEvents: Array<Record<string, unknown>> = [];
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { handlers.set(ev, fn); },
+        root: {
+          get: (name: string) => {
+            if (name === "tools") return { register: () => {} };
+            if (name === "typertGateway") return { getPendingRemoteEvents: () => typertEvents };
+            return null;
+          },
+        },
+      },
+      { distDir, homeDir, workspaceDir: wsDir, configPath: join(homeDir, "config.json"), defineTool: (d: unknown) => d },
+    );
+
+    try {
+      await loader.start();
+      const events = (globalThis as Record<string, unknown>).__wbTestBridgeEvents as Array<Record<string, unknown>>;
+
+      // 1. start activity happens BEFORE checkToolCall, and deny immediately records end(ok:false)
+      await expect(
+        handlers.get("tools/pre-execute")!({ agent: { session: { id: "w-apr" } }, tool: { name: "blocked_tool" }, args: {} }, () => "ok"),
+      ).rejects.toThrow("denied by guard");
+      const startIdx = events.findIndex((e) => e.kind === "act:start");
+      const checkIdx = events.findIndex((e) => e.kind === "checkToolCall");
+      const endIdx = events.findIndex((e) => e.kind === "act:end");
+      expect(startIdx).toBeGreaterThanOrEqual(0);
+      expect(checkIdx).toBeGreaterThan(startIdx);
+      expect(endIdx).toBeGreaterThan(checkIdx);
+      expect(events[endIdx]).toMatchObject({ ok: false, summary: "已拦截 blocked_tool" });
+
+      // 2. native approval/request for worker bridges to remote-approvals + linked question without calling next()
+      let nextCalled = 0;
+      const aprPromise = handlers.get("approval/request")!(
+        { agent: { session: { id: "w-apr" } }, toolName: "pwsh", reason: "confirm command" },
+        () => { nextCalled += 1; return "next-result"; },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(nextCalled).toBe(0);
+      const aprOpts = (globalThis as Record<string, unknown>).__wbTestAprOpts as {
+        getHostSessionTurnState: (sid: string) => string;
+      };
+      expect(aprOpts.getHostSessionTurnState("w-apr")).toBe("awaiting_approval");
+      const pending = listPendingMobileApprovals(wsDir);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ sessionId: "w-apr", roleId: "worker.dev", ticketId: "T-0077", toolName: "pwsh" });
+      resolveMobileApproval(pending[0].approvalId, "approved");
+      expect(await aprPromise).toBe("allowed-once");
+      expect(events.some((e) => e.kind === "tool:wb_ticket" && (e.args as Record<string, unknown>)?.action === "resolve_question")).toBe(true);
+
+      // 3. coordinator approval/request passes straight through to next()
+      const coordOut = await handlers.get("approval/request")!(
+        { agent: { session: { id: "c-apr" } }, toolName: "pwsh", reason: "coord" },
+        () => { nextCalled += 1; return "coord-next"; },
+      );
+      expect(coordOut).toBe("coord-next");
+      expect(nextCalled).toBe(1);
+
+      // 4. typertGateway pending user-questions/request also projects awaiting_approval
+      typertEvents.push({ sessionId: "c-apr", type: "user-questions/request" });
+      expect(aprOpts.getHostSessionTurnState("c-apr")).toBe("awaiting_approval");
+
+      // 5. mobile approval timeout defaults to 5 min and resolves cleanly
+      const reqDefault = createMobileApprovalRequest({ sessionId: "w-to", toolName: "pwsh", reason: "bg", roleId: "worker.dev", workspaceDir: wsDir });
+      const listedDefault = listPendingMobileApprovals(wsDir).find((x) => x.approvalId === reqDefault.approvalId)!;
+      expect(Date.parse(listedDefault.expiresAt) - Date.parse(listedDefault.createdAt)).toBe(5 * 60_000);
+      resolveMobileApproval(reqDefault.approvalId, "rejected");
+      expect(await reqDefault.promise).toBe("rejected");
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestBridgeEvents;
+      delete (globalThis as Record<string, unknown>).__wbTestAprOpts;
+      await loader.stop();
+    }
+  });
+
+  it("handles /fs-dirs, modelCatalog filtering, rejectedModels, coordinator workspaceId binding & reincarnate ordering, and multi-instance endpoints", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const subDir = join(wsDir, "existing-sub");
+    const homeDir = makeTemp();
+    mkdirSync(subDir, { recursive: true });
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    (globalThis as Record<string, unknown>).__wbTestMountBridge = mountWebServerBridge;
+
+    const eventsOrder: string[] = [];
+    const attachedSessions: Array<{ wsId: string; sid: string }> = [];
+    const createCalls: Array<Record<string, unknown>> = [];
+
+    writeFileSync(
+      join(distDir, "releases", "k-web.mjs"),
+      `export async function bootKernel() {
+        const orch = {
+          snapshot: () => ({ hostSessionId: null, hostAttached: false, sessions: {} }),
+          ensure: async ({ sessionId }) => ({ ok: true, sessionId, recoverySummary: "有 1 张工单" }),
+        };
+        return {
+          getChassis: () => ({
+            getTools: () => [],
+            getRoles: () => [],
+            emit: (ev) => { globalThis.__wbTestOrder.push("emit:" + ev); },
+          }),
+          listParts: () => [],
+          getOrchestrator: () => orch,
+          attachWebServer: (ws, handlers) => globalThis.__wbTestMountBridge(ws, { ...handlers }),
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-web.mjs", prev: null }));
+    (globalThis as Record<string, unknown>).__wbTestOrder = eventsOrder;
+
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void>>();
+    let prefixHandler: ((req: unknown, res: unknown) => Promise<void>) | undefined;
+    const sc = {
+      create: async (opts: Record<string, unknown>) => {
+        createCalls.push(opts);
+        return { sessionId: "coord-new-1" };
+      },
+      rename: async () => {},
+      selectModel: async ({ model }: { model: string }) => {
+        if (model === "bad-model") throw new Error("model rejected");
+      },
+      prompt: async () => {
+        eventsOrder.push("rt.send");
+        return {};
+      },
+      modelCatalog: async () => [
+        { provider: "deepseek", available: true },
+        { provider: "openai", available: false },
+      ],
+    };
+
+    const loader = apply(
+      {
+        on: () => {},
+        inject: (deps: string[], fn: (scoped: Record<string, unknown>) => void) => {
+          if (deps.includes("webServer")) {
+            fn({
+              webServer: {
+                register: ({ kind, path, handler }: { kind: string; path: string; handler: (req: unknown, res: unknown) => Promise<void> }) => {
+                  if (kind === "prefix") prefixHandler = handler;
+                  else routes.set(path, handler);
+                },
+              },
+            });
+          }
+          if (deps.includes("sessionController")) fn({ sessionController: sc });
+        },
+        root: {
+          get: (name: string) => {
+            if (name === "tools") return { register: () => {} };
+            if (name === "sessionController") return sc;
+            if (name === "llm") {
+              return {
+                listProviders: () => [{ id: "deepseek", name: "DeepSeek" }, { id: "openai", name: "OpenAI" }],
+                listModels: (pid: string) =>
+                  pid === "deepseek"
+                    ? [{ id: "deepseek-chat", name: "DeepSeek Chat" }]
+                    : [{ id: "gpt-4o", name: "GPT-4o" }],
+              };
+            }
+            if (name === "workspaceRegistry") {
+              return {
+                list: () => [{
+                  id: "ws-reg-1",
+                  path: wsDir,
+                  sessionIds: [],
+                  attachSession: (sid: string) => { attachedSessions.push({ wsId: "ws-reg-1", sid }); },
+                }],
+              };
+            }
+            return null;
+          },
+        },
+      },
+      { distDir, homeDir, workspaceDir: wsDir, configPath: join(homeDir, "config.json"), defineTool: (d: unknown) => d },
+    );
+
+    try {
+      await loader.start();
+
+      // 1. /fs-dirs list & mkdir
+      const listRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { listRes.body = s; } };
+      await prefixHandler!({ method: "GET", url: `/api/workbench-v2/fs-dirs?path=${encodeURIComponent(wsDir)}` }, listRes);
+      const listed = JSON.parse(listRes.body);
+      expect(listed.ok).toBe(true);
+      expect(listed.entries.some((e: { name: string }) => e.name === "existing-sub")).toBe(true);
+
+      const mkRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { mkRes.body = s; } };
+      await prefixHandler!({ method: "POST", url: "/api/workbench-v2/fs-dirs", body: { action: "mkdir", parentPath: wsDir, name: "created-sub" } }, mkRes);
+      const mkJson = JSON.parse(mkRes.body);
+      expect(mkJson.ok).toBe(true);
+      expect(existsSync(join(wsDir, "created-sub"))).toBe(true);
+
+      // 2. runtime selectModel rejection + string roleModel normalization + modelCatalog filtering
+      const rt = createDshSessionRuntime(sc, undefined, {
+        workspaceRegistry: {
+          list: () => [{
+            id: "ws-reg-1",
+            path: wsDir,
+            sessionIds: [],
+            attachSession: (sid: string) => { attachedSessions.push({ wsId: "ws-reg-1", sid }); },
+          }],
+        },
+      })!;
+      await rt.spawn({ roleId: "coordinator", cwd: wsDir, title: "Coord", model: { provider: "deepseek", model: "bad-model" } });
+      expect(createCalls[0]).toEqual({ workspaceId: "ws-reg-1" });
+      expect(attachedSessions).toEqual([{ wsId: "ws-reg-1", sid: "coord-new-1" }]);
+      expect((rt as unknown as { getRejectedModels: () => string[] }).getRejectedModels()).toEqual(["deepseek/bad-model"]);
+
+      await routes.get("/api/workbench-v2/config")!(
+        { method: "POST", url: "/api/workbench-v2/config", body: { roleModels: { coordinator: "deepseek/bad-model" } } },
+        { statusCode: 0, body: "", setHeader: () => {}, end: () => {} },
+      );
+      const cfgGet = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { cfgGet.body = s; } };
+      await routes.get("/api/workbench-v2/config")!({ method: "GET", url: "/api/workbench-v2/config" }, cfgGet);
+      const cfg = JSON.parse(cfgGet.body);
+      expect(cfg.roleModels.coordinator).toEqual({ provider: "deepseek", model: "bad-model" });
+      expect(cfg.availableModelGroups.map((g: { provider: string }) => g.provider)).toEqual(["deepseek"]);
+
+      // 3. /bind reincarnate awaits rt.send BEFORE emitting coordinator.reincarnated
+      const bindRes = { statusCode: 0, body: "", setHeader: () => {}, end: (s: string) => { bindRes.body = s; } };
+      await routes.get("/api/workbench-v2/bind")!(
+        { method: "POST", url: "/api/workbench-v2/bind", body: { spawn: true, reincarnate: true, wake: true, workspaceDir: wsDir } },
+        bindRes,
+      );
+      expect(JSON.parse(bindRes.body)).toMatchObject({ ok: true, sessionId: "coord-new-1" });
+      expect(eventsOrder.indexOf("rt.send")).toBeGreaterThanOrEqual(0);
+      expect(eventsOrder.indexOf("emit:coordinator.reincarnated")).toBeGreaterThan(eventsOrder.indexOf("rt.send"));
+
+      // 4. multi-instance runtime-endpoint.json persistence, dead PID pruning & removal
+      const epFile = join(homeDir, "multi-ep.json");
+      writeFileSync(epFile, JSON.stringify({
+        apiBase: "http://127.0.0.1:9999/api/workbench-v2",
+        pid: 999999,
+        instances: {
+          "999999": { pid: 999999, apiBase: "http://127.0.0.1:9999/api/workbench-v2", updatedAt: "2026-01-01T00:00:00.000Z" },
+        },
+      }));
+      persistRuntimeEndpoint("http://127.0.0.1:4100/api/workbench-v2", "http://127.0.0.1:4100", epFile, {
+        workspaces: [wsDir],
+        activeWorkspaceDir: wsDir,
+        kind: "node",
+      });
+      const written = JSON.parse(readFileSync(epFile, "utf8"));
+      expect(written.instances["999999"]).toBeUndefined();
+      expect(written.instances[String(process.pid)]).toMatchObject({
+        pid: process.pid,
+        apiBase: "http://127.0.0.1:4100/api/workbench-v2",
+        activeWorkspaceDir: resolve(wsDir),
+      });
+      removeRuntimeEndpoint(epFile, process.pid);
+      expect(existsSync(epFile)).toBe(false);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestOrder;
+      await loader.stop();
+    }
   });
 });

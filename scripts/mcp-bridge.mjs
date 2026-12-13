@@ -155,16 +155,68 @@ function resolveEndpointFile() {
   return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
 }
 
-function resolveApiBase() {
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
+function normalizeWsKey(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return "";
+  const norm = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function isEligibleEndpointEntry(entry) {
+  if (!entry || typeof entry !== "object" || typeof entry.apiBase !== "string" || !entry.apiBase.trim()) return false;
+  if (entry.pid === undefined || entry.pid === null) return true;
+  return isPidAlive(entry.pid);
+}
+
+function selectEndpointFromJson(data, workspaceDir) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const targetWs = normalizeWsKey(workspaceDir);
+  const instRaw = data.instances && typeof data.instances === "object" && !Array.isArray(data.instances)
+    ? Object.values(data.instances)
+    : [];
+  const eligibleInst = instRaw
+    .filter(isEligibleEndpointEntry)
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+
+  if (targetWs) {
+    const activeMatch = eligibleInst.find((e) => normalizeWsKey(e.activeWorkspaceDir) === targetWs);
+    if (activeMatch) return activeMatch.apiBase.trim().replace(/\/+$/, "");
+    const listMatch = eligibleInst.find(
+      (e) => Array.isArray(e.workspaces) && e.workspaces.some((w) => normalizeWsKey(w) === targetWs),
+    );
+    if (listMatch) return listMatch.apiBase.trim().replace(/\/+$/, "");
+  }
+
+  if (isEligibleEndpointEntry(data)) {
+    return data.apiBase.trim().replace(/\/+$/, "");
+  }
+  if (eligibleInst.length > 0) {
+    return eligibleInst[0].apiBase.trim().replace(/\/+$/, "");
+  }
+  if (instRaw.length === 0 && typeof data.apiBase === "string" && data.apiBase.trim()) {
+    return data.apiBase.trim().replace(/\/+$/, "");
+  }
+  return null;
+}
+
+function resolveApiBase(workspaceDir = process.env.DSH_WORKBENCH_WORKSPACE?.trim()) {
   const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
   if (fromEnv) return fromEnv.replace(/\/+$/, "");
   const endpointFile = resolveEndpointFile();
   if (existsSync(endpointFile)) {
     try {
       const data = JSON.parse(readFileSync(endpointFile, "utf8"));
-      if (typeof data?.apiBase === "string" && data.apiBase.trim()) {
-        return data.apiBase.trim().replace(/\/+$/, "");
-      }
+      const selected = selectEndpointFromJson(data, workspaceDir);
+      if (selected) return selected;
     } catch { /* fall through to error */ }
   }
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");

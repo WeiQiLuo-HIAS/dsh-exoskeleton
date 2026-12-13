@@ -14,12 +14,22 @@ function roleIdFromName(name) {
   return "worker." + (slug || ("custom-" + String(Date.now()).slice(-5)));
 }
 
+function humanizeIsolation(iso) {
+  var raw = String(iso || "none").trim().toLowerCase();
+  if (raw === "git-worktree") return "独立代码隔间";
+  if (raw === "shadow-dir") return "独立副本目录";
+  return "共享主目录";
+}
+
 function roleToolText(role) {
   var tools = role.tools || {};
   var allow = Array.isArray(tools.allow) ? tools.allow : [];
   var deny = Array.isArray(tools.deny) ? tools.deny : [];
+  var mapTool = function (t) {
+    return typeof humanizeToolName === "function" ? humanizeToolName(t) : String(t || "");
+  };
   if (allow.length) return "工具白名单 " + allow.length + " 项";
-  if (deny.length) return "禁用 " + deny.join(" / ");
+  if (deny.length) return "禁用 " + deny.map(mapTool).join(" / ");
   return "工具面全开";
 }
 
@@ -46,7 +56,7 @@ function roleRow(state, role) {
       onClick: function () { deleteRole(role.id); },
     }, "删除") : null),
   h("div", { className: "wb-muted" },
-    role.id + (role.extends ? " · 继承自 " + role.extends : "") + " · " + roleToolText(role) + " · 隔离 " + (role.isolation || "none")),
+    role.id + (role.extends ? " · 继承自 " + role.extends : "") + " · " + roleToolText(role) + " · " + humanizeIsolation(role.isolation)),
   steps.length ? h("div", { className: "wb-muted" }, "固定步骤 → " + steps.join(" → ")) : null);
 }
 

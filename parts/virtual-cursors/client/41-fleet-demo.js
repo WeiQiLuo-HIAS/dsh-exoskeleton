@@ -53,7 +53,7 @@ function runFleetDemo() {
     pushDemoCursor("coordinator", "主控编排", "coordinator", tbAnchor,
       "正在向隔离工位派发工单切片", "intent", { ticketId: firstTicket || null, click: true });
     pushDemoCursor("worker.dev", "执行代理", "worker.dev", tbAnchor,
-      "正在独立 worktree 并发施工", "execution", { ticketId: firstTicket || null, nodeId: firstNode || null });
+      "正在独立工作隔间并发施工", "execution", { ticketId: firstTicket || null, nodeId: firstNode || null });
   });
   arm(2650, function () {
     var qaAnchor = hasPreview ? "preview" : (firstTicket ? ("ticket:" + firstTicket) : "panel:activity-stream");

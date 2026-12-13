@@ -28,11 +28,11 @@ function openMiniTicket(ticketId, initialTab) {
   var vp = viewport();
   var size = (prev && prev.size) || {
     w: Math.min(560, Math.max(360, vp.w - 48)),
-    h: Math.min(540, Math.max(300, vp.h - 140)),
+    h: Math.min(540, Math.max(280, vp.h - 124)),
   };
   var pos = (prev && prev.pos) || {
-    x: Math.max(16, Math.floor((vp.w - size.w) / 2)),
-    y: Math.max(56, Math.floor((vp.h - size.h) / 2)),
+    x: Math.max(16, vp.w - size.w - 16),
+    y: 56,
   };
   var nextTab = initialTab || (prev && prev.tab) || "chat";
   store.set({

@@ -25,6 +25,7 @@ import {
   wakeCoordinatorOnSessionFailure,
   type SessionOrchestratorOptions,
 } from "./index.ts";
+import { prepareTicketWorkdir } from "./isolation.ts";
 import { createJumpCoordinatorHandler, inferClientTitle } from "./jump-coordinator.ts";
 
 function initGitRepo(dir: string): void {
@@ -1205,5 +1206,90 @@ describe("Step 1 reliability: failure wake, deterministic unsubmitted idle recei
     expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0003"))).toBe(true);
     expect(existsSync(join(slot1Dir, "keep.txt"))).toBe(true);
     expect(cleaned).toBe(0);
+  });
+
+  it("auto-falls back to shadow-dir on non-Git dirs for builtin worker.dev with timeline notice, while keeping custom builtin:false strict", async () => {
+    const nonGit = tempRoot();
+    const { timeline, events } = memoryTimeline();
+    const slotDir = join(nonGit, ".worktrees", "slot-1");
+    const hook: WorkerPrepHook = async ({ isolation, ticketId }) => {
+      if (isolation === "git-worktree") {
+        throw new Error(`工单 ${ticketId} 要求使用 git-worktree 隔离，但工作区 "${nonGit}" 不是可用的 Git 仓库，已拒绝降级执行`);
+      }
+      if (isolation === "shadow-dir") {
+        mkdirSync(slotDir, { recursive: true });
+        return { workDir: slotDir, driverId: "shadow-dir" };
+      }
+      return undefined;
+    };
+
+    const devRole = makeRole("worker.dev", { runtime: { isolation: "git-worktree" } });
+    const prepared = await prepareTicketWorkdir(
+      { ticketId: "T-0091", ticketPath: "t.md", usageGuidePath: "u.md", roleId: "worker.dev", stamp: "1" },
+      devRole,
+      nonGit,
+      [hook],
+      slotDir,
+      timeline,
+    );
+    expect(prepared).toMatchObject({ workDir: slotDir, driverId: "shadow-dir" });
+    expect(events.some((ev) => ev.summary.includes("当前目录暂未建 Git 仓库，已自动启用独立副本目录（shadow-dir）隔离施工"))).toBe(true);
+
+    const customStrict = {
+      ...makeRole("worker.custom", { runtime: { isolation: "git-worktree" } }),
+      builtin: false,
+    } as RoleProvider & { builtin?: boolean };
+    await expect(
+      prepareTicketWorkdir(
+        { ticketId: "T-0092", ticketPath: "t.md", usageGuidePath: "u.md", roleId: "worker.custom", stamp: "2" },
+        customStrict,
+        nonGit,
+        [hook],
+        slotDir,
+        timeline,
+      ),
+    ).rejects.toThrow(/不是可用的 Git 仓库/);
+  });
+
+  it("never triggers false unsubmitted-idle alert when worker turnState is awaiting_approval", async () => {
+    const workspaceDir = tempRoot();
+    const ticketsRoot = join(workspaceDir, ".workbench", "tickets");
+    const { timeline } = memoryTimeline();
+    const store = new SessionStateStore(workspaceDir);
+    store.setHostSession("host-1");
+    store.bind("host-1", "coordinator", undefined);
+    store.bind("w-apr-1", "worker.dev", undefined, { status: "busy", activeTicketId: "T-0093", slotId: "slot-1" });
+    const tDir = join(ticketsRoot, "in-progress", "T-0093");
+    mkdirSync(tDir, { recursive: true });
+    writeFileSync(join(tDir, "ticket.md"), "# T-0093\n", "utf8");
+    writeFileSync(join(tDir, "meta.json"), JSON.stringify({ ticketId: "T-0093" }), "utf8");
+
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+    const wokenKeys = new Set<string>();
+    const fired = await checkWorkerUnsubmittedIdle(
+      { sessionId: "w-apr-1", ticketId: "T-0093", turnStamp: "turn-apr" },
+      {
+        workspaceDir,
+        ticketsRoot,
+        coordinatorRoleId: "coordinator",
+        store,
+        timeline,
+        wokenKeys,
+        save: () => { store.save(); return undefined; },
+        wakeContext: () => ({
+          ticketsRoot,
+          coordinatorRoleId: "coordinator",
+          store,
+          getRoles: baseRoles,
+          getRuntimes: () => [fake],
+          wokenKeys,
+          emit: () => {},
+        }),
+        getHostSessionTurnState: (() => "awaiting_approval") as unknown as () => "running" | "idle" | "unknown",
+        hasActiveTool: () => false,
+      },
+    );
+    expect(fired).toBe(false);
+    expect(fake.sent).toHaveLength(0);
   });
 });

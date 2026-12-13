@@ -17,6 +17,7 @@ import {
   readManifestTools,
   readRecentHumanMessages,
   readUserConfig,
+  removeRuntimeEndpoint,
   resolveDshRoot,
   resolveWorkbenchHome,
 } from "./host-config.js";
@@ -62,6 +63,7 @@ export function apply(ctx, config = {}) {
   let hostSessionRuntime = null;
   let hostWebServer = null;
   let lastKnownApiBase = null;
+  let lastKnownOrigin = null;
   let pool = null;
   const pendingSpawns = [];
   const sessionRoleCache = new Map();
@@ -79,6 +81,15 @@ export function apply(ctx, config = {}) {
     setLastHostSessionId: (sid) => { lastHostSessionId = sid; },
   });
 
+  const syncRuntimeEndpoint = () => {
+    if (!lastKnownApiBase) return;
+    persistRuntimeEndpoint(lastKnownApiBase, lastKnownOrigin || "", endpointPath, {
+      workspaces: pool?.listWorkspaces?.() ?? [],
+      activeWorkspaceDir: pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir,
+      kind: process.versions?.electron ? "electron" : "node",
+    });
+  };
+
   const resolveApiBase = () => {
     if (!hostWebServer) return lastKnownApiBase;
     try {
@@ -87,9 +98,10 @@ export function apply(ctx, config = {}) {
         : (typeof hostWebServer.port === "number" ? `http://${hostWebServer.host || "127.0.0.1"}:${hostWebServer.port}` : null);
       if (origin) {
         const apiBase = `${origin.replace(/\/+$/, "")}/api/workbench-v2`;
+        lastKnownOrigin = origin;
         if (apiBase !== lastKnownApiBase) {
           lastKnownApiBase = apiBase;
-          persistRuntimeEndpoint(apiBase, origin, endpointPath);
+          syncRuntimeEndpoint();
         }
         return apiBase;
       }
@@ -205,6 +217,9 @@ export function apply(ctx, config = {}) {
       dshRoot: resolveDshRoot(),
       getWorkspaceController: () => {
         try { return ctx?.root?.get?.("workspaceController") ?? ctx?.get?.("workspaceController") ?? null; } catch { return null; }
+      },
+      getWorkspaceRegistry: () => {
+        try { return ctx?.root?.get?.("workspaceRegistry") ?? ctx?.get?.("workspaceRegistry") ?? null; } catch { return null; }
       },
     });
 
@@ -376,6 +391,7 @@ export function apply(ctx, config = {}) {
     bootShellHash: BOOT_SHELL_HASH,
     buildBootOpts,
     resolveApiBase,
+    syncRuntimeEndpoint,
     resolveSessionRuntime,
     hostBridge,
     llmAdapterHandles: globalThis[STABLE_LLM_KEY],
@@ -519,6 +535,7 @@ export function apply(ctx, config = {}) {
       // Helper sessions spawned by sibling plugins in unrelated folders must never hijack an active workbench project.
       if (mainWs && !config.workspaceDir && isWbDir && (!boundCurrent || sameAsCurrent)) {
         pool.setActiveWorkspaceDir(mainWs);
+        syncRuntimeEndpoint();
       }
       const tracksWorkbench = isWbDir || sameAsCurrent || (!mainWs && !boundCurrent);
       if (typeof sid === "string" && sid.trim() && tracksWorkbench) {
@@ -556,22 +573,12 @@ export function apply(ctx, config = {}) {
       const inWbDir = typeof execCwd === "string" && execCwd.trim() ? hasWorkbenchDir(resolveMainWorkspace(execCwd)) : false;
       const cmdRaw = String(args?.command ?? args?.cmd ?? args?.CommandLine ?? args?.script ?? args?.code ?? args?.text ?? "");
       const hasDangerSignal = toolName === "wb_python" || toolName === "terminal_signal" || /\b(stop-process|taskkill|tskill|pkill|killall|spps|kill|terminate|wmic)\b/i.test(cmdRaw);
-      if ((role || inWbDir || hasDangerSignal) && k && typeof k.checkToolCall === "function") {
-        const decision = await k.checkToolCall(String(sid), toolName, args, {
-          roleCategory: role?.category,
-          roleId: role?.id,
-          ...(typeof execCwd === "string" && execCwd.trim() ? { cwd: execCwd.trim() } : {}),
-          workspaceDir: entry.workspaceDir,
-          requestApproval: (req) => hostBridge.requestHostApproval(req, targetAgent),
-          signal: exec?.signal,
-        });
-        if (decision && decision.allow === false) throw new Error(decision.reason || `Execution guard blocked tool "${toolName}"`);
-      }
+      const orchSnap = role && k ? k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)] : undefined;
+      const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim()
+        ? args.ticketId.trim()
+        : orchSnap?.activeTicketId;
+      let startedActivity = false;
       if (role && k) {
-        const orchSnap = k.getOrchestrator?.()?.snapshot?.().sessions?.[String(sid)];
-        const ticketId = typeof args?.ticketId === "string" && args.ticketId.trim()
-          ? args.ticketId.trim()
-          : orchSnap?.activeTicketId;
         const at = new Date().toISOString();
         // Kernel first: the cursor/activity tables live in the hot-reloadable kernel bundle, so
         // changing a hook shape costs a rebuild + pool.reloadAll instead of a whole-process restart.
@@ -596,6 +603,7 @@ export function apply(ctx, config = {}) {
               summary: kernelDecision.activity.summary,
               at,
             });
+            startedActivity = true;
           }
           if (kernelDecision.cursor) {
             const nowMs = Date.now();
@@ -623,6 +631,7 @@ export function apply(ctx, config = {}) {
             summary,
             at,
           });
+          startedActivity = true;
           const nowMs = Date.now();
           const cursorEvent = cursorEventFor(toolName, args, role, ticketId);
           if (cursorEvent && nowMs - (lastCursorEmit.get(String(sid)) ?? 0) >= 400) {
@@ -631,8 +640,47 @@ export function apply(ctx, config = {}) {
           }
         }
       }
+      if ((role || inWbDir || hasDangerSignal) && k && typeof k.checkToolCall === "function") {
+        try {
+          const decision = await k.checkToolCall(String(sid), toolName, args, {
+            roleCategory: role?.category,
+            roleId: role?.id,
+            ...(typeof execCwd === "string" && execCwd.trim() ? { cwd: execCwd.trim() } : {}),
+            workspaceDir: entry.workspaceDir,
+            requestApproval: (req) => hostBridge.requestHostApproval(req, targetAgent),
+            signal: exec?.signal,
+          });
+          if (decision && decision.allow === false) {
+            throw new Error(decision.reason || `Execution guard blocked tool "${toolName}"`);
+          }
+        } catch (err) {
+          if (startedActivity) {
+            const endAt = new Date().toISOString();
+            const endSummary = `已拦截 ${toolName}`;
+            recordLiveActivity(String(sid), {
+              at: endAt,
+              tool: toolName,
+              phase: "end",
+              summary: endSummary,
+              ...(ticketId ? { ticketId } : {}),
+            });
+            k.recordToolActivity?.("end", {
+              sessionId: String(sid),
+              ...(role?.id ? { roleId: role.id } : {}),
+              ...(ticketId ? { ticketId } : {}),
+              toolName,
+              summary: endSummary,
+              ok: false,
+              at: endAt,
+            });
+          }
+          throw err;
+        }
+      }
       return typeof next === "function" ? next() : undefined;
     });
+
+    ctx.on("approval/request", (req, next) => hostBridge.handleNativeApprovalRequest(req, next), { prepend: true });
 
     ctx.on("tools/post-execute", async (exec, _result, next) => {
       const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? "";
@@ -701,6 +749,7 @@ export function apply(ctx, config = {}) {
     });
 
     ctx.on("dispose", () => {
+      removeRuntimeEndpoint(endpointPath, process.pid);
       hostBridge.disposeHostLlmAdapters();
       const toolStore = globalThis[STABLE_TOOLS_KEY];
       if (toolStore && typeof toolStore.values === "function") {
@@ -712,7 +761,11 @@ export function apply(ctx, config = {}) {
       void pool.stopAll();
     });
   }
-  process.once("beforeExit", () => { hostBridge.disposeHostLlmAdapters(); void pool.stopAll(); });
+  process.once("beforeExit", () => {
+    removeRuntimeEndpoint(endpointPath, process.pid);
+    hostBridge.disposeHostLlmAdapters();
+    void pool.stopAll();
+  });
 
   if (typeof ctx?.inject === "function") {
     ctx.inject(["webServer"], (scoped) => {

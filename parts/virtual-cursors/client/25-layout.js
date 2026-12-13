@@ -221,17 +221,18 @@ function syncViewport() {
   if (panels) patch.panels = panels;
   if (cur.miniTicket && !cur.miniTicket.maximized) {
     var vp = viewport();
-    var mPos = cur.miniTicket.pos || { x: 180, y: 96 };
     var mSize = cur.miniTicket.size;
     var nw = mSize ? Math.max(360, Math.min(vp.w - 16, mSize.w)) : null;
-    var nh = mSize ? Math.max(260, Math.min(vp.h - 68, mSize.h)) : null;
+    var nh = mSize ? Math.max(260, Math.min(vp.h - 124, mSize.h)) : null;
+    var mPos = cur.miniTicket.pos || { x: Math.max(16, vp.w - (nw || 520) - 16), y: 56 };
     var nx = Math.max(8, Math.min(vp.w - (nw || 360) - 8, mPos.x));
-    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - (nh || 260) - 8, mPos.y));
+    var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - (nh || 260) - 16, mPos.y));
     patch.miniTicket = Object.assign({}, cur.miniTicket, {
       pos: { x: nx, y: ny },
     }, mSize ? { size: { w: nw, h: nh } } : null);
   }
   if (Object.keys(patch).length) store.set(patch);
+  if (typeof applyHostMainPush === "function") applyHostMainPush(store.get());
 }
 
 var capsuleDragMovedAt = 0;
@@ -259,7 +260,7 @@ function beginCapsuleDrag(ev) {
     var rect = ev.currentTarget && typeof ev.currentTarget.getBoundingClientRect === "function" ? ev.currentTarget.getBoundingClientRect() : null;
     var vp = viewport();
     startX = rect ? rect.left : (vp.w - 116);
-    startY = rect ? rect.top : (vp.h - 108);
+    startY = rect ? rect.top : (vp.h - 52);
   }
   var moved = false;
   trackDragListeners(

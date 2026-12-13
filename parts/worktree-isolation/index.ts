@@ -31,7 +31,7 @@ function findTicketMetaInWorkspace(workspaceDir: string, ticketId: string): Reco
 export const worktreeIsolationPart: PartDefinition = {
   id: "worktree-isolation",
   name: "执行隔离工作区",
-  summary: "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，支持槽位重挂载与先验后合冲突中止护栏。",
+  summary: "提供独立代码隔间、独立副本目录与共享目录三种施工隔离模式，支持交接保留进度与安全合入保护。",
   requires: [],
   provides: ["isolation:git-worktree", "isolation:shadow-dir", "isolation:none", "lifecycle:worktree-merge"],
   standalone: true,

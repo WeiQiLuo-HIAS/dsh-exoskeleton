@@ -100,7 +100,7 @@ dsh-exoskeleton/                 # package / DSH plugin ID: dsh-workbench-v2
 
 - **DSH Web / CLI Install** *(the `desktop` profile is exclusively managed by the Electron app—do not run `dsh plugin --profile desktop` in a terminal)*:
   ```bash
-  dsh plugin --profile web install WeiQiLuo-HIAS/dsh-exoskeleton
+  dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
   # Or clone locally first:
   git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
   dsh plugin --profile web add /ABS/PATH/TO/dsh-exoskeleton

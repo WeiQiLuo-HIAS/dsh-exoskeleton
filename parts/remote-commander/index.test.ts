@@ -1077,8 +1077,7 @@ describe("remote-commander · lazy companion mount, /remote/skill.md, /remote/mc
       expect(skillRes.text).toContain("check_price");
       expect(skillRes.text).toContain("com.example.shop");
       expect(skillRes.text).toContain("worker.errand");
-      const vendorToken = new RegExp(`Shell${"Mind"}`, "i");
-      expect(skillRes.text).not.toMatch(vendorToken);
+      expect(skillRes.text).toContain("ShellMind（随身外骨骼）");
 
       // GET /remote/mcp -> 405 Allow: POST, OPTIONS
       const mcpGet = await invokePrefixRoute(routes(), "/remote/mcp", {
@@ -1116,12 +1115,12 @@ describe("remote-commander · lazy companion mount, /remote/skill.md, /remote/mc
       expect(callRes.json.result.content[0].text).toContain("imagesMeta");
       expect(callRes.json.result.content[1]).toEqual({ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" });
 
-      // Guide is vendor-neutral and surfaces companion manifest; orchestrator status surfaces companionSummary
+      // Guide names ShellMind（随身外骨骼） and surfaces companion manifest; orchestrator status surfaces companionSummary
       const guideRes = (await kernel.handleTool("wb_remote", { action: "guide" }, { role: "coordinator" })) as {
         markdown: string;
         companionSummary?: Record<string, unknown>;
       };
-      expect(guideRes.markdown).not.toMatch(new RegExp(`Shell${"Mind"}`, "i"));
+      expect(guideRes.markdown).toContain("ShellMind（随身外骨骼）");
       expect(guideRes.companionSummary).toMatchObject({ lanListening: true, lanPort: 8952, online: true });
 
       const orchStatus = (await kernel.handleTool("wb_orchestrator", { action: "status" }, { role: "coordinator" })) as {
@@ -1572,6 +1571,107 @@ describe("remote-commander · isolated life session, verb priority & reply track
       expect(renamed).toEqual([{ sid: keepSid, title: "📱 ShellMind 随身大脑" }]);
       expect(deleted.sort()).toEqual([...orphans].sort());
     } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("exposes workspaces, activeTickets, previews, pendingApprovals, /remote/dialogue, full mobile UI, and lazy official companion sync", async () => {
+    const workspaceDir = makeTemp("wb-rem-full-ws-");
+    const homeDir = makeTemp("wb-rem-full-home-");
+    const approvalsSym = Symbol.for("dsh-workbench-v2.remote-approvals");
+    const g = globalThis as Record<symbol, unknown>;
+    const prevApprovals = g[approvalsSym];
+    const approvalMap = new Map<string, Record<string, unknown>>([
+      ["apr-ui-1", { approvalId: "apr-ui-1", toolName: "shell_exec", reason: "运行构建脚本", workspaceDir, status: "pending" }],
+      ["apr-other-ws", { approvalId: "apr-other-ws", toolName: "shell_exec", reason: "其他工作区", workspaceDir: "/other/ws", status: "pending" }],
+    ]);
+    g[approvalsSym] = approvalMap;
+
+    mkdirSync(join(homeDir, "parts"), { recursive: true });
+    writeFileSync(
+      join(homeDir, "parts", "mobile-companion.mjs"),
+      "/**\n * 官方单文件热插拔生态零件：无线移动伴侣生态桥\n */\nexport default { id: 'mobile-companion', name: 'old', summary: 'old', mount() {} };\n",
+      "utf8",
+    );
+
+    const kernel = await bootKernel({
+      workspaceDir,
+      homeDir,
+      config: { autoConfigureMcp: false, disableLanServer: true, disableLanDiscovery: true, disableOutboundLoop: true },
+    });
+    const routes = () => kernel.getChassis().getRoutes?.() ?? [];
+    try {
+      // 1. /remote/state includes workspaceDir, workspaces, board.activeTickets, previews, pendingApprovals
+      const created = (await kernel.handleTool("wb_ticket", { action: "quick", title: "移动端任务", goal: "测试状态" }, { actor: "coordinator", role: "coordinator" })) as { ticketId: string };
+      await kernel.handleTool("wb_ticket", { action: "start", ticketId: created.ticketId }, { actor: "coordinator", role: "coordinator" });
+      const stRes = await invokeRoute(routes(), "/remote/state", {
+        method: "GET",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+      });
+      expect(stRes.status).toBe(200);
+      expect(stRes.json.workspaceDir).toBe(workspaceDir);
+      expect(Array.isArray(stRes.json.workspaces)).toBe(true);
+      expect(stRes.json.board.activeTickets).toEqual(
+        expect.arrayContaining([expect.objectContaining({ title: "移动端任务", roleId: "worker.dev" })]),
+      );
+      expect(stRes.json.previews).toBeDefined();
+      expect(stRes.json.pendingApprovals).toEqual([
+        expect.objectContaining({ approvalId: "apr-ui-1", toolName: "shell_exec" }),
+      ]);
+
+      // 2. /remote/dialogue GET & POST
+      const postDlg = await invokeRoute(routes(), "/remote/dialogue", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { target: "@qa.blackbox", message: "请验一下移动端界面", actor: "human:mobile" },
+      });
+      expect(postDlg.status).toBe(200);
+      expect(postDlg.json.ok).toBe(true);
+      const getDlg = await invokeRoute(routes(), "/remote/dialogue", {
+        method: "GET",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+      });
+      expect(getDlg.status).toBe(200);
+      expect(getDlg.json.items.some((x: { summary?: string }) => x.summary === "请验一下移动端界面")).toBe(true);
+
+      // 3. Lazy prefix auto-syncs official mobile-companion.mjs when stale
+      const prefixRoute = routes().find((r) => r.kind === "prefix" && r.suffix === "/remote/mobile")!;
+      const rec = makeRecorder();
+      await prefixRoute.handler({
+        req: { method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" }, body: {} },
+        res: rec.res,
+        url: new URL("http://127.0.0.1:4321/api/workbench-v2/remote/mobile/discover"),
+      });
+      expect(rec.out.statusCode).toBe(200);
+      const syncedFile = readFileSync(join(homeDir, "parts", "mobile-companion.mjs"), "utf8");
+      expect(syncedFile).toContain("ShellMind（随身外骨骼）");
+
+      // 4. Full mobile UI HTML contains all new controls and runs safely in minimal node:vm
+      const html = renderMobileRemoteHtml("/api/workbench-v2");
+      for (const id of ["topToast", "wsSelect", "reincarnateBtn", "companionCard", "approvalsList", "sendUrgentBtn", "sendDraftBtn", "photoInput", "previewsList", "dlgTarget", "dlgSendBtn"]) {
+        expect(html).toContain(`id="${id}"`);
+      }
+      const match = /<script>([\s\S]*)<\/script>/.exec(html);
+      expect(match).not.toBeNull();
+      const { runInNewContext } = await import("node:vm");
+      const makeEl = () => ({ value: "", textContent: "", className: "", disabled: false, firstChild: null, onclick: null as any, onchange: null as any, appendChild: () => {}, removeChild: () => {} });
+      const els: Record<string, ReturnType<typeof makeEl>> = {
+        wishInput: makeEl(), topToast: makeEl(), replyBox: makeEl(),
+      };
+      runInNewContext(match![1], {
+        document: { getElementById: (id: string) => (els[id] ??= makeEl()), createElement: () => makeEl() },
+        localStorage: { getItem: () => "", setItem: () => {}, removeItem: () => {} },
+        fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({ board: { questions: [] } }) }),
+      });
+      els.wishInput.value = "";
+      els.sendUrgentBtn.onclick();
+      expect(els.topToast.textContent).toContain("请先输入内容再发送");
+      expect(els.replyBox.textContent).toContain("请先输入内容再发送");
+    } finally {
+      g[approvalsSym] = prevApprovals;
       await kernel.dispose();
     }
   });

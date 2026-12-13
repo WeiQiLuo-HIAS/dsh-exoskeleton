@@ -82,7 +82,32 @@ const startHost = async (opts: { reload?: (body: Record<string, unknown>) => unk
     }
     if (url.pathname.endsWith("/state")) {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ timelineTail: [], workspaceDir: url.searchParams.get("workspaceDir") ?? "" }));
+      res.end(JSON.stringify({
+        timelineTail: [],
+        workspaceDir: url.searchParams.get("workspaceDir") ?? "",
+        coordinatorSessionId: "coord-1",
+        coordinatorOnline: true,
+        offpeak: { mode: "new-only", status: "offpeak", canDispatch: true },
+        remoteCommander: { enabled: true, lanMobileUiUrl: "http://127.0.0.1:8080/remote/ui" },
+        pendingApprovals: [{ approvalId: "apr-1", sessionId: "w-1", roleId: "worker.dev", ticketId: "T-1", toolName: "pwsh" }],
+        sessionActivity: { "w-1": { sessionId: "w-1", roleId: "worker.dev", ticketId: "T-1", turnState: "awaiting_approval" } },
+        tickets: {
+          columns: {
+            backlog: [],
+            inProgress: [],
+            inReview: [],
+            done: [
+              { ticketId: "T-1", title: "one" },
+              { ticketId: "T-2", title: "two" },
+              { ticketId: "T-3", title: "three" },
+              { ticketId: "T-4", title: "four" },
+              { ticketId: "T-5", title: "five" },
+              { ticketId: "T-6", title: "six" },
+              { ticketId: "T-7", title: "seven" },
+            ],
+          },
+        },
+      }));
       return;
     }
     res.writeHead(404, { "content-type": "application/json" });
@@ -230,5 +255,50 @@ describe("wb.mjs watch cross-port self-healing (T-0011)", () => {
     expect(restart.code).toBe(1);
     expect(JSON.parse(restart.out)).toMatchObject({ ok: false, needsHostReloader: true });
     expect(host.reloadCalls.map((call) => call.mode)).toEqual(["status", "hot", "restart"]);
+  }, 30_000);
+
+  it("supports -h/--help, subcommand --help, 16-part help text, and status formatting with Done cap / --all", async () => {
+    const home = makeTemp();
+    const ws = makeTemp();
+    const endpointFile = join(home, "runtime-endpoint.json");
+    const host = await startHost();
+    writeFileSync(endpointFile, JSON.stringify({ apiBase: `http://127.0.0.1:${host.port}/api/workbench-v2` }), "utf8");
+
+    const runCli = (args: string[]) => new Promise<{ code: number | null; out: string }>((done) => {
+      const child = spawn(process.execPath, [SCRIPT, ...args], {
+        env: { ...process.env, DSH_WORKBENCH_API: "" },
+        windowsHide: true,
+      });
+      let out = "";
+      child.stdout.on("data", (chunk) => { out += String(chunk); });
+      child.on("exit", (code) => done({ code, out }));
+    });
+
+    const helpShort = await runCli(["-h"]);
+    expect(helpShort.code).toBe(0);
+    for (const cmd of ["bind", "reincarnate", "status", "plan", "dispatch", "quick", "release", "intervene", "rework", "defer", "resolve", "ticket", "surface", "watch", "reload", "doctor"]) {
+      expect(helpShort.out).toContain(cmd);
+    }
+
+    const docHelp = await runCli(["doctor", "--help"]);
+    expect(docHelp.code).toBe(0);
+    expect(docHelp.out).toContain("16 零件清单");
+
+    const stDefault = await runCli(["status", "--endpoint", endpointFile, "--workspace", ws]);
+    expect(stDefault.code).toBe(0);
+    expect(stDefault.out).toContain("Coordinator:");
+    expect(stDefault.out).toContain("Dispatch:");
+    expect(stDefault.out).toContain("OffPeak:");
+    expect(stDefault.out).toContain("Remote:");
+    expect(stDefault.out).toContain("Pending Approvals (1):");
+    expect(stDefault.out).toContain("Stalled workers (1):");
+    expect(stDefault.out).not.toContain("T-1(one)");
+    expect(stDefault.out).toContain("T-7(seven)");
+    expect(stDefault.out).toContain("--all");
+
+    const stAll = await runCli(["status", "--all", "--endpoint", endpointFile, "--workspace", ws]);
+    expect(stAll.code).toBe(0);
+    expect(stAll.out).toContain("T-1(one)");
+    expect(stAll.out).toContain("T-7(seven)");
   }, 30_000);
 });

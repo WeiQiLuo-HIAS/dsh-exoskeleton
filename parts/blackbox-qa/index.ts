@@ -291,7 +291,7 @@ export const blackboxQaPart: PartDefinition = {
   id: "blackbox-qa",
   name: "黑盒 QA 验收",
   summary:
-    "常驻黑盒验收流：禁止读源码、真机实测用户体验、对照蓝图核查滑坡缺口，并在 pass 时先合入主仓再结单。",
+    "独立黑盒验收把关：不看源码只从真实用户体验出发实测功能，对照蓝图核查是否偷工减料，验收通过后自动合入主工作区。",
   requires: [],
   provides: ["tool:wb_review", "qa:blackbox-review"],
   standalone: true,

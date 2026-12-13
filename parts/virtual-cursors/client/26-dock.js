@@ -18,7 +18,7 @@ function dockRect(slotIdx, slotTotal, customW) {
   var baseW = customW && customW >= 320 ? customW : Math.round(vp.w * 0.255);
   var w = clamp(baseW, 348, Math.min(430, Math.round(vp.w * 0.42)));
   var x = Math.max(12, vp.w - 14 - w);
-  var availH = Math.max(MIN_H, vp.h - TOP_Y - 78);
+  var availH = Math.max(MIN_H, vp.h - TOP_Y - 64);
   if (slotTotal === 2) {
     var halfH = Math.max(180, Math.floor((availH - 10) / 2));
     var y = TOP_Y + (slotIdx === 1 ? halfH + 10 : 0);
@@ -117,7 +117,7 @@ function undockPanel(id) {
   var nextActive = cur.activeDockId === id ? (remDocked[remDocked.length - 1] || null) : cur.activeDockId;
   store.set({ panels: next, activeDockId: nextActive });
   persistLayout();
-  flash("已拆为独立浮窗（点 ⇥ 可归位）");
+  flash("已拆为独立浮窗（点 ◨ 可归位）");
 }
 
 function redockPanel(id) {

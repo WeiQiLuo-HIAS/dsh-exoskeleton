@@ -171,7 +171,7 @@ export const hostReloaderPart: PartDefinition = {
   id: "host-reloader",
   name: "双空闲静默自重启",
   summary:
-    "99% 原地热换芯 + 1% 外壳变更的双空闲静默自重启：校验启动计划、等全宿主空闲与用户静默，再交给独立防抢焦点脚本交接续连；dryRun 只预览绝不杀进程。",
+    "双空闲静默更新与安全重启：先校验重启方案并等待电脑和用户都空闲后再平滑交接续连，支持只做预演检查而不真正重启。",
   requires: [],
   provides: ["tool:wb_reload", "route:/reload/state", "route:/reload", "route:/reload/cancel", "route:/reload/activity"],
   standalone: true,

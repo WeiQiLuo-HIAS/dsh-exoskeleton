@@ -1093,7 +1093,7 @@ function findTicketMetaInWorkspace(workspaceDir, ticketId) {
 var worktreeIsolationPart = {
   id: "worktree-isolation",
   name: "\u6267\u884C\u9694\u79BB\u5DE5\u4F5C\u533A",
-  summary: "\u63D0\u4F9B git-worktree\u3001shadow-dir \u4E0E\u5171\u4EAB\u76EE\u5F55\u4E09\u79CD\u7269\u7406\u9694\u79BB\u9A71\u52A8\uFF0C\u652F\u6301\u69FD\u4F4D\u91CD\u6302\u8F7D\u4E0E\u5148\u9A8C\u540E\u5408\u51B2\u7A81\u4E2D\u6B62\u62A4\u680F\u3002",
+  summary: "\u63D0\u4F9B\u72EC\u7ACB\u4EE3\u7801\u9694\u95F4\u3001\u72EC\u7ACB\u526F\u672C\u76EE\u5F55\u4E0E\u5171\u4EAB\u76EE\u5F55\u4E09\u79CD\u65BD\u5DE5\u9694\u79BB\u6A21\u5F0F\uFF0C\u652F\u6301\u4EA4\u63A5\u4FDD\u7559\u8FDB\u5EA6\u4E0E\u5B89\u5168\u5408\u5165\u4FDD\u62A4\u3002",
   requires: [],
   provides: ["isolation:git-worktree", "isolation:shadow-dir", "isolation:none", "lifecycle:worktree-merge"],
   standalone: true,
@@ -1243,7 +1243,7 @@ function detectPythonExecutable() {
   return null;
 }
 function writeFrame(child, frame) {
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve21, reject) => {
     const onError = (error) => {
       child.stdin.off("error", onError);
       reject(error);
@@ -1252,7 +1252,7 @@ function writeFrame(child, frame) {
     child.stdin.write(frame, (error) => {
       child.stdin.off("error", onError);
       if (error) reject(error);
-      else resolve19();
+      else resolve21();
     });
   });
 }
@@ -1333,10 +1333,10 @@ var PersistentPythonSession = class {
     const force = setTimeout(() => killProcessTree(child, true), 1e3);
     force.unref();
     let hardStop;
-    const exited = new Promise((resolve19) => {
-      hardStop = setTimeout(resolve19, 4e3);
+    const exited = new Promise((resolve21) => {
+      hardStop = setTimeout(resolve21, 4e3);
       hardStop.unref();
-      child.once("exit", resolve19);
+      child.once("exit", resolve21);
     });
     try {
       child.stdin.end();
@@ -1472,8 +1472,8 @@ var PersistentPythonSession = class {
   readExact(size) {
     if (this.deadError) return Promise.reject(this.deadError);
     if (this.pending) return Promise.reject(new Error("\u4E0D\u5141\u8BB8\u5E76\u53D1\u8BFB\u53D6 Python \u534F\u8BAE\u5E27"));
-    return new Promise((resolve19, reject) => {
-      this.pending = { size, resolve: resolve19, reject };
+    return new Promise((resolve21, reject) => {
+      this.pending = { size, resolve: resolve21, reject };
       this.pumpRead();
     });
   }
@@ -1496,7 +1496,7 @@ var PersistentPythonSession = class {
 var pythonRuntimePart = {
   id: "python-runtime",
   name: "\u5E38\u9A7B Python \u8FD0\u884C\u65F6",
-  summary: "\u6309\u4F1A\u8BDD\u4E0E\u5DE5\u4F5C\u76EE\u5F55\u9694\u79BB\u7684\u5E38\u9A7B wb_python \u5DE5\u5177\uFF1A\u8DE8\u8F6E\u6B21\u4FDD\u7559\u5185\u5B58\u53D8\u91CF\u4E0E\u76EE\u5F55\uFF0C\u652F\u6301\u8D85\u65F6\u81EA\u6108\u3001\u56FE\u7247\u5C55\u793A\u4E0E\u5B89\u5168\u6EA2\u51FA\u843D\u76D8\u3002",
+  summary: "\u6309\u5BF9\u8BDD\u548C\u9879\u76EE\u76EE\u5F55\u9694\u79BB\u7684\u5E38\u9A7B Python \u8FD0\u884C\u73AF\u5883\uFF1A\u591A\u8F6E\u5BF9\u8BDD\u4E2D\u4FDD\u7559\u53D8\u91CF\u4E0E\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u652F\u6301\u8D85\u65F6\u81EA\u52A8\u6062\u590D\u3001\u56FE\u8868\u5C55\u793A\u548C\u8D85\u957F\u8F93\u51FA\u81EA\u52A8\u4FDD\u5B58\u3002",
   requires: ["python"],
   provides: ["tool:wb_python", "runtime:python"],
   standalone: true,
@@ -2204,7 +2204,7 @@ function createKnowledgeVault(opts) {
 var knowledgeVaultPart = {
   id: "knowledge-vault",
   name: "\u7EAF\u6587\u672C\u77E5\u8BC6\u5E93",
-  summary: "\u53CC\u8D26\u672C\u7EAF\u6587\u672C\u8BB0\u5FC6\uFF08\u957F\u671F USER.md/wiki/\u65E5\u5FD7 + \u77ED\u671F\u5DE5\u4F5C\u533A\u4E34\u65F6\u4FBF\u7B7E\uFF09\uFF0C\u914D\u5408 Node 24 \u539F\u751F SQLite FTS5 \u5168\u6587\u7D22\u5F15\u4E0E\u539F\u751F wb_vault \u5DE5\u5177\u3002",
+  summary: "\u53CC\u8D26\u672C\u7EAF\u6587\u672C\u77E5\u8BC6\u5E93\uFF1A\u957F\u671F\u504F\u597D\u3001\u9879\u76EE\u7B14\u8BB0\u4E0E\u7ECF\u9A8C\u65E5\u5FD7\u6309\u9879\u76EE\u9694\u79BB\u5E76\u652F\u6301\u5168\u6587\u68C0\u7D22\uFF0C\u642D\u914D\u81EA\u52A8\u8FC7\u671F\u7684\u77ED\u671F\u4E34\u65F6\u4FBF\u7B7E\uFF0C\u4E0D\u6C61\u67D3\u6838\u5FC3\u504F\u597D\u3002",
   requires: [],
   provides: ["tool:wb_vault", "knowledge:memory", "knowledge:corpus"],
   standalone: true,
@@ -2563,7 +2563,7 @@ var TemporalPulseTracker = class {
 var temporalPulsePart = {
   id: "temporal-pulse",
   name: "\u8DE8\u4EE3\u7406\u540C\u6B65\u8109\u51B2",
-  summary: "\u6302\u63A5 DSH \u539F\u751F tools/post-execute \u4EC5\u5728\u6709\u672A\u8BFB wb_sync \u8DE8\u4EE3\u7406\u6D88\u606F\u65F6\u5C3E\u90E8\u8FFD\u52A0 <sync-pulse>\uFF08\u9759\u9ED8\u65F6\u4E25\u683C 0 \u5B57\u8282\uFF0C\u6309\u4F1A\u8BDD ID \u72EC\u7ACB\u6E38\u6807\uFF09\u3002",
+  summary: "\u667A\u80FD\u4F53\u8DE8\u89D2\u8272\u5F02\u6B65\u4F20\u8BDD\u7B52\uFF1A\u4EC5\u5728\u6709\u672A\u8BFB\u534F\u540C\u6D88\u606F\u65F6\u81EA\u52A8\u9001\u8FBE\u65B0\u52A8\u6001\uFF0C\u5E73\u65F6\u9759\u9ED8\u96F6\u6253\u6270\uFF0C\u652F\u6301\u6309\u89D2\u8272\u6216\u5DE5\u5355\u5B9A\u5411\u8054\u7EDC\u3002",
   requires: [],
   provides: ["tool:wb_sync", "timeline:sync"],
   standalone: true,
@@ -2689,9 +2689,9 @@ var BUILTIN_ROLES = [
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },
     workflowSteps: [
-      "\u6C99\u76D8\u5BF9\u9F50\u6574\u4F53\u7EC8\u6001\uFF08\u5C0F\u4E8B\u76F4\u63A5 quick\uFF09",
+      "\u6C99\u76D8\u5BF9\u9F50\u6574\u4F53\u7EC8\u6001\uFF08\u7B80\u5355\u660E\u786E\u7684\u4EFB\u52A1\u76F4\u63A5\u5FEB\u5355\u76F4\u6D3E\uFF09",
       "\u84DD\u56FE\u6309\u5206\u8282\u8BB0\u5F55\u5404\u90E8\u5206\u4EBA\u8BDD\u7EC8\u6001\u3001\u603B\u7EB2\u7EA2\u7EBF\u4E0E\u6279\u6CE8",
-      "\u5728\u4EFB\u52A1\u770B\u677F\u6309\u84DD\u56FE\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5E76\u8C03\u5EA6\u6267\u884C\uFF08\u6309\u9700 reuseFrom\uFF09"
+      "\u5728\u4EFB\u52A1\u770B\u677F\u6309\u84DD\u56FE\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5E76\u8C03\u5EA6\u6267\u884C\uFF08\u5173\u8054\u7EED\u8DD1\u65F6\u590D\u7528\u539F\u5DE5\u4F4D\uFF09"
     ],
     rules: [
       "\u84DD\u56FE\u53EA\u5199\u4EBA\u8BDD\u7EC8\u6001\u4E0E\u8BBE\u8BA1\u7EA6\u675F\uFF0C\u5177\u4F53\u6587\u4EF6\u4E0E\u505A\u6CD5\u62C6\u8FDB\u5DE5\u5355\u5207\u7247\uFF08title + task\uFF09\u3002",
@@ -2710,7 +2710,7 @@ var BUILTIN_ROLES = [
     name: "\u5F00\u53D1\u6267\u884C",
     icon: "\u{1F4BB}",
     color: "#7c3aed",
-    promptInjection: "\u4F60\u5728\u9694\u79BB\u7684 git worktree \u4E2D\u72EC\u7ACB\u5B8C\u6210\u5355\u4E2A\u5DE5\u5355\uFF0C\u63D0\u4EA4 wb_submit \u524D\u5148\u8DD1\u5B8C preCheck\uFF08typecheck \u4E0E\u6D4B\u8BD5\uFF09\u5E76\u786E\u4FDD\u901A\u8FC7\uFF1B\u9047\u963B\u585E\u8BF7\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002",
+    promptInjection: "\u4F60\u5728\u9694\u79BB\u5DE5\u4F5C\u533A\u4E2D\u72EC\u7ACB\u5B8C\u6210\u5355\u4E2A\u5DE5\u5355\uFF1B\u63D0\u4EA4 wb_submit \u524D\uFF0C\u82E5\u5DE5\u4F5C\u533A\u5B58\u5728 package.json \u4E14\u5B9A\u4E49\u4E86 typecheck/test \u811A\u672C\u5219\u5148\u8DD1\u901A\uFF08\u5426\u5219\u7528\u4EA4\u4ED8\u7269\u7684\u771F\u5B9E\u8FD0\u884C\u73AF\u5883\u9A8C\u8BC1\uFF09\uFF0C\u9047\u963B\u585E\u8BF7\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002",
     tools: {
       deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"]
     },
@@ -2718,8 +2718,8 @@ var BUILTIN_ROLES = [
     runtime: { preset: "cordis", isolation: "git-worktree", preCheck: ["npm run typecheck", "npm run test"] },
     workflowSteps: [],
     rules: [
-      "\u53EA\u5728\u5206\u914D\u7684\u9694\u79BB worktree \u5185\u805A\u7126\u5B8C\u6210\u672C\u5355\u5B9E\u73B0\uFF0C\u4FDD\u6301\u6539\u52A8\u5185\u805A\u53EF\u56DE\u6EDA\u3002",
-      "\u8C03 wb_submit \u4EA4\u5377\u524D\u5148\u5728\u9694\u79BB\u5DE5\u4F5C\u533A\u8DD1\u901A preCheck\uFF08typecheck \u4E0E\u6D4B\u8BD5\uFF09\uFF0C\u9644\u6E05\u6670\u4F7F\u7528\u8BF4\u660E\u3002",
+      "\u53EA\u5728\u5206\u914D\u7684\u9694\u79BB\u5DE5\u4F5C\u533A\u5185\u805A\u7126\u5B8C\u6210\u672C\u5355\u5B9E\u73B0\uFF0C\u4FDD\u6301\u6539\u52A8\u5185\u805A\u53EF\u56DE\u6EDA\u3002",
+      "\u8C03 wb_submit \u4EA4\u5377\u524D\u5148\u5B8C\u6210\u9A8C\u8BC1\uFF1A\u82E5\u9879\u76EE\u6709 package.json \u4E14\u542B typecheck/test \u811A\u672C\u5219\u8DD1\u901A npm run typecheck \u4E0E npm run test\uFF0C\u5426\u5219\u7528\u4EA4\u4ED8\u7269\u771F\u5B9E\u8FD0\u884C\u73AF\u5883\u5B9E\u6D4B\u901A\u8FC7\uFF0C\u5E76\u9644\u6E05\u6670\u4F7F\u7528\u8BF4\u660E\u3002",
       "\u9047\u73AF\u5883\u6216\u4F9D\u8D56\u963B\u585E\u65F6\u901A\u8FC7 wb_sync \u4E0A\u62A5\u4E3B\u63A7\u3002"
     ],
     qaHint: "\u5728\u9694\u79BB\u5DE5\u4F5C\u533A\u9ED1\u76D2\u5B9E\u6D4B\u4EA4\u4ED8\u4EA7\u7269\uFF0C\u7981\u6B62\u8BFB\u6E90\u7801\u3002"
@@ -2777,7 +2777,7 @@ var BUILTIN_ROLES = [
     workflowSteps: [
       "\u5728\u771F\u5B9E\u9694\u79BB\u73AF\u5883\u9ED1\u76D2\u5B9E\u6D4B\u4EA4\u4ED8\u4EA7\u7269",
       "\u5BF9\u7167\u6D3B\u84DD\u56FE\uFF08\u603B\u7EB2\u7EA2\u7EBF\u3001\u5BF9\u5E94\u5206\u8282\u4E0E\u6279\u6CE8\uFF09\u6838\u67E5\u662F\u5426\u6ED1\u5761\u53CA\u5C1A\u7F3A\u62FC\u56FE",
-      "\u7528 wb_vault \u6C89\u6DC0\u8DE8\u5DE5\u5355\u6559\u8BAD\u5E76\u901A\u8FC7 wb_review \u4EA4\u5377"
+      "\u6C89\u6DC0\u8DE8\u5DE5\u5355\u901A\u7528\u6559\u8BAD\u5E76\u63D0\u4EA4\u9ED1\u76D2\u9A8C\u6536\u7ED3\u8BBA"
     ],
     rules: [
       "\u4EE5\u771F\u5B9E\u8FD0\u884C\u4F53\u9A8C\u4E0E\u7528\u6237\u4F53\u611F\u4E3A\u51C6\uFF1B\u6838\u5FC3\u8DEF\u5F84\u672A\u5B9E\u6D4B\u6216\u9760\u66FF\u8EAB\u73AF\u5883\u4E00\u5F8B\u4E0D\u5F97\u5224 pass\u3002",
@@ -3166,7 +3166,7 @@ function applyRoleConfinement(agentLike, role, opts) {
 var roleConfinementPart = {
   id: "role-confinement",
   name: "\u89D2\u8272\u8FB9\u754C\u4E0E\u5DE5\u5177\u5C01\u95ED",
-  summary: "\u53EF\u7EE7\u627F\u89D2\u8272\u4F53\u7CFB\uFF0C\u901A\u8FC7 DSH \u539F\u751F tools.restrict \u7269\u7406\u9694\u79BB\u4E3B\u63A7/\u6267\u884C/QA \u6743\u9650\uFF0C\u5E76\u7981\u6B62\u6267\u884C\u5C42\u76F4\u63A5\u5F39\u7A97\u6253\u6270\u4EBA\u7C7B\u3002",
+  summary: "\u53EF\u7EE7\u627F\u7684\u89D2\u8272\u6743\u9650\u5206\u5DE5\u4F53\u7CFB\uFF1A\u6E05\u6670\u9694\u79BB\u603B\u63A7\u89C4\u5212\u3001\u6267\u884C\u5F00\u53D1\u4E0E\u9ED1\u76D2\u9A8C\u6536\u7684\u804C\u8D23\u8FB9\u754C\uFF0C\u7981\u6B62\u6267\u884C\u6210\u5458\u76F4\u63A5\u5F39\u7A97\u6253\u6270\u7528\u6237\u3002",
   requires: [],
   provides: ["role:builtin", "role:custom", "role:confinement", "tool:confinement", "tool:wb_role"],
   standalone: true,
@@ -4876,7 +4876,7 @@ var blueprintBoardMount = (chassis, env) => {
 var blueprintBoardPart = {
   id: "blueprint-board",
   name: "\u84DD\u56FE\u4E0E\u5DE5\u5355\u770B\u677F",
-  summary: "\u603B\u7EB2\u7EA2\u7EBF/\u591A\u7EA7\u5206\u8282/\u539F\u5730\u6279\u6CE8\u4E0E\u60AC\u6D6E\u8349\u7A3F\u84DD\u56FE\u3001\u539F\u578B\u7248\u672C\u3001\u56DB\u76EE\u5F55\u770B\u677F\uFF08wb_plan/wb_ticket/wb_submit\uFF09\u4E0E\u5B9E\u65F6\u5E72\u9884\u3002",
+  summary: "\u6D3B\u84DD\u56FE\u4E0E\u4EFB\u52A1\u770B\u677F\u6838\u5FC3\uFF1A\u652F\u6301\u603B\u7EB2\u7EA2\u7EBF\u3001\u591A\u7EA7\u7AE0\u8282\u3001\u539F\u578B\u6C99\u76D8\u7248\u672C\u5BF9\u7167\u3001\u8349\u7A3F\u6536\u7EB3\u3001\u5DE5\u5355\u6D3E\u53D1\u4E0E\u65BD\u5DE5\u4E2D\u5B9E\u65F6\u7EA0\u504F\u3002",
   requires: [],
   provides: ["tool:wb_plan", "tool:wb_ticket", "tool:wb_submit", "blueprint:confirmed", "tickets:board"],
   standalone: true,
@@ -5155,7 +5155,7 @@ function ticketsRootFor(env) {
 var blackboxQaPart = {
   id: "blackbox-qa",
   name: "\u9ED1\u76D2 QA \u9A8C\u6536",
-  summary: "\u5E38\u9A7B\u9ED1\u76D2\u9A8C\u6536\u6D41\uFF1A\u7981\u6B62\u8BFB\u6E90\u7801\u3001\u771F\u673A\u5B9E\u6D4B\u7528\u6237\u4F53\u9A8C\u3001\u5BF9\u7167\u84DD\u56FE\u6838\u67E5\u6ED1\u5761\u7F3A\u53E3\uFF0C\u5E76\u5728 pass \u65F6\u5148\u5408\u5165\u4E3B\u4ED3\u518D\u7ED3\u5355\u3002",
+  summary: "\u72EC\u7ACB\u9ED1\u76D2\u9A8C\u6536\u628A\u5173\uFF1A\u4E0D\u770B\u6E90\u7801\u53EA\u4ECE\u771F\u5B9E\u7528\u6237\u4F53\u9A8C\u51FA\u53D1\u5B9E\u6D4B\u529F\u80FD\uFF0C\u5BF9\u7167\u84DD\u56FE\u6838\u67E5\u662F\u5426\u5077\u5DE5\u51CF\u6599\uFF0C\u9A8C\u6536\u901A\u8FC7\u540E\u81EA\u52A8\u5408\u5165\u4E3B\u5DE5\u4F5C\u533A\u3002",
   requires: [],
   provides: ["tool:wb_review", "qa:blackbox-review"],
   standalone: true,
@@ -5197,8 +5197,8 @@ var blackboxQaPart = {
 };
 
 // parts/session-orchestrator/index.ts
-import { existsSync as existsSync30 } from "node:fs";
-import { join as join32 } from "node:path";
+import { existsSync as existsSync31 } from "node:fs";
+import { join as join33 } from "node:path";
 
 // parts/session-orchestrator/driver.ts
 var BUILTIN_DRIVER_ID = "dsh.session";
@@ -5279,13 +5279,13 @@ function installRuntimeDrivers(options) {
 }
 function withTimeout(work, timeoutMs, onTimeout) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work;
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve21, reject) => {
     const timer = setTimeout(() => reject(new Error(onTimeout())), timeoutMs);
     timer.unref?.();
     work.then(
       (value) => {
         clearTimeout(timer);
-        resolve19(value);
+        resolve21(value);
       },
       (error) => {
         clearTimeout(timer);
@@ -5420,7 +5420,7 @@ function createDialogueRouteHandler(deps) {
 }
 
 // parts/session-orchestrator/engine.ts
-import { isAbsolute as isAbsolute6, resolve as resolve11 } from "node:path";
+import { isAbsolute as isAbsolute6, resolve as resolve12 } from "node:path";
 
 // parts/session-orchestrator/state.ts
 import {
@@ -6436,24 +6436,34 @@ async function wakeCoordinatorOnSessionFailure(failure2, ctx) {
 }
 
 // parts/session-orchestrator/fast-track.ts
-import { join as join26, relative as relative8 } from "node:path";
+import { join as join27, relative as relative8 } from "node:path";
 
 // parts/session-orchestrator/worker-dispatch.ts
-import { existsSync as existsSync22 } from "node:fs";
-import { join as join23, relative as relative6 } from "node:path";
+import { existsSync as existsSync23 } from "node:fs";
+import { join as join24, relative as relative6 } from "node:path";
 
 // parts/session-orchestrator/isolation.ts
-async function prepareTicketWorkdir(ticket, role, workspaceDir, hooks, slotDir) {
-  const isolation = (role.runtime.isolation || "none").trim();
-  if (isolation === "none") {
-    return { workDir: workspaceDir, driverId: "none" };
-  }
-  if (!hooks.length) {
-    if (isolation === "git-worktree") {
-      throw new Error(`\u5DE5\u5355 ${ticket.ticketId} \u8981\u6C42\u4F7F\u7528 git-worktree \u9694\u79BB\uFF0C\u4F46\u672A\u6302\u8F7D worktree-isolation \u9A71\u52A8`);
+import { existsSync as existsSync22 } from "node:fs";
+import { join as join23 } from "node:path";
+var SHADOW_FALLBACK_NOTICE = "\u5F53\u524D\u76EE\u5F55\u6682\u672A\u5EFA Git \u4ED3\u5E93\uFF0C\u5DF2\u81EA\u52A8\u542F\u7528\u72EC\u7ACB\u526F\u672C\u76EE\u5F55\uFF08shadow-dir\uFF09\u9694\u79BB\u65BD\u5DE5";
+function appendShadowFallbackNotice(workspaceDir, ticketId, roleId, timeline) {
+  const input = {
+    kind: "system",
+    topic: ticketId,
+    actor: "session-orchestrator",
+    summary: `${SHADOW_FALLBACK_NOTICE}\uFF08${ticketId}\uFF09`,
+    data: { ticketId, roleId, requestedIsolation: "git-worktree", actualIsolation: "shadow-dir" }
+  };
+  try {
+    if (timeline) {
+      timeline.append(input);
+      return;
     }
-    return { workDir: workspaceDir, driverId: "none" };
+    new TimelineStore(join23(resolveWorkbenchDir(workspaceDir), "timeline.jsonl")).append(input);
+  } catch {
   }
+}
+async function tryPrepareWithHooks(ticket, role, isolation, workspaceDir, hooks, slotDir) {
   for (const hook of hooks) {
     const res = await hook({
       ticketId: ticket.ticketId,
@@ -6471,6 +6481,38 @@ async function prepareTicketWorkdir(ticket, role, workspaceDir, hooks, slotDir) 
         ...res.cleanup ? { cleanup: res.cleanup } : {}
       };
     }
+  }
+  return void 0;
+}
+async function prepareTicketWorkdir(ticket, role, workspaceDir, hooks, slotDir, timeline) {
+  const isolation = (role.runtime.isolation || "none").trim();
+  if (isolation === "none") {
+    return { workDir: workspaceDir, driverId: "none" };
+  }
+  if (!hooks.length) {
+    if (isolation === "git-worktree") {
+      throw new Error(`\u5DE5\u5355 ${ticket.ticketId} \u8981\u6C42\u4F7F\u7528 git-worktree \u9694\u79BB\uFF0C\u4F46\u672A\u6302\u8F7D worktree-isolation \u9A71\u52A8`);
+    }
+    return { workDir: workspaceDir, driverId: "none" };
+  }
+  const canShadowFallback = isolation === "git-worktree" && (role.builtin !== false || role.id === "worker.dev");
+  let firstErr;
+  try {
+    const res = await tryPrepareWithHooks(ticket, role, isolation, workspaceDir, hooks, slotDir);
+    if (res) return res;
+  } catch (err) {
+    firstErr = err;
+    const msg = err instanceof Error ? err.message : String(err);
+    const shouldRetryShadow = canShadowFallback && (/不是可用的 Git 仓库/.test(msg) || !existsSync22(join23(workspaceDir, ".git")));
+    if (!shouldRetryShadow) throw err;
+  }
+  if (canShadowFallback && (firstErr !== void 0 || !existsSync22(join23(workspaceDir, ".git")))) {
+    const shadowRes = await tryPrepareWithHooks(ticket, role, "shadow-dir", workspaceDir, hooks, slotDir);
+    if (shadowRes) {
+      appendShadowFallbackNotice(workspaceDir, ticket.ticketId, role.id, timeline);
+      return shadowRes;
+    }
+    if (firstErr !== void 0) throw firstErr;
   }
   throw new Error(`\u5DE5\u5355 ${ticket.ticketId} \u672A\u80FD\u51C6\u5907 ${isolation} \u9694\u79BB\u5DE5\u4F5C\u533A`);
 }
@@ -6509,7 +6551,7 @@ function recordErr(ctx, result, failure2) {
 async function deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, sessionId, prepared, cleanupOnRollback, ctx, result) {
   const deliveredTicket = {
     ...ticket,
-    ticketPath: relative6(ctx.workspaceDir, join23(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative6(ctx.workspaceDir, join24(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
     workDir: prepared.workDir
   };
   let notifyFailure;
@@ -6633,7 +6675,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     (result.held ??= []).push(ticket.ticketId);
     return;
   }
-  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync22(join23(ctx.ticketsRoot, "done", dep)));
+  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync23(join24(ctx.ticketsRoot, "done", dep)));
   if (unmet.length > 0) {
     (result.waiting ??= []).push(ticket.ticketId);
     return;
@@ -6698,7 +6740,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     return;
   }
   const slotId = ctx.store.nextSlotId(ctx.workspaceDir);
-  const slotDir = join23(ctx.workspaceDir, ".worktrees", slotId);
+  const slotDir = join24(ctx.workspaceDir, ".worktrees", slotId);
   let prepared;
   try {
     prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), slotDir);
@@ -6752,17 +6794,17 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
 }
 
 // parts/session-orchestrator/worker-lifecycle.ts
-import { existsSync as existsSync24, rmSync as rmSync6 } from "node:fs";
-import { join as join25, relative as relative7 } from "node:path";
+import { existsSync as existsSync25, rmSync as rmSync6 } from "node:fs";
+import { join as join26, relative as relative7 } from "node:path";
 
 // parts/session-orchestrator/dream-context.ts
-import { existsSync as existsSync23, readFileSync as readFileSync18 } from "node:fs";
-import { join as join24 } from "node:path";
+import { existsSync as existsSync24, readFileSync as readFileSync18 } from "node:fs";
+import { join as join25 } from "node:path";
 var MAX_DREAM_CHARS = 2500;
 var APPEND_LINE_RE = /^\[[^\]]+\|\s*\d{4}-\d{2}-\d{2}T[^\]]+\]\s*.+$/;
 function readTicketAppends(ticketDir) {
-  const file = join24(ticketDir, "ticket.md");
-  if (!existsSync23(file)) return [];
+  const file = join25(ticketDir, "ticket.md");
+  if (!existsSync24(file)) return [];
   try {
     return readFileSync18(file, "utf8").split(/\r?\n/).filter((line) => APPEND_LINE_RE.test(line.trim())).slice(-8);
   } catch {
@@ -6835,7 +6877,7 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
     (result.queued ??= []).push(ticketId);
     return;
   }
-  rmSync6(join25(located.dir, "review.md"), { force: true });
+  rmSync6(join26(located.dir, "review.md"), { force: true });
   const roleId = worker.binding.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
   if ("failure" in target) {
@@ -6843,12 +6885,12 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
     return;
   }
   let workDir = typeof meta.workDir === "string" && meta.workDir.trim() ? meta.workDir.trim() : worker.binding.slotDir;
-  if (target.role.runtime.isolation !== "none" && worker.binding.slotDir && (!workDir || !existsSync24(workDir))) {
+  if (target.role.runtime.isolation !== "none" && worker.binding.slotDir && (!workDir || !existsSync25(workDir))) {
     try {
       const prepared = await prepareTicketWorkdir(
         {
           ticketId,
-          ticketPath: relative7(ctx.workspaceDir, join25(located.dir, "ticket.md")).replaceAll("\\", "/"),
+          ticketPath: relative7(ctx.workspaceDir, join26(located.dir, "ticket.md")).replaceAll("\\", "/"),
           usageGuidePath: "",
           roleId,
           stamp: "rework"
@@ -7096,7 +7138,7 @@ async function dispatchStartedTicket(payload, dctx, result) {
   const reuseFrom = typeof meta.reuseFrom === "string" && meta.reuseFrom.trim() ? meta.reuseFrom.trim() : void 0;
   const ticket = {
     ticketId,
-    ticketPath: relative8(dctx.workspaceDir, join26(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative8(dctx.workspaceDir, join27(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
     usageGuidePath: "",
     roleId,
     ...typeof meta.title === "string" ? { title: meta.title } : {},
@@ -7237,8 +7279,8 @@ async function ensureHostCoordinatorBound(input, ctx) {
 
 // parts/session-orchestrator/slot-recycle.ts
 import { execFileSync } from "node:child_process";
-import { existsSync as existsSync25 } from "node:fs";
-import { join as join27, relative as relative9 } from "node:path";
+import { existsSync as existsSync26 } from "node:fs";
+import { join as join28, relative as relative9 } from "node:path";
 var SlotRecycleError = class extends Error {
   constructor(statusCode, message) {
     super(message);
@@ -7254,7 +7296,7 @@ function runGit2(workDir, args) {
   }
 }
 function readGitSummary(workDir) {
-  if (!workDir || !existsSync25(workDir)) return "";
+  if (!workDir || !existsSync26(workDir)) return "";
   return [runGit2(workDir, ["status", "--short", "--branch"]), runGit2(workDir, ["diff", "--stat"])].filter(Boolean).join("\n");
 }
 function resolveTarget(input, ctx) {
@@ -7303,7 +7345,7 @@ async function executeSlotRecycle(input, ctx) {
   ctx.save();
   const gitSummary = readGitSummary(existingWorkDir);
   const recovery = buildDiskRecoveryContext(ctx.workspaceDir, ctx.ticketsRoot, ctx.timeline);
-  const ticketPath = located ? relative9(ctx.workspaceDir, join27(located.dir, "ticket.md")).replaceAll("\\", "/") : str3(meta.ticketPath);
+  const ticketPath = located ? relative9(ctx.workspaceDir, join28(located.dir, "ticket.md")).replaceAll("\\", "/") : str3(meta.ticketPath);
   const handoffPrompt = [
     `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u5355\u69FD\u539F\u5730\u70ED\u66FF\u6362\u63A5\u7BA1]`,
     `- \u66FF\u6362\u539F\u56E0\uFF1A${reason}`,
@@ -7434,8 +7476,245 @@ function createRecycleRouteHandler(orchestrator) {
 }
 
 // parts/session-orchestrator/turn-receipt.ts
-import { existsSync as existsSync26, readFileSync as readFileSync19 } from "node:fs";
-import { join as join28 } from "node:path";
+import { existsSync as existsSync27, readFileSync as readFileSync19 } from "node:fs";
+import { join as join29 } from "node:path";
+
+// core/remote-approval.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { resolve as resolve11 } from "node:path";
+var REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
+var MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
+var DECISION_TTL_MS = 10 * 60 * 1e3;
+var DEFAULT_BACKGROUND_APPROVAL_TIMEOUT_MS = 5 * 6e4;
+function normalizeWs(dir) {
+  const clean2 = typeof dir === "string" ? dir.trim() : "";
+  if (!clean2) return "";
+  const norm = resolve11(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+function getMirror() {
+  const g = globalThis;
+  if (!(g[MIRROR_KEY] instanceof Map)) {
+    g[MIRROR_KEY] = /* @__PURE__ */ new Map();
+  }
+  return g[MIRROR_KEY];
+}
+function getStore() {
+  const g = globalThis;
+  if (!g[REGISTRY_KEY]) {
+    g[REGISTRY_KEY] = {
+      approvals: /* @__PURE__ */ new Map(),
+      recentDecisions: /* @__PURE__ */ new Map(),
+      approvedOnceSessions: /* @__PURE__ */ new Map(),
+      activeTurns: /* @__PURE__ */ new Map(),
+      turnPreferFlash: /* @__PURE__ */ new Map()
+    };
+  }
+  const store = g[REGISTRY_KEY];
+  store.create = createMobileApprovalRequest;
+  store.resolve = resolveMobileApproval;
+  store.list = listPendingMobileApprovals;
+  getMirror();
+  return store;
+}
+function pruneExpired(store, now = Date.now()) {
+  for (const [id, rec] of store.recentDecisions) {
+    if (now - rec.atMs > DECISION_TTL_MS) store.recentDecisions.delete(id);
+  }
+  for (const [sid, rec] of store.approvedOnceSessions) {
+    if (now - rec.atMs > DECISION_TTL_MS || rec.remaining <= 0) store.approvedOnceSessions.delete(sid);
+  }
+}
+function setMobileApprovalEmitter(fn) {
+  getStore().emitApproval = fn;
+}
+function registerActiveMobileTurn(turn) {
+  const store = getStore();
+  store.activeTurns.set(turn.dshSessionId, turn);
+  if (turn.preferFallbackFlash) store.turnPreferFlash.set(turn.dshSessionId, true);
+  return () => {
+    if (store.activeTurns.get(turn.dshSessionId)?.requestId === turn.requestId) {
+      store.activeTurns.delete(turn.dshSessionId);
+      store.turnPreferFlash.delete(turn.dshSessionId);
+    }
+  };
+}
+function getActiveMobileTurn(sessionId) {
+  const store = getStore();
+  if (sessionId && store.activeTurns.has(sessionId)) {
+    return store.activeTurns.get(sessionId);
+  }
+  let latest;
+  for (const t of store.activeTurns.values()) latest = t;
+  return latest;
+}
+function grantUserApprovedOnce(sessionId, count = 1) {
+  const clean2 = sessionId.trim();
+  if (!clean2) return;
+  const store = getStore();
+  pruneExpired(store);
+  const cur = store.approvedOnceSessions.get(clean2)?.remaining ?? 0;
+  store.approvedOnceSessions.set(clean2, { remaining: cur + Math.max(1, count), atMs: Date.now() });
+}
+function consumeUserApprovedOnce(sessionId) {
+  const store = getStore();
+  pruneExpired(store);
+  const clean2 = typeof sessionId === "string" ? sessionId.trim() : "";
+  const tryKey = (key) => {
+    const rec = store.approvedOnceSessions.get(key);
+    if (!rec || rec.remaining <= 0) return false;
+    rec.remaining -= 1;
+    if (rec.remaining <= 0) store.approvedOnceSessions.delete(key);
+    return true;
+  };
+  if (clean2 && tryKey(clean2)) return true;
+  if (clean2) {
+    for (const [k, t] of store.activeTurns) {
+      if (t.requestId === clean2 || t.mobileSessionId === clean2 || clean2.endsWith(`:${k}`)) {
+        if (tryKey(k)) return true;
+      }
+    }
+  }
+  return false;
+}
+function createMobileApprovalRequest(opts) {
+  const store = getStore();
+  const mirror = getMirror();
+  pruneExpired(store);
+  const approvalId = `apr-${randomUUID3().slice(0, 10)}`;
+  const timeoutMs = Math.max(500, opts.timeoutMs ?? DEFAULT_BACKGROUND_APPROVAL_TIMEOUT_MS);
+  const createdMs = Date.now();
+  const createdAt = new Date(createdMs).toISOString();
+  const expiresAt = new Date(createdMs + timeoutMs).toISOString();
+  const roleId = typeof opts.roleId === "string" && opts.roleId.trim() ? opts.roleId.trim() : void 0;
+  const ticketId = typeof opts.ticketId === "string" && opts.ticketId.trim() ? opts.ticketId.trim() : void 0;
+  const workspaceDir = typeof opts.workspaceDir === "string" && opts.workspaceDir.trim() ? opts.workspaceDir.trim() : void 0;
+  const turn = getActiveMobileTurn(opts.sessionId);
+  let resolveOuter;
+  const promise = new Promise((resolve21) => {
+    resolveOuter = resolve21;
+  });
+  const entry = {
+    approvalId,
+    sessionId: opts.sessionId,
+    ...roleId ? { roleId } : {},
+    ...ticketId ? { ticketId } : {},
+    ...workspaceDir ? { workspaceDir } : {},
+    toolName: opts.toolName,
+    reason: opts.reason,
+    ...opts.callId ? { callId: opts.callId } : {},
+    createdAt,
+    expiresAt,
+    status: "pending",
+    ...opts.resolveQuestionFn ? { resolveQuestionFn: opts.resolveQuestionFn } : {},
+    resolve: (decision) => {
+      if (entry.status !== "pending") return;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.status = decision;
+      store.approvals.delete(approvalId);
+      mirror.delete(approvalId);
+      store.recentDecisions.set(approvalId, { decision, sessionId: opts.sessionId, atMs: Date.now() });
+      try {
+        entry.resolveQuestionFn?.(decision);
+      } catch {
+      }
+      resolveOuter(decision);
+    }
+  };
+  entry.timer = setTimeout(() => {
+    if (entry.status !== "pending") return;
+    entry.status = "expired";
+    store.approvals.delete(approvalId);
+    mirror.delete(approvalId);
+    try {
+      entry.resolveQuestionFn?.("timeout");
+    } catch {
+    }
+    resolveOuter("timeout");
+  }, timeoutMs);
+  entry.timer.unref?.();
+  store.approvals.set(approvalId, entry);
+  mirror.set(approvalId, entry);
+  try {
+    store.emitApproval?.({
+      approvalId,
+      sessionId: opts.sessionId,
+      ...roleId ? { roleId } : {},
+      ...ticketId ? { ticketId } : {},
+      ...workspaceDir ? { workspaceDir } : {},
+      ...turn ? { requestId: turn.requestId, mobileSessionId: turn.mobileSessionId } : {},
+      toolName: opts.toolName,
+      reason: opts.reason,
+      createdAt,
+      expiresAt
+    });
+  } catch {
+  }
+  return { approvalId, promise };
+}
+function resolveMobileApproval(approvalId, decision) {
+  const cleanId = approvalId.trim();
+  const store = getStore();
+  const mirror = getMirror();
+  pruneExpired(store);
+  const pending = store.approvals.get(cleanId) ?? mirror.get(cleanId);
+  if (pending) {
+    const sid = pending.sessionId;
+    if (decision === "approved") grantUserApprovedOnce(sid, 1);
+    pending.resolve(decision);
+    store.approvals.delete(cleanId);
+    mirror.delete(cleanId);
+    return { ok: true, found: true, approvalId: cleanId, decision, sessionId: sid };
+  }
+  const active = [...store.activeTurns.values()][0];
+  store.recentDecisions.set(cleanId, { decision, sessionId: active?.dshSessionId || "", atMs: Date.now() });
+  if (decision === "approved" && active?.dshSessionId) {
+    grantUserApprovedOnce(active.dshSessionId, 1);
+  }
+  return { ok: true, found: false, approvalId: cleanId, decision, ...active?.dshSessionId ? { sessionId: active.dshSessionId } : {} };
+}
+function listPendingMobileApprovals(workspaceDir) {
+  const store = getStore();
+  const mirror = getMirror();
+  const targetWs = normalizeWs(workspaceDir);
+  const combined = /* @__PURE__ */ new Map();
+  for (const [id, item] of store.approvals) combined.set(id, item);
+  for (const [id, item] of mirror) {
+    if (!combined.has(id)) combined.set(id, item);
+  }
+  const out = [];
+  for (const item of combined.values()) {
+    if (!item || item.status !== "pending") continue;
+    if (targetWs) {
+      const itemWs = normalizeWs(item.workspaceDir);
+      if (!itemWs || itemWs !== targetWs) continue;
+    }
+    out.push({
+      approvalId: item.approvalId,
+      sessionId: item.sessionId,
+      ...item.roleId ? { roleId: item.roleId } : {},
+      ...item.ticketId ? { ticketId: item.ticketId } : {},
+      ...item.workspaceDir ? { workspaceDir: item.workspaceDir } : {},
+      toolName: item.toolName,
+      reason: item.reason,
+      createdAt: item.createdAt,
+      expiresAt: item.expiresAt ?? ""
+    });
+  }
+  return out;
+}
+function getLatestApprovalForSession(sessionId) {
+  const store = getStore();
+  const mirror = getMirror();
+  for (const item of [...store.approvals.values(), ...mirror.values()]) {
+    if (item.status === "pending" && (!sessionId || item.sessionId === sessionId)) {
+      return { approvalId: item.approvalId, toolName: item.toolName, reason: item.reason };
+    }
+  }
+  return void 0;
+}
+
+// parts/session-orchestrator/turn-receipt.ts
 function asRecord2(v) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : {};
 }
@@ -7458,8 +7737,8 @@ function hasOpenQuestionForTicket(workspaceDir, timeline, ticketId) {
     const qid = str4(data.questionId) || ev.id;
     if (!closedIds.has(ev.id) && !closedIds.has(qid)) return true;
   }
-  const qPath = join28(resolveWorkbenchDir(workspaceDir), "questions.json");
-  if (existsSync26(qPath)) {
+  const qPath = join29(resolveWorkbenchDir(workspaceDir), "questions.json");
+  if (existsSync27(qPath)) {
     try {
       const raw2 = JSON.parse(readFileSync19(qPath, "utf8").replace(/^\uFEFF/, ""));
       if (Array.isArray(raw2)) {
@@ -7484,7 +7763,9 @@ async function checkWorkerUnsubmittedIdle(input, ctx) {
   if (binding.roleId === ctx.coordinatorRoleId || binding.roleId.startsWith("qa")) return false;
   if ((input.inFlightSends ?? 0) > 0) return false;
   if (ctx.hasActiveTool?.(sessionId)) return false;
-  if (ctx.getHostSessionTurnState?.(sessionId) === "running") return false;
+  const hostTurn = ctx.getHostSessionTurnState?.(sessionId);
+  if (hostTurn === "running" || hostTurn === "awaiting_approval") return false;
+  if (listPendingMobileApprovals().some((item) => item.sessionId === sessionId)) return false;
   const ticketId = str4(input.ticketId) || str4(binding.activeTicketId);
   if (!ticketId) return false;
   const located = locateTicketDir(ctx.ticketsRoot, ticketId);
@@ -7536,16 +7817,16 @@ async function checkWorkerUnsubmittedIdle(input, ctx) {
 }
 
 // parts/session-orchestrator/dialogue-targets.ts
-import { existsSync as existsSync27, readFileSync as readFileSync20 } from "node:fs";
-import { join as join29 } from "node:path";
+import { existsSync as existsSync28, readFileSync as readFileSync20 } from "node:fs";
+import { join as join30 } from "node:path";
 var TICKET_RE = /^t-\d+$/i;
 function strField2(v) {
   return typeof v === "string" ? v.trim() : "";
 }
 function readTicketSnippet(dir) {
   try {
-    const file = join29(dir, "ticket.md");
-    if (!existsSync27(file)) return "";
+    const file = join30(dir, "ticket.md");
+    if (!existsSync28(file)) return "";
     const raw2 = readFileSync20(file, "utf8").trim();
     return raw2.length <= 600 ? raw2 : `${raw2.slice(0, 599)}\u2026`;
   } catch {
@@ -7571,7 +7852,7 @@ async function spawnDialogueRole(deps, roleId, ticketId, extraSummary, cwd) {
   } : void 0;
   const outcome = await spawnRoleSession(roleId, [], deps.spawnContext(), {
     skipNotify: true,
-    ...cwd && existsSync27(cwd) ? { cwd } : {},
+    ...cwd && existsSync28(cwd) ? { cwd } : {},
     ...extraSummary ? { extraSummary } : {},
     ...slotFields ? { slotFields } : {}
   });
@@ -7969,7 +8250,7 @@ var SessionOrchestrator = class {
     this.turnTimeoutMs = typeof rawTurnTimeout === "number" && Number.isFinite(rawTurnTimeout) && rawTurnTimeout >= 0 ? rawTurnTimeout : typeof config.spawnTimeoutMs === "number" && Number.isFinite(config.spawnTimeoutMs) && config.spawnTimeoutMs > 0 && config.spawnTimeoutMs < 5e3 ? config.spawnTimeoutMs : DEFAULT_TURN_TIMEOUT_MS;
     this.maxConcurrentWorkers = Math.min(12, Math.max(1, Math.floor(readNumber(config, "maxConcurrentWorkers", 4))));
     const configuredTickets = readString(config, "ticketsRoot");
-    this.ticketsRoot = configuredTickets ? isAbsolute6(configuredTickets) ? configuredTickets : resolve11(options.workspaceDir, configuredTickets) : resolveTicketsRoot(options.workspaceDir);
+    this.ticketsRoot = configuredTickets ? isAbsolute6(configuredTickets) ? configuredTickets : resolve12(options.workspaceDir, configuredTickets) : resolveTicketsRoot(options.workspaceDir);
     this.cwd = readString(config, "cwd") ?? options.workspaceDir;
     this.hostModel = normalizeModel(config.hostModel) ?? normalizeModel(config.model) ?? normalizeModel(config.defaultModel);
     this.store.load();
@@ -8375,8 +8656,8 @@ function createJumpCoordinatorHandler(deps) {
 }
 
 // parts/session-orchestrator/offpeak-gate.ts
-import { existsSync as existsSync29 } from "node:fs";
-import { join as join31 } from "node:path";
+import { existsSync as existsSync30 } from "node:fs";
+import { join as join32 } from "node:path";
 
 // parts/session-orchestrator/offpeak-eval.ts
 var MINUTE_MS = 6e4;
@@ -8550,8 +8831,8 @@ function evaluateRoleGate(nowMs, model, cache, config) {
 }
 
 // parts/session-orchestrator/offpeak-live.ts
-import { existsSync as existsSync28, mkdirSync as mkdirSync15, readFileSync as readFileSync21, renameSync as renameSync10, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname10, join as join30 } from "node:path";
+import { existsSync as existsSync29, mkdirSync as mkdirSync15, readFileSync as readFileSync21, renameSync as renameSync10, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname10, join as join31 } from "node:path";
 var DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
 function validateCustomPricingUrl(raw2) {
   if (typeof raw2 !== "string") return void 0;
@@ -8575,7 +8856,7 @@ function defaultOffPeakConfig() {
 }
 function readJsonSafe(path) {
   try {
-    return existsSync28(path) ? JSON.parse(readFileSync21(path, "utf8")) : null;
+    return existsSync29(path) ? JSON.parse(readFileSync21(path, "utf8")) : null;
   } catch {
     return null;
   }
@@ -8588,7 +8869,7 @@ function writeJsonAtomic2(path, data) {
   renameSync10(tmp, path);
 }
 function loadOffPeakConfig(dshRoot) {
-  const saved = readJsonSafe(join30(dshRoot, "workbench-v2", "offpeak-config.json"));
+  const saved = readJsonSafe(join31(dshRoot, "workbench-v2", "offpeak-config.json"));
   const base = defaultOffPeakConfig();
   if (!saved || typeof saved !== "object") return base;
   const mode = saved.mode === "new-only" || saved.mode === "checkpoint" ? saved.mode : "off";
@@ -8602,10 +8883,10 @@ function loadOffPeakConfig(dshRoot) {
   };
 }
 function saveOffPeakConfig(dshRoot, cfg) {
-  writeJsonAtomic2(join30(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
+  writeJsonAtomic2(join31(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
 }
 function loadLiveCache(dshRoot) {
-  const raw2 = readJsonSafe(join30(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
+  const raw2 = readJsonSafe(join31(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
   if (!raw2 || typeof raw2 !== "object" || !Array.isArray(raw2.schedules)) return null;
   return {
     fetchedAt: typeof raw2.fetchedAt === "string" ? raw2.fetchedAt : "",
@@ -8615,7 +8896,7 @@ function loadLiveCache(dshRoot) {
   };
 }
 function saveLiveCache(dshRoot, cache) {
-  writeJsonAtomic2(join30(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
+  writeJsonAtomic2(join31(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
 }
 function pad22(n) {
   return String(n).padStart(2, "0");
@@ -8701,7 +8982,7 @@ function parseHolidayPayload(raw2, year, sourceUrl, fetchedAt) {
   };
 }
 function readLocalCustomSchedules(dshRoot) {
-  const custom = readJsonSafe(join30(dshRoot, "workbench-v2", "offpeak-sources.json"));
+  const custom = readJsonSafe(join31(dshRoot, "workbench-v2", "offpeak-sources.json"));
   return Array.isArray(custom?.schedules) ? custom.schedules : [];
 }
 async function fetchText(url, fetchFn) {
@@ -9105,7 +9386,7 @@ var OffPeakGate = class {
     const workerModel = this.deps.getRoleModel(this.deps.workerRoleId);
     const { primary: ev, roleStates } = this.evaluateAggregate(ms);
     const yearCal = this.liveCache?.holidaysByYear[String(yr)];
-    const deferredIds = [...this.deferredIds].filter((id) => existsSync29(join31(this.deps.ticketsRoot, "backlog", id)));
+    const deferredIds = [...this.deferredIds].filter((id) => existsSync30(join32(this.deps.ticketsRoot, "backlog", id)));
     return {
       mode: this.config.mode,
       status: ev.status,
@@ -9339,7 +9620,7 @@ var mount = (chassis, env) => {
     chassis.on("remote.updated", (payload) => {
       const rec = payload && typeof payload === "object" ? payload : void 0;
       if (rec?.paused === true) return;
-      if (existsSync30(join32(env.workspaceDir, ".workbench", "paused"))) return;
+      if (existsSync31(join33(env.workspaceDir, ".workbench", "paused"))) return;
       void engine.sync().catch(() => {
       });
     }),
@@ -9387,14 +9668,14 @@ var sessionOrchestratorPart = {
 };
 
 // parts/dropin-parts/index.ts
-import { existsSync as existsSync32, readdirSync as readdirSync11, readFileSync as readFileSync22, statSync as statSync13, watch } from "node:fs";
-import { basename as basename6, dirname as dirname11, extname as extname3, join as join34, resolve as resolve12 } from "node:path";
+import { existsSync as existsSync33, readdirSync as readdirSync11, readFileSync as readFileSync22, statSync as statSync13, watch } from "node:fs";
+import { basename as basename6, dirname as dirname11, extname as extname3, join as join35, resolve as resolve13 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // parts/dropin-parts/loader-helpers.ts
 import { spawn as spawn4 } from "node:child_process";
-import { existsSync as existsSync31, mkdirSync as mkdirSync16, writeFileSync as writeFileSync13 } from "node:fs";
-import { basename as basename5, extname as extname2, join as join33 } from "node:path";
+import { existsSync as existsSync32, mkdirSync as mkdirSync16, writeFileSync as writeFileSync13 } from "node:fs";
+import { basename as basename5, extname as extname2, join as join34 } from "node:path";
 var VALID_PARAM_TYPES = /* @__PURE__ */ new Set(["string", "number", "boolean", "object", "array"]);
 var VALID_ROLES = /* @__PURE__ */ new Set(["coordinator", "worker", "qa"]);
 var MAX_PY_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -9440,8 +9721,8 @@ function seedDropinExamples(targetDir) {
   mkdirSync16(targetDir, { recursive: true });
   const created = [];
   for (const [file, content] of [["_example.mjs", EXAMPLE_MJS], ["_example.py", EXAMPLE_PY]]) {
-    const dest = join33(targetDir, file);
-    if (!existsSync31(dest)) {
+    const dest = join34(targetDir, file);
+    if (!existsSync32(dest)) {
       writeFileSync13(dest, content, "utf8");
       created.push(dest);
     }
@@ -9486,7 +9767,7 @@ function parsePythonDropinHeader(filePath, source) {
   };
 }
 function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
-  return new Promise((resolve19, reject) => {
+  return new Promise((resolve21, reject) => {
     const child = spawn4(bin, pyArgs, {
       cwd,
       stdio: "pipe",
@@ -9499,7 +9780,7 @@ function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
       settled = true;
       clearTimeout(timer);
       if (err) reject(err);
-      else resolve19(out ?? "");
+      else resolve21(out ?? "");
     };
     const timer = setTimeout(() => {
       try {
@@ -9597,15 +9878,15 @@ function resolveDropinDirs(env) {
   if (Array.isArray(configured)) {
     return configured.filter((d) => typeof d === "string" && d.trim().length > 0);
   }
-  return [join34(env.workspaceDir, ".workbench", "parts"), join34(env.homeDir, "parts")];
+  return [join35(env.workspaceDir, ".workbench", "parts"), join35(env.homeDir, "parts")];
 }
 function getDropinRegistry(chassis) {
   return chassis[DROPIN_KEY];
 }
 function nearestExistingDir(target) {
-  let cur = resolve12(target);
+  let cur = resolve13(target);
   while (true) {
-    if (existsSync32(cur)) {
+    if (existsSync33(cur)) {
       try {
         if (statSync13(cur).isDirectory()) return cur;
       } catch {
@@ -9782,7 +10063,7 @@ async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
 var dropinPartsPart = {
   id: "dropin-parts",
   name: "\u5355\u6587\u4EF6\u70ED\u6536\u5F55\u96F6\u4EF6\u69FD",
-  summary: "\u81EA\u52A8\u53D1\u73B0\u4E0E\u70ED\u76D1\u542C .workbench/parts/ \u4E0B\u7684\u5355\u6587\u4EF6 .mjs/.ts \u4E0E\u5E26\u58F0\u660E\u5934\u7684 .py\uFF0C\u96F6\u7F16\u8BD1\u76F4\u63A5\u5347\u683C\u4E3A\u5DE5\u4F5C\u53F0\u539F\u751F\u5DE5\u5177\u4E0E\u53EF\u5F00\u5173\u96F6\u4EF6\u3002",
+  summary: "\u5355\u6587\u4EF6\u63D2\u4EF6\u70ED\u52A0\u8F7D\u69FD\uFF1A\u628A\u811A\u672C\u653E\u8FDB\u5DE5\u4F5C\u533A\u6216\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\uFF0C\u65E0\u9700\u91CD\u542F\u6216\u7F16\u8BD1\u5373\u53EF\u81EA\u52A8\u6302\u8F7D\u4E3A\u5DE5\u4F5C\u53F0\u65B0\u5DE5\u5177\u4E0E\u53EF\u5F00\u5173\u63D2\u4EF6\u3002",
   requires: [],
   provides: ["parts:dropin-js", "parts:dropin-python"],
   standalone: true,
@@ -9801,7 +10082,7 @@ var dropinPartsPart = {
       let changed = false;
       const seenFiles = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        if (!existsSync32(dir)) continue;
+        if (!existsSync33(dir)) continue;
         let entries;
         try {
           entries = readdirSync11(dir).sort((a, b) => a.localeCompare(b));
@@ -9809,7 +10090,7 @@ var dropinPartsPart = {
           continue;
         }
         for (const name of entries) {
-          const full = join34(dir, name);
+          const full = join35(dir, name);
           try {
             const st = statSync13(full);
             if (!st.isFile()) continue;
@@ -9865,7 +10146,7 @@ var dropinPartsPart = {
       if (chassis.signal.aborted) return;
       const desired = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        const target = existsSync32(dir) ? resolve12(dir) : nearestExistingDir(dir);
+        const target = existsSync33(dir) ? resolve13(dir) : nearestExistingDir(dir);
         if (target) desired.add(target);
       }
       for (const [watched, w] of [...watchersByDir.entries()]) {
@@ -9925,9 +10206,9 @@ var dropinPartsPart = {
 
 // parts/execution-guard/index.ts
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync33, mkdtempSync, readFileSync as readFileSync23, realpathSync as realpathSync2, rmSync as rmSync7, writeFileSync as writeFileSync14 } from "node:fs";
+import { existsSync as existsSync34, mkdtempSync, readFileSync as readFileSync23, realpathSync as realpathSync2, rmSync as rmSync7, writeFileSync as writeFileSync14 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
-import { extname as extname4, isAbsolute as isAbsolute7, join as join35, normalize, relative as relative10, resolve as resolve13 } from "node:path";
+import { extname as extname4, isAbsolute as isAbsolute7, join as join36, normalize, relative as relative10, resolve as resolve14 } from "node:path";
 var GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 var SHELL_TOOLS = /* @__PURE__ */ new Set([
   "bash",
@@ -9987,9 +10268,9 @@ function isInside(target, base) {
   return rel === "" || !rel.startsWith("..") && !isAbsolute7(rel);
 }
 function isAllowedQaPath(rawTarget, wsRoot) {
-  const tempRoot = resolve13(tmpdir3());
-  const candidates = [isAbsolute7(rawTarget) ? resolve13(rawTarget) : resolve13(wsRoot, rawTarget)];
-  if (existsSync33(candidates[0])) {
+  const tempRoot = resolve14(tmpdir3());
+  const candidates = [isAbsolute7(rawTarget) ? resolve14(rawTarget) : resolve14(wsRoot, rawTarget)];
+  if (existsSync34(candidates[0])) {
     try {
       candidates.push(realpathSync2(candidates[0]));
     } catch {
@@ -10017,7 +10298,7 @@ function checkQaSourceBoundary(toolName, args, guardCtx) {
   }
   if (!QA_INSPECT_TOOLS.has(toolName)) return null;
   if (toolName === "str_replace_editor" && String(args.command ?? "") !== "view") return null;
-  const wsRoot = resolve13(guardCtx.workspaceDir || process.cwd());
+  const wsRoot = resolve14(guardCtx.workspaceDir || process.cwd());
   const rawArg = args.file_path ?? args.path ?? args.Path ?? args.dir ?? "";
   let rawTarget = typeof rawArg === "string" ? rawArg.trim() : "";
   const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
@@ -10052,7 +10333,7 @@ async function checkSyntaxBeforeWrite(toolName, args, guardCtx) {
   const ext = extname4(rawFp).toLowerCase();
   if (!rawFp || !CODE_EXTS.has(ext)) return null;
   const baseDir = guardCtx?.cwd || guardCtx?.workspaceDir || process.cwd();
-  const fp = isAbsolute7(rawFp) ? rawFp : resolve13(baseDir, rawFp);
+  const fp = isAbsolute7(rawFp) ? rawFp : resolve14(baseDir, rawFp);
   let content = null;
   if (typeof args.content === "string") content = args.content;
   else if (typeof args.Content === "string") content = args.Content;
@@ -10076,8 +10357,8 @@ async function checkSyntaxBeforeWrite(toolName, args, guardCtx) {
       return `JSON \u8BED\u6CD5\u9519\u8BEF\uFF1A${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  const dir = mkdtempSync(join35(tmpdir3(), "wb-syntax-"));
-  const file = join35(dir, `check${ext}`);
+  const dir = mkdtempSync(join36(tmpdir3(), "wb-syntax-"));
+  const file = join36(dir, `check${ext}`);
   try {
     writeFileSync14(file, content, "utf8");
     if (ext === ".py") return await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file]);
@@ -10886,7 +11167,7 @@ var mount2 = (chassis) => {
 var overlayDrawerPart = {
   id: "overlay-drawer",
   name: "\u8BED\u4E49\u6D6E\u5C42\u62BD\u5C49\u4E0E\u6865\u63A5",
-  summary: "\u96F6\u4FB5\u5165\u53F3\u4E0B\u89D2\u8F7B\u80F6\u56CA\u4E0E\u8BED\u4E49\u9762\u677F\u5E03\u5C40\u5F15\u64CE\uFF0C\u63D0\u4F9B DSH \u539F\u751F webServer \u6865\u63A5\u3001\u8BDA\u5B9E\u6E32\u67D3\u56DE\u6267\u4E0E\u4EBA\u7C7B\u8BBE\u7F6E\u63A7\u5236\u8DEF\u7531\u3002",
+  summary: "\u8F7B\u91CF\u5316\u684C\u9762\u60AC\u6D6E\u9762\u677F\u5F15\u64CE\uFF1A\u63D0\u4F9B\u53F3\u4E0B\u89D2\u4E0D\u6321\u8DEF\u7684\u5C0F\u80F6\u56CA\u5165\u53E3\u3001\u52A8\u6001\u9762\u677F\u6392\u7248\uFF0C\u4EE5\u53CA\u524D\u540E\u7AEF\u8054\u52A8\u7684\u72B6\u6001\u4E0E\u8BBE\u7F6E\u540C\u6B65\u670D\u52A1\u3002",
   requires: [],
   provides: ["tool:wb_surface", "panels:overlay-drawer", "bridge:overlay-drawer"],
   standalone: true,
@@ -11163,7 +11444,7 @@ var mount3 = (chassis) => {
 var virtualCursorsPart = {
   id: "virtual-cursors",
   name: "\u865A\u62DF\u5149\u6807\u3001\u5B9E\u65F6\u8349\u7A3F\u4E0E\u4EBA\u7C7B\u8BBE\u7F6E\u9875",
-  summary: "\u901A\u8FC7 DSH \u539F\u751F shell.overlay \u4E0E settings.section \u6302\u8F7D\u684C\u9762\u8F7B\u80F6\u56CA\u3001\u865A\u62DF\u5149\u6807\u3001\u591A\u6A21\u6001\u9884\u89C8\u4E0E\u4EBA\u7C7B\u53EF\u70B9\u96F6\u4EF6\u5F00\u5173\u3002",
+  summary: "\u684C\u9762\u60AC\u6D6E\u80F6\u56CA\u4E0E\u591A\u89D2\u8272\u5B9E\u65F6\u534F\u4F5C\u89C6\u56FE\uFF1A\u5C55\u793A\u591A\u667A\u80FD\u4F53\u865A\u62DF\u5149\u6807\u3001\u5B9E\u65F6\u8FDB\u5EA6\u6C14\u6CE1\u3001\u7F51\u9875\u539F\u578B\u9884\u89C8\u53CA\u63D2\u4EF6\u4E00\u952E\u5F00\u5173\u8BBE\u7F6E\u3002",
   requires: [],
   provides: [
     "event:agent.cursor",
@@ -11175,177 +11456,25 @@ var virtualCursorsPart = {
 };
 
 // parts/external-router/index.ts
-import { existsSync as existsSync38, readFileSync as readFileSync26 } from "node:fs";
-import { join as join39 } from "node:path";
+import { existsSync as existsSync39, readFileSync as readFileSync26 } from "node:fs";
+import { join as join40 } from "node:path";
 
 // parts/external-router/acp-client.ts
-import { join as join38 } from "node:path";
+import { join as join39 } from "node:path";
 
 // parts/external-router/acp-permissions.ts
-import { existsSync as existsSync36, mkdirSync as mkdirSync18, readFileSync as readFileSync25, renameSync as renameSync12, writeFileSync as writeFileSync16 } from "node:fs";
-import { dirname as dirname13, resolve as resolve14 } from "node:path";
-
-// core/remote-approval.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-var REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
-var DECISION_TTL_MS = 10 * 60 * 1e3;
-function getStore() {
-  const g = globalThis;
-  if (!g[REGISTRY_KEY]) {
-    g[REGISTRY_KEY] = {
-      approvals: /* @__PURE__ */ new Map(),
-      recentDecisions: /* @__PURE__ */ new Map(),
-      approvedOnceSessions: /* @__PURE__ */ new Map(),
-      activeTurns: /* @__PURE__ */ new Map(),
-      turnPreferFlash: /* @__PURE__ */ new Map()
-    };
-  }
-  return g[REGISTRY_KEY];
-}
-function pruneExpired(store, now = Date.now()) {
-  for (const [id, rec] of store.recentDecisions) {
-    if (now - rec.atMs > DECISION_TTL_MS) store.recentDecisions.delete(id);
-  }
-  for (const [sid, rec] of store.approvedOnceSessions) {
-    if (now - rec.atMs > DECISION_TTL_MS || rec.remaining <= 0) store.approvedOnceSessions.delete(sid);
-  }
-}
-function setMobileApprovalEmitter(fn) {
-  getStore().emitApproval = fn;
-}
-function registerActiveMobileTurn(turn) {
-  const store = getStore();
-  store.activeTurns.set(turn.dshSessionId, turn);
-  if (turn.preferFallbackFlash) store.turnPreferFlash.set(turn.dshSessionId, true);
-  return () => {
-    if (store.activeTurns.get(turn.dshSessionId)?.requestId === turn.requestId) {
-      store.activeTurns.delete(turn.dshSessionId);
-      store.turnPreferFlash.delete(turn.dshSessionId);
-    }
-  };
-}
-function getActiveMobileTurn(sessionId) {
-  const store = getStore();
-  if (sessionId && store.activeTurns.has(sessionId)) {
-    return store.activeTurns.get(sessionId);
-  }
-  let latest;
-  for (const t of store.activeTurns.values()) latest = t;
-  return latest;
-}
-function grantUserApprovedOnce(sessionId, count = 1) {
-  const clean2 = sessionId.trim();
-  if (!clean2) return;
-  const store = getStore();
-  pruneExpired(store);
-  const cur = store.approvedOnceSessions.get(clean2)?.remaining ?? 0;
-  store.approvedOnceSessions.set(clean2, { remaining: cur + Math.max(1, count), atMs: Date.now() });
-}
-function consumeUserApprovedOnce(sessionId) {
-  const store = getStore();
-  pruneExpired(store);
-  const clean2 = typeof sessionId === "string" ? sessionId.trim() : "";
-  const tryKey = (key) => {
-    const rec = store.approvedOnceSessions.get(key);
-    if (!rec || rec.remaining <= 0) return false;
-    rec.remaining -= 1;
-    if (rec.remaining <= 0) store.approvedOnceSessions.delete(key);
-    return true;
-  };
-  if (clean2 && tryKey(clean2)) return true;
-  if (clean2) {
-    for (const [k, t] of store.activeTurns) {
-      if (t.requestId === clean2 || t.mobileSessionId === clean2 || clean2.endsWith(`:${k}`)) {
-        if (tryKey(k)) return true;
-      }
-    }
-  }
-  return false;
-}
-function createMobileApprovalRequest(opts) {
-  const store = getStore();
-  pruneExpired(store);
-  const approvalId = `apr-${randomUUID3().slice(0, 10)}`;
-  const timeoutMs = Math.max(500, opts.timeoutMs ?? 6e4);
-  const turn = getActiveMobileTurn(opts.sessionId);
-  let resolveOuter;
-  const promise = new Promise((resolve19) => {
-    resolveOuter = resolve19;
-  });
-  const entry = {
-    approvalId,
-    sessionId: opts.sessionId,
-    toolName: opts.toolName,
-    reason: opts.reason,
-    ...opts.callId ? { callId: opts.callId } : {},
-    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-    status: "pending",
-    resolve: (decision) => {
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.status = decision;
-      store.approvals.delete(approvalId);
-      store.recentDecisions.set(approvalId, { decision, sessionId: opts.sessionId, atMs: Date.now() });
-      resolveOuter(decision);
-    }
-  };
-  entry.timer = setTimeout(() => {
-    if (entry.status !== "pending") return;
-    entry.status = "expired";
-    store.approvals.delete(approvalId);
-    resolveOuter("timeout");
-  }, timeoutMs);
-  entry.timer.unref?.();
-  store.approvals.set(approvalId, entry);
-  try {
-    store.emitApproval?.({
-      approvalId,
-      sessionId: opts.sessionId,
-      ...turn ? { requestId: turn.requestId, mobileSessionId: turn.mobileSessionId } : {},
-      toolName: opts.toolName,
-      reason: opts.reason,
-      createdAt: entry.createdAt
-    });
-  } catch {
-  }
-  return { approvalId, promise };
-}
-function resolveMobileApproval(approvalId, decision) {
-  const cleanId = approvalId.trim();
-  const store = getStore();
-  pruneExpired(store);
-  const pending = store.approvals.get(cleanId);
-  if (pending) {
-    const sid = pending.sessionId;
-    if (decision === "approved") grantUserApprovedOnce(sid, 1);
-    pending.resolve(decision);
-    return { ok: true, found: true, approvalId: cleanId, decision, sessionId: sid };
-  }
-  const active = [...store.activeTurns.values()][0];
-  store.recentDecisions.set(cleanId, { decision, sessionId: active?.dshSessionId || "", atMs: Date.now() });
-  if (decision === "approved" && active?.dshSessionId) {
-    grantUserApprovedOnce(active.dshSessionId, 1);
-  }
-  return { ok: true, found: false, approvalId: cleanId, decision, ...active?.dshSessionId ? { sessionId: active.dshSessionId } : {} };
-}
-function getLatestApprovalForSession(sessionId) {
-  const store = getStore();
-  for (const item of store.approvals.values()) {
-    if (!sessionId || item.sessionId === sessionId) {
-      return { approvalId: item.approvalId, toolName: item.toolName, reason: item.reason };
-    }
-  }
-  return void 0;
-}
+import { existsSync as existsSync37, mkdirSync as mkdirSync18, readFileSync as readFileSync25, renameSync as renameSync12, writeFileSync as writeFileSync16 } from "node:fs";
+import { dirname as dirname13, resolve as resolve15 } from "node:path";
 
 // parts/external-router/profiles.ts
-import { existsSync as existsSync35 } from "node:fs";
+import { existsSync as existsSync36 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join37 } from "node:path";
+import { join as join38 } from "node:path";
 
 // parts/external-router/model-cache.ts
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync34, mkdirSync as mkdirSync17, readFileSync as readFileSync24, renameSync as renameSync11, writeFileSync as writeFileSync15 } from "node:fs";
-import { dirname as dirname12, join as join36 } from "node:path";
+import { existsSync as existsSync35, mkdirSync as mkdirSync17, readFileSync as readFileSync24, renameSync as renameSync11, writeFileSync as writeFileSync15 } from "node:fs";
+import { dirname as dirname12, join as join37 } from "node:path";
 import { promisify } from "node:util";
 
 // parts/external-router/proxy-env.ts
@@ -11503,9 +11632,9 @@ function initModelCache(homeDir) {
   const resolvedHome = resolveWorkbenchHome(homeDir);
   const existing = storesByHome.get(resolvedHome);
   if (existing) return existing;
-  const filePath = join36(resolvedHome, "acp-models.json");
+  const filePath = join37(resolvedHome, "acp-models.json");
   let loaded = {};
-  if (existsSync34(filePath)) {
+  if (existsSync35(filePath)) {
     try {
       const raw2 = JSON.parse(readFileSync24(filePath, "utf8"));
       if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) loaded = raw2;
@@ -11517,7 +11646,7 @@ function initModelCache(homeDir) {
 }
 function writeModelStore(resolvedHome, store) {
   try {
-    const filePath = join36(resolvedHome, "acp-models.json");
+    const filePath = join37(resolvedHome, "acp-models.json");
     mkdirSync17(dirname12(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync15(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
@@ -11642,62 +11771,62 @@ function findOnPath(names) {
     const trimmed = dir.trim();
     if (!trimmed) continue;
     for (const name of names) {
-      const candidate = join37(trimmed, name);
-      if (existsSync35(candidate)) return candidate;
+      const candidate = join38(trimmed, name);
+      if (existsSync36(candidate)) return candidate;
     }
   }
   return null;
 }
 function resolveCliBinary(envVar, pathNames, winCandidates, unixCandidates) {
   const envBin = process.env[envVar]?.trim();
-  if (envBin && existsSync35(envBin)) return envBin;
+  if (envBin && existsSync36(envBin)) return envBin;
   const candidates = process.platform === "win32" ? winCandidates : unixCandidates;
   for (const c of candidates) {
-    if (existsSync35(c)) return c;
+    if (existsSync36(c)) return c;
   }
   return findOnPath(pathNames);
 }
 function resolveAgyBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join37(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join37(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join38(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join38(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_AGY_BIN",
     process.platform === "win32" ? ["agy.exe", "agy.cmd"] : ["agy"],
     [
-      join37(localApp, "agy", "bin", "agy.exe"),
-      join37(localApp, "Programs", "agy", "agy.exe"),
-      join37(home, ".local", "bin", "agy.exe"),
-      join37(appData, "npm", "agy.cmd")
+      join38(localApp, "agy", "bin", "agy.exe"),
+      join38(localApp, "Programs", "agy", "agy.exe"),
+      join38(home, ".local", "bin", "agy.exe"),
+      join38(appData, "npm", "agy.cmd")
     ],
     [
-      join37(home, ".local", "bin", "agy"),
+      join38(home, ".local", "bin", "agy"),
       "/opt/homebrew/bin/agy",
       "/usr/local/bin/agy",
-      join37(home, ".npm-global", "bin", "agy")
+      join38(home, ".npm-global", "bin", "agy")
     ]
   );
 }
 function resolveClaudeBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join37(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join37(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join38(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join38(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_CLAUDE_BIN",
     process.platform === "win32" ? ["claude-agent-acp.cmd", "claude.exe", "claude.cmd"] : ["claude-agent-acp", "claude"],
     [
-      join37(appData, "npm", "claude-agent-acp.cmd"),
-      join37(appData, "npm", "claude.cmd"),
-      join37(appData, "npm", "claude.exe"),
-      join37(home, ".local", "bin", "claude.exe"),
-      join37(localApp, "Programs", "claude", "claude.exe")
+      join38(appData, "npm", "claude-agent-acp.cmd"),
+      join38(appData, "npm", "claude.cmd"),
+      join38(appData, "npm", "claude.exe"),
+      join38(home, ".local", "bin", "claude.exe"),
+      join38(localApp, "Programs", "claude", "claude.exe")
     ],
     [
-      join37(home, ".local", "bin", "claude-agent-acp"),
-      join37(home, ".local", "bin", "claude"),
+      join38(home, ".local", "bin", "claude-agent-acp"),
+      join38(home, ".local", "bin", "claude"),
       "/opt/homebrew/bin/claude",
       "/usr/local/bin/claude",
-      join37(home, ".npm-global", "bin", "claude")
+      join38(home, ".npm-global", "bin", "claude")
     ]
   );
 }
@@ -11780,7 +11909,7 @@ var SAFE_AUTO_TOOLS = /* @__PURE__ */ new Set([
 ]);
 var WRITE_EDIT_TOOL_RE = /^(?:write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|create_file|delete_file|remove_file|write|edit|patch|notebook_edit)$/i;
 function readSessionMap(storePath) {
-  if (!storePath || !existsSync36(storePath)) return {};
+  if (!storePath || !existsSync37(storePath)) return {};
   try {
     const raw2 = JSON.parse(readFileSync25(storePath, "utf8"));
     return raw2 && typeof raw2 === "object" && !Array.isArray(raw2) ? raw2 : {};
@@ -11843,9 +11972,9 @@ function isCoordinatorBlockedWrite(toolCall, name, workspaceDir) {
   if (!isWriteTool) return false;
   const paths = extractTargetPaths(toolCall);
   if (paths.length === 0) return true;
-  const wsResolved = workspaceDir ? resolve14(workspaceDir) : "";
+  const wsResolved = workspaceDir ? resolve15(workspaceDir) : "";
   return paths.some((p) => {
-    const norm = (wsResolved ? resolve14(wsResolved, p) : p).replace(/\\/g, "/").toLowerCase();
+    const norm = (wsResolved ? resolve15(wsResolved, p) : p).replace(/\\/g, "/").toLowerCase();
     if (wsResolved) {
       const wsNorm = wsResolved.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
       if (!norm.startsWith(`${wsNorm}/`) && norm !== wsNorm) return false;
@@ -11968,7 +12097,7 @@ async function evaluateAcpPermission(params, requestApproval, signal, opts) {
 
 // parts/external-router/acp-proc.ts
 import { execFile as execFile5, spawn as spawn5 } from "node:child_process";
-import { existsSync as existsSync37 } from "node:fs";
+import { existsSync as existsSync38 } from "node:fs";
 import { createInterface } from "node:readline";
 function writeAcpJson(entry, payload) {
   if (entry.closed) return;
@@ -11981,8 +12110,8 @@ function writeAcpJson(entry, payload) {
 function sendAcpRpc(entry, method, params) {
   if (entry.closed) return Promise.reject(new Error(`ACP process closed before ${method}`));
   const id = ++entry.nextId;
-  return new Promise((resolve19, reject) => {
-    entry.pending.set(id, { resolve: resolve19, reject });
+  return new Promise((resolve21, reject) => {
+    entry.pending.set(id, { resolve: resolve21, reject });
     try {
       entry.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}
 `);
@@ -12057,7 +12186,7 @@ ${err.message}`).slice(-1500);
   });
 }
 function buildAcpMcpServers(profile, bridgeScriptPath, homeDir, cwd, apiBase, role, sessionKey) {
-  if (profile.wireWorkbenchMcp === false || !bridgeScriptPath || !existsSync37(bridgeScriptPath)) return [];
+  if (profile.wireWorkbenchMcp === false || !bridgeScriptPath || !existsSync38(bridgeScriptPath)) return [];
   const env = [
     { name: "DSH_WORKBENCH_WORKSPACE", value: cwd },
     { name: "DSH_WORKBENCH_HOME", value: homeDir },
@@ -12321,7 +12450,7 @@ var AcpSessionPool = class {
     this.bridgeScriptPath = bridgeScriptPath;
     this.requestApproval = requestApproval;
     this.homeDir = homeDir;
-    this.storePath = join38(this.homeDir, "external-acp-sessions.json");
+    this.storePath = join39(this.homeDir, "external-acp-sessions.json");
     this.savedIds = readSessionMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 6e4);
     this.reaper.unref?.();
@@ -12615,7 +12744,7 @@ async function resolveImageBlocks(images, attachments, signal) {
     }
     try {
       const hostPath = typeof attachments.imageHostPath === "function" ? attachments.imageHostPath(ref) : void 0;
-      if (hostPath && existsSync38(hostPath)) {
+      if (hostPath && existsSync39(hostPath)) {
         out.push({ type: "image", data: readFileSync26(hostPath).toString("base64"), mimeType });
       }
     } catch {
@@ -12706,7 +12835,7 @@ function buildRuntimeDriver(profile, acpPool) {
   return {
     id: `cli.${profile.id}`,
     name: profile.name,
-    isAvailable: () => existsSync38(profile.binary),
+    isAvailable: () => existsSync39(profile.binary),
     async spawn(opts) {
       const sessionId = `ext-${profile.id}-${Date.now()}`;
       const model = opts.model?.model || profile.models?.[0]?.id || "default";
@@ -12743,7 +12872,7 @@ function getExternalRouterHub(chassis) {
 var externalRouterPart = {
   id: "external-router",
   name: "\u5916\u90E8 ACP \u8DEF\u7531\u63D2\u69FD",
-  summary: "\u514D\u6D77\u5916 API Key \u7684\u901A\u7528 ACP (USB-C) \u5916\u90E8\u8DEF\u7531\u63D2\u69FD\uFF1A\u652F\u6301\u672C\u673A Antigravity (agy acp) \u53CA\u4EFB\u610F\u652F\u6301 ACP \u7684\u8BA2\u9605/\u5F00\u6E90 CLI\uFF0C\u81EA\u5E26\u591A\u6A21\u6001\u8D34\u56FE\u3001\u767D\u76D2\u601D\u7EF4\u94FE/\u5DE5\u5177\u6D41\u3001\u5BA1\u6279\u900F\u4F20\u4E0E\u96F6\u6C61\u67D3\u6309\u4F1A\u8BDD\u6CE8\u5165\u5DE5\u4F5C\u53F0 MCP\u3002",
+  summary: "\u901A\u7528\u5916\u90E8 AI \u5BA2\u6237\u7AEF\u63A5\u5165\u69FD\uFF1A\u514D\u989D\u5916\u914D\u7F6E\u76F4\u8FDE\u672C\u673A\u53CA\u5404\u7C7B\u652F\u6301\u5F00\u653E\u534F\u8BAE\u7684 AI \u547D\u4EE4\u884C\u5DE5\u5177\uFF0C\u652F\u6301\u4F20\u56FE\u3001\u601D\u8003\u8FC7\u7A0B\u5B9E\u65F6\u5C55\u793A\u4E0E\u5B89\u5168\u786E\u8BA4\u3002",
   requires: [],
   provides: ["llm:external-acp", "runtime:external.cli"],
   standalone: true,
@@ -12761,7 +12890,7 @@ var externalRouterPart = {
     const getCoordinatorPrompt = typeof cfg.getCoordinatorPrompt === "function" ? cfg.getCoordinatorPrompt : void 0;
     const requestApproval = typeof cfg.requestApproval === "function" ? cfg.requestApproval : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
-    const bridgeScript = pkgRoot ? join39(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
+    const bridgeScript = pkgRoot ? join40(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries = [];
     for (const profile of profiles) {
@@ -12790,47 +12919,47 @@ var externalRouterPart = {
 };
 
 // parts/client-bridge/targets.ts
-import { copyFileSync as copyFileSync2, existsSync as existsSync41, mkdirSync as mkdirSync19, rmdirSync as rmdirSync2, rmSync as rmSync8, writeFileSync as writeFileSync17 } from "node:fs";
-import { join as join42, resolve as resolve16 } from "node:path";
+import { copyFileSync as copyFileSync2, existsSync as existsSync42, mkdirSync as mkdirSync19, rmdirSync as rmdirSync2, rmSync as rmSync8, writeFileSync as writeFileSync17 } from "node:fs";
+import { join as join43, resolve as resolve17 } from "node:path";
 
 // parts/client-bridge/paths.ts
-import { existsSync as existsSync39 } from "node:fs";
+import { existsSync as existsSync40 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname14, isAbsolute as isAbsolute8, join as join40, resolve as resolve15, sep as sep2 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute8, join as join41, resolve as resolve16, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var MAX_ANCESTOR_WALK = 5;
 var homeOf = (opts) => (opts.userHomeDir ?? homedir3()).trim() || homedir3();
 function resolvePkgRoot(opts) {
   const explicit = (opts.pkgRoot ?? "").trim();
-  if (explicit) return resolve15(explicit);
+  if (explicit) return resolve16(explicit);
   const configured = opts.config?.pkgRoot;
-  if (typeof configured === "string" && configured.trim()) return resolve15(configured.trim());
+  if (typeof configured === "string" && configured.trim()) return resolve16(configured.trim());
   let dir = dirname14(fileURLToPath2(import.meta.url));
   for (let level = 0; level <= MAX_ANCESTOR_WALK; level += 1) {
-    if (existsSync39(join40(dir, "scripts", "wb.mjs"))) return dir;
+    if (existsSync40(join41(dir, "scripts", "wb.mjs"))) return dir;
     const parent = dirname14(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return resolve15(opts.workspaceDir);
+  return resolve16(opts.workspaceDir);
 }
 function resolveCustomDir(opts) {
   const raw2 = (opts.customDir ?? "").trim();
   if (!raw2) throw new Error('targetId="custom" \u65F6\u5FC5\u987B\u63D0\u4F9B customDir\uFF08\u7EDD\u5BF9\u8DEF\u5F84\u6216\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u7684\u8DEF\u5F84\uFF09\u3002');
-  return isAbsolute8(raw2) ? resolve15(raw2) : resolve15(opts.workspaceDir, raw2);
+  return isAbsolute8(raw2) ? resolve16(raw2) : resolve16(opts.workspaceDir, raw2);
 }
 function assertSafeSkillDir(skillDir, opts) {
-  const target = resolve15(skillDir);
+  const target = resolve16(skillDir);
   if (target.split(sep2).filter(Boolean).length < 2) throw new Error(`\u62D2\u7EDD\u64CD\u4F5C\u8FC7\u6D45\u7684\u6280\u80FD\u76EE\u5F55\uFF1A${target}`);
-  if (target === resolve15(homeOf(opts)) || target === resolve15(opts.workspaceDir)) {
+  if (target === resolve16(homeOf(opts)) || target === resolve16(opts.workspaceDir)) {
     throw new Error(`\u62D2\u7EDD\u628A\u7528\u6237\u4E3B\u76EE\u5F55\u6216\u5DE5\u4F5C\u533A\u5F53\u4F5C\u6280\u80FD\u76EE\u5F55\uFF1A${target}`);
   }
 }
 
 // parts/client-bridge/skill.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync40, readdirSync as readdirSync12, readFileSync as readFileSync27, statSync as statSync14 } from "node:fs";
-import { join as join41 } from "node:path";
+import { existsSync as existsSync41, readdirSync as readdirSync12, readFileSync as readFileSync27, statSync as statSync14 } from "node:fs";
+import { join as join42 } from "node:path";
 var MANAGED_VERSION = 1;
 var MANAGED_PREFIX = "dsh-workbench-v2:managed";
 var MARKER_SOURCE = `<!--\\s*${MANAGED_PREFIX}\\s+v=(\\d+)\\s+sha256=([0-9a-f]{64})\\s*-->`;
@@ -12867,8 +12996,8 @@ function renderSkillMarkdown() {
 function skillLineCount() {
   return renderSkillMarkdown().split("\n").length - 1;
 }
-var skillFilePath = (skillDir) => join41(skillDir, "SKILL.md");
-var scriptFilePath = (skillDir) => join41(skillDir, "scripts", "wb.mjs");
+var skillFilePath = (skillDir) => join42(skillDir, "SKILL.md");
+var scriptFilePath = (skillDir) => join42(skillDir, "scripts", "wb.mjs");
 function readMarker(raw2) {
   const lines = normalise(raw2).split("\n");
   const index = lines.findIndex((line) => MARKER_RE.test(line));
@@ -12893,7 +13022,7 @@ function listExtras(skillDir) {
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name;
       if (rel === "SKILL.md" || rel === "scripts/wb.mjs" || rel === "scripts/doctor.mjs") continue;
-      const full = join41(dir, name);
+      const full = join42(dir, name);
       let isDir = false;
       try {
         isDir = statSync14(full).isDirectory();
@@ -12912,13 +13041,13 @@ function listExtras(skillDir) {
   return out.sort();
 }
 function inspectSkillDir(skillDir) {
-  const files = { skill: existsSync40(skillFilePath(skillDir)), script: existsSync40(scriptFilePath(skillDir)) };
+  const files = { skill: existsSync41(skillFilePath(skillDir)), script: existsSync41(scriptFilePath(skillDir)) };
   if (!files.skill) {
     return {
       status: "unlinked",
       managed: false,
       files,
-      extras: existsSync40(skillDir) ? listExtras(skillDir) : [],
+      extras: existsSync41(skillDir) ? listExtras(skillDir) : [],
       reason: "\u5C1A\u672A\u63A5\u5165\uFF08\u6280\u80FD\u76EE\u5F55\u4E2D\u6CA1\u6709 SKILL.md\uFF09"
     };
   }
@@ -13008,14 +13137,14 @@ var CUSTOM_TARGET = {
 };
 function skillDirOf(spec, opts) {
   if (spec.custom) return resolveCustomDir(opts);
-  if (spec.workspaceSkillDir) return resolve16(join42(opts.workspaceDir, spec.workspaceSkillDir));
-  if (spec.homeSkillDir) return resolve16(join42(homeOf(opts), spec.homeSkillDir));
-  return resolve16(opts.workspaceDir);
+  if (spec.workspaceSkillDir) return resolve17(join43(opts.workspaceDir, spec.workspaceSkillDir));
+  if (spec.homeSkillDir) return resolve17(join43(homeOf(opts), spec.homeSkillDir));
+  return resolve17(opts.workspaceDir);
 }
 function isDetected(spec, opts) {
   if (spec.alwaysDetected || spec.custom) return true;
   const home = homeOf(opts);
-  return spec.detect.some((rel) => existsSync41(join42(home, ...rel.split("/"))));
+  return spec.detect.some((rel) => existsSync42(join43(home, ...rel.split("/"))));
 }
 function listTargetSpecs(opts) {
   const specs = [...BRIDGE_TARGETS];
@@ -13063,8 +13192,8 @@ function linkTarget(opts) {
       message: `\u300C${before.name}\u300D\u6280\u80FD\u76EE\u5F55\u91CC\u6709\u975E\u6258\u7BA1\u5185\u5BB9\uFF08${before.reason}\uFF09\uFF1B\u4E3A\u907F\u514D\u8986\u76D6\u4F60\u7684\u5FC3\u8840\u5DF2\u505C\u624B\u3002\u786E\u8BA4\u53EF\u8986\u76D6\u540E\u52A0 force=true \u91CD\u8BD5\u3002\u76EE\u5F55\uFF1A${before.skillDir}`
     };
   }
-  const scriptSource = join42(resolvePkgRoot(opts), "scripts", "wb.mjs");
-  if (!existsSync41(scriptSource)) {
+  const scriptSource = join43(resolvePkgRoot(opts), "scripts", "wb.mjs");
+  if (!existsSync42(scriptSource)) {
     return {
       ok: false,
       action: "link",
@@ -13078,14 +13207,14 @@ function linkTarget(opts) {
   }
   const targetSkillPath = skillFilePath(before.skillDir);
   const targetScriptPath = scriptFilePath(before.skillDir);
-  const doctorSource = join42(resolvePkgRoot(opts), "scripts", "doctor.mjs");
-  const targetDoctorPath = join42(before.skillDir, "scripts", "doctor.mjs");
+  const doctorSource = join43(resolvePkgRoot(opts), "scripts", "doctor.mjs");
+  const targetDoctorPath = join43(before.skillDir, "scripts", "doctor.mjs");
   const written = [targetSkillPath, targetScriptPath];
   try {
-    mkdirSync19(join42(before.skillDir, "scripts"), { recursive: true });
+    mkdirSync19(join43(before.skillDir, "scripts"), { recursive: true });
     writeFileSync17(targetSkillPath, renderSkillMarkdown(), "utf8");
     copyFileSync2(scriptSource, targetScriptPath);
-    if (existsSync41(doctorSource)) {
+    if (existsSync42(doctorSource)) {
       copyFileSync2(doctorSource, targetDoctorPath);
       written.push(targetDoctorPath);
     }
@@ -13143,23 +13272,23 @@ function unlinkTarget(opts) {
     };
   }
   const removed = [];
-  const doctorCopy = join42(before.skillDir, "scripts", "doctor.mjs");
+  const doctorCopy = join43(before.skillDir, "scripts", "doctor.mjs");
   for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir), doctorCopy]) {
-    if (!existsSync41(file)) continue;
+    if (!existsSync42(file)) continue;
     try {
       rmSync8(file, { force: true });
       removed.push(file);
     } catch {
     }
   }
-  for (const dir of [join42(before.skillDir, "scripts"), before.skillDir]) {
+  for (const dir of [join43(before.skillDir, "scripts"), before.skillDir]) {
     try {
       rmdirSync2(dir);
     } catch {
     }
   }
   const after = inspectOne(spec, opts);
-  const dirGone = !existsSync41(before.skillDir);
+  const dirGone = !existsSync42(before.skillDir);
   return {
     ok: after.status === "unlinked" && dirGone,
     action: "unlink",
@@ -13204,7 +13333,7 @@ function buildSections(ctx) {
         "\u62CD\u677F\u540E `wb_plan action=commit` \u843D\u6210\u4E09\u9762\u84DD\u56FE\u8282\u70B9\uFF08form / scenario / capability\uFF09\uFF0C\u5B83\u5C31\u662F\u9632\u5931\u5FC6\u7684\u8BBE\u8BA1\u771F\u503C\u3002",
         "`wb_ticket action=dispatch nodeId=<\u7AE0\u8282>` \u628A\u7AE0\u8282\u62C6\u6210\u65BD\u5DE5\u5207\u7247\uFF08\u9ED8\u8BA4\u5E76\u53D1\u4E0A\u9650 `maxConcurrentWorkers: 4`\uFF09\uFF1B\u5927\u5DE5\u7A0B\u53EF `dispatch --hold` \u6512\u9F50\u540E `wb_ticket action=release` \u7EDF\u4E00\u5F00\u95F8\uFF1B\u591A\u5149\u6807\u805A\u96C6\u65F6\u6309\u534A\u5706\u6247\u5F62\u9632\u53E0\u5C55\u5F00\u5E76\u53E0\u52A0 `Micro-drift` \u5FAE\u6F02\u79FB\u4E0E\u53CC\u5411\u80FD\u91CF\u5149\u675F\u8109\u51B2\u3002",
         "\u65BD\u5DE5\u4E2D\u968F\u65F6\u53CC\u5411\u5BF9\u8BDD\uFF1A\u70B9\u7F16\u961F\u661F\u56FE\u8282\u70B9\u3001\u865A\u62DF\u5149\u6807\u6216\u5DE5\u5355\u5373\u53EF\u5F00 `\u{1F4AC} \u53CC\u5411\u5BF9\u8BDD` \u6C14\u6CE1\u7A97\uFF08`POST/GET /api/workbench-v2/dialogue`\uFF09\uFF0C\u6216\u8C03 `wb_ticket action=intervene` \u539F\u5730 steer \u7EA0\u504F\u3002",
-        "\u900F\u660E\u52A8\u4F5C\u8868\u76D8\u4E0E\u65E0\u9650\u5236\u6162\u6A21\u578B\u56DE\u5408\uFF1A`GET /state` \u7684 `sessionActivity` \u4E0E `session.activity` SSE \u5B9E\u65F6\u5C55\u793A `activeTool \xB7 elapsed` \u4E0E `\u23F8\uFE0F \u5DF2\u505C\u8F6E\u6B21\xB7\u672A\u4EA4\u5355`\uFF1B`turnTimeoutMs` \u4E0E `spawnTimeoutMs` \u89E3\u8026\u4E14\u652F\u6301 ACP `driver.stop()` \u4E2D\u6B62\uFF1B\u6267\u884C\u5361\u4F4F\u65F6\u53EF\u70B9 `\u{1F504} \u91CD\u62C9\u5DE5\u4F4D`\uFF08`POST /sessions/recycle`\uFF09\u4FDD\u7559 worktree \u672A\u63D0\u4EA4\u4EE3\u7801\u6362\u65B0\u4F1A\u8BDD\u7EED\u8DD1\u3002"
+        "\u900F\u660E\u52A8\u4F5C\u8868\u76D8\u4E0E\u6162\u6A21\u578B\u7A33\u6001\u8FD0\u884C\uFF1A\u5B9E\u65F6\u5C55\u793A\u5F53\u524D\u6B63\u5728\u6267\u884C\u7684\u52A8\u4F5C\u4E0E\u8017\u65F6\uFF1B\u9047\u5230\u5BF9\u8BDD\u5361\u4F4F\u65F6\u53EF\u70B9 `\u{1F504} \u91CD\u62C9\u5DE5\u4F4D`\uFF0C\u5B8C\u6574\u4FDD\u7559\u672A\u63D0\u4EA4\u7684\u4EE3\u7801\u4FEE\u6539\u5E76\u6362\u4E00\u4E2A\u65B0\u4F1A\u8BDD\u7EE7\u7EED\u63A5\u529B\u3002"
       ]
     },
     {
@@ -13214,7 +13343,7 @@ function buildSections(ctx) {
       steps: [
         "\u76F4\u63A5\u8BF4\u300C\u628A\u4E3B\u6309\u94AE\u6539\u6210 999px \u80F6\u56CA\u5706\u89D2\u300D\u8FD9\u7C7B\u5355\u70B9\u9700\u6C42\uFF0C\u4E3B\u63A7\u8D70 `wb_ticket action=quick` \u4E00\u6B65\u843D\u5355\u3002",
         `\u4E5F\u53EF\u4EE5\u81EA\u5DF1\u52A8\u624B\uFF1A\`node scripts/wb.mjs quick <\u6807\u9898> <\u76EE\u6807> --workspace ${ctx.workspaceDir}\`\u3002`,
-        "\u8DE8\u89D2\u8272\u4E3B\u52A8\u6C9F\u901A\uFF1A`wb_sync` \u652F\u6301 `@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human` / `@all` \u53CA `ticketId`\u3001`urgent`\u3001`needDecision`\u3001`options`\uFF1B\u7A7A\u95F2\u81EA\u52A8\u5524\u9192\u5E76\u6355\u83B7\u56DE\u4F20\u6C14\u6CE1\uFF0C\u5FD9\u788C\u9000\u907F\u81F3 `<sync-pulse>`\uFF08\u5185\u7F6E 4 \u8F6E\u9632\u4E52\u4E53\u7194\u65AD\uFF0C\u88C1\u51B3\u7ED3\u679C\u81EA\u52A8\u63A8\u56DE\u539F\u5DE5\u5355 Worker\uFF09\u3002",
+        "\u8DE8\u89D2\u8272\u4E3B\u52A8\u6C9F\u901A\uFF1A`wb_sync` \u652F\u6301 `@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human` / `@all` \u53CA `ticketId`\u3001`urgent`\u3001`needDecision`\u3001`options`\uFF1B\u7A7A\u95F2\u65F6\u81EA\u52A8\u5524\u9192\u56DE\u4F20\u6C14\u6CE1\uFF0C\u5FD9\u788C\u65F6\u81EA\u52A8\u5EF6\u540E\u9001\u8FBE\uFF08\u5185\u7F6E 4 \u8F6E\u9632\u4E92\u5237\u7194\u65AD\uFF0C\u88C1\u51B3\u7ED3\u679C\u81EA\u52A8\u63A8\u56DE\u539F\u5DE5\u5355\u6267\u884C\u4EBA\uFF09\u3002",
         '\u53CC\u8D26\u672C\u77E5\u8BC6\u5E93\uFF08`wb_vault`\uFF09\uFF1A\u957F\u671F\u8D26\u672C\uFF08`USER.md`/`wiki`/`journal.jsonl` \u6309\u5DE5\u4F5C\u533A\u9694\u79BB\u5E76\u57FA\u4E8E `mtime` \u589E\u91CF\u81EA\u52A8\u91CD\u5EFA FTS5 \u7D22\u5F15\uFF0C\u9996\u8F6E\u62A2\u8DD1\u4E0D\u9501\u6B7B\u7A7A KV \u7F13\u5B58\uFF09+ \u77ED\u671F\u4FBF\u7B7E\uFF08`ttlHours` / `scope:"transient"`\uFF0C\u81EA\u52A8\u8FC7\u671F\u4E0D\u6C61\u67D3\u51BB\u7ED3 `USER.md`\uFF09\u3002',
         "\u4EA4\u5377\u524D\u6267\u884C\u4EE3\u7406\u5FC5\u987B\u8DD1\u901A typecheck \u4E0E\u6D4B\u8BD5\uFF1B`wb_submit` \u4E4B\u540E\u9ED1\u76D2 QA \u5148\u6D4B\u771F\u673A\u53EF\u7528\u6027\uFF0C\u518D\u5BF9\u7167\u84DD\u56FE\u5224\u662F\u5426\u6ED1\u5761\u964D\u7EA7\uFF1B\u5E26 `skipQa: true` \u7684\u4E13\u804C\u89D2\u8272\uFF08\u5982 `worker.errand`\uFF09\u53EF\u76F4\u63A5\u7ED3\u5355\uFF0C\u6559\u8BAD\u6309\u5DE5\u4F5C\u533A\u6C89\u6DC0\u8FDB\u7EAF\u6587\u672C\u77E5\u8BC6\u5E93\u3002"
       ]
@@ -13222,12 +13351,12 @@ function buildSections(ctx) {
     {
       id: "client-bridge",
       title: "\u8DE8\u7AEF\u5916\u63A5\u4E0E\u624B\u673A\u9065\u63A7\u600E\u4E48\u4E00\u952E\u95ED\u73AF",
-      summary: `\u5728\u5916\u90E8 AI \u5BA2\u6237\u7AEF\u6216\u624B\u673A\u7AEF\u4E5F\u80FD\u9065\u63A7\u672C\u5DE5\u4F5C\u53F0\uFF1A\u8DE8\u7AEF\u89E6\u624B\u53EA\u5199 15 \u884C\u4F11\u7720\u95E8\u94C3\uFF0C\u624B\u673A\u9065\u63A7\u63D0\u4F9B\u6781\u7B80\u6838\u5FC3\u7F51\u5173\u4E0E\u4F34\u4FA3\u751F\u6001\u3002\u5DF2\u63A5\u5165\uFF1A${oneLine(linked)}\uFF1B\u5DF2\u68C0\u6D4B\u5F85\u63A5\u5165\uFF1A${oneLine(detected)}\u3002`,
+      summary: `\u5728\u5916\u90E8 AI \u5BA2\u6237\u7AEF\u6216\u624B\u673A\u7AEF\uFF08\u5305\u62EC ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\uFF09\u4E5F\u80FD\u9065\u63A7\u672C\u5DE5\u4F5C\u53F0\uFF1A\u8DE8\u7AEF\u89E6\u624B\u53EA\u5199 15 \u884C\u4F11\u7720\u95E8\u94C3\uFF0C\u624B\u673A\u9065\u63A7\u63D0\u4F9B\u6781\u7B80\u6838\u5FC3\u7F51\u5173\u4E0E\u4F34\u4FA3\u751F\u6001\u3002\u5DF2\u63A5\u5165\uFF1A${oneLine(linked)}\uFF1B\u5DF2\u68C0\u6D4B\u5F85\u63A5\u5165\uFF1A${oneLine(detected)}\u3002`,
       steps: [
         "\u5916\u90E8\u684C\u9762\u5BA2\u6237\u7AEF\uFF1A\u5728\u300C\u8DE8\u7AEF\u5927\u8111\u89E6\u624B\u300D\u70B9\u300C\u4E00\u952E\u63A5\u5165\u300D\uFF0C\u6216\u8C03 `wb_bridge action=link targetId=claude-code`\uFF1B\u5199\u5165\u53D7\u7BA1 SKILL.md + scripts/wb.mjs \u526F\u672C\uFF1B\u4E5F\u53EF\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F4CB} \u590D\u5236 AI \u63A5\u5165\u5F15\u5BFC\u5361\u300D\u76F4\u63A5\u590D\u5236 `/remote/skill.md` \u4E0E Streamable HTTP MCP \u5165\u53E3\u3002",
         `\u53BB\u5916\u90E8\u5BA2\u6237\u7AEF\u7C98\u8D34\u5524\u9192\u53E3\u4EE4\uFF1A\u300C${WAKE_PROMPT}\u300D\uFF1B\`scripts/mcp-bridge.mjs\` \u4ECE \`/state\` \u52A8\u6001\u540C\u6B65\u5DE5\u5177/\u89D2\u8272\uFF0C\u8FDC\u7A0B AI \u4EA6\u53EF\u76F4\u8FDE \`GET ${ctx.apiBase}/remote/skill.md\`\uFF08\`?token=\` / Bearer / \u56DE\u73AF\u514D\u5BC6\uFF09\u4E0E Streamable HTTP \`POST ${ctx.apiBase}/remote/mcp\`\u3002`,
-        '\u624B\u673A\u7AEF\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF1A\u6253\u5F00\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u6216\u8C03 `wb_remote(action="guide")`\uFF0C\u652F\u6301\u81EA\u5E26\u624B\u673A\u7F51\u9875 `/remote/ui`\uFF08`lanMobileUiUrl` + \u7EAF ES5 SVG \u4E8C\u7EF4\u7801 `37-a-qr-svg.js`\uFF09\u3001`GET /remote/state?sinceSeq=<n>`\u3001`\u6025\u5355\uFF1Axxx`\u3001`\u8349\u7A3F\uFF1Axxx`\u3001\u5C40\u57DF\u7F51 Webhook\u3001`dsh-im` \u4E0E\u4F34\u4FA3 `manifest` + `companionSummary` \u900F\u51FA\u3002',
-        "\u8DE8\u7AEF\u5B9E\u62CD\u56DE\u4F20\u95ED\u73AF\uFF1A`wb_mobile`\uFF08\u5BF9 `coordinator` / `worker` / `qa` \u5F00\u653E\uFF0C`registerPreview: true` \u65F6\u81EA\u52A8\u900F\u4F20 `includeScreenshot: true`\uFF09\u4E0E `POST /remote/mobile/artifact` \u53EF\u628A\u624B\u673A\u5B9E\u62CD\u56FE\u76F4\u63A5\u843D\u76D8\u6CE8\u518C\u5230\u539F\u578B\u6C99\u76D8\u5E76\u5524\u9192\u5DE5\u5355\u3002",
+        '\u624B\u673A\u7AEF\u4E0E\u8FDC\u7A0B\u901A\u77E5\uFF1A\u6253\u5F00\u53F3\u4E0B\u89D2\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u6216\u8C03 `wb_remote(action="guide")`\uFF0C\u652F\u6301\u81EA\u5E26\u624B\u673A\u7F51\u9875 `/remote/ui`\uFF08\u626B\u63CF\u9762\u677F\u4E8C\u7EF4\u7801\u76F4\u5F00\uFF09\u3001ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u76F4\u8FDE\u3001`\u6025\u5355\uFF1Axxx`\u3001`\u8349\u7A3F\uFF1Axxx`\u3001\u5C40\u57DF\u7F51\u901A\u77E5\u63A8\u9001\u4E0E\u5FAE\u4FE1/\u98DE\u4E66\u7B49\u804A\u5929\u5DE5\u5177\u3002',
+        "\u8DE8\u7AEF\u5B9E\u62CD\u56DE\u4F20\u95ED\u73AF\uFF1AShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u6216\u624B\u673A\u7F51\u9875\u53EF\u76F4\u63A5\u628A\u73B0\u573A\u7167\u7247/\u622A\u56FE\u4F20\u5165\u539F\u578B\u6C99\u76D8\u9884\u89C8\uFF0C\u5E76\u6309\u9700\u5524\u9192\u5BF9\u5E94\u5DE5\u5355\u3002",
         `\u6D3B\u8BF4\u660E\u4E66\u968F\u65F6\u53EF\u53D6\uFF1AGET ${ctx.apiBase}/manual \u6216 \`wb_bridge action=manual\`\uFF08\u672C\u5730\u56DE\u73AF\u4E00\u884C curl \u76F4\u8C03\uFF0C\u65E0\u9700\u591A\u4F59\u81EA\u5B9A\u4E49\u5934\uFF09\u3002`
       ]
     },
@@ -13236,9 +13365,9 @@ function buildSections(ctx) {
       title: "\u600E\u4E48\u4E22\u4E00\u4E2A\u5355\u6587\u4EF6\u7ED9\u5DE5\u4F5C\u53F0\u957F\u51FA\u65B0\u5DE5\u5177",
       summary: "\u4E0D\u7528\u6539\u5BBF\u4E3B\u3001\u4E0D\u7528\u91CD\u65B0\u7F16\u8BD1\uFF1A\u628A `.mjs`/`.ts` \u6216\u5E26 `# @wb-part` \u5934\u7684 `.py` \u4E22\u8FDB `.workbench/parts/` \u6216 `~/.dsh/workbench-v2/parts/`\uFF0C\u5DE5\u4F5C\u53F0\u81EA\u52A8\u70ED\u957F\u51FA\u5DE5\u5177\u3001\u89D2\u8272\u4E0E\u8DEF\u7531\u3002",
       steps: [
-        "\u5178\u578B\u5B98\u65B9\u6837\u677F `examples/parts/mobile-companion.mjs`\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\u3001\u76F4\u63A5\u8BBF\u95EE `/remote/mobile/*` \u89E6\u53D1\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40 `parts/` \u76EE\u5F55\u3002",
-        "\u88C5\u5165\u540E\u514D\u6539\u5185\u6838\u7ACB\u523B\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB `:8952` \u591A\u79DF\u6237\u7F51\u5173\uFF08`/remote/ping`\u3001`/remote/mobile/{poll,result,artifact}`\uFF1B\u9047 `EADDRINUSE` \u81EA\u52A8\u987A\u5EF6 `8955..8962 -> 0` \u5E76\u66B4\u9732 `lanFallbackFrom`\uFF09\u3001UDP `:8954`\uFF08`DSH_EXOSKELETON_FIND_HUB`\uFF09\u3001mDNS `_dsh-exoskeleton._tcp.local.` \u5E94\u7B54\u5668\u4E0E `:8953` \u53CD\u5411\u5F15\u64CE\u3002",
-        "\u81EA\u52A8\u53D1\u73B0\u4E0E\u5F00\u653E\u6743\u9650\u95ED\u73AF\uFF1A`POST /remote/mobile/discover` \u7EDF\u4E00\u8FD4\u56DE `{ found, phoneHost, pairError, devices }`\uFF08Tailscale `100.64.0.0/10` / \u5B50\u7F51\u5E7F\u64AD / ADB `127.0.0.1:18953`\uFF09\uFF1B`builtin: true` \u6838\u5FC3\u89D2\u8272\u53CA\u7EE7\u627F\u6D3E\u751F\u89D2\u8272\u52A8\u6001\u653E\u884C\u5339\u914D\u5DE5\u5177\uFF0C\u7B2C\u4E09\u65B9\u5355\u6587\u4EF6\u63D2\u4EF6\u4EA6\u53EF\u901A\u8FC7 `roleToolGrants`\uFF08\u7CBE\u786E\u540D\u6216\u524D\u7F00 `*`\uFF09\u5411\u6307\u5B9A\u89D2\u8272\u96F6\u786C\u7F16\u7801\u6388\u6743\uFF08`tools.deny` \u7EA2\u7EBF\u6C38\u8FDC\u4E0D\u53EF\u7ED5\u8FC7\uFF09\uFF0C\u540C\u65F6\u652F\u6301 `skipQa: true` \u89D2\u8272\u5982 `worker.errand`\u3002",
+        "\u5178\u578B\u5B98\u65B9\u6837\u677F ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\uFF1A\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\u3001\u76F4\u63A5\u8BBF\u95EE `/remote/mobile/*` \u89E6\u53D1\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF0C\u6216\u624B\u52A8\u653E\u8FDB\u5168\u5C40\u96F6\u4EF6\u76EE\u5F55\u3002",
+        "\u88C5\u5165\u540E\u65E0\u9700\u6539\u52A8\u5185\u6838\u5373\u53EF\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB\u7684\u5C40\u57DF\u7F51\u624B\u673A\u63A7\u5236\u53F0\uFF08\u7AEF\u53E3\u5360\u7528\u65F6\u4F1A\u81EA\u52A8\u987A\u5EF6\u66F4\u6362\uFF09\u3001\u5C40\u57DF\u7F51\u5E7F\u64AD\u53D1\u73B0\u670D\u52A1\uFF0C\u4EE5\u53CA\u7535\u8111\u4E3B\u52A8\u76F4\u8FDE\u624B\u673A\u526F\u5C4F\u7684\u53CD\u5411\u6267\u884C\u901A\u9053\u3002",
+        "\u81EA\u52A8\u53D1\u73B0\u4E0E\u5F00\u653E\u6743\u9650\u95ED\u73AF\uFF1A\u81EA\u52A8\u63A2\u6D4B\u540C Wi-Fi / \u624B\u673A\u70ED\u70B9\u7F51\u5173\u3001\u5C40\u57DF\u7F51\u90BB\u5C45\u3001Tailscale \u4E0E USB \u8C03\u8BD5\u901A\u9053\uFF1B\u5185\u7F6E\u6838\u5FC3\u89D2\u8272\u52A8\u6001\u653E\u884C\u5339\u914D\u5DE5\u5177\uFF0C\u7B2C\u4E09\u65B9\u5355\u6587\u4EF6\u63D2\u4EF6\u4E5F\u53EF\u6309\u89D2\u8272\u96F6\u786C\u7F16\u7801\u6388\u4E88\u5DE5\u5177\u6743\u9650\uFF08\u7981\u7528\u7EA2\u7EBF\u6C38\u8FDC\u4E0D\u53EF\u7ED5\u8FC7\uFF09\uFF0C\u540C\u65F6\u652F\u6301\u514D\u9A8C\u6536\u76F4\u7ED3\u7684\u5916\u52E4\u8F7B\u9A91\u89D2\u8272\u3002",
         "\u65B0\u96F6\u4EF6\u4E0E\u65B0\u5DE5\u5177\u4F1A\u81EA\u52A8\u51FA\u73B0\u5728 `wb_surface action=catalog`\u3001`GET /state` \u4E0E\u300C\u8BBE\u7F6E \u2192 \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0\u300D\u5F00\u5173\u91CC\uFF1B\u5220\u6587\u4EF6\u6216\u505C\u7528\u5373\u96F6\u6B8B\u7559\u9000\u573A\uFF08\u542B\u5173\u8054 `RoleToolGrant` \u81EA\u52A8\u6CE8\u9500\uFF09\u3002",
         "\u9700\u8981\u63A5\u5916\u90E8\u6A21\u578B\u6216\u5916\u90E8 Harness \u65F6\uFF0C\u8D70\u901A\u7528 ACP stdio \u63D2\u69FD\uFF08external-router\uFF09\u6216\u539F\u751F ctx.llm.registerAdapter\uFF0C\u4E0D\u5FC5\u9020\u7B2C\u4E8C\u5BBF\u4E3B\u3002"
       ]
@@ -13373,7 +13502,7 @@ var toSummary = (report) => ({
 var clientBridgePart = {
   id: "client-bridge",
   name: "\u8DE8\u7AEF\u5927\u8111\u89E6\u624B",
-  summary: "\u96F6\u8026\u5408\u5916\u90E8\u5BA2\u6237\u7AEF\u6865\u63A5\u96F6\u4EF6\uFF1A\u63A2\u6D4B\u672C\u673A Antigravity / Claude Code / Codex / OpenCode \u4E0E\u5DE5\u7A0B .agents \u5B98\u65B9\u6280\u80FD\u76EE\u5F55\uFF0C\u4E00\u952E\u53D1\u653E\u6216\u6309\u6258\u7BA1\u6307\u7EB9\u5B89\u5168\u62D4\u9664\u7EA6 15 \u884C\u95E8\u94C3 SKILL.md\uFF08\u5E73\u65F6\u4F11\u7720 0 \u4E0A\u4E0B\u6587\uFF09\uFF0C\u5E76\u5185\u7F6E\u6309\u771F\u673A\u52A8\u6001\u751F\u6210\u7684\u6D3B\u8BF4\u660E\u4E66\u8DEF\u7531\u3002",
+  summary: "\u8DE8\u7AEF\u5BA2\u6237\u7AEF\u63A5\u5165\u4E0E\u6D3B\u8BF4\u660E\u4E66\uFF1A\u81EA\u52A8\u8BC6\u522B\u672C\u673A\u5176\u4ED6 AI \u7F16\u7A0B\u5DE5\u5177\uFF0C\u4E00\u952E\u88C5\u5165\u6216\u5B89\u5168\u79FB\u9664\u8F7B\u91CF\u7EA7\u63A5\u7BA1\u63D0\u793A\uFF0C\u5E76\u63D0\u4F9B\u968F\u63D2\u4EF6\u5B9E\u65F6\u66F4\u65B0\u7684\u4F7F\u7528\u624B\u518C\u3002",
   requires: [],
   provides: ["tool:wb_bridge", "panel:client-bridge", "route:/manual"],
   standalone: true,
@@ -13493,8 +13622,8 @@ import { spawn as spawn6 } from "node:child_process";
 
 // core/client-bundle.ts
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync42, readdirSync as readdirSync13, readFileSync as readFileSync28 } from "node:fs";
-import { join as join43 } from "node:path";
+import { existsSync as existsSync43, readdirSync as readdirSync13, readFileSync as readFileSync28 } from "node:fs";
+import { join as join44 } from "node:path";
 var HASH_PLACEHOLDER = 'var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";';
 var HASH_LINE_RE = /var CLIENT_BUNDLE_HASH = "[^"]*";/;
 var shortHash = (text3) => createHash4("sha256").update(String(text3), "utf8").digest("hex").slice(0, 12);
@@ -13506,8 +13635,8 @@ function computeClientBundleHash(source) {
 }
 function readClientBundle(pkgRoot) {
   if (typeof pkgRoot !== "string" || !pkgRoot.trim()) return null;
-  const file = join43(pkgRoot, "client", "index.js");
-  if (!existsSync42(file)) return null;
+  const file = join44(pkgRoot, "client", "index.js");
+  if (!existsSync43(file)) return null;
   try {
     const source = readFileSync28(file, "utf8");
     return { source, hash: computeClientBundleHash(source) };
@@ -13523,8 +13652,8 @@ function shellIsDirty(bootShellHash, diskShellHash) {
 }
 
 // parts/host-reloader/launch-plan.ts
-import { existsSync as existsSync43, mkdirSync as mkdirSync20, readFileSync as readFileSync29, renameSync as renameSync13, statSync as statSync15, writeFileSync as writeFileSync18 } from "node:fs";
-import { dirname as dirname15, isAbsolute as isAbsolute9, join as join44, resolve as resolve17 } from "node:path";
+import { existsSync as existsSync44, mkdirSync as mkdirSync20, readFileSync as readFileSync29, renameSync as renameSync13, statSync as statSync15, writeFileSync as writeFileSync18 } from "node:fs";
+import { dirname as dirname15, isAbsolute as isAbsolute9, join as join45, resolve as resolve18 } from "node:path";
 var MAX_ARGS = 64;
 var MAX_ARG_LEN = 4096;
 var UNSAFE_ARG_RE = /[\r\n\0]/;
@@ -13586,7 +13715,7 @@ function classifyHost(facts) {
 function normalizeLaunchArgs(argv, cwd) {
   const args = argv.slice(1);
   if (args.length > 0 && isEntryArgument(args[0]) && !isAbsolute9(args[0])) {
-    args[0] = resolve17(cwd, args[0]);
+    args[0] = resolve18(cwd, args[0]);
   }
   return args;
 }
@@ -13624,7 +13753,7 @@ function validateFlagValues(args) {
 }
 function buildLaunchPlan(facts, scriptPath, now = /* @__PURE__ */ new Date()) {
   const classified = classifyHost(facts);
-  const cwd = isAbsolute9(facts.cwd) ? facts.cwd : resolve17(facts.cwd || process.cwd());
+  const cwd = isAbsolute9(facts.cwd) ? facts.cwd : resolve18(facts.cwd || process.cwd());
   let args;
   let env;
   if (classified.kind === "web") {
@@ -13654,7 +13783,7 @@ function validateLaunchPlan(plan) {
   const errors = [];
   if (!plan) return { ok: false, errors: ["unsupported-host: \u65E2\u4E0D\u662F\u5B98\u65B9\u684C\u9762\u7AEF\u4E5F\u4E0D\u662F dsh web \u542F\u52A8"] };
   if (!plan.execPath || !isAbsolute9(plan.execPath)) errors.push("execPath \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync43(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
+  else if (!existsSync44(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
   if (!plan.cwd || !isAbsolute9(plan.cwd)) errors.push("cwd \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else {
     try {
@@ -13687,7 +13816,7 @@ function validateLaunchPlan(plan) {
     errors.push("web \u6A21\u5F0F\u9700\u8981\u5408\u6CD5\u7AEF\u53E3\uFF081-65535\uFF09");
   }
   if (!plan.scriptPath || !isAbsolute9(plan.scriptPath)) errors.push("\u91CD\u542F\u811A\u672C\u8DEF\u5F84\u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
-  else if (!existsSync43(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
+  else if (!existsSync44(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
   return { ok: errors.length === 0, errors };
 }
 function writeJsonFile(filePath, value) {
@@ -13706,23 +13835,23 @@ function readJsonFile(filePath) {
 }
 function resolveRestartScript(config) {
   const root = asString(config.pkgRoot) || process.cwd();
-  return join44(root, "scripts", "silent-restart.ps1");
+  return join45(root, "scripts", "silent-restart.ps1");
 }
 
 // parts/host-reloader/handoff.ts
-import { join as join45 } from "node:path";
+import { join as join46 } from "node:path";
 var HANDOFF_FILE = "restart-handoff.json";
 var DRY_RUN_FILE = "restart-handoff.dryrun.json";
 var LAUNCH_PLAN_FILE = "launch-plan.json";
 var HANDOFF_MAX_AGE_MS = 15 * 60 * 1e3;
 function handoffPath(homeDir) {
-  return join45(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
+  return join46(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
 }
 function dryRunPath(homeDir) {
-  return join45(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
+  return join46(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
 }
 function launchPlanPath(homeDir) {
-  return join45(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
+  return join46(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
 }
 var cleanParts = (value) => Array.isArray(value) ? [...new Set(value.filter((x) => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim()))] : [];
 function writeRestartHandoff(filePath, data) {
@@ -13748,11 +13877,11 @@ function writeRestartHandoff(filePath, data) {
 
 // parts/host-reloader/idle.ts
 import { readdirSync as readdirSync14 } from "node:fs";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 function countBusyTickets(workspaceDir) {
   const read = (name) => {
     try {
-      return readdirSync14(join46(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+      return readdirSync14(join47(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
     } catch {
       return 0;
     }
@@ -14435,7 +14564,7 @@ var PARAMETERS = {
 var hostReloaderPart = {
   id: "host-reloader",
   name: "\u53CC\u7A7A\u95F2\u9759\u9ED8\u81EA\u91CD\u542F",
-  summary: "99% \u539F\u5730\u70ED\u6362\u82AF + 1% \u5916\u58F3\u53D8\u66F4\u7684\u53CC\u7A7A\u95F2\u9759\u9ED8\u81EA\u91CD\u542F\uFF1A\u6821\u9A8C\u542F\u52A8\u8BA1\u5212\u3001\u7B49\u5168\u5BBF\u4E3B\u7A7A\u95F2\u4E0E\u7528\u6237\u9759\u9ED8\uFF0C\u518D\u4EA4\u7ED9\u72EC\u7ACB\u9632\u62A2\u7126\u70B9\u811A\u672C\u4EA4\u63A5\u7EED\u8FDE\uFF1BdryRun \u53EA\u9884\u89C8\u7EDD\u4E0D\u6740\u8FDB\u7A0B\u3002",
+  summary: "\u53CC\u7A7A\u95F2\u9759\u9ED8\u66F4\u65B0\u4E0E\u5B89\u5168\u91CD\u542F\uFF1A\u5148\u6821\u9A8C\u91CD\u542F\u65B9\u6848\u5E76\u7B49\u5F85\u7535\u8111\u548C\u7528\u6237\u90FD\u7A7A\u95F2\u540E\u518D\u5E73\u6ED1\u4EA4\u63A5\u7EED\u8FDE\uFF0C\u652F\u6301\u53EA\u505A\u9884\u6F14\u68C0\u67E5\u800C\u4E0D\u771F\u6B63\u91CD\u542F\u3002",
   requires: [],
   provides: ["tool:wb_reload", "route:/reload/state", "route:/reload", "route:/reload/cancel", "route:/reload/activity"],
   standalone: true,
@@ -14480,19 +14609,196 @@ var hostReloaderPart = {
 };
 
 // parts/remote-commander/index.ts
-import { existsSync as existsSync47, readFileSync as readFileSync32 } from "node:fs";
-import { basename as basename9, join as join54 } from "node:path";
+import { existsSync as existsSync48, readFileSync as readFileSync32 } from "node:fs";
+import { basename as basename10, join as join55 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
 
 // parts/remote-commander/auth.ts
-import { basename as basename7, join as join48 } from "node:path";
+import { basename as basename8, join as join49 } from "node:path";
+
+// parts/remote-commander/dialogue-proxy.ts
+import { basename as basename7, resolve as resolve19 } from "node:path";
+var HUB_KEY2 = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
+var LEGACY_APPROVALS_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
+var APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
+function collectDiscoverableWorkspaces(currentWorkspaceDir) {
+  const map = /* @__PURE__ */ new Map();
+  const add = (dir, attached) => {
+    const clean2 = dir.trim();
+    if (!clean2) return;
+    const key = process.platform === "win32" ? clean2.toLowerCase() : clean2;
+    const prev = map.get(key);
+    map.set(key, {
+      workspaceDir: clean2,
+      name: basename7(clean2) || clean2,
+      active: clean2 === currentWorkspaceDir || key === (process.platform === "win32" ? currentWorkspaceDir.toLowerCase() : currentWorkspaceDir),
+      attached: Boolean(prev?.attached || attached)
+    });
+  };
+  add(currentWorkspaceDir, false);
+  const hub = globalThis[HUB_KEY2];
+  if (hub?.workspaces instanceof Map) {
+    for (const entry of hub.workspaces.values()) {
+      if (typeof entry?.workspaceDir === "string" && entry.workspaceDir.trim()) {
+        let attached = false;
+        try {
+          attached = Boolean(entry.isHostAttached?.());
+        } catch {
+        }
+        add(entry.workspaceDir, attached);
+      }
+    }
+  }
+  return [...map.values()];
+}
+function normalizeWs2(dir) {
+  const clean2 = typeof dir === "string" ? dir.trim() : "";
+  if (!clean2) return "";
+  const norm = resolve19(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+function normalizeApprovalItems(raw2, workspaceDir, out) {
+  const targetWs = normalizeWs2(workspaceDir);
+  const list2 = Array.isArray(raw2) ? raw2 : raw2 instanceof Map ? [...raw2.values()] : raw2 && typeof raw2 === "object" && (raw2.approvals instanceof Map || Array.isArray(raw2.approvals)) ? raw2.approvals instanceof Map ? [...raw2.approvals.values()] : raw2.approvals : [];
+  for (const item of list2) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    const approvalId = typeof rec.approvalId === "string" ? rec.approvalId.trim() : "";
+    if (!approvalId) continue;
+    const status = typeof rec.status === "string" ? rec.status.trim() : "pending";
+    if (status && status !== "pending") continue;
+    const itemWs = typeof rec.workspaceDir === "string" ? rec.workspaceDir.trim() : "";
+    if (itemWs && normalizeWs2(itemWs) !== targetWs) continue;
+    out.set(approvalId, {
+      approvalId,
+      toolName: typeof rec.toolName === "string" && rec.toolName.trim() ? rec.toolName.trim() : "\u654F\u611F\u64CD\u4F5C",
+      reason: typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : "\u9700\u8981\u673A\u4E3B\u5BA1\u6279\u786E\u8BA4",
+      ...typeof rec.sessionId === "string" && rec.sessionId ? { sessionId: rec.sessionId } : {},
+      ...typeof rec.createdAt === "string" && rec.createdAt ? { createdAt: rec.createdAt } : {},
+      status: "pending"
+    });
+  }
+}
+function collectPendingApprovals(workspaceDir) {
+  const out = /* @__PURE__ */ new Map();
+  const g = globalThis;
+  normalizeApprovalItems(g[LEGACY_APPROVALS_KEY], workspaceDir, out);
+  normalizeApprovalItems(g[APPROVAL_REGISTRY_KEY], workspaceDir, out);
+  return [...out.values()];
+}
+function normalizeTarget2(rawTarget, ticketId) {
+  const raw2 = typeof rawTarget === "string" ? rawTarget.trim() : "";
+  if (!raw2) return ticketId ? `@${ticketId}` : "@coordinator";
+  const clean2 = raw2.replace(/^@+/, "");
+  const low = clean2.toLowerCase();
+  if (low === "broadcast" || low === "all") return "@all";
+  return raw2.startsWith("@") ? raw2 : `@${clean2}`;
+}
+async function handleRemoteDialogue(ctx, deps) {
+  const req = ctx.req;
+  const res = ctx.res;
+  const method = String(req?.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "POST") {
+    res.setHeader?.("allow", "GET, POST");
+    sendJson8(res, 405, { ok: false, error: "\u4EC5\u652F\u6301 GET \u6216 POST\u3002" });
+    return;
+  }
+  const gate = checkRemoteAccess(req, deps.store);
+  if (!gate.ok) {
+    sendJson8(res, gate.status, { ok: false, error: gate.message });
+    return;
+  }
+  const dialogueRoute = (deps.chassis.getRoutes?.() ?? []).find((r) => r.kind !== "prefix" && r.suffix === "/dialogue");
+  if (method === "GET") {
+    if (dialogueRoute) {
+      await dialogueRoute.handler({
+        req: { method: "GET", headers: req.headers ?? {}, socket: { remoteAddress: "127.0.0.1" } },
+        res,
+        url: ctx.url
+      });
+      return;
+    }
+    const targetFilter = ctx.url?.searchParams?.get("target")?.trim().toLowerCase() || "";
+    const ticketFilter = ctx.url?.searchParams?.get("ticketId")?.trim().toLowerCase() || "";
+    const rawLimit = Number(ctx.url?.searchParams?.get("limit") ?? "50");
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+    const items = (deps.chassis.timeline?.readAll?.() ?? []).filter((ev) => {
+      if (ev.kind !== "sync") return false;
+      if (ticketFilter) {
+        const evTicket = typeof ev.data?.ticketId === "string" ? ev.data.ticketId.trim().toLowerCase() : "";
+        const toLow = String(ev.to ?? "").trim().toLowerCase().replace(/^@+/, "");
+        if (evTicket !== ticketFilter && toLow !== ticketFilter) return false;
+      }
+      if (targetFilter && targetFilter !== "@all" && targetFilter !== "all" && targetFilter !== "broadcast") {
+        const tBare = targetFilter.replace(/^@+/, "");
+        const toBare = String(ev.to ?? "").trim().toLowerCase().replace(/^@+/, "");
+        const actorBare = String(ev.actor ?? "").trim().toLowerCase().replace(/^@+/, "");
+        if (toBare !== tBare && actorBare !== tBare && toBare !== "all" && toBare !== "broadcast") return false;
+      }
+      return true;
+    }).slice(-limit);
+    sendJson8(res, 200, { ok: true, items });
+    return;
+  }
+  let body = {};
+  try {
+    body = await readJsonBody4(req);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON";
+    sendJson8(res, msg.includes("\u4E0A\u9650") ? 413 : 400, { ok: false, error: msg });
+    return;
+  }
+  if (dialogueRoute) {
+    await dialogueRoute.handler({
+      req: { method: "POST", headers: { "content-type": "application/json" }, body, socket: { remoteAddress: "127.0.0.1" } },
+      res,
+      url: ctx.url
+    });
+    return;
+  }
+  const message = typeof body.message === "string" ? body.message.trim() : "";
+  if (!message) {
+    sendJson8(res, 400, { ok: false, error: "dialogue \u9700\u8981\u975E\u7A7A\u7684 message \u5185\u5BB9" });
+    return;
+  }
+  const ticketId = typeof body.ticketId === "string" && body.ticketId.trim() ? body.ticketId.trim() : void 0;
+  const urgent = typeof body.urgent === "boolean" ? body.urgent : void 0;
+  const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "human:remote";
+  const target = normalizeTarget2(body.target, ticketId);
+  const data = {
+    ...ticketId ? { ticketId } : {},
+    ...urgent !== void 0 ? { urgent } : {},
+    fromRole: actor
+  };
+  const event = deps.chassis.timeline.append({
+    kind: "sync",
+    topic: "dialogue.chat",
+    actor,
+    to: target,
+    summary: message,
+    data
+  });
+  deps.chassis.emit("agent.sync", {
+    ...event,
+    actor,
+    fromRole: actor,
+    to: target,
+    topic: "dialogue.chat",
+    message,
+    ...ticketId ? { ticketId } : {},
+    ...urgent !== void 0 ? { urgent } : {},
+    data,
+    ts: event.recordedAt
+  });
+  sendJson8(res, 200, { ok: true, target, ...ticketId ? { ticketId } : {}, queued: true, seq: event.seq });
+}
 
 // parts/remote-commander/store.ts
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync44, mkdirSync as mkdirSync21, readFileSync as readFileSync30, renameSync as renameSync14, rmSync as rmSync9, statSync as statSync16, writeFileSync as writeFileSync19 } from "node:fs";
-import { dirname as dirname16, join as join47 } from "node:path";
+import { existsSync as existsSync45, mkdirSync as mkdirSync21, readFileSync as readFileSync30, renameSync as renameSync14, rmSync as rmSync9, statSync as statSync16, writeFileSync as writeFileSync19 } from "node:fs";
+import { dirname as dirname16, join as join48 } from "node:path";
 
 // parts/remote-commander/store-helpers.ts
 var LEGACY_PRIMARY_LIFE_SESSION_ID = "session-23a627cb-6fad-4d2b-9c27-78d54fa9368f";
@@ -14564,11 +14870,11 @@ var MAX_DELIVERIES = 20;
 var MAX_IDEMPOTENCY = 200;
 var IDEMPOTENCY_TTL_MS = 10 * 60 * 1e3;
 function pauseFilePath(workspaceDir) {
-  return join47(workspaceDir, ".workbench", "paused");
+  return join48(workspaceDir, ".workbench", "paused");
 }
 function isWorkspacePaused(workspaceDir) {
   try {
-    return existsSync44(pauseFilePath(workspaceDir));
+    return existsSync45(pauseFilePath(workspaceDir));
   } catch {
     return false;
   }
@@ -14595,12 +14901,12 @@ var RemoteConfigStore = class {
   deliveries = [];
   idempotency = /* @__PURE__ */ new Map();
   constructor(homeDir) {
-    this.filePath = join47(homeDir, "remote-commander.json");
+    this.filePath = join48(homeDir, "remote-commander.json");
     this.config = this.loadOrInit();
   }
   syncFromDisk() {
     try {
-      if (!existsSync44(this.filePath)) return;
+      if (!existsSync45(this.filePath)) return;
       const mtime = statSync16(this.filePath).mtimeMs;
       if (mtime !== this.lastMtimeMs) this.config = this.loadOrInit();
     } catch {
@@ -14609,7 +14915,7 @@ var RemoteConfigStore = class {
   loadOrInit() {
     let parsed = {};
     let loadedFromDisk = false;
-    if (existsSync44(this.filePath)) {
+    if (existsSync45(this.filePath)) {
       try {
         this.lastMtimeMs = statSync16(this.filePath).mtimeMs;
         const raw2 = JSON.parse(readFileSync30(this.filePath, "utf8"));
@@ -14925,6 +15231,22 @@ function readBoardSnapshot(chassis, workspaceDir) {
     options: Array.isArray(q.options) ? q.options.filter((o) => typeof o === "string") : [],
     ticketId: typeof q.ticketId === "string" ? q.ticketId : void 0
   })).filter((q) => q.questionId && q.question) : [];
+  const toActiveTicket = (raw2, status) => {
+    if (!raw2 || typeof raw2 !== "object") return null;
+    const rec = raw2;
+    const ticketId = typeof rec.ticketId === "string" ? rec.ticketId.trim() : "";
+    if (!ticketId) return null;
+    return {
+      ticketId,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : ticketId,
+      roleId: typeof rec.roleId === "string" && rec.roleId.trim() ? rec.roleId.trim() : "worker.dev",
+      status
+    };
+  };
+  const activeTickets = [
+    ...inProgressList.map((t) => toActiveTicket(t, "inProgress")),
+    ...inReviewList.map((t) => toActiveTicket(t, "inReview"))
+  ].filter((t) => Boolean(t));
   return {
     inProgress: typeof counts.inProgress === "number" ? counts.inProgress : inProgressList.length,
     inReview: typeof counts.inReview === "number" ? counts.inReview : inReviewList.length,
@@ -14934,7 +15256,8 @@ function readBoardSnapshot(chassis, workspaceDir) {
     paused: isWorkspacePaused(workspaceDir),
     busyWorkers,
     questions,
-    workspaceName: basename7(workspaceDir) || workspaceDir
+    activeTickets,
+    workspaceName: basename8(workspaceDir) || workspaceDir
   };
 }
 function buildPublicState(deps) {
@@ -14944,10 +15267,16 @@ function buildPublicState(deps) {
   const allEvents = deps.chassis.timeline?.readAll?.() ?? [];
   const latestSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
   let mobileSlice = {};
+  let previews;
+  const contributions = deps.chassis.getStateContributions?.() ?? {};
   try {
-    const contrib = deps.chassis.getStateContributions?.()?.mobileCompanion;
+    const contrib = contributions.mobileCompanion;
     const raw2 = typeof contrib === "function" ? contrib() : void 0;
     if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) mobileSlice = raw2;
+  } catch {
+  }
+  try {
+    if (typeof contributions.previews === "function") previews = contributions.previews();
   } catch {
   }
   const candidateUrls = Array.isArray(mobileSlice.candidateUrls) ? mobileSlice.candidateUrls : [];
@@ -14956,6 +15285,11 @@ function buildPublicState(deps) {
     contractVersion: 2,
     enabled: cfg.enabled,
     paused: isWorkspacePaused(deps.workspaceDir),
+    workspaceDir: deps.workspaceDir,
+    workspaces: collectDiscoverableWorkspaces(deps.workspaceDir),
+    board: readBoardSnapshot(deps.chassis, deps.workspaceDir),
+    ...previews !== void 0 ? { previews } : {},
+    pendingApprovals: collectPendingApprovals(deps.workspaceDir),
     imAvailable: Boolean(im && (typeof im.send === "function" || typeof im.listBots === "function")),
     targets: cfg.targets,
     webhookUrl: cfg.webhookUrl,
@@ -14973,7 +15307,7 @@ function buildPublicState(deps) {
     mobileUiUrl: `${apiBase}/remote/ui`,
     lanMobileUiUrl: primaryLanRemote ? `${primaryLanRemote}/ui` : "",
     guideEndpoint: `${apiBase}/remote/guide`,
-    globalPartsDir: join48(deps.homeDir, "parts"),
+    globalPartsDir: join49(deps.homeDir, "parts"),
     quickExamples: ["\u8FDB\u5EA6", "1", "\u65B0\u5EFA\uFF1A\u628A\u786E\u8BA4\u6309\u94AE\u6539\u6210\u7EFF\u8272", "\u6682\u505C", "\u7EE7\u7EED", "\u91CD\u542F"],
     updatedAt: cfg.updatedAt
   };
@@ -15437,12 +15771,12 @@ var RemoteDispatcher = class {
 };
 
 // parts/remote-commander/companion-lazy.ts
-import { join as join50 } from "node:path";
+import { join as join51 } from "node:path";
 
 // parts/remote-commander/guide.ts
-import { existsSync as existsSync45, mkdirSync as mkdirSync22, readFileSync as readFileSync31, writeFileSync as writeFileSync20 } from "node:fs";
+import { existsSync as existsSync46, mkdirSync as mkdirSync22, readFileSync as readFileSync31, writeFileSync as writeFileSync20 } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { dirname as dirname17, join as join49, resolve as resolve18 } from "node:path";
+import { dirname as dirname17, join as join50, resolve as resolve20 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var PUSH_TEMPLATE = `/**
  * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
@@ -15512,7 +15846,7 @@ function scanPathBinaries(names) {
   const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
   const found = [];
   for (const name of names) {
-    const hit = dirs.some((d) => exts.some((ext) => existsSync45(join49(d, `${name}${ext}`))));
+    const hit = dirs.some((d) => exts.some((ext) => existsSync46(join50(d, `${name}${ext}`))));
     if (hit) found.push(name);
   }
   return found;
@@ -15542,8 +15876,8 @@ function probeLocalEnvironment(opts) {
     apiBase,
     lanAddresses,
     detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
-    globalPartsDir: join49(opts.homeDir, "parts"),
-    workspacePartsDir: join49(opts.workspaceDir, ".workbench", "parts")
+    globalPartsDir: join50(opts.homeDir, "parts"),
+    workspacePartsDir: join50(opts.workspaceDir, ".workbench", "parts")
   };
 }
 function buildRemoteGuide(opts) {
@@ -15566,8 +15900,8 @@ function buildRemoteGuide(opts) {
   } : void 0);
   const agentInterviewScript = [
     "\u4F60\u6B63\u5728\u5E2E\u4E00\u4F4D\u96F6\u4EE3\u7801\u57FA\u7840\u7684\u65B0\u624B\u914D\u7F6E\u5DE5\u4F5C\u53F0\u624B\u673A\u9065\u63A7\uFF0C\u8BF7\u4E25\u683C\u6309\u4E0B\u9762 4 \u6B65\u5BF9\u8BDD\uFF1A",
-    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF / \u5FAE\u4FE1 / QQ / \u98DE\u4E66 / Telegram / \u9489\u9489\u7FA4 / Bark / \u5FEB\u6377\u6307\u4EE4 / \u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u6216\u8BA9\u624B\u673A\u526F\u5C4F\u8DD1\u5916\u52E4\u300D\uFF1F",
-    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF1A\u8981\u8FDE\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF\u76F4\u63A5\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) \u4E00\u952E\u88C5\u5165\u4F34\u4FA3\u96F6\u4EF6\uFF08\u8BBF\u95EE /remote/mobile/* \u4E5F\u4F1A\u81EA\u52A8\u61D2\u6302\u8F7D\uFF09\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D Webhook\uFF08\u5DF2\u653E\u5F00\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF09\u6216\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale\u3002",
+    "\u7B2C 1 \u6B65\uFF5C\u7528\u5927\u767D\u8BDD\u95EE\u6700\u591A 2 \u4E2A\u95EE\u9898\uFF1A\u2460 \u5E73\u65F6\u624B\u673A\u6700\u987A\u624B\u7528\u4EC0\u4E48\uFF1F\uFF08ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u5BA2\u6237\u7AEF / \u5FAE\u4FE1 / QQ / \u98DE\u4E66 / Telegram / \u9489\u9489\u7FA4 / Bark / \u5FEB\u6377\u6307\u4EE4 / \u6D4F\u89C8\u5668\uFF09\u2461 \u53EA\u8981\u300C\u505A\u5B8C\u63D0\u9192\u6211\u300D\uFF0C\u8FD8\u662F\u8981\u300C\u968F\u65F6\u53D1\u8BDD\u9065\u63A7\u6216\u8BA9\u624B\u673A\u526F\u5C4F\u8DD1\u5916\u52E4\u300D\uFF1F",
+    "\u7B2C 2 \u6B65\uFF5C\u6839\u636E\u672C\u673A\u63A2\u6D4B\u7ED3\u679C\u6311\u9009\u6700\u7701\u4E8B\u7684\u4E00\u6761\u8DEF\uFF1A\u8981\u8FDE ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u5BA2\u6237\u7AEF\u76F4\u63A5\u8C03 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) \u4E00\u952E\u88C5\u5165\u4F34\u4FA3\u96F6\u4EF6\uFF08\u8BBF\u95EE /remote/mobile/* \u4E5F\u4F1A\u81EA\u52A8\u61D2\u6302\u8F7D\uFF09\uFF1B\u5355\u5411\u63D0\u9192\u4F18\u5148\u914D Webhook\uFF08\u5DF2\u653E\u5F00\u5C40\u57DF\u7F51/\u79C1\u7F51\u5730\u5740\uFF09\u6216\u5355\u6587\u4EF6\u6559\u5177\uFF1B\u8DE8\u516C\u7F51\u4F18\u5148 Tailscale\u3002",
     `\u7B2C 3 \u6B65\uFF5C\u5168\u7A0B\u7531\u4F60\u4EE3\u52B3\u843D\u5730\uFF1A\u628A\u4E2A\u4EBA\u901A\u7528\u9002\u914D\u5668\u6216 mobile-companion.mjs \u653E\u8FDB\u5168\u5C40\u69FD ${env.globalPartsDir}\uFF08\u8DE8\u9879\u76EE\u81EA\u52A8\u751F\u6548\u3001\u4E0D\u6C61\u67D3\u5F53\u524D\u5DE5\u7A0B\u4EE3\u7801\uFF09\uFF0C\u4E0D\u8981\u8BA9\u5C0F\u767D\u624B\u52A8\u6539 JSON\u3002`,
     "\u7B2C 4 \u6B65\uFF5C\u6536\u5C3E\u95ED\u73AF\uFF1A\u8C03\u7528 wb_remote(test) \u53D1\u4E00\u6761\u6D4B\u8BD5\u901A\u77E5\uFF0C\u6216\u8BA9\u7528\u6237\u5728\u624B\u673A\u7AEF\u63A2\u6D4B /remote/ping \u6216\u56DE\u4E00\u53E5\u300C\u8FDB\u5EA6\u300D\u4EB2\u773C\u770B\u5230\u7ED3\u679C\u3002"
   ];
@@ -15598,8 +15932,8 @@ function buildRemoteGuide(opts) {
   const scenarios = [
     {
       id: "mobile-companion",
-      title: "1. \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u4E00\u952E\u63A5\u5165\uFF08\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 + :8953 \u514D\u9632\u706B\u5899\u76F4\u8FDE + /remote/mcp\uFF09",
-      fitFor: "\u60F3\u8BA9\u7535\u8111\u548C\u624B\u673A\u526F\u5C4F\u53CC\u5411\u95ED\u73AF\uFF08@coordinator/@worker/@qa \u52A8\u6001\u653E\u884C wb_mobile\u3001\u5B9E\u62CD includeScreenshot \u76F4\u8FBE\u6C99\u76D8\u3001\u514D QA \u76F4\u7ED3\uFF09\u7684\u7528\u6237\u3002",
+      title: "1. ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u4E00\u952E\u63A5\u5165\uFF08\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB + \u514D\u9632\u706B\u5899\u76F4\u8FDE + /remote/mcp\uFF09",
+      fitFor: "\u60F3\u8BA9\u7535\u8111\u548C\u624B\u673A\u7AEF ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u526F\u5C4F\u53CC\u5411\u95ED\u73AF\uFF08@coordinator/@worker/@qa \u52A8\u6001\u653E\u884C wb_mobile\u3001\u5B9E\u62CD includeScreenshot \u76F4\u8FBE\u6C99\u76D8\u3001\u514D QA \u76F4\u7ED3\uFF09\u7684\u7528\u6237\u3002",
       steps: [
         "\u5728\u300C\u{1F4F1} \u624B\u673A\u9065\u63A7\u300D\u70B9\u300C\u{1F4CB} \u590D\u5236 AI \u63A5\u5165\u5F15\u5BFC\u5361\u300D\u83B7\u53D6 /remote/skill.md \u4E0E /remote/mcp\uFF0C\u6216\u70B9\u300C\u{1F9E9} \u4E00\u952E\u88C5\u5165\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u6269\u5C55\u96F6\u4EF6\u300D\uFF08\u8BBF\u95EE /remote/mobile/* \u4E5F\u4F1A\u81EA\u52A8\u96F6\u70B9\u51FB\u61D2\u6302\u8F7D\uFF09",
         "\u514D\u6539\u5185\u6838\u70ED\u6302\u8F7D\u591A\u5DE5\u4F5C\u533A\u5171\u4EAB :8952 \u591A\u79DF\u6237\u7F51\u5173\uFF08\u9047 EADDRINUSE \u81EA\u52A8\u987A\u5EF6 8955..8962->0 \u5E76\u62A5 lanFallbackFrom\uFF09\u3001UDP :8954\u3001mDNS _dsh-exoskeleton._tcp.local.\u3001:8953 \u53CD\u5411\u5F15\u64CE\u3001wb_mobile \u4E0E worker.errand",
@@ -15675,16 +16009,30 @@ function buildRemoteGuide(opts) {
 function resolveCompanionTemplatePath(pkgRoot) {
   const here = dirname17(fileURLToPath3(import.meta.url));
   const candidates = [
-    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join49(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
-    resolve18(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve18(here, "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve18(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    join49(process.cwd(), "examples", "parts", "mobile-companion.mjs")
+    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join50(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
+    resolve20(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve20(here, "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve20(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    join50(process.cwd(), "examples", "parts", "mobile-companion.mjs")
   ];
   for (const p of candidates) {
-    if (existsSync45(p)) return p;
+    if (existsSync46(p)) return p;
   }
   throw new Error("\u672A\u627E\u5230\u5B98\u65B9\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u6A21\u677F examples/parts/mobile-companion.mjs");
+}
+function syncOfficialCompanionIfNeeded(targetDir, pkgRoot) {
+  const dest = join50(targetDir, "mobile-companion.mjs");
+  if (!existsSync46(dest)) return false;
+  try {
+    const current = readFileSync31(dest, "utf8");
+    if (!current.includes("\u5B98\u65B9\u5355\u6587\u4EF6\u70ED\u63D2\u62D4\u751F\u6001\u96F6\u4EF6\uFF1A\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u6865")) return false;
+    const latest = readFileSync31(resolveCompanionTemplatePath(pkgRoot), "utf8");
+    if (current === latest) return false;
+    writeFileSync20(dest, latest, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
 }
 function seedRemoteAdapterExample(opts) {
   const mode = opts.template ?? "all";
@@ -15703,8 +16051,8 @@ function seedRemoteAdapterExample(opts) {
   const written = [];
   const skipped = [];
   for (const f of files) {
-    const dest = join49(opts.targetDir, f.name);
-    if (existsSync45(dest) && !force) {
+    const dest = join50(opts.targetDir, f.name);
+    if (existsSync46(dest) && !force) {
       skipped.push(dest);
       continue;
     }
@@ -15725,12 +16073,18 @@ var inflightByChassis = /* @__PURE__ */ new WeakMap();
 var isCompanionMounted = (deps) => deps.chassis.getTools().some((t) => t.name === "wb_mobile");
 async function runEnsureCompanion(deps, opts) {
   const force = opts?.force === true;
-  if (!force && isCompanionMounted(deps)) return { ok: true, mounted: true, newlyInstalled: false };
   const dropin = deps.chassis[DROPIN_SYMBOL];
   if (dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled")) {
     return { ok: false, mounted: false, newlyInstalled: false, disabled: true };
   }
-  const targetDir = opts?.targetDir || join50(deps.homeDir, "parts");
+  const targetDir = opts?.targetDir || join51(deps.homeDir, "parts");
+  if (!force) {
+    const synced = syncOfficialCompanionIfNeeded(targetDir, deps.pkgRoot);
+    if (synced) await dropin?.rescan?.();
+    if (isCompanionMounted(deps)) {
+      return { ok: true, mounted: true, newlyInstalled: synced, ...synced ? { written: [join51(targetDir, "mobile-companion.mjs")] } : {} };
+    }
+  }
   let seedRes;
   try {
     seedRes = seedRemoteAdapterExample({ targetDir, template: "companion", force, pkgRoot: deps.pkgRoot });
@@ -15754,6 +16108,7 @@ function ensureCompanionMounted(deps, opts) {
   return promise;
 }
 function registerLazyMobilePrefix(deps) {
+  let syncChecked = false;
   deps.chassis.registerRoute?.(
     "/remote/mobile",
     async (ctx) => {
@@ -15762,6 +16117,14 @@ function registerLazyMobilePrefix(deps) {
       const pathname = ctx.url?.pathname ?? "";
       const tail = pathname.startsWith("/api/workbench-v2") ? pathname.slice("/api/workbench-v2".length) : pathname;
       const findExact = () => (deps.chassis.getRoutes?.() ?? []).find((r) => r.kind !== "prefix" && r.suffix === tail);
+      if (!syncChecked) {
+        syncChecked = true;
+        const dropin = deps.chassis[DROPIN_SYMBOL];
+        const isDisabled = dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled");
+        if (!isDisabled && syncOfficialCompanionIfNeeded(join51(deps.homeDir, "parts"), deps.pkgRoot)) {
+          await dropin?.rescan?.();
+        }
+      }
       const existing = findExact();
       if (existing) {
         await existing.handler(ctx);
@@ -15813,7 +16176,7 @@ function registerLazyMobilePrefix(deps) {
       sendJson8(res, 400, { ok: false, error: err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON" });
       return;
     }
-    const targetDir = body.scope === "workspace" ? join50(deps.workspaceDir, ".workbench", "parts") : join50(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join51(deps.workspaceDir, ".workbench", "parts") : join51(deps.homeDir, "parts");
     const out = await ensureCompanionMounted(deps, { force: body.force !== false, targetDir });
     sendJson8(res, out.ok ? 200 : 500, out);
   });
@@ -16389,8 +16752,8 @@ var RemoteReplyTracker = class {
     let timer;
     const raced = await Promise.race([
       completionPromise.then((rec) => ({ timedOut: false, rec })),
-      new Promise((resolve19) => {
-        timer = setTimeout(() => resolve19({ timedOut: true }), waitMs);
+      new Promise((resolve21) => {
+        timer = setTimeout(() => resolve21({ timedOut: true }), waitMs);
         timer.unref?.();
       })
     ]);
@@ -16411,15 +16774,15 @@ function toCommandResultFromOutcome(out, opts) {
 
 // parts/remote-commander/router.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { basename as basename8, join as join53 } from "node:path";
+import { basename as basename9, join as join54 } from "node:path";
 
 // parts/remote-commander/life-cleanup.ts
-import { existsSync as existsSync46, readdirSync as readdirSync15, rmSync as rmSync10, statSync as statSync17 } from "node:fs";
-import { join as join52 } from "node:path";
+import { existsSync as existsSync47, readdirSync as readdirSync15, rmSync as rmSync10, statSync as statSync17 } from "node:fs";
+import { join as join53 } from "node:path";
 
 // parts/remote-commander/life-session.ts
 import { mkdirSync as mkdirSync23 } from "node:fs";
-import { join as join51 } from "node:path";
+import { join as join52 } from "node:path";
 
 // parts/remote-commander/structured.ts
 function formatStructuredRemotePrompt(input) {
@@ -16470,7 +16833,7 @@ async function resolveOrCreateLifeSession(_mobileSessionId, _mobileSessionTitle,
   const existing = inflightSpawns.get(dedupeKey);
   if (existing) return existing;
   const task = (async () => {
-    const lifeWorkspaceDir = join51(deps.homeDir, "mobile-life-workspace");
+    const lifeWorkspaceDir = join52(deps.homeDir, "mobile-life-workspace");
     mkdirSync23(lifeWorkspaceDir, { recursive: true });
     const rt = deps.getRuntime?.();
     if (!rt || typeof rt.spawn !== "function") {
@@ -16646,14 +17009,14 @@ function encodeWorkspaceSessionDirName(dirPath) {
   return `--${slug}--`;
 }
 function findMatchingProjectSessionDirs(sessionsRoot, workspaceDir, suffixName) {
-  if (!existsSync46(sessionsRoot)) return [];
+  if (!existsSync47(sessionsRoot)) return [];
   const exactName = encodeWorkspaceSessionDirName(workspaceDir).toLowerCase();
   const out = [];
   for (const entry of readdirSync15(sessionsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const lower = entry.name.toLowerCase();
     if (lower === exactName || lower.endsWith(`-${suffixName}--`)) {
-      out.push(join52(sessionsRoot, entry.name));
+      out.push(join53(sessionsRoot, entry.name));
     }
   }
   return out;
@@ -16662,12 +17025,12 @@ function listSessionDirsSorted(projectSessionsDirs) {
   const seen = /* @__PURE__ */ new Set();
   const items = [];
   for (const projDir of projectSessionsDirs) {
-    if (!existsSync46(projDir)) continue;
+    if (!existsSync47(projDir)) continue;
     for (const entry of readdirSync15(projDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       if (seen.has(entry.name)) continue;
       seen.add(entry.name);
-      const full = join52(projDir, entry.name);
+      const full = join53(projDir, entry.name);
       let mtimeMs = 0;
       try {
         mtimeMs = statSync17(full).mtimeMs;
@@ -16682,9 +17045,9 @@ function listSessionDirsSorted(projectSessionsDirs) {
 }
 async function runLifeSessionCleanup(body, deps) {
   const dshRoot = typeof body.dshRoot === "string" && body.dshRoot.trim() ? body.dshRoot.trim() : resolveDshRoot();
-  const sessionsRoot = join52(dshRoot, "sessions");
-  const lifeWorkspaceDir = join52(deps.homeDir, "mobile-life-workspace");
-  const errandWorkspaceDir = join52(deps.homeDir, "mobile-errand-tmp");
+  const sessionsRoot = join53(dshRoot, "sessions");
+  const lifeWorkspaceDir = join53(deps.homeDir, "mobile-life-workspace");
+  const errandWorkspaceDir = join53(deps.homeDir, "mobile-errand-tmp");
   const targetTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : LIFE_SESSION_TITLE;
   const lifeProjDirs = findMatchingProjectSessionDirs(sessionsRoot, lifeWorkspaceDir, "mobile-life-workspace");
   const existing = listSessionDirsSorted(lifeProjDirs);
@@ -16710,8 +17073,8 @@ async function runLifeSessionCleanup(body, deps) {
       });
     }
     for (const projDir of lifeProjDirs) {
-      const target = join52(projDir, sid);
-      if (existsSync46(target)) {
+      const target = join53(projDir, sid);
+      if (existsSync47(target)) {
         try {
           rmSync10(target, { recursive: true, force: true });
         } catch {
@@ -16728,7 +17091,7 @@ async function runLifeSessionCleanup(body, deps) {
       await rt.deleteSession(s.id).catch(() => {
       });
     }
-    if (existsSync46(s.dir)) {
+    if (existsSync47(s.dir)) {
       try {
         rmSync10(s.dir, { recursive: true, force: true });
       } catch {
@@ -17129,6 +17492,337 @@ ${list2}` };
   return runReincarnateCommand(parsed.note, actor, deps);
 }
 
+// parts/remote-commander/mobile-ui-script.ts
+function renderMobileUiScript(safePrefix) {
+  return `(function () {
+  var API = "${safePrefix}";
+  var KEY = "dsh.wb.remote.token";
+  var hasWin = typeof window !== "undefined";
+  var hasTimer = typeof setTimeout === "function";
+  var toastTimer = null, activeWs = "", previewExpanded = false, activePreviewUrl = "";
+
+  function $(id) { return document.getElementById(id); }
+  function clearNode(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function parseQuery(search) {
+    var out = {}, q = typeof search === "string" && search.charAt(0) === "?" ? search.slice(1) : (search || "");
+    if (!q) return out;
+    q.split("&").forEach(function (seg) {
+      var kv = seg.split("=");
+      if (!kv[0]) return;
+      try { out[decodeURIComponent(kv[0])] = decodeURIComponent((kv[1] || "").replace(/\\+/g, " ")); } catch (e) {}
+    });
+    return out;
+  }
+  function getToken() { try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
+  function syncCookie(v) {
+    if (typeof document === "undefined" || typeof document.cookie !== "string") return;
+    try {
+      document.cookie = v
+        ? ("dsh_wb_token=" + encodeURIComponent(v) + "; Path=/api/workbench-v2; SameSite=Lax")
+        : "dsh_wb_token=; Path=/api/workbench-v2; Max-Age=0";
+    } catch (e) {}
+  }
+  function setToken(v) {
+    try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) {}
+    syncCookie(v);
+  }
+  function withWs(path, extra) {
+    var p = [];
+    if (activeWs) p.push("workspaceDir=" + encodeURIComponent(activeWs));
+    if (extra) p.push(extra);
+    return !p.length ? (API + path) : (API + path + (path.indexOf("?") >= 0 ? "&" : "?") + p.join("&"));
+  }
+  function headers(isPost) {
+    var h = { "x-workbench-remote": "1" }, t = getToken();
+    if (isPost) h["content-type"] = "application/json";
+    if (t) h["authorization"] = "Bearer " + t;
+    return h;
+  }
+  function showToast(text, isErr) {
+    var t = $("topToast");
+    if (!t) return;
+    t.textContent = text || "";
+    t.className = text ? (isErr ? "toast err" : "toast") : "toast hidden";
+    if (hasTimer && typeof clearTimeout === "function" && toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    if (text && hasTimer) toastTimer = setTimeout(function () { t.className = "toast hidden"; }, 4200);
+  }
+  function showReply(text, isErr) {
+    var box = $("replyBox");
+    if (box) { box.textContent = text || ""; box.className = text ? "msg" : "msg hidden"; }
+    if (text) showToast(text, isErr);
+  }
+  function mkEl(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+  function sendCmd(text, keyPrefix, exactKey) {
+    var idem = exactKey || (keyPrefix ? keyPrefix + "-" + Date.now() : undefined);
+    return fetch(withWs("/remote/command"), {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify({ channel: "mobile-web", senderId: "mobile-ui", text: text, workspaceDir: activeWs || undefined, idempotencyKey: idem })
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        var ok = !!(r && r.ok && (!d || d.ok !== false));
+        showReply((d && (d.reply || d.error)) || (ok ? "\u5DF2\u5B8C\u6210" : ("\u8BF7\u6C42\u5931\u8D25 HTTP " + (r ? r.status : "?"))), !ok);
+        loadState();
+        return { ok: ok, data: d };
+      });
+    }).catch(function (err) {
+      showReply("\u26A0\uFE0F \u53D1\u9001\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\uFF08\u8F93\u5165\u5185\u5BB9\u5DF2\u4FDD\u7559\uFF09\uFF1A" + String((err && err.message) || err), true);
+      return { ok: false, error: err };
+    });
+  }
+  function sendApproval(approvalId, decision) {
+    showToast(decision === "approved" ? "\u6B63\u5728\u53D1\u9001\u5141\u8BB8\u6307\u4EE4\u2026" : "\u6B63\u5728\u53D1\u9001\u62D2\u7EDD\u6307\u4EE4\u2026");
+    return fetch(withWs("/remote/approve"), {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify({ approvalId: approvalId, decision: decision })
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        var ok = !!(r && r.ok && d && d.ok !== false);
+        showReply(ok ? (decision === "approved" ? "\u2705 \u5DF2\u5141\u8BB8\u672C\u6B21\u64CD\u4F5C" : "\u274C \u5DF2\u62D2\u7EDD\u5E76\u62E6\u622A") : ((d && d.error) || "\u5BA1\u6279\u8BF7\u6C42\u5931\u8D25"), !ok);
+        loadState();
+      });
+    }).catch(function (err) { showReply("\u26A0\uFE0F \u5BA1\u6279\u63D0\u4EA4\u5931\u8D25\uFF1A" + String((err && err.message) || err), true); });
+  }
+  function renderQuestions(qs, approvals) {
+    var host = $("questionsList"), apHost = $("approvalsList");
+    clearNode(host); clearNode(apHost);
+    var qCount = qs && qs.length ? qs.length : 0, aCount = approvals && approvals.length ? approvals.length : 0;
+    if (apHost && aCount) {
+      approvals.forEach(function (ap) {
+        var box = mkEl("div", "qbox"), row = mkEl("div", "row");
+        box.appendChild(mkEl("div", "", "\u{1F6E1}\uFE0F \u5B89\u5168\u5BA1\u6279 \xB7 " + (ap.toolName || "\u654F\u611F\u64CD\u4F5C") + "\uFF1A" + (ap.reason || "\u9700\u8981\u786E\u8BA4")));
+        var okBtn = mkEl("button", "primary", "\u2705 \u5141\u8BB8\u672C\u6B21"); okBtn.type = "button";
+        okBtn.onclick = function () { sendApproval(ap.approvalId, "approved"); };
+        var noBtn = mkEl("button", "warn", "\u274C \u62D2\u7EDD\u62E6\u622A"); noBtn.type = "button";
+        noBtn.onclick = function () { sendApproval(ap.approvalId, "rejected"); };
+        row.appendChild(okBtn); row.appendChild(noBtn); box.appendChild(row); apHost.appendChild(box);
+      });
+    }
+    if (!qCount) {
+      if (!aCount) host.appendChild(mkEl("p", "muted", "\u2705 \u76EE\u524D\u6CA1\u6709\u9700\u8981\u4F60\u62CD\u677F\u6216\u5BA1\u6279\u7684\u4E8B\u9879\u3002"));
+      return;
+    }
+    qs.forEach(function (q, idx) {
+      var box = mkEl("div", "qbox"), row = mkEl("div", "row");
+      box.appendChild(mkEl("div", "", (idx + 1) + ". " + q.question));
+      if (q.options && q.options.length) {
+        q.options.forEach(function (opt, oi) {
+          var btn = mkEl("button", "", (oi + 1) + ". " + opt); btn.type = "button";
+          btn.onclick = function () { sendCmd("/reply " + q.questionId + " " + opt, "q-" + q.questionId); };
+          row.appendChild(btn);
+        });
+      } else {
+        var inp = mkEl("input"); inp.placeholder = "\u8F93\u5165\u4F60\u7684\u51B3\u5B9A\u2026";
+        var okBtn = mkEl("button", "primary", "\u786E\u5B9A"); okBtn.type = "button";
+        okBtn.onclick = function () {
+          if (!inp.value.trim()) { showToast("\u8BF7\u5148\u8F93\u5165\u4F60\u7684\u51B3\u5B9A", true); return; }
+          sendCmd("/reply " + q.questionId + " " + inp.value.trim(), "q-" + q.questionId);
+        };
+        row.appendChild(inp); row.appendChild(okBtn);
+      }
+      box.appendChild(row); host.appendChild(box);
+    });
+  }
+  function renderWorkspaces(d) {
+    var sel = $("wsSelect");
+    if (!sel) return;
+    var list = (d && d.workspaces && d.workspaces.length) ? d.workspaces : (d && d.workspaceDir ? [{ workspaceDir: d.workspaceDir, name: (d.board && d.board.workspaceName) || d.workspaceDir }] : []);
+    if (!activeWs && d && d.workspaceDir) activeWs = d.workspaceDir;
+    clearNode(sel);
+    list.forEach(function (ws) {
+      var opt = mkEl("option", "", (ws.name || ws.workspaceDir || "\u9ED8\u8BA4\u5DE5\u4F5C\u533A") + (ws.attached ? " \u2605" : ""));
+      opt.value = ws.workspaceDir || "";
+      if (opt.value === activeWs) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    if (activeWs) sel.value = activeWs;
+    sel.onchange = function () {
+      activeWs = sel.value || "";
+      if (hasWin && window.history && window.history.replaceState && window.location) {
+        try { window.history.replaceState(null, "", window.location.pathname + (activeWs ? ("?workspaceDir=" + encodeURIComponent(activeWs)) : "")); } catch (e) {}
+      }
+      showToast("\u5DF2\u5207\u6362\u5DE5\u4F5C\u533A\uFF0C\u6B63\u5728\u5237\u65B0\u2026");
+      loadState();
+    };
+  }
+  function renderCompanion(d) {
+    var dev = (d && d.mobileDevice) || {}, online = !!dev.online, m = dev.manifest || {};
+    var statusEl = $("compStatus"), devEl = $("compDevice"), sumEl = $("compSummary"), capsEl = $("compCaps");
+    if (statusEl) { statusEl.textContent = online ? "\u{1F7E2} \u5728\u7EBF\u5C31\u7EEA" : "\u26AA \u672A\u8FDE\u63A5"; statusEl.className = online ? "pill ok" : "pill"; }
+    if (devEl) devEl.textContent = m.name || dev.deviceName || dev.deviceId || "ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09";
+    if (sumEl) sumEl.textContent = (d && d.companionSummary) || (online ? "\u4F34\u4FA3\u670D\u52A1\u5DF2\u5C31\u7EEA\uFF0C\u53EF\u76F4\u63A5\u534F\u540C\u624B\u673A\u526F\u5C4F\u3002" : "\u672A\u68C0\u6D4B\u5230\u5728\u7EBF\u4F34\u4FA3\u5BA2\u6237\u7AEF\uFF0C\u53EF\u70B9\u51FB\u626B\u63CF\u91CD\u65B0\u53D1\u73B0\u3002");
+    if (capsEl) {
+      clearNode(capsEl);
+      var caps = (m.ops && m.ops.length) ? m.ops : (dev.capabilities || []);
+      caps.slice(0, 12).forEach(function (c) { capsEl.appendChild(mkEl("span", "pill", String(c))); });
+    }
+  }
+  function renderPreviews(d) {
+    var host = $("previewsList");
+    if (!host) return;
+    clearNode(host);
+    var p = (d && d.previews) || {}, versions = (p && p.versions) || [], tok = getToken();
+    if (!versions.length) { host.appendChild(mkEl("p", "muted", "\u6682\u65E0\u5DF2\u6CE8\u518C\u6C99\u76D8\u7248\u672C\uFF0C\u53EF\u62CD\u7167\u6216\u4F20\u56FE\u4E00\u952E\u5199\u5165\u6C99\u76D8\u9884\u89C8\u3002")); return; }
+    versions.slice().reverse().slice(0, 8).forEach(function (v) {
+      var row = mkEl("div", "row between qbox"), btns = mkEl("div", "row");
+      var badge = v.versionId === p.approvedVersionId ? " \u2705\u5DF2\u62CD\u677F" : (v.versionId === p.currentVersionId ? " \u2B50\u5F53\u524D" : "");
+      row.appendChild(mkEl("span", "", (v.label || v.versionId) + badge));
+      var href = withWs("/preview", "versionId=" + encodeURIComponent(v.versionId) + (tok ? ("&token=" + encodeURIComponent(tok)) : ""));
+      var openBtn = mkEl("button", "", "\u{1F3D4} \u9884\u89C8"); openBtn.type = "button";
+      openBtn.onclick = function () {
+        activePreviewUrl = href; previewExpanded = true;
+        if ($("previewFrame")) $("previewFrame").src = href;
+        if ($("previewFrameWrap")) $("previewFrameWrap").className = "preview-wrap";
+        showToast("\u5DF2\u8F7D\u5165\u6C99\u76D8\u9884\u89C8\uFF1A" + (v.label || v.versionId));
+      };
+      var link = mkEl("a", "btn-link", "\u65B0\u7A97\u53E3"); link.href = href; link.target = "_blank";
+      btns.appendChild(openBtn); btns.appendChild(link); row.appendChild(btns); host.appendChild(row);
+    });
+    if (previewExpanded && activePreviewUrl && $("previewFrameWrap")) $("previewFrameWrap").className = "preview-wrap";
+  }
+  function renderDialogueTargets(b) {
+    var sel = $("dlgTarget");
+    if (!sel) return;
+    var prev = sel.value || "@coordinator", hasPrev = false;
+    clearNode(sel);
+    var opts = [
+      { v: "@coordinator", t: "@coordinator\uFF08\u603B\u63A7 AI\uFF09" },
+      { v: "@qa.blackbox", t: "@qa.blackbox\uFF08\u9ED1\u76D2\u9A8C\u6536\uFF09" },
+      { v: "@all", t: "@all\uFF08\u5168\u5458\u5E7F\u64AD\uFF09" }
+    ];
+    ((b && b.activeTickets) || []).forEach(function (tk) {
+      opts.push({ v: "@" + tk.ticketId, t: "@" + tk.ticketId + " \xB7 " + tk.title + " (" + tk.roleId + ")" });
+    });
+    opts.forEach(function (item) {
+      var o = mkEl("option", "", item.t); o.value = item.v;
+      if (item.v === prev) { o.selected = true; hasPrev = true; }
+      sel.appendChild(o);
+    });
+    sel.value = hasPrev ? prev : "@coordinator";
+  }
+  function loadDialogue() {
+    var sel = $("dlgTarget"), list = $("dlgList");
+    if (!sel || !list) return;
+    return fetch(withWs("/remote/dialogue", "limit=15&target=" + encodeURIComponent(sel.value || "@coordinator")), { headers: headers(false) })
+      .then(function (r) { return r.ok ? r.json().catch(function () { return null; }) : null; })
+      .then(function (d) {
+        clearNode(list);
+        var items = (d && d.items) || [];
+        if (!items.length) { list.appendChild(mkEl("p", "muted", "\u6682\u65E0\u8BE5\u89D2\u8272\u7684\u540C\u6B65\u5BF9\u8BDD\u8BB0\u5F55\u3002")); return; }
+        items.forEach(function (ev) {
+          list.appendChild(mkEl("div", "dlg-item", "[" + (ev.actor || "system") + " -> " + (ev.to || "@all") + "] " + (ev.summary || "")));
+        });
+      }).catch(function () {});
+  }
+  function loadState() {
+    return fetch(withWs("/remote/state"), { headers: headers(false) }).then(function (r) {
+      if (r.status === 401 || r.status === 403) { $("authCard").className = "card"; $("mainArea").className = "wrap hidden"; return null; }
+      return r.json().then(function (d) {
+        $("authCard").className = "card hidden"; $("mainArea").className = "wrap";
+        var b = (d && d.board) || {};
+        $("wsTitle").textContent = b.workspaceName || "DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0";
+        $("runTag").textContent = b.paused ? "\u23F8 \u81EA\u52A8\u6D3E\u5355\u5DF2\u6682\u505C" : "\u25B6 \u81EA\u52A8\u8FD0\u884C\u4E2D";
+        $("cProg").textContent = String(b.inProgress || 0); $("cRev").textContent = String(b.inReview || 0);
+        $("cBack").textContent = String(b.backlog || 0); $("cDone").textContent = String(b.done || 0);
+        var pbtn = $("pauseBtn");
+        pbtn.textContent = b.paused ? "\u25B6 \u6062\u590D\u6D3E\u5355" : "\u23F8 \u6682\u505C\u6D3E\u5355";
+        pbtn.onclick = function () { showToast(b.paused ? "\u6B63\u5728\u6062\u590D\u81EA\u52A8\u6D3E\u5355\u2026" : "\u6B63\u5728\u6682\u505C\u81EA\u52A8\u6D3E\u5355\u2026"); sendCmd(b.paused ? "\u7EE7\u7EED" : "\u6682\u505C"); };
+        renderWorkspaces(d); renderCompanion(d);
+        renderQuestions(b.questions || [], (d && d.pendingApprovals) || []);
+        renderPreviews(d); renderDialogueTargets(b);
+        if (d && d.workspaces) loadDialogue();
+      });
+    }).catch(function (e) { showReply("\u8FDE\u63A5\u5931\u8D25\uFF1A" + String(e), true); });
+  }
+  if (hasWin && window.location && window.location.search) {
+    var qs = parseQuery(window.location.search);
+    if (qs.workspaceDir) activeWs = qs.workspaceDir;
+    if (qs.token) setToken(qs.token.trim());
+  }
+  syncCookie(getToken());
+  $("refreshBtn").onclick = function () { showToast("\u6B63\u5728\u5237\u65B0\u5DE5\u4F5C\u53F0\u72B6\u6001\u2026"); loadState(); };
+  $("unlockBtn").onclick = function () { setToken($("tokenInput").value.trim()); showToast("\u6B63\u5728\u9A8C\u8BC1\u8BBF\u95EE\u5BC6\u94A5\u2026"); loadState(); };
+  $("restartBtn").onclick = function () { showToast("\u6B63\u5728\u8BF7\u6C42\u5B89\u5168\u91CD\u542F\u2026"); sendCmd("\u91CD\u542F"); };
+  if ($("reincarnateBtn")) $("reincarnateBtn").onclick = function () { showToast("\u6B63\u5728\u5524\u9192\u65B0\u4E3B\u63A7\u8F6C\u751F\u63A5\u529B\u2026"); sendCmd("\u4E3B\u63A7\u8F6C\u751F"); };
+  if ($("scanPhoneBtn")) {
+    $("scanPhoneBtn").onclick = function () {
+      showToast("\u6B63\u5728\u626B\u63CF\u5C40\u57DF\u7F51\u4E0E\u70ED\u70B9\u4E2D\u7684\u624B\u673A\u2026");
+      fetch(withWs("/remote/mobile/discover"), { method: "POST", headers: headers(true), body: JSON.stringify({}) })
+        .then(function (r) { return r.json().catch(function () { return null; }); })
+        .then(function (d) { showReply((d && (d.message || d.error)) || "\u626B\u63CF\u5B8C\u6210", !(d && d.found)); loadState(); })
+        .catch(function (err) { showReply("\u626B\u63CF\u5931\u8D25\uFF1A" + String((err && err.message) || err), true); });
+    };
+  }
+  if ($("closePreviewBtn")) $("closePreviewBtn").onclick = function () { previewExpanded = false; if ($("previewFrameWrap")) $("previewFrameWrap").className = "preview-wrap hidden"; };
+  if ($("pickPhotoBtn") && $("photoInput")) {
+    $("pickPhotoBtn").onclick = function () { if (typeof $("photoInput").click === "function") $("photoInput").click(); };
+    $("photoInput").onchange = function () {
+      var file = $("photoInput").files && $("photoInput").files[0];
+      if (!file || typeof FileReader === "undefined") return;
+      showToast("\u6B63\u5728\u4E0A\u4F20\u56FE\u7247\u5230\u539F\u578B\u6C99\u76D8\u2026");
+      var reader = new FileReader();
+      reader.onload = function () {
+        var lbl = ($("photoLabel") && $("photoLabel").value.trim()) || file.name || "\u624B\u673A\u5B9E\u62CD\u56FE";
+        fetch(withWs("/remote/mobile/artifact"), {
+          method: "POST", headers: headers(true),
+          body: JSON.stringify({ imageJpegB64: String(reader.result || ""), mimeType: file.type || "image/jpeg", label: lbl })
+        }).then(function (r) { return r.json().catch(function () { return null; }).then(function (d) {
+          var ok = !!(r && r.ok && d && d.ok);
+          showReply(ok ? ("\u{1F4F8} \u5DF2\u4E0A\u4F20\u8FDB\u6C99\u76D8\uFF1A" + (d.label || d.versionId)) : ((d && d.error) || "\u4E0A\u4F20\u5931\u8D25"), !ok);
+          if (ok && $("photoLabel")) $("photoLabel").value = "";
+          loadState();
+        }); }).catch(function (err) { showReply("\u4E0A\u4F20\u5931\u8D25\uFF1A" + String((err && err.message) || err), true); });
+      };
+      reader.readAsDataURL(file);
+    };
+  }
+  if ($("dlgTarget")) $("dlgTarget").onchange = loadDialogue;
+  if ($("dlgRefreshBtn")) $("dlgRefreshBtn").onclick = loadDialogue;
+  if ($("dlgSendBtn")) {
+    $("dlgSendBtn").onclick = function () {
+      var inp = $("dlgInput"), msg = inp ? inp.value.trim() : "";
+      if (!msg) { showToast("\u8BF7\u5148\u8F93\u5165\u8981\u53D1\u9001\u7ED9\u89D2\u8272\u7684\u5BF9\u8BDD\u5185\u5BB9", true); return; }
+      var target = ($("dlgTarget") && $("dlgTarget").value) || "@coordinator";
+      fetch(withWs("/remote/dialogue"), {
+        method: "POST", headers: headers(true),
+        body: JSON.stringify({ target: target, message: msg, actor: "human:mobile" })
+      }).then(function (r) { return r.json().catch(function () { return null; }).then(function (d) {
+        var ok = !!(r && r.ok && d && d.ok !== false);
+        showToast(ok ? ("\u5DF2\u53D1\u9001\u7ED9 " + target) : ((d && d.error) || "\u53D1\u9001\u5931\u8D25"), !ok);
+        if (ok && inp) inp.value = "";
+        loadDialogue();
+      }); }).catch(function (err) { showToast("\u5BF9\u8BDD\u53D1\u9001\u5931\u8D25\uFF1A" + String((err && err.message) || err), true); });
+    };
+  }
+  var draftKey = "", draftKeyText = "", draftSending = false;
+  function setSendDisabled(dis) {
+    ["sendWishBtn", "sendTicketBtn", "sendUrgentBtn", "sendDraftBtn"].forEach(function (id) { if ($(id)) $(id).disabled = dis; });
+  }
+  function sendDraft(prefix, cmdPrefix) {
+    var inp = $("wishInput"), t = inp.value.trim();
+    if (!t) { showReply("\u8BF7\u5148\u8F93\u5165\u5185\u5BB9\u518D\u53D1\u9001", true); return; }
+    if (draftSending) return;
+    if (draftKeyText !== prefix + ":" + t) { draftKeyText = prefix + ":" + t; draftKey = prefix + "-" + Date.now(); }
+    draftSending = true; setSendDisabled(true);
+    sendCmd(cmdPrefix + t, prefix, draftKey).then(function (res) {
+      draftSending = false; setSendDisabled(false);
+      if (res && res.ok) { inp.value = ""; draftKey = ""; draftKeyText = ""; }
+    });
+  }
+  $("sendWishBtn").onclick = function () { sendDraft("wish", ""); };
+  $("sendTicketBtn").onclick = function () { sendDraft("ticket", "\u65B0\u5EFA\uFF1A"); };
+  if ($("sendUrgentBtn")) $("sendUrgentBtn").onclick = function () { sendDraft("urgent", "\u6025\u5355\uFF1A"); };
+  if ($("sendDraftBtn")) $("sendDraftBtn").onclick = function () { sendDraft("draft", "\u8349\u7A3F\uFF1A"); };
+  loadState();
+})();`;
+}
+
 // parts/remote-commander/mobile-ui.ts
 function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
   const safePrefix = apiPrefix.replace(/["'<>\\]/g, "");
@@ -17141,7 +17835,7 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
 <style>
   :root {
     --bg: #f5f6f8; --card: #ffffff; --text: #1f2329; --muted: #646a73;
-    --border: rgba(0,0,0,.1); --primary: #3370ff; --ok: #16a34a; --warn: #d97706;
+    --border: rgba(0,0,0,.1); --primary: #3370ff; --ok: #16a34a; --warn: #d97706; --err: #dc2626;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -17150,10 +17844,10 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 14px; }
-  .wrap { max-width: 560px; margin: 0 auto; display: grid; gap: 12px; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 14px 14px 36px; }
+  .wrap { max-width: 580px; margin: 0 auto; display: grid; gap: 12px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; display: grid; gap: 10px; }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .head, .between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   h1 { font-size: 17px; margin: 0; }
   h2 { font-size: 15px; margin: 0; }
   .muted { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 0; }
@@ -17161,18 +17855,27 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
   .stat { border: 1px solid var(--border); border-radius: 10px; padding: 8px 6px; text-align: center; }
   .stat b { display: block; font-size: 18px; }
   .stat span { font-size: 12px; color: var(--muted); }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; }
-  button { font-size: 14px; font-weight: 600; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); padding: 10px 14px; cursor: pointer; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, .btn-link { font-size: 14px; font-weight: 600; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--text); padding: 9px 13px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
   button.primary { background: var(--primary); color: #fff; border-color: transparent; }
   button.warn { color: var(--warn); }
   button:disabled { opacity: .5; }
-  input, textarea { width: 100%; font-size: 15px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: inherit; }
+  input, textarea, select { width: 100%; font-size: 14px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: inherit; }
   .qbox { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
   .msg { padding: 10px 12px; border-radius: 10px; background: rgba(51,112,255,.1); font-size: 13px; white-space: pre-wrap; line-height: 1.5; }
+  .pill { font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: rgba(22,163,74,.35); background: rgba(22,163,74,.08); }
+  .toast { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 99; max-width: min(92vw, 540px); padding: 10px 14px; border-radius: 12px; background: #1f2329; color: #fff; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.22); }
+  .toast.err { background: var(--err); }
+  .preview-wrap { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: grid; gap: 6px; padding: 8px; }
+  .preview-wrap iframe { width: 100%; height: 340px; border: 0; border-radius: 8px; background: #fff; }
+  .dlg-list { max-height: 200px; overflow-y: auto; display: grid; gap: 6px; }
+  .dlg-item { font-size: 12px; padding: 7px 9px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap; line-height: 1.45; }
   .hidden { display: none; }
 </style>
 </head>
 <body>
+<div id="topToast" class="toast hidden"></div>
 <div class="wrap">
   <div class="head">
     <h1>\u{1F4F1} DSH \u5916\u9AA8\u9ABC \xB7 \u624B\u673A\u9065\u63A7</h1>
@@ -17192,6 +17895,7 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
         <h2 id="wsTitle">\u5F53\u524D\u5DE5\u4F5C\u533A</h2>
         <span id="runTag" class="muted"></span>
       </div>
+      <select id="wsSelect" aria-label="\u5207\u6362\u5DE5\u4F5C\u533A"></select>
       <div class="stats">
         <div class="stat"><b id="cProg">0</b><span>\u5E72\u6D3B\u4E2D</span></div>
         <div class="stat"><b id="cRev">0</b><span>\u7B49\u9A8C\u6536</span></div>
@@ -17201,166 +17905,75 @@ function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2") {
       <div class="row">
         <button id="pauseBtn" type="button"></button>
         <button id="restartBtn" type="button">\u26A1 \u5B89\u5168\u91CD\u542F</button>
+        <button id="reincarnateBtn" type="button">\u267B\uFE0F \u4E3B\u63A7\u8F6C\u751F</button>
+      </div>
+    </div>
+
+    <div id="companionCard" class="card">
+      <div class="head">
+        <h2>\u{1F9BE} ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09</h2>
+        <span id="compStatus" class="pill">\u26AA \u672A\u8FDE\u63A5</span>
+      </div>
+      <div id="compDevice" class="muted"></div>
+      <p id="compSummary" class="muted"></p>
+      <div id="compCaps" class="row"></div>
+      <div class="row">
+        <button id="scanPhoneBtn" type="button">\u{1F50D} \u626B\u63CF\u5C40\u57DF\u7F51\u624B\u673A</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>\u{1F514} \u9700\u8981\u4F60\u62CD\u677F</h2>
+      <h2>\u{1F514} \u5F85\u62CD\u677F\u4E0E\u5B89\u5168\u5BA1\u6279</h2>
+      <div id="approvalsList"></div>
       <div id="questionsList"></div>
     </div>
 
     <div class="card">
-      <h2>\u{1F4AC} \u8DDF AI \u8BB8\u613F\u6216\u8BB0\u5F85\u529E</h2>
+      <h2>\u{1F4AC} \u8DDF AI \u8BB8\u613F\u6216\u6D3E\u5355</h2>
       <textarea id="wishInput" rows="2" placeholder="\u76F4\u63A5\u6253\u5B57\uFF1A\u6BD4\u5982\u300C\u628A\u786E\u8BA4\u6309\u94AE\u6539\u6210\u7EFF\u8272\u300D\u2026"></textarea>
       <div class="row">
         <button id="sendWishBtn" type="button" class="primary">\u76F4\u63A5\u544A\u8BC9\u603B\u63A7 AI</button>
-        <button id="sendTicketBtn" type="button">\u{1F4DD} \u8BB0\u6210\u5F85\u529E\u4EFB\u52A1</button>
+        <button id="sendUrgentBtn" type="button" class="warn">\u26A1 \u63D2\u961F\u6025\u5355</button>
+        <button id="sendDraftBtn" type="button">\u{1F4DD} \u8BB0\u5165\u8349\u7A3F</button>
+        <button id="sendTicketBtn" type="button">\u{1F4CB} \u8BB0\u6210\u5F85\u529E</button>
       </div>
       <div id="replyBox" class="msg hidden"></div>
+    </div>
+
+    <div class="card">
+      <h2>\u{1F4F8} \u62CD\u7167\u4F20\u56FE\u4E0E \u{1F3D4} \u9884\u89C8\u6C99\u76D8</h2>
+      <div class="row">
+        <input id="photoLabel" placeholder="\u53EF\u9009\uFF1A\u56FE\u7247\u8BF4\u660E\uFF08\u5982 \u73B0\u573A\u62A5\u9519\u622A\u56FE\uFF09" />
+        <input id="photoInput" type="file" accept="image/*" capture="environment" class="hidden" />
+        <button id="pickPhotoBtn" type="button">\u{1F4F8} \u62CD\u7167/\u9009\u56FE\u4F20\u6C99\u76D8</button>
+      </div>
+      <div id="previewsList"></div>
+      <div id="previewFrameWrap" class="preview-wrap hidden">
+        <div class="between">
+          <span class="muted">\u6C99\u76D8\u540C\u6E90\u5B9E\u65F6\u9884\u89C8</span>
+          <button id="closePreviewBtn" type="button">\u6536\u8D77\u9884\u89C8</button>
+        </div>
+        <iframe id="previewFrame" title="\u6C99\u76D8\u5B9E\u65F6\u9884\u89C8"></iframe>
+      </div>
+    </div>
+
+    <div id="dialogueCard" class="card">
+      <div class="between">
+        <h2>\u{1F5E3}\uFE0F \u591A\u89D2\u8272\u5BF9\u8BDD</h2>
+        <button id="dlgRefreshBtn" type="button">\u5237\u65B0\u6D88\u606F</button>
+      </div>
+      <select id="dlgTarget" aria-label="\u9009\u62E9\u5BF9\u8BDD\u89D2\u8272"></select>
+      <div id="dlgList" class="dlg-list"></div>
+      <div class="row">
+        <input id="dlgInput" placeholder="\u7ED9\u5F53\u524D\u9009\u4E2D\u89D2\u8272\u6216\u5DE5\u5355\u53D1\u53E5\u8BDD\u2026" />
+        <button id="dlgSendBtn" type="button" class="primary">\u53D1\u9001</button>
+      </div>
     </div>
   </div>
 </div>
 
 <script>
-(function () {
-  var API = "${safePrefix}";
-  var KEY = "dsh.wb.remote.token";
-  function $(id) { return document.getElementById(id); }
-  function getToken() { try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
-  function setToken(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) {} }
-  function headers(isPost) {
-    var h = { "x-workbench-remote": "1" };
-    if (isPost) h["content-type"] = "application/json";
-    var t = getToken();
-    if (t) h["authorization"] = "Bearer " + t;
-    return h;
-  }
-  function showReply(text) {
-    var box = $("replyBox");
-    box.textContent = text || "";
-    box.className = text ? "msg" : "msg hidden";
-  }
-  function clearNode(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-  function sendCmd(text, keyPrefix, exactKey) {
-    var idem = exactKey || (keyPrefix ? keyPrefix + "-" + Date.now() : undefined);
-    return fetch(API + "/remote/command", {
-      method: "POST",
-      headers: headers(true),
-      body: JSON.stringify({
-        channel: "mobile-web",
-        senderId: "mobile-ui",
-        text: text,
-        idempotencyKey: idem
-      })
-    }).then(function (r) {
-      return r.json().catch(function () { return null; }).then(function (d) {
-        var ok = !!(r && r.ok && (!d || d.ok !== false));
-        showReply((d && (d.reply || d.error)) || (ok ? "\u5DF2\u5B8C\u6210" : ("\u8BF7\u6C42\u5931\u8D25 HTTP " + (r ? r.status : "?"))));
-        loadState();
-        return { ok: ok, data: d };
-      });
-    }).catch(function (err) {
-      showReply("\u26A0\uFE0F \u53D1\u9001\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\uFF08\u8F93\u5165\u5185\u5BB9\u5DF2\u4FDD\u7559\uFF09\uFF1A" + String((err && err.message) || err));
-      return { ok: false, error: err };
-    });
-  }
-  function renderQuestions(qs) {
-    var host = $("questionsList");
-    clearNode(host);
-    if (!qs || !qs.length) {
-      var p = document.createElement("p");
-      p.className = "muted";
-      p.textContent = "\u2705 \u76EE\u524D\u6CA1\u6709\u5361\u4F4F\u9700\u8981\u4F60\u62CD\u677F\u7684\u95EE\u9898\u3002";
-      host.appendChild(p);
-      return;
-    }
-    qs.forEach(function (q, idx) {
-      var box = document.createElement("div");
-      box.className = "qbox";
-      var title = document.createElement("div");
-      title.textContent = (idx + 1) + ". " + q.question;
-      box.appendChild(title);
-      if (q.options && q.options.length) {
-        var row = document.createElement("div");
-        row.className = "row";
-        q.options.forEach(function (opt, oi) {
-          var btn = document.createElement("button");
-          btn.type = "button";
-          btn.textContent = (oi + 1) + ". " + opt;
-          btn.onclick = function () { sendCmd("/reply " + q.questionId + " " + opt, "q-" + q.questionId); };
-          row.appendChild(btn);
-        });
-        box.appendChild(row);
-      } else {
-        var row2 = document.createElement("div");
-        row2.className = "row";
-        var inp = document.createElement("input");
-        inp.placeholder = "\u8F93\u5165\u4F60\u7684\u51B3\u5B9A\u2026";
-        var okBtn = document.createElement("button");
-        okBtn.type = "button";
-        okBtn.className = "primary";
-        okBtn.textContent = "\u786E\u5B9A";
-        okBtn.onclick = function () {
-          if (!inp.value.trim()) return;
-          sendCmd("/reply " + q.questionId + " " + inp.value.trim(), "q-" + q.questionId);
-        };
-        row2.appendChild(inp);
-        row2.appendChild(okBtn);
-        box.appendChild(row2);
-      }
-      host.appendChild(box);
-    });
-  }
-  function loadState() {
-    return fetch(API + "/remote/state", { headers: headers(false) }).then(function (r) {
-      if (r.status === 401 || r.status === 403) {
-        $("authCard").className = "card";
-        $("mainArea").className = "wrap hidden";
-        return null;
-      }
-      return r.json().then(function (d) {
-        $("authCard").className = "card hidden";
-        $("mainArea").className = "wrap";
-        var b = (d && d.board) || {};
-        $("wsTitle").textContent = b.workspaceName || "DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0";
-        $("runTag").textContent = b.paused ? "\u23F8 \u81EA\u52A8\u6D3E\u5355\u5DF2\u6682\u505C" : "\u25B6 \u81EA\u52A8\u8FD0\u884C\u4E2D";
-        $("cProg").textContent = String(b.inProgress || 0);
-        $("cRev").textContent = String(b.inReview || 0);
-        $("cBack").textContent = String(b.backlog || 0);
-        $("cDone").textContent = String(b.done || 0);
-        var pbtn = $("pauseBtn");
-        pbtn.textContent = b.paused ? "\u25B6 \u6062\u590D\u6D3E\u5355" : "\u23F8 \u6682\u505C\u6D3E\u5355";
-        pbtn.onclick = function () { sendCmd(b.paused ? "\u7EE7\u7EED" : "\u6682\u505C"); };
-        renderQuestions(b.questions || []);
-      });
-    }).catch(function (e) { showReply("\u8FDE\u63A5\u5931\u8D25\uFF1A" + String(e)); });
-  }
-  $("refreshBtn").onclick = loadState;
-  $("unlockBtn").onclick = function () {
-    setToken($("tokenInput").value.trim());
-    loadState();
-  };
-  $("restartBtn").onclick = function () { sendCmd("\u91CD\u542F"); };
-  var draftKey = "", draftKeyText = "", draftSending = false;
-  function sendDraft(prefix, cmdPrefix) {
-    var inp = $("wishInput");
-    var t = inp.value.trim();
-    if (!t || draftSending) return;
-    if (draftKeyText !== prefix + ":" + t) { draftKeyText = prefix + ":" + t; draftKey = prefix + "-" + Date.now(); }
-    draftSending = true;
-    $("sendWishBtn").disabled = true;
-    $("sendTicketBtn").disabled = true;
-    sendCmd(cmdPrefix + t, prefix, draftKey).then(function (res) {
-      draftSending = false;
-      $("sendWishBtn").disabled = false;
-      $("sendTicketBtn").disabled = false;
-      if (res && res.ok) { inp.value = ""; draftKey = ""; draftKeyText = ""; }
-    });
-  }
-  $("sendWishBtn").onclick = function () { sendDraft("wish", ""); };
-  $("sendTicketBtn").onclick = function () { sendDraft("ticket", "\u65B0\u5EFA\uFF1A"); };
-  loadState();
-})();
+${renderMobileUiScript(safePrefix)}
 </script>
 </body>
 </html>`;
@@ -17525,7 +18138,7 @@ function registerRemoteRoutes(deps) {
   mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const t = body.template;
     const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-    const targetDir = body.scope === "workspace" ? join53(deps.workspaceDir, ".workbench", "parts") : join53(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join54(deps.workspaceDir, ".workbench", "parts") : join54(deps.homeDir, "parts");
     if (template === "companion") {
       const mounted = await ensureCompanionMounted(deps, { force: true, targetDir });
       sendJson8(ctx.res, mounted.ok ? 200 : 500, mounted);
@@ -17573,7 +18186,7 @@ function registerRemoteRoutes(deps) {
     const botId = typeof body.botId === "string" ? body.botId.trim() : "";
     const targetId = typeof body.targetId === "string" ? body.targetId.trim() : "";
     const targets = botId && targetId ? [{ botId, targetId, channel: typeof body.channel === "string" ? body.channel : void 0, label: typeof body.label === "string" ? body.label : void 0 }] : cfg.targets;
-    const text3 = formatTestCard(basename8(deps.workspaceDir));
+    const text3 = formatTestCard(basename9(deps.workspaceDir));
     if (targets.length === 0 && !cfg.webhookUrl) {
       await deps.dispatcher.notify({ kind: "test", text: text3, force: true, targets: [] });
       chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
@@ -17636,6 +18249,9 @@ function registerRemoteRoutes(deps) {
   mountRoute("/remote/approve", guardPost({}, (body, ctx) => {
     handleRemoteApproveRequest(body, deps, ctx.req, ctx.res);
   }));
+  mountRoute("/remote/dialogue", async (ctx) => {
+    await handleRemoteDialogue(ctx, deps);
+  });
   mountRoute("/remote/life-session/cleanup", guardPost({}, async (body, ctx) => {
     sendJson8(ctx.res, 200, await runLifeSessionCleanup(body, deps));
   }));
@@ -17777,7 +18393,7 @@ function renderSkillMarkdown2(req, url, deps) {
     "## REST \u5165\u53E3",
     `- \`GET ${base}/state?sinceSeq=<n>\`\uFF1A\u5B9E\u65F6\u770B\u677F\u5FEB\u7167\u3001\u589E\u91CF\u65F6\u95F4\u7EBF\u4E0E\u79FB\u52A8\u4F34\u4FA3\u72B6\u6001`,
     `- \`POST ${base}/command\`\uFF1A\u81EA\u7136\u8BED\u8A00\u6216\u7ED3\u6784\u5316\u8FDC\u7A0B\u6307\u4EE4\uFF08\`text\` / \`directWorker\` / \`tier\` / \`idempotencyKey\`\uFF09`,
-    `- \`POST ${base}/mobile/{discover,pair,result,artifact}\` & \`GET|POST ${base}/mobile/poll\`\uFF1A\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u53D1\u73B0\u3001\u914D\u5BF9\u4E0E\u957F\u8F6E\u8BE2\u901A\u9053`,
+    `- \`POST ${base}/mobile/{discover,pair,result,artifact}\` & \`GET|POST ${base}/mobile/poll\`\uFF1AShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u53D1\u73B0\u3001\u914D\u5BF9\u4E0E\u957F\u8F6E\u8BE2\u901A\u9053`,
     "",
     "## \u5F53\u524D\u770B\u677F\u5FEB\u7167",
     `- \u8FDB\u884C\u4E2D ${snap.inProgress}\uFF08\u5FD9\u6267\u884C\u5668 ${snap.busyWorkers}\uFF09\uFF5C\u5F85\u9A8C\u6536 ${snap.inReview}\uFF5C\u5F85\u529E ${snap.backlog}\uFF08\u6682\u5B58 ${snap.held}\uFF09\uFF5C\u5DF2\u5B8C\u6210 ${snap.done}\uFF5C\u5F85\u62CD\u677F\u95EE\u9898 ${snap.questions.length}`,
@@ -17789,7 +18405,7 @@ function renderSkillMarkdown2(req, url, deps) {
     })
   ];
   if (manifest) {
-    lines.push("", "## \u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u80FD\u529B\u6E05\u5355");
+    lines.push("", "## ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u80FD\u529B\u6E05\u5355");
     if (typeof manifest.name === "string" && manifest.name) lines.push(`- \u4F34\u4FA3\u540D\u79F0\uFF1A${manifest.name}`);
     if (typeof manifest.summary === "string" && manifest.summary) lines.push(`- \u80FD\u529B\u6458\u8981\uFF1A${manifest.summary}`);
     if (typeof manifest.skillPath === "string" && manifest.skillPath) lines.push(`- \u4F34\u4FA3 skillPath\uFF1A\`${manifest.skillPath}\``);
@@ -17965,7 +18581,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync32(join54(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync32(join55(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -17974,7 +18590,7 @@ function readBoundSessionFromDisk(workspaceDir) {
 var remoteCommanderPart = {
   id: PANEL_ID2,
   name: "\u624B\u673A\u9065\u63A7\u4E0E\u8FDC\u7A0B\u901A\u77E5",
-  summary: "\u901A\u7528\u8FDC\u7A0B\u6307\u4EE4\u4E0E\u901A\u77E5\u603B\u7EBF\uFF08Webhook\u3001\u624B\u673A\u7F51\u9875\u3001dsh-im \u6E20\u9053\u6865\u3001\u7ED3\u6784\u5316\u5FEB\u5355\u76F4\u6D3E\u4E0E\u5355\u6587\u4EF6\u9002\u914D\u5668\u70ED\u63D2\u69FD\uFF09\u3002",
+  summary: "\u624B\u673A\u9065\u63A7\u4E0E\u8FDC\u7A0B\u901A\u77E5\u4E2D\u5FC3\uFF1A\u652F\u6301 ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u3001\u624B\u673A\u7F51\u9875\u63A7\u5236\u53F0\u3001\u5FAE\u4FE1/\u98DE\u4E66\u7B49\u804A\u5929\u5DE5\u5177\u53CA\u81EA\u5B9A\u4E49\u6D88\u606F\u63A8\u9001\uFF0C\u968F\u65F6\u770B\u8FDB\u5EA6\u3001\u62CD\u677F\u548C\u6D3E\u6025\u5355\u3002",
   requires: [],
   provides: [
     "tool:wb_remote",
@@ -17985,6 +18601,7 @@ var remoteCommanderPart = {
     "route:/remote/test",
     "route:/remote/bind",
     "route:/remote/command",
+    "route:/remote/dialogue",
     "route:/remote/replies",
     "route:/remote/approve",
     "route:/remote/life-session/cleanup",
@@ -18094,7 +18711,7 @@ var remoteCommanderPart = {
       title: "\u624B\u673A\u9065\u63A7",
       group: "plugin",
       icon: "\u{1F4F1}",
-      whenToShow: "\u60F3\u901A\u8FC7\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u3001\u5FAE\u4FE1/QQ/\u98DE\u4E66\u6216\u624B\u673A\u7F51\u9875\u8FDC\u7A0B\u770B\u8FDB\u5EA6\u3001\u62CD\u677F\u4E0E\u5916\u52E4\u8DD1\u817F\u65F6",
+      whenToShow: "\u60F3\u901A\u8FC7 ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u3001\u5FAE\u4FE1/QQ/\u98DE\u4E66\u6216\u624B\u673A\u7F51\u9875\u8FDC\u7A0B\u770B\u8FDB\u5EA6\u3001\u62CD\u677F\u4E0E\u5916\u52E4\u8DD1\u817F\u65F6",
       defaultSize: { w: 455, h: 520 },
       render: () => {
         const s = buildPublicState(routerDeps);
@@ -18130,7 +18747,7 @@ var remoteCommanderPart = {
     }, { once: true });
     chassis.registerTool({
       name: "wb_remote",
-      description: "\u5DE5\u4F5C\u53F0\u901A\u7528\u8FDC\u7A0B\u6307\u6325\u63D2\u5EA7\uFF08\u652F\u6301 dsh-im\u3001Webhook\u3001\u624B\u673A\u7F51\u9875\u4E0E\u5355\u6587\u4EF6\u751F\u6001\u9002\u914D\u5668\uFF0C\u5982 companion \u79FB\u52A8\u4F34\u4FA3\uFF09\u3002",
+      description: "\u5DE5\u4F5C\u53F0\u901A\u7528\u8FDC\u7A0B\u6307\u6325\u63D2\u5EA7\uFF08\u652F\u6301 ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u3001\u5FAE\u4FE1/QQ/\u98DE\u4E66\u3001\u6D88\u606F\u63A8\u9001\u3001\u624B\u673A\u7F51\u9875\u4E0E\u5355\u6587\u4EF6\u751F\u6001\u9002\u914D\u5668\uFF09\u3002",
       roles: ["coordinator"],
       parameters: PARAMETERS2,
       execute: async (args, callCtx) => {
@@ -18142,7 +18759,7 @@ var remoteCommanderPart = {
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-          const targetDir = args.scope === "workspace" ? join54(env.workspaceDir, ".workbench", "parts") : join54(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join55(env.workspaceDir, ".workbench", "parts") : join55(env.homeDir, "parts");
           if (template === "companion") {
             return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
           }
@@ -18163,7 +18780,7 @@ var remoteCommanderPart = {
           if (targets.length === 0 && !cfg.webhookUrl) {
             return { ok: false, message: "\u8FD8\u6CA1\u9009\u62E9\u63A8\u9001\u7ED9\u54EA\u4E2A\u804A\u5929\uFF0C\u8BF7\u5148\u70B9 discover \u67E5\u770B\u53EF\u7528\u76EE\u6807\u6216\u7528 configure \u9009\u4E2D\u4E00\u4E2A\u3002" };
           }
-          const res = await dispatcher.notify({ kind: "test", text: formatTestCard(basename9(env.workspaceDir)), force: true, targets });
+          const res = await dispatcher.notify({ kind: "test", text: formatTestCard(basename10(env.workspaceDir)), force: true, targets });
           return { ok: res.sentCount > 0 && res.failedCount === 0, ...res, state: buildPublicState(routerDeps) };
         }
         if (action === "bind_chat") {
@@ -18198,7 +18815,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync47(join54(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync48(join55(env.workspaceDir, ".workbench"))
         };
       }
     });
@@ -18216,6 +18833,7 @@ function cloneActivity(entry) {
     ...entry.ticketId ? { ticketId: entry.ticketId } : {},
     ...entry.activeTool ? { activeTool: { ...entry.activeTool } } : {},
     ...entry.lastTool ? { lastTool: { ...entry.lastTool } } : {},
+    ...entry.pendingApproval ? { pendingApproval: { ...entry.pendingApproval } } : {},
     turnState: entry.turnState,
     updatedAt: entry.updatedAt
   };
@@ -18305,13 +18923,15 @@ var SessionActivityTracker = class {
     const prev = this.entries.get(sessionId);
     const roleId = cleanStr(input.roleId) || prev?.roleId;
     const ticketId = cleanStr(input.ticketId) || prev?.ticketId;
-    const keepActive = input.turnState === "running" ? prev?.activeTool : void 0;
+    const keepActive = input.turnState === "running" || input.turnState === "awaiting_approval" ? prev?.activeTool : void 0;
+    const pendingApproval = input.turnState === "awaiting_approval" ? input.pendingApproval ? { ...input.pendingApproval } : prev?.pendingApproval ? { ...prev.pendingApproval } : void 0 : void 0;
     const next = {
       sessionId,
       ...roleId ? { roleId } : {},
       ...ticketId ? { ticketId } : {},
       ...keepActive ? { activeTool: { ...keepActive } } : {},
       ...prev?.lastTool ? { lastTool: { ...prev.lastTool } } : {},
+      ...pendingApproval ? { pendingApproval } : {},
       turnState: input.turnState,
       updatedAt: now
     };
@@ -18320,6 +18940,17 @@ var SessionActivityTracker = class {
   }
   snapshot(sessions = {}, inProgressTickets = /* @__PURE__ */ new Set(), openQuestions = /* @__PURE__ */ new Set(), getSessionFeed, getHostSessionTurnState) {
     const out = {};
+    const pendingBySid = /* @__PURE__ */ new Map();
+    for (const item of listPendingMobileApprovals()) {
+      if (item.sessionId) {
+        pendingBySid.set(item.sessionId, {
+          approvalId: item.approvalId,
+          toolName: item.toolName,
+          reason: item.reason,
+          startedAt: item.createdAt
+        });
+      }
+    }
     const sids = /* @__PURE__ */ new Set([...this.entries.keys(), ...Object.keys(sessions ?? {})]);
     for (const sid of sids) {
       if (!cleanStr(sid)) continue;
@@ -18332,8 +18963,12 @@ var SessionActivityTracker = class {
       const activeTool = existing?.activeTool ? { ...existing.activeTool } : fallback.activeTool;
       const lastTool = existing?.lastTool ? { ...existing.lastTool } : fallback.lastTool;
       const hostState = getHostSessionTurnState?.(sid) ?? "unknown";
+      const pendingFromStore = pendingBySid.get(sid);
+      const pendingApproval = pendingFromStore ? { ...pendingFromStore } : existing?.turnState === "awaiting_approval" && existing.pendingApproval ? { ...existing.pendingApproval } : void 0;
       let turnState;
-      if (activeTool || hostState === "running") {
+      if (pendingFromStore || hostState === "awaiting_approval" || existing?.turnState === "awaiting_approval") {
+        turnState = "awaiting_approval";
+      } else if (activeTool || hostState === "running") {
         turnState = "running";
       } else {
         const isIdle = hostState === "idle" || binding?.status === "idle" || existing?.turnState === "idle" || existing?.turnState === "idle_unsubmitted" || !binding && !existing?.turnState;
@@ -18343,13 +18978,14 @@ var SessionActivityTracker = class {
           turnState = isIdle ? "idle" : "running";
         }
       }
-      const updatedAt = existing?.updatedAt ?? activeTool?.startedAt ?? lastTool?.finishedAt ?? cleanStr(binding?.boundAt) ?? (/* @__PURE__ */ new Date()).toISOString();
+      const updatedAt = pendingApproval?.startedAt ?? existing?.updatedAt ?? activeTool?.startedAt ?? lastTool?.finishedAt ?? cleanStr(binding?.boundAt) ?? (/* @__PURE__ */ new Date()).toISOString();
       out[sid] = {
         sessionId: sid,
         ...roleId ? { roleId } : {},
         ...ticketId ? { ticketId } : {},
         ...activeTool ? { activeTool } : {},
         ...lastTool ? { lastTool } : {},
+        ...turnState === "awaiting_approval" && pendingApproval ? { pendingApproval } : {},
         turnState,
         updatedAt
       };
@@ -18439,12 +19075,18 @@ async function bootKernel(opts) {
   const roleModels = config.roleModels;
   if (roleModels && typeof roleModels === "object" && !Array.isArray(roleModels)) {
     for (const role of chassis.getRoles()) {
-      const override = roleModels[role.id];
-      if (override && typeof override === "object" && typeof override.model === "string") {
-        const m = override;
-        if (m.model.trim()) {
-          chassis.registerRole({ ...role, runtime: { ...role.runtime, model: { ...m, model: m.model.trim() } } });
-        }
+      const rawOverride = roleModels[role.id];
+      let normalized;
+      if (typeof rawOverride === "string" && rawOverride.trim()) {
+        const raw2 = rawOverride.trim();
+        const slash = raw2.indexOf("/");
+        normalized = slash > 0 && slash < raw2.length - 1 ? { provider: raw2.slice(0, slash).trim(), model: raw2.slice(slash + 1).trim() } : { model: raw2 };
+      } else if (rawOverride && typeof rawOverride === "object" && typeof rawOverride.model === "string") {
+        const m = rawOverride;
+        if (m.model.trim()) normalized = { ...m, model: m.model.trim() };
+      }
+      if (normalized?.model) {
+        chassis.registerRole({ ...role, runtime: { ...role.runtime, model: normalized } });
       }
     }
   }
@@ -18554,12 +19196,20 @@ async function bootKernel(opts) {
     const rec = payload;
     const sid = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
     if (!sid) return;
-    const turnState = rec.turnState === "running" || rec.turnState === "idle_unsubmitted" ? rec.turnState : "idle";
+    const turnState = rec.turnState === "running" || rec.turnState === "idle_unsubmitted" || rec.turnState === "awaiting_approval" ? rec.turnState : "idle";
+    const paRaw = rec.pendingApproval && typeof rec.pendingApproval === "object" ? rec.pendingApproval : null;
+    const pendingApproval = turnState === "awaiting_approval" && paRaw && typeof paRaw.approvalId === "string" ? {
+      approvalId: paRaw.approvalId,
+      toolName: typeof paRaw.toolName === "string" ? paRaw.toolName : "",
+      reason: typeof paRaw.reason === "string" ? paRaw.reason : "",
+      startedAt: typeof paRaw.startedAt === "string" ? paRaw.startedAt : (/* @__PURE__ */ new Date()).toISOString()
+    } : void 0;
     const updated = activityTracker.onTurnEvent({
       sessionId: sid,
       roleId: typeof rec.roleId === "string" ? rec.roleId : void 0,
       ticketId: typeof rec.ticketId === "string" ? rec.ticketId : void 0,
       turnState,
+      ...pendingApproval ? { pendingApproval } : {},
       at: typeof rec.at === "string" ? rec.at : void 0
     });
     if (updated) {
@@ -18619,6 +19269,7 @@ async function bootKernel(opts) {
       roleToolGrants: chassis.getRoleToolGrants?.() ?? [],
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
       sessionActivity: getLiveActivity(contributed),
+      pendingApprovals: listPendingMobileApprovals(opts.workspaceDir),
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
       timelineTail: chassis.timeline.readAll().slice(-40)
     };
@@ -18785,7 +19436,10 @@ async function bootKernel(opts) {
       const hub = getExternalRouterHub(chassis);
       return hub?.refreshModels ? hub.refreshModels(profileId) : {};
     },
-    seedDropinExamples: () => dropin ? dropin.seedExamples() : []
+    seedDropinExamples: () => dropin ? dropin.seedExamples() : [],
+    createMobileApprovalRequest,
+    resolveMobileApproval,
+    listPendingMobileApprovals
   };
 }
 export {

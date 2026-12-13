@@ -192,15 +192,28 @@ export interface LiveActivityEntry {
   ticketId?: string;
 }
 
+export type SessionTurnState = "running" | "idle" | "idle_unsubmitted" | "awaiting_approval";
+
+export interface PendingApprovalActivity {
+  approvalId: string;
+  toolName: string;
+  reason: string;
+  startedAt: string;
+}
+
 export interface SessionLiveActivity {
   sessionId: string;
   roleId?: string;
   ticketId?: string;
   activeTool?: { name: string; summary: string; startedAt: string };
   lastTool?: { name: string; summary?: string; finishedAt: string; ok: boolean };
-  turnState: "running" | "idle" | "idle_unsubmitted";
+  pendingApproval?: PendingApprovalActivity;
+  turnState: SessionTurnState;
   updatedAt: string;
 }
+
+export type SessionActivityRecord = SessionLiveActivity;
+export type SessionActivitySnapshot = Record<string, SessionLiveActivity>;
 
 export interface TimelineEventInput {
   kind: TimelineKind;

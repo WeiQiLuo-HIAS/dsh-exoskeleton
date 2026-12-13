@@ -158,8 +158,8 @@ export function buildRemoteGuide(opts: {
 
   const agentInterviewScript = [
     "你正在帮一位零代码基础的新手配置工作台手机遥控，请严格按下面 4 步对话：",
-    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（无线移动伴侣客户端 / 微信 / QQ / 飞书 / Telegram / 钉钉群 / Bark / 快捷指令 / 浏览器）② 只要「做完提醒我」，还是要「随时发话遥控或让手机副屏跑外勤」？",
-    "第 2 步｜根据本机探测结果挑选最省事的一条路：要连无线移动伴侣客户端直接调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) 一键装入伴侣零件（访问 /remote/mobile/* 也会自动懒挂载）；单向提醒优先配 Webhook（已放开局域网/私网地址）或单文件教具；跨公网优先 Tailscale。",
+    "第 1 步｜用大白话问最多 2 个问题：① 平时手机最顺手用什么？（ShellMind（随身外骨骼）客户端 / 微信 / QQ / 飞书 / Telegram / 钉钉群 / Bark / 快捷指令 / 浏览器）② 只要「做完提醒我」，还是要「随时发话遥控或让手机副屏跑外勤」？",
+    "第 2 步｜根据本机探测结果挑选最省事的一条路：要连 ShellMind（随身外骨骼）无线移动伴侣客户端直接调 wb_remote({ action: 'seed_adapter', template: 'companion', scope: 'global' }) 一键装入伴侣零件（访问 /remote/mobile/* 也会自动懒挂载）；单向提醒优先配 Webhook（已放开局域网/私网地址）或单文件教具；跨公网优先 Tailscale。",
     `第 3 步｜全程由你代劳落地：把个人通用适配器或 mobile-companion.mjs 放进全局槽 ${env.globalPartsDir}（跨项目自动生效、不污染当前工程代码），不要让小白手动改 JSON。`,
     "第 4 步｜收尾闭环：调用 wb_remote(test) 发一条测试通知，或让用户在手机端探测 /remote/ping 或回一句「进度」亲眼看到结果。",
   ];
@@ -192,8 +192,8 @@ export function buildRemoteGuide(opts: {
   const scenarios = [
     {
       id: "mobile-companion",
-      title: "1. 无线移动伴侣一键接入（多工作区共享 :8952 + :8953 免防火墙直连 + /remote/mcp）",
-      fitFor: "想让电脑和手机副屏双向闭环（@coordinator/@worker/@qa 动态放行 wb_mobile、实拍 includeScreenshot 直达沙盘、免 QA 直结）的用户。",
+      title: "1. ShellMind（随身外骨骼）无线移动伴侣一键接入（多工作区共享 + 免防火墙直连 + /remote/mcp）",
+      fitFor: "想让电脑和手机端 ShellMind（随身外骨骼）副屏双向闭环（@coordinator/@worker/@qa 动态放行 wb_mobile、实拍 includeScreenshot 直达沙盘、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「📋 复制 AI 接入引导卡」获取 /remote/skill.md 与 /remote/mcp，或点「🧩 一键装入无线移动伴侣扩展零件」（访问 /remote/mobile/* 也会自动零点击懒挂载）",
         "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954、mDNS _dsh-exoskeleton._tcp.local.、:8953 反向引擎、wb_mobile 与 worker.errand",
@@ -285,6 +285,21 @@ function resolveCompanionTemplatePath(pkgRoot?: string): string {
     if (existsSync(p)) return p;
   }
   throw new Error("未找到官方无线伴侣零件模板 examples/parts/mobile-companion.mjs");
+}
+
+export function syncOfficialCompanionIfNeeded(targetDir: string, pkgRoot?: string): boolean {
+  const dest = join(targetDir, "mobile-companion.mjs");
+  if (!existsSync(dest)) return false;
+  try {
+    const current = readFileSync(dest, "utf8");
+    if (!current.includes("官方单文件热插拔生态零件：无线移动伴侣生态桥")) return false;
+    const latest = readFileSync(resolveCompanionTemplatePath(pkgRoot), "utf8");
+    if (current === latest) return false;
+    writeFileSync(dest, latest, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function seedRemoteAdapterExample(opts: {

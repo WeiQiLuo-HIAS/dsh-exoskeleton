@@ -21,7 +21,7 @@ function nextPanelZ(panels, curZTop) {
   return { panels: compressed.panels, z: Math.min(Z_PANEL_MAX, compressed.zTop + 1) };
 }
 function shortPanelTitle(spec) {
-  var map = { "prototype-preview": "沙盘", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "workbench.settings": "设置" };
+  var map = { "prototype-preview": "沙盘", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "workbench.settings": "设置", "remote-commander": "远控", "client-bridge": "触手" };
   return (spec && map[spec.id]) || (spec && spec.title) || "";
 }
 function panelCursorColor(state, id) {
@@ -154,7 +154,7 @@ function panelFrame(state, id, maxZ) {
       type: "button", className: "wb-icon-btn", "data-dsh-redock": id,
       title: "归位到右侧停靠坞",
       onClick: function () { redockPanel(id); },
-    }, "⇥") : null),
+    }, "◨") : null),
     h("button", {
       type: "button", className: "wb-icon-btn", "data-dsh-maximize": id,
       "data-maximized": panel.maximized ? "true" : "false",

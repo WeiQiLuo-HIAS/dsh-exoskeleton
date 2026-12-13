@@ -1,10 +1,10 @@
 /* Formation Topology Graph, Screen-Space Neural Link Beams, and Holographic Tactical Cursors 2.0. */
 var CSS_FLEET = [
   /* Formation Mini-Bar inside Task Board */
-  ".wb-fleet-mini{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:10px;background:linear-gradient(135deg,#0f172a 0%,#162033 100%);border:1px solid rgba(56,189,248,.24);box-shadow:0 4px 14px rgba(15,23,42,.14),inset 0 1px 0 rgba(255,255,255,.08);color:#e2e8f0;flex-shrink:0}",
-  ".wb-fleet-mini-left{display:flex;align-items:center;gap:7px;min-width:0;font-size:11px;font-weight:600}",
-  ".wb-fleet-mini-svg{width:138px;height:20px;flex-shrink:0;overflow:visible}",
-  ".wb-fleet-mini-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}",
+  ".wb-fleet-mini{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px;border-radius:10px;background:linear-gradient(135deg,#0f172a 0%,#162033 100%);border:1px solid rgba(56,189,248,.24);box-shadow:0 4px 14px rgba(15,23,42,.14),inset 0 1px 0 rgba(255,255,255,.08);color:#e2e8f0;flex-shrink:0}",
+  ".wb-fleet-mini-left{display:flex;align-items:center;gap:7px;min-width:0;font-size:11px;font-weight:600;white-space:nowrap}",
+  ".wb-fleet-mini-svg{width:68px;height:20px;flex-shrink:0;overflow:visible}",
+  ".wb-fleet-mini-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;white-space:nowrap}",
   ".wb-fleet-mini-btn{border:1px solid rgba(56,189,248,.34);background:rgba(56,189,248,.12);color:#7dd3fc;border-radius:999px;padding:2px 8px;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,border-color .14s,transform .12s}",
   ".wb-fleet-mini-btn:hover{background:rgba(56,189,248,.24);border-color:#38bdf8;color:#fff;transform:translateY(-1px)}",
   /* Deep-Space Formation Topology Panel */
@@ -66,7 +66,7 @@ var CSS_FLEET = [
   /* Cursor chat pill + Role Floating Chat & Bidirectional Bubbles */
   ".wb-cursor-chat-btn{margin-left:3px;padding:0 5px;border-radius:999px;border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.18);color:#bae6fd;font:inherit;font-size:9.5px;font-weight:700;line-height:1.4;cursor:pointer;flex-shrink:0}",
   ".wb-cursor-chat-btn:hover{background:rgba(56,189,248,.36);color:#fff}",
-  ".wb-role-chat{position:fixed;width:min(440px,92vw);height:min(500px,72vh);display:flex;flex-direction:column;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out;z-index:934}",
+  ".wb-role-chat{position:fixed;width:min(440px,92vw);height:min(500px,72vh);max-height:calc(100vh - 124px);display:flex;flex-direction:column;border-radius:13px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:rgba(255,255,255,.97);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);box-shadow:0 22px 54px rgba(16,24,40,.24);pointer-events:auto;overflow:hidden;animation:wb-in .15s ease-out;z-index:934}",
   ".wb-chat-wrap{display:flex;flex-direction:column;height:100%;min-height:0;gap:8px}",
   ".wb-chat-feed{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:2px 2px 4px}",
   ".wb-chat-row{display:flex;flex-direction:column;align-items:flex-start;gap:3px;max-width:88%}",

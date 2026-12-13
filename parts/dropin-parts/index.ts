@@ -210,7 +210,7 @@ async function loadDropinFile(
 export const dropinPartsPart: PartDefinition = {
   id: "dropin-parts",
   name: "单文件热收录零件槽",
-  summary: "自动发现与热监听 .workbench/parts/ 下的单文件 .mjs/.ts 与带声明头的 .py，零编译直接升格为工作台原生工具与可开关零件。",
+  summary: "单文件插件热加载槽：把脚本放进工作区或全局零件目录，无需重启或编译即可自动挂载为工作台新工具与可开关插件。",
   requires: [],
   provides: ["parts:dropin-js", "parts:dropin-python"],
   standalone: true,

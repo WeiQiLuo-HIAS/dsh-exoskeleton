@@ -100,7 +100,7 @@ dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-workbench-v2
 
 - **DSH Web / CLI 安装**（注：`desktop` profile 由桌面端独占，请勿在命令行跑 `dsh plugin --profile desktop`）：
   ```bash
-  dsh plugin --profile web install WeiQiLuo-HIAS/dsh-exoskeleton
+  dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
   # 或先克隆本地再挂载：
   git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
   dsh plugin --profile web add <本仓库本地路径>

@@ -4,6 +4,7 @@ var hostCtx = null;
 /** Keep the host context so "↗ 回到主控" can switch the built-in session like a native action. */
 function setHostContext(ctx) {
   if (ctx && typeof ctx.get === "function") hostCtx = ctx;
+  if (typeof installWebDirPicker === "function") installWebDirPicker(hostCtx);
 }
 var SSE_EVENT_NAMES = [
   "agent.cursor", "surface.changed", "surface.cursor", "surface.draft",
@@ -11,14 +12,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
-  "bridge.updated", "remote.updated", "remote.notify", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
+  "bridge.updated", "remote.updated", "remote.notify", "remote.approval", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "mobile.updated", "offpeak.updated"
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "remote.approval", "mobile.updated", "offpeak.updated"
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -204,10 +205,11 @@ function loadState() {
       };
     }
     if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
-    if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion;
-    else if (fullSnap) patch.mobileCompanion = null;
+    if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion; else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
     if (b.sessionActivity && typeof b.sessionActivity === "object") patch.sessionActivity = b.sessionActivity;
+    if (Array.isArray(b.pendingApprovals)) patch.pendingApprovals = b.pendingApprovals; else if (fullSnap) patch.pendingApprovals = [];
+    if (b.unavailableModels !== undefined) patch.unavailableModels = b.unavailableModels;
     if (b.reloadStatus && typeof b.reloadStatus === "object") {
       var reloadStatus = normalizeReloadStatus(b.reloadStatus);
       if (reloadStatus) { patch.reloadStatus = reloadStatus; patch.reloadClock = Date.now(); }
@@ -227,6 +229,7 @@ function loadParts() {
   fetchJson(withContextQuery(URLS.config)).then(function (c) {
     if (!c || typeof c !== "object") return;
     var patch = { workspaceDir: c.workspaceDir || store.get().workspaceDir, roleModels: c.roleModels || {}, availableModelGroups: Array.isArray(c.availableModelGroups) ? c.availableModelGroups : [] };
+    if (c.unavailableModels !== undefined) patch.unavailableModels = c.unavailableModels;
     if (typeof c.maxConcurrentWorkers === "number" && c.maxConcurrentWorkers >= 0) patch.maxConcurrentWorkers = c.maxConcurrentWorkers;
     store.set(patch);
   }).catch(function () {});

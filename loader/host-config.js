@@ -93,6 +93,40 @@ export function readManifestTools(pkgRoot) {
   } catch { return []; }
 }
 
+export function normalizeRoleModelEntry(raw) {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const slash = trimmed.indexOf("/");
+    if (slash > 0 && slash < trimmed.length - 1) {
+      return { provider: trimmed.slice(0, slash).trim(), model: trimmed.slice(slash + 1).trim() };
+    }
+    return { model: trimmed };
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && typeof raw.model === "string" && raw.model.trim()) {
+    return {
+      ...(typeof raw.provider === "string" && raw.provider.trim() ? { provider: raw.provider.trim() } : {}),
+      model: raw.model.trim(),
+      ...(typeof raw.reasoningEffort === "string" && raw.reasoningEffort.trim()
+        ? { reasoningEffort: raw.reasoningEffort.trim() }
+        : {}),
+    };
+  }
+  return undefined;
+}
+
+export function normalizeRoleModels(rawMap) {
+  if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return {};
+  const out = {};
+  for (const [roleId, rawVal] of Object.entries(rawMap)) {
+    const cleanRole = typeof roleId === "string" ? roleId.trim() : "";
+    if (!cleanRole) continue;
+    const normalized = normalizeRoleModelEntry(rawVal);
+    if (normalized) out[cleanRole] = normalized;
+  }
+  return out;
+}
+
 export function readUserConfig(configPath) {
   if (!configPath || !existsSync(configPath)) return { disabledParts: [], roleModels: {} };
   try {
@@ -105,7 +139,7 @@ export function readUserConfig(configPath) {
         : undefined;
     return {
       disabledParts: Array.isArray(raw.disabledParts) ? raw.disabledParts.filter((x) => typeof x === "string") : [],
-      roleModels: raw.roleModels && typeof raw.roleModels === "object" && !Array.isArray(raw.roleModels) ? raw.roleModels : {},
+      roleModels: normalizeRoleModels(raw.roleModels),
       ...(maxWorkers !== undefined ? { maxConcurrentWorkers: maxWorkers } : {}),
       externalRouters: Array.isArray(raw.externalRouters) ? raw.externalRouters : undefined,
       corpusDirs: Array.isArray(raw.corpusDirs) ? raw.corpusDirs.filter((x) => typeof x === "string" && x.trim()) : undefined,
@@ -122,16 +156,147 @@ export function writeUserConfig(configPath, data) {
   renameSync(tmp, configPath);
 }
 
-export function persistRuntimeEndpoint(apiBase, origin, filePath = join(resolveWorkbenchHome(), "runtime-endpoint.json")) {
+export function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
+function readEndpointJson(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectLiveInstances(prev, selfPid) {
+  const instances = {};
+  if (prev?.instances && typeof prev.instances === "object" && !Array.isArray(prev.instances)) {
+    for (const [k, v] of Object.entries(prev.instances)) {
+      if (!v || typeof v !== "object" || typeof v.apiBase !== "string" || !v.apiBase.trim()) continue;
+      const p = typeof v.pid === "number" ? v.pid : Number(k);
+      if (Number.isInteger(p) && p > 0 && p !== selfPid && !isPidAlive(p)) continue;
+      instances[String(Number.isInteger(p) && p > 0 ? p : k)] = v;
+    }
+  }
+  if (
+    prev &&
+    typeof prev.apiBase === "string" &&
+    prev.apiBase.trim() &&
+    typeof prev.pid === "number" &&
+    Number.isInteger(prev.pid) &&
+    prev.pid > 0 &&
+    prev.pid !== selfPid &&
+    isPidAlive(prev.pid) &&
+    !instances[String(prev.pid)]
+  ) {
+    instances[String(prev.pid)] = {
+      pid: prev.pid,
+      apiBase: prev.apiBase,
+      ...(typeof prev.origin === "string" ? { origin: prev.origin } : {}),
+      workspaces: Array.isArray(prev.workspaces) ? prev.workspaces : [],
+      activeWorkspaceDir: typeof prev.activeWorkspaceDir === "string" ? prev.activeWorkspaceDir : "",
+      kind: typeof prev.kind === "string" ? prev.kind : "node",
+      updatedAt: typeof prev.updatedAt === "string" ? prev.updatedAt : new Date().toISOString(),
+    };
+  }
+  return instances;
+}
+
+export function persistRuntimeEndpoint(
+  apiBase,
+  origin,
+  filePath = join(resolveWorkbenchHome(), "runtime-endpoint.json"),
+  meta = {},
+) {
   if (!apiBase) return;
   try {
-    if (existsSync(filePath)) {
-      const prev = JSON.parse(readFileSync(filePath, "utf8"));
-      if (prev?.apiBase === apiBase && prev?.origin === origin && prev?.pid === process.pid) return;
-    }
+    const prev = readEndpointJson(filePath);
+    const instances = collectLiveInstances(prev, process.pid);
+    const workspaces = Array.isArray(meta?.workspaces)
+      ? [...new Set(meta.workspaces.filter((w) => typeof w === "string" && w.trim()).map((w) => resolve(w.trim())))]
+      : [];
+    const activeWorkspaceDir = typeof meta?.activeWorkspaceDir === "string" && meta.activeWorkspaceDir.trim()
+      ? resolve(meta.activeWorkspaceDir.trim())
+      : "";
+    const kind = typeof meta?.kind === "string" && meta.kind.trim()
+      ? meta.kind.trim()
+      : (process.versions?.electron ? "electron" : "node");
+    const prevSelf = instances[String(process.pid)];
+    const sameSelf =
+      prev?.apiBase === apiBase &&
+      prev?.origin === origin &&
+      prev?.pid === process.pid &&
+      prevSelf?.apiBase === apiBase &&
+      prevSelf?.origin === origin &&
+      prevSelf?.activeWorkspaceDir === activeWorkspaceDir &&
+      JSON.stringify(prevSelf?.workspaces ?? []) === JSON.stringify(workspaces) &&
+      Object.keys(prev?.instances ?? {}).length === Object.keys(instances).length;
+    if (sameSelf) return;
+
+    const now = new Date().toISOString();
+    instances[String(process.pid)] = {
+      pid: process.pid,
+      apiBase,
+      origin,
+      workspaces,
+      activeWorkspaceDir,
+      kind,
+      updatedAt: now,
+    };
     mkdirSync(dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ apiBase, origin, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
+    writeFileSync(
+      tmp,
+      JSON.stringify({ apiBase, origin, pid: process.pid, updatedAt: now, instances }, null, 2) + "\n",
+      "utf8",
+    );
+    renameSync(tmp, filePath);
+  } catch { /* best-effort */ }
+}
+
+export function removeRuntimeEndpoint(
+  filePath = join(resolveWorkbenchHome(), "runtime-endpoint.json"),
+  pid = process.pid,
+) {
+  try {
+    const prev = readEndpointJson(filePath);
+    if (!prev) return;
+    const instances = collectLiveInstances(prev, pid);
+    delete instances[String(pid)];
+    const liveList = Object.values(instances).sort((a, b) =>
+      String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || "")),
+    );
+    if (liveList.length === 0) {
+      if (prev.pid === pid || !isPidAlive(prev.pid)) {
+        rmSync(filePath, { force: true });
+      }
+      return;
+    }
+    const top = liveList[0];
+    const tmp = `${filePath}.${pid}.${Date.now()}.tmp`;
+    writeFileSync(
+      tmp,
+      JSON.stringify(
+        {
+          apiBase: top.apiBase,
+          ...(top.origin ? { origin: top.origin } : {}),
+          pid: top.pid,
+          updatedAt: top.updatedAt || new Date().toISOString(),
+          instances,
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
     renameSync(tmp, filePath);
   } catch { /* best-effort */ }
 }
@@ -326,19 +491,73 @@ function isExplicitNotFoundError(err) {
   );
 }
 
+function normalizePathKey(p) {
+  if (typeof p !== "string" || !p.trim()) return "";
+  const norm = resolve(p.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function findMatchingWorkspace(registry, cwd) {
+  if (!registry || !cwd) return null;
+  const targetKey = normalizePathKey(cwd);
+  if (!targetKey) return null;
+  try {
+    if (typeof registry.findByPath === "function") {
+      const hit = registry.findByPath(cwd);
+      if (hit && hit.id) return hit;
+    }
+  } catch { /* fallback to list */ }
+  let list = [];
+  try {
+    if (typeof registry.list === "function") list = registry.list();
+    else if (typeof registry.getAll === "function") list = registry.getAll();
+    else if (Array.isArray(registry.workspaces)) list = registry.workspaces;
+    else if (registry.workspaces instanceof Map) list = [...registry.workspaces.values()];
+  } catch { list = []; }
+  if (!Array.isArray(list)) return null;
+  for (const ws of list) {
+    if (!ws || typeof ws !== "object") continue;
+    const rawPath = ws.path ?? ws.directory ?? ws.root ?? ws.workspaceDir ?? ws.cwd;
+    if (typeof rawPath === "string" && normalizePathKey(rawPath) === targetKey) {
+      return ws;
+    }
+  }
+  return null;
+}
+
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
 export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) {
   if (!sc || typeof sc.create !== "function") return null;
   const readSurfaceEvents = typeof sc.events === "function" ? sc.events.bind(sc) : typeof sc.page === "function" ? sc.page.bind(sc) : null;
+  const rejectedModels = new Set();
   return {
     id: "dsh.session",
     name: "DSH 原生会话",
     isAvailable: () => true,
+    getRejectedModels: () => Array.from(rejectedModels),
     async spawn(opts) {
       const undoPending = typeof onBeforeCreate === "function" ? onBeforeCreate({ roleId: opts.roleId, cwd: opts.cwd }) : null;
+      const registry =
+        opts.roleId === "coordinator"
+          ? (typeof extraServices?.getWorkspaceRegistry === "function"
+              ? extraServices.getWorkspaceRegistry()
+              : extraServices?.workspaceRegistry)
+          : null;
+      const matchedWs = opts.roleId === "coordinator" ? findMatchingWorkspace(registry, opts.cwd) : null;
       let created;
       try {
-        created = await sc.create({ cwd: opts.cwd });
+        if (matchedWs?.id) {
+          try {
+            created = await sc.create({ workspaceId: matchedWs.id });
+          } catch {
+            created = await sc.create({ cwd: opts.cwd });
+          }
+          if (!created?.sessionId && !created?.id && !created?.session?.id) {
+            created = await sc.create({ cwd: opts.cwd });
+          }
+        } else {
+          created = await sc.create({ cwd: opts.cwd });
+        }
       } catch (err) {
         if (typeof undoPending === "function") undoPending();
         throw err;
@@ -348,11 +567,21 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
         if (typeof undoPending === "function") undoPending();
         throw new Error("DSH sessionController.create returned no sessionId");
       }
+      if (matchedWs && (!Array.isArray(matchedWs.sessionIds) || !matchedWs.sessionIds.includes(sessionId))) {
+        try {
+          if (typeof matchedWs.attachSession === "function") {
+            await Promise.resolve(matchedWs.attachSession(sessionId));
+          } else if (typeof registry?.attachSession === "function" && matchedWs.id) {
+            await Promise.resolve(registry.attachSession(matchedWs.id, sessionId));
+          }
+        } catch { /* best-effort workspace sidebar attachment */ }
+      }
       if (opts.title && typeof sc.rename === "function") {
         await sc.rename({ sessionId, title: opts.title }).catch(() => {});
       }
       const modelId = typeof opts.model?.model === "string" ? opts.model.model.trim() : "";
       if (modelId && typeof sc.selectModel === "function") {
+        const modelKey = opts.model.provider ? `${opts.model.provider}/${modelId}` : modelId;
         try {
           await sc.selectModel({
             sessionId,
@@ -360,9 +589,11 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
             model: modelId,
             ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
           });
+          rejectedModels.delete(modelKey);
         } catch (err) {
+          rejectedModels.add(modelKey);
           console.warn(
-            `[dsh-workbench-v2] selectModel fallback to host default for role "${opts.roleId}" (${opts.model.provider ? `${opts.model.provider}/` : ""}${modelId}):`,
+            `[dsh-workbench-v2] selectModel fallback to host default for role "${opts.roleId}" (${modelKey}):`,
             err instanceof Error ? err.message : String(err),
           );
         }

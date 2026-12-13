@@ -227,4 +227,44 @@ describe("doctor (host seam health check)", () => {
     expect(result.ok).toBe(false);
     expect(result.checks.find((check) => check.id === "client-overlay")?.status).toBe("FAIL");
   });
+
+  it("selects multi-instance endpoints preferring live workspace match -> live top-level -> latest live instance", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-doctor-multi-"));
+    tempDirs.push(dir);
+    const wsA = join(dir, "proj-a");
+    const wsB = join(dir, "proj-b");
+    const multi = join(dir, "runtime-endpoint.json");
+    writeFileSync(
+      multi,
+      JSON.stringify({
+        apiBase: "http://127.0.0.1:5000/api/workbench-v2",
+        pid: process.pid,
+        instances: {
+          "999999": {
+            pid: 999999,
+            apiBase: "http://127.0.0.1:9999/api/workbench-v2",
+            activeWorkspaceDir: wsA,
+            workspaces: [wsA],
+            updatedAt: "2026-12-13T12:00:00.000Z",
+          },
+          "nopid-a": {
+            apiBase: "http://127.0.0.1:5001/api/workbench-v2",
+            activeWorkspaceDir: wsA,
+            workspaces: [wsA],
+            updatedAt: "2026-12-13T10:00:00.000Z",
+          },
+          [String(process.pid)]: {
+            pid: process.pid,
+            apiBase: "http://127.0.0.1:5000/api/workbench-v2",
+            activeWorkspaceDir: wsB,
+            workspaces: [wsB],
+            updatedAt: "2026-12-13T11:00:00.000Z",
+          },
+        },
+      }),
+      "utf8",
+    );
+    expect(resolveEndpointFor({ endpointFile: multi, workspaceDir: wsA }).apiBase).toBe("http://127.0.0.1:5001/api/workbench-v2");
+    expect(resolveEndpointFor({ endpointFile: multi, workspaceDir: join(dir, "other") }).apiBase).toBe("http://127.0.0.1:5000/api/workbench-v2");
+  });
 });

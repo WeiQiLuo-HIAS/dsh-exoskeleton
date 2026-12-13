@@ -128,7 +128,7 @@ function renderSkillMarkdown(req: ReqLike, url: URL | undefined, deps: RouterDep
     "## REST 入口",
     `- \`GET ${base}/state?sinceSeq=<n>\`：实时看板快照、增量时间线与移动伴侣状态`,
     `- \`POST ${base}/command\`：自然语言或结构化远程指令（\`text\` / \`directWorker\` / \`tier\` / \`idempotencyKey\`）`,
-    `- \`POST ${base}/mobile/{discover,pair,result,artifact}\` & \`GET|POST ${base}/mobile/poll\`：无线移动伴侣发现、配对与长轮询通道`,
+    `- \`POST ${base}/mobile/{discover,pair,result,artifact}\` & \`GET|POST ${base}/mobile/poll\`：ShellMind（随身外骨骼）无线移动伴侣发现、配对与长轮询通道`,
     "",
     "## 当前看板快照",
     `- 进行中 ${snap.inProgress}（忙执行器 ${snap.busyWorkers}）｜待验收 ${snap.inReview}｜待办 ${snap.backlog}（暂存 ${snap.held}）｜已完成 ${snap.done}｜待拍板问题 ${snap.questions.length}`,
@@ -141,7 +141,7 @@ function renderSkillMarkdown(req: ReqLike, url: URL | undefined, deps: RouterDep
   ];
 
   if (manifest) {
-    lines.push("", "## 无线移动伴侣能力清单");
+    lines.push("", "## ShellMind（随身外骨骼）无线移动伴侣能力清单");
     if (typeof manifest.name === "string" && manifest.name) lines.push(`- 伴侣名称：${manifest.name}`);
     if (typeof manifest.summary === "string" && manifest.summary) lines.push(`- 能力摘要：${manifest.summary}`);
     if (typeof manifest.skillPath === "string" && manifest.skillPath) lines.push(`- 伴侣 skillPath：\`${manifest.skillPath}\``);

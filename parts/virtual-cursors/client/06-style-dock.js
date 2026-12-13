@@ -14,7 +14,7 @@ var CSS_DOCK = [
   ".wb-icon-btn[data-dsh-dock-split][data-active=true]{color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.12)}",
   ".wb-panel-body{padding:11px 12px;gap:10px;scrollbar-width:thin}",
   /* Segmented dock tab bar */
-  ".wb-dock-bar{display:flex;align-items:center;gap:4px;padding:5px 8px;background:rgba(235,240,247,.82);border-bottom:1px solid rgba(15,23,42,.07);overflow-x:auto;scrollbar-width:none;flex-shrink:0}",
+  ".wb-dock-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:5px 8px;background:rgba(235,240,247,.82);border-bottom:1px solid rgba(15,23,42,.07);overflow-x:auto;scrollbar-width:none;flex-shrink:0}",
   ".wb-dock-bar::-webkit-scrollbar{display:none}",
   ".wb-dock-tab{position:relative;display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary,#5a6270);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .14s,color .14s,box-shadow .14s}",
   ".wb-dock-tab:hover{background:rgba(255,255,255,.6);color:var(--dsw-alias-label-primary,#1f2329)}",
@@ -44,7 +44,10 @@ var CSS_DOCK = [
   ".wb-bp-note{padding:6px 9px;border-radius:0 8px 8px 0;background:rgba(245,158,11,.09);border-left:3px solid #f59e0b}",
   /* Kanban & compact dock swimlanes */
   ".wb-col{padding:7px;border-radius:10px;background:rgba(255,255,255,.78);border:1px solid rgba(15,23,42,.08)}",
-  ".wb-panel[data-compact=true] .wb-board{grid-template-columns:1fr;gap:7px;height:auto;align-content:start}",
+  ".wb-board{min-height:180px}",
+  ".wb-panel[data-compact=true] .wb-board{grid-template-columns:1fr;gap:7px;min-height:0;height:auto;flex:none;align-content:start}",
+  ".wb-panel[data-compact=true] .wb-board-body{height:auto}",
+  ".wb-panel[data-compact=true] .wb-fleet-mini-svg{display:none}",
   ".wb-panel[data-compact=true] .wb-col{flex:none}",
   ".wb-panel[data-compact=true] .wb-col[data-empty=true]{padding:5px 9px;background:rgba(255,255,255,.48);opacity:.72}",
   ".wb-panel[data-compact=true] .wb-col[data-empty=true] .wb-col-title{margin-bottom:0}",

@@ -25,7 +25,79 @@ function resolveEndpointFile() {
   return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
 }
 
-function readEndpoint(apiOverride, endpointFile) {
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
+function normalizeWsKey(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return "";
+  const norm = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function isEligibleEndpointEntry(entry) {
+  if (!entry || typeof entry !== "object" || typeof entry.apiBase !== "string" || !entry.apiBase.trim()) return false;
+  if (entry.pid === undefined || entry.pid === null) return true;
+  return isPidAlive(entry.pid);
+}
+
+function selectEndpoint(data, workspaceDir) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const targetWs = normalizeWsKey(workspaceDir);
+  const instRaw = data.instances && typeof data.instances === "object" && !Array.isArray(data.instances)
+    ? Object.values(data.instances)
+    : [];
+  const eligibleInst = instRaw
+    .filter(isEligibleEndpointEntry)
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+
+  if (targetWs) {
+    const activeMatch = eligibleInst.find((e) => normalizeWsKey(e.activeWorkspaceDir) === targetWs);
+    if (activeMatch) {
+      return {
+        apiBase: activeMatch.apiBase.trim().replace(/\/+$/, ""),
+        pid: typeof activeMatch.pid === "number" ? activeMatch.pid : undefined,
+      };
+    }
+    const listMatch = eligibleInst.find(
+      (e) => Array.isArray(e.workspaces) && e.workspaces.some((w) => normalizeWsKey(w) === targetWs),
+    );
+    if (listMatch) {
+      return {
+        apiBase: listMatch.apiBase.trim().replace(/\/+$/, ""),
+        pid: typeof listMatch.pid === "number" ? listMatch.pid : undefined,
+      };
+    }
+  }
+
+  if (isEligibleEndpointEntry(data)) {
+    return {
+      apiBase: data.apiBase.trim().replace(/\/+$/, ""),
+      pid: typeof data.pid === "number" ? data.pid : undefined,
+    };
+  }
+  if (eligibleInst.length > 0) {
+    return {
+      apiBase: eligibleInst[0].apiBase.trim().replace(/\/+$/, ""),
+      pid: typeof eligibleInst[0].pid === "number" ? eligibleInst[0].pid : undefined,
+    };
+  }
+  if (instRaw.length === 0 && typeof data.apiBase === "string" && data.apiBase.trim()) {
+    return {
+      apiBase: data.apiBase.trim().replace(/\/+$/, ""),
+      pid: typeof data.pid === "number" ? data.pid : undefined,
+    };
+  }
+  return null;
+}
+
+function readEndpoint(apiOverride, endpointFile, workspaceDir) {
   if (apiOverride) return { apiBase: apiOverride.replace(/\/+$/, ""), pid: undefined };
   const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
   if (fromEnv) return { apiBase: fromEnv.replace(/\/+$/, ""), pid: undefined };
@@ -33,12 +105,8 @@ function readEndpoint(apiOverride, endpointFile) {
   if (existsSync(file)) {
     try {
       const data = JSON.parse(readFileSync(file, "utf8"));
-      if (typeof data?.apiBase === "string" && data.apiBase.trim()) {
-        return {
-          apiBase: data.apiBase.trim().replace(/\/+$/, ""),
-          pid: typeof data.pid === "number" ? data.pid : undefined,
-        };
-      }
+      const picked = selectEndpoint(data, workspaceDir);
+      if (picked) return picked;
     } catch { /* fall through */ }
   }
   throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
@@ -51,6 +119,10 @@ function parseCli(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
+    if (a === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (a.startsWith("--")) {
       const raw = a.slice(2);
       const eq = raw.indexOf("=");
@@ -165,7 +237,7 @@ function formatReload(out) {
   return lines.join("\n");
 }
 
-function formatStatus(s) {
+function formatStatus(s, showAll = false) {
   const cols = s?.tickets?.columns ?? {};
   const listCol = (arr) => (Array.isArray(arr) ? arr.map((c) => {
     const tags = [
@@ -175,13 +247,39 @@ function formatStatus(s) {
     ].filter(Boolean).join("/");
     return `${c.ticketId}(${c.title || c.nodeId || "quick"}${tags ? `:${tags}` : ""})`;
   }).join(", ") || "无" : "无");
+
+  const sessions = s?.sessions && typeof s.sessions === "object" ? s.sessions : {};
+  const activity = s?.sessionActivity && typeof s.sessionActivity === "object" ? s.sessionActivity : {};
+  const sessionEntries = Object.entries(sessions);
+  const busyWorkers = sessionEntries.filter(([, b]) => b && b.roleId !== "coordinator" && !String(b.roleId || "").startsWith("qa") && b.status === "busy").length;
+  const qaCount = sessionEntries.filter(([, b]) => b && String(b.roleId || "").startsWith("qa")).length;
+  const backlogArr = Array.isArray(cols.backlog) ? cols.backlog : [];
+  const inProgArr = Array.isArray(cols.inProgress) ? cols.inProgress : [];
+  const inRevArr = Array.isArray(cols.inReview) ? cols.inReview : [];
+  const doneArr = Array.isArray(cols.done) ? cols.done : [];
+  const shownDone = showAll || doneArr.length <= 5 ? doneArr : doneArr.slice(-5);
+  const doneSuffix = !showAll && doneArr.length > 5 ? `（仅展示最近 5 条，加 --all 查看全部 ${doneArr.length} 条）` : "";
+
+  const offpeak = s?.offpeak && typeof s.offpeak === "object" ? s.offpeak : null;
+  const remote = s?.remoteCommander && typeof s.remoteCommander === "object" ? s.remoteCommander : null;
+  const approvals = Array.isArray(s?.pendingApprovals) ? s.pendingApprovals : [];
+  const stalled = Object.values(activity).filter(
+    (a) => a && (a.turnState === "idle_unsubmitted" || a.turnState === "awaiting_approval"),
+  );
+
   const lines = [
     `Workspace: ${s.workspaceDir || ""}`,
+    `Coordinator: ${s.coordinatorSessionId || "未绑定"}${s.coordinatorOnline ? " (online)" : " (offline)"}${s.coordinatorWatching ? " [watching]" : ""}`,
+    `Dispatch: workers=${busyWorkers} | qa=${qaCount} | backlog=${backlogArr.length} | inProgress=${inProgArr.length} | inReview=${inRevArr.length}`,
+    `OffPeak: ${offpeak ? `mode=${offpeak.mode || "off"} | status=${offpeak.status || "unknown"} | canDispatch=${offpeak.canDispatch !== false}${offpeak.deferredCount ? ` | deferred=${offpeak.deferredCount}` : ""}` : "unavailable"}`,
+    `Remote: ${remote ? `${remote.enabled ? "enabled" : "disabled"}${remote.lanMobileUiUrl ? ` (${remote.lanMobileUiUrl})` : ""}` : "unavailable"}`,
+    `Pending Approvals (${approvals.length}): ${approvals.length > 0 ? approvals.map((a) => `${a.approvalId}[${a.roleId || a.sessionId}${a.ticketId ? `·${a.ticketId}` : ""}]: ${a.toolName}`).join(" | ") : "无"}`,
+    `Stalled workers (${stalled.length}): ${stalled.length > 0 ? stalled.map((w) => `${w.sessionId}(${w.roleId || "worker"}${w.ticketId ? `·${w.ticketId}` : ""}:${w.turnState})`).join(" | ") : "无"}`,
     `Blueprint: ${(s.blueprint?.nodes ?? []).length} nodes | Drafts: ${(s.blueprint?.scratchpad ?? []).length} | Preview: approved=${s.previews?.approvedVersionId ?? "none"} (${(s.previews?.versions ?? []).length} versions)`,
-    `Backlog (${(cols.backlog ?? []).length}): ${listCol(cols.backlog)}`,
-    `InProgress (${(cols.inProgress ?? []).length}): ${listCol(cols.inProgress)}`,
-    `InReview (${(cols.inReview ?? []).length}): ${listCol(cols.inReview)}`,
-    `Done (${(cols.done ?? []).length}): ${listCol(cols.done)}`,
+    `Backlog (${backlogArr.length}): ${listCol(backlogArr)}`,
+    `InProgress (${inProgArr.length}): ${listCol(inProgArr)}`,
+    `InReview (${inRevArr.length}): ${listCol(inRevArr)}`,
+    `Done (${doneArr.length}): ${listCol(shownDone)}${doneSuffix}`,
   ];
   const qs = Array.isArray(s.questions) ? s.questions : [];
   if (qs.length > 0) {
@@ -282,7 +380,7 @@ async function watchEvents(apiBase, ws, opts, actor) {
   const currentBase = () => {
     if (explicitApi) return activeBase;
     try {
-      const next = readEndpoint(undefined, endpointFile).apiBase;
+      const next = readEndpoint(undefined, endpointFile, ws).apiBase;
       return next || activeBase;
     } catch {
       return activeBase;
@@ -419,22 +517,62 @@ async function watchEvents(apiBase, ws, opts, actor) {
   });
 }
 
+const SUBCOMMAND_HELP = {
+  bind: "wb bind [--spawn] [--no-wake] [--workspace <dir>] [--actor <id>]\n  绑定外部主控或自动拉起 DSH 原生主控会话。",
+  reincarnate: "wb reincarnate [--title <t>] [--prompt <p>] [--no-wake] [--workspace <dir>]\n  主控转生：创建全新主控会话并自动恢复磁盘台面进度。",
+  status: "wb status [--all] [--json] [--workspace <dir>]\n  查看主控、调度、峰谷、远程、待批复、卡住代理及任务看板摘要（Done 默认展示最近 5 条，加 --all 看全部）。",
+  plan: "wb plan <overview|draft|commit|remove|annotate|adopt|discard|preview> [args] [--workspace <dir>]\n  读写活蓝图总纲、草稿、节点定稿与预览登记。",
+  dispatch: "wb dispatch <nodeId> [roleId] [--title <t>] [--task <str>|--task-file <f>] [--hold] [--depends <ids>] [--reuse <id|last>]\n  按蓝图节点派发施工切片工单。",
+  quick: "wb quick <title> <goal> [--role <roleId>] [--hold] [--depends <ids>] [--verify <hint>] [--reuse <id|last>]\n  一步直派轻量快单。",
+  release: "wb release [ticketId]\n  放行处于待开闸状态的工单。",
+  ticket: "wb ticket <ticketId>\n  查看单个工单详情与执行流。",
+  intervene: "wb intervene <ticketId> <text> [--prefix <tag>]\n  向正在施工的工单追加实时人类纠偏指令。",
+  rework: "wb rework <ticketId> <reason>\n  将工单退回返工。",
+  defer: "wb defer <topic> <question> [--ticket <ticketId>] [--options a,b]\n  发起待人类裁决问题。",
+  resolve: "wb resolve <questionId> <answer>\n  提交人类对指定待裁决问题的答案。",
+  surface: "wb surface [present|dismiss] [panelId] [--ticket <id>] [--pinned] [--focus-window]\n  控制 DSH 右下角工作台浮动面板。",
+  watch: "wb watch [--timeout <s>] [--all] [--since <seq>] [--reset-cursor] [--endpoint <file>]\n  阻塞监听 SSE 里程碑事件，DSH 换端口后 1~2 秒内自动重连补齐时间轴。",
+  reload: "wb reload [--mode auto|hot|restart|status|cancel] [--dry-run] [--json]\n  查看/触发前后端双层热更新或静默重启。",
+  doctor: "wb doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]\n  体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、16 零件清单与外壳新鲜度。",
+};
+
+function printGeneralHelp() {
+  console.log("Usage: node scripts/wb.mjs <subcommand> [args] [--workspace <dir>] [--json] [-h|--help]");
+  console.log("");
+  console.log("会话与运维 (Session & Ops):");
+  console.log("  bind         绑定外部主控或 --spawn 拉起 DSH 原生主控");
+  console.log("  reincarnate  主控转生换新上下文并恢复台面");
+  console.log("  status       查看主控/调度/峰谷/远程/待批复/卡住代理与看板状态（--all 展开全部 Done）");
+  console.log("  watch        阻塞监听 SSE 里程碑通知（断线自动跟端口）");
+  console.log("  reload       触发前端热更新或查看双空闲静默重启状态");
+  console.log("  doctor       体检 DSH 宿主 7 个焊点与 16 零件清单（--json 机读）");
+  console.log("");
+  console.log("蓝图与派单 (Blueprint & Dispatch):");
+  console.log("  plan         蓝图操作 <overview|draft|commit|remove|annotate|adopt|discard|preview>");
+  console.log("  dispatch     按蓝图节点派发施工切片工单");
+  console.log("  quick        一步直派轻量快单");
+  console.log("  release      开闸放行待派工单");
+  console.log("  ticket       查看单张工单详情");
+  console.log("");
+  console.log("协同与界面 (Collaboration & UI):");
+  console.log("  intervene    向施工中的工单追加实时纠偏");
+  console.log("  rework       退回工单返工");
+  console.log("  defer        发起待人类裁决问题");
+  console.log("  resolve      提交人类裁决答案");
+  console.log("  surface      控制工作台浮动面板");
+  console.log("");
+  console.log("运行 `node scripts/wb.mjs <subcommand> --help` 查看单条指令详细参数。");
+}
+
 async function main() {
   const { positional, flags } = parseCli(process.argv.slice(2));
   const cmd = positional[0] || "help";
-  if (cmd === "help" || cmd === "--help") {
-    console.log("Usage: node scripts/wb.mjs <bind|reincarnate|status|plan|dispatch|quick|release|intervene|rework|defer|resolve|ticket|surface|watch|reload|doctor> [args] [--workspace dir] [--json]");
-    console.log("");
-    console.log("  doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]");
-    console.log("      体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、15 零件清单、");
-    console.log("      本地 loader/client/dist 产物与静态外壳新鲜度（shell-freshness）。逐条标 [PASS]/[WARN]/[FAIL]");
-    console.log("      并指向 docs/HOST-SEAMS.md；--json 输出 { ok, checks: [...] }，有 FAIL 时退出码 1。");
-    console.log("  reload [--mode auto|hot|restart|status|cancel] [--dry-run] [--json]");
-    console.log("      查看/触发前后端双层热更新：status 报告 shellDirty 与 clientBundleHash；");
-    console.log("      hot 广播 client.reload 让已打开页面原地换芯；restart 进入双空闲静默重启，");
-    console.log("      --dry-run 只校验启动计划并写预览，绝不真杀进程。");
-    console.log("  watch [--timeout <s>] [--all] [--endpoint <file>]");
-    console.log("      每次重连前重读 runtime-endpoint.json：DSH 换端口后 1~2 秒内自动切向新端口并补齐未读时间轴。");
+  if (cmd === "help" || flags.help === true) {
+    if (cmd !== "help" && SUBCOMMAND_HELP[cmd]) {
+      console.log(SUBCOMMAND_HELP[cmd]);
+    } else {
+      printGeneralHelp();
+    }
     return;
   }
   const ws = flags.workspace ? resolve(String(flags.workspace)) : process.cwd();
@@ -456,6 +594,7 @@ async function main() {
   const { apiBase, pid } = readEndpoint(
     typeof flags.api === "string" ? flags.api : undefined,
     typeof flags.endpoint === "string" ? flags.endpoint : undefined,
+    ws,
   );
 
   if (cmd === "bind") {
@@ -482,7 +621,7 @@ async function main() {
   }
   if (cmd === "status") {
     const s = await reqJson(apiBase, "/state", ws, "GET");
-    console.log(flags.json ? JSON.stringify(s, null, 2) : formatStatus(s));
+    console.log(flags.json ? JSON.stringify(s, null, 2) : formatStatus(s, flags.all === true));
     return;
   }
   if (cmd === "reload") {

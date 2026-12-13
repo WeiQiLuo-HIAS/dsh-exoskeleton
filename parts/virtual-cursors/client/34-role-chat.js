@@ -16,6 +16,7 @@ function chatRoleMeta(actor, data) {
   if (/coordinator|lead|main|主控/.test(raw)) return { label: "🧭 主控", short: "主控", color: "#3370ff", side: "left" };
   if (/qa|review|验收|黑盒/.test(raw)) return { label: "🔍 黑盒 QA", short: "QA", color: "#ff7d00", side: "left" };
   if (/research|科研/.test(raw)) return { label: "🔬 科研" + (tid ? " · " + tid : ""), short: tid || "科研", color: "#14c9c9", side: "left" };
+  if (/companion\.brain|随身主脑/.test(raw)) return { label: "📱 随身主脑", short: "随身", color: "#0ea5e9", side: "left" };
   if (/errand|外勤/.test(raw)) return { label: "🏃 外勤" + (tid ? " · " + tid : ""), short: tid || "外勤", color: "#0ea5e9", side: "left" };
   if (/dialogue-router|system|系统/.test(raw)) return { label: "⚡ 调度", short: "调度", color: "#64748b", side: "left" };
   return { label: "🛠️ 施工" + (tid ? " · " + tid : ""), short: tid || "Worker", color: "#7b61ff", side: "left" };
@@ -132,10 +133,10 @@ function openRoleChat(opts) {
   var vp = viewport();
   var prev = store.get().roleChatTarget;
   var w = Math.min(440, Math.max(300, vp.w - 32));
-  var ht = Math.min(500, Math.max(320, vp.h - 100));
+  var ht = Math.min(500, Math.max(280, vp.h - 124));
   var pos = (prev && prev.pos) || {
-    x: clamp(Math.floor((vp.w - w) / 2), 12, Math.max(12, vp.w - w - 12)),
-    y: clamp(Math.floor((vp.h - ht) / 2), TOP_SAFE_Y, Math.max(TOP_SAFE_Y, vp.h - ht - 16))
+    x: Math.max(16, vp.w - w - 16),
+    y: 56
   };
   store.set({
     roleChatTarget: {
@@ -150,9 +151,9 @@ function closeRoleChat() { store.set({ roleChatTarget: null }); }
 function openRoleChatForCursor(c) {
   if (!c) return;
   var rk = String(c.roleId || c.roleName || c.agentId || "");
-  var isC = /coordinator|主控/i.test(rk), isQ = /qa|review|验收/i.test(rk);
-  var target = c.ticketId ? ("@" + c.ticketId) : isC ? "@coordinator" : isQ ? "@qa.blackbox" : ("@" + (c.roleId || c.agentId || "worker.dev"));
-  var label = c.ticketId ? ((c.roleName || "执行代理") + " · " + c.ticketId) : isC ? "主控编排" : isQ ? "黑盒 QA" : (c.roleName || c.roleId || "执行代理");
+  var isC = /coordinator|主控/i.test(rk), isQ = /qa|review|验收/i.test(rk), isCb = /companion\.brain|随身主脑/i.test(rk);
+  var target = c.ticketId ? ("@" + c.ticketId) : isC ? "@coordinator" : isQ ? "@qa.blackbox" : isCb ? "@companion.brain" : ("@" + (c.roleId || c.agentId || "worker.dev"));
+  var label = c.ticketId ? ((c.roleName || "执行代理") + " · " + c.ticketId) : isC ? "主控编排" : isQ ? "黑盒 QA" : isCb ? "随身主脑" : (c.roleName || c.roleId || "执行代理");
   openRoleChat({ target: target, ticketId: c.ticketId || "", label: label, roleKey: rk, accent: c.color || "#3370ff" });
 }
 function openFleetNodeChat(n) {
@@ -251,7 +252,8 @@ function roleChatWindow(state) {
   var rc = state.roleChatTarget;
   if (!rc) return null;
   var vp = viewport();
-  var pos = rc.pos || { x: Math.max(16, Math.floor((vp.w - 440) / 2)), y: Math.max(TOP_SAFE_Y, Math.floor((vp.h - 500) / 2)) };
+  var w = Math.min(440, Math.max(300, vp.w - 32));
+  var pos = rc.pos || { x: Math.max(16, vp.w - w - 16), y: 56 };
   var setRc = function (patch) {
     var cur = store.get().roleChatTarget;
     if (cur) store.set({ roleChatTarget: Object.assign({}, cur, patch) });

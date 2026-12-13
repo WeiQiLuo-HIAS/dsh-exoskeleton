@@ -285,7 +285,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
 export const knowledgeVaultPart: PartDefinition = {
   id: "knowledge-vault",
   name: "纯文本知识库",
-  summary: "双账本纯文本记忆（长期 USER.md/wiki/日志 + 短期工作区临时便签），配合 Node 24 原生 SQLite FTS5 全文索引与原生 wb_vault 工具。",
+  summary: "双账本纯文本知识库：长期偏好、项目笔记与经验日志按项目隔离并支持全文检索，搭配自动过期的短期临时便签，不污染核心偏好。",
   requires: [],
   provides: ["tool:wb_vault", "knowledge:memory", "knowledge:corpus"],
   standalone: true,

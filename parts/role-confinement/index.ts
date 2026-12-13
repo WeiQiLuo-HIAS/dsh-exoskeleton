@@ -282,7 +282,7 @@ export function applyRoleConfinement(
 export const roleConfinementPart: PartDefinition = {
   id: "role-confinement",
   name: "角色边界与工具封闭",
-  summary: "可继承角色体系，通过 DSH 原生 tools.restrict 物理隔离主控/执行/QA 权限，并禁止执行层直接弹窗打扰人类。",
+  summary: "可继承的角色权限分工体系：清晰隔离总控规划、执行开发与黑盒验收的职责边界，禁止执行成员直接弹窗打扰用户。",
   requires: [],
   provides: ["role:builtin", "role:custom", "role:confinement", "tool:confinement", "tool:wb_role"],
   standalone: true,

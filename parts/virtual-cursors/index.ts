@@ -282,7 +282,7 @@ export const virtualCursorsPart: PartDefinition = {
   id: "virtual-cursors",
   name: "虚拟光标、实时草稿与人类设置页",
   summary:
-    "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
+    "桌面悬浮胶囊与多角色实时协作视图：展示多智能体虚拟光标、实时进度气泡、网页原型预览及插件一键开关设置。",
   requires: [],
   provides: [
     "event:agent.cursor",

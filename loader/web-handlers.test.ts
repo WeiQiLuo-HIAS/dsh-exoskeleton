@@ -108,7 +108,11 @@ describe("web handlers first-paint readiness", () => {
     const handlers = handlersFor(poolStub(entry, state));
 
     expect(kernel).toBeNull();
-    expect(await handlers.getState(undefined, new URL("http://x/api/workbench-v2/state"))).toEqual({ ready: true, panels: ["p"] });
+    expect(await handlers.getState(undefined, new URL("http://x/api/workbench-v2/state"))).toEqual({
+      ready: true,
+      panels: ["p"],
+      pendingApprovals: [],
+    });
     expect(await handlers.listParts()).toEqual([{ id: "worktree-isolation" }]);
   });
 
@@ -133,7 +137,7 @@ describe("web handlers first-paint readiness", () => {
     const handlers = handlersFor(pool);
 
     const routes = handlers.extraRoutes();
-    expect(routes.map((route) => route.suffix)).toEqual(["/manual"]);
+    expect(routes.map((route) => route.suffix)).toEqual(["/manual", "/fs-dirs"]);
     expect(await routes[0].handler({ url: new URL("http://x/api/workbench-v2/manual") })).toEqual({ from: "booted-kernel" });
   });
 });

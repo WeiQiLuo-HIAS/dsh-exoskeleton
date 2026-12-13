@@ -1371,4 +1371,128 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     await waitFor(() => progressPosts.length >= 2, 2000);
     expect(progressPosts.some((p) => p.appName === "小红书" && p.backgroundAppActive === true)).toBe(true);
   });
+
+  it("never returns dead 127.0.0.1:18953 in candidates/devices, humanizes transport errors, persists deviceId, redirects :8952, proxies preview & dialogue, and splices timed-out queue items", async () => {
+    const ws = makeTemp("wb-mob-defect24-ws-");
+    const homeDir = makeTemp("wb-mob-defect24-home-");
+    const token = "tok_test_defect24";
+    const deadPort = await reserveFreePort();
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0, companionHost: `127.0.0.1:${deadPort}` }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [blueprintBoardPart, remoteCommanderPart, mobileCompanionPart],
+      config: {
+        enabled: true,
+        lanPort: 0,
+        disableLanDiscovery: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+      },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const contrib = kernel.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib?.() as { lanPort: number }).lanPort;
+    expect(lanPort).toBeGreaterThan(0);
+
+    // 1. Dead 127.0.0.1:18953 must NOT appear in candidates or devices
+    const discRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+    });
+    expect(discRes.status).toBe(200);
+    const discJson = (await discRes.json()) as { found: string | null; candidates: string[]; devices: unknown[] };
+    expect(discJson.found).toBeNull();
+    expect(discJson.candidates).toEqual([]);
+    expect(discJson.devices).toEqual([]);
+
+    // 2. Humanized error when pairing to unreachable port (no raw ECONNREFUSED)
+    const pairFailRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: `127.0.0.1:${deadPort}` }),
+    });
+    expect(pairFailRes.status).toBe(502);
+    const pairFailJson = (await pairFailRes.json()) as { error: string };
+    expect(pairFailJson.error).not.toMatch(/ECONNREFUSED/);
+    expect(pairFailJson.error).toContain("ShellMind");
+
+    // 3. Friendly 302 redirects on :8952
+    for (const path of ["/", "/ui", "/remote", "/remote/ui", "/api/workbench-v2/remote"]) {
+      const redirRes = await fetch(`http://127.0.0.1:${lanPort}${path}?token=abc`, { redirect: "manual" });
+      expect(redirRes.status).toBe(302);
+      expect(redirRes.headers.get("location")).toBe("/api/workbench-v2/remote/ui?token=abc");
+    }
+
+    // 4. Preview accessible via ?token= and Cookie dsh_wb_token on :8952 (non-loopback without token is 401)
+    mkdirSync(join(ws, ".workbench", "preview"), { recursive: true });
+    writeFileSync(join(ws, ".workbench", "preview", "demo.html"), "<h1>Mobile Preview OK</h1>", "utf8");
+    await kernel.handleTool(
+      "wb_plan",
+      { action: "preview", op: "register", versionId: "v-mob", filePath: ".workbench/preview/demo.html", label: "演示页" },
+      { role: "coordinator" },
+    );
+    const unauthPrev = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/preview?versionId=v-mob`, {
+      headers: { "x-forwarded-for": "192.168.1.50" },
+    });
+    expect(unauthPrev.status).toBe(401);
+    const tokPrev = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/preview?versionId=v-mob&token=${token}`, {
+      headers: { "x-forwarded-for": "192.168.1.50" },
+    });
+    expect(tokPrev.status).toBe(200);
+    expect(await tokPrev.text()).toContain("Mobile Preview OK");
+    const cookiePrev = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/preview?versionId=v-mob`, {
+      headers: { "x-forwarded-for": "192.168.1.50", cookie: `dsh_wb_token=${token}` },
+    });
+    expect(cookiePrev.status).toBe(200);
+
+    // 5. /api/workbench-v2/remote/dialogue GET & POST over :8952
+    const dlgPost = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/dialogue`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ target: "@coordinator", message: "手机端你好", actor: "human:mobile" }),
+    });
+    expect(dlgPost.status).toBe(200);
+    const dlgGet = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/dialogue?target=@coordinator`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(dlgGet.status).toBe(200);
+    const dlgJson = (await dlgGet.json()) as { items: Array<{ summary: string }> };
+    expect(dlgJson.items.some((x) => x.summary === "手机端你好")).toBe(true);
+
+    // 6. Queue timeout (before pairing :8953) splices timed-out action out of queue & appends timeline failure receipt
+    await expect(
+      kernel.handleTool("wb_mobile", { op: "bg_open", app: "Demo", allowQueueOffline: true, timeoutMs: 500 }, { role: "coordinator" }),
+    ).rejects.toThrow(/超时/);
+    const afterTimeoutState = contrib?.() as { pendingMobileActions: unknown[] };
+    expect(afterTimeoutState.pendingMobileActions).toEqual([]);
+    const events = kernel.getChassis().timeline.readAll();
+    expect(events.some((e) => e.topic === "mobile" && e.summary.includes("超时"))).toBe(true);
+
+    // 7. Pair with live phone persists companionDeviceId & companionDeviceName, and closing phone logs humanized :8953 failure
+    const livePhone = await startMockPhoneCompanion(token, { paired: true });
+    const pairOk = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: livePhone.host }),
+    });
+    expect(pairOk.status).toBe(200);
+    const persisted = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+    expect(persisted.companionDeviceId).toBe("mock-phone-01");
+    expect(persisted.companionDeviceName).toBe("ShellMind Test Phone");
+
+    await livePhone.close();
+    await expect(
+      kernel.handleTool("wb_mobile", { op: "bg_open", app: "Demo", timeoutMs: 500 }, { role: "coordinator" }),
+    ).rejects.toThrow(/ShellMind/);
+    const eventsAfterDirectFail = kernel.getChassis().timeline.readAll();
+    expect(eventsAfterDirectFail.some((e) => e.topic === "mobile" && e.summary.includes("直连执行 bg_open 失败"))).toBe(true);
+  });
 });

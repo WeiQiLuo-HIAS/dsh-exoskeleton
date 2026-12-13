@@ -179,7 +179,7 @@ function remoteCompanionCard(state, rc) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（未装入）"),
         h("span", { className: "wb-chip", style: { color: C.muted } }, "热插拔扩展")),
-      h("p", { className: "wb-muted" }, "装入后零重启热长出局域网网关（默认 :8952）、wb_mobile 副屏工具与 worker.errand 外勤轻骑角色，支持任意兼容无线伴侣客户端。"),
+      h("p", { className: "wb-muted" }, "装入后零重启自动启用局域网无线网关、手机副屏操控与外勤轻骑角色，支持 ShellMind（随身外骨骼）及任意兼容移动伴侣客户端。"),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
         disabled: installing, onClick: remoteInstallCompanion
@@ -223,7 +223,7 @@ function remoteCommanderBody(state, compact) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
           h("h4", { className: "wb-card-title" }, "📱 手机遥控与远程通知"),
-          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持移动伴侣客户端或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
+          h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持 ShellMind（随身外骨骼）或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); } }, "打开配置向导")));
   }
   var enabled = rc.enabled === true;
@@ -238,13 +238,13 @@ function remoteCommanderBody(state, compact) {
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
   var webhookVal = (state.remoteWebhookDraft !== undefined && state.remoteWebhookDraft !== null) ? String(state.remoteWebhookDraft) : (rc.webhookUrl || "");
   var mc = state && state.mobileCompanion;
-  var lanUiUrl = (rc && rc.lanMobileUiUrl) || (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0] ? (mc.candidateUrls[0] + "/ui") : "");
+  var lanUiUrl = (rc && rc.lanMobileUiUrl) || (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0] ? (mc.candidateUrls[0] + API + "/remote/ui") : "");
   var activeQr = (state && state.remoteQrUrl) || "";
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
       h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),
-      h("p", { className: "wb-muted" }, "移动伴侣客户端、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
+      h("p", { className: "wb-muted" }, "ShellMind（随身外骨骼）、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
       h("div", { className: "wb-row" },
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
         h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),

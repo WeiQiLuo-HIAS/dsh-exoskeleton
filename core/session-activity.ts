@@ -1,4 +1,5 @@
-import type { LiveActivityEntry, SessionLiveActivity } from "./contracts.ts";
+import type { LiveActivityEntry, PendingApprovalActivity, SessionLiveActivity, SessionTurnState } from "./contracts.ts";
+import { listPendingMobileApprovals } from "./remote-approval.ts";
 
 export interface ToolStartInput {
   sessionId: string;
@@ -23,7 +24,8 @@ export interface TurnEventInput {
   sessionId: string;
   roleId?: string;
   ticketId?: string;
-  turnState: "running" | "idle" | "idle_unsubmitted";
+  turnState: SessionTurnState;
+  pendingApproval?: PendingApprovalActivity | null;
   at?: string;
 }
 
@@ -45,6 +47,7 @@ function cloneActivity(entry: SessionLiveActivity): SessionLiveActivity {
     ...(entry.ticketId ? { ticketId: entry.ticketId } : {}),
     ...(entry.activeTool ? { activeTool: { ...entry.activeTool } } : {}),
     ...(entry.lastTool ? { lastTool: { ...entry.lastTool } } : {}),
+    ...(entry.pendingApproval ? { pendingApproval: { ...entry.pendingApproval } } : {}),
     turnState: entry.turnState,
     updatedAt: entry.updatedAt,
   };
@@ -145,13 +148,19 @@ export class SessionActivityTracker {
     const prev = this.entries.get(sessionId);
     const roleId = cleanStr(input.roleId) || prev?.roleId;
     const ticketId = cleanStr(input.ticketId) || prev?.ticketId;
-    const keepActive = input.turnState === "running" ? prev?.activeTool : undefined;
+    const keepActive =
+      input.turnState === "running" || input.turnState === "awaiting_approval" ? prev?.activeTool : undefined;
+    const pendingApproval =
+      input.turnState === "awaiting_approval"
+        ? (input.pendingApproval ? { ...input.pendingApproval } : prev?.pendingApproval ? { ...prev.pendingApproval } : undefined)
+        : undefined;
     const next: SessionLiveActivity = {
       sessionId,
       ...(roleId ? { roleId } : {}),
       ...(ticketId ? { ticketId } : {}),
       ...(keepActive ? { activeTool: { ...keepActive } } : {}),
       ...(prev?.lastTool ? { lastTool: { ...prev.lastTool } } : {}),
+      ...(pendingApproval ? { pendingApproval } : {}),
       turnState: input.turnState,
       updatedAt: now,
     };
@@ -164,9 +173,20 @@ export class SessionActivityTracker {
     inProgressTickets: ReadonlySet<string> = new Set(),
     openQuestions: ReadonlySet<string> = new Set(),
     getSessionFeed?: (sessionId: string) => LiveActivityEntry[],
-    getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown",
+    getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "awaiting_approval" | "unknown",
   ): Record<string, SessionLiveActivity> {
     const out: Record<string, SessionLiveActivity> = {};
+    const pendingBySid = new Map<string, PendingApprovalActivity>();
+    for (const item of listPendingMobileApprovals()) {
+      if (item.sessionId) {
+        pendingBySid.set(item.sessionId, {
+          approvalId: item.approvalId,
+          toolName: item.toolName,
+          reason: item.reason,
+          startedAt: item.createdAt,
+        });
+      }
+    }
     const sids = new Set<string>([...this.entries.keys(), ...Object.keys(sessions ?? {})]);
     for (const sid of sids) {
       if (!cleanStr(sid)) continue;
@@ -182,9 +202,17 @@ export class SessionActivityTracker {
       const activeTool = existing?.activeTool ? { ...existing.activeTool } : fallback.activeTool;
       const lastTool = existing?.lastTool ? { ...existing.lastTool } : fallback.lastTool;
       const hostState = getHostSessionTurnState?.(sid) ?? "unknown";
+      const pendingFromStore = pendingBySid.get(sid);
+      const pendingApproval = pendingFromStore
+        ? { ...pendingFromStore }
+        : existing?.turnState === "awaiting_approval" && existing.pendingApproval
+          ? { ...existing.pendingApproval }
+          : undefined;
 
       let turnState: SessionLiveActivity["turnState"];
-      if (activeTool || hostState === "running") {
+      if (pendingFromStore || hostState === "awaiting_approval" || existing?.turnState === "awaiting_approval") {
+        turnState = "awaiting_approval";
+      } else if (activeTool || hostState === "running") {
         turnState = "running";
       } else {
         const isIdle =
@@ -201,6 +229,7 @@ export class SessionActivityTracker {
       }
 
       const updatedAt =
+        pendingApproval?.startedAt ??
         existing?.updatedAt ??
         activeTool?.startedAt ??
         lastTool?.finishedAt ??
@@ -213,6 +242,7 @@ export class SessionActivityTracker {
         ...(ticketId ? { ticketId } : {}),
         ...(activeTool ? { activeTool } : {}),
         ...(lastTool ? { lastTool } : {}),
+        ...(turnState === "awaiting_approval" && pendingApproval ? { pendingApproval } : {}),
         turnState,
         updatedAt,
       };

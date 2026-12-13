@@ -337,6 +337,18 @@ type Internals = {
   maybeAutoJumpCoordinator: () => void;
   approvePreview: (versionId: string) => void;
   resolveQuestion: (questionId: string, answer: string) => void;
+  applyHostMainPush: (state: Record<string, unknown>) => void;
+  resetHostMainPush: () => void;
+  openRoleChat: (opts: Record<string, unknown>) => void;
+  closeRoleChat: () => void;
+  openMiniTicket: (ticketId: string, initialTab?: string) => void;
+  openWorkbenchDirPickerModal: (opts?: Record<string, unknown>) => Promise<string | null>;
+  installWebDirPicker: (ctx?: Record<string, unknown>) => boolean;
+  isWebDirPickerMode: () => boolean;
+  switchHostSession: (sessionId: string) => boolean;
+  reincarnateCoordinator: () => void;
+  humanizeCompanionError: (raw: string) => string;
+  humanizeToolName: (name: string) => string;
   resolvePreviewItem: (
     state: { previews?: { versions?: Array<{ versionId: string; filePath?: string; label?: string }> } },
     verId: string,
@@ -661,14 +673,16 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(textOf(drawerTree)).toContain("还原");
     expect(textOf(drawerTree)).toContain("全收起");
 
-    // One tile -> exactly one panel.
+    // One tile -> exactly one panel, and drawer auto-closes.
     (tiles[1].props!.onClick as () => void)();
+    expect(internals.store.get().drawerOpen).toBe(false);
     let panels = collect(injected[0].component(), (node) => node.props?.["data-dsh-workbench-panel"] === "true");
     expect(panels).toHaveLength(1);
     expect(panels[0].props?.["data-dsh-panel-id"]).toBe("blueprint");
     expect(panels[0].props?.["data-focused"]).toBe("true");
 
-    // Second tile -> merges into the non-occluding Right-Side Studio Dock (active tab visible, background hidden).
+    // Re-open drawer & click second tile -> merges into the non-occluding Right-Side Studio Dock (active tab visible, background hidden).
+    (find(injected[0].component(), (node) => node.props?.["data-dsh-workbench-capsule"] === "true")!.props!.onClick as () => void)();
     const tiles2 = collect(injected[0].component(), (node) => typeof node.props?.["data-dsh-tile"] === "string");
     (tiles2[2].props!.onClick as () => void)();
     const twoTree = injected[0].component();
@@ -1470,9 +1484,9 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
     expect(internals.store.get().selectedPreviewId).toBe("client-bridge-v1");
     expect(internals.store.get().panels["prototype-preview"]).toBeDefined();
 
-    // Board grouped by blueprint renders human node title + nodeId
+    // Board grouped by blueprint renders plain high-contrast node title without raw nodeId
     const groupedText = textOf(tree());
-    expect(groupedText).toContain("跨端大脑触手 (bridge-1)");
+    expect(groupedText).toContain("跨端大脑触手");
     expect(groupedText).toContain("后端触手扫描");
   });
 
@@ -1753,7 +1767,7 @@ describe("role workshop in the settings section (T-0006)", () => {
     expect(text).toContain("固定步骤 → 检索 → 提炼 → 出对比卡");
     expect(text).toContain("· 内置");
     expect(text).toContain("· 自定义");
-    expect(text).toContain("隔离 git-worktree");
+    expect(text).toContain("独立代码隔间");
 
     const customRow = find(tree, (node) => node.props?.["data-role-id"] === "worker.lit");
     expect(customRow?.props?.["data-role-custom"]).toBe("true");
@@ -3234,7 +3248,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(qrSrc.split(/\r?\n/).length).toBeLessThanOrEqual(250);
     const rcSrc = readFileSync(fileURLToPath(new URL("./client/38-remote-commander.js", import.meta.url)), "utf8");
     expect(rcSrc.split(/\r?\n/).length).toBeLessThanOrEqual(334);
-    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "25-layout.js", "26-dock.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-a-preview-body.js", "35-bodies.js", "36-ticket-mini.js", "37-a-qr-svg.js", "37-companion-pair.js", "38-remote-commander.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
+    for (const fileName of ["07-style-fleet.js", "10-store.js", "15-api.js", "16-ticket-api.js", "17-jump-api.js", "19-dir-picker.js", "20-settings.js", "21-roles.js", "25-layout.js", "26-a-host-push.js", "26-dock.js", "30-drawer.js", "33-fleet-telemetry.js", "34-role-chat.js", "35-a-preview-body.js", "35-bodies.js", "36-ticket-mini.js", "37-a-qr-svg.js", "37-companion-pair.js", "38-remote-commander.js", "39-a-fleet-model.js", "39-fleet-graph.js", "40-panel.js", "50-cursors.js", "51-beam-pulses.js", "52-neural-links.js", "60-overlay.js", "70-hotswap.js"]) {
       const fragment = readFileSync(fileURLToPath(new URL(`./client/${fileName}`, import.meta.url)), "utf8");
       expect(fragment.split(/\r?\n/).length).toBeLessThanOrEqual(335);
       expect(fragment).not.toMatch(/=>/);
@@ -3357,7 +3371,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     let t = tree();
     const tk1Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
     const tk2Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0002");
-    expect(textOf(tk1Node)).toContain("🛠️ run_command");
+    expect(textOf(tk1Node)).toContain("🛠️ 运行命令");
     expect(textOf(tk2Node)).toContain("⏸️ 已停轮次·未交单");
     expect(tk2Node?.props?.["data-telemetry-tone"]).toBe("warn");
 
@@ -3374,7 +3388,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       }),
     });
     expect((internals.store.get().events as unknown[]).length).toBe(evCountBefore);
-    expect(textOf(find(tree(), (n) => n.props?.["data-fleet-node"] === "qa"))).toContain("🛠️ wb_review");
+    expect(textOf(find(tree(), (n) => n.props?.["data-fleet-node"] === "qa"))).toContain("🛠️ 黑盒验收");
 
     // 2. Single-slot recycle wrench in Star-Map, Ticket Mini-Window, and Role Chat (and absent on coordinator)
     const starRecycleBtn = find(tree(), (n) => n.props?.["data-slot-recycle"] === "true" && n.props?.["data-recycle-target"] === "T-0002");
@@ -3937,5 +3951,355 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     (find(tree(), (n) => n.props?.["data-remote-ai-card"] === "true")!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     expect(tokenRevealCalls).toBe(1);
+  });
+
+  it("applies non-occluding host-push paddingRight, renders pendingApprovals banner/strip, right-lane popups, awaiting_approval & deduplicated telemetry, companion.brain Star-Map node, drawer auto-close, web directory picker, and switchHostSession backoff retry", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const hostMainEl = {
+      style: { boxSizing: "", paddingRight: "" },
+      getBoundingClientRect: () => ({ width: 1200, height: 800 }),
+    };
+    const rightBarEl = {
+      previousElementSibling: hostMainEl,
+      getBoundingClientRect: () => ({ width: 60, height: 800 }),
+    };
+    let focusedInput = false;
+    const composerEl = { focus: () => { focusedInput = true; } };
+    const createdNodes: Array<Record<string, unknown>> = [];
+    const bodyChildren: Array<Record<string, unknown>> = [];
+    const makeDomNode = (tag: string): Record<string, unknown> => {
+      const attrs: Record<string, string> = {};
+      const children: Array<Record<string, unknown>> = [];
+      const node: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        style: {},
+        value: "",
+        textContent: "",
+        children,
+        setAttribute: (k: string, v: string) => { attrs[k] = String(v); },
+        getAttribute: (k: string) => attrs[k] ?? null,
+        appendChild: (c: Record<string, unknown>) => {
+          c.parentNode = node;
+          children.push(c);
+          return c;
+        },
+        removeChild: (c: Record<string, unknown>) => {
+          const idx = children.indexOf(c);
+          if (idx >= 0) children.splice(idx, 1);
+          c.parentNode = null;
+        },
+        focus: () => undefined,
+      };
+      createdNodes.push(node);
+      return node;
+    };
+
+    const timeouts: Array<{ fn: () => void; ms: number }> = [];
+    const mounted = mountOverlay({
+      timers: {
+        setTimeout: (fn: () => void, ms = 0) => {
+          timeouts.push({ fn, ms });
+          return timeouts.length;
+        },
+        clearTimeout: () => undefined,
+      },
+      dom: {
+        querySelector: (sel: string) => {
+          if (sel === "[data-rightbar-col]") return rightBarEl;
+          if (sel === "textarea[data-dsh-conversation-input]") return composerEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      },
+      fetchImpl: async (url, init) => {
+        calls.push({ url, method: init?.method, body: init?.body });
+        if (url.includes("/remote/approve")) {
+          return { ok: true, json: async () => ({ ok: true }) };
+        }
+        if (url.includes("/remote/mobile/discover")) {
+          return { ok: true, json: async () => ({ ok: true, found: "", candidates: ["192.168.1.90:8953"] }) };
+        }
+        if (url.includes("/fs-dirs")) {
+          const b = JSON.parse(String(init?.body || "{}")) as { action?: string; path?: string; name?: string };
+          if (b.action === "mkdir") {
+            return { ok: true, json: async () => ({ ok: true, createdPath: `${b.path}/${b.name}` }) };
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              path: b.path || "/home/demo",
+              parentPath: "/home",
+              homeDir: "/home/demo",
+              dirs: [{ name: "proj-a", path: "/home/demo/proj-a" }],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            panels: [
+              { id: "task-board", title: "任务看板", icon: "📋" },
+              { id: "activity-stream", title: "实时事件流", icon: "⚡" },
+              { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" },
+            ],
+            parts: [],
+          }),
+        };
+      },
+    });
+    const { internals, tree, source } = mounted;
+
+    // 1. Host-push paddingRight & resetHostMainPush
+    internals.openPanel("task-board", { pinned: true });
+    tree();
+    expect(hostMainEl.style.paddingRight).not.toBe("");
+    const pushedPx = Number.parseInt(hostMainEl.style.paddingRight, 10);
+    expect(pushedPx).toBeGreaterThan(200);
+    expect(1200 - pushedPx).toBeGreaterThanOrEqual(380);
+    internals.toggleDockCollapse(true);
+    tree();
+    expect(hostMainEl.style.paddingRight).toBe("");
+    internals.toggleDockCollapse(false);
+    tree();
+    expect(Number.parseInt(hostMainEl.style.paddingRight, 10)).toBeGreaterThan(200);
+    internals.disposeRuntime();
+    expect(hostMainEl.style.paddingRight).toBe("");
+
+    // 2. Right-lane popup positions (preserving explicit prev.pos)
+    internals.openRoleChat({ target: "@coordinator", label: "主控编排" });
+    const rcPos = (internals.store.get().roleChatTarget as { pos: { x: number; y: number } }).pos;
+    expect(rcPos.x).toBeGreaterThan(900);
+    expect(rcPos.y).toBe(56);
+    internals.openMiniTicket("T-0001");
+    const mtPos = internals.store.get().miniTicket!.pos!;
+    expect(mtPos.x).toBeGreaterThan(800);
+    expect(mtPos.y).toBe(56);
+    internals.closeRoleChat();
+
+    // 3. pendingApprovals banner in Kanban + Star-Map + alert strip when dock collapsed + 1-click allow
+    internals.store.set({
+      dockCollapsed: true,
+      pendingApprovals: [
+        { approvalId: "apr-1", roleName: "开发执行", ticketId: "T-0001", toolName: "run_command", reason: "清理临时构建缓存" },
+      ],
+    });
+    const strip = find(tree(), (n) => n.props?.["data-pending-approvals-strip"] === "true");
+    expect(strip).toBeDefined();
+    expect(textOf(strip)).toContain("⏳ 等待你确认安全操作");
+    expect(textOf(strip)).toContain("清理临时构建缓存");
+
+    internals.toggleDockCollapse(false);
+    expect(find(tree(), (n) => n.props?.["data-pending-approvals-banner"] === "true")).toBeDefined();
+    const allowBtn = find(tree(), (n) => n.props?.["data-approval-allow"] === "apr-1")!;
+    (allowBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    const aprCall = calls.find((c) => c.url.includes("/remote/approve"));
+    expect(aprCall).toBeDefined();
+    expect(JSON.parse(String(aprCall!.body))).toEqual({ approvalId: "apr-1", decision: "approved" });
+    expect((internals.store.get() as { pendingApprovals?: unknown[] }).pendingApprovals).toEqual([]);
+
+    // 4. awaiting_approval telemetry + long-running (>120s) recycle bar + deduplicated "present"
+    internals.store.set({
+      tickets: [{ ticketId: "T-0001", title: "测试工单", roleId: "worker.dev", column: "inProgress" }],
+      sessionActivity: {
+        "sess-apr": {
+          sessionId: "sess-apr",
+          roleId: "worker.dev",
+          ticketId: "T-0001",
+          turnState: "awaiting_approval",
+          lastTool: { name: "wb_python", summary: "完成 wb_python", ok: true },
+        },
+        "sess-long": {
+          sessionId: "sess-long",
+          roleId: "qa.blackbox",
+          turnState: "running",
+          activeTool: { name: "present", summary: "完成 present", startedAt: new Date(Date.now() - 180000).toISOString() },
+        },
+        "sess-done": {
+          sessionId: "sess-done",
+          roleId: "worker.research",
+          turnState: "idle",
+          lastTool: { name: "present", summary: "完成 present", ok: true },
+        },
+      },
+    });
+    internals.openPanel("activity-stream", { pinned: true });
+    const starTree = tree();
+    const tkApr = find(starTree, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
+    expect(textOf(tkApr)).toContain("⏳ 等待人工确认");
+    expect(textOf(tkApr)).not.toContain("✓ 运行分析");
+    expect(textOf(find(starTree, (n) => n.props?.["data-starmap-recycle-bar"] === "true"))).toContain("⏱️");
+    expect(textOf(starTree)).toContain("多角色协作星图");
+
+    // Deduplicated lastTool pill on Role Chat
+    internals.openRoleChat({ target: "@worker.research", roleKey: "worker.research" });
+    const rcPill = find(tree(), (n) => n.props?.["data-telemetry-pill"] === "last");
+    expect(textOf(rcPill)).toBe("✓ 呈递页面");
+    internals.closeRoleChat();
+
+    // 5. companion.brain 8th Star-Map node (wide & dock heights respected even with tickets present)
+    const cbState = {
+      roles: [
+        { id: "worker.dev", name: "开发执行", category: "worker" },
+        { id: "companion.brain", name: "随身主脑", category: "coordinator", icon: "📱", color: "#0ea5e9" },
+      ],
+      tickets: [{ ticketId: "T-0001", title: "开发任务", roleId: "worker.dev", column: "inProgress" }],
+      events: [],
+      blueprint: { nodes: [] },
+      previews: { versions: [] },
+      mobileCompanion: { lanListening: true, mobileDevice: { online: true, deviceName: "ShellMind" } },
+    };
+    const cbWide = internals.buildFleetModel(cbState, { w: 1200, h: 760 }) as { ch: number; nodes: Array<{ id: string; chatTarget?: string }> };
+    const cbDock = internals.buildFleetModel(cbState, { w: 388, h: 540 }) as { ch: number; nodes: Array<{ id: string }> };
+    expect(cbWide.ch).toBeLessThanOrEqual(280);
+    expect(cbDock.ch).toBeLessThanOrEqual(270);
+    expect(cbWide.nodes.find((n) => n.id === "companion.brain")?.chatTarget).toBe("@companion.brain");
+    expect(cbDock.nodes.some((n) => n.id === "companion.brain")).toBe(true);
+
+    // 6. Drawer auto-closes on settings button + distinct redock icon + dock-bar wrap + opaque drawer
+    internals.store.set({ drawerOpen: true });
+    const settingsBtn = find(tree(), (n) => n.props?.["data-dsh-drawer-action"] === "settings")!;
+    (settingsBtn.props!.onClick as () => void)();
+    expect(internals.store.get().drawerOpen).toBe(false);
+    expect(source).toContain(".wb-drawer{");
+    expect(source).toContain("background:#ffffff;");
+    expect(source).toContain("flex-wrap:wrap");
+    internals.undockPanel("task-board");
+    expect(textOf(find(tree(), (n) => n.props?.["data-dsh-redock"] === "task-board"))).toBe("◨");
+
+    // 7. Companion empty discover clears 127.0.0.1:18953 + humanizeCompanionError + invalid model warning
+    internals.store.set({
+      mobileCompanion: { lanListening: true, outbound: { active: false } },
+      companionHostDraft: "127.0.0.1:18953",
+    });
+    internals.openPanel("remote-commander", { pinned: true });
+    (find(tree(), (n) => n.props?.["data-companion-discover"] === "true")!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(internals.store.get().companionHostDraft).toBe("");
+    expect(internals.humanizeCompanionError("connect ECONNREFUSED 127.0.0.1:8953")).toContain("手机伴侣");
+    expect(internals.humanizeCompanionError("connect ECONNREFUSED 192.168.1.2:8953")).toContain("防火墙");
+
+    internals.store.set({
+      roleModels: { "worker.dev": "openai::gpt-old" },
+      roles: [{ id: "worker.research", name: "科研", category: "worker", builtin: true, model: { provider: "p", model: "bad-m" } }],
+      availableModelGroups: [{ provider: "p", providerName: "P", models: [{ id: "bad-m", name: "Bad M" }] }],
+      unavailableModels: { "worker.research": true },
+    });
+    internals.openPanel("workbench.settings", { pinned: true });
+    const devSel = find(tree(), (n) => n.type === "select" && n.props?.["data-role-model"] === "worker.dev")!;
+    expect(textOf(devSel)).toContain("⚠ openai / gpt-old（未检出/已失效）");
+    const resSel = find(tree(), (n) => n.type === "select" && n.props?.["data-role-model"] === "worker.research")!;
+    expect(textOf(resSel)).toContain("⚠ Bad M (bad-m)（未检出/已失效）");
+
+    // 8. switchHostSession backoff retry: throws initially -> refreshes sessions -> succeeds on tick -> focuses composer
+    let refreshCount = 0;
+    let sessionReady = false;
+    let openedSid = "";
+    internals.setHostContext({
+      get: (k: string) => {
+        if (k === "uiWorkspace") {
+          return {
+            openSession: (sid: string) => {
+              if (!sessionReady) throw new Error("unknown session");
+              openedSid = sid;
+            },
+          };
+        }
+        if (k === "sessions") {
+          return {
+            refresh: () => {
+              refreshCount += 1;
+              if (refreshCount >= 2) sessionReady = true;
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    timeouts.length = 0;
+    expect(internals.switchHostSession("sess-new-99")).toBe(false);
+    expect(refreshCount).toBe(1);
+    expect(timeouts[0]?.ms).toBe(80);
+    timeouts[0].fn();
+    expect(refreshCount).toBe(2);
+    expect(timeouts[1]?.ms).toBe(220);
+    timeouts[1].fn();
+    expect(openedSid).toBe("sess-new-99");
+    expect(focusedInput).toBe(true);
+
+    // 9. Web-mode directory picker wraps uiWorkspace.pickDirectory & window.fetch("/api/directoryPicker/pick")
+    const dirResult = await loadOverlay({
+      dom: { querySelector: () => null, querySelectorAll: () => [] },
+      fetchImpl: async (url) => {
+        if (url.includes("/fs-dirs")) {
+          return {
+            ok: true,
+            json: async () => ({ ok: true, path: "/ws/selected", parentPath: "/ws", dirs: [{ name: "sub", path: "/ws/selected/sub" }] }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+    });
+    const dirMod = dirResult.registration.factory(() => ({
+      createElement: (t: unknown, p?: Record<string, unknown>, ...c: unknown[]) => ({ type: t, props: p || {}, children: c }),
+      useState: <T,>(v: T) => [v, vi.fn()] as const,
+      useEffect: () => undefined,
+    }));
+    const dirInternals = dirMod.__internals as unknown as Internals;
+    expect(dirInternals.isWebDirPickerMode()).toBe(true);
+    // Test with a lightweight body & fetch in sandbox
+    const wObj = dirResult.windowObj as Record<string, unknown>;
+    const origDoc = {
+      body: {
+        appendChild: (n: Record<string, unknown>) => { bodyChildren.push(n); n.parentNode = origDoc.body; },
+        removeChild: (n: Record<string, unknown>) => { const i = bodyChildren.indexOf(n); if (i >= 0) bodyChildren.splice(i, 1); },
+      },
+      createElement: makeDomNode,
+    };
+    let capturedPickerReg: Registration | undefined;
+    const origFetchCalls: string[] = [];
+    const pickWin: Record<string, unknown> = {
+      ...wObj,
+      fetch: async (u: string) => {
+        origFetchCalls.push(u);
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+      __ModuleLoader__: { load: (r: Registration) => { capturedPickerReg = r; } },
+    };
+    runInNewContext(dirResult.source, {
+      window: pickWin,
+      document: origDoc,
+      navigator: { userAgent: "Mozilla/5.0 Chrome/120.0" },
+      fetch: async (url: string) => {
+        if (url.includes("/fs-dirs")) {
+          return { ok: true, json: async () => ({ ok: true, path: "/ws/chosen", parentPath: "/ws", dirs: [] }) };
+        }
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+      console,
+      Date,
+      setTimeout,
+      clearTimeout,
+    });
+    const pickMod = capturedPickerReg!.factory(() => ({
+      createElement: (t: unknown, p?: Record<string, unknown>, ...c: unknown[]) => ({ type: t, props: p || {}, children: c }),
+      useState: <T,>(v: T) => [v, vi.fn()] as const,
+      useEffect: () => undefined,
+    }));
+    const pickWs = { pickDirectory: async () => "/native-ignored" };
+    (pickMod.apply as (c: Record<string, unknown>) => void)({
+      slots: { register: (_m: unknown, c: unknown) => c, inject: (_s: string, f: () => unknown) => f() },
+      get: (k: string) => (k === "uiWorkspace" ? pickWs : undefined),
+    });
+    const pickPromise = (pickWin.fetch as (u: string) => Promise<{ json: () => Promise<{ ok: boolean; value: string | null }> }>)("/api/directoryPicker/pick");
+    await new Promise((r) => setTimeout(r, 10));
+    const confirmBtn = createdNodes.find((n) => (n.getAttribute as (k: string) => string | null)("data-dir-picker-confirm") === "true");
+    expect(confirmBtn).toBeDefined();
+    (confirmBtn!.onclick as () => void)();
+    const pickedJson = await (await pickPromise).json();
+    expect(pickedJson).toEqual({ ok: true, value: "/ws/chosen" });
+    expect(origFetchCalls).toEqual([]);
   });
 });

@@ -208,7 +208,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
 export const blueprintBoardPart: PartDefinition = {
   id: "blueprint-board",
   name: "蓝图与工单看板",
-  summary: "总纲红线/多级分节/原地批注与悬浮草稿蓝图、原型版本、四目录看板（wb_plan/wb_ticket/wb_submit）与实时干预。",
+  summary: "活蓝图与任务看板核心：支持总纲红线、多级章节、原型沙盘版本对照、草稿收纳、工单派发与施工中实时纠偏。",
   requires: [],
   provides: ["tool:wb_plan", "tool:wb_ticket", "tool:wb_submit", "blueprint:confirmed", "tickets:board"],
   standalone: true,

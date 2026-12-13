@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWorkbenchDir, type TimelineReaderWriter } from "../../core/contracts.ts";
+import { listPendingMobileApprovals } from "../../core/remote-approval.ts";
 import { emitAndDeliverWake, type WakeContext } from "./coordinator-wake.ts";
 import type { SessionStateStore } from "./state.ts";
 import { locateTicketDir, readTicketMetaRecord } from "./tickets.ts";
@@ -23,7 +24,7 @@ export interface TurnReceiptContext {
   save: () => string | undefined;
   wakeContext: () => WakeContext;
   emit?: (event: string, payload: unknown) => void;
-  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
+  getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "awaiting_approval" | "unknown";
   hasActiveTool?: (sessionId: string) => boolean;
 }
 
@@ -89,7 +90,9 @@ export async function checkWorkerUnsubmittedIdle(
 
   if ((input.inFlightSends ?? 0) > 0) return false;
   if (ctx.hasActiveTool?.(sessionId)) return false;
-  if (ctx.getHostSessionTurnState?.(sessionId) === "running") return false;
+  const hostTurn = ctx.getHostSessionTurnState?.(sessionId);
+  if (hostTurn === "running" || hostTurn === "awaiting_approval") return false;
+  if (listPendingMobileApprovals().some((item) => item.sessionId === sessionId)) return false;
 
   const ticketId = str(input.ticketId) || str(binding.activeTicketId);
   if (!ticketId) return false;

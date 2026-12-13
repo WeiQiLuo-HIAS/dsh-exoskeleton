@@ -4,6 +4,7 @@ import type {
   AgentRuntimeDriver,
   KernelRuntime,
   PartDefinition,
+  PendingApprovalActivity,
   RegisteredRoute,
   RoleProvider,
   SessionLiveActivity,
@@ -34,7 +35,12 @@ import { hostReloaderPart } from "../parts/host-reloader/index.ts";
 import { remoteCommanderPart } from "../parts/remote-commander/index.ts";
 import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from "./pulse-hooks.ts";
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
-import { setMobileApprovalEmitter } from "./remote-approval.ts";
+import {
+  createMobileApprovalRequest,
+  listPendingMobileApprovals,
+  resolveMobileApproval,
+  setMobileApprovalEmitter,
+} from "./remote-approval.ts";
 import { readClientBundle, readClientBundleHash } from "./client-bundle.ts";
 import { SessionActivityTracker, type SessionBindingLike } from "./session-activity.ts";
 
@@ -157,6 +163,9 @@ export interface WorkbenchKernel extends KernelRuntime {
   ) => SessionLiveActivity | null;
   refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
+  createMobileApprovalRequest?: typeof createMobileApprovalRequest;
+  resolveMobileApproval?: typeof resolveMobileApproval;
+  listPendingMobileApprovals?: typeof listPendingMobileApprovals;
 }
 
 export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKernel> {
@@ -180,12 +189,20 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
   const roleModels = config.roleModels;
   if (roleModels && typeof roleModels === "object" && !Array.isArray(roleModels)) {
     for (const role of chassis.getRoles()) {
-      const override = (roleModels as Record<string, unknown>)[role.id];
-      if (override && typeof override === "object" && typeof (override as { model?: unknown }).model === "string") {
-        const m = override as NonNullable<RoleProvider["runtime"]["model"]>;
-        if (m.model.trim()) {
-          chassis.registerRole({ ...role, runtime: { ...role.runtime, model: { ...m, model: m.model.trim() } } });
-        }
+      const rawOverride = (roleModels as Record<string, unknown>)[role.id];
+      let normalized: NonNullable<RoleProvider["runtime"]["model"]> | undefined;
+      if (typeof rawOverride === "string" && rawOverride.trim()) {
+        const raw = rawOverride.trim();
+        const slash = raw.indexOf("/");
+        normalized = slash > 0 && slash < raw.length - 1
+          ? { provider: raw.slice(0, slash).trim(), model: raw.slice(slash + 1).trim() }
+          : { model: raw };
+      } else if (rawOverride && typeof rawOverride === "object" && typeof (rawOverride as { model?: unknown }).model === "string") {
+        const m = rawOverride as NonNullable<RoleProvider["runtime"]["model"]>;
+        if (m.model.trim()) normalized = { ...m, model: m.model.trim() };
+      }
+      if (normalized?.model) {
+        chassis.registerRole({ ...role, runtime: { ...role.runtime, model: normalized } });
       }
     }
   }
@@ -296,12 +313,28 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     const rec = payload as Record<string, unknown>;
     const sid = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
     if (!sid) return;
-    const turnState = rec.turnState === "running" || rec.turnState === "idle_unsubmitted" ? rec.turnState : "idle";
+    const turnState =
+      rec.turnState === "running" || rec.turnState === "idle_unsubmitted" || rec.turnState === "awaiting_approval"
+        ? rec.turnState
+        : "idle";
+    const paRaw = rec.pendingApproval && typeof rec.pendingApproval === "object"
+      ? (rec.pendingApproval as Record<string, unknown>)
+      : null;
+    const pendingApproval: PendingApprovalActivity | undefined =
+      turnState === "awaiting_approval" && paRaw && typeof paRaw.approvalId === "string"
+        ? {
+            approvalId: paRaw.approvalId,
+            toolName: typeof paRaw.toolName === "string" ? paRaw.toolName : "",
+            reason: typeof paRaw.reason === "string" ? paRaw.reason : "",
+            startedAt: typeof paRaw.startedAt === "string" ? paRaw.startedAt : new Date().toISOString(),
+          }
+        : undefined;
     const updated = activityTracker.onTurnEvent({
       sessionId: sid,
       roleId: typeof rec.roleId === "string" ? rec.roleId : undefined,
       ticketId: typeof rec.ticketId === "string" ? rec.ticketId : undefined,
       turnState,
+      ...(pendingApproval ? { pendingApproval } : {}),
       at: typeof rec.at === "string" ? rec.at : undefined,
     });
     if (updated) {
@@ -363,6 +396,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       roleToolGrants: chassis.getRoleToolGrants?.() ?? [],
       sessions: orchestrator ? orchestrator.snapshot().sessions : {},
       sessionActivity: getLiveActivity(contributed),
+      pendingApprovals: listPendingMobileApprovals(opts.workspaceDir),
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
       timelineTail: chassis.timeline.readAll().slice(-40),
     };
@@ -555,5 +589,8 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       return hub?.refreshModels ? hub.refreshModels(profileId) : {};
     },
     seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),
+    createMobileApprovalRequest,
+    resolveMobileApproval,
+    listPendingMobileApprovals,
   };
 }

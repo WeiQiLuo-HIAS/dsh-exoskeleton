@@ -34,12 +34,26 @@ function focusCoordinatorInput() {
   return false;
 }
 
-/** Try the host surfaces that can activate a built-in session, in decreasing specificity. */
-function switchHostSession(sessionId) {
+var switchSessionRetryTimer = null;
+function clearSwitchSessionRetry() {
+  if (switchSessionRetryTimer !== null) {
+    try { clearTimeout(switchSessionRetryTimer); } catch (e) {}
+    switchSessionRetryTimer = null;
+  }
+}
+
+function trySwitchHostSessionNow(sessionId) {
   if (!hostCtx || typeof hostCtx.get !== "function" || !sessionId) return false;
-  var candidates = [];
-  try { candidates.push(hostCtx.get("uiWorkspace")); } catch (e) {}
-  try { candidates.push(hostCtx.get("sessions")); } catch (e) {}
+  var uiWs = null;
+  var sessionsSvc = null;
+  try { uiWs = hostCtx.get("uiWorkspace"); } catch (e) {}
+  try { sessionsSvc = hostCtx.get("sessions"); } catch (e) {}
+  if (uiWs && typeof uiWs.openSession === "function") {
+    try {
+      if (uiWs.openSession(sessionId) !== false) return true;
+    } catch (e) {}
+  }
+  var candidates = [uiWs, sessionsSvc];
   var setters = ["setActiveSession", "selectSession", "openSession", "open"];
   for (var i = 0; i < candidates.length; i += 1) {
     var target = candidates[i];
@@ -47,10 +61,44 @@ function switchHostSession(sessionId) {
     for (var j = 0; j < setters.length; j += 1) {
       var fn = target[setters[j]];
       if (typeof fn === "function") {
-        try { fn.call(target, sessionId); return true; } catch (e) {}
+        try {
+          if (fn.call(target, sessionId) !== false) return true;
+        } catch (e) {}
       }
     }
   }
+  return false;
+}
+
+/** Try the host surfaces that can activate a built-in session, refreshing & retrying with backoff if unknown yet. */
+function switchHostSession(sessionId) {
+  clearSwitchSessionRetry();
+  if (!hostCtx || typeof hostCtx.get !== "function" || !sessionId) return false;
+  if (trySwitchHostSessionNow(sessionId)) {
+    focusCoordinatorInput();
+    return true;
+  }
+  var sessionsSvc = null;
+  try { sessionsSvc = hostCtx.get("sessions"); } catch (e) {}
+  if (sessionsSvc && typeof sessionsSvc.refresh === "function") {
+    try { sessionsSvc.refresh(); } catch (e) {}
+  }
+  var ticks = [80, 220, 500, 1000];
+  var attempt = function (idx) {
+    if (idx >= ticks.length || typeof setTimeout !== "function") return;
+    switchSessionRetryTimer = setTimeout(function () {
+      switchSessionRetryTimer = null;
+      if (trySwitchHostSessionNow(sessionId)) {
+        focusCoordinatorInput();
+        return;
+      }
+      var s = null;
+      try { s = hostCtx && typeof hostCtx.get === "function" ? hostCtx.get("sessions") : null; } catch (e) {}
+      if (s && typeof s.refresh === "function") { try { s.refresh(); } catch (e) {} }
+      attempt(idx + 1);
+    }, ticks[idx]);
+  };
+  attempt(0);
   return false;
 }
 

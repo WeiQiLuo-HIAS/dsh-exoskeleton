@@ -61,7 +61,7 @@
   }
   .dsh-main {
     background: #fff; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-    position: relative;
+    position: relative; transition: padding-right .18s ease;
   }
   .chat-scroll {
     flex: 1; overflow-y: auto; padding: 24px 36px 96px;
@@ -141,6 +141,7 @@
       <div class="dsh-logo">外</div>
       <span>DeepSeek Harness · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
+      <span class="dsh-badge hide-in-shot">v0.3.1</span>
     </div>
     <div class="dsh-top-actions">
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-split" data-active="true">双栏协作</button>
@@ -151,23 +152,23 @@
       <button type="button" class="demo-btn hide-in-shot" id="btn-run-demo">✨ 演练流转</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
       <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
-      <span class="hide-until-shot" style="display:none;color:#646a73;font-size:12px;font-weight:400;">主控 Gemini 4 Neon · 施工 DeepSeek Flash</span>
+      <span class="hide-until-shot" style="display:none;color:#646a73;font-size:12px;font-weight:400;">主控 claude-sonnet-4-6 · 施工 deepseek-chat</span>
     </div>
   </div>
   <div class="dsh-side">
     <div>
       <div class="side-title">工作区</div>
-      <div class="side-item active">• open-cli-toolkit</div>
-      <div class="side-item">• lab-data-pipeline</div>
+      <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
+      <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
       <div style="margin-top:14px;font-size:11px;color:#94a3b8;line-height:1.5;">
         提示：右侧停靠坞支持切标签、上下双栏（⊟）、贴边收起（⇥）、拖出浮窗及全屏星图（⤢）。
       </div>
     </div>
     <div class="side-foot">
       <div>角色分工：</div>
-      <div>• 主控：外部强模型</div>
-      <div>• 施工：DeepSeek Flash</div>
-      <div>• 验收：黑盒 QA</div>
+      <div>• 主控：claude-sonnet-4-6</div>
+      <div>• 施工：deepseek-chat</div>
+      <div>• 验收：gemini-2.5-pro</div>
     </div>
   </div>
   <div class="dsh-main">
@@ -266,31 +267,41 @@
   }
 
   var nowIso = new Date().toISOString();
+  var sandboxV1Url = new URL("./sandbox-v1.html", window.location.href).href;
+  var remoteUiUrl = new URL("./remote-ui.html", window.location.href).href;
+  var remoteGuideUrl = new URL("./remote-guide.html", window.location.href).href;
+  var lanRemoteUiUrl = "http://192.168.1.100:8952/api/workbench-v2/remote/ui";
+  var coordSeq = 1;
+  var activeWorkspaceId = "open-cli-toolkit";
+
   var mockState = {
     workspaceDir: "<workspace>/open-cli-toolkit",
     coordinatorOnline: true,
     coordinatorSessionId: "demo-coord-01",
     roleModels: {
-      coordinator: { provider: "external-agy", model: "gemini-4-neon-xhigh" },
-      "worker.dev": { provider: "deepseek-account", model: "deepseek-flash" },
-      "worker.research": { provider: "deepseek-account", model: "deepseek-flash" },
-      "qa.blackbox": { provider: "external-agy", model: "gemini-4-carbon-high" }
+      coordinator: { provider: "external-acp", model: "claude-sonnet-4-6" },
+      "worker.dev": { provider: "deepseek-account", model: "deepseek-chat" },
+      "worker.research": { provider: "deepseek-account", model: "deepseek-reasoner" },
+      "qa.blackbox": { provider: "external-acp", model: "gemini-2.5-pro" },
+      "companion.brain": { provider: "deepseek-account", model: "deepseek-chat" }
     },
     availableModelGroups: [
       {
-        provider: "external-agy",
-        label: "外部强模型 (ACP)",
+        provider: "deepseek-account",
+        providerName: "DeepSeek 官方账号",
+        label: "DeepSeek 官方账号",
         models: [
-          { id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
-          { id: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" }
+          { id: "deepseek-chat", name: "DeepSeek Chat" },
+          { id: "deepseek-reasoner", name: "DeepSeek Reasoner" }
         ]
       },
       {
-        provider: "deepseek-account",
-        label: "DeepSeek 账号",
+        provider: "external-acp",
+        providerName: "外部助手 (ACP)",
+        label: "外部助手 (ACP)",
         models: [
-          { id: "deepseek-flash", name: "DeepSeek-V4.1-Flash" },
-          { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro" }
+          { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+          { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }
         ]
       }
     ],
@@ -298,7 +309,8 @@
       { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff", builtin: true },
       { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff", builtin: true },
       { id: "worker.research", name: "科研分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
-      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true }
+      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true },
+      { id: "companion.brain", name: "随身主脑", category: "chat", icon: "📱", color: "#a855f7", skipQa: true, builtin: false }
     ],
     blueprint: {
       version: 2,
@@ -318,7 +330,7 @@
     previews: {
       currentVersionId: "v1",
       approvedVersionId: null,
-      versions: [{ versionId: "v1", filePath: "sandbox/report-v1.html", label: "报表导出沙盘 v1" }]
+      versions: [{ versionId: "v1", filePath: "docs/demo/sandbox-v1.html", url: sandboxV1Url, label: "报表导出沙盘 v1" }]
     },
     offpeak: {
       mode: "new-only",
@@ -417,11 +429,81 @@
       recentDeliveries: [],
       feishuActiveBots: [],
       commandEndpoint: "/api/workbench-v2/remote/command",
-      mobileUiUrl: "/api/workbench-v2/remote/ui",
-      guideEndpoint: "/api/workbench-v2/remote/guide",
+      mobileUiUrl: remoteUiUrl,
+      lanMobileUiUrl: lanRemoteUiUrl,
+      guideEndpoint: remoteGuideUrl,
       globalPartsDir: "~/.dsh/workbench-v2/parts",
       quickExamples: ["进度", "1", "暂停"],
       updatedAt: nowIso
+    }
+  };
+
+  var workspacePresets = {
+    "open-cli-toolkit": {
+      workspaceDir: "<workspace>/open-cli-toolkit",
+      blueprint: JSON.parse(JSON.stringify(mockState.blueprint)),
+      tickets: JSON.parse(JSON.stringify(mockState.tickets)),
+      timelineTail: JSON.parse(JSON.stringify(mockState.timelineTail)),
+      sessionActivity: JSON.parse(JSON.stringify(mockState.sessionActivity)),
+      chatHtml: '<div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>'
+        + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>'
+        + '已将需求拆解成 3 个章节并锁定活蓝图；程序已从蓝图零转述装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工。'
+        + '<div class="msg-step">点击右侧看板任意工单卡片、编队星图任意角色节点或桌面上的战术光标「💬 对话」胶囊，即可直接打开<b>双向对话气泡窗</b>与主控 / Worker / 黑盒 QA 实时沟通。</div></div>',
+      cursorTicketId: "T-0001",
+      cursorNodeId: "sec-1"
+    },
+    "lab-data-pipeline": {
+      workspaceDir: "<workspace>/lab-data-pipeline",
+      blueprint: {
+        version: 3,
+        updatedAt: nowIso,
+        title: "lab-data-pipeline · 实验数据清洗与峰谷管道",
+        overview: "结合 ShellMind 手机手写笔记拍照回传与 ChemSmith 当量核算脚本，自动清洗质谱/色谱数据并出图。",
+        principles: ["保留原始实验数据只读副本", "ChemSmith 当量与峰面积自动校验", "夜间谷价时段批量跑重算"],
+        nodes: [
+          { id: "lab-1", title: "2.1 · 原始仪器数据清洗", form: "Python ETL 管道", scenario: "读取多批色谱 CSV 去噪", capability: "缺失基线自动标注", summary: "流式清洗仪器原始 CSV 并保留异常峰值索引，杜绝静默丢行。" },
+          { id: "lab-2", title: "2.2 · ChemSmith 当量核算", form: "当量与反应式脚本", scenario: "核对反应投料比与产率", capability: "自动生成论文级趋势图", summary: "调用 ChemSmith 核算反应物当量并导出高分辨率实验对照图。" },
+          { id: "lab-3", title: "2.3 · 黑盒复现与归档", form: "独立验收清单", scenario: "盲跑对照数据集", capability: "误差小于 0.2% 才合入", summary: "黑盒 QA 用盲测数据校验清洗管道并生成归档报告。" }
+        ],
+        scratchpad: [
+          { id: "d-lab-1", topic: "lab-2", summary: "ShellMind 手机实拍笔记：第 3 组催化剂摩尔比需按 1.05 eq 复算", recordedAt: nowIso }
+        ]
+      },
+      tickets: {
+        columns: {
+          backlog: [{ ticketId: "T-0104", nodeId: "lab-2", title: "夜间谷价重跑 12 组全量溶剂对照", roleId: "worker.research", column: "backlog" }],
+          inProgress: [{ ticketId: "T-0101", nodeId: "lab-1", title: "编写色谱原始 CSV 去噪与基线对齐器", roleId: "worker.dev", column: "inProgress" }],
+          inReview: [{ ticketId: "T-0102", nodeId: "lab-2", title: "ChemSmith 当量核算与对照图输出", roleId: "worker.research", column: "inReview" }],
+          done: [{ ticketId: "T-0103", nodeId: "lab-3", title: "盲测样品误差率与归档格式黑盒验收", roleId: "qa.blackbox", column: "done" }]
+        },
+        nodeProgress: {
+          "lab-1": { done: 0, total: 1 },
+          "lab-2": { done: 0, total: 2 },
+          "lab-3": { done: 1, total: 1 }
+        }
+      },
+      timelineTail: [
+        { id: "tl-lab-1", seq: 1, kind: "ticket.dispatched", actor: "coordinator", summary: "已切换至 lab-data-pipeline 并派发 T-0101", recordedAt: nowIso },
+        { id: "tl-lab-2", seq: 2, kind: "sync", topic: "dialogue.chat", actor: "coordinator", to: "@T-0101", summary: "请先完成仪器 CSV 基线对齐，保留原始只读副本并同步字段给 @T-0102。", data: { ticketId: "T-0101", roleId: "coordinator" }, recordedAt: nowIso },
+        { id: "tl-lab-3", seq: 3, kind: "sync", topic: "schema-sync", actor: "worker.research", to: "@coordinator", summary: "已完成第 3 组 ChemSmith 当量复算，等待谷价窗口跑 12 组全量回归。", data: { ticketId: "T-0102", roleId: "worker.research" }, recordedAt: nowIso },
+        { id: "tl-lab-4", seq: 4, kind: "qa.reviewed", actor: "qa.blackbox", summary: "T-0103 盲测误差 < 0.18%，已合入主分支", recordedAt: nowIso }
+      ],
+      sessionActivity: {
+        "demo-lab-1": {
+          sessionId: "demo-lab-1",
+          roleId: "worker.dev",
+          ticketId: "T-0101",
+          activeTool: { name: "wb_python", summary: "色谱基线去噪测试", startedAt: new Date(Date.now() - 12000).toISOString() },
+          turnState: "running",
+          updatedAt: nowIso
+        }
+      },
+      chatHtml: '<div class="msg-user">把实验室昨天用 ShellMind 拍的色谱笔记导入 `lab-data-pipeline`，接入 ChemSmith 核算当量并生成对照报告。</div>'
+        + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · lab-data-pipeline 工作区</div>'
+        + '已识别实拍记录中的 3 组对照参数并更新蓝图：T-0101 正在隔离区清洗原始数据，T-0102 已提交 ChemSmith 当量图待黑盒 QA 验真，夜间谷价池已排队 1 项全量回归。'
+        + '<div class="msg-step">点击左侧工作区列表可随时在 <b>open-cli-toolkit</b> 与 <b>lab-data-pipeline</b> 之间切换，右侧蓝图、看板与对话实时同步。</div></div>',
+      cursorTicketId: "T-0101",
+      cursorNodeId: "lab-1"
     }
   };
 
@@ -453,6 +535,34 @@
       reviewMd: "（外勤轻骑单，免 QA 环节直接结单）",
       liveFeed: [{ at: nowIso, tool: "wb_mobile", summary: "正在整理跨端移动伴侣采集结果", phase: "execution" }],
       timeline: [{ id: "t4", recordedAt: nowIso, actor: "worker.errand", summary: "派发外勤轻骑工单 T-0004" }]
+    },
+    "T-0101": {
+      ticketMd: "# T-0101 · 编写色谱原始 CSV 去噪与基线对齐器\n\n- 归属章节：2.1 原始仪器数据清洗\n- 分配角色：worker.dev（隔离 Git Worktree）",
+      usageGuideMd: "## 清洗校验\n\n- 保留只读原始文件副本，异常峰自动记录行号。",
+      reviewMd: "（执行代理施工中，尚未送交黑盒 QA）",
+      liveFeed: [{ at: nowIso, tool: "wb_python", summary: "正在跑色谱基线平滑与去噪测试", phase: "execution" }],
+      timeline: [{ id: "tl1", recordedAt: nowIso, actor: "coordinator", summary: "派发工单 T-0101" }]
+    },
+    "T-0102": {
+      ticketMd: "# T-0102 · ChemSmith 当量核算与对照图输出\n\n- 归属章节：2.2 ChemSmith 当量核算\n- 分配角色：worker.research（常驻 Python）",
+      usageGuideMd: "## 使用说明\n\n已结合 ShellMind 手写照片参数完成 1.05 eq 复算并生成高分辨率对照图。",
+      reviewMd: "黑盒 QA 正在盲测校验误差率…",
+      liveFeed: [{ at: nowIso, tool: "wb_submit", summary: "已提交 ChemSmith 当量图等待验收", phase: "review" }],
+      timeline: [{ id: "tl2", recordedAt: nowIso, actor: "worker.research", summary: "提交 T-0102 至黑盒 QA" }]
+    },
+    "T-0103": {
+      ticketMd: "# T-0103 · 盲测样品误差率与归档格式黑盒验收\n\n- 归属章节：2.3 黑盒复现与归档\n- 状态：已完成并合入主分支",
+      usageGuideMd: "## 验收记录\n\n- 盲测样品误差 < 0.18%，归档报告字段完整。",
+      reviewMd: "## 黑盒验收报告 · PASS\n\n- 已实测多组实验对照数据集，结果可复现。",
+      liveFeed: [],
+      timeline: [{ id: "tl3", recordedAt: nowIso, actor: "qa.blackbox", summary: "黑盒验收通过，安全合入 main" }]
+    },
+    "T-0104": {
+      ticketMd: "# T-0104 · 夜间谷价重跑 12 组全量溶剂对照\n\n- 归属章节：2.2 ChemSmith 当量核算\n- 状态：夜间谷价排队中（可点 ⚡ 急单立即放行）",
+      usageGuideMd: "## 说明\n\n将在 00:30-08:30 谷价时段自动执行。",
+      reviewMd: "（排队等待谷价开闸）",
+      liveFeed: [],
+      timeline: [{ id: "tl4", recordedAt: nowIso, actor: "coordinator", summary: "入队等待谷价窗口" }]
     }
   };
 
@@ -473,6 +583,55 @@
       try { body = JSON.parse(opts.body); } catch (e) {}
     }
     if (u.indexOf("/api/workbench-v2/state") >= 0) return okJson(mockState);
+    if (u.indexOf("/api/workbench-v2/bind") >= 0) {
+      coordSeq += 1;
+      var newCoordId = "demo-coord-" + (coordSeq < 10 ? "0" + coordSeq : String(coordSeq));
+      mockState.coordinatorSessionId = newCoordId;
+      mockState.coordinatorOnline = true;
+      var chatBoxEl = document.getElementById("chat-box");
+      var chatScrollEl = document.getElementById("chat-scroll");
+      if (chatBoxEl) {
+        var reincDiv = document.createElement("div");
+        reincDiv.className = "msg-ai";
+        reincDiv.innerHTML = "<div class='msg-ai-head'>♻️ 主控已转生 · 新会话 " + newCoordId + "</div>"
+          + "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新至零包袱状态，继续发话即可无缝接力。";
+        chatBoxEl.appendChild(reincDiv);
+        if (chatScrollEl) chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
+      }
+      mockState.timelineTail.push({
+        id: "tl-reinc-" + Date.now(), seq: mockState.timelineTail.length + 10, kind: "sync", topic: "coordinator.reincarnated",
+        actor: "coordinator", to: "human", summary: "♻️ 主控已转生为全新干净会话 " + newCoordId + "，已继承全部蓝图与工单。",
+        data: { sessionId: newCoordId, roleId: "coordinator", isReply: true }, recordedAt: new Date().toISOString()
+      });
+      return okJson({ ok: true, sessionId: newCoordId, workspaceDir: mockState.workspaceDir });
+    }
+    if (u.indexOf("/api/workbench-v2/jump-coordinator") >= 0) {
+      return okJson({ ok: true, mode: "internal", coordinatorSessionId: mockState.coordinatorSessionId, activated: true });
+    }
+    if (u.indexOf("/api/workbench-v2/refresh-models") >= 0) {
+      return okJson({ ok: true, counts: { "deepseek-account": 2, "external-acp": 2 } });
+    }
+    if (u.indexOf("/api/workbench-v2/manual") >= 0) {
+      var manualSections = [
+        { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "平时聊天几乎隐形，需要做大工程时在右侧同屏展开沙盘、蓝图与任务看板。", steps: ["点击右下角胶囊打开或收起各工作台面板。", "小事直接发一句话，大工程先看沙盘拍板再并行拆单。"] },
+        { id: "blueprint-sandbox", title: "同源沙盘与活蓝图", summary: "先看可交互效果再定稿，蓝图锁定后自动派给隔离工位并行开发。", steps: ["在「原型沙盘」里预览结果，点「✓ 拍板定稿」或「↩ 提意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 实时对话。"] },
+        { id: "offpeak", title: "夜间谷价错峰与急单插队", summary: "自动把批量重活排队到夜间半价时段，急事随时点「⚡ 急单」放行。", steps: ["在设置页或顶栏切换「🌙 谷价: 开闸」，强模型主控与 QA 白天照常工作。"] },
+        { id: "mobile-remote", title: "手机扫码遥控与 ShellMind 联动", summary: "同一 Wi-Fi 或 Tailscale 下用手机扫二维码即可远程看进度、审批或发实拍图入沙盘。", steps: ["打开「📱 手机遥控」扫描局域网二维码，无需装 App 即可遥控。", "搭配 ShellMind 可把手机照片直接投进电脑沙盘。"] },
+        { id: "reincarnate", title: "主控转生零失忆接力", summary: "聊太久变慢时点「♻️ 主控转生」，立刻换上全新干净的主控窗口。", steps: ["蓝图、草稿与看板真值均保存在工作区磁盘中，转生后自动接管。"] }
+      ];
+      return okJson({
+        ok: true,
+        workspaceDir: mockState.workspaceDir,
+        apiBase: "/api/workbench-v2",
+        wakePrompt: "用 dsh-workbench 接管当前项目并开启后台监听",
+        sections: manualSections,
+        tools: ["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_review", "wb_remote"],
+        roles: mockState.roles.map(function (r) { return r.id; }),
+        panels: mockState.panels.map(function (p) { return p.title; }),
+        markdown: "# DSH 外骨骼工作台 · 简明活说明书\n\n- 当前工作区：" + mockState.workspaceDir + "\n- 核心流程：先看沙盘拍板 → 蓝图拆单并行开发 → 黑盒 QA 验货合入。\n- 手机遥控：打开「📱 手机遥控」扫码即可查看进度、一键放行或发送急单。",
+        generatedAt: new Date().toISOString()
+      });
+    }
     if (u.indexOf("/api/workbench-v2/parts/toggle") >= 0) {
       mockState.parts = mockState.parts.map(function (p) {
         return p.id === body.partId ? Object.assign({}, p, { status: body.enabled ? "active" : "disabled" }) : p;
@@ -612,6 +771,7 @@
     if (u.indexOf("/api/workbench-v2/remote/mobile/pair") >= 0) {
       var rawHost = String(body.phoneHost || "192.168.1.88:8953").trim().replace(/^https?:\/\//i, "");
       var compUrl = "http://" + rawHost;
+      mockState.remoteCommander.lanMobileUiUrl = lanRemoteUiUrl;
       if (!mockState.mobileCompanion) {
         mockState.mobileCompanion = {
           contractVersion: 2, lanPort: 8952, lanListening: true,
@@ -622,14 +782,18 @@
       }
       mockState.mobileCompanion.mobileDevice.online = true;
       mockState.mobileCompanion.outbound = { active: true, companionUrl: compUrl, paired: true, relayedCount: 1 };
-      return okJson({ ok: true, paired: true, companionUrl: compUrl, message: "🟢 已通过免防火墙直连配对！" });
+      return okJson({ ok: true, paired: true, companionUrl: compUrl, lanMobileUiUrl: lanRemoteUiUrl, message: "🟢 已通过免防火墙直连配对！" });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/approve") >= 0) {
+      var decision = String(body.decision || (body.allow === true ? "allow-once" : "allow-once")).trim();
+      return okJson({ ok: true, decision: decision });
     }
     if (u.indexOf("/api/workbench-v2/remote/discover") >= 0) {
       return okJson({ available: false, stage: "optional", bots: [], steps: ["演示模式：可按需装入无线移动伴侣扩展零件"] });
     }
     if (u.indexOf("/api/workbench-v2/remote/seed-adapter") >= 0) {
       if (body.template === "companion") {
-        mockState.remoteCommander.lanMobileUiUrl = "http://192.168.1.100:8952/ui";
+        mockState.remoteCommander.lanMobileUiUrl = lanRemoteUiUrl;
         mockState.mobileCompanion = {
           contractVersion: 2,
           lanPort: 8952,
@@ -655,6 +819,9 @@
           },
           pendingMobileActions: []
         };
+        if (!mockState.roles.some(function (r) { return r.id === "companion.brain"; })) {
+          mockState.roles.push({ id: "companion.brain", name: "随身主脑", category: "chat", icon: "📱", color: "#a855f7", skipQa: true, builtin: false });
+        }
         if (!mockState.roles.some(function (r) { return r.id === "worker.errand"; })) {
           mockState.roles.push({ id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true, builtin: false });
         }
@@ -751,31 +918,57 @@
     load: function (reg) { window.__ModReg__ = reg; }
   };
 
+  function syncDockPush(mod) {
+    var mainEl = document.querySelector(".dsh-main");
+    if (!mainEl || !mod || !mod.__internals || !mod.__internals.store) return;
+    var st = mod.__internals.store.get();
+    var vpW = window.innerWidth || 0;
+    if (vpW < 900 || st.dockCollapsed) {
+      mainEl.style.paddingRight = "0px";
+      return;
+    }
+    var panels = st.panels || {};
+    var hasDocked = Object.keys(panels).some(function (id) {
+      var p = panels[id];
+      return p && p.docked !== false && !p.maximized;
+    });
+    if (!hasDocked) {
+      mainEl.style.paddingRight = "0px";
+      return;
+    }
+    var baseW = st.dockWidth && st.dockWidth >= 320 ? st.dockWidth : Math.round(vpW * 0.255);
+    var dockW = Math.max(348, Math.min(Math.min(430, Math.round(vpW * 0.42)), baseW));
+    mainEl.style.paddingRight = (dockW + 24) + "px";
+  }
+
   function seedCursors(mod, enableSplit) {
     var int = mod.__internals;
-    var mobile = window.innerWidth < 768;
-    if (mobile) {
+    var narrow = window.innerWidth < 900;
+    var preset = workspacePresets[activeWorkspaceId] || workspacePresets["open-cli-toolkit"];
+    if (narrow) {
       int.openPanel("blueprint", { pinned: true });
       int.openPanel("task-board", { pinned: true });
       int.openPanel("activity-stream", { pinned: true });
-      int.store.set({ dockSplit: false, activeDockId: "activity-stream" });
+      int.store.set({ dockSplit: false, dockCollapsed: false, activeDockId: "activity-stream" });
+      syncDockPush(mod);
       return;
     }
     int.openPanel("blueprint", { pinned: true });
     int.openPanel("task-board", { pinned: true });
-    int.store.set({ dockSplit: enableSplit !== false, activeDockId: "blueprint" });
+    int.store.set({ dockSplit: enableSplit !== false, dockCollapsed: false, activeDockId: "blueprint" });
+    syncDockPush(mod);
     setTimeout(function () {
       var now = Date.now();
       int.store.set({
         cursors: {
           coordinator: {
             agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-            badgeNo: "#01", anchorId: "node:sec-1", nodeId: "sec-1", action: "wb_plan", phase: "intent",
+            badgeNo: "#01", anchorId: "node:" + preset.cursorNodeId, nodeId: preset.cursorNodeId, action: "wb_plan", phase: "intent",
             intent: "正在拆分蓝图边界", click: true, seenAt: now
           },
           "worker.dev": {
             agentId: "worker.dev", roleName: "执行代理", roleId: "worker.dev", color: "#7b61ff",
-            badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
+            badgeNo: "#02", anchorId: "ticket:" + preset.cursorTicketId, ticketId: preset.cursorTicketId, nodeId: preset.cursorNodeId, action: "edit", phase: "execution",
             intent: "隔离工位并行施工", click: true, seenAt: now
           }
         }
@@ -785,6 +978,12 @@
 
   function wireControls(mod) {
     var int = mod.__internals;
+    if (int && int.store && typeof int.store.subscribe === "function") {
+      int.store.subscribe(function () { syncDockPush(mod); });
+    }
+    window.addEventListener("resize", function () { syncDockPush(mod); });
+    syncDockPush(mod);
+
     var btnSplit = document.getElementById("btn-view-split");
     var btnPreview = document.getElementById("btn-view-preview");
     var btnFleet = document.getElementById("btn-view-fleet");
@@ -794,6 +993,30 @@
     var btnAbout = document.getElementById("btn-open-about");
     var btnCloseAbout = document.getElementById("btn-close-about");
     var modal = document.getElementById("about-modal");
+
+    document.querySelectorAll(".side-item[data-ws]").forEach(function (itemEl) {
+      itemEl.addEventListener("click", function () {
+        var wsId = itemEl.getAttribute("data-ws");
+        var preset = workspacePresets[wsId];
+        if (!preset) return;
+        activeWorkspaceId = wsId;
+        document.querySelectorAll(".side-item[data-ws]").forEach(function (other) {
+          other.classList.toggle("active", other.getAttribute("data-ws") === wsId);
+        });
+        mockState.workspaceDir = preset.workspaceDir;
+        mockState.blueprint = JSON.parse(JSON.stringify(preset.blueprint));
+        mockState.tickets = JSON.parse(JSON.stringify(preset.tickets));
+        mockState.timelineTail = JSON.parse(JSON.stringify(preset.timelineTail));
+        mockState.sessionActivity = JSON.parse(JSON.stringify(preset.sessionActivity));
+        var cBox = document.getElementById("chat-box");
+        var cScroll = document.getElementById("chat-scroll");
+        if (cBox) cBox.innerHTML = preset.chatHtml;
+        if (cScroll) cScroll.scrollTop = 0;
+        int.store.set({ selectedTicketId: null, miniTicket: null, roleChatTarget: null, selectedPreviewId: null });
+        int.loadState();
+        seedCursors(mod, true);
+      });
+    });
 
     function setActiveTab(mode) {
       if (btnSplit) btnSplit.setAttribute("data-active", mode === "split" ? "true" : "false");
@@ -821,26 +1044,36 @@
       btnPreview.addEventListener("click", function () {
         setActiveTab("preview");
         int.openPanel("prototype-preview", { pinned: true });
-        int.store.set({ activeDockId: "prototype-preview", dockSplit: false });
+        int.store.set({ activeDockId: "prototype-preview", dockSplit: false, dockCollapsed: false });
         setTimeout(function () {
           var fr = document.querySelector("iframe.wb-preview-frame");
-          if (fr) {
+          if (!fr) return;
+          var dropQaCursor = function () {
+            int.store.set({
+              cursors: {
+                "qa.blackbox": {
+                  agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
+                  badgeNo: "#03", selector: "#demo-export-btn", action: "wb_review", phase: "review",
+                  intent: "同源直击沙盘导出按钮", click: true, seenAt: Date.now()
+                }
+              }
+            });
+          };
+          if (!/^https?:$/i.test(window.location.protocol)) {
             fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
               + '<h3 style="margin:0 0 8px">报表导出预览 v1（真·同源沙盘）</h3>'
               + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已启用 <code>allow-same-origin</code>，全息光标可直接穿透定位沙盘内部 DOM 与截图产物。</p>'
               + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
               + '</body></html>';
-            fr.onload = function () {
-              int.store.set({
-                cursors: {
-                  "qa.blackbox": {
-                    agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-                    badgeNo: "#03", selector: "#demo-export-btn", action: "wb_review", phase: "review",
-                    intent: "同源直击沙盘导出按钮", click: true, seenAt: Date.now()
-                  }
-                }
-              });
-            };
+            fr.onload = dropQaCursor;
+          } else {
+            try {
+              if (fr.contentDocument && fr.contentDocument.getElementById("demo-export-btn")) {
+                dropQaCursor();
+                return;
+              }
+            } catch (e) {}
+            fr.onload = dropQaCursor;
           }
         }, 60);
       });
@@ -848,7 +1081,7 @@
     if (btnFleet) {
       btnFleet.addEventListener("click", function () {
         setActiveTab("fleet");
-        int.store.set({ cursors: {} });
+        int.store.set({ cursors: {}, dockCollapsed: false });
         int.openPanel("activity-stream", { pinned: true });
         var cur = int.store.get().panels["activity-stream"];
         if (cur && !cur.maximized) int.toggleMaximizePanel("activity-stream");
@@ -869,7 +1102,7 @@
     if (btnRemote) {
       btnRemote.addEventListener("click", function () {
         int.openPanel("remote-commander", { pinned: true });
-        int.store.set({ activeDockId: "remote-commander", dockSplit: false });
+        int.store.set({ activeDockId: "remote-commander", dockSplit: false, dockCollapsed: false });
       });
     }
     var demoTimers = [];
@@ -906,7 +1139,8 @@
         int.openPanel("prototype-preview", { pinned: true });
         int.openPanel("task-board", { pinned: true });
         int.store.set({
-          dockSplit: window.innerWidth >= 768,
+          dockSplit: window.innerWidth >= 900,
+          dockCollapsed: false,
           activeDockId: "prototype-preview",
           fleetRehearsing: true,
           tickets: mockState.tickets.columns.backlog.concat(mockState.tickets.columns.inProgress, mockState.tickets.columns.inReview, mockState.tickets.columns.done),
@@ -950,7 +1184,8 @@
         int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
         setTimeout(function () {
           var fr = document.querySelector("iframe.wb-preview-frame");
-          if (fr) {
+          if (!fr) return;
+          if (!/^https?:$/i.test(window.location.protocol)) {
             fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:12px;background:#f8fafc;color:#0f172a;display:grid;gap:10px">'
               + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
               + '<strong style="font-size:13px">🏔 同源沙盘 · 报表导出 & 手机截图回传</strong>'
@@ -960,10 +1195,10 @@
               + '<svg width="54" height="82" viewBox="0 0 54 82"><rect x="2" y="2" width="50" height="78" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/><rect x="8" y="12" width="38" height="20" rx="4" fill="#1e293b"/><path d="M12 26 L22 18 L31 23 L42 14" stroke="#34d399" stroke-width="2" fill="none"/><rect x="8" y="38" width="38" height="8" rx="3" fill="#3370ff"/><rect x="8" y="52" width="28" height="6" rx="3" fill="#475569"/></svg>'
               + '<div style="font-size:11.5px;line-height:1.5"><b>📱 手机截图已直投沙盘</b><div style="color:#475569">来源：<code>急单：</code> / <code>草稿：</code> 远控指令<br/>状态：允许同源 DOM 光标穿透标注</div></div>'
               + '</div></body></html>';
-            fr.onload = function () {
-              int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
-            };
           }
+          fr.onload = function () {
+            int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
+          };
         }, 70);
         function pushRehearsalSync(evName, actor, to, topic, summary, dataObj) {
           var ev = {
@@ -1049,8 +1284,9 @@
       chatBox.appendChild(aDiv);
       if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
       var curBp = int.store.get().blueprint;
+      var firstTopic = (curBp.nodes && curBp.nodes[0] && curBp.nodes[0].id) || "sec-1";
       var nextScrap = (curBp.scratchpad || []).concat([{
-        id: "d-" + Date.now(), topic: "sec-1", summary: text, recordedAt: new Date().toISOString()
+        id: "d-" + Date.now(), topic: firstTopic, summary: text, recordedAt: new Date().toISOString()
       }]);
       int.store.set({ blueprint: Object.assign({}, curBp, { scratchpad: nextScrap }) });
     }

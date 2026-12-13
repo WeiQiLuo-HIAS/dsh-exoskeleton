@@ -34,6 +34,9 @@ function disposeRuntime() {
   try { if (typeof clearCursorTrails === "function") clearCursorTrails(); } catch (e) {}
   try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
   try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+  try { if (typeof resetHostMainPush === "function") resetHostMainPush(); } catch (e) {}
+  try { if (typeof clearDirPickerTimers === "function") clearDirPickerTimers(); } catch (e) {}
+  try { if (typeof clearSwitchSessionRetry === "function") clearSwitchSessionRetry(); } catch (e) {}
   if (toastTimer) { try { clearTimeout(toastTimer); } catch (e) {} toastTimer = null; }
   detachRuntimeListeners();
   return true;
@@ -77,6 +80,7 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
   attachRuntimeListeners();
   connectEvents();
   loadState();
+  loadParts();
   syncReloadTicker(store.get().reloadStatus);
   notifyLive();
   return true;
@@ -87,13 +91,22 @@ function Overlay() {
   useEffect(function () {
     connectEvents();
     loadState();
+    loadParts();
+    if (typeof installWebDirPicker === "function") installWebDirPicker(typeof hostCtx !== "undefined" ? hostCtx : null);
     return function () {
       try { if (typeof unsubscribeSessions === "function") unsubscribeSessions(); } catch (e) {}
       try { disconnectEvents(); } catch (e) {}
       try { if (typeof stopCursorDriftLoop === "function") stopCursorDriftLoop(); } catch (e) {}
       try { if (typeof clearBeamPulses === "function") clearBeamPulses(); } catch (e) {}
+      try { if (typeof resetHostMainPush === "function") resetHostMainPush(); } catch (e) {}
+      try { if (typeof clearDirPickerTimers === "function") clearDirPickerTimers(); } catch (e) {}
+      try { if (typeof clearSwitchSessionRetry === "function") clearSwitchSessionRetry(); } catch (e) {}
     };
   }, []);
+  useEffect(function () {
+    if (typeof applyHostMainPush === "function") applyHostMainPush(state);
+    if (typeof installWebDirPicker === "function") installWebDirPicker(typeof hostCtx !== "undefined" ? hostCtx : null);
+  });
   var ids = Object.keys(state.panels);
   var maxZ = ids.reduce(function (m, id) { return Math.max(m, state.panels[id].z); }, 0);
   var anchorPos = state.capsulePos ? resolveCapsulePos(state.capsulePos) : null;
@@ -109,6 +122,7 @@ function Overlay() {
   ids.map(function (id) { return panelFrame(state, id, maxZ); }),
   ticketMiniWindow(state),
   typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
+  typeof renderPendingApprovalsStrip === "function" ? renderPendingApprovalsStrip(state) : null,
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }

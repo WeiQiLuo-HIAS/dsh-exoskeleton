@@ -5,7 +5,7 @@
     {
       "id": "worktree-isolation",
       "name": "执行隔离工作区",
-      "summary": "提供 git-worktree、shadow-dir 与共享目录三种物理隔离驱动，支持槽位重挂载与先验后合冲突中止护栏。",
+      "summary": "提供独立代码隔间、独立副本目录与共享目录三种施工隔离模式，支持交接保留进度与安全合入保护。",
       "requires": [],
       "provides": [
         "isolation:git-worktree",
@@ -19,7 +19,7 @@
     {
       "id": "python-runtime",
       "name": "常驻 Python 运行时",
-      "summary": "按会话与工作目录隔离的常驻 wb_python 工具：跨轮次保留内存变量与目录，支持超时自愈、图片展示与安全溢出落盘。",
+      "summary": "按对话和项目目录隔离的常驻 Python 运行环境：多轮对话中保留变量与工作目录，支持超时自动恢复、图表展示和超长输出自动保存。",
       "requires": [
         "python"
       ],
@@ -33,7 +33,7 @@
     {
       "id": "knowledge-vault",
       "name": "纯文本知识库",
-      "summary": "双账本纯文本记忆（长期 USER.md/wiki/日志 + 短期工作区临时便签），配合 Node 24 原生 SQLite FTS5 全文索引与原生 wb_vault 工具。",
+      "summary": "双账本纯文本知识库：长期偏好、项目笔记与经验日志按项目隔离并支持全文检索，搭配自动过期的短期临时便签，不污染核心偏好。",
       "requires": [],
       "provides": [
         "tool:wb_vault",
@@ -46,7 +46,7 @@
     {
       "id": "temporal-pulse",
       "name": "跨代理同步脉冲",
-      "summary": "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加 <sync-pulse>（静默时严格 0 字节，按会话 ID 独立游标）。",
+      "summary": "智能体跨角色异步传话筒：仅在有未读协同消息时自动送达新动态，平时静默零打扰，支持按角色或工单定向联络。",
       "requires": [],
       "provides": [
         "tool:wb_sync",
@@ -58,7 +58,7 @@
     {
       "id": "role-confinement",
       "name": "角色边界与工具封闭",
-      "summary": "可继承角色体系，通过 DSH 原生 tools.restrict 物理隔离主控/执行/QA 权限，并禁止执行层直接弹窗打扰人类。",
+      "summary": "可继承的角色权限分工体系：清晰隔离总控规划、执行开发与黑盒验收的职责边界，禁止执行成员直接弹窗打扰用户。",
       "requires": [],
       "provides": [
         "role:builtin",
@@ -73,7 +73,7 @@
     {
       "id": "blueprint-board",
       "name": "蓝图与工单看板",
-      "summary": "总纲红线/多级分节/原地批注与悬浮草稿蓝图、原型版本、四目录看板（wb_plan/wb_ticket/wb_submit）与实时干预。",
+      "summary": "活蓝图与任务看板核心：支持总纲红线、多级章节、原型沙盘版本对照、草稿收纳、工单派发与施工中实时纠偏。",
       "requires": [],
       "provides": [
         "tool:wb_plan",
@@ -88,7 +88,7 @@
     {
       "id": "blackbox-qa",
       "name": "黑盒 QA 验收",
-      "summary": "常驻黑盒验收流：禁止读源码、真机实测用户体验、对照蓝图核查滑坡缺口，并在 pass 时先合入主仓再结单。",
+      "summary": "独立黑盒验收把关：不看源码只从真实用户体验出发实测功能，对照蓝图核查是否偷工减料，验收通过后自动合入主工作区。",
       "requires": [],
       "provides": [
         "tool:wb_review",
@@ -119,7 +119,7 @@
     {
       "id": "dropin-parts",
       "name": "单文件热收录零件槽",
-      "summary": "自动发现与热监听 .workbench/parts/ 下的单文件 .mjs/.ts 与带声明头的 .py，零编译直接升格为工作台原生工具与可开关零件。",
+      "summary": "单文件插件热加载槽：把脚本放进工作区或全局零件目录，无需重启或编译即可自动挂载为工作台新工具与可开关插件。",
       "requires": [],
       "provides": [
         "parts:dropin-js",
@@ -145,7 +145,7 @@
     {
       "id": "overlay-drawer",
       "name": "语义浮层抽屉与桥接",
-      "summary": "零侵入右下角轻胶囊与语义面板布局引擎，提供 DSH 原生 webServer 桥接、诚实渲染回执与人类设置控制路由。",
+      "summary": "轻量化桌面悬浮面板引擎：提供右下角不挡路的小胶囊入口、动态面板排版，以及前后端联动的状态与设置同步服务。",
       "requires": [],
       "provides": [
         "tool:wb_surface",
@@ -158,7 +158,7 @@
     {
       "id": "virtual-cursors",
       "name": "虚拟光标、实时草稿与人类设置页",
-      "summary": "通过 DSH 原生 shell.overlay 与 settings.section 挂载桌面轻胶囊、虚拟光标、多模态预览与人类可点零件开关。",
+      "summary": "桌面悬浮胶囊与多角色实时协作视图：展示多智能体虚拟光标、实时进度气泡、网页原型预览及插件一键开关设置。",
       "requires": [],
       "provides": [
         "event:agent.cursor",
@@ -171,7 +171,7 @@
     {
       "id": "external-router",
       "name": "外部 ACP 路由插槽",
-      "summary": "免海外 API Key 的通用 ACP (USB-C) 外部路由插槽：支持本机 Antigravity (agy acp) 及任意支持 ACP 的订阅/开源 CLI，自带多模态贴图、白盒思维链/工具流、审批透传与零污染按会话注入工作台 MCP。",
+      "summary": "通用外部 AI 客户端接入槽：免额外配置直连本机及各类支持开放协议的 AI 命令行工具，支持传图、思考过程实时展示与安全确认。",
       "requires": [],
       "provides": [
         "llm:external-acp",
@@ -183,7 +183,7 @@
     {
       "id": "client-bridge",
       "name": "跨端大脑触手",
-      "summary": "零耦合外部客户端桥接零件：探测本机 Antigravity / Claude Code / Codex / OpenCode 与工程 .agents 官方技能目录，一键发放或按托管指纹安全拔除约 15 行门铃 SKILL.md（平时休眠 0 上下文），并内置按真机动态生成的活说明书路由。",
+      "summary": "跨端客户端接入与活说明书：自动识别本机其他 AI 编程工具，一键装入或安全移除轻量级接管提示，并提供随插件实时更新的使用手册。",
       "requires": [],
       "provides": [
         "tool:wb_bridge",
@@ -196,7 +196,7 @@
     {
       "id": "host-reloader",
       "name": "双空闲静默自重启",
-      "summary": "99% 原地热换芯 + 1% 外壳变更的双空闲静默自重启：校验启动计划、等全宿主空闲与用户静默，再交给独立防抢焦点脚本交接续连；dryRun 只预览绝不杀进程。",
+      "summary": "双空闲静默更新与安全重启：先校验重启方案并等待电脑和用户都空闲后再平滑交接续连，支持只做预演检查而不真正重启。",
       "requires": [],
       "provides": [
         "tool:wb_reload",
@@ -211,7 +211,7 @@
     {
       "id": "remote-commander",
       "name": "手机遥控与远程通知",
-      "summary": "通用远程指令与通知总线（Webhook、手机网页、dsh-im 渠道桥、结构化快单直派与单文件适配器热插槽）。",
+      "summary": "手机遥控与远程通知中心：支持 ShellMind（随身外骨骼）、手机网页控制台、微信/飞书等聊天工具及自定义消息推送，随时看进度、拍板和派急单。",
       "requires": [],
       "provides": [
         "tool:wb_remote",
@@ -222,6 +222,7 @@
         "route:/remote/test",
         "route:/remote/bind",
         "route:/remote/command",
+        "route:/remote/dialogue",
         "route:/remote/replies",
         "route:/remote/approve",
         "route:/remote/life-session/cleanup",
@@ -860,7 +861,7 @@
     {
       "name": "wb_remote",
       "partId": "remote-commander",
-      "description": "工作台通用远程指挥插座（支持 dsh-im、Webhook、手机网页与单文件生态适配器，如 companion 移动伴侣）。",
+      "description": "工作台通用远程指挥插座（支持 ShellMind（随身外骨骼）、微信/QQ/飞书、消息推送、手机网页与单文件生态适配器）。",
       "roles": [
         "coordinator"
       ],

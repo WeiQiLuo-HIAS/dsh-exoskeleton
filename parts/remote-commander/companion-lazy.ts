@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
 import { checkRemoteAccess, readJsonBody, sendJson, type ReqLike, type ResLike, type RouterDeps } from "./auth.ts";
-import { seedRemoteAdapterExample } from "./guide.ts";
+import { seedRemoteAdapterExample, syncOfficialCompanionIfNeeded } from "./guide.ts";
 
 const DROPIN_SYMBOL = Symbol.for("dsh-workbench-v2.dropin-parts");
 type DropinBridge = { list?: () => Array<{ id: string; status: string }>; rescan?: () => Promise<unknown> };
@@ -24,12 +24,18 @@ const isCompanionMounted = (deps: RouterDeps): boolean => deps.chassis.getTools(
 
 async function runEnsureCompanion(deps: RouterDeps, opts?: { force?: boolean; targetDir?: string }): Promise<EnsureCompanionResult> {
   const force = opts?.force === true;
-  if (!force && isCompanionMounted(deps)) return { ok: true, mounted: true, newlyInstalled: false };
   const dropin = (deps.chassis as unknown as Record<symbol, DropinBridge | undefined>)[DROPIN_SYMBOL];
   if (dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled")) {
     return { ok: false, mounted: false, newlyInstalled: false, disabled: true };
   }
   const targetDir = opts?.targetDir || join(deps.homeDir, "parts");
+  if (!force) {
+    const synced = syncOfficialCompanionIfNeeded(targetDir, deps.pkgRoot);
+    if (synced) await dropin?.rescan?.();
+    if (isCompanionMounted(deps)) {
+      return { ok: true, mounted: true, newlyInstalled: synced, ...(synced ? { written: [join(targetDir, "mobile-companion.mjs")] } : {}) };
+    }
+  }
   let seedRes: ReturnType<typeof seedRemoteAdapterExample>;
   try {
     seedRes = seedRemoteAdapterExample({ targetDir, template: "companion", force, pkgRoot: deps.pkgRoot });
@@ -57,6 +63,7 @@ export function ensureCompanionMounted(
 }
 
 export function registerLazyMobilePrefix(deps: RouterDeps): void {
+  let syncChecked = false;
   deps.chassis.registerRoute?.(
     "/remote/mobile",
     async (ctx: HttpRouteContext) => {
@@ -65,6 +72,15 @@ export function registerLazyMobilePrefix(deps: RouterDeps): void {
       const pathname = ctx.url?.pathname ?? "";
       const tail = pathname.startsWith("/api/workbench-v2") ? pathname.slice("/api/workbench-v2".length) : pathname;
       const findExact = () => (deps.chassis.getRoutes?.() ?? []).find((r) => r.kind !== "prefix" && r.suffix === tail);
+
+      if (!syncChecked) {
+        syncChecked = true;
+        const dropin = (deps.chassis as unknown as Record<symbol, DropinBridge | undefined>)[DROPIN_SYMBOL];
+        const isDisabled = dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled");
+        if (!isDisabled && syncOfficialCompanionIfNeeded(join(deps.homeDir, "parts"), deps.pkgRoot)) {
+          await dropin?.rescan?.();
+        }
+      }
 
       const existing = findExact();
       if (existing) { await existing.handler(ctx); return; }

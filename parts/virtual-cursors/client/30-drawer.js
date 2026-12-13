@@ -5,7 +5,7 @@ function drawerTile(state, spec) {
     key: spec.id, type: "button", className: "wb-tile", "data-dsh-tile": spec.id,
     "data-open": open ? "true" : "false",
     title: open ? spec.title + "（已打开，点击收回）" : spec.title + "（点击呼出独立浮窗）",
-    onClick: function () { togglePanel(spec.id); },
+    onClick: function () { togglePanel(spec.id); store.set({ drawerOpen: false }); },
   },
   h("span", { className: "wb-tile-top" },
     h("span", null, (spec.icon || "▦") + " " + spec.title),
@@ -53,6 +53,7 @@ function drawer(state) {
         onClick: function () {
           if (store.get().panels[SETTINGS_PANEL.id]) closePanel(SETTINGS_PANEL.id);
           else { openPanel(SETTINGS_PANEL.id, { pinned: true }); loadParts(); }
+          store.set({ drawerOpen: false });
         },
       }, "⚙ 设置与零件"),
       h("div", { style: { display: "flex", gap: 2 } },

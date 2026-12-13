@@ -282,7 +282,7 @@ export function getExternalRouterHub(chassis: WorkbenchChassis): ExternalRouterH
 export const externalRouterPart: PartDefinition = {
   id: "external-router",
   name: "外部 ACP 路由插槽",
-  summary: "免海外 API Key 的通用 ACP (USB-C) 外部路由插槽：支持本机 Antigravity (agy acp) 及任意支持 ACP 的订阅/开源 CLI，自带多模态贴图、白盒思维链/工具流、审批透传与零污染按会话注入工作台 MCP。",
+  summary: "通用外部 AI 客户端接入槽：免额外配置直连本机及各类支持开放协议的 AI 命令行工具，支持传图、思考过程实时展示与安全确认。",
   requires: [],
   provides: ["llm:external-acp", "runtime:external.cli"],
   standalone: true,

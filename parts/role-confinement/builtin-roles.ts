@@ -42,9 +42,9 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },
     workflowSteps: [
-      "沙盘对齐整体终态（小事直接 quick）",
+      "沙盘对齐整体终态（简单明确的任务直接快单直派）",
       "蓝图按分节记录各部分人话终态、总纲红线与批注",
-      "在任务看板按蓝图拆出施工切片并调度执行（按需 reuseFrom）",
+      "在任务看板按蓝图拆出施工切片并调度执行（关联续跑时复用原工位）",
     ],
     rules: [
       "蓝图只写人话终态与设计约束，具体文件与做法拆进工单切片（title + task）。",
@@ -64,7 +64,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     icon: "💻",
     color: "#7c3aed",
     promptInjection:
-      "你在隔离的 git worktree 中独立完成单个工单，提交 wb_submit 前先跑完 preCheck（typecheck 与测试）并确保通过；遇阻塞请通过 wb_sync 上报主控。",
+      "你在隔离工作区中独立完成单个工单；提交 wb_submit 前，若工作区存在 package.json 且定义了 typecheck/test 脚本则先跑通（否则用交付物的真实运行环境验证），遇阻塞请通过 wb_sync 上报主控。",
     tools: {
       deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
     },
@@ -72,8 +72,8 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     runtime: { preset: "cordis", isolation: "git-worktree", preCheck: ["npm run typecheck", "npm run test"] },
     workflowSteps: [],
     rules: [
-      "只在分配的隔离 worktree 内聚焦完成本单实现，保持改动内聚可回滚。",
-      "调 wb_submit 交卷前先在隔离工作区跑通 preCheck（typecheck 与测试），附清晰使用说明。",
+      "只在分配的隔离工作区内聚焦完成本单实现，保持改动内聚可回滚。",
+      "调 wb_submit 交卷前先完成验证：若项目有 package.json 且含 typecheck/test 脚本则跑通 npm run typecheck 与 npm run test，否则用交付物真实运行环境实测通过，并附清晰使用说明。",
       "遇环境或依赖阻塞时通过 wb_sync 上报主控。",
     ],
     qaHint: "在隔离工作区黑盒实测交付产物，禁止读源码。",
@@ -133,7 +133,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     workflowSteps: [
       "在真实隔离环境黑盒实测交付产物",
       "对照活蓝图（总纲红线、对应分节与批注）核查是否滑坡及尚缺拼图",
-      "用 wb_vault 沉淀跨工单教训并通过 wb_review 交卷",
+      "沉淀跨工单通用教训并提交黑盒验收结论",
     ],
     rules: [
       "以真实运行体验与用户体感为准；核心路径未实测或靠替身环境一律不得判 pass。",

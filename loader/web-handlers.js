@@ -2,10 +2,182 @@
  * DSH webServer HTTP/SSE handler adapters for dsh-workbench-v2.
  * Delegates state, surface actions, tool invocation, part toggles, config, and model refresh.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { computeShellHash, readUserConfig, writeUserConfig } from "./host-config.js";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { computeShellHash, normalizeRoleModelEntry, normalizeRoleModels, readUserConfig, writeUserConfig } from "./host-config.js";
 import { normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
+
+const REMOTE_APPROVALS_MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
+
+function listFallbackPendingApprovals(workspaceDir) {
+  const mirror = globalThis[REMOTE_APPROVALS_MIRROR_KEY];
+  if (!(mirror instanceof Map)) return [];
+  const targetKey = workspaceDir ? normalizeWorkspaceKey(workspaceDir) : "";
+  const out = [];
+  for (const item of mirror.values()) {
+    if (!item || item.status !== "pending") continue;
+    if (targetKey) {
+      const itemKey = typeof item.workspaceDir === "string" && item.workspaceDir.trim()
+        ? normalizeWorkspaceKey(item.workspaceDir)
+        : "";
+      if (!itemKey || itemKey !== targetKey) continue;
+    }
+    out.push({
+      approvalId: item.approvalId,
+      sessionId: item.sessionId,
+      ...(item.roleId ? { roleId: item.roleId } : {}),
+      ...(item.ticketId ? { ticketId: item.ticketId } : {}),
+      ...(item.workspaceDir ? { workspaceDir: item.workspaceDir } : {}),
+      toolName: item.toolName,
+      reason: item.reason,
+      createdAt: item.createdAt,
+      expiresAt: item.expiresAt ?? "",
+    });
+  }
+  return out;
+}
+
+function sendJsonRes(res, status, body) {
+  res.statusCode = status;
+  res.setHeader?.("content-type", "application/json; charset=utf-8");
+  res.setHeader?.("cache-control", "no-store");
+  res.end?.(JSON.stringify(body));
+}
+
+async function readJsonReqBody(req) {
+  if (req?.body !== undefined) {
+    const parsed = typeof req.body === "string" ? (req.body.trim() ? JSON.parse(req.body) : {}) : req.body;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Request body must be a JSON object");
+    return parsed;
+  }
+  let text = "";
+  let bytes = 0;
+  for await (const chunk of req) {
+    const part = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    bytes += Buffer.byteLength(part, "utf8");
+    if (bytes > 2 * 1024 * 1024) throw new Error("Request body too large");
+    text += part;
+  }
+  const parsed = text.trim() ? JSON.parse(text) : {};
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Request body must be a JSON object");
+  return parsed;
+}
+
+function listFsRoots() {
+  if (process.platform !== "win32") return ["/"];
+  const roots = [];
+  for (let code = 65; code <= 90; code += 1) {
+    const drive = `${String.fromCharCode(code)}:\\`;
+    try {
+      if (existsSync(drive)) roots.push(drive);
+    } catch { /* ignore inaccessible drive */ }
+  }
+  return roots.length > 0 ? roots : ["C:\\"];
+}
+
+function buildQuickPaths() {
+  const home = homedir();
+  const quickPaths = [{ label: "用户主目录", path: home }];
+  for (const [label, sub] of [["桌面", "Desktop"], ["文档", "Documents"]]) {
+    const p = join(home, sub);
+    try {
+      if (existsSync(p) && statSync(p).isDirectory()) quickPaths.push({ label, path: p });
+    } catch { /* ignore */ }
+  }
+  return quickPaths;
+}
+
+function listDirectoriesPayload(rawPath, activeWorkspaceDir) {
+  const roots = listFsRoots();
+  const quickPaths = buildQuickPaths();
+  const requested = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (process.platform === "win32" && requested.toLowerCase() === "drives") {
+    return {
+      ok: true,
+      path: "drives",
+      parent: "",
+      roots,
+      quickPaths,
+      entries: roots.map((r) => ({ name: r, path: r })),
+    };
+  }
+  let targetDir = requested ? resolve(requested) : "";
+  if (!targetDir) {
+    const activeParent = typeof activeWorkspaceDir === "string" && activeWorkspaceDir.trim() ? dirname(resolve(activeWorkspaceDir.trim())) : "";
+    try {
+      if (activeParent && existsSync(activeParent) && statSync(activeParent).isDirectory()) targetDir = activeParent;
+    } catch { /* ignore */ }
+    if (!targetDir) targetDir = homedir();
+  }
+  let isDir = false;
+  try { isDir = existsSync(targetDir) && statSync(targetDir).isDirectory(); } catch { isDir = false; }
+  if (!isDir) {
+    return { ok: false, status: 400, error: `目录不存在或不可访问：${targetDir}`, roots, quickPaths };
+  }
+  const entries = [];
+  try {
+    for (const dirent of readdirSync(targetDir, { withFileTypes: true })) {
+      const fullPath = join(targetDir, dirent.name);
+      let dirFlag = false;
+      try {
+        dirFlag = dirent.isDirectory() || (dirent.isSymbolicLink() && statSync(fullPath).isDirectory());
+      } catch {
+        dirFlag = false;
+      }
+      if (dirFlag) entries.push({ name: dirent.name, path: fullPath });
+    }
+  } catch { /* skip unreadable directory */ }
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const rawParent = dirname(targetDir);
+  const parent = rawParent === targetDir ? (process.platform === "win32" ? "drives" : "") : rawParent;
+  return { ok: true, path: targetDir, parent, roots, quickPaths, entries };
+}
+
+function parseModelCatalogFilter(rawCatalog) {
+  if (!rawCatalog) return null;
+  const items = Array.isArray(rawCatalog)
+    ? rawCatalog
+    : Array.isArray(rawCatalog.providers) || Array.isArray(rawCatalog.models) || Array.isArray(rawCatalog.entries)
+      ? [...(Array.isArray(rawCatalog.providers) ? rawCatalog.providers : []), ...(Array.isArray(rawCatalog.models) ? rawCatalog.models : []), ...(Array.isArray(rawCatalog.entries) ? rawCatalog.entries : [])]
+      : (typeof rawCatalog === "object" ? Object.entries(rawCatalog).map(([id, val]) => (val && typeof val === "object" ? { id, ...val } : { id, available: val })) : []);
+  if (!items.length) return null;
+  const blockedProviders = new Set();
+  const allowedProviders = new Set();
+  const blockedModels = new Set();
+  let sawProviderPresence = false;
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const provider = typeof item.provider === "string" && item.provider.trim()
+      ? item.provider.trim()
+      : (typeof item.providerId === "string" && item.providerId.trim()
+        ? item.providerId.trim()
+        : (typeof item.id === "string" && !item.model && !item.modelId ? item.id.trim() : ""));
+    const modelId = typeof item.model === "string" && item.model.trim()
+      ? item.model.trim()
+      : (typeof item.modelId === "string" && item.modelId.trim()
+        ? item.modelId.trim()
+        : (provider && typeof item.id === "string" && item.id !== provider ? item.id.trim() : ""));
+    const unroutable =
+      item.configured === false ||
+      item.available === false ||
+      item.routable === false ||
+      item.enabled === false ||
+      item.disabled === true;
+    if (provider) {
+      if (modelId) {
+        if (unroutable) blockedModels.add(`${provider}/${modelId}`);
+        else { sawProviderPresence = true; allowedProviders.add(provider); }
+      } else if (unroutable) {
+        blockedProviders.add(provider);
+      } else {
+        sawProviderPresence = true;
+        allowedProviders.add(provider);
+      }
+    }
+  }
+  return { blockedProviders, allowedProviders, blockedModels, sawProviderPresence };
+}
 
 function parseMaxWorkers(value) {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.floor(value);
@@ -36,6 +208,7 @@ export function createWebServerHandlers({
   bootShellHash = "",
   buildBootOpts,
   resolveApiBase,
+  syncRuntimeEndpoint,
   resolveSessionRuntime,
   hostBridge,
   llmAdapterHandles,
@@ -86,7 +259,11 @@ export function createWebServerHandlers({
       const entry = pool.resolveEntryForUrl(url);
       await awaitEntryReady(entry);
       const k = entry.loader.getKernel();
-      return k?.getState ? k.getState() : { workspaceDir: pool.getActiveWorkspaceDir(), panels: [], parts: [] };
+      const state = k?.getState ? k.getState() : { workspaceDir: pool.getActiveWorkspaceDir(), panels: [], parts: [] };
+      if (state && typeof state === "object" && !Array.isArray(state.pendingApprovals)) {
+        state.pendingApprovals = listFallbackPendingApprovals(state.workspaceDir || entry.workspaceDir);
+      }
+      return state;
     },
     listParts: async (_req, url) => {
       const entry = pool.resolveEntryForUrl(url);
@@ -131,7 +308,7 @@ export function createWebServerHandlers({
     resolveWorkspaceKey: (url) => normalizeWorkspaceKey(pool.resolveEntryForUrl(url).workspaceDir),
     extraRoutes: () => {
       const primaryRoutes = pool.primary.loader.getKernel()?.getRoutes?.() ?? [];
-      return primaryRoutes.map((route) => ({
+      const mapped = primaryRoutes.map((route) => ({
         suffix: route.suffix,
         ...(route.kind ? { kind: route.kind } : {}),
         handler: async (routeCtx) => {
@@ -143,11 +320,73 @@ export function createWebServerHandlers({
           return route.handler(routeCtx);
         },
       }));
+      if (!mapped.some((r) => r.suffix === "/fs-dirs")) {
+        mapped.push({
+          suffix: "/fs-dirs",
+          kind: "exact",
+          handler: async ({ req, res, url }) => {
+            const method = String(req?.method ?? "GET").toUpperCase();
+            if (method === "GET") {
+              const rawPath = url?.searchParams?.get("path") ?? "";
+              const out = listDirectoriesPayload(rawPath, pool.getActiveWorkspaceDir());
+              sendJsonRes(res, out.ok ? 200 : (out.status || 400), out);
+              return;
+            }
+            if (method === "POST") {
+              const body = await readJsonReqBody(req);
+              const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "list";
+              if (action === "mkdir") {
+                const rawPath = typeof body.path === "string" ? body.path.trim() : "";
+                const parentPath = typeof body.parentPath === "string" ? body.parentPath.trim() : "";
+                const name = typeof body.name === "string" ? body.name.trim() : "";
+                let targetPath = "";
+                if (rawPath) {
+                  targetPath = resolve(rawPath);
+                } else if (parentPath && name) {
+                  if (name === "." || name === ".." || /[\\/]/.test(name)) {
+                    sendJsonRes(res, 400, { ok: false, error: "目录名称不能包含路径分隔符或上级跳转" });
+                    return;
+                  }
+                  targetPath = join(resolve(parentPath), name);
+                } else {
+                  sendJsonRes(res, 400, { ok: false, error: "创建目录需要提供 path 或 parentPath + name" });
+                  return;
+                }
+                mkdirSync(targetPath, { recursive: true });
+                if (!statSync(targetPath).isDirectory()) {
+                  sendJsonRes(res, 400, { ok: false, error: `路径不是有效目录：${targetPath}` });
+                  return;
+                }
+                sendJsonRes(res, 200, { ok: true, path: targetPath });
+                return;
+              }
+              const rawPath = typeof body.path === "string" ? body.path : "";
+              const out = listDirectoriesPayload(rawPath, pool.getActiveWorkspaceDir());
+              sendJsonRes(res, out.ok ? 200 : (out.status || 400), out);
+              return;
+            }
+            res.setHeader?.("allow", "GET, POST");
+            sendJsonRes(res, 405, { ok: false, error: `Method ${method} not allowed` });
+          },
+        });
+      }
+      return mapped;
     },
     getConfig: async () => {
       // First paint may race the kernel boot; the disk hash must reflect a booted kernel's view.
       await awaitEntryReady(pool.primary);
       const llmSvc = hostBridge.resolveLlmService();
+      const sc = hostBridge.resolveSessionController?.();
+      let catalogFilter = null;
+      if (typeof sc?.modelCatalog === "function") {
+        try {
+          const catalog = await Promise.race([
+            Promise.resolve(sc.modelCatalog()),
+            new Promise((resolveTimeout) => setTimeout(() => resolveTimeout(null), 3000)),
+          ]);
+          catalogFilter = parseModelCatalogFilter(catalog);
+        } catch { catalogFilter = null; }
+      }
       let hostLlmProviders = [];
       const registeredModelsCount = {};
       const availableModelGroups = [];
@@ -159,6 +398,10 @@ export function createWebServerHandlers({
           const pid = typeof p === "string" ? p.trim() : typeof p?.id === "string" ? p.id.trim() : "";
           const pname = typeof p === "object" && typeof p?.name === "string" ? p.name.trim() : pid;
           if (!pid || seenProviders.has(pid)) continue;
+          if (catalogFilter && !llmAdapterHandles.has(pid)) {
+            if (catalogFilter.blockedProviders.has(pid)) continue;
+            if (catalogFilter.sawProviderPresence && !catalogFilter.allowedProviders.has(pid)) continue;
+          }
           seenProviders.add(pid);
           orderedProviders.push({ id: pid, name: pname || pid });
         }
@@ -187,6 +430,7 @@ export function createWebServerHandlers({
             for (const m of list) {
               if (!m || typeof m.id !== "string" || !m.id.trim()) continue;
               const id = m.id.trim();
+              if (catalogFilter?.blockedModels.has(`${prov.id}/${id}`)) continue;
               const name = typeof m.name === "string" && m.name.trim() ? m.name.trim() : id;
               const badgeText = m.badge && typeof m.badge.text === "string" && m.badge.text.trim() ? m.badge.text.trim() : "";
               validModels.push({ provider: prov.id, id, name, ...(badgeText ? { badge: badgeText } : {}) });
@@ -202,6 +446,8 @@ export function createWebServerHandlers({
         }
       } catch { /* ignore */ }
       const userCfg = readUserConfig(configPath);
+      const rt = resolveSessionRuntime();
+      const unavailableModels = typeof rt?.getRejectedModels === "function" ? rt.getRejectedModels() : [];
       const shell = shellFingerprint();
       return {
         ...userCfg,
@@ -209,11 +455,12 @@ export function createWebServerHandlers({
         workspaceDir: pool.getActiveWorkspaceDir(),
         activeWorkspaces: pool.listWorkspaces(),
         lastSessionId: getLastHostSessionId(),
-        sessionControllerReady: Boolean(resolveSessionRuntime()),
+        sessionControllerReady: Boolean(rt),
         llmReady: Boolean(llmSvc && typeof llmSvc.registerAdapter === "function"),
         registeredLlmProviders: [...llmAdapterHandles.keys()],
         registeredModelsCount,
         availableModelGroups,
+        unavailableModels,
         hostLlmProviders,
         llmSyncErrors: hostBridge.getLastLlmSyncErrors(),
         apiBase: resolveApiBase(),
@@ -242,12 +489,15 @@ export function createWebServerHandlers({
       const maxWorkers = parseMaxWorkers(body.maxConcurrentWorkers);
       const next = {
         ...cur,
-        ...(body.roleModels && typeof body.roleModels === "object" ? { roleModels: body.roleModels } : {}),
+        ...(body.roleModels && typeof body.roleModels === "object" ? { roleModels: normalizeRoleModels(body.roleModels) } : {}),
         ...(Array.isArray(body.externalRouters) ? { externalRouters: body.externalRouters } : {}),
         ...(typeof body.workspaceDir === "string" && body.workspaceDir.trim() ? { workspaceDir: body.workspaceDir.trim() } : {}),
         ...(maxWorkers !== undefined ? { maxConcurrentWorkers: maxWorkers } : {}),
       };
-      if (next.workspaceDir) pool.setActiveWorkspaceDir(next.workspaceDir);
+      if (next.workspaceDir) {
+        pool.setActiveWorkspaceDir(next.workspaceDir);
+        syncRuntimeEndpoint?.();
+      }
       writeUserConfig(configPath, next);
       await pool.reloadAll((wsDir) => buildBootOpts(wsDir, next, wsDir === pool.primary.workspaceDir));
       if (body.seedDropin === true) pool.resolveEntry().loader.getKernel()?.seedDropinExamples?.();
@@ -335,13 +585,7 @@ export function createWebServerHandlers({
         }
         previousSessionId = readBoundHostSessionId(requestedWs) || null;
         const diskCfg = configPath ? readUserConfig(configPath) : null;
-        const rawModel = diskCfg?.roleModels?.coordinator ?? config?.roleModels?.coordinator;
-        if (rawModel && typeof rawModel.model === "string" && rawModel.model.trim()) {
-          coordModel = {
-            ...(typeof rawModel.provider === "string" && rawModel.provider.trim() ? { provider: rawModel.provider.trim() } : {}),
-            model: rawModel.model.trim(),
-          };
-        }
+        coordModel = normalizeRoleModelEntry(diskCfg?.roleModels?.coordinator ?? config?.roleModels?.coordinator);
         const wsName = requestedWs.split(/[\\/]+/).filter(Boolean).pop() || "工作区";
         const title = typeof body?.title === "string" && body.title.trim()
           ? body.title.trim()
@@ -385,6 +629,7 @@ export function createWebServerHandlers({
       if (rt) kernel?.getChassis?.()?.registerRuntime?.(rt);
       if (!isExternal) setLastHostSessionId(sid);
       pool.bindSessionWorkspace(sid, wsDir);
+      syncRuntimeEndpoint?.();
       const orch = kernel?.getOrchestrator?.();
       if (!orch) throw new Error("会话编排零件（session-orchestrator）未启用");
       const res = await orch.ensure({ sessionId: sid, ...(coordModel ? { model: coordModel } : {}) });
@@ -395,6 +640,15 @@ export function createWebServerHandlers({
 
       const recoverySummary = typeof res?.recoverySummary === "string" ? res.recoverySummary : "";
       if (wantSpawn) {
+        const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+        if (typeof rt.send === "function" && (customPrompt || body?.wake === true)) {
+          const wsName = wsDir.split(/[\\/]+/).filter(Boolean).pop() || "工作区";
+          const wakeText = customPrompt || (previousSessionId
+            ? `[主控转生交接] 你是刚转生接棒的新主控会话（上下文全新干净，旧会话已归档）。当前台面磁盘恢复摘要：${recoverySummary || "空白开局"}。请用两三句话向用户报到并确认当前台面进度。`
+            : `[主控就位] 已为工程 ${wsName} 自动开启主控会话（台面状态：${recoverySummary || "空白开局"}）。请简短报到。`);
+          try { await rt.send(sid, wakeText, "queue"); } catch { /* best-effort */ }
+        }
+
         try {
           pool.emitAll?.("coordinator.reincarnated", {
             event: "coordinator.reincarnated",
@@ -408,15 +662,6 @@ export function createWebServerHandlers({
             at: new Date().toISOString(),
           });
         } catch { /* best-effort broadcast */ }
-
-        const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
-        if (typeof rt.send === "function" && (customPrompt || body?.wake === true)) {
-          const wsName = wsDir.split(/[\\/]+/).filter(Boolean).pop() || "工作区";
-          const wakeText = customPrompt || (previousSessionId
-            ? `[主控转生交接] 你是刚转生接棒的新主控会话（上下文全新干净，旧会话已归档）。当前台面磁盘恢复摘要：${recoverySummary || "空白开局"}。请用两三句话向用户报到并确认当前台面进度。`
-            : `[主控就位] 已为工程 ${wsName} 自动开启主控会话（台面状态：${recoverySummary || "空白开局"}）。请简短报到。`);
-          try { await rt.send(sid, wakeText, "queue"); } catch { /* best-effort */ }
-        }
       }
 
       return {

@@ -194,6 +194,7 @@ function resolveFleetSyncNode(token, nodes, ticketHint) {
   }
   if (/coordinator|主控/.test(raw)) return nodes.filter(function (x) { return x.id === "coord"; })[0] || null;
   if (/qa|黑盒|review/.test(raw)) return nodes.filter(function (x) { return x.id === "qa"; })[0] || null;
+  if (/companion\.brain|随身主脑/.test(raw)) return nodes.filter(function (x) { return x.id === "companion.brain"; })[0] || null;
   if (/human|user|ui|人类/.test(raw)) return nodes.filter(function (x) { return x.id === "human"; })[0] || null;
   if (ticketHint) {
     var th = String(ticketHint).toLowerCase();

@@ -76,7 +76,7 @@ export const remoteCommanderPart: PartDefinition = {
   id: PANEL_ID,
   name: "手机遥控与远程通知",
   summary:
-    "通用远程指令与通知总线（Webhook、手机网页、dsh-im 渠道桥、结构化快单直派与单文件适配器热插槽）。",
+    "手机遥控与远程通知中心：支持 ShellMind（随身外骨骼）、手机网页控制台、微信/飞书等聊天工具及自定义消息推送，随时看进度、拍板和派急单。",
   requires: [],
   provides: [
     "tool:wb_remote",
@@ -87,6 +87,7 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/test",
     "route:/remote/bind",
     "route:/remote/command",
+    "route:/remote/dialogue",
     "route:/remote/replies",
     "route:/remote/approve",
     "route:/remote/life-session/cleanup",
@@ -203,7 +204,7 @@ export const remoteCommanderPart: PartDefinition = {
       title: "手机遥控",
       group: "plugin",
       icon: "📱",
-      whenToShow: "想通过无线移动伴侣、微信/QQ/飞书或手机网页远程看进度、拍板与外勤跑腿时",
+      whenToShow: "想通过 ShellMind（随身外骨骼）、微信/QQ/飞书或手机网页远程看进度、拍板与外勤跑腿时",
       defaultSize: { w: 455, h: 520 },
       render: () => {
         const s = buildPublicState(routerDeps);
@@ -246,7 +247,7 @@ export const remoteCommanderPart: PartDefinition = {
     chassis.registerTool({
       name: "wb_remote",
       description:
-        "工作台通用远程指挥插座（支持 dsh-im、Webhook、手机网页与单文件生态适配器，如 companion 移动伴侣）。",
+        "工作台通用远程指挥插座（支持 ShellMind（随身外骨骼）、微信/QQ/飞书、消息推送、手机网页与单文件生态适配器）。",
       roles: ["coordinator"],
       parameters: PARAMETERS,
       execute: async (args, callCtx) => {

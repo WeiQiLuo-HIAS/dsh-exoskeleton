@@ -8,6 +8,7 @@ import {
 } from "./auth.ts";
 import { ensureCompanionMounted } from "./companion-lazy.ts";
 import { bindChatToSession, discoverImChannels } from "./delivery.ts";
+import { handleRemoteDialogue } from "./dialogue-proxy.ts";
 import { clipText, formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { handleRemoteApproveRequest, runLifeSessionCleanup } from "./life-cleanup.ts";
@@ -267,6 +268,10 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
   mountRoute("/remote/approve", guardPost({}, (body, ctx) => {
     handleRemoteApproveRequest(body, deps, ctx.req as ReqLike, ctx.res as ResLike);
   }));
+
+  mountRoute("/remote/dialogue", async (ctx) => {
+    await handleRemoteDialogue(ctx, deps);
+  });
 
   mountRoute("/remote/life-session/cleanup", guardPost({}, async (body, ctx) => {
     sendJson(ctx.res as ResLike, 200, await runLifeSessionCleanup(body, deps));

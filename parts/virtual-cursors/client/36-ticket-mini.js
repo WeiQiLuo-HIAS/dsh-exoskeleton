@@ -23,7 +23,7 @@ function toggleMiniMaximize(mt) {
   if (cur.maximized) {
     var vp = viewport();
     var rSize = cur.prevSize || cur.size || null;
-    var rPos = cur.prevPos || cur.pos || { x: 180, y: 96 };
+    var rPos = cur.prevPos || cur.pos || { x: Math.max(16, vp.w - ((rSize && rSize.w) || 520) - 16), y: 56 };
     var nx = Math.max(8, Math.min(vp.w - Math.min(360, (rSize && rSize.w) || 360) - 8, rPos.x));
     var ny = Math.max(TOP_SAFE_Y, Math.min(vp.h - 140, rPos.y));
     store.set({ miniTicket: Object.assign({}, cur, { maximized: false, pos: { x: nx, y: ny }, size: rSize, prevPos: null, prevSize: null }) });
@@ -58,7 +58,7 @@ function startResizeMini(mt, ev) {
     ? ev.currentTarget.parentElement.getBoundingClientRect() : null;
   var ow = (mt.size && mt.size.w) || (mt.maximized ? vp.w - 32 : (box && box.width)) || 520;
   var oh = (mt.size && mt.size.h) || (mt.maximized ? vp.h - 68 : (box && box.height)) || 480;
-  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: 180, y: 96 });
+  var basePos = mt.maximized ? { x: 16, y: 52 } : (mt.pos || { x: Math.max(16, vp.w - ow - 16), y: 56 });
   var sx = ev.clientX, sy = ev.clientY;
   store.set({ miniTicket: Object.assign({}, mt, { pos: basePos, size: { w: ow, h: oh }, maximized: false, resizing: true }) });
   bindMiniPointer(
@@ -148,7 +148,9 @@ function ticketMiniWindow(state) {
       setMt(ok ? { sending: false, note: "" } : { sending: false });
     });
   };
-  var pos = mt.pos || { x: 180, y: 96 };
+  var vp = viewport();
+  var mw = (mt.size && mt.size.w) || Math.min(520, Math.max(360, vp.w - 48));
+  var pos = mt.pos || { x: Math.max(16, vp.w - mw - 16), y: 56 };
   var maxed = mt.maximized === true;
   var miniStyle = maxed
     ? {
@@ -156,7 +158,7 @@ function ticketMiniWindow(state) {
       maxHeight: "none", zIndex: 930,
     }
     : Object.assign(
-      { left: pos.x + "px", top: pos.y + "px", zIndex: 930 },
+      { left: pos.x + "px", top: pos.y + "px", maxHeight: Math.max(280, vp.h - 124) + "px", zIndex: 930 },
       mt.size ? { width: mt.size.w + "px", height: mt.size.h + "px", maxHeight: "none" } : null
     );
 

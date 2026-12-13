@@ -233,7 +233,7 @@ interface PoolEntry { session: PersistentPythonSession; lastUsed: number; active
 export const pythonRuntimePart: PartDefinition = {
   id: "python-runtime",
   name: "常驻 Python 运行时",
-  summary: "按会话与工作目录隔离的常驻 wb_python 工具：跨轮次保留内存变量与目录，支持超时自愈、图片展示与安全溢出落盘。",
+  summary: "按对话和项目目录隔离的常驻 Python 运行环境：多轮对话中保留变量与工作目录，支持超时自动恢复、图表展示和超长输出自动保存。",
   requires: ["python"],
   provides: ["tool:wb_python", "runtime:python"],
   standalone: true,

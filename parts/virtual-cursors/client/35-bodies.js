@@ -142,6 +142,7 @@ function boardBody(state) {
   ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
   tickets.forEach(function (t) { var k = t.nodeId || "quick"; if (!bpGroups[k]) bpGroups[k] = []; bpGroups[k].push(t); });
   return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
+    typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
         tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
@@ -155,7 +156,7 @@ function boardBody(state) {
     groupByBp
       ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
         var bpNode = bpNodesById[nid];
-        var groupLabel = nid === "quick" ? "轻量直派 (quick)" : (bpNode ? (bpNode.title + " (" + nid + ")") : ("蓝图节点：" + nid));
+        var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
         return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
       }))
       : h("div", { className: "wb-board" }, cols.map(function (col) {

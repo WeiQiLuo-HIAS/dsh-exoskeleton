@@ -79,7 +79,7 @@ export const temporalPulsePart: PartDefinition = {
   id: "temporal-pulse",
   name: "跨代理同步脉冲",
   summary:
-    "挂接 DSH 原生 tools/post-execute 仅在有未读 wb_sync 跨代理消息时尾部追加 <sync-pulse>（静默时严格 0 字节，按会话 ID 独立游标）。",
+    "智能体跨角色异步传话筒：仅在有未读协同消息时自动送达新动态，平时静默零打扰，支持按角色或工单定向联络。",
   requires: [],
   provides: ["tool:wb_sync", "timeline:sync"],
   standalone: true,

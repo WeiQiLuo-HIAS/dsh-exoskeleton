@@ -39,7 +39,7 @@ jobs:
       - name: Assemble static site
         run: |
           mkdir -p _site/client _site/vendor _site/assets
-          cp docs/demo/index.html _site/index.html
+          cp docs/demo/*.html _site/
           cp client/index.js _site/client/index.js
           if [ -d docs/assets ] && [ "$(ls -A docs/assets)" ]; then
             cp -r docs/assets/. _site/assets/

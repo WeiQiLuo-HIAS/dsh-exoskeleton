@@ -79,7 +79,7 @@ module.exports = {
     undockPanel: undockPanel, redockPanel: redockPanel,
     buildFleetModel: buildFleetModel, fleetStreamBody: fleetStreamBody, fleetMiniBar: fleetMiniBar,
     openRoleChat: openRoleChat, closeRoleChat: closeRoleChat, openRoleChatForCursor: openRoleChatForCursor,
-    openFleetNodeChat: openFleetNodeChat, sendDialogueMessage: sendDialogueMessage,
+    openFleetNodeChat: openFleetNodeChat, openMiniTicket: openMiniTicket, sendDialogueMessage: sendDialogueMessage,
     fetchRoleDialogue: fetchRoleDialogue, collectDialogueMessages: collectDialogueMessages,
     buildFleetSyncArcs: buildFleetSyncArcs,
     runFleetDemo: runFleetDemo, stopFleetDemo: stopFleetDemo, neuralLinksSvg: neuralLinksSvg,
@@ -102,6 +102,12 @@ module.exports = {
     anchorCapsulePos: anchorCapsulePos, saveCapsulePos: saveCapsulePos,
     loadCapsulePos: loadCapsulePos, clampCapsulePos: clampCapsulePos,
     startDrag: beginDrag, cursorTtlMs: CURSOR_TTL_MS, CURSOR_TTL_MS: CURSOR_TTL_MS,
+    applyHostMainPush: applyHostMainPush, resetHostMainPush: resetHostMainPush,
+    renderPendingApprovalsBanner: renderPendingApprovalsBanner, renderPendingApprovalsStrip: renderPendingApprovalsStrip,
+    openWorkbenchDirPickerModal: openWorkbenchDirPickerModal, installWebDirPicker: installWebDirPicker,
+    isWebDirPickerMode: isWebDirPickerMode, switchHostSession: switchHostSession,
+    reincarnateCoordinator: reincarnateCoordinator, humanizeCompanionError: humanizeCompanionError,
+    humanizeToolName: humanizeToolName,
   },
 };
 return module.exports;

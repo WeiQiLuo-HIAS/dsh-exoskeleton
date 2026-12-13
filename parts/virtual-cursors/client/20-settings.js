@@ -9,10 +9,14 @@ var MODEL_GUIDE_PROMPT =
   "请按 DSH 外骨骼工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已装好的 ACP CLI（如支持 acp/--stdio 的命令）和外部模型 API Key 环境变量（只报变量名和可用渠道，绝不读取或打印密钥明文）；经我确认后接入 externalRouters 并刷新外骨骼工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
 
 function roleModelSpecs(state) {
-  var out = ROLE_SPECS.slice();
+  var roles = Array.isArray(state.roles) ? state.roles : [];
+  var byId = {};
+  roles.forEach(function (r) { if (r && r.id) byId[r.id] = r; });
+  var out = ROLE_SPECS.map(function (r) {
+    return Object.assign({}, r, { defaultModel: byId[r.id] && byId[r.id].model ? byId[r.id].model : undefined });
+  });
   var seen = {};
   out.forEach(function (r) { seen[r.id] = true; });
-  var roles = Array.isArray(state.roles) ? state.roles : [];
   roles.forEach(function (r) {
     if (!r || !r.id || r.builtin || seen[r.id]) return;
     seen[r.id] = true;
@@ -20,16 +24,26 @@ function roleModelSpecs(state) {
       id: r.id,
       label: (r.icon || "🎭") + " " + (r.name || r.id) + "（自定义 · " + r.id + "）",
       isChild: !!r.extends,
+      defaultModel: r.model,
     });
   });
   return out;
 }
 
 function encodeRoleModelValue(entry, groups) {
-  if (!entry || typeof entry !== "object" || !entry.model) return "";
-  var model = String(entry.model || "").trim();
+  if (!entry) return "";
+  var model = "";
+  var provider = "";
+  if (typeof entry === "string") {
+    var raw = String(entry).trim();
+    var sep = raw.indexOf("::");
+    if (sep >= 0) { provider = raw.slice(0, sep).trim(); model = raw.slice(sep + 2).trim(); }
+    else model = raw;
+  } else if (typeof entry === "object" && entry.model) {
+    model = String(entry.model || "").trim();
+    provider = String(entry.provider || "").trim();
+  }
   if (!model) return "";
-  var provider = String(entry.provider || "").trim();
   if (provider) return provider + "::" + model;
   var list = Array.isArray(groups) ? groups : [];
   for (var i = 0; i < list.length; i += 1) {
@@ -40,6 +54,34 @@ function encodeRoleModelValue(entry, groups) {
     }
   }
   return "::" + model;
+}
+
+function roleModelDisplayLabel(entry) {
+  if (!entry) return "";
+  if (typeof entry === "string") return String(entry).replace("::", " / ");
+  if (typeof entry === "object" && entry.model) {
+    return entry.provider ? (entry.provider + " / " + entry.model) : String(entry.model);
+  }
+  return "";
+}
+
+function isModelUnavailable(state, roleId, curVal) {
+  var um = state && state.unavailableModels;
+  if (!um || !curVal) return false;
+  var modelOnly = curVal.indexOf("::") >= 0 ? curVal.slice(curVal.indexOf("::") + 2) : curVal;
+  if (Array.isArray(um)) {
+    for (var i = 0; i < um.length; i += 1) {
+      var x = um[i];
+      if (!x) continue;
+      if (typeof x === "string" && (x === curVal || x === modelOnly || x === roleId)) return true;
+      if (typeof x === "object" && ((x.provider ? x.provider + "::" + x.model : x.model) === curVal || x.model === modelOnly || x.roleId === roleId)) return true;
+    }
+    return false;
+  }
+  if (typeof um === "object") {
+    return !!(um[curVal] || um[modelOnly] || (roleId && um[roleId]));
+  }
+  return false;
 }
 
 function hasEncodedModelOption(groups, encoded) {
@@ -119,7 +161,7 @@ function coordinatorSwitchBack(state) {
   if (sid.indexOf("external:") !== 0) return null;
   return h("button", {
     type: "button", className: "wb-link wb-link-primary", "data-bind-switch-back": "true",
-    disabled: state.busyId === "__bind__", title: "以当前对话强制接管主控（POST /bind force=true）",
+    disabled: state.busyId === "__bind__", title: "以当前对话接管主控工作台",
     onClick: function () { bindCurrentProject(true); },
   }, "切换回当前对话接管主控");
 }
@@ -162,17 +204,18 @@ function controlsBody(state, expandedByDefault) {
       h("p", { className: "wb-muted", style: { margin: "2px 0 6px" } }, "选项自动同步本机已启用的 DSH 渠道与 ACP 模型；想接入新渠道时点右上角引导词发给 AI 自动扫出即可，不必手敲模型代号。"),
       h("div", { className: "wb-form-grid" }, roleModelSpecs(state).map(function (r) {
         var groups = Array.isArray(state.availableModelGroups) ? state.availableModelGroups : [];
-        var savedEntry = state.roleModels ? state.roleModels[r.id] : null;
+        var savedEntry = (state.roleModels && state.roleModels[r.id]) || r.defaultModel || null;
         var curVal = encodeRoleModelValue(savedEntry, groups);
-        var curLabel = savedEntry && savedEntry.model ? (savedEntry.provider ? savedEntry.provider + " / " + savedEntry.model : savedEntry.model) : "";
+        var curLabel = roleModelDisplayLabel(savedEntry);
+        var missingOrUnavail = curVal && (!hasEncodedModelOption(groups, curVal) || isModelUnavailable(state, r.id, curVal));
         return h("label", { key: r.id, className: "wb-field" }, r.label,
           h("select", {
             className: "wb-input", value: curVal, "data-role-model": r.id,
             onChange: function (e) { selectRoleModel(r.id, e.target.value); },
           },
           h("option", { key: "__default__", value: "" }, r.isChild ? "默认（沿用父角色或当前主控模型）" : "默认（沿用当前主控会话模型）"),
-          curVal && !hasEncodedModelOption(groups, curVal)
-            ? h("option", { key: "__stale__", value: curVal }, "⚠ " + curLabel + "（当前未检测到，派单将自动回退）")
+          missingOrUnavail && !hasEncodedModelOption(groups, curVal)
+            ? h("option", { key: "__stale__", value: curVal }, "⚠ " + curLabel + "（未检出/已失效）")
             : null,
           groups.map(function (g) {
             var models = Array.isArray(g && g.models) ? g.models : [];
@@ -181,6 +224,7 @@ function controlsBody(state, expandedByDefault) {
               models.map(function (m) {
                 var optVal = g.provider + "::" + m.id;
                 var label = (m.name || m.id) + (m.name && m.id && m.name !== m.id ? " (" + m.id + ")" : "") + (m.badge ? " · " + m.badge : "");
+                if (isModelUnavailable(state, r.id, optVal)) label = "⚠ " + label + "（未检出/已失效）";
                 return h("option", { key: optVal, value: optVal }, label);
               }));
           })));
@@ -201,6 +245,6 @@ function controlsBody(state, expandedByDefault) {
           ? (parts.length
             ? h("div", { style: { display: "grid", gap: 6, marginTop: 6 } }, parts.map(function (p) { return partRow(state, p); }))
             : h("p", { className: "wb-muted" }, "暂未读取到零件列表，请点「刷新状态」。"))
-          : h("p", { className: "wb-muted" }, "正在读取 /api/workbench-v2/parts …"))
+          : h("p", { className: "wb-muted" }, "正在加载已装入零件列表…"))
         : null));
 }

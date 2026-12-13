@@ -83,6 +83,7 @@ var ROLE_THEME = {
   "worker.dev": "#7b61ff",
   "worker.research": "#14c9c9",
   "worker.errand": "#0ea5e9",
+  "companion.brain": "#0ea5e9",
   qa: "#ff7d00",
   "qa.blackbox": "#ff7d00"
 };
@@ -121,6 +122,7 @@ function roleThemeColor(roleId, roleName) {
   var keys = Object.keys(ROLE_THEME);
   for (var i = 0; i < keys.length; i += 1) if (id.indexOf(keys[i]) === 0) return ROLE_THEME[keys[i]];
   if (/qa|review|验收/.test(id) || /qa|review|验收/.test(name)) return ROLE_THEME.qa;
+  if (/companion\.brain|随身主脑/.test(id) || /companion\.brain|随身主脑/.test(name)) return ROLE_THEME["companion.brain"];
   if (/errand|外勤/.test(id) || /errand|外勤/.test(name)) return ROLE_THEME["worker.errand"];
   if (/research|科研/.test(id) || /research|科研/.test(name)) return ROLE_THEME["worker.research"];
   if (/coordinator|lead|main|主控/.test(id) || /coordinator|lead|main|主控/.test(name)) return ROLE_THEME.coordinator;

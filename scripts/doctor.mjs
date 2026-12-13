@@ -63,6 +63,59 @@ export function defaultEndpointFile(homeDir = homedir()) {
   return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
 }
 
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
+function normalizeWsKey(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return "";
+  const norm = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function isEligibleEndpointEntry(entry) {
+  if (!entry || typeof entry !== "object" || typeof entry.apiBase !== "string" || !entry.apiBase.trim()) return false;
+  if (entry.pid === undefined || entry.pid === null) return true;
+  return isPidAlive(entry.pid);
+}
+
+function selectEndpointFromJson(parsed, workspaceDir) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const targetWs = normalizeWsKey(workspaceDir);
+  const instRaw = parsed.instances && typeof parsed.instances === "object" && !Array.isArray(parsed.instances)
+    ? Object.values(parsed.instances)
+    : [];
+  const eligibleInst = instRaw
+    .filter(isEligibleEndpointEntry)
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+
+  if (targetWs) {
+    const activeMatch = eligibleInst.find((e) => normalizeWsKey(e.activeWorkspaceDir) === targetWs);
+    if (activeMatch) return activeMatch.apiBase.trim().replace(/\/+$/, "");
+    const listMatch = eligibleInst.find(
+      (e) => Array.isArray(e.workspaces) && e.workspaces.some((w) => normalizeWsKey(w) === targetWs),
+    );
+    if (listMatch) return listMatch.apiBase.trim().replace(/\/+$/, "");
+  }
+
+  if (isEligibleEndpointEntry(parsed)) {
+    return parsed.apiBase.trim().replace(/\/+$/, "");
+  }
+  if (eligibleInst.length > 0) {
+    return eligibleInst[0].apiBase.trim().replace(/\/+$/, "");
+  }
+  if (instRaw.length === 0 && typeof parsed.apiBase === "string" && parsed.apiBase.trim()) {
+    return parsed.apiBase.trim().replace(/\/+$/, "");
+  }
+  return null;
+}
+
 /** 端点解析不抛错：doctor 的职责是把「没跑起来」如实报成 FAIL，而不是自己崩掉。 */
 export function resolveEndpointFor(options = {}) {
   const explicitApi = typeof options.apiBase === "string" ? options.apiBase.trim() : "";
@@ -72,9 +125,9 @@ export function resolveEndpointFor(options = {}) {
   if (!existsSync(file)) return { apiBase: undefined, source: "missing", file };
   try {
     const parsed = JSON.parse(readText(file) ?? "{}");
-    const apiBase = typeof parsed?.apiBase === "string" ? parsed.apiBase.trim() : "";
+    const apiBase = selectEndpointFromJson(parsed, options.workspaceDir);
     if (!apiBase) return { apiBase: undefined, source: "invalid", file };
-    return { apiBase: apiBase.replace(/\/+$/, ""), source: "file", file };
+    return { apiBase, source: "file", file };
   } catch {
     return { apiBase: undefined, source: "invalid", file };
   }

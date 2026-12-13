@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>DSH 外骨骼 · 手机遥控（在线交互演示）</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1f2329; --muted: #646a73;
+    --border: rgba(0,0,0,.1); --primary: #3370ff; --ok: #16a34a; --warn: #d97706; --danger: #dc2626;
+    --soft: #f1f5f9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111318; --card: #1b1e26; --text: #f2f3f5; --muted: #a3a8b3;
+      --border: rgba(255,255,255,.12); --primary: #5b8cff; --soft: rgba(255,255,255,.06);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    background: var(--bg); color: var(--text); padding: 14px;
+  }
+  .wrap { max-width: 580px; margin: 0 auto; display: grid; gap: 12px; }
+  .banner {
+    background: rgba(51, 112, 255, .1); border: 1px solid rgba(51, 112, 255, .28);
+    border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .banner a { color: var(--primary); font-weight: 600; text-decoration: none; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 14px; display: grid; gap: 10px;
+  }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 15px; margin: 0; }
+  .muted { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin: 0; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat { border: 1px solid var(--border); border-radius: 10px; padding: 8px 6px; text-align: center; }
+  .stat b { display: block; font-size: 18px; }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, select {
+    font-size: 13.5px; font-weight: 600; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text); padding: 8px 12px; cursor: pointer; font-family: inherit;
+  }
+  button.primary { background: var(--primary); color: #fff; border-color: transparent; }
+  button.ok { background: var(--ok); color: #fff; border-color: transparent; }
+  button.warn { color: var(--warn); border-color: rgba(217,119,6,.35); }
+  button.chip { padding: 5px 10px; font-size: 12px; border-radius: 999px; background: var(--soft); }
+  button.chip[data-active="true"] { background: rgba(51,112,255,.16); color: var(--primary); border-color: rgba(51,112,255,.45); }
+  textarea, input {
+    width: 100%; font-size: 14.5px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: inherit;
+  }
+  .qbox { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
+  .guard-box {
+    border: 1px solid rgba(217, 119, 6, .4); background: rgba(217, 119, 6, .08);
+    border-radius: 12px; padding: 12px; display: grid; gap: 8px;
+  }
+  .msg {
+    padding: 9px 11px; border-radius: 10px; background: rgba(51,112,255,.1);
+    font-size: 12.5px; white-space: pre-wrap; line-height: 1.5;
+  }
+  .chat-item {
+    padding: 8px 10px; border-radius: 10px; background: var(--soft); font-size: 12.5px; line-height: 1.5;
+  }
+  .chat-item b { color: var(--primary); }
+  .shot-demo {
+    display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px;
+    background: var(--soft); border: 1px dashed var(--border); font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="banner">
+    <span>📱 <b>手机遥控在线交互演示</b>（对应本地工作台 <code>/api/workbench-v2/remote/ui</code>，无需配对即可体验全部按钮）</span>
+    <span class="row" style="gap:10px;">
+      <a href="./remote-guide.html">接入指南</a>
+      <a href="./index.html">← 返回工作台</a>
+    </span>
+  </div>
+
+  <div class="head">
+    <h1>📱 DSH 外骨骼 · 手机遥控</h1>
+    <div class="row">
+      <select id="wsSelect" aria-label="切换工作区">
+        <option value="open-cli-toolkit">工作区：open-cli-toolkit</option>
+        <option value="lab-data-pipeline">工作区：lab-data-pipeline</option>
+      </select>
+      <button id="refreshBtn" type="button">🔄 刷新</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <h2 id="wsTitle">open-cli-toolkit</h2>
+      <span id="runTag" class="muted">▶ 自动运行中</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="cProg">2</b><span>干活中</span></div>
+      <div class="stat"><b id="cRev">1</b><span>等验收</span></div>
+      <div class="stat"><b id="cBack">0</b><span>排队中</span></div>
+      <div class="stat"><b id="cDone">1</b><span>已完成</span></div>
+    </div>
+    <div class="row">
+      <button id="pauseBtn" type="button">⏸ 暂停派单</button>
+      <button id="reincarnateBtn" type="button">♻️ 主控转生</button>
+      <button id="restartBtn" type="button" class="warn">⚡ 安全重启</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <h2>🛡️ 一键安全放行（Execution Guard）</h2>
+      <span id="guardBadge" class="muted">待审批 1 项</span>
+    </div>
+    <div class="guard-box" id="guardBox">
+      <div style="font-size:13px;font-weight:600;" id="guardTitle">worker.dev 请求执行：npm run build -- --clean</div>
+      <div class="muted" id="guardReason">原因：需要清理旧构建目录并重新生成产物，已拦截等待人类手机端确认。</div>
+      <div class="row">
+        <button type="button" class="ok" id="approveOnceBtn">✅ 仅本次放行</button>
+        <button type="button" class="warn" id="denyOnceBtn">🚫 拒绝并退回</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <h2>📸 手机实拍入沙盘（ShellMind 联动）</h2>
+      <a href="./sandbox-v1.html" style="font-size:12px;color:var(--primary);text-decoration:none;font-weight:600;">打开沙盘 v1 ↗</a>
+    </div>
+    <div class="row">
+      <button type="button" class="primary" id="photoBtn">📸 模拟实拍入沙盘</button>
+      <span class="muted">把手机相册或现场笔记直接投进电脑同源沙盘</span>
+    </div>
+    <div id="photoPreview" class="shot-demo" style="display:none;">
+      <svg width="42" height="60" viewBox="0 0 42 60" style="flex-shrink:0">
+        <rect x="2" y="2" width="38" height="56" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
+        <path d="M8 34 L16 22 L24 28 L34 16" stroke="#34d399" stroke-width="2" fill="none" />
+        <rect x="8" y="42" width="26" height="6" rx="2" fill="#3370ff" />
+      </svg>
+      <div>
+        <b id="photoTitle">实拍图已直投沙盘</b>
+        <div class="muted" id="photoDesc">已写入 sandbox-v1.html 并唤醒当前工单。</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>💬 快捷派单与双向对话</h2>
+    <div class="row">
+      <button type="button" class="chip" data-mode="urgent" data-active="true" id="modeUrgent">⚡ 急单</button>
+      <button type="button" class="chip" data-mode="draft" data-active="false" id="modeDraft">📝 草稿</button>
+      <button type="button" class="chip" data-target="@coordinator" data-active="true" id="tgtCoord">@coordinator</button>
+      <button type="button" class="chip" data-target="@qa.blackbox" data-active="false" id="tgtQa">@qa.blackbox</button>
+    </div>
+    <textarea id="wishInput" rows="2" placeholder="输入急单指令、草稿备注，或直接和 @coordinator / @qa.blackbox 对话…"></textarea>
+    <div class="row">
+      <button id="sendCmdBtn" type="button" class="primary">发送指令 / 对话</button>
+      <span class="muted" id="modeHint">当前前缀：急单：（插队执行）</span>
+    </div>
+    <div id="replyBox" class="msg" style="display:none;"></div>
+    <div id="dialogueList" style="display:grid;gap:6px;"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var workspaces = {
+    "open-cli-toolkit": {
+      title: "open-cli-toolkit · 报表导出",
+      paused: false,
+      stats: { prog: 2, rev: 1, back: 0, done: 1 },
+      guard: { pending: true, title: "worker.dev 请求执行：npm run build -- --clean", reason: "需要清理旧构建目录并重新生成产物，已拦截等待人类手机端确认。" },
+      dialogues: [
+        { who: "@coordinator", text: "已拆好 3 张工单并锁定蓝图，等待导出按钮最终定稿。" },
+        { who: "@qa.blackbox", text: "已预置 50MB CSV 与 UTF-8 BOM 边界测试，随时可验货。" }
+      ]
+    },
+    "lab-data-pipeline": {
+      title: "lab-data-pipeline · 实验数据清洗",
+      paused: false,
+      stats: { prog: 1, rev: 2, back: 1, done: 3 },
+      guard: { pending: true, title: "worker.research 请求执行：python clean_batch.py --overwrite", reason: "检测到将覆盖中间清洗缓存，需确认只写输出目录。" },
+      dialogues: [
+        { who: "@coordinator", text: "实验管道已接入 ChemSmith 当量核算脚本，夜间谷价排队 1 项。" },
+        { who: "@qa.blackbox", text: "已完成第 2 批色谱峰值校验，均值误差 < 0.2%。" }
+      ]
+    }
+  };
+  var currentWs = "open-cli-toolkit";
+  var sendMode = "urgent";
+  var chatTarget = "@coordinator";
+
+  function $(id) { return document.getElementById(id); }
+  function showReply(text) {
+    var b = $("replyBox");
+    b.textContent = text;
+    b.style.display = text ? "block" : "none";
+  }
+  function render() {
+    var w = workspaces[currentWs];
+    $("wsTitle").textContent = w.title;
+    $("runTag").textContent = w.paused ? "⏸ 自动派单已暂停" : "▶ 自动运行中";
+    $("cProg").textContent = String(w.stats.prog);
+    $("cRev").textContent = String(w.stats.rev);
+    $("cBack").textContent = String(w.stats.back);
+    $("cDone").textContent = String(w.stats.done);
+    $("pauseBtn").textContent = w.paused ? "▶ 恢复派单" : "⏸ 暂停派单";
+
+    $("guardBadge").textContent = w.guard.pending ? "待审批 1 项" : "已处理 ✓";
+    $("guardTitle").textContent = w.guard.title;
+    $("guardReason").textContent = w.guard.reason;
+    $("approveOnceBtn").disabled = !w.guard.pending;
+    $("denyOnceBtn").disabled = !w.guard.pending;
+
+    var list = $("dialogueList");
+    list.innerHTML = "";
+    w.dialogues.slice(-5).forEach(function (d) {
+      var div = document.createElement("div");
+      div.className = "chat-item";
+      var b = document.createElement("b");
+      b.textContent = d.who + "：";
+      div.appendChild(b);
+      div.appendChild(document.createTextNode(d.text));
+      list.appendChild(div);
+    });
+  }
+
+  $("wsSelect").addEventListener("change", function (e) {
+    currentWs = e.target.value;
+    showReply("已切换遥控目标至工作区：" + currentWs);
+    render();
+  });
+  $("refreshBtn").addEventListener("click", function () {
+    showReply("🔄 已同步工作区「" + currentWs + "」最新状态。");
+    render();
+  });
+  $("pauseBtn").addEventListener("click", function () {
+    var w = workspaces[currentWs];
+    w.paused = !w.paused;
+    showReply(w.paused ? "⏸ 已暂停自动派单（运行中工单不受影响）。" : "▶ 已恢复自动派单。");
+    render();
+  });
+  $("reincarnateBtn").addEventListener("click", function () {
+    var w = workspaces[currentWs];
+    w.dialogues.push({ who: "@coordinator", text: "♻️ 主控已完成转生：已从磁盘完整恢复蓝图与工单上下文，继续无缝推进。" });
+    showReply("♻️ 已触发主控转生！新主控已就位并保留全部进度。");
+    render();
+  });
+  $("restartBtn").addEventListener("click", function () {
+    showReply("⚡ 已提交安全重启请求：将等待当前执行轮次空闲后自动平滑重启。");
+  });
+  $("approveOnceBtn").addEventListener("click", function () {
+    var w = workspaces[currentWs];
+    w.guard.pending = false;
+    w.dialogues.push({ who: "@coordinator", text: "✅ 已收到手机端「仅本次放行」，已唤醒 worker 继续执行。" });
+    showReply("✅ 已批准放行该高危命令一次。");
+    render();
+  });
+  $("denyOnceBtn").addEventListener("click", function () {
+    var w = workspaces[currentWs];
+    w.guard.pending = false;
+    w.dialogues.push({ who: "@coordinator", text: "🚫 已收到手机端拒绝指令，已通知 worker 改用只读安全方案。" });
+    showReply("🚫 已拒绝执行并通知代理调整方案。");
+    render();
+  });
+  $("photoBtn").addEventListener("click", function () {
+    $("photoPreview").style.display = "flex";
+    var w = workspaces[currentWs];
+    w.dialogues.push({ who: "📸 ShellMind", text: "已将实拍截图直投同源沙盘（sandbox-v1.html）并同步至 " + currentWs + "。" });
+    showReply("📸 模拟实拍图片已入沙盘，可在桌面端预览沙盘直接查看标注。");
+    render();
+  });
+  $("modeUrgent").addEventListener("click", function () {
+    sendMode = "urgent";
+    $("modeUrgent").setAttribute("data-active", "true");
+    $("modeDraft").setAttribute("data-active", "false");
+    $("modeHint").textContent = "当前前缀：急单：（插队执行）";
+  });
+  $("modeDraft").addEventListener("click", function () {
+    sendMode = "draft";
+    $("modeUrgent").setAttribute("data-active", "false");
+    $("modeDraft").setAttribute("data-active", "true");
+    $("modeHint").textContent = "当前前缀：草稿：（记入蓝图草稿本）";
+  });
+  $("tgtCoord").addEventListener("click", function () {
+    chatTarget = "@coordinator";
+    $("tgtCoord").setAttribute("data-active", "true");
+    $("tgtQa").setAttribute("data-active", "false");
+  });
+  $("tgtQa").addEventListener("click", function () {
+    chatTarget = "@qa.blackbox";
+    $("tgtCoord").setAttribute("data-active", "false");
+    $("tgtQa").setAttribute("data-active", "true");
+  });
+  $("sendCmdBtn").addEventListener("click", function () {
+    var inp = $("wishInput");
+    var txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = "";
+    var w = workspaces[currentWs];
+    var prefix = sendMode === "urgent" ? "急单：" : "草稿：";
+    w.dialogues.push({ who: "📱 你 -> " + chatTarget, text: prefix + txt });
+    if (sendMode === "urgent") w.stats.prog += 1;
+    var reply = chatTarget === "@qa.blackbox"
+      ? "收到！黑盒 QA 已把「" + txt + "」加入真机验收用例。"
+      : "主控已收到「" + prefix + txt + "」，已同步至 " + (sendMode === "urgent" ? "加急工单槽位" : "蓝图草稿本") + "。";
+    w.dialogues.push({ who: chatTarget, text: reply });
+    showReply("已发送给 " + chatTarget + "：" + prefix + txt);
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

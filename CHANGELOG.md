@@ -6,6 +6,25 @@
 
 ## 未发布（主分支最新）
 
+---
+
+## v0.3.1（2026-12-13）
+
+> **升级提示**：本次更新涉及启动保护壳（`loader/*`）、无线伴侣网关（`examples/parts/mobile-companion.mjs`）与多实例发现；升级后建议重启一次 DSH，并将全球热收录副本 `mobile-companion.mjs` 同步至最新。
+
+### 🛡 全量黑盒走查 14 项缺陷闭环（P0–P3）
+
+- **P0 后台子代理权限审批桥接与 `awaiting_approval` 遥测（`core/remote-approval.ts` + `core/session-activity.ts` + `loader/host-bridge.js`）**：后台子会话触及需授权工具时不再静默挂死，自动桥接生成 `approvalId` 并向 `/state.pendingApprovals` 与 `sessionActivity.awaiting_approval` 广播待批状态，同步支持通过 `POST /remote/approve` 或前端/手机端一键放行或驳回。
+- **P0 安卓热点 ARP / 网关发现、持久化 `companionDeviceId` 与零死链候选（`examples/parts/mobile-companion.mjs` + `parts/remote-commander/`）**：新增手机热点网关与本机 ARP 邻接表探测，持久化 `companionDeviceId` 避免每次重连丢失身份映射；彻底剔除未就绪的死链 `127.0.0.1:18953` 探测候选，确保 `discover` 仅返回真实可达设备。
+- **P0 永不卡死的 Web 目录选择器（`loader/web-handlers.js` + `parts/virtual-cursors/client/19-dir-picker.js`）**：浏览器打开时不再触发卡死的桌面原生目录弹窗，新增 `GET/POST /fs-dirs` 服务端目录列举接口并注入纯前端可视目录选择弹窗，零阻塞切换工作区。
+- **P1 全功能手机遥控网页 `/remote/ui` 与无线网关 `302` 跳转（`parts/remote-commander/mobile-ui.ts` + `mobile-ui-script.ts` + `dialogue-proxy.ts` + `examples/parts/mobile-companion.mjs`）**：补齐 `♻️ 主控转生`、`急单`、`草稿`、`多角色对话` 与 `ShellMind` 随身切换等完整功能，`:8952` 无线网关根路径 `/` 与 `/remote/ui` 统一返回 `302` 跳转至 `/api/workbench-v2/remote/ui` 并完整保留查询参数。
+- **P1 `♻️ 主控转生` 工作区附着与自动切页（`parts/session-orchestrator/` + `parts/virtual-cursors/client/`）**：主控转生完整继承当前工作区上下文与蓝图摘要，并在前端自动刷新并切换至新生成的主控会话窗口与输入框焦点。
+- **P1 无效模型 `⚠` 警示、非 Git 目录平滑退化、`runtime-endpoint.json` 与星图命名统一（`loader/` + `parts/worktree-isolation/` + `parts/virtual-cursors/client/39-a-fleet-model.js`）**：配置或当前会话命中不可用模型时输出 `unavailableModels` 并显示明确 `⚠` 警告；非 Git 目录使用 `wb_worktree` 平滑退化为 `shadow-dir` 影子目录而非报错中断；多实例运行态写入 `runtime-endpoint.json` 供伴侣与 CLI 精准定位；编队星图统一显示 `📱 随身主脑` 与 `ShellMind` 命名。
+- **P2 非遮挡右侧停靠栏推挤宿主界面、右轨弹窗、全端去黑话与 7 项窄面板修复（`parts/virtual-cursors/client/`）**：展开右侧工作台停靠栏时自动通过 `26-a-host-push.js` 推挤宿主主布局不再遮挡内容，气泡弹窗统一对齐右侧安全轨道；全面清理界面工程黑话并完成 7 处窄屏/窄面板排版与溢出修复。
+- **P3 `wb.mjs` 命令帮助/状态打磨与零 404 在线演示伴生页（`scripts/wb.mjs` + `docs/demo/{index,sandbox-v1,remote-ui,remote-guide}.html`）**：完善 `wb.mjs --help`（覆盖全部 16 条子命令与 `16 零件清单`）和精简可读的 `wb.mjs status`；补全在线演示沙盘、手机页与指南伴生页面及真实模型列表，全站零 404。
+
+### 📱 双层随身主脑（`companion.brain`）+ 外勤跑腿 + 独立生活会话与文档小白化
+
 - **双层随身主脑（`companion.brain`）+ 外勤跑腿代理（Hydrogen/Flash `worker.errand`）+ 结构化容错闭环**：
   - **随身主脑与单一持久化生活会话（`life-session` + `store` + `external-router`）**：注册专用对话角色 `companion.brain`（随身主脑）；将 `mobile-life-workspace` 收敛为单一持久化会话（`default` / `📱 ShellMind 随身大脑`），切换手机对话自动注入独立话题隔离提示，仅在会话明确不存在时重建、网络瞬断绝不误建重复会话，剥离冗余草稿报错包装；修复 `external-router` 首轮注入判定，避免随身主脑或普通对话误入工程主控模式。
   - **外勤跑腿 `wb_mobile(delegate_errand)` 与自动降级（`mobile-companion.mjs`）**：`worker.errand` 默认启用 `gemini-4-hydrogen-high`，遇到限流或异常自动降级 `deepseek-flash` 并用后自动清理临时跑腿会话与关闭副屏应用（遇登录/验证码通过 `bg_handoff_human` 保留现场）；同步支持 `remote.progress` 与手机 `/companion/progress` 实时进度推送。

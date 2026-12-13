@@ -50,7 +50,7 @@ export const clientBridgePart: PartDefinition = {
   id: "client-bridge",
   name: "跨端大脑触手",
   summary:
-    "零耦合外部客户端桥接零件：探测本机 Antigravity / Claude Code / Codex / OpenCode 与工程 .agents 官方技能目录，一键发放或按托管指纹安全拔除约 15 行门铃 SKILL.md（平时休眠 0 上下文），并内置按真机动态生成的活说明书路由。",
+    "跨端客户端接入与活说明书：自动识别本机其他 AI 编程工具，一键装入或安全移除轻量级接管提示，并提供随插件实时更新的使用手册。",
   requires: [],
   provides: ["tool:wb_bridge", "panel:client-bridge", "route:/manual"],
   standalone: true,

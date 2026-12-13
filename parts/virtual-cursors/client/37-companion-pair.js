@@ -2,16 +2,28 @@
 var MOBILE_DISCOVER_URL = API + "/remote/mobile/discover";
 var MOBILE_PAIR_URL = API + "/remote/mobile/pair";
 
+function humanizeCompanionError(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  if (/127\.0\.0\.1:18953/i.test(s)) return "手机伴侣尚未接入（未发现可用的局域网连接地址）";
+  if (/ECONNREFUSED/i.test(s)) return "手机伴侣未在对应地址监听或已被防火墙拦截，请确认手机端已开启服务";
+  if (/ETIMEDOUT|timeout|timed out/i.test(s)) return "连接手机伴侣超时，请确认手机与电脑处于同一局域网";
+  if (/fetch failed|network|ENOTFOUND|EHOSTUNREACH/i.test(s)) return "无法触达手机伴侣网络，请检查 Wi-Fi 或局域网地址";
+  return s;
+}
+
 function companionDiscover() {
   if (typeof fetch !== "function") return Promise.resolve(null);
   store.set({ remoteBusy: "mobile-discover" });
   return remotePostJson(MOBILE_DISCOVER_URL, {}).then(function (res) {
-    var firstHost = (res && (res.found || res.phoneHost))
-      || (res && Array.isArray(res.devices) && res.devices[0] && res.devices[0].host)
-      || (res && Array.isArray(res.candidates) && res.candidates[0]) || "";
-    var pairErr = (res && res.pairError) ? String(res.pairError) : "";
+    var firstHost = (res && (res.found || res.phoneHost)) ? String(res.found || res.phoneHost).trim() : "";
+    var pairErr = (res && res.pairError) ? humanizeCompanionError(res.pairError) : "";
     var patch = { remoteBusy: "", companionScanResult: res || {}, companionPairError: pairErr };
-    if (firstHost) patch.companionHostDraft = String(firstHost);
+    if (firstHost) {
+      patch.companionHostDraft = firstHost;
+    } else if (String(store.get().companionHostDraft || "").trim() === "127.0.0.1:18953") {
+      patch.companionHostDraft = "";
+    }
     store.set(patch);
     var msg = pairErr
       ? ((firstHost ? ("发现手机 " + firstHost + "：") : "") + pairErr + "（请填入手机显示的 6 位配对码后点「直连配对」）")
@@ -21,7 +33,7 @@ function companionDiscover() {
     return res;
   }).catch(function (err) {
     store.set({ remoteBusy: "" });
-    flash("扫描局域网手机失败：" + String((err && err.message) || err));
+    flash("扫描局域网手机失败：" + humanizeCompanionError((err && err.message) || err));
     return null;
   });
 }
@@ -44,7 +56,7 @@ function companionPair(phoneHost, pairingCode) {
     return res;
   }).catch(function (err) {
     store.set({ remoteBusy: "" });
-    flash("直连配对失败：" + String((err && err.message) || err));
+    flash("直连配对失败：" + humanizeCompanionError((err && err.message) || err));
     return null;
   });
 }
@@ -82,7 +94,7 @@ function buildRemoteAiBootstrapCard(state, rc, tok) {
     "- 本机动态端点发现文件: ~/.dsh/workbench-v2/runtime-endpoint.json",
   ];
   if (man) {
-    var cName = String(man.name || (mob && mob.deviceName) || "无线移动伴侣客户端");
+    var cName = String(man.name || (mob && mob.deviceName) || "ShellMind（随身外骨骼）");
     var cBase = (mob && mob.companionUrl) ? String(mob.companionUrl).replace(/\/+$/, "") : "";
     if (man.skillPath) {
       var sPath = String(man.skillPath);
@@ -156,7 +168,7 @@ function renderCompanionOutboundControls(state, mc) {
   var codeVal = state && state.companionCodeDraft !== undefined ? state.companionCodeDraft : "";
   var scan = state && state.companionScanResult && typeof state.companionScanResult === "object" ? state.companionScanResult : null;
   var devs = collectCompanionCandidates(scan);
-  var pairErr = (state && state.companionPairError !== undefined) ? state.companionPairError : (scan && scan.pairError ? String(scan.pairError) : "");
+  var pairErr = (state && state.companionPairError !== undefined) ? state.companionPairError : (scan && scan.pairError ? humanizeCompanionError(scan.pairError) : "");
   var badgeText = active ? "🟢 免防火墙直连在线" : "📡 自动探测局域网手机 (UDP / 子网 / 本地隧道)";
   return h("div", {
     style: { display: "grid", gap: 6, marginTop: 4, paddingTop: 8, borderTop: "1px dashed " + C.border },
@@ -171,7 +183,7 @@ function renderCompanionOutboundControls(state, mc) {
   manifestLine ? h("span", { className: "wb-muted", "data-companion-manifest": "true" }, manifestLine) : null,
   active && ob.companionUrl ? h("span", { className: "wb-muted" },
     "直连地址：" + ob.companionUrl + (ob.paired ? " · 已配对" : "") + (typeof ob.relayedCount === "number" ? (" · 已中继 " + ob.relayedCount + " 次") : "")) : null,
-  ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + ob.error) : null,
+  ob.error ? h("span", { className: "wb-muted", style: { color: C.warn } }, "直连提示：" + humanizeCompanionError(ob.error)) : null,
   pairErr ? h("span", { className: "wb-muted", "data-companion-pair-error": "true", style: { color: C.warn } }, "配对提示：" + pairErr) : null,
   devs.length ? h("div", { className: "wb-row", style: { gap: 4 } }, devs.slice(0, 3).map(function (d, idx) {
     var hst = String((d && d.host) || d || "");
@@ -187,7 +199,7 @@ function renderCompanionOutboundControls(state, mc) {
       onChange: function (e) { store.set({ companionHostDraft: e && e.target ? e.target.value : "" }); },
     }),
     h("input", {
-      className: "wb-input", style: { width: 96 }, "data-companion-code-input": "true",
+      className: "wb-input", style: { width: 128 }, "data-companion-code-input": "true",
       value: codeVal, placeholder: "6位配对码(选填)",
       onChange: function (e) { store.set({ companionCodeDraft: e && e.target ? e.target.value : "" }); },
     }),

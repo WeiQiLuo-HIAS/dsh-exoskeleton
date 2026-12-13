@@ -206,7 +206,7 @@ const mount = (chassis: WorkbenchChassis): void => {
 export const overlayDrawerPart: PartDefinition = {
   id: "overlay-drawer",
   name: "语义浮层抽屉与桥接",
-  summary: "零侵入右下角轻胶囊与语义面板布局引擎，提供 DSH 原生 webServer 桥接、诚实渲染回执与人类设置控制路由。",
+  summary: "轻量化桌面悬浮面板引擎：提供右下角不挡路的小胶囊入口、动态面板排版，以及前后端联动的状态与设置同步服务。",
   requires: [],
   provides: ["tool:wb_surface", "panels:overlay-drawer", "bridge:overlay-drawer"],
   standalone: true,
