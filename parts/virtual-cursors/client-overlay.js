@@ -40,7 +40,7 @@ function apply(ctx) {
 var module = { exports: {} };
 var installedRuntime = installRuntimeRecord();
 module.exports = {
-  name: "dsh-workbench-v2",
+  name: "dsh-exoskeleton",
   inject: ["slots"],
   apply: apply,
   __internals: {

@@ -27,7 +27,7 @@ import { createWebServerHandlers } from "./web-handlers.js";
 import { createWorkspacePool, normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
 
 export { createBootloader };
-export const name = "dsh-workbench-v2";
+export const name = "dsh-exoskeleton";
 export const inject = ["tools"];
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");

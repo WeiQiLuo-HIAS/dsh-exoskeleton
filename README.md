@@ -84,7 +84,7 @@ DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://git
 <summary>1. 目录结构、命令行安装、构建测试与工程文档索引</summary>
 
 ```text
-dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-workbench-v2
+dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
 ├── loader/                      # 静态保护壳（工具代理、工作区内核池、宿主事件桥与热换芯）
 ├── core/                        # 极薄底板（5 组契约、时间轴、流式活性追踪与全链路测试）
 ├── parts/                       # 16 个零横向耦合独立零件（非测试源码均 <= 350 行）

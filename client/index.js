@@ -8,10 +8,10 @@
   if (typeof window === "undefined" || !window.__ModuleLoader__ || typeof window.__ModuleLoader__.load !== "function") return;
 
   window.__ModuleLoader__.load({
-    id: "dsh-workbench-v2",
+    id: "dsh-exoskeleton",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "8d8e4c9d5af6";
+      var CLIENT_BUNDLE_HASH = "f7fe439affb0";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -8951,7 +8951,7 @@ function apply(ctx) {
 var module = { exports: {} };
 var installedRuntime = installRuntimeRecord();
 module.exports = {
-  name: "dsh-workbench-v2",
+  name: "dsh-exoskeleton",
   inject: ["slots"],
   apply: apply,
   __internals: {

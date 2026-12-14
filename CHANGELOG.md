@@ -4,6 +4,14 @@
 
 ---
 
+## v0.4.2（2026-12-15）
+
+> 升级提示：本次更新将对外 npm/DSH 包名与模块入口标识正名为 `dsh-exoskeleton`（含 `loader/index.js`、`package.json`、`cordis.patch.yml` 及前端包），升级后需同步挂载并重启一次 DSH 生效。
+
+- **正式包名正名为 `dsh-exoskeleton` 并对齐插件市场收录规范**：同步更新 `package.json`（补齐 `dsh.plugin: true`）、`cordis.patch.yml`、`loader/index.js` 及前端 `client/index.js` 模块入口 ID，与 GitHub 仓库名及 DSH 插件市场规范完全一致；`/api/workbench-v2` 接口路径、`~/.dsh/workbench-v2/` 本地数据与既有配置保持 100% 向后兼容。
+
+---
+
 ## v0.4.1（2026-12-15）
 
 > 升级提示：本次更新仅涉及工作台前端零件、内置活说明书与单文件手机连接组件（`examples/parts/mobile-companion.mjs`）。同步覆盖全局 `~/.dsh/workbench-v2/parts/mobile-companion.mjs` 后热刷新即可生效，无需重启 DSH。

@@ -564,7 +564,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const { source, registration, urls, FakeEventSource, storage, listeners, setIntervalCalls } = loadOverlay();
     expect(source).not.toMatch(/^\s*(?:import|export)\b/m);
     expect(source).not.toContain("import(");
-    expect(registration.id).toBe("dsh-workbench-v2");
+    expect(registration.id).toBe("dsh-exoskeleton");
     expect(typeof registration.factory).toBe("function");
     expect(source).toContain('inject: ["slots"]');
     expect(source).toContain('slots.inject("shell.overlay"');
@@ -603,7 +603,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
       expect(name).toBe("react");
       return React;
     });
-    expect(mod.name).toBe("dsh-workbench-v2");
+    expect(mod.name).toBe("dsh-exoskeleton");
     expect(mod.inject).toEqual(["slots"]);
     expect(mod.apply).toBeTypeOf("function");
 

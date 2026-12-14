@@ -84,7 +84,7 @@ Once installed, there are no commands to memorize—just talk naturally:
 <summary>1. Repository Layout, CLI Install, Verification & Engineering Docs</summary>
 
 ```text
-dsh-exoskeleton/                 # package / DSH plugin ID: dsh-workbench-v2
+dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
 ├── loader/                      # Static proxy shell, workspace pool, host event bridge & hot-swap
 ├── core/                        # Thin chassis (5 contracts, timeline, stream liveness & E2E tests)
 ├── parts/                       # 16 zero-coupling standalone parts (<= 350 LOC each)

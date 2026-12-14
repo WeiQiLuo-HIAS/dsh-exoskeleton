@@ -37,7 +37,7 @@ const HEAD = `/**
   if (typeof window === "undefined" || !window.__ModuleLoader__ || typeof window.__ModuleLoader__.load !== "function") return;
 
   window.__ModuleLoader__.load({
-    id: "dsh-workbench-v2",
+    id: "dsh-exoskeleton",
     factory: function (require) {
       var React = require("react");
       var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";
