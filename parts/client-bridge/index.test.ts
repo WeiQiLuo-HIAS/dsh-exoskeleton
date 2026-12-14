@@ -388,6 +388,9 @@ describe("client-bridge part", () => {
       expect(guide.markdown).toContain("礼貌让路");
       expect(guide.markdown).toContain("分批存档");
       expect(guide.markdown).toContain("手机遥控");
+      expect(guide.markdown).toContain("让 AI 帮我连手机");
+      expect(guide.markdown).toContain("USB 网络共享");
+      expect(guide.markdown).toContain("专用网络");
 
       // Strict zero-jargon redline on user-facing plain guide
       const forbidden = [/\bCUA\b/i, /\bMCP\b/i, /\bAPI\b/i, /\bSSE\b/i, /\bworktree\b/i, /\bvault\b/i, /\bmountId\b/i, /Bearer Token/i, /\bJSON\b/i, /\bstreamBytes\b/i, /\bjobId\b/i, /端口/];

@@ -4857,4 +4857,106 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(vaultText).toContain("问 AI");
     expect(vaultText).not.toMatch(/\b(CUA|MCP|mountId|vault|streamBytes|jobId)\b/i);
   });
+
+  it("ships '💬 让 AI 帮我连手机' button via URLS.dialogue with session switch, copy fallback, LOC<=350 and ES5/zero-setInterval gates", async () => {
+    const controlsPath = fileURLToPath(new URL("./client/37-d-companion-controls.js", import.meta.url));
+    const controlsSrc = readFileSync(controlsPath, "utf8");
+    expect(controlsSrc.split(/\r?\n/).length).toBeLessThanOrEqual(350);
+    expect(controlsSrc).not.toContain("setInterval(");
+    expect(controlsSrc).not.toMatch(/\b(const|let)\s+|=>/);
+
+    const bundled = bundleClientSource();
+    expect(bundled).toContain("💬 让 AI 帮我连手机");
+    expect(bundled).toContain("data-companion-ask-ai");
+    expect(bundled).toContain("URLS.dialogue");
+    expect(() => new Script(bundled)).not.toThrow();
+
+    // 1. Happy path: POST URLS.dialogue -> flash + switchHostSession(res.sessionId)
+    const dialogueCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const openedSessions: string[] = [];
+    const copiedTexts: string[] = [];
+    let focusCount = 0;
+    let dialogueMode: "ok" | "fail-ok-false" | "throw" = "ok";
+
+    const loaded = loadOverlay({
+      dom: {
+        querySelector: (sel: string) =>
+          sel === "[data-composer-input]" ? { focus: () => { focusCount += 1; } } : null,
+        querySelectorAll: () => [],
+      },
+      clipboard: {
+        writeText: async (text: string) => { copiedTexts.push(text); },
+      },
+      fetchImpl: (url, init) => {
+        if (url.includes("/dialogue") && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body || "{}")) as Record<string, unknown>;
+          dialogueCalls.push({ url, body: parsed });
+          if (dialogueMode === "throw") return Promise.reject(new Error("network down"));
+          if (dialogueMode === "fail-ok-false") {
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: false, error: "busy" }) });
+          }
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, sessionId: "sess-link-help-1" }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      },
+    });
+    const mod = loaded.registration.factory(() => ({
+      createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+      useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+      useEffect: () => {},
+    }));
+    (mod.apply as (ctx: Record<string, unknown>) => void)({
+      get(name: string) {
+        if (name === "uiWorkspace") return { openSession: (sid: string) => { openedSessions.push(sid); return true; } };
+        return null;
+      },
+      slots: { register: () => () => {}, inject: () => {} },
+    });
+    const internals = mod.__internals as unknown as Record<string, any>;
+
+    // Enabled companion card exposes button next to discover
+    internals.store.set({
+      catalog: [{ id: "remote-commander", title: "手机遥控", group: "core", icon: "📱" }],
+      remoteCommander: { enabled: true },
+      mobileCompanion: { lanListening: true, lanPort: 8952, outbound: { active: false } },
+    });
+    internals.openPanel("remote-commander", { pinned: true });
+    let overlay = internals.Overlay();
+    const askBtn = find(overlay, (n) => n.props?.["data-companion-ask-ai"] === "true");
+    expect(askBtn).toBeDefined();
+    expect(textOf(askBtn)).toContain("💬 让 AI 帮我连手机");
+
+    await (askBtn!.props!.onClick as () => Promise<unknown>)();
+    expect(dialogueCalls).toHaveLength(1);
+    expect(dialogueCalls[0].url).toContain("/api/workbench-v2/dialogue");
+    expect(dialogueCalls[0].body).toMatchObject({ target: "@coordinator", actor: "human" });
+    expect(String(dialogueCalls[0].body.message)).toContain("ShellMind");
+    expect(openedSessions).toEqual(["sess-link-help-1"]);
+    expect(internals.store.get().toast?.text).toContain("已发给 AI 助手，正在帮你排查连手机");
+
+    // 2. Fallback when res.ok === false -> copies prompt & focuses input
+    dialogueMode = "fail-ok-false";
+    await (askBtn!.props!.onClick as () => Promise<unknown>)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(copiedTexts.length).toBeGreaterThanOrEqual(1);
+    expect(copiedTexts.at(-1)).toContain("ShellMind");
+    expect(internals.store.get().toast?.text).toContain("已复制连机请求");
+    expect(focusCount).toBeGreaterThanOrEqual(1);
+
+    // 3. Fallback when request throws -> still copies prompt
+    const beforeThrowCopy = copiedTexts.length;
+    dialogueMode = "throw";
+    await (askBtn!.props!.onClick as () => Promise<unknown>)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(copiedTexts.length).toBeGreaterThan(beforeThrowCopy);
+
+    // 4. Missing companion card also exposes the quick ask-AI button
+    internals.store.set({ mobileCompanion: null });
+    overlay = internals.Overlay();
+    const missingCard = find(overlay, (n) => n.props?.["data-remote-companion"] === "missing");
+    expect(missingCard).toBeDefined();
+    const missingAskBtn = find(missingCard, (n) => n.props?.["data-companion-ask-ai"] === "true");
+    expect(missingAskBtn).toBeDefined();
+    expect(textOf(missingAskBtn)).toContain("💬 让 AI 帮我连手机");
+  });
 });

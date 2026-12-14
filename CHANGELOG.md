@@ -4,6 +4,16 @@
 
 ---
 
+## v0.4.1（2026-12-15）
+
+> 升级提示：本次更新仅涉及工作台前端零件、内置活说明书与单文件手机连接组件（`examples/parts/mobile-companion.mjs`）。同步覆盖全局 `~/.dsh/workbench-v2/parts/mobile-companion.mjs` 后热刷新即可生效，无需重启 DSH。
+
+- **桌面端新增「💬 让 AI 帮我连手机」直达入口（`parts/virtual-cursors/client/37-d-companion-controls.js`）**：在「手机遥控」操作栏及未开启组件提示卡中新增一键按钮，点击后直接向主控对话发起连机排查并顺滑切至回复会话；若请求失败自动复制排查话术并聚焦输入框。
+- **活说明书补充现场连手机排障心法（`parts/client-bridge/plain-guide.ts`）**：用日常大白话补充 Wi-Fi、手机热点与仅插数据线（有现成调试工具直接打通，否则按机型引导打开「USB 网络共享」）以及防火墙专用网络、代理软件拦截的现场排查引导。
+- **手机连接组件精准瘦身并提速 Windows 发现（`examples/parts/mobile-companion.mjs`）**：移除 `/24` 全段暴力扫描及发现期 2 个慢启动 PowerShell 子进程（保留 `route print -4`、`arp -a` 与本机网卡 `.1` 网关），合并重复路由样板与白名单校验、去除配对确认二次写盘并精简冗余字段探测与旧中继分支，全部核心双向配对、中继与外勤功能保持原样。
+
+---
+
 ## v0.4.0（2026-12-14）
 
 > 升级提示：本次更新涉及启动保护壳（`loader/*`、`package.json` 声明注入原生右侧栏）、多项核心零件及单文件外挂（`examples/parts/mobile-companion.mjs`、`examples/parts/desktop-cua-guard.mjs`）。升级后请重启一次 DSH，并同步全局 `~/.dsh/workbench-v2/parts/` 下的单文件外挂副本。

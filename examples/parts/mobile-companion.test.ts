@@ -17,7 +17,6 @@ import mobileCompanionRaw, {
   isVirtualNicName,
   parseArpNeighbors,
   parseMdnsServiceRecords,
-  parseWindowsNetRouteGateways,
 } from "./mobile-companion.mjs";
 
 const mobileCompanionPart: PartDefinition = {
@@ -2133,17 +2132,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(isVirtualNicName("vEthernet (WSL)")).toBe(true);
     expect(isVirtualNicName("WLAN")).toBe(false);
 
-    // 2. PowerShell Get-NetRoute JSON filtering virtual NICs & 198.18/15
-    const psRoutesJson = JSON.stringify([
-      { InterfaceAlias: "Mihomo Wintun", NextHop: "198.18.0.1" },
-      { InterfaceAlias: "Tailscale", NextHop: "100.64.0.1" },
-      { InterfaceAlias: "以太网", NextHop: "192.168.1.1" },
-      { InterfaceAlias: "WLAN", NextHop: "192.168.43.1" },
-    ]);
-    const gws = parseWindowsNetRouteGateways(psRoutesJson);
-    expect(gws.map((g) => g.ip)).toEqual(["192.168.43.1", "192.168.1.1"]);
-
-    // 3. _shellmind._tcp.local. mDNS dynamic port discovery over live UDP
+    // 2. _shellmind._tcp.local. mDNS dynamic port discovery over live UDP
     const phone = await startMockPhoneCompanion("tok_mdns_dyn", { paired: false });
     const mdnsResponder = dgram.createSocket("udp4");
     await new Promise<void>((r) => mdnsResponder.bind(0, "127.0.0.1", r));

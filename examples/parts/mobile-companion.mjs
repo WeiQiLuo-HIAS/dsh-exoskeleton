@@ -727,6 +727,44 @@ async function closeHubServer(hub) {
   });
 }
 
+const GATEWAY_ALLOWLIST_ERROR = "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/dialogue 与 /api/workbench-v2/preview/* 路由。";
+
+function classifyGatewayPath(pathname) {
+  const isPreview = pathname === "/api/workbench-v2/preview" || pathname.startsWith("/api/workbench-v2/preview/");
+  const isCompatDialogue = pathname === "/api/workbench-v2/dialogue";
+  const isRemote = pathname === "/api/workbench-v2/remote" || pathname.startsWith("/api/workbench-v2/remote/");
+  if (!isPreview && !isCompatDialogue && !isRemote) return null;
+  return {
+    isPreview,
+    isCompatDialogue,
+    suffix: isCompatDialogue ? "/remote/dialogue" : pathname.slice("/api/workbench-v2".length),
+  };
+}
+
+function handleRemotePing(req, res, { lanPort, lanListening, workspaceCount, checkPrivatePeer = false }) {
+  if (String(req?.method ?? "GET").toUpperCase() !== "GET") {
+    res.setHeader?.("allow", "GET");
+    sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+    return;
+  }
+  if (checkPrivatePeer) {
+    const peer = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+    if (!isPrivateOrLoopbackPeer(peer)) {
+      sendJson(res, 403, { ok: false, error: "仅允许局域网或热点私有网段探测。" });
+      return;
+    }
+  }
+  sendJson(res, 200, {
+    ok: true,
+    service: "dsh-exoskeleton",
+    contractVersion: 2,
+    hostname: hostname(),
+    lanPort,
+    lanListening,
+    workspaceCount,
+  });
+}
+
 function createHubHttpServer(hub) {
   return http.createServer((req, res) => {
     const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress;
@@ -751,35 +789,15 @@ function createHubHttpServer(hub) {
       res.end();
       return;
     }
-    const prefix = "/api/workbench-v2/remote";
-    const isPreview = url.pathname === "/api/workbench-v2/preview" || url.pathname.startsWith("/api/workbench-v2/preview/");
-    const isCompatDialogue = url.pathname === "/api/workbench-v2/dialogue";
-    if (isPreview) {
-      if (methodUpper !== "GET" && methodUpper !== "HEAD") {
-        res.setHeader("allow", "GET, HEAD");
-        sendJson(res, 405, { ok: false, error: "预览路由仅支持 GET / HEAD。" });
-        return;
-      }
-    } else if (!isCompatDialogue && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) {
-      sendJson(res, 404, { ok: false, error: "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/dialogue 与 /api/workbench-v2/preview/* 路由。" });
+    const gwPath = classifyGatewayPath(url.pathname);
+    if (!gwPath) { sendJson(res, 404, { ok: false, error: GATEWAY_ALLOWLIST_ERROR }); return; }
+    if (gwPath.isPreview && methodUpper !== "GET" && methodUpper !== "HEAD") {
+      res.setHeader("allow", "GET, HEAD");
+      sendJson(res, 405, { ok: false, error: "预览路由仅支持 GET / HEAD。" });
       return;
     }
-    const suffix = url.pathname.slice("/api/workbench-v2".length);
-    if (suffix === "/remote/ping") {
-      if (String(req?.method ?? "GET").toUpperCase() !== "GET") {
-        res.setHeader?.("allow", "GET");
-        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
-        return;
-      }
-      sendJson(res, 200, {
-        ok: true,
-        service: "dsh-exoskeleton",
-        contractVersion: 2,
-        hostname: hostname(),
-        lanPort: hub.port,
-        lanListening: hub.listening,
-        workspaceCount: hub.workspaces.size,
-      });
+    if (gwPath.suffix === "/remote/ping") {
+      handleRemotePing(req, res, { lanPort: hub.port, lanListening: hub.listening, workspaceCount: hub.workspaces.size });
       return;
     }
     const targetEntry = resolveHubWorkspace(hub, url);
@@ -1110,29 +1128,6 @@ function parseArpNeighbors(rawText, { ownIps = new Set(), isAllowedIp = null } =
   return out;
 }
 
-function parseWindowsNetRouteGateways(rawJsonText, { ownIps = new Set(), isAllowedIp = null } = {}) {
-  const out = [];
-  const seen = new Set();
-  const trimmed = String(rawJsonText || "").trim();
-  if (!trimmed) return out;
-  let parsed;
-  try { parsed = JSON.parse(trimmed); } catch { return out; }
-  const items = Array.isArray(parsed) ? parsed : [parsed];
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const alias = String(item.InterfaceAlias || item.interfaceAlias || "").trim();
-    if (alias && isVirtualNicName(alias)) continue;
-    const gw = String(item.NextHop || item.nextHop || "").trim();
-    if (!gw || gw === "0.0.0.0" || ownIps.has(gw) || seen.has(gw)) continue;
-    if (!isPrivateOrLoopbackPeer(gw) || gw.startsWith("127.") || gw.startsWith("169.254.") || isFakeIp19818(gw)) continue;
-    if (typeof isAllowedIp === "function" && !isAllowedIp(gw)) continue;
-    seen.add(gw);
-    out.push({ ip: gw, alias, isWifi: /wi-?fi|wlan|wireless|无线/i.test(alias) });
-  }
-  out.sort((a, b) => Number(b.isWifi) - Number(a.isWifi));
-  return out;
-}
-
 function ipv4ToUint32(ip) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || "").trim());
   if (!m) return null;
@@ -1223,42 +1218,13 @@ function extractPingBoundHub(pingRes) {
   if (!pingRes || typeof pingRes !== "object") {
     return { url: "", origin: "", hostname: "", port: 0, explicitlyOffline: false };
   }
-  const urlCandidates = [
-    pingRes.serviceUrl,
-    pingRes.hubUrl,
-    pingRes.activeHubUrl,
-    pingRes.connectedHubUrl,
-    pingRes.hubOrigin,
-  ];
-  let parsed = { url: "", origin: "", hostname: "", port: 0 };
-  for (const cand of urlCandidates) {
-    if (typeof cand === "string" && cand.trim()) {
-      const info = parseHubUrlInfo(cand);
-      if (info.port > 0 || info.origin) {
-        parsed = info;
-        break;
-      }
-    }
-  }
-  const portCandidates = [
-    pingRes.hubLanPort,
-    pingRes.activeHubPort,
-    pingRes.servicePort,
-    pingRes.hubPort,
-  ];
-  let port = parsed.port;
-  for (const p of portCandidates) {
-    const n = Number(p);
-    if (Number.isInteger(n) && n >= 1 && n <= 65535) {
-      port = n;
-      break;
-    }
-  }
-  const explicitlyOffline = pingRes.hubConnected === false
-    || pingRes.hubOnline === false
-    || pingRes.connected === false
-    || pingRes.serviceOnline === false;
-  return { ...parsed, port, explicitlyOffline };
+  const rawUrl = typeof pingRes.hubUrl === "string" && pingRes.hubUrl.trim()
+    ? pingRes.hubUrl
+    : (typeof pingRes.serviceUrl === "string" ? pingRes.serviceUrl : "");
+  const parsed = rawUrl ? parseHubUrlInfo(rawUrl) : { url: "", origin: "", hostname: "", port: 0 };
+  const explicitPort = Number(pingRes.hubLanPort);
+  const port = parsed.port || (Number.isInteger(explicitPort) && explicitPort >= 1 && explicitPort <= 65535 ? explicitPort : 0);
+  return { ...parsed, port, explicitlyOffline: pingRes.hubConnected === false };
 }
 
 function probeLocalWorkbenchPort(port, timeoutMs = 250) {
@@ -2393,14 +2359,9 @@ export default {
     };
 
     const handleHttpRequest = async (req, res, url) => {
-      const prefix = "/api/workbench-v2/remote";
-      const isPreview = url.pathname === "/api/workbench-v2/preview" || url.pathname.startsWith("/api/workbench-v2/preview/");
-      const isCompatDialogue = url.pathname === "/api/workbench-v2/dialogue";
-      if (!isPreview && !isCompatDialogue && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) {
-        sendJson(res, 404, { ok: false, error: "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/dialogue 与 /api/workbench-v2/preview/* 路由。" });
-        return;
-      }
-      if (isPreview) {
+      const gwPath = classifyGatewayPath(url.pathname);
+      if (!gwPath) { sendJson(res, 404, { ok: false, error: GATEWAY_ALLOWLIST_ERROR }); return; }
+      if (gwPath.isPreview) {
         const pGate = checkPreviewAuth(req, url);
         if (!pGate.ok) {
           sendJson(res, 401, { ok: false, error: "预览沙盘需要访问密钥，请先在手机遥控页输入密钥解锁。" });
@@ -2410,10 +2371,9 @@ export default {
           res.setHeader?.("set-cookie", `dsh_wb_token=${encodeURIComponent(pGate.cookieToken)}; Path=/api/workbench-v2; HttpOnly; SameSite=Lax`);
         }
       }
-      const suffix = isCompatDialogue ? "/remote/dialogue" : url.pathname.slice("/api/workbench-v2".length);
       const routes = chassis.getRoutes?.() ?? [];
-      const matched = matchChassisRoute(routes, suffix);
-      if (!matched) { sendJson(res, 404, { ok: false, error: `未知远程路由：${suffix}` }); return; }
+      const matched = matchChassisRoute(routes, gwPath.suffix);
+      if (!matched) { sendJson(res, 404, { ok: false, error: `未知远程路由：${gwPath.suffix}` }); return; }
       await matched.handler({ req, res, url });
     };
 
@@ -2632,14 +2592,6 @@ export default {
       const cmdTimeout = Math.min(1800, Math.max(600, timeoutMs));
       const rawOutputs = process.platform === "win32"
         ? await Promise.all([
-            execCommandAsync("powershell", [
-              "-NoProfile", "-Command",
-              "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object InterfaceAlias,NextHop | ConvertTo-Json -Compress",
-            ], cmdTimeout),
-            execCommandAsync("powershell", [
-              "-NoProfile", "-Command",
-              "Get-NetNeighbor -AddressFamily IPv4 -State Reachable,Stale,Delay,Probe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddress",
-            ], cmdTimeout),
             execCommandAsync("route", ["print", "-4"], cmdTimeout),
             execCommandAsync("arp", ["-a"], cmdTimeout),
           ])
@@ -2661,22 +2613,18 @@ export default {
         list.push(ip);
       };
 
-      if (process.platform === "win32") {
-        for (const gw of parseWindowsNetRouteGateways(rawOutputs[0]?.stdout || "", { ownIps, isAllowedIp: isAllowedTargetIp })) {
-          pushUnique(gateways, gw.ip);
-          if (gw.isWifi) hotspotIps.add(gw.ip);
-        }
-      }
-
       const routeText = process.platform === "win32"
-        ? rawOutputs[2]?.stdout || ""
+        ? rawOutputs[0]?.stdout || ""
         : `${rawOutputs[0]?.stdout || ""}\n${rawOutputs[2]?.stdout || ""}`;
       for (const line of routeText.split(/\r?\n/)) {
         const mWin = /^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\b/.exec(line);
         const mIp = /\bdefault\s+via\s+(\d+\.\d+\.\d+\.\d+)\b/i.exec(line);
         const mBsd = /^(?:default|0\.0\.0\.0)\s+(\d+\.\d+\.\d+\.\d+)\b/i.exec(line.trim());
         const gw = (mWin?.[1] || mIp?.[1] || mBsd?.[1] || "").trim();
-        if (gw) pushUnique(gateways, gw);
+        if (gw) {
+          pushUnique(gateways, gw);
+          if (nicMeta.some((n) => n.isWifi && n.prefix && gw.startsWith(`${n.prefix}.`))) hotspotIps.add(gw);
+        }
       }
 
       for (const n of nicMeta) {
@@ -2687,15 +2635,8 @@ export default {
         }
       }
 
-      if (process.platform === "win32") {
-        for (const line of (rawOutputs[1]?.stdout || "").split(/\r?\n/)) {
-          const ip = line.trim();
-          if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) pushUnique(neighbors, ip);
-        }
-      }
-
       const arpText = process.platform === "win32"
-        ? rawOutputs[3]?.stdout || ""
+        ? rawOutputs[1]?.stdout || ""
         : `${rawOutputs[1]?.stdout || ""}\n${rawOutputs[3]?.stdout || ""}`;
       for (const ip of parseArpNeighbors(arpText, { ownIps, isAllowedIp: isAllowedTargetIp })) {
         pushUnique(neighbors, ip);
@@ -2797,58 +2738,6 @@ export default {
       });
     };
 
-    const discoverViaSubnetScan = async () => {
-      if (disposed || chassis.signal.aborted) return null;
-      const companionPort = getCompanionPort();
-      const localNics = listRankedLanIpv4().filter((r) => !r.isVirtual);
-      if (localNics.length === 0) return null;
-      const seenPrefixes = new Set();
-      const targets = [];
-      for (const nic of localNics) {
-        const parts = nic.ip.split(".");
-        if (parts.length !== 4) continue;
-        const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
-        if (seenPrefixes.has(prefix)) continue;
-        seenPrefixes.add(prefix);
-        for (let i = 1; i <= 254; i += 1) {
-          const candidateIp = `${prefix}.${i}`;
-          if (candidateIp !== nic.ip) targets.push(`${candidateIp}:${companionPort}`);
-        }
-        if (seenPrefixes.size >= 2) break;
-      }
-      if (targets.length === 0) return null;
-
-      const controller = new AbortController();
-      activeAbortControllers.add(controller);
-      const onChassisAbort = () => controller.abort();
-      chassis.signal.addEventListener("abort", onChassisAbort, { once: true });
-
-      let cursor = 0;
-      let winner = null;
-      const worker = async () => {
-        while (!winner && !disposed && !controller.signal.aborted) {
-          const idx = cursor;
-          cursor += 1;
-          if (idx >= targets.length) break;
-          const hit = await probeCompanionHost(targets[idx], 650);
-          if (hit && !winner) {
-            winner = { ...hit, transport: classifyEndpointSlot(hit.host, "", knownHotspotGatewayIps), stage: "scan" };
-            controller.abort();
-            break;
-          }
-        }
-      };
-
-      try {
-        const poolSize = Math.min(32, targets.length);
-        await Promise.all(Array.from({ length: poolSize }, () => worker()));
-      } finally {
-        chassis.signal.removeEventListener("abort", onChassisAbort);
-        activeAbortControllers.delete(controller);
-      }
-      return winner;
-    };
-
     const discoverCompanion = async ({ quickOnly = false } = {}) => {
       const candidates = [];
       const seen = new Set();
@@ -2913,12 +2802,6 @@ export default {
       if (hits.length === 0 && await trySetupAdbTunnel()) {
         const adbHit = await probeCompanionHost("127.0.0.1:18953", 350);
         if (adbHit) recordHit(adbHit, "adb", "usb");
-      }
-
-      // Stage 5: /24 Fast Parallel HTTP Scan Fallback (only if nothing found yet)
-      if (!quickOnly && hits.length === 0) {
-        const scanHit = await discoverViaSubnetScan();
-        if (scanHit) recordHit(scanHit, "scan", scanHit.transport);
       }
 
       const first = hits[0] || null;
@@ -3400,70 +3283,20 @@ export default {
         return chassis.getRoutes?.() ?? [];
       };
 
-      // 1) Role dialogue (/dialogue, /remote/dialogue or target + message)
+      // 1) Normalize legacy bare /dialogue or { target, message } payload into /remote/dialogue
       const isBareDialogue = rawPath === "/dialogue" || rawPath.startsWith("/dialogue?")
         || (typeof payload.target === "string" && typeof payload.message === "string" && !rawPath);
-      if (isBareDialogue) {
-        const targetUrl = buildTargetUrl(rawPath.startsWith("/dialogue") ? rawPath : "/dialogue");
-        const routes = resolveRoutesForUrl(targetUrl);
-        const body = payload.body && typeof payload.body === "object"
-          ? payload.body
-          : {
-              target: payload.target,
-              message: payload.message,
-              ...(payload.ticketId ? { ticketId: payload.ticketId } : {}),
-              ...(payload.urgent !== undefined ? { urgent: payload.urgent } : {}),
-              actor: payload.actor || payload.senderId || "human:mobile",
-            };
-        const route = matchChassisRoute(routes, "/dialogue") || matchChassisRoute(routes, "/remote/dialogue");
-        if (route) {
-          const hasMsg = typeof body.message === "string" && body.message.trim().length > 0;
-          const method = typeof payload.method === "string" && payload.method.trim()
-            ? payload.method.trim().toUpperCase()
-            : hasMsg ? "POST" : "GET";
-          const res = await invokeChassisRoute(route, method, targetUrl, body);
-          const ok = res.status < 400 && res.json?.ok !== false;
-          const reply = typeof res.json?.reply === "string"
-            ? res.json.reply
-            : ok
-              ? (method === "GET" ? "ok" : `已投递给 ${res.json?.target || body.target || "@coordinator"}`)
-              : String(res.json?.error || "对话投递失败");
-          return { ok, status: res.status, reply, tier: "dialogue", data: res.json ?? res.text };
-        }
-        const message = typeof body.message === "string" ? body.message.trim() : "";
-        if (!message) {
-          return { ok: false, status: 400, reply: "dialogue 需要非空的 message 内容", tier: "dialogue", data: null };
-        }
-        const rawT = typeof body.target === "string" ? body.target.trim() : "";
-        const target = !rawT ? "@coordinator" : rawT.startsWith("@") ? rawT : `@${rawT}`;
-        const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "human:mobile";
-        const event = chassis.timeline.append({
-          kind: "sync",
-          topic: "dialogue.chat",
-          actor,
-          to: target,
-          summary: message,
-          data: { fromRole: actor, ...(body.ticketId ? { ticketId: body.ticketId } : {}) },
-        });
-        chassis.emit("agent.sync", {
-          ...event,
-          actor,
-          fromRole: actor,
-          to: target,
-          topic: "dialogue.chat",
-          message,
-          ts: event.recordedAt,
-        });
-        const data = { ok: true, target, queued: true, seq: event.seq };
-        return { ok: true, status: 200, reply: `已投递给 ${target}`, tier: "dialogue", data };
-      }
+      const effectivePath = isBareDialogue
+        ? (rawPath.startsWith("/dialogue") ? `/remote${rawPath}` : "/remote/dialogue")
+        : rawPath;
 
       // 2) Explicit workbench route (/remote/command, /remote/approve, /remote/mobile/artifact, /remote/dialogue, /remote/replies, /remote/state, etc.)
-      if (rawPath.startsWith("/")) {
-        const targetUrl = buildTargetUrl(rawPath);
+      if (effectivePath.startsWith("/")) {
+        const targetUrl = buildTargetUrl(effectivePath);
         const suffix = targetUrl.pathname.slice("/api/workbench-v2".length);
         const routes = resolveRoutesForUrl(targetUrl);
-        const route = matchChassisRoute(routes, suffix);
+        const route = matchChassisRoute(routes, suffix)
+          || (suffix === "/remote/dialogue" ? matchChassisRoute(routes, "/dialogue") : null);
         if (route) {
           const bodyObj = payload.body && typeof payload.body === "object" && !Array.isArray(payload.body)
             ? payload.body
@@ -3472,6 +3305,7 @@ export default {
                 delete copy.path;
                 delete copy.method;
                 delete copy.query;
+                if (isBareDialogue && !copy.actor) copy.actor = copy.senderId || "human:mobile";
                 return copy;
               })();
           const isDialogueGet = suffix === "/remote/dialogue" && !(typeof bodyObj.message === "string" && bodyObj.message.trim());
@@ -3515,41 +3349,23 @@ export default {
         }
       }
 
-      // 3) Default remote command via wb_remote
-      const tools = chassis.getTools?.() ?? [];
-      const wbRemote = tools.find((t) => t.name === "wb_remote");
-      if (!wbRemote) {
-        return { ok: false, status: 404, reply: "wb_remote 工具当前未启用", tier: "remote", data: null };
-      }
+      // 3) Legacy remote command without path -> wb_remote
+      const wbRemote = (chassis.getTools?.() ?? []).find((t) => t.name === "wb_remote");
+      if (!wbRemote) return { ok: false, status: 404, reply: "wb_remote 工具当前未启用", tier: "remote", data: null };
+      const text = payload.text || payload.command || payload.message;
       const normalizedArgs = {
-        action: typeof payload.action === "string" && payload.action.trim()
-          ? payload.action.trim()
-          : (payload.questionId ? "resolve_question" : "command"),
-        ...(payload.text || payload.command || payload.message
-          ? { text: String(payload.text || payload.command || payload.message) }
-          : {}),
+        action: typeof payload.action === "string" && payload.action.trim() ? payload.action.trim() : (payload.questionId ? "resolve_question" : "command"),
+        ...(text ? { text: String(text) } : {}),
         ...(payload.questionId !== undefined ? { questionId: payload.questionId } : {}),
         ...(payload.answer !== undefined ? { answer: payload.answer } : {}),
         channel: typeof payload.channel === "string" && payload.channel.trim() ? payload.channel.trim() : "mobile-companion",
         senderId: typeof payload.senderId === "string" && payload.senderId.trim() ? payload.senderId.trim() : "mobile",
       };
       try {
-        const res = await wbRemote.execute(normalizedArgs, {
-          actor: normalizedArgs.senderId,
-          role: "coordinator",
-          workspaceDir: env.workspaceDir,
-        });
+        const res = await wbRemote.execute(normalizedArgs, { actor: normalizedArgs.senderId, role: "coordinator", workspaceDir: env.workspaceDir });
         const ok = res?.ok !== false;
-        const reply = typeof res?.reply === "string"
-          ? res.reply
-          : typeof res?.message === "string"
-            ? res.message
-            : JSON.stringify(res ?? {});
-        const tier = typeof res?.effectiveTier === "string"
-          ? res.effectiveTier
-          : typeof res?.mode === "string"
-            ? res.mode
-            : "remote";
+        const reply = typeof res?.reply === "string" ? res.reply : (typeof res?.message === "string" ? res.message : JSON.stringify(res ?? {}));
+        const tier = typeof res?.effectiveTier === "string" ? res.effectiveTier : (typeof res?.mode === "string" ? res.mode : "remote");
         return { ok, status: ok ? 200 : 400, reply, tier, data: res };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -3903,25 +3719,12 @@ export default {
       };
     };
 
-    chassis.registerRoute?.("/remote/ping", (ctx) => {
-      const { req, res } = ctx;
-      if (String(req?.method ?? "GET").toUpperCase() !== "GET") {
-        res.setHeader?.("allow", "GET");
-        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
-        return;
-      }
-      const peer = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
-      if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "仅允许局域网或热点私有网段探测。" }); return; }
-      sendJson(res, 200, {
-        ok: true,
-        service: "dsh-exoskeleton",
-        contractVersion: 2,
-        hostname: hostname(),
-        lanPort: activeLanPort(),
-        lanListening: isEntryActiveInHub() && hub.listening,
-        workspaceCount: hub.workspaces.size,
-      });
-    });
+    chassis.registerRoute?.("/remote/ping", ({ req, res }) => handleRemotePing(req, res, {
+      lanPort: activeLanPort(),
+      lanListening: isEntryActiveInHub() && hub.listening,
+      workspaceCount: hub.workspaces.size,
+      checkPrivatePeer: true,
+    }));
 
     const localArtifactIdem = new Map();
     const getArtifactCached = (key) => {
@@ -4041,23 +3844,45 @@ export default {
     };
     hubEntry.processArtifact = processArtifactInThisWorkspace;
 
-    chassis.registerRoute?.("/remote/mobile/artifact", async (ctx) => {
-      const { req, res, url } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req, 12 * 1024 * 1024); } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        sendJson(res, msg.includes("上限") ? 413 : 400, { ok: false, error: msg });
-        return;
-      }
+    const registerMobileRoute = (path, opts, handler) => {
+      const { method: expected = "POST", allowOptions = true, auth = "token", parseBody = expected === "POST", maxBodyBytes, tooLarge413 = false, rateLimit = null } = opts || {};
+      chassis.registerRoute?.(path, async ({ req, res, url }) => {
+        const m = String(req?.method ?? "GET").toUpperCase();
+        if (allowOptions && m === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
+        if (m !== expected) {
+          res.setHeader?.("allow", allowOptions ? `${expected}, OPTIONS` : expected);
+          sendJson(res, 405, { ok: false, error: `仅支持 ${expected}` });
+          return;
+        }
+        let netGate = null;
+        if (auth === "token" || auth === "loopback") {
+          const gate = checkAuth(req, auth === "loopback" ? { loopbackOnly: true } : undefined);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+        } else if (auth === "private") {
+          netGate = checkPrivatePeerNoProxy(req);
+          if (!netGate.ok) { sendJson(res, netGate.status, { ok: false, error: netGate.message }); return; }
+          if (rateLimit) {
+            const rl = checkPairRateLimit(hub, rateLimit.bucket, netGate.peer, rateLimit.limit);
+            if (!rl.allowed) {
+              res.setHeader?.("retry-after", String(rl.retryAfterSec));
+              sendJson(res, 429, { ok: false, error: `${rateLimit.msg}，请 ${rl.retryAfterSec} 秒后再试。` });
+              return;
+            }
+          }
+        }
+        let body = {};
+        if (parseBody) {
+          try { body = maxBodyBytes ? await readJsonBody(req, maxBodyBytes) : await readJsonBody(req); } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            sendJson(res, tooLarge413 && msg.includes("上限") ? 413 : 400, { ok: false, error: msg });
+            return;
+          }
+        }
+        await handler({ req, res, url, body, netGate });
+      });
+    };
+
+    registerMobileRoute("/remote/mobile/artifact", { maxBodyBytes: 12 * 1024 * 1024, tooLarge413: true }, async ({ res, url, body }) => {
       try {
         const explicitWs = (typeof body.workspaceDir === "string" && body.workspaceDir.trim())
           || (url?.searchParams?.get("workspaceDir")?.trim() || "");
@@ -4081,22 +3906,7 @@ export default {
       }
     });
 
-    chassis.registerRoute?.("/remote/mobile/discover", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/discover", {}, async ({ res, body }) => {
       const disc = await discoverCompanion({ quickOnly: false });
       const snap = cfgReader.snapshot();
       const explicitCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
@@ -4187,22 +3997,7 @@ export default {
       });
     });
 
-    chassis.registerRoute?.("/remote/mobile/pair", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/pair", {}, async ({ res, body }) => {
       const rawPhoneHost = typeof body.phoneHost === "string" ? body.phoneHost.trim() : "";
       const pairingCode = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
 
@@ -4234,22 +4029,7 @@ export default {
     });
 
     // Direction A: PC initiates 1-tap approval request -> phone popup allow
-    chassis.registerRoute?.("/remote/mobile/pair/initiate", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/pair/initiate", {}, async ({ res, body }) => {
       const out = await initiateOutboundPairApproval({
         phoneHost: typeof body.phoneHost === "string" ? body.phoneHost.trim() : "",
         deviceId: typeof body.deviceId === "string" ? body.deviceId.trim() : "",
@@ -4259,15 +4039,7 @@ export default {
       sendJson(res, out.status || (out.ok ? 200 : 400), out);
     });
 
-    chassis.registerRoute?.("/remote/mobile/pair/initiate/status", (ctx) => {
-      const { req, res, url } = ctx;
-      if (String(req?.method ?? "GET").toUpperCase() !== "GET") {
-        res.setHeader?.("allow", "GET");
-        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+    registerMobileRoute("/remote/mobile/pair/initiate/status", { method: "GET", allowOptions: false, parseBody: false }, ({ res, url }) => {
       const reqId = url?.searchParams?.get("requestId")?.trim() || "";
       const cur = getOutboundPairRequestPublic();
       if (!cur || (reqId && cur.requestId !== reqId)) {
@@ -4282,30 +4054,11 @@ export default {
     });
 
     // Direction B: Phone initiates connection -> PC renders on-demand Tier-2 strip + panel card
-    chassis.registerRoute?.("/remote/mobile/pair/request", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const netGate = checkPrivatePeerNoProxy(req);
-      if (!netGate.ok) { sendJson(res, netGate.status, { ok: false, error: netGate.message }); return; }
-
-      const rl = checkPairRateLimit(hub, "pair_request", netGate.peer, PAIR_REQ_RATE_LIMIT_PER_MIN);
-      if (!rl.allowed) {
-        res.setHeader?.("retry-after", String(rl.retryAfterSec));
-        sendJson(res, 429, { ok: false, error: `配对请求过于频繁，请 ${rl.retryAfterSec} 秒后再试。` });
-        return;
-      }
-
-      let body = {};
-      try { body = await readJsonBody(req, 64 * 1024); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/pair/request", {
+      auth: "private",
+      maxBodyBytes: 64 * 1024,
+      rateLimit: { bucket: "pair_request", limit: PAIR_REQ_RATE_LIMIT_PER_MIN, msg: "配对请求过于频繁" },
+    }, ({ res, body, netGate }) => {
       const requestId = typeof body.requestId === "string" && body.requestId.trim() ? body.requestId.trim() : "";
       const deviceId = typeof body.deviceId === "string" && body.deviceId.trim() ? body.deviceId.trim() : "";
       if (!requestId || !deviceId) {
@@ -4384,23 +4137,7 @@ export default {
       });
     });
 
-    chassis.registerRoute?.("/remote/mobile/pair/decide", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req, { loopbackOnly: true });
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-
-      let body = {};
-      try { body = await readJsonBody(req); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/pair/decide", { auth: "loopback" }, ({ res, body }) => {
       const requestId = typeof body.requestId === "string" ? body.requestId.trim() : "";
       const rawDecision = typeof body.decision === "string" ? body.decision.trim().toLowerCase() : "";
       const decision = rawDecision === "approved" || rawDecision === "allow" || body.allow === true
@@ -4473,18 +4210,7 @@ export default {
       });
     });
 
-    chassis.registerRoute?.("/remote/mobile/pair/status", (ctx) => {
-      const { req, res, url } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "GET") {
-        res.setHeader?.("allow", "GET, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
-        return;
-      }
-      const netGate = checkPrivatePeerNoProxy(req);
-      if (!netGate.ok) { sendJson(res, netGate.status, { ok: false, error: netGate.message }); return; }
-
+    registerMobileRoute("/remote/mobile/pair/status", { method: "GET", auth: "private", parseBody: false }, ({ res, url }) => {
       const requestId = url?.searchParams?.get("requestId")?.trim() || "";
       if (!requestId) {
         sendJson(res, 400, { ok: false, error: "缺少 requestId 查询参数。" });
@@ -4521,17 +4247,6 @@ export default {
       const snap = cfgReader.snapshot();
       const lanPort = activeLanPort();
       const hubUrls = computeCandidateUrls(lanPort);
-      const nowIso = new Date().toISOString();
-      companionStore.upsertDevice({
-        deviceId: item.deviceId,
-        deviceName: item.deviceName,
-        paired: true,
-        lastSeenAt: nowIso,
-        ...getCurrentHubBinding(),
-        endpoints: item.companionUrls,
-        hotspotIps: knownHotspotGatewayIps,
-        setActive: true,
-      });
       sendJson(res, 200, {
         ok: true,
         status: "approved",
@@ -4544,18 +4259,7 @@ export default {
     });
 
     // Symmetric 6-digit timed pairing code (PC generates, phone submits within 5 min / max 5 failures)
-    chassis.registerRoute?.("/remote/mobile/pair/code/generate", (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req, { loopbackOnly: true });
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-
+    registerMobileRoute("/remote/mobile/pair/code/generate", { auth: "loopback", parseBody: false }, ({ res }) => {
       const code = String(randomInt(0, 1000000)).padStart(6, "0");
       const now = Date.now();
       hub.pairingCodeSession = {
@@ -4579,30 +4283,11 @@ export default {
       });
     });
 
-    chassis.registerRoute?.("/remote/mobile/pair/code", async (ctx) => {
-      const { req, res } = ctx;
-      const method = String(req?.method ?? "GET").toUpperCase();
-      if (method === "OPTIONS") { res.statusCode = 204; res.end?.(); return; }
-      if (method !== "POST") {
-        res.setHeader?.("allow", "POST, OPTIONS");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const netGate = checkPrivatePeerNoProxy(req);
-      if (!netGate.ok) { sendJson(res, netGate.status, { ok: false, error: netGate.message }); return; }
-
-      const rl = checkPairRateLimit(hub, "pair_code", netGate.peer, PAIR_CODE_RATE_LIMIT_PER_MIN);
-      if (!rl.allowed) {
-        res.setHeader?.("retry-after", String(rl.retryAfterSec));
-        sendJson(res, 429, { ok: false, error: `配对码尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试。` });
-        return;
-      }
-
-      let body = {};
-      try { body = await readJsonBody(req, 64 * 1024); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/pair/code", {
+      auth: "private",
+      maxBodyBytes: 64 * 1024,
+      rateLimit: { bucket: "pair_code", limit: PAIR_CODE_RATE_LIMIT_PER_MIN, msg: "配对码尝试过于频繁" },
+    }, ({ res, body, netGate }) => {
       const submitted = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
       const deviceId = typeof body.deviceId === "string" && body.deviceId.trim() ? body.deviceId.trim() : "";
       if (!submitted || !deviceId) {
@@ -4693,20 +4378,7 @@ export default {
       });
     });
 
-    chassis.registerRoute?.("/remote/mobile/poll", async (ctx) => {
-      const { req, res } = ctx;
-      if (String(req?.method ?? "GET").toUpperCase() !== "POST") {
-        res.setHeader?.("allow", "POST");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req); } catch (err) {
-        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/poll", { allowOptions: false }, async ({ req, res, body }) => {
       const incomingManifest = body.manifest && typeof body.manifest === "object"
         ? normalizeCompanionManifest(body.manifest)
         : null;
@@ -4778,21 +4450,7 @@ export default {
       sendJson(res, 200, { ok: true, contractVersion: 2, action, serverTime: new Date().toISOString() });
     });
 
-    chassis.registerRoute?.("/remote/mobile/result", async (ctx) => {
-      const { req, res } = ctx;
-      if (String(req?.method ?? "GET").toUpperCase() !== "POST") {
-        res.setHeader?.("allow", "POST");
-        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
-        return;
-      }
-      const gate = checkAuth(req);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
-      let body = {};
-      try { body = await readJsonBody(req, 8 * 1024 * 1024); } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        sendJson(res, msg.includes("上限") ? 413 : 400, { ok: false, error: msg });
-        return;
-      }
+    registerMobileRoute("/remote/mobile/result", { allowOptions: false, maxBodyBytes: 8 * 1024 * 1024, tooLarge413: true }, ({ res, body }) => {
       const actionId = typeof body.actionId === "string" ? body.actionId.trim() : "";
       if (!actionId) { sendJson(res, 400, { ok: false, error: "缺少 actionId" }); return; }
       const guardRaw = typeof body.guardState === "string" ? body.guardState.trim() : "";
@@ -5521,11 +5179,8 @@ export {
   buildMdnsBrowsePacket,
   classifyEndpointSlot,
   createCompanionStore,
-  extractPingBoundHub,
   isFakeIp19818,
   isVirtualNicName,
   parseArpNeighbors,
-  parseHubUrlInfo,
   parseMdnsServiceRecords,
-  parseWindowsNetRouteGateways,
 };

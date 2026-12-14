@@ -11,7 +11,7 @@
     id: "dsh-workbench-v2",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "fbda1329ceb9";
+      var CLIENT_BUNDLE_HASH = "8d8e4c9d5af6";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -6803,6 +6803,43 @@ function renderRemoteAiCardButton(state, rc) {
 
 /* Companion outbound scan list, 1-tap approval status & symmetric 6-digit code UI (ES5, zero setInterval). */
 
+var COMPANION_AI_HELP_PROMPT = "请帮我检查当前电脑和手机的连接状态，一步步带我把手机（ShellMind）连上电脑（不管我现在是连 Wi-Fi、开热点，还是只插着数据线）。";
+
+function companionAskAiToConnect() {
+  var fallbackCopy = function () {
+    if (typeof bridgeCopyText === "function") {
+      bridgeCopyText(COMPANION_AI_HELP_PROMPT, "已复制连机请求：粘贴到对话输入框发给 AI 即可");
+    } else if (typeof flash === "function") {
+      flash("已复制连机请求：粘贴到对话输入框发给 AI 即可");
+    }
+    if (typeof focusCoordinatorInput === "function") focusCoordinatorInput();
+  };
+  if (typeof postJson !== "function" || typeof withContextQuery !== "function" || !URLS || !URLS.dialogue) {
+    fallbackCopy();
+    return Promise.resolve({ ok: false, fallback: true });
+  }
+  return postJson(withContextQuery(URLS.dialogue), {
+    target: "@coordinator",
+    message: COMPANION_AI_HELP_PROMPT,
+    actor: "human",
+  }).then(function (res) {
+    if (res && res.ok !== false) {
+      if (typeof flash === "function") flash("已发给 AI 助手，正在帮你排查连手机…");
+      if (res.sessionId && typeof switchHostSession === "function") {
+        switchHostSession(res.sessionId);
+      } else if (typeof focusCoordinatorInput === "function") {
+        focusCoordinatorInput();
+      }
+      return res;
+    }
+    fallbackCopy();
+    return res;
+  }).catch(function () {
+    fallbackCopy();
+    return null;
+  });
+}
+
 function renderCompanionOutboundControls(state, mc) {
   var ob = (mc && mc.outbound && typeof mc.outbound === "object") ? mc.outbound : {};
   var mob = (mc && mc.mobileDevice && typeof mc.mobileDevice === "object") ? mc.mobileDevice : {};
@@ -6846,12 +6883,12 @@ function renderCompanionOutboundControls(state, mc) {
     "data-companion-outbound": connected ? "active" : "standby",
     "data-companion-link-status": link.status,
   },
-  h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center" } },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 4 } },
     h("span", {
       className: "wb-chip", "data-companion-channel-badge": "true",
       style: { color: connected ? C.ok : (reconnecting ? C.warn : C.link) },
     }, badgeText),
-    h("div", { className: "wb-row", style: { gap: 4 } },
+    h("div", { className: "wb-row", style: { gap: 4, flexWrap: "wrap" } },
       h("button", {
         type: "button", className: "wb-btn", "data-companion-gen-code": "true",
         disabled: generatingCode, onClick: companionGeneratePairCode,
@@ -6859,7 +6896,11 @@ function renderCompanionOutboundControls(state, mc) {
       h("button", {
         type: "button", className: "wb-btn", "data-companion-discover": "true",
         disabled: scanning || pairing, onClick: companionDiscover,
-      }, scanning ? "扫描中…" : "🔍 扫描局域网手机"))),
+      }, scanning ? "扫描中…" : "🔍 扫描局域网手机"),
+      h("button", {
+        type: "button", className: "wb-btn", "data-tone": "link", "data-companion-ask-ai": "true",
+        onClick: companionAskAiToConnect,
+      }, "💬 让 AI 帮我连手机"))),
   genCode && genCode.code ? h("div", {
     "data-companion-generated-code": genCode.code,
     style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 9px", borderRadius: 7, background: "rgba(51,112,255,0.08)", border: "1px solid rgba(51,112,255,0.32)" },
@@ -6927,10 +6968,15 @@ function remoteCompanionCard(state, rc) {
         h("h4", { className: "wb-card-title" }, "📡 手机无线连接组件（未开启）"),
         h("span", { className: "wb-chip", style: { color: C.muted } }, "热插拔扩展")),
       h("p", { className: "wb-muted" }, "装入后零重启自动启用局域网无线网关、手机副屏操控与外勤轻骑角色，支持任意兼容移动伴侣客户端（如 ShellMind 随身外骨骼等）。"),
-      h("button", {
-        type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
-        disabled: installing, onClick: remoteInstallCompanion
-      }, installing ? "正在装入零件…" : "🧩 一键装入无线移动伴侣扩展零件"));
+      h("div", { className: "wb-row", style: { gap: 6, flexWrap: "wrap" } },
+        h("button", {
+          type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
+          disabled: installing, onClick: remoteInstallCompanion
+        }, installing ? "正在装入零件…" : "🧩 一键装入无线移动伴侣扩展零件"),
+        h("button", {
+          type: "button", className: "wb-btn", "data-companion-ask-ai": "true",
+          onClick: companionAskAiToConnect
+        }, "💬 让 AI 帮我连手机")));
   }
   var link = typeof resolveCompanionLinkState === "function"
     ? resolveCompanionLinkState(state, mc)
