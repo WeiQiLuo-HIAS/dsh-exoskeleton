@@ -141,14 +141,16 @@
       <div class="dsh-logo">外</div>
       <span>DeepSeek Harness · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
-      <span class="dsh-badge hide-in-shot">v0.3.1</span>
+      <span class="dsh-badge hide-in-shot">v0.4.0</span>
     </div>
     <div class="dsh-top-actions">
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-split" data-active="true">双栏协作</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview">🏔 同源沙盘</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-fleet">编队星图</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview">🏔 多类型预览</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-vault">📚 我的资料库</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-fleet">协作关系图</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">🖥️ 桌面让路: 礼貌</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-offpeak">🌙 谷价: 开闸</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">🧩 伴侣扩展</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">📱 手机联动</button>
       <button type="button" class="demo-btn hide-in-shot" id="btn-run-demo">✨ 演练流转</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
       <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
@@ -161,7 +163,10 @@
       <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
       <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
       <div style="margin-top:14px;font-size:11px;color:#94a3b8;line-height:1.5;">
-        提示：右侧停靠坞支持切标签、上下双栏（⊟）、贴边收起（⇥）、拖出浮窗及全屏星图（⤢）。
+        提示：新版 DSH 中会直接嵌进官方右侧边栏；也可点上方按钮体验「我的资料库」「多类型预览」「桌面自动让路」与「协作关系图」。
+      </div>
+      <div style="margin-top:10px;padding:8px 9px;border-radius:8px;background:#eef3ff;color:#1e40af;font-size:11px;line-height:1.5;">
+        不会用？直接在右侧对话框里问 AI 就行，比如「怎么挂自己的资料库」或「怎么连手机」。
       </div>
     </div>
     <div class="side-foot">
@@ -177,15 +182,15 @@
         <div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>
         <div class="msg-ai">
           <div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>
-          已将需求拆解成 3 个章节并锁定活蓝图；程序已从蓝图零转述装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工。
-          <div class="msg-step">点击右侧看板任意工单卡片、编队星图任意角色节点或桌面上的战术光标「💬 对话」胶囊，即可直接打开<b>双向对话气泡窗</b>与主控 / Worker / 黑盒 QA 实时沟通。</div>
+          已将需求拆解成 3 个章节并锁定计划；程序已按章节装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工，多文件任务会自动分批落盘保存。
+          <div class="msg-step">点击右侧看板任意工单卡片、协作关系图角色节点或实时光标，即可直接打开<b>双向对话</b>与主控 / 执行 / 黑盒验收沟通；不会用某项功能时，直接在这里问 AI 就行。</div>
         </div>
       </div>
     </div>
     <div class="composer-wrap">
       <div class="mobile-bar">在线界面预览 · 需安装到电脑端 DeepSeek Harness (DSH) 后运行</div>
       <div class="composer-box">
-        <input class="composer-input" id="demo-input" placeholder="试试在这里发一句需求体验主控响应，或点击右侧卡片 / 演练流转…" />
+        <input class="composer-input" id="demo-input" placeholder="不会用？直接在这里问 AI（如「怎么挂资料库」「怎么连手机」），或发需求体验响应…" />
         <button type="button" class="demo-btn demo-btn-primary" id="btn-send-msg">发送</button>
       </div>
     </div>
@@ -196,44 +201,42 @@
 <div class="modal-backdrop" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title">
   <div class="modal-card">
     <div class="modal-head">
-      <h2 id="about-title">关于 DSH 外骨骼工作台 &amp; 开源外骨骼生态</h2>
+      <h2 id="about-title">关于 DSH 外骨骼工作台</h2>
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的免费开源插件（MIT 协议）。平时聊天几乎隐形；遇到大工程时，立刻让强模型当总指挥和独立质检员，带着几个便宜快速的模型在各自隔间并行干活、先看效果图拍板再动手、夜间谷价时段自动跑重活，还能用手机扫码遥控。
+      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的免费开源插件（MIT 协议）。新版 DSH 下直接住进官方右侧边栏，平时安静不打扰；需要干大活时，把计划、我的资料库、多类型预览台、分批进度和手机遥控摆在你手边，不懂的地方直接在对话框里问 AI 就行。
     </p>
     <div class="qa-item">
-      <b>🌐 我们的开源「外骨骼」生态（可独立使用，也可三合一联动）</b>
-      • 🖥️ <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（DSH 外骨骼工作台）</b></a>：电脑端多模型协作指挥舱——拆方案、隔间并行施工、独立黑盒验收与夜间谷价调度。<br/>
-      • 📱 <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind（随身外骨骼）</b></a>：手机端随身拍档——出门语音/拍照发需求、扫码无线连上电脑工作台、把现场照片直接投进预览沙盘。<br/>
-      • 🧪 <a href="https://github.com/WeiQiLuo-HIAS/chemsmith" target="_blank" rel="noopener"><b>ChemSmith（化学科研外挂）</b></a>：化学实验与科研工具箱——配比核算、机理推导与论文级反应图示绘制，插上即可被各角色安全调用。
+      <b>🧩 双端开源联动（可单独用，也可手机电脑配合）</b>
+      • 🖥️ <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（DSH 外骨骼工作台）</b></a>：电脑端协作工作台——原生右侧边栏、本地资料库、多类型预览验收、桌面礼貌让路与分批省心续跑。<br/>
+      • 📱 <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind（随身外骨骼）</b></a>：开源安卓手机端——同一 Wi-Fi/热点下点一下「允许」或输 6 位临时码即可配对，出门看进度、批确认、随手拍照传回电脑预览台。
     </div>
     <div class="qa-item">
       <b>✨ 在本页面可以直接点着玩</b>
-      点击顶栏「🏔 同源沙盘」「编队星图」「🌙 谷价」「🧩 伴侣扩展」和「✨ 演练流转」，或者点击右侧看板卡片与小光标，直接体验实时协同与双向对话。
+      点击顶栏「🏔 多类型预览（网页/图片/表格）」「📚 我的资料库」「协作关系图」「🖥️ 桌面让路」「🌙 谷价」「📱 手机联动」和「✨ 演练流转」，或者在对话框里直接问 AI「怎么挂资料库」「怎么连手机」。
     </div>
     <div class="copy-row">
-      <b>方式 1 · 一句话让电脑上的 AI 帮你装（推荐）</b>
+      <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑里的 AI</b>
       <button type="button" class="demo-btn" data-copy-target="prompt-copy">复制这句话</button>
     </div>
-    <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成电脑端 DeepSeek Harness (DSH) 插件，并帮我确认已经启用成功。</div>
+    <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成电脑端 DeepSeek Harness (DSH) 插件，确认启用成功后，用大白话教我怎么打开右侧边栏开始用。</div>
     <div class="copy-row">
-      <b>方式 2 · DSH 图形界面一键安装（零命令行）</b>
+      <b>方式 2 · DSH 图形界面一键粘贴地址安装</b>
       <button type="button" class="demo-btn" data-copy-target="cli-copy">复制仓库地址</button>
     </div>
     <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton</div>
     <p style="margin:4px 0 8px;color:#475569;font-size:12px;">
       • <b>DSH 桌面端</b>：左侧栏点击「插件 → 添加插件」，粘贴上方仓库地址并点击「安装」即可。<br/>
-      • <b>也兼容其他工具</b>：支持接入 Claude Code、Antigravity、Codex、OpenCode 与任意单文件行业扩展。
+      • <b>也兼容其他工具</b>：支持接入 Claude Code、Antigravity、Codex、OpenCode 与任意单文件自定义扩展。
     </p>
     <div class="qa-item">
       <b>手机下载的官方 DeepSeek App 能直接装吗？</b>
-      不能。手机 DeepSeek App 无法安装插件也无法读写电脑文件；插件需装在电脑端 DSH 上，装好后用手机浏览器或 <b>ShellMind</b> 扫码即可远程遥控。
+      不能。手机 DeepSeek App 无法安装插件也无法读写电脑文件；插件需装在电脑端 DSH 上，装好后用手机浏览器扫码或配对 <b>ShellMind</b> 即可双向联动。
     </div>
     <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
       <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">dsh-exoskeleton ↗</a>
       <a class="demo-btn" href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener">ShellMind ↗</a>
-      <a class="demo-btn" href="https://github.com/WeiQiLuo-HIAS/chemsmith" target="_blank" rel="noopener">ChemSmith ↗</a>
       <a class="demo-btn" href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">下载 DSH ↗</a>
     </p>
   </div>
@@ -270,9 +273,93 @@
   var sandboxV1Url = new URL("./sandbox-v1.html", window.location.href).href;
   var remoteUiUrl = new URL("./remote-ui.html", window.location.href).href;
   var remoteGuideUrl = new URL("./remote-guide.html", window.location.href).href;
+  var demoPreviewImgUrl = /\/docs\/demo\//i.test(window.location.pathname || "")
+    ? new URL("../assets/preview.png", window.location.href).href
+    : new URL("./assets/preview.png", window.location.href).href;
   var lanRemoteUiUrl = "http://192.168.1.100:8952/api/workbench-v2/remote/ui";
   var coordSeq = 1;
   var activeWorkspaceId = "open-cli-toolkit";
+
+  var mockVaultMounts = [
+    {
+      id: "vault-asset-card",
+      name: "工作台与 DSH 能力资产卡",
+      kind: "asset-card",
+      dir: "<workspace>/docs/assets",
+      summary: "改动架构或新增功能前先查这里，核对本机与项目已有什么能力可直接复用。",
+      enabled: true,
+      exists: true,
+      source: "auto",
+      fileCount: 2,
+      overviewFile: "00_能力资产卡总览.md",
+      files: [
+        { path: "00_能力资产卡总览.md", title: "能力资产卡总览" },
+        { path: "01_原生接口对照.md", title: "原生接口对照" }
+      ]
+    },
+    {
+      id: "vault-knowledge",
+      name: "工程设计与踩坑知识库",
+      kind: "knowledge",
+      dir: "<workspace>/docs/knowledge_base",
+      summary: "跨端配对、宿主适配与黑盒验收的一手踩坑记录，动工前按需整篇细读。",
+      enabled: true,
+      exists: true,
+      source: "auto",
+      fileCount: 3,
+      overviewFile: "00_知识库导航.md",
+      files: [
+        { path: "00_知识库导航.md", title: "知识库导航" },
+        { path: "01_双端配对要点.md", title: "双端配对要点" },
+        { path: "02_验收自检清单.md", title: "验收自检清单" }
+      ]
+    },
+    {
+      id: "vault-exemplar",
+      name: "常用文档与报表样板库",
+      kind: "exemplar",
+      dir: "<workspace>/templates/exemplars",
+      summary: "汇报稿件、图表配色与表格结构参考样板，写作与验收前用于对齐风格。",
+      enabled: true,
+      exists: true,
+      source: "manual",
+      fileCount: 2,
+      overviewFile: "00_样板说明.md",
+      files: [
+        { path: "00_样板说明.md", title: "样板说明" },
+        { path: "01_报表字段规范.md", title: "报表字段规范" }
+      ]
+    }
+  ];
+  var mockVaultDocs = {
+    "vault-asset-card:00_能力资产卡总览.md": "# 能力资产卡总览\n\n- 宿主右侧边栏：优先挂入 DSH 原生右侧边栏标签，老版本自动切回悬浮抽屉。\n- 多类型预览台：支持网页、图片预览、文档稿件与结构化表格，并可左右对比版本。\n- 桌面礼貌让路：检测到键鼠操作自动暂停，支持在「礼貌让路 / 已暂停 / 离桌值守」之间一键切换。",
+    "vault-asset-card:01_原生接口对照.md": "# 原生接口对照\n\n- 流式输出与后台作业事件：实时监测助手有没有在推进，替代粗暴超时。\n- 本地资料库接口：平时仅向对话注入极薄目录名片，命中任务场景后再整篇细读。",
+    "vault-knowledge:00_知识库导航.md": "# 知识库导航\n\n这里按「现场记录 -> 推导过程 -> 正反对照 -> 动工前自检」组织经验文档，避免只留单薄的一行规则。\n\n- `01_双端配对要点.md`：电脑与手机同网一键允许配对与 6 位限时码。\n- `02_验收自检清单.md`：如何对多文件任务做小批次存档与独立验收。",
+    "vault-knowledge:01_双端配对要点.md": "# 双端配对要点\n\n1. 电脑与手机连在同一个 Wi-Fi 或手机热点下，互相发现后只需点一下「允许」即可完成配对。\n2. 备用 6 位限时配对码 5 分钟有效，输错 5 次自动作废。\n3. 配对信息保存在独立账本中，切换热点后可自动重连。",
+    "vault-knowledge:02_验收自检清单.md": "# 验收自检清单\n\n- 多文件/多页任务每 1~3 个对象落盘存档并核对一次。\n- 交付前独立检查最终渲染效果与真实数据表，不靠口头声称「已通过」。",
+    "vault-exemplar:00_样板说明.md": "# 样板说明\n\n本文件夹存放常用高质量报表与文档样板。开工前让 AI 先通读样板，定好格式和行文语气，完成后对照样板逐项核对。",
+    "vault-exemplar:01_报表字段规范.md": "# 报表字段规范\n\n- 导出表格默认带 UTF-8 BOM，确保 Windows Excel 直接双击不乱码。\n- 数值列保留统一小数位，异常行单独记录行号与原因。"
+  };
+  var mockPreviewMeta = {
+    v3: {
+      kind: "table",
+      totalRows: 5,
+      truncated: false,
+      columns: ["批次", "数据文件", "有效行数", "异常行", "验收状态"],
+      rows: [
+        ["批次 1", "2026-Q1-sales.csv", "124,800", "0", "已存档通过"],
+        ["批次 2", "2026-Q2-sales.csv", "131,420", "2 (已标注行号)", "已存档通过"],
+        ["批次 3", "2026-Q3-sales.csv", "142,190", "0", "已存档通过"],
+        ["批次 4", "2026-Q4-sales.csv", "158,610", "1 (编码已修复)", "核验中"],
+        ["合计", "4 个文件", "557,020", "3", "4 / 4 批完成"]
+      ]
+    },
+    v4: {
+      kind: "markdown",
+      truncated: false,
+      text: "# 报表导出验收说明\n\n## 1. 本轮改动摘要\n- 支持超大 CSV 分块流式读取，内存占用稳定在 40MB 以内。\n- 默认附加 UTF-8 BOM，Windows Excel 双击打开不乱码。\n- 遇到损坏数据行时输出精确行号与字段名，不静默跳过。\n\n## 2. 分批存档记录\n- 第 1 批（Q1~Q2）：已完成落盘与边界核验。\n- 第 2 批（Q3~Q4）：已完成趋势图渲染与汇总表核对。\n\n> 提示：对哪一项不满意，直接点右上角「✏️ 提修改意见」写一句话回车即可。"
+    }
+  };
 
   var mockState = {
     workspaceDir: "<workspace>/open-cli-toolkit",
@@ -308,7 +395,7 @@
     roles: [
       { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff", builtin: true },
       { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff", builtin: true },
-      { id: "worker.research", name: "科研分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
+      { id: "worker.research", name: "研究分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
       { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true },
       { id: "companion.brain", name: "随身主脑", category: "chat", icon: "📱", color: "#a855f7", skipQa: true, builtin: false }
     ],
@@ -330,8 +417,15 @@
     previews: {
       currentVersionId: "v1",
       approvedVersionId: null,
-      versions: [{ versionId: "v1", filePath: "docs/demo/sandbox-v1.html", url: sandboxV1Url, label: "报表导出沙盘 v1" }]
+      versions: [
+        { versionId: "v1", kind: "web", filePath: "docs/demo/sandbox-v1.html", url: sandboxV1Url, label: "网页原型 v1" },
+        { versionId: "v2", kind: "images", filePath: "assets/preview.png", url: demoPreviewImgUrl, label: "界面/图集预览" },
+        { versionId: "v3", kind: "table", filePath: "out/summary.csv", label: "汇总数据表格" },
+        { versionId: "v4", kind: "markdown", filePath: "out/report.md", label: "验收说明稿件" }
+      ]
     },
+    vault: { mounts: mockVaultMounts },
+    cuaGuard: { mode: "polite", quietMs: 12000, lastHumanAt: 0, lastOp: null, pausedByHuman: false },
     offpeak: {
       mode: "new-only",
       status: "offpeak",
@@ -369,27 +463,28 @@
     ],
     questions: [],
     panels: [
-      { id: "prototype-preview", title: "原型沙盘", icon: "🏔" },
+      { id: "prototype-preview", title: "作品预览验收台", icon: "🏔" },
       { id: "blueprint", title: "蓝图与草稿本", icon: "📐" },
       { id: "task-board", title: "任务看板", icon: "📋" },
+      { id: "knowledge-vault", title: "我的资料库", icon: "📚" },
       { id: "activity-stream", title: "实时事件流", icon: "⚡" },
       { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }
     ],
     parts: [
       { id: "worktree-isolation", name: "多路隔离沙盒", status: "active" },
       { id: "python-runtime", name: "常驻 Python", status: "active" },
-      { id: "knowledge-vault", name: "纯文本知识库", status: "active" },
-      { id: "temporal-pulse", name: "跨代理脉冲", status: "active" },
+      { id: "knowledge-vault", name: "本地三类资料库", status: "active" },
+      { id: "temporal-pulse", name: "跨代理增量通知", status: "active" },
       { id: "role-confinement", name: "物理能力封闭", status: "active" },
-      { id: "blueprint-board", name: "蓝图与四列看板", status: "active" },
+      { id: "blueprint-board", name: "蓝图、预览台与分批看板", status: "active" },
       { id: "blackbox-qa", name: "黑盒 QA 验收", status: "active" },
-      { id: "session-orchestrator", name: "并发与转生调度", status: "active" },
+      { id: "session-orchestrator", name: "并发、活性监测与转生", status: "active" },
       { id: "dropin-parts", name: "单文件热收录", status: "active" },
       { id: "execution-guard", name: "防误杀与源码防火墙", status: "active" },
-      { id: "overlay-drawer", name: "停靠坞避让底座", status: "active" },
-      { id: "virtual-cursors", name: "全息光标与星图", status: "active" },
+      { id: "overlay-drawer", name: "停靠布局协调", status: "active" },
+      { id: "virtual-cursors", name: "原生右侧栏与实时光标", status: "active" },
       { id: "external-router", name: "外部 ACP 路由槽", status: "active" },
-      { id: "client-bridge", name: "跨端大脑触手", status: "active" },
+      { id: "client-bridge", name: "跨端接入与无黑话指南", status: "active" },
       { id: "host-reloader", name: "0.1s 无感热换芯", status: "active" },
       { id: "remote-commander", name: "手机遥控网关", status: "active" }
     ],
@@ -447,8 +542,8 @@
       sessionActivity: JSON.parse(JSON.stringify(mockState.sessionActivity)),
       chatHtml: '<div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>'
         + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>'
-        + '已将需求拆解成 3 个章节并锁定活蓝图；程序已从蓝图零转述装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工。'
-        + '<div class="msg-step">点击右侧看板任意工单卡片、编队星图任意角色节点或桌面上的战术光标「💬 对话」胶囊，即可直接打开<b>双向对话气泡窗</b>与主控 / Worker / 黑盒 QA 实时沟通。</div></div>',
+        + '已将需求拆解成 3 个章节并锁定计划；程序已按章节装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工，多文件任务会自动分批落盘保存。'
+        + '<div class="msg-step">点击右侧看板任意工单卡片、协作关系图角色节点或实时光标，即可直接打开<b>双向对话</b>与主控 / 执行 / 黑盒验收沟通；不会用某项功能时，直接在这里问 AI 就行。</div></div>',
       cursorTicketId: "T-0001",
       cursorNodeId: "sec-1"
     },
@@ -458,22 +553,22 @@
         version: 3,
         updatedAt: nowIso,
         title: "lab-data-pipeline · 实验数据清洗与峰谷管道",
-        overview: "结合 ShellMind 手机手写笔记拍照回传与 ChemSmith 当量核算脚本，自动清洗质谱/色谱数据并出图。",
-        principles: ["保留原始实验数据只读副本", "ChemSmith 当量与峰面积自动校验", "夜间谷价时段批量跑重算"],
+        overview: "结合 ShellMind 手机手写笔记拍照回传与自动参数核算脚本，分批清洗仪器原始数据并生成对照图。",
+        principles: ["保留原始数据只读副本", "参数与异常峰值自动校验", "夜间半价时段分批跑重算"],
         nodes: [
-          { id: "lab-1", title: "2.1 · 原始仪器数据清洗", form: "Python ETL 管道", scenario: "读取多批色谱 CSV 去噪", capability: "缺失基线自动标注", summary: "流式清洗仪器原始 CSV 并保留异常峰值索引，杜绝静默丢行。" },
-          { id: "lab-2", title: "2.2 · ChemSmith 当量核算", form: "当量与反应式脚本", scenario: "核对反应投料比与产率", capability: "自动生成论文级趋势图", summary: "调用 ChemSmith 核算反应物当量并导出高分辨率实验对照图。" },
+          { id: "lab-1", title: "2.1 · 原始仪器数据清洗", form: "Python ETL 管道", scenario: "读取多批原始 CSV 去噪", capability: "缺失基线自动标注", summary: "流式清洗仪器原始 CSV 并保留异常峰值索引，杜绝静默丢行。" },
+          { id: "lab-2", title: "2.2 · 参数核算与趋势出图", form: "统计核算脚本", scenario: "核对多组参数与均值误差", capability: "自动生成高分辨率对照图", summary: "分批核算每组参数并导出清晰的对照图表与汇总表。" },
           { id: "lab-3", title: "2.3 · 黑盒复现与归档", form: "独立验收清单", scenario: "盲跑对照数据集", capability: "误差小于 0.2% 才合入", summary: "黑盒 QA 用盲测数据校验清洗管道并生成归档报告。" }
         ],
         scratchpad: [
-          { id: "d-lab-1", topic: "lab-2", summary: "ShellMind 手机实拍笔记：第 3 组催化剂摩尔比需按 1.05 eq 复算", recordedAt: nowIso }
+          { id: "d-lab-1", topic: "lab-2", summary: "ShellMind 手机实拍笔记：第 3 组对照系数需按 1.05 复算", recordedAt: nowIso }
         ]
       },
       tickets: {
         columns: {
-          backlog: [{ ticketId: "T-0104", nodeId: "lab-2", title: "夜间谷价重跑 12 组全量溶剂对照", roleId: "worker.research", column: "backlog" }],
-          inProgress: [{ ticketId: "T-0101", nodeId: "lab-1", title: "编写色谱原始 CSV 去噪与基线对齐器", roleId: "worker.dev", column: "inProgress" }],
-          inReview: [{ ticketId: "T-0102", nodeId: "lab-2", title: "ChemSmith 当量核算与对照图输出", roleId: "worker.research", column: "inReview" }],
+          backlog: [{ ticketId: "T-0104", nodeId: "lab-2", title: "夜间谷价重跑 12 组全量对照", roleId: "worker.research", column: "backlog" }],
+          inProgress: [{ ticketId: "T-0101", nodeId: "lab-1", title: "编写原始 CSV 去噪与基线对齐器", roleId: "worker.dev", column: "inProgress" }],
+          inReview: [{ ticketId: "T-0102", nodeId: "lab-2", title: "参数核算与对照图输出", roleId: "worker.research", column: "inReview" }],
           done: [{ ticketId: "T-0103", nodeId: "lab-3", title: "盲测样品误差率与归档格式黑盒验收", roleId: "qa.blackbox", column: "done" }]
         },
         nodeProgress: {
@@ -485,7 +580,7 @@
       timelineTail: [
         { id: "tl-lab-1", seq: 1, kind: "ticket.dispatched", actor: "coordinator", summary: "已切换至 lab-data-pipeline 并派发 T-0101", recordedAt: nowIso },
         { id: "tl-lab-2", seq: 2, kind: "sync", topic: "dialogue.chat", actor: "coordinator", to: "@T-0101", summary: "请先完成仪器 CSV 基线对齐，保留原始只读副本并同步字段给 @T-0102。", data: { ticketId: "T-0101", roleId: "coordinator" }, recordedAt: nowIso },
-        { id: "tl-lab-3", seq: 3, kind: "sync", topic: "schema-sync", actor: "worker.research", to: "@coordinator", summary: "已完成第 3 组 ChemSmith 当量复算，等待谷价窗口跑 12 组全量回归。", data: { ticketId: "T-0102", roleId: "worker.research" }, recordedAt: nowIso },
+        { id: "tl-lab-3", seq: 3, kind: "sync", topic: "schema-sync", actor: "worker.research", to: "@coordinator", summary: "已完成第 3 组参数复算，等待谷价窗口跑 12 组全量回归。", data: { ticketId: "T-0102", roleId: "worker.research" }, recordedAt: nowIso },
         { id: "tl-lab-4", seq: 4, kind: "qa.reviewed", actor: "qa.blackbox", summary: "T-0103 盲测误差 < 0.18%，已合入主分支", recordedAt: nowIso }
       ],
       sessionActivity: {
@@ -493,14 +588,14 @@
           sessionId: "demo-lab-1",
           roleId: "worker.dev",
           ticketId: "T-0101",
-          activeTool: { name: "wb_python", summary: "色谱基线去噪测试", startedAt: new Date(Date.now() - 12000).toISOString() },
+          activeTool: { name: "wb_python", summary: "基线去噪与平滑测试", startedAt: new Date(Date.now() - 12000).toISOString() },
           turnState: "running",
           updatedAt: nowIso
         }
       },
-      chatHtml: '<div class="msg-user">把实验室昨天用 ShellMind 拍的色谱笔记导入 `lab-data-pipeline`，接入 ChemSmith 核算当量并生成对照报告。</div>'
+      chatHtml: '<div class="msg-user">把昨天用 ShellMind 拍的实验记录导入 `lab-data-pipeline`，分批清洗数据、复算对照参数并生成报告。</div>'
         + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · lab-data-pipeline 工作区</div>'
-        + '已识别实拍记录中的 3 组对照参数并更新蓝图：T-0101 正在隔离区清洗原始数据，T-0102 已提交 ChemSmith 当量图待黑盒 QA 验真，夜间谷价池已排队 1 项全量回归。'
+        + '已识别实拍记录中的 3 组对照参数并更新蓝图：T-0101 正在隔离区清洗原始数据，T-0102 已提交对照图待黑盒 QA 验真，夜间谷价池已排队 1 项全量回归。'
         + '<div class="msg-step">点击左侧工作区列表可随时在 <b>open-cli-toolkit</b> 与 <b>lab-data-pipeline</b> 之间切换，右侧蓝图、看板与对话实时同步。</div></div>',
       cursorTicketId: "T-0101",
       cursorNodeId: "lab-1"
@@ -544,10 +639,10 @@
       timeline: [{ id: "tl1", recordedAt: nowIso, actor: "coordinator", summary: "派发工单 T-0101" }]
     },
     "T-0102": {
-      ticketMd: "# T-0102 · ChemSmith 当量核算与对照图输出\n\n- 归属章节：2.2 ChemSmith 当量核算\n- 分配角色：worker.research（常驻 Python）",
-      usageGuideMd: "## 使用说明\n\n已结合 ShellMind 手写照片参数完成 1.05 eq 复算并生成高分辨率对照图。",
+      ticketMd: "# T-0102 · 参数核算与对照图输出\n\n- 归属章节：2.2 参数核算与趋势出图\n- 分配角色：worker.research（常驻 Python）",
+      usageGuideMd: "## 使用说明\n\n已结合 ShellMind 手写照片参数完成 1.05 系数复算并生成高分辨率对照图。",
       reviewMd: "黑盒 QA 正在盲测校验误差率…",
-      liveFeed: [{ at: nowIso, tool: "wb_submit", summary: "已提交 ChemSmith 当量图等待验收", phase: "review" }],
+      liveFeed: [{ at: nowIso, tool: "wb_submit", summary: "已提交参数对照图等待验收", phase: "review" }],
       timeline: [{ id: "tl2", recordedAt: nowIso, actor: "worker.research", summary: "提交 T-0102 至黑盒 QA" }]
     },
     "T-0103": {
@@ -558,7 +653,7 @@
       timeline: [{ id: "tl3", recordedAt: nowIso, actor: "qa.blackbox", summary: "黑盒验收通过，安全合入 main" }]
     },
     "T-0104": {
-      ticketMd: "# T-0104 · 夜间谷价重跑 12 组全量溶剂对照\n\n- 归属章节：2.2 ChemSmith 当量核算\n- 状态：夜间谷价排队中（可点 ⚡ 急单立即放行）",
+      ticketMd: "# T-0104 · 夜间谷价重跑 12 组全量对照\n\n- 归属章节：2.2 参数核算与趋势出图\n- 状态：夜间谷价排队中（可点 ⚡ 急单立即放行）",
       usageGuideMd: "## 说明\n\n将在 00:30-08:30 谷价时段自动执行。",
       reviewMd: "（排队等待谷价开闸）",
       liveFeed: [],
@@ -583,6 +678,65 @@
       try { body = JSON.parse(opts.body); } catch (e) {}
     }
     if (u.indexOf("/api/workbench-v2/state") >= 0) return okJson(mockState);
+    if (u.indexOf("/api/workbench-v2/preview") >= 0 && u.indexOf("meta=1") >= 0) {
+      var mVid = /[?&]versionId=([^&#]+)/.exec(u);
+      var vidKey = mVid ? decodeURIComponent(mVid[1]) : "";
+      if (mockPreviewMeta[vidKey]) return okJson(mockPreviewMeta[vidKey]);
+      return okJson({ kind: "web", versionId: vidKey });
+    }
+    if (u.indexOf("/api/workbench-v2/vault/doc") >= 0) {
+      var mMid = /[?&]mountId=([^&#]+)/.exec(u);
+      var mPath = /[?&]path=([^&#]+)/.exec(u);
+      var mid = mMid ? decodeURIComponent(mMid[1]) : "";
+      var rel = mPath ? decodeURIComponent(mPath[1]) : "";
+      var foundMount = mockVaultMounts.find(function (m) { return m.id === mid; });
+      if (!rel && foundMount) rel = foundMount.overviewFile || (foundMount.files[0] && foundMount.files[0].path) || "";
+      var content = mockVaultDocs[mid + ":" + rel] || ("# " + (rel || (foundMount && foundMount.name) || "本地资料预览") + "\n\n演示模式下可直接预览该资料库中的文档内容，真实环境中 AI 会在相关任务时整篇读取。");
+      return okJson({ ok: true, mountId: mid, path: rel, title: rel || "文档预览", content: content, truncated: false });
+    }
+    if (u.indexOf("/api/workbench-v2/vault/mount") >= 0) {
+      var newId = "vault-custom-" + Date.now().toString(36);
+      var newMount = {
+        id: newId,
+        name: String(body.name || "自定义资料文件夹"),
+        kind: body.kind || "knowledge",
+        dir: String(body.dir || "<workspace>/my-docs"),
+        summary: String(body.summary || "自定义添加的本地资料目录，遇到相关任务时由 AI 按需通读。"),
+        enabled: true,
+        exists: true,
+        source: "manual",
+        fileCount: 1,
+        overviewFile: "README.md",
+        files: [{ path: "README.md", title: "目录说明" }]
+      };
+      mockVaultMounts = mockVaultMounts.concat([newMount]);
+      mockState.vault = { mounts: mockVaultMounts };
+      return okJson({ ok: true, mounts: mockVaultMounts });
+    }
+    if (u.indexOf("/api/workbench-v2/vault/toggle") >= 0) {
+      if (body.remove) {
+        mockVaultMounts = mockVaultMounts.filter(function (m) { return m.id !== body.id; });
+      } else {
+        mockVaultMounts = mockVaultMounts.map(function (m) {
+          return m.id === body.id ? Object.assign({}, m, { enabled: Boolean(body.enabled) }) : m;
+        });
+      }
+      mockState.vault = { mounts: mockVaultMounts };
+      return okJson({ ok: true, mounts: mockVaultMounts });
+    }
+    if (u.indexOf("/api/workbench-v2/vault") >= 0) {
+      return okJson({ ok: true, mounts: mockVaultMounts });
+    }
+    if (u.indexOf("/api/workbench-v2/cua-guard") >= 0) {
+      if (opts && String(opts.method || "").toUpperCase() === "POST" && typeof body.mode === "string") {
+        mockState.cuaGuard = Object.assign({}, mockState.cuaGuard, {
+          mode: body.mode,
+          pausedByHuman: false,
+          lastHumanAt: body.mode === "polite" ? Date.now() : 0
+        });
+      }
+      return okJson(Object.assign({ ok: true }, mockState.cuaGuard));
+    }
     if (u.indexOf("/api/workbench-v2/bind") >= 0) {
       coordSeq += 1;
       var newCoordId = "demo-coord-" + (coordSeq < 10 ? "0" + coordSeq : String(coordSeq));
@@ -616,7 +770,7 @@
         { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "平时聊天几乎隐形，需要做大工程时在右侧同屏展开沙盘、蓝图与任务看板。", steps: ["点击右下角胶囊打开或收起各工作台面板。", "小事直接发一句话，大工程先看沙盘拍板再并行拆单。"] },
         { id: "blueprint-sandbox", title: "同源沙盘与活蓝图", summary: "先看可交互效果再定稿，蓝图锁定后自动派给隔离工位并行开发。", steps: ["在「原型沙盘」里预览结果，点「✓ 拍板定稿」或「↩ 提意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 实时对话。"] },
         { id: "offpeak", title: "夜间谷价错峰与急单插队", summary: "自动把批量重活排队到夜间半价时段，急事随时点「⚡ 急单」放行。", steps: ["在设置页或顶栏切换「🌙 谷价: 开闸」，强模型主控与 QA 白天照常工作。"] },
-        { id: "mobile-remote", title: "手机扫码遥控与 ShellMind 联动", summary: "同一 Wi-Fi 或 Tailscale 下用手机扫二维码即可远程看进度、审批或发实拍图入沙盘。", steps: ["打开「📱 手机遥控」扫描局域网二维码，无需装 App 即可遥控。", "搭配 ShellMind 可把手机照片直接投进电脑沙盘。"] },
+        { id: "mobile-remote", title: "手机 1 步配对与免密扫码遥控", summary: "电脑与手机支持双向 1 步弹窗确认配对、对称 6 位限时码与 2 分钟免密扫码网页，换热点也能自动重连。", steps: ["打开「📱 手机遥控」点「📱 手机扫码」生成 2 分钟免密门票二维码，手机扫开即用免手输密钥。", "点「🔍 扫描局域网手机 → 🔗 请求连接」即可在手机弹窗点「允许」1 步配对，或点「🔑 生成 6 位配对码」备用。"] },
         { id: "reincarnate", title: "主控转生零失忆接力", summary: "聊太久变慢时点「♻️ 主控转生」，立刻换上全新干净的主控窗口。", steps: ["蓝图、草稿与看板真值均保存在工作区磁盘中，转生后自动接管。"] }
       ];
       return okJson({
@@ -757,15 +911,77 @@
         roleId: recRole, ticketId: recTid, workDir: "<workspace>/.worktrees/" + recTid, gitSummary: "M src/export.ts"
       });
     }
+    if (u.indexOf("/api/workbench-v2/remote/ui-ticket") >= 0) {
+      var tkt = "demo_2min_" + Math.random().toString(36).slice(2, 8);
+      return okJson({
+        ok: true,
+        pairTicket: tkt,
+        url: lanRemoteUiUrl + "?pairTicket=" + tkt,
+        expiresInSec: 120,
+        expiresAt: new Date(Date.now() + 120000).toISOString()
+      });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/mobile/pair/code/generate") >= 0) {
+      var code6 = String(Math.floor(100000 + Math.random() * 900000));
+      return okJson({
+        ok: true,
+        pairingCode: code6,
+        expiresInSec: 300,
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+        maxAttempts: 5
+      });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/mobile/pair/initiate") >= 0) {
+      var initHost = String(body.phoneHost || "192.168.1.88:8953").trim();
+      var initName = String(body.deviceName || "ShellMind 随身外骨骼").trim();
+      var vCode = String(Math.floor(1000 + Math.random() * 9000));
+      var reqId = "demo-req-" + Date.now().toString(36);
+      if (mockState.mobileCompanion) {
+        mockState.mobileCompanion.outboundPairRequest = { requestId: reqId, phoneHost: initHost, deviceName: initName, verifyCode: vCode, status: "pending" };
+      }
+      setTimeout(function () {
+        if (!mockState.mobileCompanion) return;
+        mockState.mobileCompanion.outboundPairRequest = { requestId: reqId, phoneHost: initHost, deviceName: initName, verifyCode: vCode, status: "approved" };
+        mockState.mobileCompanion.outbound = { active: true, companionUrl: "http://" + initHost, paired: true, relayedCount: 1 };
+        mockState.mobileCompanion.mobileDevice.online = true;
+        mockState.mobileCompanion.mobileDevice.deviceName = initName;
+        mockState.mobileCompanion.companionLinkState = {
+          status: "connected", transport: "lan", deviceId: "companion-demo-01",
+          deviceName: initName, lastSeenAt: new Date().toISOString(), activeEndpoint: "http://" + initHost
+        };
+        if (window.__DEMO_MOD__ && window.__DEMO_MOD__.__internals) {
+          window.__DEMO_MOD__.__internals.store.set({ companionOutboundReq: null });
+          window.__DEMO_MOD__.__internals.loadState();
+        }
+      }, 1800);
+      return okJson({
+        ok: true, requestId: reqId, phoneHost: initHost, deviceName: initName, verifyCode: vCode, pairStatus: "pending",
+        message: "已向手机「" + initName + "」发送连接请求，请在手机弹窗核对数字 " + vCode + " 后点「允许」（演示将在 2 秒后自动模拟允许）"
+      });
+    }
+    if (u.indexOf("/api/workbench-v2/remote/mobile/pair/decide") >= 0) {
+      var allowPair = body.decision === "approved" || body.allow === true;
+      if (mockState.mobileCompanion) {
+        mockState.mobileCompanion.pendingPairRequests = [];
+        if (allowPair) {
+          mockState.mobileCompanion.companionLinkState = {
+            status: "connected", transport: "lan", deviceId: "companion-demo-01",
+            deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString(), activeEndpoint: "http://192.168.1.88:8953"
+          };
+          mockState.mobileCompanion.outbound = { active: true, companionUrl: "http://192.168.1.88:8953", paired: true, relayedCount: 1 };
+        }
+      }
+      return okJson({ ok: true, decision: allowPair ? "approved" : "rejected" });
+    }
     if (u.indexOf("/api/workbench-v2/remote/mobile/discover") >= 0) {
       return okJson({
         ok: true,
         found: "192.168.1.88:8953",
         phoneHost: "192.168.1.88:8953",
         candidates: ["192.168.1.88:8953"],
-        devices: [{ host: "192.168.1.88:8953", name: "Pixel 9 (无线伴侣)" }],
+        devices: [{ host: "192.168.1.88:8953", name: "ShellMind 随身外骨骼", deviceName: "ShellMind 随身外骨骼", paired: false, requiresApproval: true, transport: "lan" }],
         pairError: "",
-        message: "已探测到局域网手机伴侣 192.168.1.88:8953"
+        message: "发现未配对手机「ShellMind 随身外骨骼」（192.168.1.88:8953），点「🔗 请求连接（手机弹窗允许）」即可 1 步配对"
       });
     }
     if (u.indexOf("/api/workbench-v2/remote/mobile/pair") >= 0) {
@@ -775,13 +991,17 @@
       if (!mockState.mobileCompanion) {
         mockState.mobileCompanion = {
           contractVersion: 2, lanPort: 8952, lanListening: true,
-          candidateUrls: ["http://192.168.1.100:8952"],
-          mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "无线移动伴侣", lastSeenAt: new Date().toISOString() },
+          candidateUrls: ["http://192.168.1.100:8952/api/workbench-v2/remote"],
+          mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString() },
           pendingMobileActions: []
         };
       }
       mockState.mobileCompanion.mobileDevice.online = true;
       mockState.mobileCompanion.outbound = { active: true, companionUrl: compUrl, paired: true, relayedCount: 1 };
+      mockState.mobileCompanion.companionLinkState = {
+        status: "connected", transport: "lan", deviceId: "companion-demo-01",
+        deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString(), activeEndpoint: compUrl
+      };
       return okJson({ ok: true, paired: true, companionUrl: compUrl, lanMobileUiUrl: lanRemoteUiUrl, message: "🟢 已通过免防火墙直连配对！" });
     }
     if (u.indexOf("/api/workbench-v2/remote/approve") >= 0) {
@@ -798,21 +1018,30 @@
           contractVersion: 2,
           lanPort: 8952,
           lanListening: true,
-          candidateUrls: ["http://192.168.1.100:8952", "http://127.0.0.1:8952"],
-          outbound: { active: false, companionUrl: "", paired: false, relayedCount: 0 },
+          candidateUrls: ["http://192.168.1.100:8952/api/workbench-v2/remote"],
+          companionLinkState: {
+            status: "connected",
+            transport: "lan",
+            deviceId: "companion-demo-01",
+            deviceName: "ShellMind 随身外骨骼",
+            lastSeenAt: new Date().toISOString(),
+            activeEndpoint: "http://192.168.1.88:8953"
+          },
+          outbound: { active: true, companionUrl: "http://192.168.1.88:8953", paired: true, relayedCount: 2 },
+          pendingPairRequests: [],
           mobileDevice: {
             online: true,
             deviceId: "companion-demo-01",
-            deviceName: "无线移动伴侣客户端 (演示)",
+            deviceName: "ShellMind 随身外骨骼",
             companionUrl: "http://192.168.1.88:8953",
-            capabilities: ["bg_open", "bg_snapshot", "bg_act_batch"],
+            capabilities: ["mobile_search", "mobile_snapshot", "mobile_act"],
             manifest: {
-              name: "无线移动伴侣客户端",
-              summary: "虚拟屏外勤与实拍回传",
+              name: "ShellMind 随身外骨骼",
+              summary: "支持后台查 App、拍照传预览窗与实时审批同步",
               skillPath: "/companion/skill.md",
-              mcpPath: "/companion/mcp",
+              mcpPath: "/mcp",
               savedRecipes: [{ name: "price_compare" }, { name: "form_autofill" }],
-              ops: ["bg_open", "bg_snapshot", "bg_act_batch"]
+              ops: ["mobile_search", "mobile_snapshot", "mobile_act"]
             },
             guardState: "normal",
             lastSeenAt: new Date().toISOString()
@@ -986,7 +1215,9 @@
 
     var btnSplit = document.getElementById("btn-view-split");
     var btnPreview = document.getElementById("btn-view-preview");
+    var btnVault = document.getElementById("btn-view-vault");
     var btnFleet = document.getElementById("btn-view-fleet");
+    var btnCua = document.getElementById("btn-toggle-cua");
     var btnOffpeak = document.getElementById("btn-toggle-offpeak");
     var btnRemote = document.getElementById("btn-open-remote");
     var btnDemo = document.getElementById("btn-run-demo");
@@ -1021,7 +1252,17 @@
     function setActiveTab(mode) {
       if (btnSplit) btnSplit.setAttribute("data-active", mode === "split" ? "true" : "false");
       if (btnPreview) btnPreview.setAttribute("data-active", mode === "preview" ? "true" : "false");
+      if (btnVault) btnVault.setAttribute("data-active", mode === "vault" ? "true" : "false");
       if (btnFleet) btnFleet.setAttribute("data-active", mode === "fleet" ? "true" : "false");
+    }
+
+    function syncCuaBtn() {
+      if (!btnCua) return;
+      var m = (mockState.cuaGuard && mockState.cuaGuard.mode) || "polite";
+      btnCua.textContent = m === "paused"
+        ? "⏸ 桌面让路: 已暂停"
+        : (m === "unattended" ? "🌙 桌面让路: 离桌值守" : "🖥️ 桌面让路: 礼貌");
+      btnCua.setAttribute("data-active", m !== "polite" ? "true" : "false");
     }
 
     function syncOffpeakBtn() {
@@ -1061,8 +1302,8 @@
           };
           if (!/^https?:$/i.test(window.location.protocol)) {
             fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
-              + '<h3 style="margin:0 0 8px">报表导出预览 v1（真·同源沙盘）</h3>'
-              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已启用 <code>allow-same-origin</code>，全息光标可直接穿透定位沙盘内部 DOM 与截图产物。</p>'
+              + '<h3 style="margin:0 0 8px">报表导出预览 v1（网页预览）</h3>'
+              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已启用同源预览，实时光标可直接定位页面中的导出按钮与表格元素。</p>'
               + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
               + '</body></html>';
             fr.onload = dropQaCursor;
@@ -1078,6 +1319,13 @@
         }, 60);
       });
     }
+    if (btnVault) {
+      btnVault.addEventListener("click", function () {
+        setActiveTab("vault");
+        int.openPanel("knowledge-vault", { pinned: true });
+        int.store.set({ activeDockId: "knowledge-vault", dockSplit: false, dockCollapsed: false });
+      });
+    }
     if (btnFleet) {
       btnFleet.addEventListener("click", function () {
         setActiveTab("fleet");
@@ -1085,6 +1333,30 @@
         int.openPanel("activity-stream", { pinned: true });
         var cur = int.store.get().panels["activity-stream"];
         if (cur && !cur.maximized) int.toggleMaximizePanel("activity-stream");
+      });
+    }
+    if (btnCua) {
+      syncCuaBtn();
+      btnCua.addEventListener("click", function () {
+        var curMode = (mockState.cuaGuard && mockState.cuaGuard.mode) || "polite";
+        var nextMode = curMode === "polite" ? "paused" : (curMode === "paused" ? "unattended" : "polite");
+        mockState.cuaGuard = Object.assign({}, mockState.cuaGuard, { mode: nextMode, pausedByHuman: false });
+        syncCuaBtn();
+        int.store.set({ cuaGuard: Object.assign({}, mockState.cuaGuard) });
+        var cBox = document.getElementById("chat-box");
+        var cScroll = document.getElementById("chat-scroll");
+        if (cBox) {
+          var tipMap = {
+            polite: "已切换为「礼貌让路」：你在用鼠标或键盘时 AI 自动停手十几秒，绝不抢焦点。",
+            paused: "已切换为「已暂停」：已暂停全部桌面自动操作，放心自己使用电脑。",
+            unattended: "已切换为「离桌值守」：你离开电脑后，AI 会连续自动推进桌面操作任务。"
+          };
+          var noteDiv = document.createElement("div");
+          noteDiv.className = "msg-ai";
+          noteDiv.innerHTML = "<div class='msg-ai-head'>🖥️ 桌面自动操作三态切换</div>" + tipMap[nextMode];
+          cBox.appendChild(noteDiv);
+          if (cScroll) cScroll.scrollTop = cScroll.scrollHeight;
+        }
       });
     }
     if (btnOffpeak) {
@@ -1160,7 +1432,7 @@
               intent: "隔离工作树流式施工（有机呼吸）", click: true, seenAt: now
             },
             "worker.research": {
-              agentId: "worker.research", roleName: "科研分析", roleId: "worker.research", color: "#14c9c9",
+              agentId: "worker.research", roleName: "研究分析", roleId: "worker.research", color: "#14c9c9",
               badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_python", phase: "execution",
               intent: "常驻 Python 生成趋势图", click: false, seenAt: now
             },
@@ -1280,15 +1552,31 @@
       chatBox.appendChild(uDiv);
       var aDiv = document.createElement("div");
       aDiv.className = "msg-ai";
-      aDiv.innerHTML = "<div class='msg-ai-head'>主控代理 · 演练响应</div>已收到补充说明（在线预览模式）：已同步记录进右侧草稿本并刷新战术光标状态；真实环境中此时会自动派发或通知隔离工位里的执行代理。";
+      if (/资料|知识库|样板|资产卡/.test(text)) {
+        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 我的资料库</div>点上方「📚 我的资料库」打开资料面板，点右上角「＋ 添加资料文件夹」选好本地目录和分类（能力资产卡 / 思维知识库 / 原典样板库）即可。平时 AI 只记一份目录清单，遇到相关任务才整篇细读。";
+        int.openPanel("knowledge-vault", { pinned: true });
+        int.store.set({ activeDockId: "knowledge-vault", dockSplit: false, dockCollapsed: false });
+      } else if (/手机|配对|扫码|ShellMind/i.test(text)) {
+        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 电脑与手机联动</div>点上方「📱 手机联动」即可扫码直连手机浏览器，或在同 Wi-Fi / 热点下与开源安卓应用 ShellMind 一键「允许」配对（也支持 6 位临时码），出门随时看进度、批确认或拍照传图回电脑。";
+        int.openPanel("remote-commander", { pinned: true });
+        int.store.set({ activeDockId: "remote-commander", dockSplit: false, dockCollapsed: false });
+      } else if (/桌面|让路|鼠标|键盘|离桌/.test(text)) {
+        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 桌面自动让路</div>点顶栏「🖥️ 桌面让路」可在「礼貌让路（默认，你一动键鼠 AI 立刻停手）」「已暂停」「离桌值守（离开电脑后连续操作）」三态之间一键切换。";
+      } else if (/预览|表格|图片|对比|怎么用|帮助/.test(text)) {
+        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 不会用直接问 AI 就行</div>点顶栏「🏔 多类型预览」可切换查看网页、图片、数据表格与验收稿件，点右上角「对比」可左右对照两个版本；任何功能记不住都没关系，像这样直接问对话框里的 AI 就行。";
+        int.openPanel("prototype-preview", { pinned: true });
+        int.store.set({ activeDockId: "prototype-preview", dockSplit: false, dockCollapsed: false });
+      } else {
+        aDiv.innerHTML = "<div class='msg-ai-head'>主控代理 · 演练响应</div>已收到补充说明（在线预览模式）：已同步记录进右侧草稿本并刷新实时光标状态；真实环境中此时会自动分批派发或通知隔离工位里的执行代理。";
+        var curBp = int.store.get().blueprint;
+        var firstTopic = (curBp.nodes && curBp.nodes[0] && curBp.nodes[0].id) || "sec-1";
+        var nextScrap = (curBp.scratchpad || []).concat([{
+          id: "d-" + Date.now(), topic: firstTopic, summary: text, recordedAt: new Date().toISOString()
+        }]);
+        int.store.set({ blueprint: Object.assign({}, curBp, { scratchpad: nextScrap }) });
+      }
       chatBox.appendChild(aDiv);
       if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
-      var curBp = int.store.get().blueprint;
-      var firstTopic = (curBp.nodes && curBp.nodes[0] && curBp.nodes[0].id) || "sec-1";
-      var nextScrap = (curBp.scratchpad || []).concat([{
-        id: "d-" + Date.now(), topic: firstTopic, summary: text, recordedAt: new Date().toISOString()
-      }]);
-      int.store.set({ blueprint: Object.assign({}, curBp, { scratchpad: nextScrap }) });
     }
     if (sendBtn) sendBtn.addEventListener("click", sendDemoMsg);
     if (input) input.addEventListener("keydown", function (e) { if (e.key === "Enter") sendDemoMsg(); });

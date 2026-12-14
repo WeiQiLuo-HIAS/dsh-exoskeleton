@@ -150,6 +150,13 @@ export type RemoteFailureKind =
   | "interrupted"
   | "empty_reply";
 
+export interface HandoffTarget {
+  packageName: string;
+  appName: string;
+  guardState: string;
+  reason: string;
+}
+
 export interface RemoteCommandResult {
   ok: boolean;
   mode: "local" | "coordinator" | "life" | "errand" | "duplicate" | "unhandled";
@@ -166,7 +173,8 @@ export interface RemoteCommandResult {
   failureKind?: RemoteFailureKind;
   stepReached?: string;
   humanReason?: string;
-  handoffPackage?: Record<string, unknown>;
+  handoffTarget?: HandoffTarget;
+  handoffPackage?: string;
   approvalId?: string;
   data?: unknown;
 }
@@ -189,10 +197,20 @@ export interface RemoteReplyRecord {
   failureKind?: RemoteFailureKind;
   stepReached?: string;
   humanReason?: string;
-  handoffPackage?: Record<string, unknown>;
+  handoffTarget?: HandoffTarget;
+  handoffPackage?: string;
   approvalId?: string;
   createdAt: string;
   completedAt?: string;
+}
+
+export interface CompanionLinkState {
+  status: "connected" | "reconnecting" | "offline" | "unpaired";
+  transport: "usb" | "lan" | "hotspot" | "relay" | "";
+  deviceId: string;
+  deviceName: string;
+  lastSeenAt: string;
+  activeEndpoint: string;
 }
 
 export interface RemotePublicState {
@@ -213,6 +231,7 @@ export interface RemotePublicState {
   candidateUrls?: string[];
   latestSeq: number;
   mobileDevice?: Record<string, unknown>;
+  companionLinkState?: CompanionLinkState;
   pendingMobileActions?: Array<Record<string, unknown>>;
   recentDeliveries: DeliveryLogItem[];
   feishuActiveBots: string[];

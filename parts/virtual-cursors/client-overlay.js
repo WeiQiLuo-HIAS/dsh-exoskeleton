@@ -24,6 +24,13 @@ function apply(ctx) {
         return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "外骨骼工作台"; } }, SettingsHost);
       });
     }
+    if (typeof ctx.inject === "function") {
+      try {
+        ctx.inject(["sidebarRight", "sidebarRightTabs"], function (scoped) {
+          if (typeof registerNativeSidebarHost === "function") return registerNativeSidebarHost(scoped);
+        });
+      } catch (err) { /* 旧宿主无 sidebarRight，静默回退原有抽屉 */ }
+    }
     return overlay;
   } catch (e) {
     return;
@@ -105,9 +112,12 @@ module.exports = {
     applyHostMainPush: applyHostMainPush, resetHostMainPush: resetHostMainPush,
     renderPendingApprovalsBanner: renderPendingApprovalsBanner, renderPendingApprovalsStrip: renderPendingApprovalsStrip,
     openWorkbenchDirPickerModal: openWorkbenchDirPickerModal, installWebDirPicker: installWebDirPicker,
-    isWebDirPickerMode: isWebDirPickerMode, switchHostSession: switchHostSession,
+    isWebDirPickerMode: isWebDirPickerMode, switchHostSession: switchHostSession, focusCoordinatorInput: focusCoordinatorInput,
     reincarnateCoordinator: reincarnateCoordinator, humanizeCompanionError: humanizeCompanionError,
     humanizeToolName: humanizeToolName,
+    WB_NATIVE_SIDEBAR: WB_NATIVE_SIDEBAR, registerNativeSidebarHost: registerNativeSidebarHost,
+    NativeSidebarTabBody: NativeSidebarTabBody, NativeSidebarHost: NativeSidebarHost,
+    isNativeSidebarAvailable: isNativeSidebarAvailable, isNativeSidebarMounted: isNativeSidebarMounted,
   },
 };
 return module.exports;

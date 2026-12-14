@@ -79,6 +79,43 @@ function startResizeMini(mt, ev) {
   );
 }
 
+function batchArtifactName(rawPath) {
+  var s = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+  if (!s) return "";
+  var parts = s.split(/[\\/]/);
+  return parts[parts.length - 1] || s;
+}
+
+function renderTicketBatches(meta) {
+  var list = meta && Array.isArray(meta.batches) ? meta.batches : [];
+  if (!list.length) return null;
+  var done = 0;
+  for (var i = 0; i < list.length; i += 1) {
+    if (list[i] && list[i].status === "done") done += 1;
+  }
+  return h("div", {
+    className: "wb-card", "data-ticket-batches": "true",
+    style: { margin: "0 10px 6px", padding: "7px 9px", gap: 4 },
+  },
+  h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
+    h("strong", { style: { fontSize: 11 } }, "📦 分批存档进度：已完成 " + done + " / " + list.length + " 批"),
+    done === list.length ? h("span", { className: "wb-chip" }, "✓ 全部存盘") : null),
+  h("div", { style: { display: "grid", gap: 3 } }, list.map(function (b, idx) {
+    if (!b) return null;
+    var st = String(b.status || "pending");
+    var mark = st === "done" ? "✅" : (st === "failed" ? "⚠️" : "⏳");
+    var fileName = batchArtifactName(b.artifactPath);
+    var tone = st === "done" ? C.ok : (st === "failed" ? C.danger : C.muted);
+    return h("div", {
+      key: b.id || ("b-" + idx), className: "wb-row", "data-batch-item": String(b.id || idx), "data-batch-status": st,
+      style: { justifyContent: "space-between", fontSize: 11, gap: 6 },
+    },
+    h("span", { style: { color: tone, fontWeight: st === "done" ? 600 : 400 } }, mark + " " + String(b.label || b.id || ("第 " + (idx + 1) + " 批"))),
+    h("span", { className: "wb-muted", title: String(b.artifactPath || b.note || ""), style: { fontSize: 10.5 } },
+      fileName ? ("📄 " + fileName + (b.note ? " · " + b.note : "")) : (b.note || (st === "done" ? "已保存" : (st === "failed" ? "待重做" : "排队中")))));
+  })));
+}
+
 function miniTabContent(mt, state) {
   if (mt.tab === "chat" && typeof roleChatView === "function") {
     var setMt = function (patch) {
@@ -99,9 +136,9 @@ function miniTabContent(mt, state) {
   if (mt.loading && !mt.data) return h("p", { className: "wb-muted" }, "正在读取工单原文与实时动态…");
   if (mt.error && !mt.data) return h("p", { className: "wb-muted", style: { color: C.danger } }, mt.error);
   var d = mt.data || {};
-  if (mt.tab === "ticket") return h("pre", { className: "wb-mini-pre" }, d.ticketMd || "（暂无工单正文）");
-  if (mt.tab === "guide") return h("pre", { className: "wb-mini-pre" }, d.usageGuideMd || "（执行代理尚未提交 usage-guide.md）");
-  if (mt.tab === "review") return h("pre", { className: "wb-mini-pre" }, d.reviewMd || "（黑盒 QA 尚未提交 review.md）");
+  if (mt.tab === "ticket") return h("pre", { className: "wb-mini-pre" }, d.ticketMd || "（暂无任务详情）");
+  if (mt.tab === "guide") return h("pre", { className: "wb-mini-pre" }, d.usageGuideMd || "（助手还没有提交使用说明）");
+  if (mt.tab === "review") return h("pre", { className: "wb-mini-pre" }, d.reviewMd || "（验收员还没有提交验收报告）");
 
   var liveFeed = Array.isArray(d.liveFeed) ? d.liveFeed.slice().reverse() : [];
   var timeline = Array.isArray(d.timeline) ? d.timeline.slice().reverse() : [];
@@ -189,6 +226,7 @@ function ticketMiniWindow(state) {
       h("button", { type: "button", className: "wb-icon-btn", title: "刷新", onClick: function () { fetchTicketDetail(mt.ticketId); } }, "↻"),
       h("button", { type: "button", className: "wb-icon-btn", title: "关闭 (Esc)", "aria-label": "关闭工单小窗", onClick: closeMiniTicket }, "×"))),
   typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, tkRole, mt.ticketId, tkSid) : null,
+  renderTicketBatches(meta),
   h("div", { className: "wb-mini-tabs" },
     tabBtn("💬 双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
     tabBtn("📋 实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),
@@ -214,7 +252,7 @@ function ticketMiniWindow(state) {
       h("span", { className: "wb-muted", style: { fontWeight: 600, color: C.link } }, "[" + effPrefix + "]"),
       h("input", {
         className: "wb-input", style: { flex: 1 }, value: mt.note || "",
-        placeholder: "追加需求或纠偏，回车写盘并实时推给在跑 Worker…",
+        placeholder: "补充想法或纠正方向，回车立刻保存并转告正在干活的助手…",
         onChange: function (e) { setMt({ note: e.target.value }); },
         onKeyDown: function (e) { if (e && e.key === "Enter" && !isImeComposing(e)) submitAppend(); },
       }),

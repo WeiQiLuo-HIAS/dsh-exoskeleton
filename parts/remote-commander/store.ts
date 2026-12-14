@@ -19,6 +19,12 @@ export { isValidWebhookUrl, maskToken };
 const MAX_DELIVERIES = 20;
 const MAX_IDEMPOTENCY = 200;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+const SHARED_IDEMPOTENCY_KEY = Symbol.for("dsh-workbench-v2.remote-idempotency");
+
+interface SharedIdempotencyCache {
+  get: <T>(scope: string, key: string) => T | undefined;
+  set: <T>(scope: string, key: string, value: T) => void;
+}
 
 export function pauseFilePath(workspaceDir: string): string {
   return join(workspaceDir, ".workbench", "paused");
@@ -54,10 +60,20 @@ export class RemoteConfigStore {
   private lastMtimeMs = -1;
   private readonly deliveries: DeliveryLogItem[] = [];
   private readonly idempotency = new Map<string, { at: number; result: RemoteCommandResult }>();
+  private readonly scopedIdempotency = new Map<string, { at: number; value: unknown }>();
 
   constructor(homeDir: string) {
     this.filePath = join(homeDir, "remote-commander.json");
     this.config = this.loadOrInit();
+    this.registerSharedIdempotency();
+  }
+
+  private registerSharedIdempotency(): void {
+    const g = globalThis as Record<symbol, SharedIdempotencyCache | undefined>;
+    g[SHARED_IDEMPOTENCY_KEY] = {
+      get: <T>(scope: string, key: string) => this.getCachedResponse<T>(scope, key),
+      set: <T>(scope: string, key: string, value: T) => this.rememberResponse<T>(scope, key, value),
+    };
   }
 
   private syncFromDisk(): void {
@@ -282,5 +298,34 @@ export class RemoteConfigStore {
       if (oldest) this.idempotency.delete(oldest);
     }
     this.idempotency.set(clean, { at: Date.now(), result });
+  }
+
+  getCachedResponse<T>(scope: string, key: string): T | undefined {
+    const cleanScope = scope.trim();
+    const cleanKey = key.trim();
+    if (!cleanScope || !cleanKey) return undefined;
+    const composite = `${cleanScope}::${cleanKey}`;
+    const hit = this.scopedIdempotency.get(composite);
+    if (!hit) return undefined;
+    if (Date.now() - hit.at > IDEMPOTENCY_TTL_MS) {
+      this.scopedIdempotency.delete(composite);
+      return undefined;
+    }
+    this.scopedIdempotency.delete(composite);
+    this.scopedIdempotency.set(composite, hit);
+    return hit.value as T;
+  }
+
+  rememberResponse<T>(scope: string, key: string, value: T): void {
+    const cleanScope = scope.trim();
+    const cleanKey = key.trim();
+    if (!cleanScope || !cleanKey) return;
+    const composite = `${cleanScope}::${cleanKey}`;
+    this.scopedIdempotency.delete(composite);
+    if (this.scopedIdempotency.size >= MAX_IDEMPOTENCY) {
+      const oldest = this.scopedIdempotency.keys().next().value;
+      if (oldest) this.scopedIdempotency.delete(oldest);
+    }
+    this.scopedIdempotency.set(composite, { at: Date.now(), value });
   }
 }

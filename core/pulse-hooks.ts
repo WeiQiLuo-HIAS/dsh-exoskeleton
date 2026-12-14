@@ -162,7 +162,15 @@ export interface RecipientIdentity {
 }
 
 const TICKET_ADDR_RE = /^t-\d+$/i;
-const HUMAN_ADDR_TOKENS = new Set(["human", "ui", "user"]);
+export const HUMAN_ADDR_TOKENS = new Set([
+  "human",
+  "ui",
+  "user",
+  "shellmind",
+  "mobile",
+  "companion",
+  "human:mobile",
+]);
 
 export function stripAtPrefix(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/^@+/, "") : "";
@@ -173,7 +181,9 @@ export function normalizeAddressToken(value: unknown): string {
 }
 
 export function isHumanAddress(value: unknown): boolean {
-  return HUMAN_ADDR_TOKENS.has(normalizeAddressToken(value));
+  const token = normalizeAddressToken(value);
+  if (!token) return false;
+  return HUMAN_ADDR_TOKENS.has(token) || token.startsWith("human:") || token.startsWith("mobile:");
 }
 
 export function isBroadcastAddress(value: unknown): boolean {
@@ -184,7 +194,7 @@ export function isBroadcastAddress(value: unknown): boolean {
 /**
  * Match a `wb_sync` / dialogue `to` target against a recipient identity:
  * supports @coordinator/coordinator, @qa/@qa.blackbox/qa, @worker.<role>,
- * @T-xxxx (case-insensitive), @human/@ui/user, @all/all/broadcast, and exact sessionId.
+ * @T-xxxx (case-insensitive), @human/@ui/user/@shellmind/@mobile, @all/all/broadcast, and exact sessionId.
  */
 export function matchRecipient(to: string | undefined, recipient: RecipientIdentity): boolean {
   const rawNoAt = stripAtPrefix(to);
@@ -199,12 +209,12 @@ export function matchRecipient(to: string | undefined, recipient: RecipientIdent
 
   if (sessionId && rawNoAt === sessionId) return true;
 
-  if (HUMAN_ADDR_TOKENS.has(token)) {
+  if (isHumanAddress(token)) {
     return (
-      HUMAN_ADDR_TOKENS.has(actor) ||
-      HUMAN_ADDR_TOKENS.has(role) ||
-      HUMAN_ADDR_TOKENS.has(roleId) ||
-      HUMAN_ADDR_TOKENS.has(sessionId.toLowerCase())
+      isHumanAddress(actor) ||
+      isHumanAddress(role) ||
+      isHumanAddress(roleId) ||
+      isHumanAddress(sessionId)
     );
   }
   if (token === "coordinator") {

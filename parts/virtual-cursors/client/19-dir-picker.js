@@ -1,12 +1,35 @@
-/* Web-mode directory picker modal + uiWorkspace.pickDirectory & /api/directoryPicker/pick bridge (pure ES5). */
+/* Legacy web-mode directory picker fallback: yields automatically to Electron and DSH 0.3.0+ native Miller browser (pure ES5). */
 var FS_DIRS_URL = API + "/fs-dirs";
 var dirPickerRetryTimer = null;
 var activeDirPickerPromise = null;
 var dirPickerEscapeHandler = null;
 
-function isWebDirPickerMode() {
+function hasNativeDirBrowser(ctx) {
+  if (typeof window !== "undefined" && window.__DSH_DIRECTORY_PICKER__) return true;
+  var c = ctx || (typeof hostCtx !== "undefined" ? hostCtx : null);
+  if (c && typeof c.get === "function") {
+    try {
+      var ws = c.get("uiWorkspace");
+      if (ws && typeof ws.listDirectory === "function") return true;
+    } catch (e) {}
+    try {
+      var dp = c.get("directoryPicker");
+      if (dp && typeof dp.list === "function") return true;
+    } catch (e2) {}
+    try {
+      var slots = c.get("slots");
+      if (slots && typeof slots.entries === "function") {
+        var entries = slots.entries("directoryPicker.browse") || slots.entries("workspace.directoryBrowser");
+        if (Array.isArray(entries) && entries.length > 0) return true;
+      }
+    } catch (e3) {}
+  }
+  return false;
+}
+
+function isWebDirPickerMode(ctx) {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
-  if (window.__DSH_DIRECTORY_PICKER__) return false;
+  if (hasNativeDirBrowser(ctx)) return false;
   var ua = (typeof navigator !== "undefined" && navigator && navigator.userAgent) ? String(navigator.userAgent) : "";
   return !/Electron/i.test(ua);
 }
@@ -191,22 +214,23 @@ function wrapUiWorkspacePicker(ctx) {
   var ws = null;
   try { ws = c.get("uiWorkspace"); } catch (e) { ws = null; }
   if (!ws || typeof ws !== "object") return false;
+  if (typeof ws.listDirectory === "function") return true;
   if (ws.__wbDirPickerWrapped) return true;
   var orig = typeof ws.pickDirectory === "function" ? ws.pickDirectory : null;
   ws.__wbDirPickerWrapped = true;
   ws.pickDirectory = function (opts) {
-    if (isWebDirPickerMode()) return openWorkbenchDirPickerModal(opts);
+    if (isWebDirPickerMode(c)) return openWorkbenchDirPickerModal(opts);
     return orig ? orig.apply(ws, arguments) : Promise.resolve(null);
   };
   return true;
 }
 
-function installWebFetchDirPicker() {
-  if (!isWebDirPickerMode() || typeof window.fetch !== "function" || window.fetch.__wbDirPickerWrapped) return;
+function installWebFetchDirPicker(ctx) {
+  if (!isWebDirPickerMode(ctx) || typeof window.fetch !== "function" || window.fetch.__wbDirPickerWrapped) return;
   var origFetch = window.fetch;
   var wrapped = function (input) {
     var url = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");
-    if (url && url.indexOf("/api/directoryPicker/pick") >= 0) {
+    if (url && url.indexOf("/api/directoryPicker/pick") >= 0 && isWebDirPickerMode(ctx)) {
       return openWorkbenchDirPickerModal().then(function (chosen) {
         var payload = { ok: true, value: chosen || null };
         var bodyStr = JSON.stringify(payload);
@@ -226,15 +250,15 @@ function scheduleDirPickerRetry(ctx, idx) {
   clearDirPickerTimers();
   dirPickerRetryTimer = setTimeout(function () {
     dirPickerRetryTimer = null;
-    if (!isWebDirPickerMode()) return;
-    installWebFetchDirPicker();
+    if (!isWebDirPickerMode(ctx)) return;
+    installWebFetchDirPicker(ctx);
     if (!wrapUiWorkspacePicker(ctx)) scheduleDirPickerRetry(ctx, idx + 1);
   }, ticks[idx]);
 }
 
 function installWebDirPicker(ctx) {
-  if (!isWebDirPickerMode()) return false;
-  installWebFetchDirPicker();
+  if (!isWebDirPickerMode(ctx)) return false;
+  installWebFetchDirPicker(ctx);
   var wrapped = wrapUiWorkspacePicker(ctx);
   if (!wrapped && document && document.body) scheduleDirPickerRetry(ctx, 0);
   return wrapped;

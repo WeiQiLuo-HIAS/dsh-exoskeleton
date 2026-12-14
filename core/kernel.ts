@@ -14,6 +14,7 @@ import type {
   RoleToolGrant,
   RouteHandler,
   TicketFinalizeHook,
+  ToolPreGuard,
   ToolResultHook,
   WorkbenchChassis,
   WorkbenchToolDef,
@@ -52,6 +53,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   const stateContributors = new Map<string, () => unknown>();
   const routes = new Map<string, { handler: RouteHandler; kind?: "exact" | "prefix" }>();
   const toolResultHooks = new Set<ToolResultHook>();
+  const toolGuards = new Set<ToolPreGuard>();
   const workerPrepHooks = new Set<WorkerPrepHook>();
   const finalizeHooks = new Set<TicketFinalizeHook>();
   const bootMemoryProviders: Array<() => Promise<string>> = [];
@@ -78,6 +80,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
   signal.addEventListener("abort", () => {
     listeners.clear();
     toolResultHooks.clear();
+    toolGuards.clear();
     workerPrepHooks.clear();
     finalizeHooks.clear();
     bootMemoryProviders.length = 0;
@@ -126,6 +129,12 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       return () => toolResultHooks.delete(hook);
     },
     getToolResultHooks: () => [...toolResultHooks],
+    registerToolGuard: (fn) => {
+      if (signal.aborted || typeof fn !== "function") return () => {};
+      toolGuards.add(fn);
+      return () => { toolGuards.delete(fn); };
+    },
+    getToolGuards: () => [...toolGuards],
     onPrepareWorker: (hook) => {
       if (signal.aborted) return () => {};
       workerPrepHooks.add(hook);
@@ -336,6 +345,7 @@ export async function createKernel(opts: CreateKernelOptions): Promise<KernelRun
       knowledge.clear();
       stateContributors.clear();
       routes.clear();
+      toolGuards.clear();
     },
   };
 }

@@ -33,6 +33,7 @@ export * from "./events.ts";
 export * from "./guide.ts";
 export * from "./router.ts";
 export * from "./mobile-ui.ts";
+export * from "./pair-ticket.ts";
 export * from "./companion-lazy.ts";
 export * from "./self-describe.ts";
 
@@ -93,6 +94,7 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/life-session/cleanup",
     "route:/remote/token",
     "route:/remote/ui",
+    "route:/remote/ui-ticket",
     "route:/remote/guide",
     "route:/remote/seed-adapter",
     "route:/remote/skill.md",

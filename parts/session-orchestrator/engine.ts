@@ -3,7 +3,8 @@ import { isAbsolute, resolve } from "node:path";
 import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
-import { wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, type WakeContext } from "./coordinator-wake.ts";
+import { autoEnsureCoordinator, deliverDialogueWithCoordinatorEnsure, dispatchAgentSyncWithEnsure, executeCoordinatorApprovalTriage } from "./coordinator-ops.ts";
+import { wakeCoordinatorOnChildApprovalTriage, wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, type WakeContext } from "./coordinator-wake.ts";
 import { dispatchStartedTicket, handleFastTrackCompleted, pauseWorkerForOffPeak } from "./fast-track.ts";
 import { createSessionRecorder, ensureHostCoordinatorBound, type SessionRecorder } from "./host-bind.ts";
 import { executeSlotRecycle, SlotRecycleError, type RecycleContext, type RecycleInput, type RecycleResult } from "./slot-recycle.ts";
@@ -13,7 +14,9 @@ import { readNumber, readString } from "./util.ts";
 import { dispatchBacklogTicket, type DispatchContext } from "./worker-dispatch.ts";
 import { completeReviewedTicket, handleTicketRework, releaseWorkerSlotForTicket, syncQaReviewTickets, type QaSyncState } from "./worker-lifecycle.ts";
 import { DialogueRouter } from "./dialogue-router.ts";
-import type { EnsureInput, EnsureResult, OffPeakGateHook, OrchestratorSnapshot, SessionOrchestratorOptions, SessionRecord, SyncResult } from "./types.ts";
+import type { DialogueDeliveryReceipt } from "./dialogue-route.ts";
+import type { EnsureCoordinatorResult } from "./dialogue-targets.ts";
+import type { EnsureInput, EnsureResult, OffPeakGateHook, OrchestratorSnapshot, SessionOrchestratorOptions, SessionRecord, SpawnCoordinatorCallback, SyncResult } from "./types.ts";
 
 const EMPTY_SYNC: SyncResult = { spawned: [], notified: [], failed: [] };
 const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
@@ -35,6 +38,8 @@ export class SessionOrchestrator {
   private offpeakGate: OffPeakGateHook | undefined;
   private readonly wokenKeys = new Set<string>();
   private chain: Promise<unknown> = Promise.resolve();
+  private ensureCoordinatorInflight: Promise<EnsureCoordinatorResult> | null = null;
+  private readonly spawnCoordinatorCb: SpawnCoordinatorCallback | undefined;
   private readonly dialogue: DialogueRouter;
   private readonly recorder: SessionRecorder;
 
@@ -43,6 +48,7 @@ export class SessionOrchestrator {
     this.offpeakGate = options.offpeakGate;
     this.store = new SessionStateStore(options.workspaceDir);
     const config = options.config ?? {};
+    this.spawnCoordinatorCb = options.spawnCoordinator ?? (typeof config.spawnCoordinator === "function" ? (config.spawnCoordinator as SpawnCoordinatorCallback) : undefined);
     this.coordinatorRoleId = readString(config, "coordinatorRoleId") ?? "coordinator";
     this.workerRoleId = readString(config, "workerRoleId") ?? "worker.dev";
     this.qaState = { qaRoleId: readString(config, "qaRoleId") ?? "qa.blackbox", notified: new Map<string, string>(), lastQaFailure: "" };
@@ -77,6 +83,7 @@ export class SessionOrchestrator {
       getRoles: options.getRoles, getRuntimes: () => options.getRuntimes?.() ?? [],
       spawnContext: () => this.spawnContext(), save: () => this.recorder.save(),
       announceSpawn: (record, source) => this.recorder.announceSpawn(record, source), emit: options.emit,
+      ensureCoordinator: (opts) => this.ensureCoordinator(opts),
       getHostSessionTurnState: options.getHostSessionTurnState,
       onTurnSettled: async (info) => { await checkWorkerUnsubmittedIdle(info, this.turnReceiptContext()); },
     });
@@ -183,16 +190,44 @@ export class SessionOrchestrator {
     });
   }
 
+  ensureCoordinator(opts: { reason?: string } = {}): Promise<EnsureCoordinatorResult> {
+    if (this.ensureCoordinatorInflight) return this.ensureCoordinatorInflight;
+    const task = autoEnsureCoordinator({
+      workspaceDir: this.options.workspaceDir, coordinatorRoleId: this.coordinatorRoleId, store: this.store,
+      isDisposed: () => this.disposed, isHostAttached: () => this.hostAttached,
+      spawnCoordinator: this.spawnCoordinatorCb, spawnContext: () => this.spawnContext(),
+      recorder: this.recorder, ensureSession: (sessionId) => this.ensure({ sessionId }),
+    }, opts).finally(() => { if (this.ensureCoordinatorInflight === task) this.ensureCoordinatorInflight = null; });
+    this.ensureCoordinatorInflight = task;
+    return task;
+  }
+
+  deliverDialogue(payload: Record<string, unknown>): Promise<DialogueDeliveryReceipt> {
+    return deliverDialogueWithCoordinatorEnsure(payload, {
+      isDisposed: () => this.disposed, isHostAttached: () => this.hostAttached,
+      ensureCoordinator: (opts) => this.ensureCoordinator(opts), routeSync: (p) => this.serialized(() => this.dialogue.routeAgentSync(p)),
+    });
+  }
+
+  handleChildApprovalTriage(payload: unknown): Promise<boolean> {
+    return this.disposed || !this.hostAttached ? Promise.resolve(false) : this.serialized(() => wakeCoordinatorOnChildApprovalTriage(payload, this.wakeContext()));
+  }
+
+  triageChildApproval(args: { approvalId?: string; decision?: string; guidance?: string; reason?: string }): Promise<Record<string, unknown>> {
+    return executeCoordinatorApprovalTriage(args, { store: this.store, steerSession: (sid, rid, msg) => this.steerWorkerSession(sid, rid, msg), emit: this.options.emit });
+  }
+
   handleAgentSync(payload: unknown): Promise<boolean> {
-    if (this.disposed || !this.hostAttached) return Promise.resolve(false);
-    return this.serialized(async () => {
-      const woke = await wakeCoordinatorOnHumanSync(payload, this.wakeContext());
-      if (woke) {
-        const tid = payload && typeof payload === "object" ? (payload as Record<string, unknown>).ticketId : undefined;
-        if (typeof tid === "string") this.dialogue.resetForTicket(tid);
-        return true;
-      }
-      return this.dialogue.routeAgentSync(payload);
+    return dispatchAgentSyncWithEnsure(payload, {
+      isDisposed: () => this.disposed, isHostAttached: () => this.hostAttached,
+      ensureCoordinator: (opts) => this.ensureCoordinator(opts),
+      runSerializedSync: (rec) => this.serialized(async () => {
+        if (await wakeCoordinatorOnHumanSync(rec, this.wakeContext())) {
+          if (typeof rec.ticketId === "string") this.dialogue.resetForTicket(rec.ticketId);
+          return true;
+        }
+        return this.dialogue.routeAgentSync(rec);
+      }),
     });
   }
 
@@ -294,27 +329,17 @@ export class SessionOrchestrator {
   private wakeContext(): WakeContext { return this.baseCtx(); }
 
   private turnReceiptContext(): TurnReceiptContext {
-    return {
-      ...this.baseCtx(),
-      wakeContext: () => this.wakeContext(),
-      getHostSessionTurnState: this.options.getHostSessionTurnState,
-      hasActiveTool: this.options.hasActiveTool,
-    };
+    return { ...this.baseCtx(), wakeContext: () => this.wakeContext(), getHostSessionTurnState: this.options.getHostSessionTurnState, hasActiveTool: this.options.hasActiveTool };
   }
 
   private recycleContext(): RecycleContext {
-    return {
-      ...this.baseCtx(),
-      spawnContext: () => this.spawnContext(),
-      announceSpawn: (record, source) => this.recorder.announceSpawn(record, source),
-      resetDialogueForTicket: (ticketId) => this.dialogue.resetForTicket(ticketId),
-    };
+    return { ...this.baseCtx(), spawnContext: () => this.spawnContext(), announceSpawn: (record, source) => this.recorder.announceSpawn(record, source), resetDialogueForTicket: (ticketId) => this.dialogue.resetForTicket(ticketId) };
   }
 
   private spawnContext(): SpawnContext {
     return {
-      getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [],
-      hostModel: () => this.hostModel, cwd: this.cwd, timeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, getBootMemory: this.options.getBootMemory,
+      getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [], hostModel: () => this.hostModel, cwd: this.cwd,
+      timeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, getBootMemory: this.options.getBootMemory,
       bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra), save: () => this.recorder.save(),
     };
   }

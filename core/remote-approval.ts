@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 export type MobileApprovalDecision = "approved" | "rejected";
+export type ApprovalTriageStage = "coordinator" | "human";
 
 export interface PendingMobileApproval {
   approvalId: string;
@@ -16,11 +17,14 @@ export interface PendingMobileApproval {
   toolName: string;
   reason: string;
   callId?: string;
+  triageStage: ApprovalTriageStage;
+  coordinatorNote?: string;
   createdAt: string;
   expiresAt: string;
   status: "pending" | MobileApprovalDecision | "expired";
-  resolve: (decision: MobileApprovalDecision) => void;
+  resolve: (decision: MobileApprovalDecision, guidance?: string) => void;
   resolveQuestionFn?: (decision: MobileApprovalDecision | "timeout") => void;
+  onEscalateToHuman?: (note?: string) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -32,6 +36,8 @@ export interface PendingMobileApprovalView {
   workspaceDir?: string;
   toolName: string;
   reason: string;
+  triageStage: ApprovalTriageStage;
+  coordinatorNote?: string;
   createdAt: string;
   expiresAt: string;
 }
@@ -55,6 +61,7 @@ interface RemoteBridgeStore {
   emitApproval?: (payload: Record<string, unknown>) => void;
   create?: typeof createMobileApprovalRequest;
   resolve?: typeof resolveMobileApproval;
+  escalate?: typeof escalateMobileApproval;
   list?: typeof listPendingMobileApprovals;
 }
 
@@ -92,6 +99,7 @@ function getStore(): RemoteBridgeStore {
   const store = g[REGISTRY_KEY]!;
   store.create = createMobileApprovalRequest;
   store.resolve = resolveMobileApproval;
+  store.escalate = escalateMobileApproval;
   store.list = listPendingMobileApprovals;
   getMirror();
   return store;
@@ -172,6 +180,21 @@ export function consumeUserApprovedOnce(sessionId?: string): boolean {
   return false;
 }
 
+function isNonHumanActor(actor?: string): boolean {
+  const clean = typeof actor === "string" ? actor.trim().toLowerCase().replace(/^@+/, "") : "";
+  if (!clean) return false;
+  return (
+    clean === "coordinator" ||
+    clean.startsWith("coordinator.") ||
+    clean === "worker" ||
+    clean.startsWith("worker.") ||
+    clean === "qa" ||
+    clean.startsWith("qa.") ||
+    clean === "ai" ||
+    clean === "agent"
+  );
+}
+
 export function createMobileApprovalRequest(opts: {
   sessionId: string;
   toolName: string;
@@ -180,8 +203,10 @@ export function createMobileApprovalRequest(opts: {
   roleId?: string;
   ticketId?: string;
   workspaceDir?: string;
+  triageStage?: ApprovalTriageStage;
   timeoutMs?: number;
   resolveQuestionFn?: (decision: MobileApprovalDecision | "timeout") => void;
+  onEscalateToHuman?: (note?: string) => void;
 }): { approvalId: string; promise: Promise<MobileApprovalDecision | "timeout"> } {
   const store = getStore();
   const mirror = getMirror();
@@ -194,6 +219,7 @@ export function createMobileApprovalRequest(opts: {
   const roleId = typeof opts.roleId === "string" && opts.roleId.trim() ? opts.roleId.trim() : undefined;
   const ticketId = typeof opts.ticketId === "string" && opts.ticketId.trim() ? opts.ticketId.trim() : undefined;
   const workspaceDir = typeof opts.workspaceDir === "string" && opts.workspaceDir.trim() ? opts.workspaceDir.trim() : undefined;
+  const triageStage: ApprovalTriageStage = opts.triageStage === "coordinator" ? "coordinator" : "human";
   const turn = getActiveMobileTurn(opts.sessionId);
   let resolveOuter!: (v: MobileApprovalDecision | "timeout") => void;
   const promise = new Promise<MobileApprovalDecision | "timeout">((resolve) => {
@@ -208,10 +234,12 @@ export function createMobileApprovalRequest(opts: {
     toolName: opts.toolName,
     reason: opts.reason,
     ...(opts.callId ? { callId: opts.callId } : {}),
+    triageStage,
     createdAt,
     expiresAt,
     status: "pending",
     ...(opts.resolveQuestionFn ? { resolveQuestionFn: opts.resolveQuestionFn } : {}),
+    ...(opts.onEscalateToHuman ? { onEscalateToHuman: opts.onEscalateToHuman } : {}),
     resolve: (decision) => {
       if (entry.status !== "pending") return;
       if (entry.timer) clearTimeout(entry.timer);
@@ -235,40 +263,103 @@ export function createMobileApprovalRequest(opts: {
   store.approvals.set(approvalId, entry);
   mirror.set(approvalId, entry);
 
-  try {
-    store.emitApproval?.({
-      approvalId,
-      sessionId: opts.sessionId,
-      ...(roleId ? { roleId } : {}),
-      ...(ticketId ? { ticketId } : {}),
-      ...(workspaceDir ? { workspaceDir } : {}),
-      ...(turn ? { requestId: turn.requestId, mobileSessionId: turn.mobileSessionId } : {}),
-      toolName: opts.toolName,
-      reason: opts.reason,
-      createdAt,
-      expiresAt,
-    });
-  } catch { /* ignore listener errors */ }
+  if (triageStage === "human") {
+    try {
+      store.emitApproval?.({
+        approvalId,
+        sessionId: opts.sessionId,
+        ...(roleId ? { roleId } : {}),
+        ...(ticketId ? { ticketId } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+        ...(turn ? { requestId: turn.requestId, mobileSessionId: turn.mobileSessionId } : {}),
+        toolName: opts.toolName,
+        reason: opts.reason,
+        triageStage,
+        createdAt,
+        expiresAt,
+      });
+    } catch { /* ignore listener errors */ }
+  }
 
   return { approvalId, promise };
+}
+
+export function escalateMobileApproval(
+  approvalId: string,
+  note?: string,
+): { ok: boolean; found: boolean; approvalId: string; triageStage?: ApprovalTriageStage; sessionId?: string; error?: string } {
+  const cleanId = approvalId.trim();
+  const store = getStore();
+  const mirror = getMirror();
+  pruneExpired(store);
+  const pending = store.approvals.get(cleanId) ?? mirror.get(cleanId);
+  if (!pending || pending.status !== "pending") {
+    return { ok: false, found: false, approvalId: cleanId, error: `未找到待分诊的审批请求：${cleanId}` };
+  }
+  const cleanNote = typeof note === "string" && note.trim() ? note.trim() : undefined;
+  if (cleanNote) pending.coordinatorNote = cleanNote;
+  const alreadyHuman = pending.triageStage === "human";
+  pending.triageStage = "human";
+  if (!alreadyHuman) {
+    const turn = getActiveMobileTurn(pending.sessionId);
+    try {
+      store.emitApproval?.({
+        approvalId: pending.approvalId,
+        sessionId: pending.sessionId,
+        ...(pending.roleId ? { roleId: pending.roleId } : {}),
+        ...(pending.ticketId ? { ticketId: pending.ticketId } : {}),
+        ...(pending.workspaceDir ? { workspaceDir: pending.workspaceDir } : {}),
+        ...(turn ? { requestId: turn.requestId, mobileSessionId: turn.mobileSessionId } : {}),
+        toolName: pending.toolName,
+        reason: cleanNote ? `${pending.reason}（主控升级说明：${cleanNote}）` : pending.reason,
+        triageStage: "human",
+        ...(cleanNote ? { coordinatorNote: cleanNote } : {}),
+        createdAt: pending.createdAt,
+        expiresAt: pending.expiresAt,
+      });
+    } catch { /* ignore listener errors */ }
+    try { pending.onEscalateToHuman?.(cleanNote); } catch { /* ignore */ }
+  }
+  return { ok: true, found: true, approvalId: cleanId, triageStage: "human", sessionId: pending.sessionId };
 }
 
 export function resolveMobileApproval(
   approvalId: string,
   decision: MobileApprovalDecision,
-): { ok: boolean; found: boolean; approvalId: string; decision: MobileApprovalDecision; sessionId?: string } {
+  opts?: { actor?: string; guidance?: string },
+): { ok: boolean; found: boolean; approvalId: string; decision: MobileApprovalDecision; sessionId?: string; roleId?: string; ticketId?: string; error?: string } {
   const cleanId = approvalId.trim();
+  // Hard safety invariant (True Bottom Line #1): Coordinator / AI agents can NEVER approve on behalf of human.
+  if (decision === "approved" && isNonHumanActor(opts?.actor)) {
+    return {
+      ok: false,
+      found: Boolean(getStore().approvals.get(cleanId) ?? getMirror().get(cleanId)),
+      approvalId: cleanId,
+      decision,
+      error: "【防误杀硬红线】主控与 AI 代理无权代人类批准敏感操作，仅允许拒绝拦截或升级请人类本人确认。",
+    };
+  }
   const store = getStore();
   const mirror = getMirror();
   pruneExpired(store);
   const pending = store.approvals.get(cleanId) ?? mirror.get(cleanId);
   if (pending) {
     const sid = pending.sessionId;
+    const roleId = pending.roleId;
+    const ticketId = pending.ticketId;
     if (decision === "approved") grantUserApprovedOnce(sid, 1);
-    pending.resolve(decision);
+    pending.resolve(decision, opts?.guidance);
     store.approvals.delete(cleanId);
     mirror.delete(cleanId);
-    return { ok: true, found: true, approvalId: cleanId, decision, sessionId: sid };
+    return {
+      ok: true,
+      found: true,
+      approvalId: cleanId,
+      decision,
+      sessionId: sid,
+      ...(roleId ? { roleId } : {}),
+      ...(ticketId ? { ticketId } : {}),
+    };
   }
   const active = [...store.activeTurns.values()][0];
   store.recentDecisions.set(cleanId, { decision, sessionId: active?.dshSessionId || "", atMs: Date.now() });
@@ -278,10 +369,14 @@ export function resolveMobileApproval(
   return { ok: true, found: false, approvalId: cleanId, decision, ...(active?.dshSessionId ? { sessionId: active.dshSessionId } : {}) };
 }
 
-export function listPendingMobileApprovals(workspaceDir?: string): PendingMobileApprovalView[] {
+export function listPendingMobileApprovals(
+  workspaceDir?: string,
+  opts?: { includeCoordinatorTriage?: boolean },
+): PendingMobileApprovalView[] {
   const store = getStore();
   const mirror = getMirror();
   const targetWs = normalizeWs(workspaceDir);
+  const includeCoord = opts?.includeCoordinatorTriage === true;
   const combined = new Map<string, PendingMobileApproval>();
   for (const [id, item] of store.approvals) combined.set(id, item);
   for (const [id, item] of mirror) {
@@ -290,6 +385,8 @@ export function listPendingMobileApprovals(workspaceDir?: string): PendingMobile
   const out: PendingMobileApprovalView[] = [];
   for (const item of combined.values()) {
     if (!item || item.status !== "pending") continue;
+    const stage: ApprovalTriageStage = item.triageStage === "coordinator" ? "coordinator" : "human";
+    if (!includeCoord && stage === "coordinator") continue;
     if (targetWs) {
       const itemWs = normalizeWs(item.workspaceDir);
       if (!itemWs || itemWs !== targetWs) continue;
@@ -302,6 +399,8 @@ export function listPendingMobileApprovals(workspaceDir?: string): PendingMobile
       ...(item.workspaceDir ? { workspaceDir: item.workspaceDir } : {}),
       toolName: item.toolName,
       reason: item.reason,
+      triageStage: stage,
+      ...(item.coordinatorNote ? { coordinatorNote: item.coordinatorNote } : {}),
       createdAt: item.createdAt,
       expiresAt: item.expiresAt ?? "",
     });

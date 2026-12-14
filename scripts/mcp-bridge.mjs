@@ -31,6 +31,7 @@ function inferCategoryFromRole(roleLower) {
   if (roleLower === "worker" || roleLower.startsWith("worker.")) return "worker";
   if (roleLower === "qa" || roleLower.startsWith("qa.")) return "qa";
   if (roleLower === "chat" || roleLower === "companion.brain") return "chat";
+  if (roleLower === "subagent" || roleLower.startsWith("subagent.")) return "subagent";
   return "coordinator";
 }
 
@@ -145,6 +146,7 @@ function isToolAllowedForRole(toolName, rawRole) {
   if (role === "worker" || role.startsWith("worker.")) return WORKER_TOOLS.has(toolName);
   if (role === "qa" || role.startsWith("qa.")) return QA_TOOLS.has(toolName);
   if (role === "chat" || role === "companion.brain") return toolName === "wb_mobile" || toolName === "wb_vault";
+  if (role === "subagent" || role.startsWith("subagent.")) return toolName === "wb_vault";
   return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
 }
 

@@ -96,7 +96,9 @@ describe("BUILTIN_ROLES", () => {
         "read", "read_file", "ask_user_question",
       ]),
     );
-    expect(coordinator.tools.deny).toBeUndefined();
+    expect(coordinator.tools.deny).toEqual(
+      expect.arrayContaining(["apply_patch", "str_replace_editor", "document_convert", "document_recalculate", "document_render"]),
+    );
     expect(coordinator.tools.allow).not.toContain("write");
     expect(coordinator.promptInjection).toContain("quick");
     expect(coordinator.promptInjection).toContain("reuseFrom");
@@ -105,18 +107,37 @@ describe("BUILTIN_ROLES", () => {
     const dev = BUILTIN_ROLES.find((role) => role.id === "worker.dev")!;
     expect(dev.runtime.isolation).toBe("git-worktree");
     expect(dev.tools.deny).toContain("ask_user_question");
+    expect(dev.promptInjection).toContain("browser.close()");
+    expect(dev.promptInjection).toContain("taskkill");
+    expect(dev.rules.some((r) => r.includes("并行调用工具"))).toBe(true);
 
     const research = BUILTIN_ROLES.find((role) => role.id === "worker.research")!;
     expect(research.tools.pythonRuntime).toBe(true);
     expect(research.tools.allow).toEqual(["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"]);
     expect(research.tools.deny).toContain("ask_user_question");
+    expect(research.rules.some((r) => r.includes("并行调用工具"))).toBe(true);
 
     const qa = BUILTIN_ROLES.find((role) => role.id === "qa.blackbox")!;
     expect(qa.runtime).toEqual({ preset: "standard", isolation: "none" });
     expect(qa.tools.allow).toEqual(
       expect.arrayContaining(["wb_review", "wb_vault", "wb_sync", "wb_python", "pwsh", "read", "read_file"]),
     );
-    expect(qa.tools.deny).toEqual(["wb_ticket"]);
+    expect(qa.tools.deny).toEqual(
+      expect.arrayContaining([
+        "wb_ticket",
+        "apply_patch",
+        "str_replace_editor",
+        "document_convert",
+        "document_recalculate",
+        "document_render",
+        "plugin_manager",
+        "cua_run_code",
+      ]),
+    );
+    expect(qa.promptInjection).toContain("browser.close()");
+    expect(qa.promptInjection).toContain("server.close()");
+    expect(qa.rules.some((r) => r.includes("taskkill") && r.includes("Stop-Process"))).toBe(true);
+    expect(qa.rules.some((r) => r.includes("read_image") && r.includes("evidenceImages"))).toBe(true);
     expect(dev.tools.deny).not.toContain("wb_mobile");
     expect(research.tools.deny).not.toContain("wb_mobile");
     expect(qa.tools.allow).not.toContain("wb_plan");
@@ -352,7 +373,13 @@ describe("applyRoleConfinement", () => {
     expect(scopes).toEqual([agent.ctx]);
     expect(result.applied).toBe(true);
     expect(result.denied).toEqual(["write", "edit", "pwsh", "aecot_export", "bili_watch"]);
-    expect(result.skipped).toEqual([]);
+    expect(result.skipped).toEqual([
+      "apply_patch",
+      "str_replace_editor",
+      "document_convert",
+      "document_recalculate",
+      "document_render",
+    ]);
     expect(result.disposable).toBeDefined();
     expect(calls).toEqual([{ deny: ["write", "edit", "pwsh", "aecot_export", "bili_watch"] }]);
   });
@@ -401,14 +428,88 @@ describe("applyRoleConfinement", () => {
     const viewOnly = { ctx: { tools: { view: () => ({ restrictableNames: new Set(["read"]) }), restrict: () => { calls += 1; } } } };
     expect(applyRoleConfinement(viewOnly, roleWithNoDeny)).toEqual({ applied: false, denied: [], skipped: [] });
 
-    const noView = { ctx: { tools: { restrict: () => { calls += 1; } } } };
-    const role = makeRole("custom", { tools: { deny: ["read"] } });
-    expect(applyRoleConfinement(noView, role)).toEqual({ applied: false, denied: [], skipped: ["read"] });
+    const noView = { ctx: { tools: { restrict: () => { calls += 1; return () => {}; } } } };
+    const pureDenyRole = makeRole("custom", { tools: { deny: ["read"] } });
+    // DSH 0.3.0-rc.2 allows pure-deny restrict even when tools.view/getAll is unavailable
+    expect(applyRoleConfinement(noView, pureDenyRole)).toMatchObject({ applied: true, denied: ["read"], skipped: [] });
+    expect(calls).toBe(1);
+    // Allowlist role still refuses when host tool list is unavailable
+    const allowRole = makeRole("custom-allow", { tools: { allow: ["read"], deny: ["write"] } });
+    expect(applyRoleConfinement(noView, allowRole)).toEqual({ applied: false, denied: [], skipped: ["write"] });
+    expect(calls).toBe(1);
 
     const noRestrict = { ctx: { tools: { view: () => ({ restrictableNames: ["read", "ask_user_question"] }) } } };
     const blocked = makeRole("custom", { tools: { deny: ["read", "ghost"] } });
     expect(applyRoleConfinement(noRestrict, blocked)).toEqual({ applied: false, denied: [], skipped: ["ghost", "read"] });
-    expect(calls).toBe(0);
+    expect(calls).toBe(1);
+  });
+
+  it("supports DSH 0.3.0-rc.2 tools.getAll (without tools.view), filters run_code, denies future/new write & CUA tools directly", () => {
+    const calls: Array<{ deny?: string[]; allow?: string[] }> = [];
+    const agent = {
+      session: { id: "s-rc2" },
+      ctx: {
+        tools: {
+          getAll: () => [
+            { name: "run_code" },
+            { name: "read" },
+            { name: "write" },
+            { name: "apply_patch" },
+            { name: "str_replace_editor" },
+            { name: "cua_run_code" },
+            { name: "plugin_manager" },
+            { name: "wb_submit" },
+            { name: "wb_plan" },
+            { name: "ask_user_question" },
+          ],
+          restrict: (filter: { deny?: string[]; allow?: string[] }) => {
+            if (filter.deny?.includes("run_code")) throw new Error("cannot restrict run_code");
+            calls.push(filter);
+            return () => undefined;
+          },
+        },
+      },
+    };
+
+    const dev = BUILTIN_ROLES.find((r) => r.id === "worker.dev")!;
+    const devRes = applyRoleConfinement(agent, dev);
+    expect(devRes.applied).toBe(true);
+    expect(devRes.skipped).toEqual([]);
+    expect(devRes.denied).not.toContain("run_code");
+    expect(devRes.denied).toEqual(
+      expect.arrayContaining([
+        "ask_user_question",
+        "plugin_manager",
+        "cordis_inspect",
+        "change_host",
+        "enter_worktree",
+        "exit_worktree",
+        "session_send_message",
+        "cua_run_code",
+        "cua_reset",
+        "cua_get_api_reference",
+      ]),
+    );
+
+    const coord = BUILTIN_ROLES.find((r) => r.id === "coordinator")!;
+    const coordRes = applyRoleConfinement(agent, coord);
+    expect(coordRes.applied).toBe(true);
+    expect(coordRes.denied).not.toContain("run_code");
+    expect(coordRes.denied).toEqual(
+      expect.arrayContaining([
+        "write",
+        "apply_patch",
+        "str_replace_editor",
+        "document_convert",
+        "document_recalculate",
+        "document_render",
+        "cua_run_code",
+        "plugin_manager",
+      ]),
+    );
+    expect(coordRes.denied).not.toContain("read");
+    expect(coordRes.denied).not.toContain("wb_plan");
+    expect(calls.length).toBe(2);
   });
 
   it("keeps worker.research on its positive allowlist and blocks write/ask_user_question", () => {

@@ -22,12 +22,8 @@ export function renderMobileUiScript(safePrefix: string): string {
   }
   function getToken() { try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
   function syncCookie(v) {
-    if (typeof document === "undefined" || typeof document.cookie !== "string") return;
-    try {
-      document.cookie = v
-        ? ("dsh_wb_token=" + encodeURIComponent(v) + "; Path=/api/workbench-v2; SameSite=Lax")
-        : "dsh_wb_token=; Path=/api/workbench-v2; Max-Age=0";
-    } catch (e) {}
+    if (!v || typeof document === "undefined" || typeof document.cookie !== "string") return;
+    try { document.cookie = "dsh_wb_token=" + encodeURIComponent(v) + "; Path=/api/workbench-v2; SameSite=Lax"; } catch (e) {}
   }
   function setToken(v) {
     try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) {}
@@ -158,16 +154,31 @@ export function renderMobileUiScript(safePrefix: string): string {
       loadState();
     };
   }
+  var CAP_LABELS = {
+    mobile_search: "后台查 App", bg_search: "后台查 App", mobile_open: "打开应用", bg_open: "打开应用",
+    mobile_snapshot: "画面读取", bg_snapshot: "画面读取", mobile_act: "界面操作", bg_action: "界面操作", bg_act_batch: "界面操作",
+    mobile_recipe: "快捷配方", bg_recipe: "快捷配方", mobile_handoff: "人工接管", bg_handoff_human: "人工接管",
+    mobile_catalog: "应用清单", bg_catalog: "应用清单", mobile_close: "后台整理", bg_close: "后台整理"
+  };
   function renderCompanion(d) {
-    var dev = (d && d.mobileDevice) || {}, online = !!dev.online, m = dev.manifest || {};
+    var link = (d && d.companionLinkState) || null, dev = (d && d.mobileDevice) || {}, m = dev.manifest || {};
+    var online = link ? link.status === "connected" : !!dev.online;
+    var peer = (link && link.deviceName) || dev.deviceName || m.name || dev.deviceId || "";
+    var tr = link && link.transport === "usb" ? "USB 有线" : (link && link.transport === "hotspot" ? "手机热点" : (link && link.transport === "lan" ? "局域网直连" : ""));
     var statusEl = $("compStatus"), devEl = $("compDevice"), sumEl = $("compSummary"), capsEl = $("compCaps");
-    if (statusEl) { statusEl.textContent = online ? "🟢 在线就绪" : "⚪ 未连接"; statusEl.className = online ? "pill ok" : "pill"; }
-    if (devEl) devEl.textContent = m.name || dev.deviceName || dev.deviceId || "ShellMind（随身外骨骼）";
-    if (sumEl) sumEl.textContent = (d && d.companionSummary) || (online ? "伴侣服务已就绪，可直接协同手机副屏。" : "未检测到在线伴侣客户端，可点击扫描重新发现。");
+    if (statusEl) { statusEl.textContent = link && link.status === "reconnecting" ? "🟡 正在重连" : (online ? "🟢 在线就绪" : (link && link.status === "offline" ? "⚪ 已配对·离线" : "⚪ 未连接")); statusEl.className = online ? "pill ok" : "pill"; }
+    if (devEl) devEl.textContent = peer || "未配对移动伴侣（支持 ShellMind 等兼容客户端）";
+    if (sumEl) {
+      var gn = dev.guardState === "captcha_or_login" ? " 当前等待你在手机前台完成登录或验证。" : (dev.guardState === "payment_blocked" ? " 当前遇到支付确认页面，已交由你亲自处理。" : "");
+      if (online) sumEl.textContent = "已连接手机：" + (peer || "移动伴侣") + (tr ? ("（" + tr + "）") : "") + " · 支持后台查 App、拍照传预览窗与实时审批同步。" + gn;
+      else if (link && link.status === "reconnecting") sumEl.textContent = "正在自动重连已配对手机" + (peer ? ("「" + peer + "」") : "") + "，请保持同一 Wi-Fi 或热点。";
+      else if (link && link.status === "offline") sumEl.textContent = "已配对手机" + (peer ? ("「" + peer + "」") : "") + "当前离线，打开手机伴侣后会自动重连，或点下方扫描找回。";
+      else sumEl.textContent = "尚未连接手机伴侣，点击下方「扫描局域网手机」即可发现同一网络里的手机。";
+    }
     if (capsEl) {
       clearNode(capsEl);
-      var caps = (m.ops && m.ops.length) ? m.ops : (dev.capabilities || []);
-      caps.slice(0, 12).forEach(function (c) { capsEl.appendChild(mkEl("span", "pill", String(c))); });
+      var caps = (m.ops && m.ops.length) ? m.ops : (dev.capabilities || []), seen = {};
+      caps.forEach(function (c) { var k = String(c || "").trim(), lbl = CAP_LABELS[k] || (/^[a-z0-9_.-]+$/i.test(k) ? "" : k); if (lbl && !seen[lbl]) { seen[lbl] = 1; capsEl.appendChild(mkEl("span", "pill", lbl)); } });
     }
   }
   function renderPreviews(d) {
@@ -251,6 +262,9 @@ export function renderMobileUiScript(safePrefix: string): string {
     var qs = parseQuery(window.location.search);
     if (qs.workspaceDir) activeWs = qs.workspaceDir;
     if (qs.token) setToken(qs.token.trim());
+    if (qs.pairTicket && window.history && window.history.replaceState) {
+      try { window.history.replaceState(null, "", window.location.pathname + (activeWs ? ("?workspaceDir=" + encodeURIComponent(activeWs)) : "")); } catch (e) {}
+    }
   }
   syncCookie(getToken());
   $("refreshBtn").onclick = function () { showToast("正在刷新工作台状态…"); loadState(); };

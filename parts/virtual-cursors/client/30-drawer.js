@@ -1,11 +1,21 @@
 /* Bottom-right capsule + 300px drawer menu (core tiles, external group, layout actions). */
 function drawerTile(state, spec) {
-  var open = !!state.panels[spec.id];
+  var nativeAvail = typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable();
+  var nativeMounted = typeof isNativeSidebarMounted === "function" && isNativeSidebarMounted();
+  var open = (nativeAvail && nativeMounted) ? (state.nativeSidebarPanelId === spec.id) : !!state.panels[spec.id];
   return h("button", {
     key: spec.id, type: "button", className: "wb-tile", "data-dsh-tile": spec.id,
     "data-open": open ? "true" : "false",
-    title: open ? spec.title + "（已打开，点击收回）" : spec.title + "（点击呼出独立浮窗）",
-    onClick: function () { togglePanel(spec.id); store.set({ drawerOpen: false }); },
+    title: nativeAvail ? (spec.title + "（点击在原生右侧边栏打开）") : (open ? spec.title + "（已打开，点击收回）" : spec.title + "（点击呼出独立浮窗）"),
+    onClick: function () {
+      if (nativeAvail && typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.open === "function") {
+        WB_NATIVE_SIDEBAR.open(spec.id);
+        store.set({ drawerOpen: false });
+        return;
+      }
+      togglePanel(spec.id);
+      store.set({ drawerOpen: false });
+    },
   },
   h("span", { className: "wb-tile-top" },
     h("span", null, (spec.icon || "▦") + " " + spec.title),
@@ -43,14 +53,21 @@ function drawer(state) {
         }, "全收起"))),
     h("div", { className: "wb-tiles" }, core.map(function (spec) { return drawerTile(state, spec); })),
     ext.length ? h("div", { className: "wb-drawer-head", style: { marginTop: 2 } },
-      h("span", null, "外部插件面板"),
-      h("span", { style: { fontSize: 10, color: C.purple } }, "开放接入")) : null,
+      h("span", null, "更多扩展功能"),
+      h("span", { style: { fontSize: 10, color: C.purple } }, "按需启用")) : null,
     ext.length ? h("div", { className: "wb-tiles" }, ext.map(function (spec) { return drawerTile(state, spec); })) : null,
+    h("div", { style: { fontSize: 10.5, color: C.muted, textAlign: "center", padding: "2px 4px" } }, "不会用？直接在对话框里问 AI 就行"),
     h("div", { className: "wb-drawer-foot" },
       h("button", {
         type: "button", className: "wb-link wb-link-primary", "data-dsh-drawer-action": "settings",
-        title: "逐零件开关、绑定工程、角色模型覆盖（与 DSH 原生「设置 → 外骨骼工作台」同步）",
+        title: "逐项开关功能、绑定当前文件夹、分配不同助手模型",
         onClick: function () {
+          if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() && typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.open === "function") {
+            WB_NATIVE_SIDEBAR.open(SETTINGS_PANEL.id);
+            loadParts();
+            store.set({ drawerOpen: false });
+            return;
+          }
           if (store.get().panels[SETTINGS_PANEL.id]) closePanel(SETTINGS_PANEL.id);
           else { openPanel(SETTINGS_PANEL.id, { pinned: true }); loadParts(); }
           store.set({ drawerOpen: false });
@@ -85,12 +102,12 @@ function reloadStrip(state) {
   var actions = phase === "restarting"
     ? []
     : [
-        reloadStripButton("now", "立即", restartNow, "跳过倒计时，等当前代理空闲后立即静默重启"),
+        reloadStripButton("now", "立即", restartNow, "跳过倒计时，等当前助手空闲后立即静默重启"),
         reloadStripButton("cancel", "取消", cancelSilentRestart, "取消本次静默重启"),
       ];
   return h("span", {
     className: "wb-reload-strip", "data-dsh-reload-strip": "true", "data-phase": phase,
-    title: counting ? "全宿主空闲，静默重启倒计时中；键鼠一动会自动顺延" : "静态外壳已变更，会等所有代理空闲且你停手几秒后静默自启",
+    title: counting ? "当前全部空闲，即将自动重启；你一动鼠标键盘就会顺延" : "组件有更新，会等所有助手空闲且你停手几秒后自动静默重启",
     style: { pointerEvents: "auto" },
   }, h("span", { className: "wb-reload-text" }, text), actions);
 }

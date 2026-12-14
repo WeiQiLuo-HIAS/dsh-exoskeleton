@@ -3,15 +3,31 @@
  * approval prompts, LLM adapter sync, and agent role confinement.
  */
 import { randomUUID } from "node:crypto";
-import { toDshParameters } from "./host-config.js";
+import { getHostService, toDshParameters } from "./host-config.js";
 
 const REMOTE_APPROVALS_MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
 const REMOTE_APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 const BACKGROUND_APPROVAL_TIMEOUT_MS = 5 * 60_000;
+const DEFAULT_COORDINATOR_TRIAGE_TIMEOUT_MS = 45_000;
 
 function isBackgroundChildRole(roleId) {
   const clean = typeof roleId === "string" ? roleId.trim() : "";
   return Boolean(clean && clean !== "coordinator" && clean !== "companion.brain");
+}
+
+function isNonHumanActorToken(actor) {
+  const clean = typeof actor === "string" ? actor.trim().toLowerCase().replace(/^@+/, "") : "";
+  if (!clean) return false;
+  return (
+    clean === "coordinator" ||
+    clean.startsWith("coordinator.") ||
+    clean === "worker" ||
+    clean.startsWith("worker.") ||
+    clean === "qa" ||
+    clean.startsWith("qa.") ||
+    clean === "ai" ||
+    clean === "agent"
+  );
 }
 
 function isAllowQuestionAnswer(answer) {
@@ -132,19 +148,27 @@ export function createHostBridge({
   getPool,
   getLastHostSessionId,
   setLastHostSessionId,
+  coordinatorTriageTimeoutMs,
 }) {
   const confinedAgents = new WeakMap();
+  let confinedCount = 0;
+  let lastConfinementAt = "";
+  let lastConfinementDenied = 0;
   let lastLlmSyncErrors = [];
 
-  const resolveLlmService = (fallback) => ctx?.root?.get?.("llm") ?? ctx?.get?.("llm") ?? ctx?.llm ?? fallback ?? null;
-  const resolveAttachmentsService = () => ctx?.root?.get?.("attachments") ?? ctx?.get?.("attachments") ?? null;
-  const resolveApprovalService = () => ctx?.root?.get?.("approval") ?? ctx?.get?.("approval") ?? null;
-  const resolveAgentsService = () => ctx?.root?.get?.("agents") ?? ctx?.get?.("agents") ?? null;
-  const resolveSessionController = () => ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController") ?? null;
-  const resolveTypertGateway = () => {
-    try { return ctx?.root?.get?.("typertGateway") ?? ctx?.get?.("typertGateway") ?? null; } catch { return null; }
+  const resolveLlmService = (fallback) => getHostService(ctx, "llm") ?? fallback ?? null;
+  const resolveAttachmentsService = () => getHostService(ctx, "attachments");
+  const resolveApprovalService = () => getHostService(ctx, "approval");
+  const resolveAgentsService = () => getHostService(ctx, "agents");
+  const resolveSessionController = () => getHostService(ctx, "sessionController");
+  const resolveModelController = () => getHostService(ctx, "modelController");
+  const resolveTypertGateway = () => getHostService(ctx, "typertGateway");
+  const resolveToolsService = () => {
+    const svc = getHostService(ctx, "tools");
+    if (svc) return svc;
+    try { return ctx?.tools ?? null; } catch { return null; }
   };
-  const toolsSvc = ctx?.root?.get?.("tools") ?? ctx?.get?.("tools") ?? ctx?.tools;
+  const toolsSvc = resolveToolsService();
 
   function resolveBoundSessionContext(sid, agent) {
     const cleanSid = typeof sid === "string" ? sid.trim() : "";
@@ -192,10 +216,12 @@ export function createHostBridge({
       toolName: opts.toolName,
       reason: opts.reason,
       ...(opts.callId ? { callId: opts.callId } : {}),
+      triageStage: opts.triageStage === "coordinator" ? "coordinator" : "human",
       createdAt,
       expiresAt,
       status: "pending",
       ...(opts.resolveQuestionFn ? { resolveQuestionFn: opts.resolveQuestionFn } : {}),
+      ...(opts.onEscalateToHuman ? { onEscalateToHuman: opts.onEscalateToHuman } : {}),
       resolve: (decision) => {
         if (entry.status !== "pending") return;
         if (entry.timer) clearTimeout(entry.timer);
@@ -217,13 +243,16 @@ export function createHostBridge({
     return { approvalId, promise };
   }
 
-  function resolvePendingApproval(kernel, approvalId, decision) {
+  function resolvePendingApproval(kernel, approvalId, decision, opts) {
     if (typeof kernel?.resolveMobileApproval === "function") {
-      return kernel.resolveMobileApproval(approvalId, decision);
+      return kernel.resolveMobileApproval(approvalId, decision, opts);
     }
     const regResolve = globalThis[REMOTE_APPROVAL_REGISTRY_KEY]?.resolve;
     if (typeof regResolve === "function") {
-      return regResolve(approvalId, decision);
+      return regResolve(approvalId, decision, opts);
+    }
+    if (decision === "approved" && isNonHumanActorToken(opts?.actor)) {
+      return { ok: false, found: false, approvalId, decision, error: "主控无权代人类批准敏感操作" };
     }
     const mirror = getApprovalsMirror();
     const pending = mirror.get(approvalId);
@@ -234,12 +263,42 @@ export function createHostBridge({
     return { ok: true, found: false, approvalId, decision };
   }
 
+  function escalatePendingApproval(kernel, approvalId, note) {
+    if (typeof kernel?.escalateMobileApproval === "function") {
+      return kernel.escalateMobileApproval(approvalId, note);
+    }
+    const regEscalate = globalThis[REMOTE_APPROVAL_REGISTRY_KEY]?.escalate;
+    if (typeof regEscalate === "function") {
+      return regEscalate(approvalId, note);
+    }
+    const mirror = getApprovalsMirror();
+    const pending = mirror.get(approvalId);
+    if (pending && pending.status === "pending") {
+      const wasCoord = pending.triageStage === "coordinator";
+      pending.triageStage = "human";
+      if (note) pending.coordinatorNote = note;
+      if (wasCoord) {
+        try { pending.onEscalateToHuman?.(note); } catch { /* ignore */ }
+      }
+      return { ok: true, found: true, approvalId, triageStage: "human", sessionId: pending.sessionId };
+    }
+    return { ok: false, found: false, approvalId };
+  }
+
   async function bridgeChildApproval({ sid, roleId, ticketId, workspaceDir, kernel, chassis, toolName, reason, callId, signal }) {
     if (signal?.aborted) return "rejected";
     let linkedQuestionId = "";
     let questionClosed = false;
+    let questionOpened = false;
     let settled = false;
+    let triageTimer = null;
     const roleTag = `${roleId}${ticketId ? ` · ${ticketId}` : ""}`;
+    const orchSnapshot = kernel?.getOrchestrator?.()?.snapshot?.();
+    const hostSid = typeof orchSnapshot?.hostSessionId === "string" ? orchSnapshot.hostSessionId.trim() : "";
+    const hasLiveCoordinator = Boolean(
+      orchSnapshot?.hostAttached !== false && hostSid && !hostSid.startsWith("external:"),
+    );
+    const triageStage = hasLiveCoordinator ? "coordinator" : "human";
 
     const closeLinkedQuestion = (decision) => {
       if (questionClosed || !linkedQuestionId || typeof kernel?.handleTool !== "function") return;
@@ -255,61 +314,19 @@ export function createHostBridge({
         .catch(() => {});
     };
 
-    const { approvalId, promise } = createPendingApproval(kernel, {
-      sessionId: sid,
-      roleId,
-      ...(ticketId ? { ticketId } : {}),
-      ...(workspaceDir ? { workspaceDir } : {}),
-      toolName,
-      reason,
-      ...(callId ? { callId } : {}),
-      timeoutMs: BACKGROUND_APPROVAL_TIMEOUT_MS,
-      resolveQuestionFn: closeLinkedQuestion,
-    });
-
-    const createdAt = new Date().toISOString();
-    try {
-      chassis?.emit?.("session.turn", {
-        sessionId: sid,
-        roleId,
-        ...(ticketId ? { ticketId } : {}),
-        turnState: "awaiting_approval",
-        pendingApproval: { approvalId, toolName, reason, startedAt: createdAt },
-        at: createdAt,
-      });
-    } catch { /* ignore */ }
-
-    try {
-      chassis?.timeline?.append?.({
-        kind: "system",
-        topic: "approval.requested",
-        actor: roleId,
-        summary: `⏳ [${roleTag}] 等待人工确认安全操作：${toolName}`,
-        data: { approvalId, sessionId: sid, roleId, ...(ticketId ? { ticketId } : {}), toolName, reason },
-      });
-    } catch { /* ignore */ }
-
-    let offQuestionResolved;
-    if (typeof chassis?.on === "function") {
-      offQuestionResolved = chassis.on("question.resolved", (payload) => {
-        if (!payload || typeof payload !== "object") return;
-        const qid = typeof payload.questionId === "string" ? payload.questionId.trim() : "";
-        if (!linkedQuestionId || qid !== linkedQuestionId) return;
-        questionClosed = true;
-        const decision = isAllowQuestionAnswer(payload.answer) ? "approved" : "rejected";
-        resolvePendingApproval(kernel, approvalId, decision);
-      });
-    }
-
-    const hasTicketTool = Boolean(chassis?.getTools?.()?.some((t) => t.name === "wb_ticket"));
-    if (hasTicketTool && typeof kernel?.handleTool === "function") {
+    const openHumanQuestion = (note) => {
+      if (questionOpened || settled) return;
+      questionOpened = true;
+      const hasTicketTool = Boolean(chassis?.getTools?.()?.some((t) => t.name === "wb_ticket"));
+      if (!hasTicketTool || typeof kernel?.handleTool !== "function") return;
+      const noteText = typeof note === "string" && note.trim() ? `（主控说明：${note.trim()}）` : "";
       void kernel
         .handleTool(
           "wb_ticket",
           {
             action: "open_question",
             topic: "approval",
-            question: `[${roleTag}] 请求确认安全操作 ${toolName}：${reason}`,
+            question: `[${roleTag}] 请求确认安全操作 ${toolName}：${reason}${noteText}`,
             options: ["允许本次执行", "拒绝并拦截"],
             ...(ticketId ? { ticketId } : {}),
           },
@@ -322,6 +339,88 @@ export function createHostBridge({
           if (settled) closeLinkedQuestion("rejected");
         })
         .catch(() => {});
+    };
+
+    const { approvalId, promise } = createPendingApproval(kernel, {
+      sessionId: sid,
+      roleId,
+      ...(ticketId ? { ticketId } : {}),
+      ...(workspaceDir ? { workspaceDir } : {}),
+      toolName,
+      reason,
+      ...(callId ? { callId } : {}),
+      triageStage,
+      timeoutMs: BACKGROUND_APPROVAL_TIMEOUT_MS,
+      resolveQuestionFn: closeLinkedQuestion,
+      onEscalateToHuman: (note) => {
+        if (triageTimer) { clearTimeout(triageTimer); triageTimer = null; }
+        openHumanQuestion(note);
+      },
+    });
+
+    const createdAt = new Date().toISOString();
+    try {
+      chassis?.emit?.("session.turn", {
+        sessionId: sid,
+        roleId,
+        ...(ticketId ? { ticketId } : {}),
+        turnState: "awaiting_approval",
+        pendingApproval: { approvalId, toolName, reason, triageStage, startedAt: createdAt },
+        at: createdAt,
+      });
+    } catch { /* ignore */ }
+
+    try {
+      chassis?.timeline?.append?.({
+        kind: "system",
+        topic: hasLiveCoordinator ? "approval.triage" : "approval.requested",
+        actor: roleId,
+        summary: hasLiveCoordinator
+          ? `🧭 [${roleTag}] 触发敏感拦截，已先交主控判断：${toolName}`
+          : `⏳ [${roleTag}] 等待人工确认安全操作：${toolName}`,
+        data: { approvalId, sessionId: sid, roleId, ...(ticketId ? { ticketId } : {}), toolName, reason, triageStage },
+      });
+    } catch { /* ignore */ }
+
+    let offQuestionResolved;
+    if (typeof chassis?.on === "function") {
+      offQuestionResolved = chassis.on("question.resolved", (payload) => {
+        if (!payload || typeof payload !== "object") return;
+        const qid = typeof payload.questionId === "string" ? payload.questionId.trim() : "";
+        if (!linkedQuestionId || qid !== linkedQuestionId) return;
+        const actor = typeof payload.actor === "string" ? payload.actor.trim() : "";
+        const wantsAllow = isAllowQuestionAnswer(payload.answer);
+        if (wantsAllow && isNonHumanActorToken(actor)) return;
+        questionClosed = true;
+        resolvePendingApproval(kernel, approvalId, wantsAllow ? "approved" : "rejected", ...(actor ? [{ actor }] : []));
+      });
+    }
+
+    if (hasLiveCoordinator) {
+      try {
+        chassis?.emit?.("child.approval_triage", {
+          approvalId,
+          sessionId: sid,
+          roleId,
+          ...(ticketId ? { ticketId } : {}),
+          ...(workspaceDir ? { workspaceDir } : {}),
+          toolName,
+          reason,
+          at: createdAt,
+        });
+      } catch { /* ignore */ }
+      const triageMs =
+        typeof coordinatorTriageTimeoutMs === "number" && Number.isFinite(coordinatorTriageTimeoutMs) && coordinatorTriageTimeoutMs > 0
+          ? Math.floor(coordinatorTriageTimeoutMs)
+          : DEFAULT_COORDINATOR_TRIAGE_TIMEOUT_MS;
+      triageTimer = setTimeout(() => {
+        triageTimer = null;
+        if (settled) return;
+        escalatePendingApproval(kernel, approvalId, "主控暂未处置，自动升级请人类确认");
+      }, triageMs);
+      triageTimer.unref?.();
+    } else {
+      openHumanQuestion();
     }
 
     const onAbort = () => {
@@ -332,6 +431,7 @@ export function createHostBridge({
     try {
       const decision = await promise;
       settled = true;
+      if (triageTimer) { clearTimeout(triageTimer); triageTimer = null; }
       const mapped = decision === "approved" ? "approved" : "rejected";
       try {
         chassis?.emit?.("session.turn", {
@@ -345,6 +445,7 @@ export function createHostBridge({
       return mapped;
     } finally {
       settled = true;
+      if (triageTimer) { clearTimeout(triageTimer); triageTimer = null; }
       try { offQuestionResolved?.(); } catch { /* ignore */ }
       signal?.removeEventListener?.("abort", onAbort);
     }
@@ -419,7 +520,14 @@ export function createHostBridge({
     try {
       const tSvc = agent?.ctx?.tools;
       const v = tSvc?.view?.(agent) ?? (agent?.ctx !== undefined ? tSvc?.view?.(agent.ctx) : undefined);
-      if (v?.restrictableNames) restrictable = [...v.restrictableNames].sort();
+      if (v?.restrictableNames) {
+        restrictable = [...v.restrictableNames].filter((n) => typeof n === "string" && n && n !== "run_code").sort();
+      } else if (typeof tSvc?.getAll === "function") {
+        const listed = tSvc.getAll(agent) ?? (agent?.ctx !== undefined ? tSvc.getAll(agent.ctx) : undefined) ?? tSvc.getAll();
+        if (listed) {
+          restrictable = [...new Set([...listed].map((t) => (typeof t?.name === "string" ? t.name.trim() : "")).filter((n) => n && n !== "run_code"))].sort();
+        }
+      }
     } catch { /* ignore */ }
     return JSON.stringify({ roleId, chainAllowDeny, toolSignature, grantSignature, restrictable });
   }
@@ -439,6 +547,9 @@ export function createHostBridge({
       }
       const res = kernel.confineAgent(agent, roleId);
       if (res?.applied) {
+        if (!prev) confinedCount += 1;
+        lastConfinementAt = new Date().toISOString();
+        lastConfinementDenied = Array.isArray(res.denied) ? res.denied.length : 0;
         confinedAgents.set(agent, {
           roleId,
           signature,
@@ -709,7 +820,7 @@ export function createHostBridge({
       if (item && item.sessionId === sid && item.status === "pending") return true;
     }
     try {
-      const regList = globalThis[REMOTE_APPROVAL_REGISTRY_KEY]?.list?.();
+      const regList = globalThis[REMOTE_APPROVAL_REGISTRY_KEY]?.list?.(undefined, { includeCoordinatorTriage: true });
       if (Array.isArray(regList) && regList.some((item) => item?.sessionId === sid)) return true;
     } catch { /* ignore */ }
     const gw = resolveTypertGateway();
@@ -783,10 +894,40 @@ export function createHostBridge({
     return busy;
   }
 
+  function probeRoleConfinement() {
+    const svc = resolveToolsService() ?? toolsSvc;
+    const hasRestrict = typeof svc?.restrict === "function";
+    const hasGetAll = typeof svc?.getAll === "function";
+    const hasView = typeof svc?.view === "function";
+    const listApi = hasGetAll ? "getAll" : hasView ? "view" : "none";
+    let knownToolsCount = 0;
+    if (hasGetAll) {
+      try {
+        const all = svc.getAll();
+        if (all) knownToolsCount = [...all].length;
+      } catch { /* ignore */ }
+    } else if (hasView) {
+      try {
+        const v = svc.view(ctx);
+        if (v?.restrictableNames) knownToolsCount = [...v.restrictableNames].length;
+      } catch { /* ignore */ }
+    }
+    return {
+      ok: hasRestrict && (hasGetAll || hasView),
+      restrictReady: hasRestrict,
+      listApi,
+      knownToolsCount,
+      confinedCount,
+      ...(lastConfinementAt ? { lastConfinementAt, lastConfinementDenied } : {}),
+    };
+  }
+
   return {
     resolveLlmService,
     resolveAttachmentsService,
     resolveSessionController,
+    resolveModelController,
+    probeRoleConfinement,
     findLiveAgent,
     applyConfinementOnce,
     confineAgentWhenReady,

@@ -137,6 +137,15 @@ export function handleRemoteApproveRequest(
   _req?: ReqLike,
   res?: ResLike,
 ): Record<string, unknown> {
+  const idKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+  if (idKey) {
+    const cached = deps.store.getCachedResponse<Record<string, unknown>>("approve", idKey);
+    if (cached) {
+      const dupOut = { ...cached, duplicate: true };
+      if (res) sendJson(res, 200, dupOut);
+      return dupOut;
+    }
+  }
   const approvalId = typeof body.approvalId === "string" ? body.approvalId.trim() : "";
   const rawDecision = typeof body.decision === "string" ? body.decision.trim().toLowerCase() : "";
   const decision: MobileApprovalDecision | null =
@@ -161,6 +170,7 @@ export function handleRemoteApproveRequest(
     });
   } catch { /* ignore */ }
   const out = { ...result };
+  if (idKey && out.ok) deps.store.rememberResponse("approve", idKey, out);
   if (res) sendJson(res, 200, out);
   return out;
 }

@@ -78,6 +78,7 @@ function runtimeRecord() {
     hostCtx: hostCtx,
     Overlay: Overlay,
     SettingsSection: SettingsSection,
+    NativeSidebarTabBody: typeof NativeSidebarTabBody === "function" ? NativeSidebarTabBody : null,
     loadState: loadState,
     loadParts: loadParts,
     connectEvents: connectEvents,

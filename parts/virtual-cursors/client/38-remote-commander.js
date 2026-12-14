@@ -171,46 +171,6 @@ function remoteDshImSection(state, rc, busy) {
         }) : h("p", { className: "wb-muted" }, "在手机给这个机器人发一句「你好」，再到「设置 → IM 机器人」保存联系人目标即可勾选。"));
     }));
 }
-function remoteCompanionCard(state, rc) {
-  var mc = state && state.mobileCompanion;
-  if (!mc || typeof mc !== "object") {
-    var installing = state && state.remoteBusy === "companion";
-    return h("div", { className: "wb-card", "data-remote-companion": "missing" },
-      h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（未装入）"),
-        h("span", { className: "wb-chip", style: { color: C.muted } }, "热插拔扩展")),
-      h("p", { className: "wb-muted" }, "装入后零重启自动启用局域网无线网关、手机副屏操控与外勤轻骑角色，支持 ShellMind（随身外骨骼）及任意兼容移动伴侣客户端。"),
-      h("button", {
-        type: "button", className: "wb-btn", "data-tone": "link", "data-seed-companion": "true",
-        disabled: installing, onClick: remoteInstallCompanion
-      }, installing ? "正在装入零件…" : "🧩 一键装入无线移动伴侣扩展零件"));
-  }
-  var mob = (mc.mobileDevice && typeof mc.mobileDevice === "object") ? mc.mobileDevice : {};
-  var mobOnline = mob.online === true;
-  var mobText = mobOnline ? ("📱 移动伴侣在线 · " + (mob.deviceName || mob.deviceId || "已就绪")) : "📱 移动伴侣待连接";
-  var urls = Array.isArray(mc.candidateUrls) ? mc.candidateUrls : [];
-  var portVal = mc.lanPort != null ? mc.lanPort : 0;
-  var portDesc = mc.lanListening ? ("端口 " + portVal + " 监听中" + (mc.lanFallbackFrom ? ("（默认 " + mc.lanFallbackFrom + " 占用，已顺延）") : "")) : ("端口 " + portVal + " 未监听");
-  var lanState = portDesc + (mc.lanError ? ("（" + mc.lanError + "）") : "");
-  var activeQr = (state && state.remoteQrUrl) || "";
-  return h("div", { className: "wb-card", "data-remote-companion": "true" },
-    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-      h("h4", { className: "wb-card-title" }, "📡 无线移动伴侣生态零件（" + (mobOnline ? "在线" : "待配置") + "）"),
-      h("span", { className: "wb-chip", style: { color: mobOnline ? C.ok : C.muted } }, mobText)),
-    h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-      h("span", { className: "wb-muted" }, "局域网服务：" + lanState),
-      rc.errandRoleId ? h("span", { className: "wb-muted" }, "外勤角色：" + rc.errandRoleId) : null),
-    urls.length ? h("div", { style: { display: "grid", gap: 4 } }, urls.slice(0, 4).map(function (u) {
-      return h("div", { key: u, style: { display: "grid", gap: 4 } },
-        h("div", { className: "wb-row", style: { justifyContent: "space-between", background: C.bgSoft, padding: "3px 6px", borderRadius: 6 } },
-          h("code", { style: { fontSize: 11, wordBreak: "break-all" } }, u),
-          h("div", { className: "wb-row", style: { gap: 4 } },
-            h("button", { type: "button", className: "wb-btn", "data-companion-qr": u, onClick: function () { store.set({ remoteQrUrl: activeQr === u ? "" : u }); } }, "📱 二维码"),
-            h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText(u, "已复制无线接入地址"); } }, "复制"))),
-        activeQr === u && typeof renderQrPreviewBox === "function" ? renderQrPreviewBox(u, "扫码直连无线伴侣网关", function () { store.set({ remoteQrUrl: "" }); }) : null);
-    })) : h("p", { className: "wb-muted" }, "开启网关后将自动展示可直连的局域网/热点地址，供移动伴侣客户端扫码或直连。"),
-    typeof renderCompanionOutboundControls === "function" ? renderCompanionOutboundControls(state, mc) : null);
-}
 function remoteCommanderBody(state, compact) {
   var rc = remoteStateOf(state);
   var isCompact = compact === true;
@@ -238,8 +198,10 @@ function remoteCommanderBody(state, compact) {
   var fullGuideUrl = guideBase + (guideBase.indexOf("?") >= 0 ? "&" : "?") + "format=markdown";
   var webhookVal = (state.remoteWebhookDraft !== undefined && state.remoteWebhookDraft !== null) ? String(state.remoteWebhookDraft) : (rc.webhookUrl || "");
   var mc = state && state.mobileCompanion;
-  var lanUiUrl = (rc && rc.lanMobileUiUrl) || (mc && mc.lanListening && Array.isArray(mc.candidateUrls) && mc.candidateUrls[0] ? (mc.candidateUrls[0] + API + "/remote/ui") : "");
+  var lanUiUrl = typeof buildLanUiUrl === "function" ? buildLanUiUrl(rc, mc) : ((rc && rc.lanMobileUiUrl) || "");
   var activeQr = (state && state.remoteQrUrl) || "";
+  var isMobileUiQrOpen = Boolean(lanUiUrl && ((state && state.remoteQrKind === "mobile-ui" && activeQr) || activeQr === lanUiUrl));
+  var qrTicketMeta = state && state.remoteQrTicketMeta;
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
@@ -271,8 +233,11 @@ function remoteCommanderBody(state, compact) {
         h("div", { className: "wb-row" },
           h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); } }, "打开遥控网页"),
           h("button", { type: "button", className: "wb-btn", "data-copy-mobile-ui": "true", onClick: function () { var t = lanUiUrl || fullUiUrl, w = !lanUiUrl && /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(t), m = w ? "⚠ 当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）" : "已复制手机网页地址"; bridgeCopyText(t, m); if (w) flash(m); } }, "复制地址"),
-          lanUiUrl ? h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr": "true", onClick: function () { store.set({ remoteQrUrl: activeQr === lanUiUrl ? "" : lanUiUrl }); } }, "📱 手机扫码") : null)),
-      lanUiUrl && activeQr === lanUiUrl && typeof renderQrPreviewBox === "function" ? renderQrPreviewBox(lanUiUrl, "手机扫码打开遥控网页", function () { store.set({ remoteQrUrl: "" }); }) : null),
+          lanUiUrl ? h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr": "true", onClick: function () { if (typeof remoteToggleMobileUiQr === "function") remoteToggleMobileUiQr(lanUiUrl, false); else store.set({ remoteQrUrl: activeQr === lanUiUrl ? "" : lanUiUrl }); } }, "📱 手机扫码") : null)),
+      isMobileUiQrOpen && typeof renderQrPreviewBox === "function" ? h("div", { style: { display: "grid", gap: 4 } },
+        renderQrPreviewBox(activeQr, qrTicketMeta ? "手机扫码免密进入（2 分钟一次性门票，用完即废）" : "手机扫码打开遥控网页", function () { store.set({ remoteQrUrl: "", remoteQrKind: "", remoteQrTicketMeta: null }); }),
+        qrTicketMeta ? h("div", { className: "wb-row", style: { justifyContent: "flex-end" } },
+          h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr-refresh": "true", onClick: function () { remoteToggleMobileUiQr(lanUiUrl, true); } }, "🔄 刷新 2 分钟扫码门票")) : null) : null),
     remoteDshImSection(state, rc, busy),
     deliveries.length ? h("div", { className: "wb-card" },
       h("h4", { className: "wb-card-title" }, "📨 最近发送记录"),

@@ -1,26 +1,45 @@
 /** Structured failure classification & handoff extraction for RemoteReplyTracker. */
 import { getLatestApprovalForSession } from "../../core/remote-approval.ts";
-import type { RemoteCommandResult, RemoteFailureKind, RemoteReplyRecord } from "./types.ts";
+import type { HandoffTarget, RemoteCommandResult, RemoteFailureKind, RemoteReplyRecord } from "./types.ts";
 
 export interface ClassifiedFailure {
   failureKind: RemoteFailureKind;
   stepReached: string;
   humanReason: string;
-  handoffPackage?: Record<string, unknown>;
+  handoffTarget?: HandoffTarget;
+  handoffPackage?: string;
   approvalId?: string;
 }
 
-function tryExtractHandoffPackage(text: string): Record<string, unknown> | undefined {
+const cleanStr = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+function normalizeHandoffTarget(raw: Record<string, unknown>, fallbackReason = ""): HandoffTarget {
+  const pkg = cleanStr(raw.packageName) || cleanStr(raw.package) || (typeof raw.handoffPackage === "string" ? raw.handoffPackage.trim() : "");
+  const appName = cleanStr(raw.appName) || cleanStr(raw.app);
+  const guardState = cleanStr(raw.guardState) || "captcha_or_login";
+  const reason = cleanStr(raw.reason) || cleanStr(raw.humanReason) || fallbackReason;
+  return { packageName: pkg, appName, guardState, reason };
+}
+
+function tryExtractHandoffTarget(text: string): HandoffTarget | undefined {
   if (!text) return undefined;
-  const jsonMatch = /\{[\s\S]*"(?:handoffPackage|guardState|appName|packageName|reason)"[\s\S]*\}/.exec(text);
+  const jsonMatch = /\{[\s\S]*"(?:handoffTarget|handoffPackage|guardState|appName|packageName|reason)"[\s\S]*\}/.exec(text);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-      if (parsed.handoffPackage && typeof parsed.handoffPackage === "object" && !Array.isArray(parsed.handoffPackage)) {
-        return parsed.handoffPackage as Record<string, unknown>;
+      if (parsed.handoffTarget && typeof parsed.handoffTarget === "object" && !Array.isArray(parsed.handoffTarget)) {
+        return normalizeHandoffTarget(parsed.handoffTarget as Record<string, unknown>);
       }
-      if (parsed.guardState === "captcha_or_login" || parsed.guardState === "payment_blocked" || parsed.handoff === true) {
-        return parsed;
+      if (parsed.handoffPackage && typeof parsed.handoffPackage === "object" && !Array.isArray(parsed.handoffPackage)) {
+        return normalizeHandoffTarget(parsed.handoffPackage as Record<string, unknown>);
+      }
+      if (
+        parsed.guardState === "captcha_or_login" ||
+        parsed.guardState === "payment_blocked" ||
+        parsed.handoff === true ||
+        (typeof parsed.handoffPackage === "string" && parsed.handoffPackage.trim())
+      ) {
+        return normalizeHandoffTarget(parsed);
       }
     } catch { /* fallback below */ }
   }
@@ -51,7 +70,7 @@ export function classifyRemoteFailure(opts: {
     opts.reason ||
     "turn";
   const approvalId = extractApprovalId(combined, opts.dshSessionId);
-  const handoffPackage = tryExtractHandoffPackage(combined);
+  const handoffTarget = tryExtractHandoffTarget(combined);
 
   if (
     /phone_offline|无在线的移动伴侣|伴侣当前未连上|未连接手机伴侣|ECONNREFUSED/i.test(combined)
@@ -60,19 +79,26 @@ export function classifyRemoteFailure(opts: {
       failureKind: "phone_offline",
       stepReached,
       humanReason: "手机后台伴侣当前未连上电脑，请先确认手机端开启无线伴侣连接后重试。",
-      ...(handoffPackage ? { handoffPackage } : {}),
+      ...(handoffTarget ? { handoffTarget, handoffPackage: handoffTarget.packageName } : {}),
     };
   }
 
   if (
-    handoffPackage ||
-    /handoff_required|bg_handoff_human|captcha_or_login|payment_blocked|验证码|需要登录|人工接管/i.test(combined)
+    handoffTarget ||
+    /handoff_required|bg_handoff_human|mobile_handoff|captcha_or_login|payment_blocked|验证码|需要登录|人工接管/i.test(combined)
   ) {
+    const resolvedTarget: HandoffTarget = handoffTarget ?? {
+      packageName: "",
+      appName: "",
+      guardState: /payment_blocked/i.test(combined) ? "payment_blocked" : "captcha_or_login",
+      reason: err || "需要人工接管登录或验证",
+    };
     return {
       failureKind: "handoff_required",
       stepReached,
       humanReason: "手机端需要你先处理登录、验证码或人工确认，完成后可继续当前对话。",
-      handoffPackage: handoffPackage ?? { reason: err || "需要人工接管登录或验证" },
+      handoffTarget: resolvedTarget,
+      handoffPackage: resolvedTarget.packageName,
     };
   }
 
@@ -169,7 +195,8 @@ export function buildCommandResultFromOutcome(
       ...(out.record.failureKind ? { failureKind: out.record.failureKind } : {}),
       ...(out.record.stepReached ? { stepReached: out.record.stepReached } : {}),
       ...(out.record.humanReason ? { humanReason: out.record.humanReason } : {}),
-      ...(out.record.handoffPackage ? { handoffPackage: out.record.handoffPackage } : {}),
+      ...(out.record.handoffTarget ? { handoffTarget: out.record.handoffTarget } : {}),
+      ...(out.record.handoffPackage !== undefined ? { handoffPackage: out.record.handoffPackage } : {}),
       ...(out.record.approvalId ? { approvalId: out.record.approvalId } : {}),
     };
   }

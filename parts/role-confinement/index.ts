@@ -17,7 +17,12 @@ type Category = (typeof CATEGORIES)[number];
 type ToolRestriction = { deny?: string[]; allow?: string[] };
 type RoleWithBuiltin = RoleProvider & { builtin?: boolean };
 export type RegisteredToolLike = { name: string; roles?: readonly string[] };
-type AgentLike = { session?: unknown; ctx?: { tools?: { view?: (scope: unknown) => { restrictableNames?: Iterable<string> } | undefined; restrict?: (filter: ToolRestriction) => unknown } } };
+type AgentToolsLike = {
+  view?: (scope: unknown) => { restrictableNames?: Iterable<string> } | undefined;
+  getAll?: (scope?: unknown) => Iterable<{ name?: unknown }> | undefined;
+  restrict?: (filter: ToolRestriction) => unknown;
+};
+type AgentLike = { session?: unknown; ctx?: { tools?: AgentToolsLike } };
 export interface ConfinementResult { applied: boolean; denied: string[]; skipped: string[]; disposable?: unknown }
 function uniq(values: Iterable<string>): string[] {
   return [...new Set([...values].map((value) => value.trim()).filter(Boolean))];
@@ -179,14 +184,28 @@ function loadValidRolesFromDir(rolesDir: string, onError: (path: string, message
   return out;
 }
 
-function readRestrictable(tools: NonNullable<AgentLike["ctx"]>["tools"], scope: unknown): string[] {
-  if (!tools?.view || scope === undefined) return [];
-  try {
-    const viewed = tools.view(scope);
-    return viewed?.restrictableNames ? uniq(viewed.restrictableNames) : [];
-  } catch {
-    return [];
+function readRestrictable(tools: AgentToolsLike | undefined, scope: unknown): string[] {
+  if (!tools) return [];
+  if (typeof tools.view === "function" && scope !== undefined) {
+    try {
+      const viewed = tools.view(scope);
+      if (viewed?.restrictableNames) return uniq(viewed.restrictableNames).filter((n) => n !== "run_code");
+    } catch { /* fall through to getAll */ }
   }
+  if (typeof tools.getAll === "function") {
+    try {
+      const listed = scope !== undefined ? tools.getAll(scope) : tools.getAll();
+      if (listed) {
+        const names: string[] = [];
+        for (const item of listed) {
+          const n = typeof item?.name === "string" ? item.name.trim() : "";
+          if (n && n !== "run_code") names.push(n);
+        }
+        return uniq(names);
+      }
+    } catch { /* ignore */ }
+  }
+  return [];
 }
 
 /** Collect non-denied registered tools whose roles match the role's id or category. */
@@ -238,10 +257,7 @@ export function matchingRoleToolGrants(
   return uniq(out);
 }
 
-/**
- * Intersect a role's desired deny set with the host's actual restrictable names.
- * DSH throws on unknown names, so only known names may reach tools.restrict().
- */
+/** Confine agent tool visibility via `tools.restrict` (supports both legacy `tools.view` and DSH 0.3.0+ `tools.getAll`). */
 export function applyRoleConfinement(
   agentLike: AgentLike,
   role: RoleWithBuiltin,
@@ -253,29 +269,45 @@ export function applyRoleConfinement(
   },
 ): ConfinementResult {
   const tools = agentLike.ctx?.tools;
-  const requestedDeny = uniq(role.tools.deny ?? []);
+  const requestedDeny = uniq(role.tools.deny ?? []).filter((n) => n !== "run_code");
+  const hasLegacyView = typeof tools?.view === "function";
   const preferAgent = "session" in agentLike && agentLike.session !== undefined;
   const primary = preferAgent ? readRestrictable(tools, agentLike) : readRestrictable(tools, agentLike.ctx);
-  const restrictable = primary.length > 0 ? primary : readRestrictable(tools, preferAgent ? agentLike.ctx : agentLike);
-  if (restrictable.length === 0) return { applied: false, denied: [], skipped: requestedDeny };
+  const secondary = primary.length > 0 ? primary : readRestrictable(tools, preferAgent ? agentLike.ctx : agentLike);
+  const restrictable = secondary.length > 0 || hasLegacyView ? secondary : readRestrictable(tools, undefined);
+  const applyRestrict = (denied: string[], skipped: string[]): ConfinementResult => {
+    const disposable = tools!.restrict!({ deny: denied });
+    return disposable !== undefined ? { applied: true, denied, skipped, disposable } : { applied: true, denied, skipped };
+  };
+
+  if (restrictable.length === 0) {
+    if (role.tools.allow === undefined && requestedDeny.length > 0 && typeof tools?.restrict === "function") {
+      try { return applyRestrict(requestedDeny, []); } catch { return { applied: false, denied: [], skipped: requestedDeny }; }
+    }
+    return { applied: false, denied: [], skipped: requestedDeny };
+  }
   const known = new Set(restrictable);
-  const skipped = requestedDeny.filter((name) => !known.has(name));
   const autoAllowed = (role.builtin === true || opts?.inheritsBuiltinAllow === true) && opts?.registeredTools
-    ? matchingRegisteredTools(role, opts.registeredTools)
-    : [];
+    ? matchingRegisteredTools(role, opts.registeredTools) : [];
   const grantedAllowed = matchingRoleToolGrants(role, opts?.roleToolGrants, restrictable);
   const mergedAllow = role.tools.allow === undefined
     ? undefined
     : uniq([...role.tools.allow, ...(opts?.extraAllowedTools ?? []), ...autoAllowed, ...grantedAllowed]);
   const allow = mergedAllow === undefined ? undefined : new Set(mergedAllow);
   const deny = new Set(requestedDeny);
-  const finalDeny = restrictable.filter((name) => deny.has(name) || (allow !== undefined && !allow.has(name)));
+  const intersectedDeny = restrictable.filter((n) => deny.has(n) || (allow !== undefined && !allow.has(n)));
+  const finalDeny = hasLegacyView ? intersectedDeny : uniq([...requestedDeny, ...intersectedDeny]);
+  const skipped = hasLegacyView ? requestedDeny.filter((n) => !known.has(n)) : [];
   if (finalDeny.length === 0) return { applied: false, denied: [], skipped };
   if (!tools?.restrict) return { applied: false, denied: [], skipped: uniq([...skipped, ...finalDeny]) };
-  const disposable = tools.restrict({ deny: finalDeny });
-  const result: ConfinementResult = { applied: true, denied: finalDeny, skipped };
-  if (disposable !== undefined) result.disposable = disposable;
-  return result;
+  try {
+    return applyRestrict(finalDeny, skipped);
+  } catch {
+    if (!hasLegacyView && intersectedDeny.length > 0 && intersectedDeny.length < finalDeny.length) {
+      return applyRestrict(intersectedDeny, requestedDeny.filter((n) => !known.has(n)));
+    }
+    return { applied: false, denied: [], skipped: uniq([...skipped, ...finalDeny]) };
+  }
 }
 
 /** Single self-describing part: inheritable roles registered into the chassis. */

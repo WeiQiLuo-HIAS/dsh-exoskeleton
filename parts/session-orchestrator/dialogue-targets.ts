@@ -17,6 +17,13 @@ export interface DialogueTarget {
   ticketContext?: string;
 }
 
+export interface EnsureCoordinatorResult {
+  ok: boolean;
+  sessionId?: string;
+  autoSpawned?: boolean;
+  error?: string;
+}
+
 export interface TargetResolutionDeps {
   workspaceDir: string;
   ticketsRoot: string;
@@ -26,6 +33,7 @@ export interface TargetResolutionDeps {
   getRoles: () => RoleProvider[];
   spawnContext: () => SpawnContext;
   announceSpawn: (record: SessionRecord, source: string) => void;
+  ensureCoordinator?: (opts?: { reason?: string }) => Promise<EnsureCoordinatorResult>;
 }
 
 export function strField(v: unknown): string {
@@ -114,7 +122,11 @@ export async function resolveDialogueTargetsList(
   };
 
   if (isBroadcastAddress(token)) {
-    const hostSid = deps.store.getHostSessionId();
+    let hostSid = deps.store.getHostSessionId();
+    if ((!hostSid || !deps.store.isHostAttached()) && sender.isHuman && deps.ensureCoordinator) {
+      const ensured = await deps.ensureCoordinator({ reason: "dialogue-broadcast-auto-start" });
+      if (ensured.ok && ensured.sessionId) hostSid = ensured.sessionId;
+    }
     if (hostSid) pushIfNew({ sessionId: hostSid, roleId: "coordinator" });
     for (const [sid, b] of Object.entries(sessions)) {
       pushIfNew({ sessionId: sid, roleId: b.roleId, ...(b.activeTicketId ? { ticketId: b.activeTicketId } : {}) });
@@ -122,7 +134,11 @@ export async function resolveDialogueTargetsList(
     return out;
   }
   if (token === "coordinator") {
-    const hostSid = deps.store.getHostSessionId();
+    let hostSid = deps.store.getHostSessionId();
+    if ((!hostSid || !deps.store.isHostAttached()) && sender.isHuman && deps.ensureCoordinator) {
+      const ensured = await deps.ensureCoordinator({ reason: "dialogue-coordinator-auto-start" });
+      if (ensured.ok && ensured.sessionId) hostSid = ensured.sessionId;
+    }
     if (hostSid) pushIfNew({ sessionId: hostSid, roleId: "coordinator" });
     return out;
   }

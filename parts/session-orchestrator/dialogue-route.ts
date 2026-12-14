@@ -2,9 +2,18 @@
 import type { HttpRouteContext, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 import { isBroadcastAddress, matchRecipient, normalizeAddressToken, stripAtPrefix } from "../../core/pulse-hooks.ts";
 
+export interface DialogueDeliveryReceipt {
+  ok: boolean;
+  delivered: boolean;
+  sessionId?: string;
+  autoSpawned?: boolean;
+  error?: string;
+}
+
 export interface DialogueRouteDeps {
   timeline: TimelineReaderWriter;
   emit: (event: string, payload: unknown) => void;
+  deliver?: (payload: Record<string, unknown>) => Promise<DialogueDeliveryReceipt>;
 }
 
 type HttpReq = { method?: string; body?: unknown; [Symbol.asyncIterator]?: () => AsyncIterator<unknown> };
@@ -118,7 +127,7 @@ export function createDialogueRouteHandler(deps: DialogueRouteDeps): (ctx: HttpR
       summary: message,
       data,
     });
-    deps.emit("agent.sync", {
+    const syncPayload: Record<string, unknown> = {
       ...event,
       actor,
       fromRole: actor,
@@ -129,7 +138,34 @@ export function createDialogueRouteHandler(deps: DialogueRouteDeps): (ctx: HttpR
       ...(urgent !== undefined ? { urgent } : {}),
       data,
       ts: event.recordedAt,
-    });
+    };
+    if (typeof deps.deliver === "function") {
+      const receipt = await deps.deliver(syncPayload);
+      deps.emit("agent.sync", { ...syncPayload, data: { ...data, alreadyRouted: true } });
+      if (!receipt.ok) {
+        sendJson(res, 200, {
+          ok: false,
+          target: normalizedTarget,
+          ...(ticketId ? { ticketId } : {}),
+          queued: false,
+          seq: event.seq,
+          error: receipt.error || "目标主控会话未就绪且无法自动拉起，请先在电脑端打开或绑定工作区。",
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        target: normalizedTarget,
+        ...(ticketId ? { ticketId } : {}),
+        ...(receipt.sessionId ? { sessionId: receipt.sessionId } : {}),
+        ...(receipt.autoSpawned ? { autoSpawned: true } : {}),
+        queued: true,
+        delivered: receipt.delivered,
+        seq: event.seq,
+      });
+      return;
+    }
+    deps.emit("agent.sync", syncPayload);
     sendJson(res, 200, {
       ok: true,
       target: normalizedTarget,

@@ -1,4 +1,5 @@
 /** Coordinator reincarnation & unattended remote auto-spawn handlers. */
+import { grantUserApprovedOnce } from "../../core/remote-approval.ts";
 import { bindChatToSession } from "./delivery.ts";
 import type { RouterDeps } from "./auth.ts";
 import { toCommandResultFromOutcome } from "./reply-tracker.ts";
@@ -93,6 +94,7 @@ export async function deliverOrAutoSpawnWish(
   wishText: string,
   actor: string,
   deps: RouterDeps,
+  opts: { userApprovedOnce?: boolean } = {},
 ): Promise<RemoteCommandResult> {
   const ensured = await ensureCoordinatorSession(deps);
   if (!ensured.ok || !ensured.sessionId) {
@@ -106,6 +108,9 @@ export async function deliverOrAutoSpawnWish(
   const sid = ensured.sessionId;
   const autoSpawned = Boolean(ensured.autoSpawned);
   const recovery = ensured.recoverySummary ?? "";
+  if (opts.userApprovedOnce === true) {
+    grantUserApprovedOnce(sid, 1);
+  }
 
   const forwarded = await deps.sendToCoordinator(sid, `[来自手机远程消息 · ${actor}] ${wishText}`);
   if (autoSpawned) await rebindImTargets(sid, deps);
@@ -141,6 +146,10 @@ export async function dispatchCoordinatorPrompt(
     trackReply: boolean;
     contractV2: boolean;
     effectiveTier?: "l1_web" | "l3_main";
+    userApprovedOnce?: boolean;
+    preferFallbackFlash?: boolean;
+    skipMobileTools?: boolean;
+    resumeAfterHandoff?: boolean;
   },
   deps: RouterDeps,
 ): Promise<RemoteCommandResult> {
@@ -149,6 +158,9 @@ export async function dispatchCoordinatorPrompt(
     const ensured = await ensureCoordinatorSession(deps);
     if (ensured.ok && ensured.sessionId && !ensured.sessionId.startsWith("external:")) {
       const sid = ensured.sessionId;
+      if (opts.userApprovedOnce === true) {
+        grantUserApprovedOnce(sid, 1);
+      }
       const out = await deps.replyTracker.dispatchAndWait({
         requestId: opts.requestId,
         mobileSessionId: opts.mobileSessionId,
@@ -157,6 +169,9 @@ export async function dispatchCoordinatorPrompt(
         waitMs: opts.waitMs,
         rt,
         chassis: deps.chassis,
+        preferFallbackFlash: opts.preferFallbackFlash === true,
+        skipMobileTools: opts.skipMobileTools === true,
+        resumeAfterHandoff: opts.resumeAfterHandoff === true,
         sendFn: () => deps.sendToCoordinator(sid, `[来自手机远程消息 · ${actor}] ${prompt}`),
       });
       if (ensured.autoSpawned) await rebindImTargets(sid, deps);
@@ -169,7 +184,7 @@ export async function dispatchCoordinatorPrompt(
       });
     }
   }
-  const res = await deliverOrAutoSpawnWish(prompt, actor, deps);
+  const res = await deliverOrAutoSpawnWish(prompt, actor, deps, { userApprovedOnce: opts.userApprovedOnce });
   return {
     ...res,
     ...(opts.contractV2 || opts.effectiveTier ? { contractVersion: 2 } : {}),

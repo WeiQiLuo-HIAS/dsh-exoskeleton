@@ -6,6 +6,16 @@ function trimLabel(text, maxChars) {
 function modelTag(entry, maxChars) {
   return entry && entry.model ? trimLabel(entry.model, maxChars) : "";
 }
+function fleetRoleSubFallback(roleId, roleName) {
+  var id = String(roleId || "").trim();
+  if (id === "worker.dev") return "独立施工";
+  if (id === "worker.research") return "深度调研";
+  if (id === "worker.errand") return "手机外勤";
+  if (id === "coordinator") return "总控调度";
+  if (id === "qa.blackbox") return "独立验票";
+  if (id === "companion.brain") return "移动主脑待命";
+  return roleName ? "专职待命" : "协作成员";
+}
 function cursorActiveForRole(cursors, matchFn) {
   var keys = Object.keys(cursors || {});
   for (var i = 0; i < keys.length; i += 1) { if (matchFn(cursors[keys[i]])) return cursors[keys[i]]; }
@@ -78,13 +88,13 @@ function buildFleetModel(state, panelRect) {
   } else {
     var workerRoles = roles.filter(function (r) { return r && r.category === "worker"; });
     if (!workerRoles.length) {
-      workerRoles = [{ id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" }, { id: "worker.research", name: "科研分析", icon: "🔬", color: "#14c9c9" }];
+      workerRoles = [{ id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" }, { id: "worker.research", name: "研究分析", icon: "🔬", color: "#14c9c9" }];
       if (state.mobileCompanion) workerRoles.push({ id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true });
     }
     workerRoles.slice(0, 5).forEach(function (r) {
       midSpecs.push({
         id: "role-" + r.id, roleKey: r.id, chatTarget: "@" + r.id, chatLabel: r.name || r.id,
-        icon: r.icon || "⚒️", label: r.name || r.id, sub: modelTag(roleModels[r.id], subCap) || trimLabel(r.id, subCap),
+        icon: r.icon || "⚒️", label: r.name || r.id, sub: modelTag(roleModels[r.id], subCap) || fleetRoleSubFallback(r.id, r.name),
         color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff", active: !!workerCur || !!state.fleetRehearsing, rework: false, skipQa: r.skipQa === true
       });
     });
@@ -105,7 +115,7 @@ function buildFleetModel(state, panelRect) {
   var mob = mc && mc.mobileDevice && typeof mc.mobileDevice === "object" ? mc.mobileDevice : null;
   var humanSub = mob && mob.online ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap) : (mc ? (mc.lanListening ? "伴侣网关就绪" : "伴侣零件待连") : (rc.enabled ? "桥接在线" : "桌面指令"));
   var human = { id: "human", x: lx, y: wide ? (hasCb ? Math.max(38, cy - 48) : cy) : (hasCb ? 28 : 32), w: nw, h: nh, icon: "📱", label: "人类/远控", sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online)) };
-  var coord = { id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : (hasCb ? 28 : 32), w: nw, h: nh, icon: "🧭", label: "主控编排", sub: modelTag(roleModels.coordinator, subCap) || "Coordinator", color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing) };
+  var coord = { id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : (hasCb ? 28 : 32), w: nw, h: nh, icon: "🧭", label: "主控编排", sub: modelTag(roleModels.coordinator, subCap) || "总控调度", color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing) };
   var qaFb = modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票");
   var qa = { id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA", sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", qaFb) : qaFb, color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : "" };
   var ship = { id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入", sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"), color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing) };
@@ -160,7 +170,7 @@ function buildFleetModel(state, panelRect) {
     kpis: [
       { val: String(Math.max(roles.length, 3)), lbl: "在岗角色", color: "#38bdf8" },
       { val: String(inProg.length + (workerCur ? 1 : 0)), lbl: "并行工位", color: "#a78bfa" },
-      { val: doneList.length + "/" + tickets.length, lbl: "工单闭环", color: "#34d399" },
+      { val: doneList.length + "/" + tickets.length, lbl: "已完成", color: "#34d399" },
       { val: String(events.length), lbl: "通信脉冲", color: "#fbbf24" },
     ],
   };

@@ -508,4 +508,71 @@ describe("blackboxQaPart / wb_review", () => {
     expect(emitted[0].payload.conflict).toBe(true);
     expect((emitted[0].payload.lessonEvent as TimelineEvent)?.summary).toBe("并行修改同一文件前先同步拆分。");
   });
+
+  it("writes optional evidenceImages section into review.md and emits them on qa.reviewed while staying backwards compatible when omitted", async () => {
+    const dir = makeTemp();
+    const ticketsRoot = join(dir, ".workbench", "tickets");
+    makeTicket(ticketsRoot, "w7-visual");
+    makeTicket(ticketsRoot, "w7-no-visual");
+    const timelineFile = join(dir, "timeline.jsonl");
+    const kernel = await createKernel({
+      workspaceDir: dir,
+      timelinePath: timelineFile,
+      parts: [blackboxQaPart],
+    });
+    kernels.push(kernel);
+
+    const reviewed: Array<Record<string, unknown>> = [];
+    kernel.getChassis().on("qa.reviewed", (payload) => reviewed.push(payload as Record<string, unknown>));
+
+    const tool = kernel.getChassis().getTools().find((t) => t.name === "wb_review");
+    expect(tool?.parameters.evidenceImages).toMatchObject({ type: "array", items: { type: "string" } });
+    expect(tool?.parameters.evidenceImages.required).toBeUndefined();
+
+    const withImages = (await kernel.handleTool(
+      "wb_review",
+      {
+        ticketId: "w7-visual",
+        verdict: "pass",
+        report: "已用 read_image 核验首屏与暗色模式截图。",
+        evidenceImages: [" .workbench/qa/home.png ", ".workbench/qa/dark.png", ".workbench/qa/home.png", ""],
+      },
+      { actor: "@qa", role: "qa" },
+    )) as { evidenceImages?: string[]; reviewPath: string };
+
+    expect(withImages.evidenceImages).toEqual([".workbench/qa/home.png", ".workbench/qa/dark.png"]);
+    const mdWithImages = readFileSync(withImages.reviewPath, "utf8");
+    expect(mdWithImages).toContain("## 视觉核验证据\n\n- .workbench/qa/home.png\n- .workbench/qa/dark.png");
+    expect(reviewed[0].evidenceImages).toEqual([".workbench/qa/home.png", ".workbench/qa/dark.png"]);
+
+    const withoutImages = (await kernel.handleTool(
+      "wb_review",
+      {
+        ticketId: "w7-no-visual",
+        verdict: "pass",
+        report: "纯 CLI 交付，无需截图。",
+      },
+      { actor: "@qa", role: "qa" },
+    )) as { evidenceImages?: string[]; reviewPath: string };
+
+    expect(withoutImages.evidenceImages).toBeUndefined();
+    const mdWithoutImages = readFileSync(withoutImages.reviewPath, "utf8");
+    expect(mdWithoutImages).not.toContain("## 视觉核验证据");
+    expect(reviewed[1].evidenceImages).toBeUndefined();
+
+    // Non-array evidenceImages throws a clear validation error
+    makeTicket(ticketsRoot, "w7-bad-visual");
+    await expect(
+      kernel.handleTool(
+        "wb_review",
+        {
+          ticketId: "w7-bad-visual",
+          verdict: "pass",
+          report: "错误参数类型测试。",
+          evidenceImages: "not-an-array" as unknown as string[],
+        },
+        { actor: "@qa", role: "qa" },
+      ),
+    ).rejects.toThrow(/evidenceImages must be an array/);
+  });
 });

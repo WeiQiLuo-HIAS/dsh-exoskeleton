@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootKernel } from "../../core/entry.ts";
 import { createKernel } from "../../core/kernel.ts";
+import { consumeUserApprovedOnce } from "../../core/remote-approval.ts";
+import { classifyRemoteFailure } from "./failure-classify.ts";
 import { RemoteConfigStore } from "./store.ts";
 import { executeRemoteCommand } from "./router.ts";
 import {
@@ -1672,6 +1674,361 @@ describe("remote-commander · isolated life session, verb priority & reply track
       expect(els.replyBox.textContent).toContain("请先输入内容再发送");
     } finally {
       g[approvalsSym] = prevApprovals;
+      await kernel.dispose();
+    }
+  });
+
+  it("enforces batch-1 contract alignment: 8 failureKinds, handoffTarget+handoffPackage string, resumeAfterHandoff vs skipMobileTools, userApprovedOnce on both lanes, auto-spawn on ticket, dynamic MCP version & /remote/approve idempotency", async () => {
+    // 1. All 8 failureKind enums + structured handoffTarget & string handoffPackage
+    expect(classifyRemoteFailure({ lastToolError: "phone_offline", dshSessionId: "s1" }).failureKind).toBe("phone_offline");
+    const handoffWithPkg = classifyRemoteFailure({
+      lastToolError: JSON.stringify({
+        handoffTarget: { packageName: "com.xingin.xhs", appName: "小红书", guardState: "captcha_or_login", reason: "请完成短信验证" },
+      }),
+      dshSessionId: "s1",
+    });
+    expect(handoffWithPkg.failureKind).toBe("handoff_required");
+    expect(handoffWithPkg.handoffTarget).toEqual({
+      packageName: "com.xingin.xhs",
+      appName: "小红书",
+      guardState: "captcha_or_login",
+      reason: "请完成短信验证",
+    });
+    expect(handoffWithPkg.handoffPackage).toBe("com.xingin.xhs");
+    expect(typeof handoffWithPkg.handoffPackage).toBe("string");
+
+    const handoffNoPkg = classifyRemoteFailure({ lastToolError: "captcha_or_login", dshSessionId: "s1" });
+    expect(handoffNoPkg.failureKind).toBe("handoff_required");
+    expect(handoffNoPkg.handoffPackage).toBe("");
+    expect(handoffNoPkg.handoffTarget).toMatchObject({ packageName: "", guardState: "captcha_or_login" });
+
+    expect(classifyRemoteFailure({ reason: "input-required", dshSessionId: "s1" }).failureKind).toBe("approval_required");
+    expect(classifyRemoteFailure({ lastToolError: "429 RESOURCE_EXHAUSTED", dshSessionId: "s1" }).failureKind).toBe("model_rate_limit");
+    expect(classifyRemoteFailure({ lastToolError: "ETIMEDOUT 超时", dshSessionId: "s1" }).failureKind).toBe("tool_timeout");
+    expect(classifyRemoteFailure({ lastToolError: "unknown tool crash", dshSessionId: "s1" }).failureKind).toBe("tool_failed");
+    expect(classifyRemoteFailure({ interrupted: true, dshSessionId: "s1" }).failureKind).toBe("interrupted");
+    expect(classifyRemoteFailure({ dshSessionId: "s1" }).failureKind).toBe("empty_reply");
+
+    // 2. resumeAfterHandoff != skipMobileTools, userApprovedOnce on BOTH life & engineering lanes, auto-spawn on 新建/急单, dynamic MCP version & /remote/approve idempotency
+    const workspaceDir = makeTemp("wb-rem-b1-ws-");
+    const homeDir = makeTemp("wb-rem-b1-home-");
+    const sent: Array<{ sid: string; content: string }> = [];
+    let boundCoordSid = "";
+    let spawnCoordCount = 0;
+    const approvalEmits: Array<Record<string, unknown>> = [];
+    const ticketCalls: Array<Record<string, unknown>> = [];
+
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {
+        pkgRoot: process.cwd(),
+        getCoordinatorSessionId: () => boundCoordSid,
+        spawnCoordinator: async () => {
+          spawnCoordCount += 1;
+          boundCoordSid = `coord-auto-${spawnCoordCount}`;
+          return { ok: true, sessionId: boundCoordSid, recoverySummary: "自动就位" };
+        },
+        sessionRuntime: {
+          id: "mock-dsh",
+          name: "Mock DSH",
+          isAvailable: () => true,
+          spawn: async () => ({ sessionId: "life-b1-1", driverId: "mock-dsh", roleId: "companion.brain" }),
+          send: async (sid: string, content: string) => {
+            sent.push({ sid, content });
+            return { accepted: true };
+          },
+          getState: async () => ({ cursor: 1, active: true, running: false, queue: [], pendingInput: null }),
+          waitForReply: async () => ({ reason: "idle", cursor: 2, reply: "续跑成功，已重抓页面。", pendingInput: null }),
+          stop: async () => {},
+        },
+      },
+    });
+    const chassis = kernel.getChassis();
+    chassis.on("remote.approval", (ev) => approvalEmits.push(ev as Record<string, unknown>));
+    chassis.registerTool({
+      name: "wb_ticket",
+      description: "mock ticket",
+      roles: ["coordinator"],
+      parameters: {},
+      execute: async (args) => {
+        ticketCalls.push(args);
+        return { ok: true, ticketId: `T-000${ticketCalls.length}`, ...args };
+      },
+    });
+    chassis.contributeState?.("mobileCompanion", () => ({
+      mobileDevice: {
+        online: true,
+        manifest: {
+          name: "ShellMind Pro",
+          ops: { mobile_search: { summary: "搜索" }, mobile_snapshot: { summary: "快照" } },
+          savedRecipes: [{ id: "r1", displayName: "小红书搜攻略" }],
+          recentApps: [{ app: "美团外卖", packageName: "com.sankuai.meituan" }],
+        },
+      },
+    }));
+
+    const routes = chassis.getRoutes?.() ?? [];
+    try {
+      // 2a. resumeAfterHandoff: true instructs AI to CONTINUE calling wb_mobile (never disables it)
+      const rResume = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          contextMode: "life",
+          requestId: "req-resume-1",
+          mobileSessionId: "mob-1",
+          resumeAfterHandoff: true,
+          userApprovedOnce: true,
+          text: "我已登录完成，请继续帮我查价格",
+        },
+      });
+      expect(rResume.json.ok).toBe(true);
+      expect(sent[0].content).toContain("wb_mobile");
+      expect(sent[0].content).not.toContain("不要再调用 wb_mobile");
+      expect(consumeUserApprovedOnce("life-b1-1")).toBe(true);
+
+      // 2b. engineering lane: userApprovedOnce grants single-use approval on coordinator session
+      const rEng = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {
+          channel: "shellmind",
+          contextMode: "engineering",
+          requestId: "req-eng-1",
+          userApprovedOnce: true,
+          text: "继续跑构建验证",
+        },
+      });
+      expect(rEng.json.ok).toBe(true);
+      expect(boundCoordSid).toBe("coord-auto-1");
+      expect(consumeUserApprovedOnce("coord-auto-1")).toBe(true);
+
+      // 2c. 新建 / 急单 auto-spawns coordinator when unbound instead of fake-dispatching into void
+      boundCoordSid = "";
+      const rUrgent = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { text: "急单：修一下登录按钮样式" },
+      });
+      expect(rUrgent.json.ok).toBe(true);
+      expect(spawnCoordCount).toBe(2);
+      expect(rUrgent.json.sessionId).toBe("coord-auto-2");
+      expect(rUrgent.json.data).toMatchObject({ coordinatorAttached: true, autoSpawned: true });
+
+      // 2d. /remote/mcp serverInfo.version dynamically matches package.json (never hardcoded 0.3.0)
+      const pkgVersion = (JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string }).version;
+      const mcpInit = await invokeRoute(routes, "/remote/mcp", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      });
+      expect(mcpInit.status).toBe(200);
+      expect((mcpInit.json.result as { serverInfo: { version: string } }).serverInfo.version).toBe(pkgVersion);
+
+      // 2e. /remote/approve honors idempotencyKey (deduplicates repeat calls without double-emit)
+      const apr1 = await invokeRoute(routes, "/remote/approve", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { approvalId: "apr-idem-1", decision: "approved", idempotencyKey: "idem-apr-1" },
+      });
+      expect(apr1.json).toMatchObject({ ok: true, approvalId: "apr-idem-1", decision: "approved" });
+      expect(apr1.json.duplicate).toBeUndefined();
+      const emitsAfterFirst = approvalEmits.length;
+
+      const apr2 = await invokeRoute(routes, "/remote/approve", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: { approvalId: "apr-idem-1", decision: "approved", idempotencyKey: "idem-apr-1" },
+      });
+      expect(apr2.json).toMatchObject({ ok: true, approvalId: "apr-idem-1", decision: "approved", duplicate: true });
+      expect(approvalEmits.length).toBe(emitsAfterFirst);
+
+      // 2f. /remote/skill.md renders dict ops + displayName + app cleanly
+      const skillRoute = routes.find((r) => r.suffix === "/remote/skill.md")!;
+      const rec = makeRecorder();
+      await skillRoute.handler({
+        req: { method: "GET", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" } },
+        res: rec.res,
+        url: new URL("http://127.0.0.1:4321/api/workbench-v2/remote/skill.md"),
+      });
+      expect(rec.out.body).toContain("mobile_search");
+      expect(rec.out.body).toContain("小红书搜攻略");
+      expect(rec.out.body).toContain("美团外卖");
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("issues 2-minute one-time pairTicket via POST /remote/ui-ticket, exchanges it on GET /remote/ui for HttpOnly SameSite=Lax cookie, and allows zero-401 remote calls with CSRF & loopback guards", async () => {
+    const workspaceDir = makeTemp("wb-remote-ticket-ws-");
+    const homeDir = makeTemp("wb-remote-ticket-home-");
+    const kernel = await createKernel({
+      workspaceDir,
+      homeDir,
+      parts: [remoteCommanderPart],
+      config: {},
+    });
+    const chassis = kernel.getChassis();
+    chassis.contributeState?.("mobileCompanion", () => ({
+      contractVersion: 2,
+      lanPort: 8952,
+      lanListening: true,
+      candidateUrls: ["http://192.168.43.100:8952/api/workbench-v2/remote"],
+      companionLinkState: { status: "unpaired", transport: "", deviceId: "", deviceName: "", lastSeenAt: "", activeEndpoint: "" },
+    }));
+    const routes = chassis.getRoutes?.() ?? [];
+
+    try {
+      // Non-loopback caller cannot mint a pairTicket
+      const rev = await invokeRoute(routes, "/remote/token", {
+        method: "POST", headers: { host: "127.0.0.1:4321" }, socket: { remoteAddress: "127.0.0.1" }, body: { action: "reveal" },
+      });
+      const token = String(rev.json.token);
+      const remoteMint = await invokeRoute(routes, "/remote/ui-ticket", {
+        method: "POST",
+        headers: { host: "192.168.43.100:8952", authorization: `Bearer ${token}` },
+        socket: { remoteAddress: "192.168.43.55" },
+        body: {},
+      });
+      expect(remoteMint.status).toBe(403);
+
+      // Loopback mints a 2-minute one-time ticket with full LAN UI URL
+      const minted = await invokeRoute(routes, "/remote/ui-ticket", {
+        method: "POST",
+        headers: { host: "127.0.0.1:4321" },
+        socket: { remoteAddress: "127.0.0.1" },
+        body: {},
+      });
+      expect(minted.status).toBe(200);
+      expect(minted.json.ok).toBe(true);
+      expect(minted.json.expiresInSec).toBe(120);
+      expect(minted.json.url).toBe(`http://192.168.43.100:8952/api/workbench-v2/remote/ui?pairTicket=${minted.json.pairTicket}`);
+
+      // First scan on mobile browser exchanges ticket for HttpOnly; SameSite=Lax cookie
+      const uiRoute = routes.find((r) => r.suffix === "/remote/ui")!;
+      const rec1 = makeRecorder();
+      await uiRoute.handler({
+        req: { method: "GET", headers: { host: "192.168.43.100:8952" }, socket: { remoteAddress: "192.168.43.55" } },
+        res: rec1.res,
+        url: new URL(String(minted.json.url)),
+      });
+      expect(rec1.out.statusCode).toBe(200);
+      const setCookie = rec1.out.headers["set-cookie"] || "";
+      expect(setCookie).toContain("dsh_wb_token=");
+      expect(setCookie).toContain("HttpOnly");
+      expect(setCookie).toContain("SameSite=Lax");
+      expect(rec1.out.body).not.toContain("Max-Age=0"); // client script must not wipe HttpOnly cookie
+
+      // Replay of same pairTicket does NOT set cookie and renders expiry hint
+      const rec2 = makeRecorder();
+      await uiRoute.handler({
+        req: { method: "GET", headers: { host: "192.168.43.100:8952" }, socket: { remoteAddress: "192.168.43.55" } },
+        res: rec2.res,
+        url: new URL(String(minted.json.url)),
+      });
+      expect(rec2.out.statusCode).toBe(200);
+      expect(rec2.out.headers["set-cookie"]).toBeUndefined();
+      expect(rec2.out.body).toContain("扫码门票已过期或已被使用");
+
+      const cookiePair = setCookie.split(";")[0];
+      // Mobile browser uses cookie (no Authorization header) -> zero 401 on /remote/state & /remote/command
+      const stateWithCookie = await invokeRoute(routes, "/remote/state", {
+        method: "GET",
+        headers: { host: "192.168.43.100:8952", cookie: cookiePair },
+        socket: { remoteAddress: "192.168.43.55" },
+      });
+      expect(stateWithCookie.status).toBe(200);
+      expect(stateWithCookie.json.companionLinkState).toMatchObject({ status: "unpaired" });
+
+      const cmdWithCookie = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.43.100:8952", origin: "http://192.168.43.100:8952", cookie: cookiePair },
+        socket: { remoteAddress: "192.168.43.55" },
+        body: { text: "进度" },
+      });
+      expect(cmdWithCookie.status).toBe(200);
+
+      // Cross-origin CSRF with cookie is rejected 403
+      const csrfBlocked = await invokeRoute(routes, "/remote/command", {
+        method: "POST",
+        headers: { host: "192.168.43.100:8952", origin: "http://evil.invalid", cookie: cookiePair },
+        socket: { remoteAddress: "192.168.43.55" },
+        body: { text: "进度" },
+      });
+      expect(csrfBlocked.status).toBe(403);
+
+      // Loopback-only /remote/config remains 403 for remote cookie sessions
+      const cfgBlocked = await invokeRoute(routes, "/remote/config", {
+        method: "POST",
+        headers: { host: "192.168.43.100:8952", origin: "http://192.168.43.100:8952", cookie: cookiePair },
+        socket: { remoteAddress: "192.168.43.55" },
+        body: { enabled: true },
+      });
+      expect(cfgBlocked.status).toBe(403);
+
+      // Mobile web companion status card hides raw AI prompt text (wb_mobile/worker.errand/UI 树) and uses plain Chinese
+      const html = renderMobileRemoteHtml("/api/workbench-v2");
+      const scriptMatch = /<script>([\s\S]*)<\/script>/.exec(html);
+      expect(scriptMatch).not.toBeNull();
+      const { runInNewContext } = await import("node:vm");
+      const makeNode = () => {
+        const node = {
+          value: "",
+          textContent: "",
+          className: "",
+          disabled: false,
+          children: [] as Array<{ textContent: string }>,
+          get firstChild() { return node.children[0] ?? null; },
+          onclick: null as (() => void) | null,
+          onchange: null as (() => void) | null,
+          appendChild(c: { textContent: string }) { node.children.push(c); },
+          removeChild(c: { textContent: string }) {
+            const idx = node.children.indexOf(c);
+            if (idx >= 0) node.children.splice(idx, 1);
+          },
+        };
+        return node;
+      };
+      const els: Record<string, ReturnType<typeof makeNode>> = {};
+      runInNewContext(scriptMatch![1], {
+        document: { getElementById: (id: string) => (els[id] ??= makeNode()), createElement: () => makeNode() },
+        localStorage: { getItem: () => "tok", setItem: () => {}, removeItem: () => {} },
+        fetch: () => Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            board: { questions: [] },
+            companionLinkState: { status: "connected", transport: "lan", deviceName: "NX789J" },
+            mobileDevice: {
+              online: true,
+              deviceName: "NX789J",
+              capabilities: ["mobile_search", "mobile_snapshot", "bg_act_batch"],
+            },
+            companionSummary:
+              "单步快查可直调 wb_mobile（如 mobile_search / mobile_snapshot），多步翻页请委派 worker.errand，避免原始 UI 树污染主控上下文。",
+          }),
+        }),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(els.compSummary.textContent).toContain("已连接手机：NX789J");
+      expect(els.compSummary.textContent).not.toContain("wb_mobile");
+      expect(els.compSummary.textContent).not.toContain("mobile_search");
+      expect(els.compSummary.textContent).not.toContain("worker.errand");
+      expect(els.compSummary.textContent).not.toContain("污染主控上下文");
+      const capTexts = els.compCaps.children.map((c) => c.textContent);
+      expect(capTexts).toContain("后台查 App");
+      expect(capTexts).toContain("画面读取");
+      expect(capTexts).not.toContain("mobile_search");
+    } finally {
       await kernel.dispose();
     }
   });

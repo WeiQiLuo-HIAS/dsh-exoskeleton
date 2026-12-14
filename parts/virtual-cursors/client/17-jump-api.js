@@ -1,4 +1,33 @@
-/* "Back to coordinator" jump: clear occluding surfaces, ask the host, switch session / raise the client window. */
+/* "Back to coordinator" jump & DSH 0.3.0+ SnapshotStore/uiWorkspace active-session reader. */
+function readSessionIdFromHost(s, uiWs) {
+  if (s && typeof s === "object") {
+    var direct = s.activeSessionId || s.currentSessionId || s.sessionId;
+    if (typeof direct === "string" && direct.trim()) return direct.trim();
+    try {
+      var snap = s.list && typeof s.list.getSnapshot === "function" ? s.list.getSnapshot() : null;
+      if (snap && typeof snap === "object") {
+        var snapSid = snap.activeSessionId || snap.currentSessionId || snap.sessionId;
+        if (typeof snapSid === "string" && snapSid.trim()) return snapSid.trim();
+        var byId = snap.byId && typeof snap.byId === "object" ? snap.byId : null;
+        if (byId) {
+          var keys = Object.keys(byId);
+          for (var i = 0; i < keys.length; i += 1) {
+            var row = byId[keys[i]];
+            if (row && row.retainedBy && Number(row.retainedBy.mainView) > 0) return String(row.id || keys[i]).trim();
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  if (uiWs && typeof uiWs === "object") {
+    try {
+      var nav = uiWs.navigation && typeof uiWs.navigation.getSnapshot === "function" ? uiWs.navigation.getSnapshot() : uiWs.navigation;
+      var wsSid = uiWs.activeSessionId || uiWs.currentSessionId || (nav && (nav.sessionId || nav.activeSessionId));
+      if (typeof wsSid === "string" && wsSid.trim()) return wsSid.trim();
+    } catch (e2) {}
+  }
+  return "";
+}
 function toggleAutoJumpCoordinator(force) {
   var next = typeof force === "boolean" ? force : !store.get().autoJumpCoordinator;
   saveAutoJump(next);
@@ -25,7 +54,7 @@ function clearTransientSurfaces() {
 /** Focus the native conversation input so the human can type immediately. */
 function focusCoordinatorInput() {
   if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
-  var selectors = ["textarea[data-dsh-conversation-input]", "[data-dsh-conversation-input]", "textarea", "[contenteditable=true]"];
+  var selectors = ["[data-composer-input]", "textarea[data-dsh-conversation-input]", "[data-dsh-conversation-input]", "textarea", "[contenteditable=true]"];
   for (var i = 0; i < selectors.length; i += 1) {
     var el = null;
     try { el = document.querySelector(selectors[i]); } catch (e) { el = null; }

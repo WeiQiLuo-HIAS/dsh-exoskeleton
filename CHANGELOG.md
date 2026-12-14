@@ -4,7 +4,53 @@
 
 ---
 
-## 未发布（主分支最新）
+## v0.4.0（2026-12-14）
+
+> 升级提示：本次更新涉及启动保护壳（`loader/*`、`package.json` 声明注入原生右侧栏）、多项核心零件及单文件外挂（`examples/parts/mobile-companion.mjs`、`examples/parts/desktop-cua-guard.mjs`）。升级后请重启一次 DSH，并同步全局 `~/.dsh/workbench-v2/parts/` 下的单文件外挂副本。
+
+### 🧱 DSH `0.3.0-rc.2` 全量适配与原生右侧边栏嵌入
+
+- **原生右侧边栏嵌入与老版本平滑降级（`package.json` + `parts/virtual-cursors/{client-overlay.js,client/27-native-sidebar.js}`）**：在新版 DSH 中通过条件注入 `sidebarRight` / `sidebarRightTabs` 直接住进官方右侧边栏标签页，左边照常聊天、右边同步展开计划、看板、资料库、多类型预览台与手机遥控；在老版本 DSH 中自动回退为原有右下角胶囊抽屉，零报错、零配置。
+- **修复 7 项 DSH `0.3.0-rc.2` 兼容断点**：
+  - **Cordis `ctx.root` 迁移（`loader/{host-config,host-bridge,index}.js`）**：统一改为 `ctx[Symbol.for("cordis.root")]` 与 `ctx.get(name)`，解决启动即抛 `cannot get property "root" without inject` 导致插件未激活的问题。
+  - **WebServer 路由匿名准入与桌面端前缀注入（`parts/overlay-drawer/bridge.ts` + `core/entry.ts`）**：为 `/api/workbench-v2/*` 显式声明 `auth: "anonymous"`（仍由工作台回环、Bearer、一次性扫码门票与 CSRF 护栏把关），同时订阅 `webserver/index-inject` 注入 `__DSH_WORKBENCH_V2_API__`。
+  - **角色物理工具封闭恢复与 doctor 运行态实检（`parts/role-confinement/index.ts` + `loader/host-bridge.js` + `scripts/doctor.mjs`）**：兼容移除 `tools.view()` 后的 `tools.getAll(scope)`（过滤保留名 `run_code`），纯 `deny` 策略直接调 `tools.restrict({ deny })`，`doctor` 焊点 3 升级为从 `/config.roleConfinementProbe` 核验宿主真实运行态。
+  - **外部模型多模态贴图、会话 `AbortSignal`、模型目录与历史读取修复（`parts/external-router/index.ts` + `loader/{host-config,web-handlers}.js`）**：补齐 `maxImageBytes` / `imageTargetBytes`；会话观测调用必传有效 `AbortSignal`；模型目录优先读 `modelController.catalog()`；历史读取优先异步 `await sessionObj.readEvents()`。
+- **修复 6 项行为漂移与 2 项向宿主做减法**：
+  - 兼容新版 `sessions.list`、`uiWorkspace`、`[data-composer-input]` 与 `[data-rightbar-col]`；纳管 `apply_patch`、`str_replace_editor`、`document_*` 与高权/CUA 工具权限边界，并把新版补丁写入同步纳入黑盒源码边界与写前真语法检查；`tools/pre-execute` 改用标准 `{ kind: "deny", reason }` 返回、`workspaceRegistry` 优先异步 `resolveByPath(cwd)`、`selectModel` 校验 `reasoningEffort` 支持。
+  - 检测到原生目录浏览器时自动退让 `19-dir-picker.js`；API Key / 兼容网关模型统一引导走 DSH 原生「设置 → 模型」，工作台 `external-router` 聚焦免 API Key 本地订阅制 ACP 客户端。
+
+### 📚 我的资料库（三类本地资料文件夹管理）
+
+- **三类本地资料统一挂载与按需整篇细读（`parts/knowledge-vault/{vault-registry,vault-docs,vault-route,index,tool}.ts` + `parts/virtual-cursors/client/36-b-vault-body.js`）**：
+  - 支持将本地文件夹按「能力资产卡」「思维知识库」「原典样板库」三类一键挂进工作台；启动时只向对话注入极薄的目录名片，平时几乎不占聊天记忆，遇到相关任务时由 AI 通过 `wb_vault` 按需整篇细读。
+  - 右侧边栏新增「📚 我的资料库」可视面板，支持按分类筛选、点击「浏览文件夹」直观添加、当场预览文档正文，以及一键启用、停用或移除。
+
+### 🖥️ 桌面自动操作礼貌让路（可拆卸单文件外挂）
+
+- **热插拔单文件外挂 `examples/parts/desktop-cua-guard.mjs` + 宿主事件转发（`loader/index.js` + `27-native-sidebar.js`）**：
+  - 对接 DSH `cua/operation-submit` 与 `cua-activity` 事件，默认开启「礼貌让路」模式——检测到人工动过鼠标或键盘立即暂停让路；提供 `wb_cua_guard` 工具、`/cua-guard` 接口与侧栏顶部三态切换按钮（礼貌让路 / 已暂停 / 离桌值守）。
+  - 严格保持外挂可拆卸，停用或删除后零残留，且绝不削弱 `execution-guard` 安全审批红线。
+
+### 🧱 分批存档、零轮询活性监测与多类型预览验收台
+
+- **多对象任务分批存档与断点续跑（`parts/blueprint-board/ticket-batches.ts` + `ticket-actions.ts` + `36-ticket-mini.js`）**：长任务支持拆分为小批次边干边落盘并记录每批产物文件，看板与工单详情直观显示「分批存档进度」，中途中断或改天重开可从下一批续跑。
+- **零轮询真实活性监测（`loader/index.js` + `core/session-activity.ts` + `parts/session-orchestrator/liveness-watch.ts`）**：订阅宿主 `agent/assistant-stream`（流式增量字节）与 `ctx.jobs.events`（后台作业输出/进度），准确区分正常忙碌与长时间静默；长时间无进展时温和提醒，支持保住已改文件原地「重拉工位」，绝不粗暴超时误杀慢任务。
+- **多类型预览验收台（`parts/blueprint-board/preview-gallery.ts` + `preview-route.ts` + `parts/virtual-cursors/client/35-a-preview-body.js`）**：将预览台从单一网页扩展为支持网页、图片集与文档逐页渲染图（翻页、缩略图、新窗口放大看原图）、Markdown 文档阅读与 CSV/JSON 结构化表格查看，支持版本左右对比与「提修改意见」直发对话。
+
+### 🤝 双端无线联动重构：双向 1 步弹窗配对 · 对称 6 位限时码 · 2 分钟免密扫码门票
+
+- **双向对称 1 步弹窗确认配对 + 对称 6 位限时配对码（`examples/parts/mobile-companion.mjs` + `37-companion-pair.js` + `37-d-companion-controls.js` + `60-overlay.js`）**：
+  - 电脑扫描发现未配对手机后可直接点击「请求连接（手机弹窗允许）」，或由手机发起连接在电脑右下角弹窗点「允许」完成双向绑定；同时支持双方互生 5 分钟有效、错 5 次作废的 6 位限时配对码备用，并统一收口 `companionLinkState` 单一在线真值。
+- **手机遥控网页 2 分钟一次性免密扫码门票与状态卡通俗化（`parts/remote-commander/{pair-ticket,auth,router,mobile-ui,mobile-ui-script}.ts`）**：
+  - 手机扫码自动签发 2 分钟一次性 `pairTicket`，访问后立即销毁并写入 `HttpOnly; SameSite=Lax` Cookie 免手输密钥，配合跨源 CSRF 防护；手机网页状态卡全面移除提示词原文，改为直观中文说明。
+- **独立伴侣账本 `mobile-companion.json` + 多实例防互抢 + 热点/中文 Windows 自适应发现**：设备配对记录独立原子持久化并与设置文件隔离，多实例按 `hubLanPort`/`hubOrigin` 防止后台互抢；增强中文 Windows GBK `arp -a`、热点默认网关、mDNS 与 UDP `:8954` 发现；`wb_mobile` 优先走标准 `POST /mcp` JSON-RPC 2.0 并保留兼容回退。
+- **测试审批主控先分诊与关系图中文命名统一（`parts/session-orchestrator/coordinator-ops.ts` + `core/remote-approval.ts` + `39-a-fleet-model.js` + `39-fleet-graph.js`）**：子代理触发敏感审批时先由总控分诊（只允许指导改安全方案或升级人工确认，物理禁止代人放行）；协作关系图补全中文默认副标并统一通俗中文名称。
+
+### 📖 零黑话活说明书、全端文案去浮夸味与开源脱敏知识库
+
+- **零黑话用户问答活说明书（`parts/client-bridge/plain-guide.ts` + `index.ts`）**：内置面向普通人的大白话问答指南，界面显著提示「不会用？直接在对话框里问 AI 就行」，AI 回答用法时一律说人话、不抛开发术语。
+- **开源脱敏工程知识库与能力资产卡**：随仓公开 [`docs/knowledge_base/`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md) 与 [`docs/assets/00_外骨骼与DSH能力资产卡.md`](docs/assets/00_外骨骼与DSH能力资产卡.md)，同步更新 [`docs/HOST-SEAMS.md`](docs/HOST-SEAMS.md)、[`docs/roadmap-v2.md`](docs/roadmap-v2.md)、中英文 README 与 [`docs/demo/index.html`](docs/demo/index.html)，全面清除 AI 浮夸措辞与本地隐私信息。
 
 ---
 
@@ -32,7 +78,7 @@
 - **手机随身大脑独立会话隔离 & 思考完成自动回传（`life-session` + `reply-tracker` + `mobile-companion`）**：
   - **独立随身生活会话隔离（`parts/remote-commander/life-session.ts` + `store.ts`）**：手机端 `contextMode: "life"` 或来自 `shellmind` 渠道的常规提问自动路由至专属干净目录 `mobile-life-workspace`（零工作台 `.workbench/` 污染、保留全局默认模型并支持 `sc.rename` 标题与最多 20 条会话映射复用），彻底避免日常对话混入电脑端工程主控或改写工程代码；`帮助 / 进度 / 暂停 / 继续 / 新建` 等明确工作台指令依然优先即时响应。
   - **回合完成捕获与「直出 / 拉取 / 主动推送」三路回传（`loader/host-config.js` + `parts/remote-commander/reply-tracker.ts` + `examples/parts/mobile-companion.mjs`）**：静态外壳新增 `getState` 与 `waitForReply`（按最新倒序提取最终助手 Markdown 回复并附带模型来源）；短思考（默认 10 秒内）直接随请求返回完整回答，长思考先返回等待提示并在后台分段监听完成，通过 `remote.reply` 事件主动向手机伴侣 `/companion/reply` 推送（瞬时失败自动重试），同时开放 `GET /api/workbench-v2/remote/replies`（含 `:8952` 局域网网关与反向中继）供按单号拉取；`/remote/mobile/artifact` 同步支持 `audioWavB64` / `mediaBase64` 音频回传。
-- **文档与在线演示页全面小白化改版 & 开源「外骨骼」生态展示**：重写中英文 [`README.md`](README.md) 与 [`README.en.md`](README.en.md)，首屏前 5 行直给在线体验网址并用大白话讲清用法，主正文零代码黑话、端口号与测试命令（所有目录结构、命令行安装、6 大原则、16 零件表与 `ACP / MCP / RoleToolGrant` 扩展指南收敛至底部 3 个折叠区）；同步重构 [`docs/demo/index.html`](docs/demo/index.html)「关于与安装」弹窗，集中展示 `dsh-exoskeleton`、`ShellMind（随身外骨骼）` 与 `ChemSmith（化学科研外挂）` 三合一开源外骨骼生态。
+- **文档与在线演示页全面小白化改版 & 开源联动展示**：重写中英文 [`README.md`](README.md) 与 [`README.en.md`](README.en.md)，首屏前 5 行直给在线体验网址并用大白话讲清用法，主正文零代码黑话、端口号与测试命令（所有目录结构、命令行安装、架构原则、16 零件表与 `ACP / MCP / RoleToolGrant` 扩展指南收敛至底部 3 个折叠区）；同步重构 [`docs/demo/index.html`](docs/demo/index.html)「关于与安装」弹窗，展示 `dsh-exoskeleton`、`ShellMind（随身外骨骼）` 与单文件领域外挂的联动方式。
 
 ---
 

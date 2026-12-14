@@ -21,7 +21,7 @@ function nextPanelZ(panels, curZTop) {
   return { panels: compressed.panels, z: Math.min(Z_PANEL_MAX, compressed.zTop + 1) };
 }
 function shortPanelTitle(spec) {
-  var map = { "prototype-preview": "沙盘", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "workbench.settings": "设置", "remote-commander": "远控", "client-bridge": "触手" };
+  var map = { "prototype-preview": "预览台", blueprint: "蓝图", "task-board": "看板", "activity-stream": "动态", "knowledge-vault": "资料库", "workbench.settings": "设置", "remote-commander": "远控", "client-bridge": "外接" };
   return (spec && map[spec.id]) || (spec && spec.title) || "";
 }
 function panelCursorColor(state, id) {
@@ -45,6 +45,12 @@ function dockTabCount(state, id) {
   if (id === "prototype-preview") {
     var vers = (state.previews && Array.isArray(state.previews.versions) && state.previews.versions.length) || 0;
     return vers > 0 ? String(vers) : "";
+  }
+  if (id === "knowledge-vault") {
+    var mounts = (state.vault && Array.isArray(state.vault.mounts)) ? state.vault.mounts : [];
+    var on = 0;
+    for (var k = 0; k < mounts.length; k += 1) if (mounts[k] && mounts[k].enabled) on += 1;
+    return on > 0 ? String(on) : "";
   }
   return "";
 }
@@ -72,6 +78,7 @@ function dockTabBar(state, currentId, dockedList) {
   }));
 }
 function dockPeekRail(state) {
+  if (typeof isNativeSidebarMounted === "function" && isNativeSidebarMounted()) return null;
   if (!state.dockCollapsed) return null;
   var docked = dockedPanelIds(state);
   if (!docked.length) return null;
@@ -99,6 +106,7 @@ function panelFrame(state, id, maxZ) {
   var panel = state.panels[id];
   if (!spec || !panel) return null;
   var isDocked = isPanelDocked(panel);
+  if (isDocked && typeof isNativeSidebarMounted === "function" && isNativeSidebarMounted()) return null;
   var dockedList = isDocked ? dockedPanelIds(state) : [];
   var hiddenInDock = isDockedHidden(state, id);
   var effRect = effectivePanelRect(state, id) || panel.rect;

@@ -32,7 +32,8 @@ var EVENT_ACTION_LABELS = {
   "ticket.completed": "结单", "ticket.reworked": "返工", "ticket.intervene": "插话", "qa.reviewed": "验收",
   "plan.drafted": "草稿", "blueprint.updated": "蓝图", "preview.updated": "沙盘", "preview.approved": "定稿",
   "question.opened": "待裁决", "question.resolved": "已裁决", "worktree.merged": "合入", "worktree.conflict": "冲突",
-  "agent.sync": "同步", "mobile.updated": "移动伴侣", "dropin.changed": "热零件", "remote.updated": "远控"
+  "agent.sync": "同步", "mobile.updated": "移动伴侣", "dropin.changed": "热零件", "remote.updated": "远控", "vault.changed": "我的资料库",
+  "ticket.batch_saved": "分批存档", "worker.silent_stall": "进度提醒"
 };
 function humanizeEventText(ev) {
   if (!ev) return "系统事件";
@@ -85,6 +86,7 @@ function renderTicketCard(state, t) {
     h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } },
       typeof offpeakUrgentBtn === "function" ? offpeakUrgentBtn(state, t) : null,
       t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
+      t.batchProgress && t.batchProgress.total > 0 ? h("span", { className: "wb-chip", title: "分批存档进度" }, "📦 " + t.batchProgress.done + "/" + t.batchProgress.total) : null,
       Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
       t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null)),
   t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub wb-ticket-title" }, t.title) : null,
@@ -203,7 +205,7 @@ function pluginPanelBody(id) {
     return h("iframe", { srcDoc: view.html, title: (spec && spec.title) || id, className: "wb-preview-frame wb-plugin-frame", "data-plugin-srcdoc": id, sandbox: "allow-scripts" });
   }
   if (view && typeof view.text === "string" && view.text.trim()) return h("pre", { className: "wb-mini-pre", "data-plugin-text": id }, view.text);
-  return h("p", { className: "wb-muted" }, "该外来面板尚未提供前端渲染器，但事件与状态已接入。");
+  return h("p", { className: "wb-muted" }, "该扩展功能暂未提供页面画面，但已在后台正常运行。");
 }
 
 function panelBody(id, state, panelRect) {
@@ -213,6 +215,7 @@ function panelBody(id, state, panelRect) {
   if (id === "activity-stream") return eventsBody(state, panelRect);
   if (id === "client-bridge") return clientBridgeBody(state, false);
   if (id === "remote-commander") return remoteCommanderBody(state, false);
+  if (id === "knowledge-vault") return typeof vaultBody === "function" ? vaultBody(state) : null;
   if (id === SETTINGS_PANEL.id) return settingsBody(state);
   return pluginPanelBody(id);
 }

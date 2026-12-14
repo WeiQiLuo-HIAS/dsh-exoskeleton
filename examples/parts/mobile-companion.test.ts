@@ -9,7 +9,16 @@ import { createKernel } from "../../core/kernel.ts";
 import { blueprintBoardPart } from "../../parts/blueprint-board/index.ts";
 import { remoteCommanderPart } from "../../parts/remote-commander/index.ts";
 import { createDialogueRouteHandler } from "../../parts/session-orchestrator/dialogue-route.ts";
-import mobileCompanionRaw from "./mobile-companion.mjs";
+import mobileCompanionRaw, {
+  buildMdnsBrowsePacket,
+  classifyEndpointSlot,
+  createCompanionStore,
+  isFakeIp19818,
+  isVirtualNicName,
+  parseArpNeighbors,
+  parseMdnsServiceRecords,
+  parseWindowsNetRouteGateways,
+} from "./mobile-companion.mjs";
 
 const mobileCompanionPart: PartDefinition = {
   id: mobileCompanionRaw.id,
@@ -253,16 +262,30 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       virtualDisplayReady: true,
     });
 
-    const persisted = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
-    expect(persisted.companionHost).toBe(phone.host);
-    expect(persisted.token).toBe(token);
-    expect(existsSync(join(homeDir, "remote-commander.json"))).toBe(true);
+    const remoteDisk = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+    expect(remoteDisk.companionHost).toBeUndefined();
+    expect(remoteDisk.token).toBe(token);
+    expect(existsSync(join(homeDir, "mobile-companion.json"))).toBe(true);
+    const ledger = JSON.parse(readFileSync(join(homeDir, "mobile-companion.json"), "utf8")) as {
+      version: number;
+      activeDeviceId: string;
+      devices: Record<string, { deviceId: string; deviceName: string; paired: boolean; endpoints: { usb: string; lan: string[]; hotspot: string; tailscale: string } }>;
+    };
+    expect(ledger.version).toBe(1);
+    expect(ledger.activeDeviceId).toBe("mock-phone-01");
+    expect(ledger.devices["mock-phone-01"]).toMatchObject({
+      deviceId: "mock-phone-01",
+      deviceName: "ShellMind Test Phone",
+      paired: true,
+    });
+    expect(ledger.devices["mock-phone-01"].endpoints.usb).toBe(phone.host);
 
-    const state = contrib?.() as { mobileDevice: { online: boolean }; outbound: { active: boolean } };
+    const state = contrib?.() as { mobileDevice: { online: boolean }; outbound: { active: boolean }; companionLinkState: { status: string; transport: string } };
     expect(state.mobileDevice.online).toBe(true);
     expect(state.outbound.active).toBe(true);
+    expect(state.companionLinkState).toMatchObject({ status: "connected", transport: "usb" });
 
-    // Stage 1 discover finds known persisted companionHost automatically
+    // Stage 1 discover finds known paired phone automatically without 403
     phone.setPairingCode("");
     const discRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/discover`, {
       method: "POST",
@@ -270,8 +293,8 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       body: JSON.stringify({}),
     });
     expect(discRes.status).toBe(200);
-    const discJson = (await discRes.json()) as { ok: boolean; found: string; stage: string };
-    expect(discJson).toMatchObject({ ok: true, found: phone.host, stage: "known" });
+    const discJson = (await discRes.json()) as { ok: boolean; found: string; stage: string; autoConnected: boolean };
+    expect(discJson).toMatchObject({ ok: true, found: phone.host, stage: "known", autoConnected: true });
   });
 
   it("executes wb_mobile directly via POST /companion/exec and converts screenshotJpegB64 to images", async () => {
@@ -448,7 +471,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({ deviceId: "fallback-8952", waitMs: 3000 }),
     });
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => (contrib?.() as { companionLinkState?: { status?: string; transport?: string } })?.companionLinkState?.transport === "relay", 2000);
 
     const toolPromise = kernel.handleTool(
       "wb_mobile",
@@ -831,11 +854,11 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     });
   });
 
-  it("returns phoneHost, enriched devices, and pairError on POST /remote/mobile/discover when phone rejects empty pairingCode", async () => {
+  it("lists unpaired phones on POST /remote/mobile/discover without brute-forcing /companion/pair (zero 403) and surfaces pairError only when explicit wrong pairingCode is given", async () => {
     const ws = makeTemp("wb-mob-disc-");
     const homeDir = makeTemp("wb-mob-disc-home-");
     const token = "tok_test_discover_err";
-    const phone = await startMockPhoneCompanion(token, { pairingCode: "9527" });
+    const phone = await startMockPhoneCompanion(token, { pairingCode: "9527", paired: false });
 
     writeFileSync(
       join(homeDir, "remote-commander.json"),
@@ -864,21 +887,33 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       phoneHost: string;
       stage: string;
       pairError?: string;
+      autoConnected: boolean;
       message: string;
-      devices: Array<{ host: string; name: string }>;
+      devices: Array<{ host: string; name: string; paired: boolean; requiresApproval: boolean }>;
       candidates: string[];
     };
+    expect(phone.pairedCalls).toHaveLength(0); // Never brute-force /companion/pair without code!
     expect(discJson).toMatchObject({
       ok: true,
       found: phone.host,
       phoneHost: phone.host,
       stage: "known",
+      autoConnected: false,
       candidates: [phone.host],
-      devices: [{ host: phone.host, name: "ShellMind Test Phone" }],
+      devices: [{ host: phone.host, name: "ShellMind Test Phone", paired: false, requiresApproval: true }],
     });
-    expect(discJson.pairError).toContain("配对码");
-    expect(discJson.message).toContain(phone.host);
-    expect(discJson.message).toContain("配对码");
+    expect(discJson.pairError).toBeUndefined();
+    expect(discJson.message).toContain("请求连接");
+
+    // Explicit wrong pairingCode still surfaces clear pairError
+    const discWithBadCode = await fetch(`http://127.0.0.1:${state.lanPort}/api/workbench-v2/remote/mobile/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ pairingCode: "0000" }),
+    });
+    expect(discWithBadCode.status).toBe(200);
+    const badJson = (await discWithBadCode.json()) as { pairError?: string };
+    expect(badJson.pairError).toContain("配对码");
   });
 
   it("ingests /companion/manifest into device.manifest & companionSummary, and passes includeScreenshot: true when registerPreview: true", async () => {
@@ -1331,11 +1366,13 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     const chassis = kernel.getChassis();
     chassis.on("remote.progress", (ev) => progressEvents.push(ev as Record<string, unknown>));
 
-    // Verify companion.brain & worker.errand roles
+    // Verify companion.brain & worker.errand roles (worker.errand inherits host default model instead of hardcoded fictional model)
     const brainRole = chassis.getRoles().find((r) => r.id === "companion.brain");
     expect(brainRole).toMatchObject({ id: "companion.brain", category: "chat", name: "随身主脑", icon: "📱", color: "#a855f7", skipQa: true });
+    expect(brainRole?.promptInjection).toContain("resumeAfterHandoff");
+    expect(brainRole?.promptInjection).toContain("重抓最新页面快照");
     const errandRole = chassis.getRoles().find((r) => r.id === "worker.errand");
-    expect(errandRole?.runtime.model).toEqual({ provider: "external-agy", model: "gemini-4-hydrogen-high" });
+    expect(errandRole?.runtime.model).toBeUndefined();
 
     // 1. Offline phone returns phone_offline cleanly
     const offRes = (await kernel.handleTool(
@@ -1345,7 +1382,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     )) as { ok: boolean; failureKind?: string };
     expect(offRes).toMatchObject({ ok: false, failureKind: "phone_offline" });
 
-    // 2. Pair phone -> delegate_errand spawns Hydrogen first, falls back to deepseek-flash on 429, auto-closes app, deletes ephemeral sessions, pushes progress
+    // 2. Pair phone -> delegate_errand inherits host model first, falls back to deepseek-flash on 429, auto-closes app, deletes ephemeral sessions, pushes progress
     const routes = chassis.getRoutes?.() ?? [];
     const pairRoute = routes.find((r) => r.suffix === "/remote/mobile/pair")!;
     const pairRec = { statusCode: 200, headers: {} as Record<string, string>, body: "", setHeader(k: string, v: string) { this.headers[k] = v; }, end(b?: string) { this.body = b || ""; } };
@@ -1363,11 +1400,11 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     )) as { ok: boolean; summary?: string; modelUsed?: string };
     expect(okRes).toMatchObject({ ok: true, modelUsed: "deepseek-flash" });
     expect(okRes.summary).toContain("¥128");
-    expect(spawned[0].model).toEqual({ provider: "external-agy", model: "gemini-4-hydrogen-high" });
+    expect(spawned[0].model).toBeUndefined();
     expect(spawned[1].model).toEqual({ provider: "deepseek-account", model: "deepseek-flash" });
     expect(deleted).toEqual(["errand-1", "errand-2"]);
     expect(progressEvents.some((e) => e.op === "bg_open" && e.backgroundAppActive === true && e.appName === "小红书")).toBe(true);
-    expect(progressEvents.some((e) => e.op === "bg_close" && e.backgroundAppActive === false)).toBe(true);
+    expect(progressEvents.some((e) => (e.op === "mobile_close" || e.op === "bg_close") && e.backgroundAppActive === false)).toBe(true);
     await waitFor(() => progressPosts.length >= 2, 2000);
     expect(progressPosts.some((p) => p.appName === "小红书" && p.backgroundAppActive === true)).toBe(true);
   });
@@ -1476,7 +1513,7 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     const events = kernel.getChassis().timeline.readAll();
     expect(events.some((e) => e.topic === "mobile" && e.summary.includes("超时"))).toBe(true);
 
-    // 7. Pair with live phone persists companionDeviceId & companionDeviceName, and closing phone logs humanized :8953 failure
+    // 7. Pair with live phone persists deviceId & deviceName into independent mobile-companion.json (never polluting remote-commander.json)
     const livePhone = await startMockPhoneCompanion(token, { paired: true });
     const pairOk = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
       method: "POST",
@@ -1484,9 +1521,19 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
       body: JSON.stringify({ phoneHost: livePhone.host }),
     });
     expect(pairOk.status).toBe(200);
-    const persisted = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
-    expect(persisted.companionDeviceId).toBe("mock-phone-01");
-    expect(persisted.companionDeviceName).toBe("ShellMind Test Phone");
+    const ledger = JSON.parse(readFileSync(join(homeDir, "mobile-companion.json"), "utf8")) as {
+      activeDeviceId: string;
+      devices: Record<string, { deviceId: string; deviceName: string; paired: boolean }>;
+    };
+    expect(ledger.activeDeviceId).toBe("mock-phone-01");
+    expect(ledger.devices["mock-phone-01"]).toMatchObject({
+      deviceId: "mock-phone-01",
+      deviceName: "ShellMind Test Phone",
+      paired: true,
+    });
+    const rcDisk = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+    expect(rcDisk.companionDeviceId).toBeUndefined();
+    expect(rcDisk.companionDeviceName).toBeUndefined();
 
     await livePhone.close();
     await expect(
@@ -1494,5 +1541,854 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     ).rejects.toThrow(/ShellMind/);
     const eventsAfterDirectFail = kernel.getChassis().timeline.readAll();
     expect(eventsAfterDirectFail.some((e) => e.topic === "mobile" && e.summary.includes("直连执行 bg_open 失败"))).toBe(true);
+  });
+
+  it("prefers standard POST /mcp with op mapping & image->preview registration, falls back on 404, resets guardState:normal, supports dict manifest/displayName/app, atomic wakeCoordinator artifact + idempotencyKey, and :8952 /api/workbench-v2/dialogue compat", async () => {
+    const ws1 = makeTemp("wb-mob-mcp-ws1-");
+    const ws2 = makeTemp("wb-mob-mcp-ws2-");
+    const homeDir = makeTemp("wb-mob-mcp-home-");
+    const token = "tok_test_mcp_b1";
+    const sampleB64 = Buffer.from("fake-jpeg-bytes", "utf8").toString("base64");
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    // Mock ShellMind phone server supporting POST /mcp + dict ops + displayName/app manifest + guardState transitions
+    let mcpEnabled = true;
+    let nextGuardState = "normal";
+    const mcpToolCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+    const legacyExecCalls: Array<Record<string, unknown>> = [];
+
+    const phoneSrv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const u = req.url || "/";
+        if (u === "/companion/ping") {
+          res.end(JSON.stringify({
+            ok: true,
+            service: "mobile-companion",
+            contractVersion: 2,
+            paired: true,
+            guardState: nextGuardState,
+            manifest: {
+              name: "ShellMind MCP Phone",
+              mcpPath: "/mcp",
+              ops: {
+                mobile_search: { summary: "搜索" },
+                mobile_open: { summary: "打开" },
+                mobile_snapshot: { summary: "快照" },
+                mobile_act: { summary: "操作" },
+              },
+              savedRecipes: [{ id: "rec-1", displayName: "携程查机票" }],
+              recentApps: [{ app: "小红书", packageName: "com.xingin.xhs" }],
+            },
+          }));
+          return;
+        }
+        if (u === "/companion/pair") {
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (u === "/mcp") {
+          if (!mcpEnabled) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ ok: false, error: "not found" }));
+            return;
+          }
+          const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            id: string | number;
+            params: { name: string; arguments: Record<string, unknown> };
+          };
+          mcpToolCalls.push(rpc.params);
+          const payload = {
+            ok: true,
+            guardState: nextGuardState,
+            packageName: "com.xingin.xhs",
+            appName: "小红书",
+            ...(nextGuardState !== "normal" ? { reason: "需要完成登录验证" } : { note: "mcp-ok" }),
+          };
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [
+                { type: "text", text: JSON.stringify(payload) },
+                ...(rpc.params.name === "mobile_snapshot" ? [{ type: "image", data: sampleB64, mimeType: "image/jpeg" }] : []),
+              ],
+            },
+          }));
+          return;
+        }
+        if (u === "/companion/exec") {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          legacyExecCalls.push(body);
+          res.end(JSON.stringify({ ok: true, actionId: body.actionId, guardState: nextGuardState, text: "legacy-ok" }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => phoneSrv.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => phoneSrv.close(() => r())));
+    const phonePort = (phoneSrv.address() as { port: number }).port;
+
+    const dialogueHitsWs2: Array<Record<string, unknown>> = [];
+
+    const kernel1 = await createKernel({
+      workspaceDir: ws1,
+      homeDir,
+      parts: [blueprintBoardPart, remoteCommanderPart, mobileCompanionPart],
+      config: { enabled: true, lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel1.dispose());
+
+    const kernel2 = await createKernel({
+      workspaceDir: ws2,
+      homeDir,
+      parts: [blueprintBoardPart, remoteCommanderPart, mobileCompanionPart],
+      config: { enabled: true, lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel2.dispose());
+
+    // Register a mock /dialogue route on ws2 to verify atomic wakeCoordinator hits ws2 specifically
+    kernel2.getChassis().registerRoute?.("/dialogue", async ({ req, res }) => {
+      const body = (req as { body?: Record<string, unknown> }).body ?? {};
+      dialogueHitsWs2.push(body);
+      (res as { statusCode?: number; setHeader?: (k: string, v: string) => void; end?: (s: string) => void }).statusCode = 200;
+      (res as { setHeader?: (k: string, v: string) => void }).setHeader?.("content-type", "application/json");
+      (res as { end?: (s: string) => void }).end?.(JSON.stringify({ ok: true, target: body.target, sessionId: "coord-ws2-1", delivered: true }));
+    });
+
+    const contrib1 = kernel1.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib1?.() as { lanPort: number }).lanPort;
+
+    // 1. Pair and verify dict ops + displayName + app manifest ingestion
+    const pairRes = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: `127.0.0.1:${phonePort}` }),
+    });
+    expect(pairRes.status).toBe(200);
+    const state1 = contrib1?.() as { mobileDevice: { manifest: { ops: string[]; savedRecipes: Array<{ displayName?: string }>; recentApps: Array<{ app?: string }> }; guardState: string }; companionSummary: string };
+    expect(state1.mobileDevice.manifest.ops).toEqual(["mobile_search", "mobile_open", "mobile_snapshot", "mobile_act"]);
+    expect(state1.mobileDevice.manifest.savedRecipes[0].displayName).toBe("携程查机票");
+    expect(state1.mobileDevice.manifest.recentApps[0].app).toBe("小红书");
+    expect(state1.companionSummary).toContain("携程查机票");
+    expect(state1.companionSummary).toContain("小红书");
+
+    // 2. Standard POST /mcp preferred + op alignment + native image/jpeg -> registerPreview
+    const snapRes = (await kernel1.handleTool(
+      "wb_mobile",
+      { op: "bg_snapshot", registerPreview: true, previewLabel: "MCP截图" },
+      { role: "coordinator" },
+    )) as { ok: boolean; transport: string; images?: Array<{ mimeType: string; base64: string }>; preview?: { previewRegistered: boolean } };
+    expect(snapRes.ok).toBe(true);
+    expect(snapRes.transport).toBe("outbound-mcp");
+    expect(mcpToolCalls[0].name).toBe("mobile_snapshot");
+    expect(snapRes.images?.[0]).toEqual({ mimeType: "image/jpeg", base64: sampleB64 });
+    expect(snapRes.preview?.previewRegistered).toBe(true);
+
+    // Check remaining op mappings
+    for (const [legacyOp, expectedMcp] of [
+      ["bg_search", "mobile_search"],
+      ["bg_open", "mobile_open"],
+      ["bg_action", "mobile_act"],
+      ["bg_act_batch", "mobile_act"],
+      ["bg_catalog", "mobile_catalog"],
+      ["bg_recipe", "mobile_recipe"],
+      ["bg_close", "mobile_close"],
+    ]) {
+      await kernel1.handleTool("wb_mobile", { op: legacyOp }, { role: "coordinator" });
+      expect(mcpToolCalls.at(-1)?.name).toBe(expectedMcp);
+    }
+
+    // 3. guardState captcha_or_login -> handoffTarget object + string handoffPackage, then resets back to normal cleanly
+    nextGuardState = "captcha_or_login";
+    const hRes = (await kernel1.handleTool("wb_mobile", { op: "bg_handoff_human", packageName: "com.xingin.xhs", app: "小红书" }, { role: "coordinator" })) as {
+      guardState: string;
+      handoffTarget?: { packageName: string; appName: string; guardState: string; reason: string };
+      handoffPackage?: string;
+    };
+    expect(mcpToolCalls.at(-1)?.name).toBe("mobile_handoff");
+    expect(hRes.guardState).toBe("captcha_or_login");
+    expect(hRes.handoffTarget).toMatchObject({ packageName: "com.xingin.xhs", appName: "小红书", guardState: "captcha_or_login" });
+    expect(hRes.handoffPackage).toBe("com.xingin.xhs");
+    expect((contrib1?.() as { mobileDevice: { guardState: string } }).mobileDevice.guardState).toBe("captcha_or_login");
+
+    nextGuardState = "normal";
+    await kernel1.handleTool("wb_mobile", { op: "mobile_snapshot" }, { role: "coordinator" });
+    expect((contrib1?.() as { mobileDevice: { guardState: string } }).mobileDevice.guardState).toBe("normal");
+
+    // 4. Automatic smooth fallback to /companion/exec when /mcp returns 404
+    mcpEnabled = false;
+    const fbRes = (await kernel1.handleTool("wb_mobile", { op: "bg_open", app: "淘宝" }, { role: "coordinator" })) as { ok: boolean; transport: string };
+    expect(fbRes).toMatchObject({ ok: true, transport: "outbound-8953" });
+    expect(legacyExecCalls).toHaveLength(1);
+
+    // 5. POST /remote/mobile/artifact routes by explicit body.workspaceDir, atomically wakes @coordinator, and deduplicates by idempotencyKey
+    const art1 = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/artifact`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        workspaceDir: ws2,
+        imageJpegB64: sampleB64,
+        label: "手绘草图",
+        wakeCoordinator: true,
+        wakeText: "按这张草图调整布局",
+        idempotencyKey: "art-idem-99",
+      }),
+    });
+    expect(art1.status).toBe(200);
+    const art1Json = (await art1.json()) as { ok: boolean; workspaceDir: string; coordinatorWoken: boolean; coordinatorSessionId?: string; assetId: string; duplicate?: boolean };
+    expect(art1Json).toMatchObject({ ok: true, workspaceDir: ws2, coordinatorWoken: true, coordinatorSessionId: "coord-ws2-1" });
+    expect(art1Json.duplicate).toBeUndefined();
+    expect(dialogueHitsWs2).toHaveLength(1);
+    expect(String(dialogueHitsWs2[0].message)).toContain("按这张草图调整布局");
+    expect(String(dialogueHitsWs2[0].actor)).toBe("human:mobile");
+
+    // Duplicate idempotencyKey returns cached result without re-waking coordinator
+    const art2 = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile/artifact`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        workspaceDir: ws2,
+        imageJpegB64: sampleB64,
+        label: "手绘草图",
+        wakeCoordinator: true,
+        wakeText: "按这张草图调整布局",
+        idempotencyKey: "art-idem-99",
+      }),
+    });
+    const art2Json = (await art2.json()) as { ok: boolean; assetId: string; duplicate?: boolean };
+    expect(art2Json).toMatchObject({ ok: true, assetId: art1Json.assetId, duplicate: true });
+    expect(dialogueHitsWs2).toHaveLength(1);
+
+    // 6. :8952 transparent compat forwarding /api/workbench-v2/dialogue -> /api/workbench-v2/remote/dialogue (no 404)
+    const compatDlg = await fetch(`http://127.0.0.1:${lanPort}/api/workbench-v2/dialogue?workspaceDir=${encodeURIComponent(ws2)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ target: "@coordinator", message: "旧端兼容消息", actor: "shellmind" }),
+    });
+    expect(compatDlg.status).toBe(200);
+    const compatJson = (await compatDlg.json()) as { ok: boolean; sessionId?: string };
+    expect(compatJson).toMatchObject({ ok: true, sessionId: "coord-ws2-1" });
+    expect(dialogueHitsWs2).toHaveLength(2);
+  });
+
+  it("migrates legacy companion fields once into mobile-companion.json, survives RemoteConfigStore rewrites, isolates USB/LAN/Hotspot/Tailscale slots, and invalidates dead endpoints while keeping identity", async () => {
+    const homeDir = makeTemp("wb-mob-ledger-home-");
+    const { RemoteConfigStore } = await import("../../parts/remote-commander/store.ts");
+    const token = "tok_ledger_migration_01";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({
+        version: 1,
+        enabled: false,
+        token,
+        companionHost: "192.168.43.1:8953",
+        companionDeviceId: "dev-mig-01",
+        companionDeviceName: "My Android Phone",
+      }),
+      "utf8",
+    );
+
+    const cfgReader = {
+      snapshot: () => {
+        const disk = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+        return {
+          companionPort: 8953,
+          legacyCompanionHost: typeof disk.companionHost === "string" ? disk.companionHost : "",
+          legacyDeviceId: typeof disk.companionDeviceId === "string" ? disk.companionDeviceId : "",
+          legacyDeviceName: typeof disk.companionDeviceName === "string" ? disk.companionDeviceName : "",
+        };
+      },
+    };
+
+    const ledgerStore = createCompanionStore(homeDir, cfgReader);
+    const migrated = ledgerStore.getActiveDevice()!;
+    expect(migrated).toMatchObject({
+      deviceId: "dev-mig-01",
+      deviceName: "My Android Phone",
+      paired: true,
+    });
+    expect(migrated.endpoints.hotspot).toBe("192.168.43.1:8953");
+    expect(existsSync(join(homeDir, "mobile-companion.json"))).toBe(true);
+
+    // Add USB, LAN, and Tailscale endpoints — slots never overwrite each other
+    ledgerStore.upsertDevice({ deviceId: "dev-mig-01", endpoint: "127.0.0.1:18953", transportHint: "usb" });
+    ledgerStore.upsertDevice({ deviceId: "dev-mig-01", endpoint: "192.168.1.55:8953", transportHint: "lan" });
+    ledgerStore.upsertDevice({ deviceId: "dev-mig-01", endpoint: "100.88.2.9:8953", transportHint: "tailscale" });
+    const full = ledgerStore.getDevice("dev-mig-01")!;
+    expect(full.endpoints).toEqual({
+      usb: "127.0.0.1:18953",
+      lan: ["192.168.1.55:8953"],
+      hotspot: "192.168.43.1:8953",
+      tailscale: "100.88.2.9:8953",
+    });
+
+    // RemoteConfigStore.updateConfig rewrites remote-commander.json completely (stripping legacy keys) -> mobile-companion.json stays intact
+    const rcStore = new RemoteConfigStore(homeDir);
+    rcStore.updateConfig({ enabled: true });
+    const rcDisk = JSON.parse(readFileSync(join(homeDir, "remote-commander.json"), "utf8")) as Record<string, unknown>;
+    expect(rcDisk.companionHost).toBeUndefined();
+    const afterRewrite = createCompanionStore(homeDir, cfgReader).getDevice("dev-mig-01")!;
+    expect(afterRewrite.paired).toBe(true);
+    expect(afterRewrite.endpoints.hotspot).toBe("192.168.43.1:8953");
+    expect(afterRewrite.endpoints.usb).toBe("127.0.0.1:18953");
+
+    // Dead temporary endpoint is invalidated while paired identity & remaining slots survive
+    ledgerStore.invalidateEndpoint("dev-mig-01", "192.168.1.55:8953");
+    const afterInvalid = ledgerStore.getDevice("dev-mig-01")!;
+    expect(afterInvalid.paired).toBe(true);
+    expect(afterInvalid.deviceId).toBe("dev-mig-01");
+    expect(afterInvalid.endpoints.lan).toEqual([]);
+    expect(afterInvalid.endpoints.hotspot).toBe("192.168.43.1:8953");
+    expect(classifyEndpointSlot("100.100.1.2:8953")).toBe("tailscale");
+  });
+
+  it("opens companion LAN gateway & UDP responder by default even when remote-commander.json has enabled: false", async () => {
+    const ws = makeTemp("wb-mob-default-open-ws-");
+    const homeDir = makeTemp("wb-mob-default-open-home-");
+    const token = "tok_default_open_8952";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: false, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const slice = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanListening: boolean;
+      lanPort: number;
+      companionLinkState: { status: string };
+    };
+    expect(slice.lanListening).toBe(true);
+    expect(slice.lanPort).toBeGreaterThan(0);
+    expect(slice.companionLinkState.status).toBe("unpaired");
+
+    const pingRes = await fetch(`http://127.0.0.1:${slice.lanPort}/api/workbench-v2/remote/ping`);
+    expect(pingRes.status).toBe(200);
+    expect(await pingRes.json()).toMatchObject({ ok: true, lanListening: true, lanPort: slice.lanPort });
+  });
+
+  it("supports bidirectional 1-tap approval (Direction A & Direction B one-time consume + rate/queue guard) and symmetric 6-digit timed code with 5-attempt circuit breaker", async () => {
+    const ws = makeTemp("wb-mob-bidir-ws-");
+    const homeDir = makeTemp("wb-mob-bidir-home-");
+    const token = "tok_bidir_pair_2026";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: false, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    // Mock phone supporting Direction A (/companion/pair/request & /companion/pair/status)
+    let dirAMode: "approve" | "404" = "approve";
+    let dirAPolls = 0;
+    const dirAReceived: Array<Record<string, unknown>> = [];
+    const mockPhone = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      const u = new URL(req.url || "/", "http://127.0.0.1");
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      if (u.pathname === "/companion/ping") {
+        res.end(JSON.stringify({ ok: true, service: "shellmind-mobile", contractVersion: 2, deviceId: "dirA-phone-01", deviceName: "ShellMind 随身外骨骼", paired: dirAPolls >= 1 }));
+        return;
+      }
+      if (u.pathname === "/companion/pair/request") {
+        if (dirAMode === "404") {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ ok: false, error: "not found" }));
+          return;
+        }
+        dirAReceived.push(body);
+        res.end(JSON.stringify({ ok: true, status: "pending", deviceId: "dirA-phone-01", deviceName: "ShellMind 随身外骨骼" }));
+        return;
+      }
+      if (u.pathname === "/companion/pair/status") {
+        dirAPolls += 1;
+        res.end(JSON.stringify({ ok: true, status: "approved", deviceId: "dirA-phone-01", deviceName: "ShellMind 随身外骨骼" }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false }));
+    });
+    await new Promise<void>((r) => mockPhone.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise<void>((r) => mockPhone.close(() => r())));
+    const phonePort = (mockPhone.address() as { port: number }).port;
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableOutboundLoop: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const contrib = kernel.getChassis().getStateContributions?.().mobileCompanion;
+    const lanPort = (contrib?.() as { lanPort: number }).lanPort;
+    const base = `http://127.0.0.1:${lanPort}/api/workbench-v2/remote/mobile`;
+    const pairEvents: Array<Record<string, unknown>> = [];
+    kernel.getChassis().on("mobile.pair_request", (ev) => pairEvents.push(ev as Record<string, unknown>));
+
+    // --- Direction A: 404 fallback hint ---
+    dirAMode = "404";
+    const oldRes = await fetch(`${base}/pair/initiate`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: `127.0.0.1:${phonePort}` }),
+    });
+    expect(oldRes.status).toBe(200);
+    expect(await oldRes.json()).toMatchObject({ ok: false, fallbackToCode: true });
+
+    // --- Direction A: 1-tap approval succeeds & persists to mobile-companion.json ---
+    dirAMode = "approve";
+    const initRes = await fetch(`${base}/pair/initiate`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost: `127.0.0.1:${phonePort}`, deviceName: "ShellMind 随身外骨骼" }),
+    });
+    expect(initRes.status).toBe(200);
+    const initJson = (await initRes.json()) as { ok: boolean; requestId: string; verifyCode: string };
+    expect(initJson.ok).toBe(true);
+    expect(initJson.verifyCode).toMatch(/^\d{4}$/);
+    expect(dirAReceived[0]).toMatchObject({
+      requestId: initJson.requestId,
+      verifyCode: initJson.verifyCode,
+      hubToken: token,
+      lanPort,
+    });
+
+    await waitFor(() => {
+      const s = contrib?.() as { companionLinkState?: { status: string; deviceId: string } };
+      return s?.companionLinkState?.status === "connected" && s.companionLinkState.deviceId === "dirA-phone-01";
+    }, 4000);
+    const ledgerAfterA = JSON.parse(readFileSync(join(homeDir, "mobile-companion.json"), "utf8")) as {
+      devices: Record<string, { paired: boolean }>;
+    };
+    expect(ledgerAfterA.devices["dirA-phone-01"]?.paired).toBe(true);
+
+    // --- Direction B: Phone initiates -> PC pending -> decide allow -> ONE-TIME credential read ---
+    const reqIdB = "req-dirB-001";
+    const bReq = await fetch(`${base}/pair/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: reqIdB,
+        deviceId: "dirB-phone-02",
+        deviceName: "Pocket Exo",
+        verifyCode: "4829",
+        companionPort: 8953,
+        companionUrls: ["192.168.43.1:8953"],
+      }),
+    });
+    expect(bReq.status).toBe(200);
+    expect(pairEvents.some((e) => e.requestId === reqIdB && e.verifyCode === "4829")).toBe(true);
+
+    const bPend = await fetch(`${base}/pair/status?requestId=${reqIdB}`);
+    expect(bPend.status).toBe(200);
+    expect(await bPend.json()).toMatchObject({ ok: true, status: "pending", verifyCode: "4829" });
+
+    // Non-loopback /pair/decide is strictly forbidden
+    const routes = kernel.getChassis().getRoutes?.() ?? [];
+    const decideRoute = routes.find((r) => r.suffix === "/remote/mobile/pair/decide")!;
+    const spoofDecide = { statusCode: 0, body: "", setHeader() {}, end(b?: string) { this.body = b || ""; } };
+    await decideRoute.handler({
+      req: { method: "POST", headers: { host: "192.168.1.5:8952", authorization: `Bearer ${token}` }, socket: { remoteAddress: "192.168.1.99" }, body: { requestId: reqIdB, decision: "approved" } },
+      res: spoofDecide,
+      url: new URL("http://192.168.1.5:8952/api/workbench-v2/remote/mobile/pair/decide"),
+    });
+    expect(spoofDecide.statusCode).toBe(403);
+
+    // Localhost decides approved
+    const bDecide = await fetch(`${base}/pair/decide`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: reqIdB, decision: "approved" }),
+    });
+    expect(bDecide.status).toBe(200);
+
+    // First status fetch delivers hubToken once
+    const bFirst = await fetch(`${base}/pair/status?requestId=${reqIdB}`);
+    expect(bFirst.status).toBe(200);
+    const bFirstJson = (await bFirst.json()) as { ok: boolean; status: string; hubToken: string; hubUrls: string[]; desktopName: string };
+    expect(bFirstJson).toMatchObject({ ok: true, status: "approved", hubToken: token });
+    expect(Array.isArray(bFirstJson.hubUrls)).toBe(true);
+    expect(typeof bFirstJson.desktopName).toBe("string");
+
+    // Second fetch of same requestId MUST fail (destroyed after first read)
+    const bSecond = await fetch(`${base}/pair/status?requestId=${reqIdB}`);
+    expect(bSecond.status).toBe(404);
+
+    // Direction B pending queue cap (max 3) & rate limit (<= 5/min per IP)
+    for (let i = 1; i <= 3; i += 1) {
+      const r = await fetch(`${base}/pair/request`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ requestId: `q-cap-${i}`, deviceId: `dev-cap-${i}`, deviceName: `Phone ${i}`, verifyCode: `100${i}` }),
+      });
+      expect(r.status).toBe(200);
+    }
+    const overQueue = await fetch(`${base}/pair/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "q-cap-4", deviceId: "dev-cap-4", deviceName: "Phone 4", verifyCode: "1004" }),
+    });
+    expect(overQueue.status).toBe(429);
+
+    // 6th call from same IP within 1 minute hits rate limit 429
+    const rateLimited = await fetch(`${base}/pair/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "q-cap-5", deviceId: "dev-cap-5", deviceName: "Phone 5", verifyCode: "1005" }),
+    });
+    expect(rateLimited.status).toBe(429);
+
+    // --- Symmetric 6-digit timed pairing code (5 attempts circuit breaker + one-time consume) ---
+    const gen1 = await fetch(`${base}/pair/code/generate`, { method: "POST" });
+    expect(gen1.status).toBe(200);
+    const gen1Json = (await gen1.json()) as { ok: boolean; pairingCode: string; expiresInSec: number };
+    expect(gen1Json.pairingCode).toMatch(/^\d{6}$/);
+    expect(gen1Json.expiresInSec).toBe(300);
+
+    const wrongCode = gen1Json.pairingCode === "000000" ? "111111" : "000000";
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const wr = await fetch(`${base}/pair/code`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pairingCode: wrongCode, deviceId: "phone-code-1" }),
+      });
+      expect(wr.status).toBe(403);
+      const wj = (await wr.json()) as { invalidated?: boolean; remainingAttempts?: number };
+      if (attempt === 5) expect(wj.invalidated).toBe(true);
+      else expect(wj.remainingAttempts).toBe(5 - attempt);
+    }
+    // Even the original valid code is now invalidated after 5 failures
+    const afterBreaker = await fetch(`${base}/pair/code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pairingCode: gen1Json.pairingCode, deviceId: "phone-code-1" }),
+    });
+    expect(afterBreaker.status).toBe(403);
+
+    // Regenerate fresh code -> succeeds once and consumes immediately
+    const gen2 = await fetch(`${base}/pair/code/generate`, { method: "POST" });
+    const gen2Json = (await gen2.json()) as { pairingCode: string };
+    const codeOk = await fetch(`${base}/pair/code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: gen2Json.pairingCode,
+        deviceId: "phone-code-ok",
+        deviceName: "Code Paired Phone",
+        companionPort: 8953,
+        companionUrls: ["192.168.1.77:8953"],
+      }),
+    });
+    expect(codeOk.status).toBe(200);
+    expect(await codeOk.json()).toMatchObject({ ok: true, hubToken: token });
+
+    // Second submission with same code fails (one-time consume)
+    const codeReplay = await fetch(`${base}/pair/code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pairingCode: gen2Json.pairingCode, deviceId: "phone-code-ok" }),
+    });
+    expect(codeReplay.status).toBe(403);
+  });
+
+  it("parses mojibake Simplified Chinese GBK arp -a output, filters virtual NICs/198.18.0.0/15, and browses _shellmind._tcp.local. mDNS dynamic ports", async () => {
+    // 1. Simplified Chinese GBK mojibake in UTF-8 + multicast/broadcast/Fake-IP filtering
+    const gbkMojibakeArp = [
+      "ӿ: 192.168.43.100 --- 0x12",
+      "  Internet ַ         ַ              ",
+      "  192.168.43.1          aa-bb-cc-dd-ee-01     ̬",
+      "  192.168.43.255        ff-ff-ff-ff-ff-ff     ̬",
+      "  192.168.43.42         02-11-22-33-44-55     ̬",
+      "  224.0.0.22            01-00-5e-00-00-16     ̬",
+      "  198.18.0.1            00-15-5d-01-02-03     ̬",
+      "  198.19.1.5            00-15-5d-01-02-04     ̬",
+      "  192.168.43.100        02-aa-bb-cc-dd-ee     ̬",
+      "  192.168.43.88         00-00-00-00-00-00     incomplete",
+    ].join("\r\n");
+    const parsed = parseArpNeighbors(gbkMojibakeArp, { ownIps: new Set(["192.168.43.100"]) });
+    expect(parsed).toEqual(["192.168.43.1", "192.168.43.42"]);
+    expect(isFakeIp19818("198.18.0.1")).toBe(true);
+    expect(isFakeIp19818("198.19.255.1")).toBe(true);
+    expect(isFakeIp19818("198.20.0.1")).toBe(false);
+    expect(isVirtualNicName("Clash Meta Wintun")).toBe(true);
+    expect(isVirtualNicName("vEthernet (WSL)")).toBe(true);
+    expect(isVirtualNicName("WLAN")).toBe(false);
+
+    // 2. PowerShell Get-NetRoute JSON filtering virtual NICs & 198.18/15
+    const psRoutesJson = JSON.stringify([
+      { InterfaceAlias: "Mihomo Wintun", NextHop: "198.18.0.1" },
+      { InterfaceAlias: "Tailscale", NextHop: "100.64.0.1" },
+      { InterfaceAlias: "以太网", NextHop: "192.168.1.1" },
+      { InterfaceAlias: "WLAN", NextHop: "192.168.43.1" },
+    ]);
+    const gws = parseWindowsNetRouteGateways(psRoutesJson);
+    expect(gws.map((g) => g.ip)).toEqual(["192.168.43.1", "192.168.1.1"]);
+
+    // 3. _shellmind._tcp.local. mDNS dynamic port discovery over live UDP
+    const phone = await startMockPhoneCompanion("tok_mdns_dyn", { paired: false });
+    const mdnsResponder = dgram.createSocket("udp4");
+    await new Promise<void>((r) => mdnsResponder.bind(0, "127.0.0.1", r));
+    const mdnsTestPort = mdnsResponder.address().port;
+    cleanups.push(() => new Promise<void>((r) => { try { mdnsResponder.close(() => r()); } catch { r(); } }));
+
+    const encodeName = (fqdn: string) => {
+      const chunks: Buffer[] = [];
+      for (const lbl of fqdn.replace(/\.+$/, "").split(".")) {
+        const b = Buffer.from(lbl, "utf8");
+        chunks.push(Buffer.from([b.length]), b);
+      }
+      chunks.push(Buffer.from([0]));
+      return Buffer.concat(chunks);
+    };
+    const encodeRr = (name: string, type: number, rdata: Buffer) => {
+      const meta = Buffer.alloc(10);
+      meta.writeUInt16BE(type, 0);
+      meta.writeUInt16BE(1, 2);
+      meta.writeUInt32BE(120, 4);
+      meta.writeUInt16BE(rdata.length, 8);
+      return Buffer.concat([encodeName(name), meta, rdata]);
+    };
+    const buildShellMindAnnounce = (dynamicPort: number) => {
+      const inst = "shellmind-phone._shellmind._tcp.local.";
+      const hostFqdn = "shellmind-phone.local.";
+      const hdr = Buffer.alloc(12);
+      hdr.writeUInt16BE(0, 0);
+      hdr.writeUInt16BE(0x8400, 2);
+      hdr.writeUInt16BE(0, 4);
+      hdr.writeUInt16BE(1, 6);
+      hdr.writeUInt16BE(0, 8);
+      hdr.writeUInt16BE(2, 10);
+      const srvHead = Buffer.alloc(6);
+      srvHead.writeUInt16BE(0, 0);
+      srvHead.writeUInt16BE(0, 2);
+      srvHead.writeUInt16BE(dynamicPort, 4);
+      const srvRdata = Buffer.concat([srvHead, encodeName(hostFqdn)]);
+      const aRdata = Buffer.from([127, 0, 0, 1]);
+      return Buffer.concat([
+        hdr,
+        encodeRr("_shellmind._tcp.local.", 12, encodeName(inst)),
+        encodeRr(inst, 33, srvRdata),
+        encodeRr(hostFqdn, 1, aRdata),
+      ]);
+    };
+
+    const sampleAnnounce = buildShellMindAnnounce(phone.port);
+    const parsedMdns = parseMdnsServiceRecords(sampleAnnounce, "_shellmind._tcp.local.", "127.0.0.1");
+    expect(parsedMdns).toHaveLength(1);
+    expect(parsedMdns[0]).toMatchObject({ host: `127.0.0.1:${phone.port}`, port: phone.port });
+    expect(buildMdnsBrowsePacket("_shellmind._tcp.local.").length).toBeGreaterThan(12);
+
+    mdnsResponder.on("message", (_msg, rinfo) => {
+      mdnsResponder.send(sampleAnnounce, rinfo.port, rinfo.address);
+    });
+
+    const ws = makeTemp("wb-mob-mdns-browse-ws-");
+    const homeDir = makeTemp("wb-mob-mdns-browse-home-");
+    writeFileSync(join(homeDir, "remote-commander.json"), JSON.stringify({ version: 1, enabled: false, token: "tok_mdns_dyn", lanPort: 0 }), "utf8");
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [mobileCompanionPart],
+      config: {
+        lanPort: 0,
+        companionPort: 19999, // Intentionally different from phone.port to prove dynamic SRV port works
+        mdnsPort: mdnsTestPort,
+        mdnsQueryTarget: "127.0.0.1",
+        enableMdnsInTest: true,
+        disableMdnsResponder: true,
+        disableOutboundLoop: true,
+        disableUdpResponder: true,
+        disableAdb: true,
+      },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const s = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as { lanPort: number };
+    const discRes = await fetch(`http://127.0.0.1:${s.lanPort}/api/workbench-v2/remote/mobile/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer tok_mdns_dyn" },
+      body: JSON.stringify({}),
+    });
+    expect(discRes.status).toBe(200);
+    const discJson = (await discRes.json()) as { found: string; devices: Array<{ host: string; stage?: string; paired: boolean }> };
+    const mdnsFound = discJson.devices.find((d) => d.host === `127.0.0.1:${phone.port}`);
+    expect(mdnsFound).toBeDefined();
+    expect(mdnsFound).toMatchObject({ host: `127.0.0.1:${phone.port}`, stage: "mdns", paired: false });
+  });
+
+  it("relays full equivalent routes (/remote/command, /remote/approve, /remote/mobile/artifact, /remote/dialogue GET+POST, /remote/replies?requestId, /remote/state) over outbox/inbox", async () => {
+    const ws = makeTemp("wb-mob-relay-all-ws-");
+    const homeDir = makeTemp("wb-mob-relay-all-home-");
+    const token = "tok_relay_equiv_99";
+    const phone = await startMockPhoneCompanion(token, { paired: true });
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: false, token, lanPort: 0, companionHost: phone.host }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [blueprintBoardPart, remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const sampleB64 = Buffer.from("mini-jpeg", "utf8").toString("base64");
+    phone.setOutbox([
+      { reqId: "r-cmd", payload: { path: "/remote/command", method: "POST", body: { text: "进度", senderId: "phone" } } },
+      { reqId: "r-apr", payload: { path: "/remote/approve", method: "POST", body: { approvalId: "apr-none", decision: "approved" } } },
+      { reqId: "r-art", payload: { path: "/remote/mobile/artifact", method: "POST", body: { imageJpegB64: sampleB64, label: "中继实拍" } } },
+      { reqId: "r-dlg-post", payload: { path: "/remote/dialogue", method: "POST", body: { target: "@coordinator", message: "中继对话测试" } } },
+      { reqId: "r-dlg-get", payload: { path: "/remote/dialogue?target=@coordinator&limit=5" } },
+      { reqId: "r-rep", payload: { path: "/api/workbench-v2/remote/replies?requestId=req-xyz" } },
+      { reqId: "r-state", payload: { path: "/remote/state?sinceSeq=0" } },
+    ]);
+
+    await waitFor(() => phone.inboxItems.length >= 7, 6000);
+    const byId = new Map(phone.inboxItems.map((i) => [String(i.reqId), i]));
+    expect(byId.get("r-cmd")).toMatchObject({ ok: true, status: 200 });
+    expect(byId.get("r-apr")).toMatchObject({
+      ok: true,
+      status: 200,
+      data: { ok: true, approvalId: "apr-none", decision: "approved" },
+    });
+    expect(byId.get("r-art")).toMatchObject({ ok: true, status: 200 });
+    expect(byId.get("r-dlg-post")).toMatchObject({ ok: true, status: 200 });
+    expect(byId.get("r-dlg-get")).toMatchObject({ ok: true, status: 200 });
+    expect(Array.isArray((byId.get("r-dlg-get")?.data as { items?: unknown[] })?.items)).toBe(true);
+    expect(byId.get("r-rep")).toMatchObject({ ok: true, status: 200, data: { ok: true, status: "not_found", item: null } });
+    expect(byId.get("r-state")).toMatchObject({ ok: true, status: 200 });
+    expect((byId.get("r-state")?.data as { companionLinkState?: { status: string } })?.companionLinkState?.status).toBe("connected");
+  });
+
+  it("records hubLanPort/hubOrigin on explicit pair and skips silent hubUrl hijack when phone is actively bound to another local workbench port", async () => {
+    const ws = makeTemp("wb-mob-no-hijack-ws-");
+    const homeDir = makeTemp("wb-mob-no-hijack-home-");
+    const token = "tok_no_hijack_42";
+
+    // Mock phone that reports an active serviceUrl pointing to another local port (8952)
+    let reportedServiceUrl = "http://127.0.0.1:8952/api/workbench-v2/remote";
+    let reportedHubConnected = true;
+    const pairCalls: Array<Record<string, unknown>> = [];
+    let outboxPolls = 0;
+
+    const phoneServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      const u = new URL(req.url || "/", "http://127.0.0.1");
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      if (req.method === "GET" && u.pathname === "/companion/ping") {
+        res.statusCode = 200;
+        res.end(JSON.stringify({
+          ok: true,
+          service: "shellmind-mobile",
+          deviceId: "phone-nohijack",
+          deviceName: "Phone-Demo-01",
+          paired: true,
+          serviceUrl: reportedServiceUrl,
+          hubConnected: reportedHubConnected,
+        }));
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/companion/pair") {
+        pairCalls.push(body);
+        if (typeof body.hubUrl === "string" && body.hubUrl) reportedServiceUrl = body.hubUrl;
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, paired: true }));
+        return;
+      }
+      if (req.method === "GET" && u.pathname === "/companion/outbox") {
+        outboxPolls += 1;
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, requests: [] }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false }));
+    });
+    await new Promise<void>((r) => phoneServer.listen(0, "127.0.0.1", r));
+    const phonePort = (phoneServer.address() as { port: number }).port;
+    const phoneHost = `127.0.0.1:${phonePort}`;
+    cleanups.push(() => new Promise<void>((r) => phoneServer.close(() => r())));
+
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+    writeFileSync(
+      join(homeDir, "mobile-companion.json"),
+      JSON.stringify({
+        version: 1,
+        pcDeviceId: "pc-test-nohijack",
+        activeDeviceId: "phone-nohijack",
+        devices: {
+          "phone-nohijack": {
+            deviceId: "phone-nohijack",
+            deviceName: "Phone-Demo-01",
+            paired: true,
+            hubLanPort: 8952,
+            hubOrigin: "http://127.0.0.1:8952",
+            endpoints: { usb: "", lan: [phoneHost], hotspot: "", tailscale: "" },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // Secondary workbench starts on a dynamic port (!= 8952) with outbound loop enabled
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const st = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as { lanPort: number };
+    expect(st.lanPort).toBeGreaterThan(0);
+    expect(st.lanPort).not.toBe(8952);
+
+    // Wait past initial outbound probe tick: MUST NOT silently push hubUrl or hijack outbox
+    await new Promise((r) => setTimeout(r, 350));
+    expect(pairCalls).toHaveLength(0);
+    expect(outboxPolls).toBe(0);
+
+    // Explicit manual pair DOES push new hubUrl and records this workbench's hubLanPort/hubOrigin in ledger
+    const manualRes = await fetch(`http://127.0.0.1:${st.lanPort}/api/workbench-v2/remote/mobile/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ phoneHost }),
+    });
+    expect(manualRes.status).toBe(200);
+    expect(pairCalls.length).toBeGreaterThanOrEqual(1);
+    const ledger = JSON.parse(readFileSync(join(homeDir, "mobile-companion.json"), "utf8")) as {
+      devices: Record<string, { hubLanPort?: number; hubOrigin?: string }>;
+    };
+    expect(ledger.devices["phone-nohijack"]?.hubLanPort).toBe(st.lanPort);
+    expect(ledger.devices["phone-nohijack"]?.hubOrigin).toContain(`:${st.lanPort}`);
   });
 });

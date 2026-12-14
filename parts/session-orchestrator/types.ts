@@ -6,6 +6,22 @@ export interface OffPeakGateHook {
   checkTicket: (ticket: ReviewTicket, roleModel?: RoleModel, roleId?: string) => { deferred: boolean; reason?: string; nextSwitchAt?: number };
 }
 
+export interface SpawnCoordinatorCallbackResult {
+  ok?: boolean;
+  sessionId?: string;
+  previousSessionId?: string | null;
+  recoverySummary?: string;
+  error?: string;
+}
+
+export type SpawnCoordinatorCallback = (opts?: {
+  reason?: string;
+  wake?: boolean;
+  prompt?: string;
+  title?: string;
+  workspaceDir?: string;
+}) => Promise<SpawnCoordinatorCallbackResult>;
+
 export interface SessionOrchestratorOptions {
   workspaceDir: string;
   config?: Record<string, unknown>;
@@ -18,6 +34,7 @@ export interface SessionOrchestratorOptions {
   readHumanMessages?: (sessionId: string, sinceIso?: string, maxChars?: number) => Promise<Array<{ at: string; text: string }>>;
   getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
   hasActiveTool?: (sessionId: string) => boolean;
+  spawnCoordinator?: SpawnCoordinatorCallback;
   emit?: (event: string, payload: unknown) => void;
   offpeakGate?: OffPeakGateHook;
   signal?: AbortSignal;

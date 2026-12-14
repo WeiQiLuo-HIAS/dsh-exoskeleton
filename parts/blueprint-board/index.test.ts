@@ -19,8 +19,11 @@ import {
   BlueprintStore,
   TicketBoard,
   blueprintBoardPart,
+  collectPreviewItems,
   compileWorkerPacket,
+  inferPreviewKind,
   type BlueprintNode,
+  type TicketBatchResult,
   type TicketMeta,
 } from "./index.ts";
 
@@ -1024,5 +1027,138 @@ describe("three-layer restoration: per-node preview binding, 1-to-N ticket slici
     )) as { column: string; ticketId: string };
     expect(startedB.column).toBe("in-progress");
     expect(startedEvents.some((e) => e.ticketId === depB.ticketId)).toBe(true);
+  });
+});
+
+describe("Batch 3: micro-batch checkpoints and multimodal preview workbench", () => {
+  it("plans micro-batches, checkpoints progress atomically, emits ticket.batch_saved, and exposes batchProgress only when present", async () => {
+    const dir = makeTemp();
+    const kernel = await makeKernel(dir);
+    const savedEvents: Array<Record<string, unknown>> = [];
+    kernel.getChassis().on("ticket.batch_saved", (p) => savedEvents.push(p as Record<string, unknown>));
+
+    const plain = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "普通单对象任务", goal: "改一个按钮" },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    const batchTicket = (await kernel.handleTool(
+      "wb_ticket",
+      { action: "quick", title: "多页排版大任务", goal: "逐批处理 6 页讲义" },
+      { actor: "coordinator" },
+    )) as TicketMeta;
+    await kernel.handleTool("wb_ticket", { action: "start", ticketId: batchTicket.ticketId }, { actor: "worker.dev" });
+
+    const planned = (await kernel.handleTool(
+      "wb_ticket",
+      {
+        action: "batch_plan",
+        ticketId: batchTicket.ticketId,
+        batches: [
+          { id: "B1", label: "第 1-2 页初稿", items: ["p1.md", "p2.md"] },
+          { id: "B2", label: "第 3-4 页初稿", items: ["p3.md", "p4.md"] },
+          { id: "B3", label: "第 5-6 页终校", items: ["p5.md", "p6.md"] },
+        ],
+      },
+      { actor: "worker.dev" },
+    )) as TicketBatchResult;
+    expect(planned).toMatchObject({ ticketId: batchTicket.ticketId, doneCount: 0, totalCount: 3 });
+    expect(planned.nextPending?.id).toBe("B1");
+
+    const cp1 = (await kernel.handleTool(
+      "wb_ticket",
+      {
+        action: "batch_checkpoint",
+        ticketId: batchTicket.ticketId,
+        batchId: "B1",
+        status: "done",
+        artifactPath: "out/part1.pdf",
+        note: "第 1-2 页已完成并核对排版",
+      },
+      { actor: "worker.dev" },
+    )) as TicketBatchResult;
+    expect(cp1.doneCount).toBe(1);
+    expect(cp1.totalCount).toBe(3);
+    expect(cp1.nextPending?.id).toBe("B2");
+    expect(cp1.batches[0]).toMatchObject({ status: "done", artifactPath: "out/part1.pdf", note: "第 1-2 页已完成并核对排版" });
+    expect(savedEvents.length).toBe(2);
+
+    // meta.json on disk still has no forbidden "status" key and preserves batches across restarts
+    const metaOnDisk = readJson<Record<string, unknown>>(
+      join(dir, ".workbench", "tickets", "in-progress", batchTicket.ticketId, "meta.json"),
+    );
+    expect(metaOnDisk).not.toHaveProperty("status");
+    expect(Array.isArray(metaOnDisk.batches)).toBe(true);
+
+    const snap = (await kernel.handleTool("wb_ticket", { action: "snapshot" })) as {
+      columns: {
+        backlog: Array<{ ticketId: string; batchProgress?: { done: number; total: number } }>;
+        inProgress: Array<{ ticketId: string; batchProgress?: { done: number; total: number } }>;
+      };
+    };
+    expect(snap.columns.backlog.find((c) => c.ticketId === plain.ticketId)?.batchProgress).toBeUndefined();
+    expect(snap.columns.inProgress.find((c) => c.ticketId === batchTicket.ticketId)?.batchProgress).toEqual({ done: 1, total: 3 });
+  });
+
+  it("auto-infers images/markdown/table preview kinds, natural-sorts image galleries, and serves ?meta=1 and ?item=N safely", async () => {
+    const dir = makeTemp();
+    const galleryDir = join(dir, ".workbench", "preview", "slides");
+    mkdirSync(galleryDir, { recursive: true });
+    writeFileSync(join(galleryDir, "page-10.png"), Buffer.from("PNG10"));
+    writeFileSync(join(galleryDir, "page-2.png"), Buffer.from("PNG2"));
+    writeFileSync(join(galleryDir, "page-1.png"), Buffer.from("PNG1"));
+    writeFileSync(join(dir, ".workbench", "preview", "report.md"), "# 实验摘要\n\n- 第一条结论\n", "utf8");
+    writeFileSync(join(dir, ".workbench", "preview", "scores.csv"), "样本,产率,备注\nA1,92%,优\nA2,88%,\"良好,稳定\"\n", "utf8");
+
+    expect(inferPreviewKind(".workbench/preview/slides", undefined, dir)).toBe("images");
+    expect(inferPreviewKind(".workbench/preview/report.md")).toBe("markdown");
+    expect(inferPreviewKind(".workbench/preview/scores.csv")).toBe("table");
+    expect(inferPreviewKind(".workbench/preview/index.html")).toBe("web");
+
+    const collected = collectPreviewItems(dir, ".workbench/preview/slides")!;
+    expect(collected.map((i) => i.label)).toEqual(["page-1.png", "page-2.png", "page-10.png"]);
+
+    const kernel = await makeKernel(dir);
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "slides-v1", filePath: ".workbench/preview/slides", label: "讲义逐页图" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "doc-v1", filePath: ".workbench/preview/report.md", label: "实验报告" });
+    await kernel.handleTool("wb_plan", { action: "preview", op: "register", versionId: "tbl-v1", filePath: ".workbench/preview/scores.csv", label: "产率对照表" });
+
+    const previewRoute = kernel.getChassis().getRoutes!().find((r) => r.suffix === "/preview")!;
+    const hit = async (rawUrl: string) => {
+      const chunks: Buffer[] = [];
+      const headers: Record<string, string> = {};
+      const res = {
+        statusCode: 0,
+        setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = v; },
+        end: (b?: Buffer | string) => { if (b !== undefined) chunks.push(Buffer.isBuffer(b) ? b : Buffer.from(b)); },
+      };
+      await previewRoute.handler({ req: { method: "GET", url: rawUrl }, res, url: new URL(`http://127.0.0.1${rawUrl}`) });
+      return { status: res.statusCode, headers, body: Buffer.concat(chunks).toString("utf8") };
+    };
+
+    const slidesMeta = await hit("/api/workbench-v2/preview?versionId=slides-v1&meta=1");
+    expect(slidesMeta.status).toBe(200);
+    const slidesJson = JSON.parse(slidesMeta.body) as { kind: string; items: Array<{ label: string }> };
+    expect(slidesJson.kind).toBe("images");
+    expect(slidesJson.items.map((x) => x.label)).toEqual(["page-1.png", "page-2.png", "page-10.png"]);
+
+    const imgItem1 = await hit("/api/workbench-v2/preview?versionId=slides-v1&item=1");
+    expect(imgItem1.status).toBe(200);
+    expect(imgItem1.headers["content-type"]).toBe("image/png");
+    expect(imgItem1.body).toBe("PNG2");
+
+    const mdMeta = await hit("/api/workbench-v2/preview?versionId=doc-v1&meta=1");
+    expect(mdMeta.status).toBe(200);
+    expect(JSON.parse(mdMeta.body)).toMatchObject({ kind: "markdown", text: "# 实验摘要\n\n- 第一条结论\n", truncated: false });
+
+    const tblMeta = await hit("/api/workbench-v2/preview?versionId=tbl-v1&meta=1");
+    expect(tblMeta.status).toBe(200);
+    expect(JSON.parse(tblMeta.body)).toMatchObject({
+      kind: "table",
+      columns: ["样本", "产率", "备注"],
+      rows: [["A1", "92%", "优"], ["A2", "88%", "良好,稳定"]],
+      totalRows: 2,
+      truncated: false,
+    });
   });
 });

@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider } from "../../core/contracts.ts";
+import { isHumanAddress } from "../../core/pulse-hooks.ts";
 import { resolveDriverTarget } from "./spawn.ts";
 import type { SessionStateStore } from "./state.ts";
 import { readTicketMetaRecord } from "./tickets.ts";
@@ -68,7 +69,9 @@ export async function emitAndDeliverWake(
     | "human.feedback"
     | "ticket.completed"
     | "session.failed"
-    | "worker.stalled",
+    | "worker.stalled"
+    | "worker.silent_stall"
+    | "child.approval_triage",
   urgency: WakeUrgency,
   fields: Record<string, unknown> & { summary: string },
   mode: "queue" | "steer",
@@ -191,7 +194,7 @@ export async function wakeCoordinatorOnHumanSync(payload: unknown, ctx: WakeCont
   if (!summary) return false;
   const actorRaw = typeof rec.actor === "string" ? rec.actor.trim() : "";
   const actor = actorRaw.toLowerCase();
-  if (actor !== "user" && actor !== "human" && actor !== "ui") return false;
+  if (!isHumanAddress(actorRaw)) return false;
   const sessionId = ctx.store.getHostSessionId();
   if (!sessionId || actor === sessionId.toLowerCase()) return false;
   const to = typeof rec.to === "string" ? rec.to.trim().replace(/^@+/, "").toLowerCase() : "";
@@ -254,4 +257,47 @@ export async function wakeCoordinatorOnSessionFailure(failure: SessionFailure, c
   }
 
   return emitAndDeliverWake(ctx, "session.failed", "attention", fields, "queue");
+}
+
+/**
+ * Notify the active coordinator first when a background QA/worker session triggers an approval gate,
+ * so coordinator can reject+guide unnecessary kills (or escalate to human if truly unavoidable).
+ */
+export async function wakeCoordinatorOnChildApprovalTriage(payload: unknown, ctx: WakeContext): Promise<boolean> {
+  if (!payload || typeof payload !== "object") return false;
+  const rec = payload as Record<string, unknown>;
+  const approvalId = typeof rec.approvalId === "string" ? rec.approvalId.trim() : "";
+  const childSessionId = typeof rec.sessionId === "string" ? rec.sessionId.trim() : "";
+  if (!approvalId || !childSessionId) return false;
+  const key = `child.approval_triage:${approvalId}`;
+  if (ctx.wokenKeys.has(key)) return false;
+  const roleId = typeof rec.roleId === "string" && rec.roleId.trim() ? rec.roleId.trim() : "worker";
+  const ticketId = typeof rec.ticketId === "string" && rec.ticketId.trim() ? rec.ticketId.trim() : "";
+  const toolName = typeof rec.toolName === "string" && rec.toolName.trim() ? rec.toolName.trim() : "tool";
+  const reason = typeof rec.reason === "string" && rec.reason.trim() ? clip(rec.reason, 260) : "触发敏感安全审批";
+  const msg = [
+    `[DSH 外骨骼工作台 · 子会话审批拦截分诊 | ${approvalId}]`,
+    `1. 触发工位：${roleId}${ticketId ? ` · ${ticketId}` : ""}（会话 ${childSessionId}）`,
+    `2. 拦截操作：${toolName} — ${reason}`,
+    `3. 请先由主控判断（主控无权代人类批准，只能拦截化解或升级找人类）：`,
+    `   - 可安全绕过（如改用 browser.close()/server.close() 优雅退出或跳过无谓清理）：调 wb_orchestrator(action="triage_approval", approvalId="${approvalId}", decision="reject", guidance="...")`,
+    `   - 确需人类亲自批准：调 wb_orchestrator(action="triage_approval", approvalId="${approvalId}", decision="escalate", reason="...")`,
+  ].join("\n").slice(0, 900);
+  const ok = await emitAndDeliverWake(
+    ctx,
+    "child.approval_triage",
+    "attention",
+    {
+      approvalId,
+      childSessionId,
+      roleId,
+      ...(ticketId ? { ticketId } : {}),
+      toolName,
+      reason,
+      summary: msg,
+    },
+    "steer",
+  );
+  if (ok) ctx.wokenKeys.add(key);
+  return ok;
 }

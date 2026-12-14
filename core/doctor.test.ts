@@ -83,7 +83,14 @@ async function startMock(model: MockModel): Promise<string> {
   return `http://127.0.0.1:${port}`;
 }
 
-const healthyConfig = { sessionControllerReady: true, llmReady: true, disabledParts: [] as string[], maxConcurrentWorkers: 2 };
+const healthyConfig = {
+  sessionControllerReady: true,
+  llmReady: true,
+  roleConfinementReady: true,
+  roleConfinementProbe: { ok: true, restrictReady: true, listApi: "getAll", knownToolsCount: 28, confinedCount: 1 },
+  disabledParts: [] as string[],
+  maxConcurrentWorkers: 2,
+};
 const healthyParts = EXPECTED_PARTS.map((id) => ({ id, status: "active" }));
 
 describe("doctor (host seam health check)", () => {
@@ -216,6 +223,13 @@ describe("doctor (host seam health check)", () => {
     expect(report).toContain("[PASS]");
     expect(report).toContain("[FAIL] llm-adapter · 焊点 5");
     expect(report).toContain("docs/HOST-SEAMS.md");
+    expect(report).toContain("大白话总结：");
+    expect(report).toContain("下一步建议：");
+
+    const okBase = await startMock({ config: healthyConfig, parts: healthyParts });
+    const okReport = formatDoctorReport(await runDoctor({ workspaceDir: makeHostWorkspace(), apiBase: okBase }));
+    expect(okReport).toContain("大白话总结：一切正常");
+    expect(okReport).toContain("下一步建议：");
   });
 
   it("detects legacy full-screen/high-z client bundles in client-overlay", async () => {
@@ -266,5 +280,21 @@ describe("doctor (host seam health check)", () => {
     );
     expect(resolveEndpointFor({ endpointFile: multi, workspaceDir: wsA }).apiBase).toBe("http://127.0.0.1:5001/api/workbench-v2");
     expect(resolveEndpointFor({ endpointFile: multi, workspaceDir: join(dir, "other") }).apiBase).toBe("http://127.0.0.1:5000/api/workbench-v2");
+  });
+
+  it("verifies runtime role-confinement probe (tools.restrict + getAll/view) and fails when host seam breaks silently", async () => {
+    const brokenBase = await startMock({
+      config: {
+        ...healthyConfig,
+        roleConfinementReady: false,
+        roleConfinementProbe: { ok: false, restrictReady: true, listApi: "none", knownToolsCount: 0, confinedCount: 0 },
+      },
+      parts: healthyParts,
+    });
+    const broken = await runDoctor({ workspaceDir: makeHostWorkspace(), apiBase: brokenBase });
+    expect(broken.ok).toBe(false);
+    const check = broken.checks.find((c) => c.id === "role-confinement");
+    expect(check).toMatchObject({ status: "FAIL", seam: 3 });
+    expect(check?.detail).toContain("listApi=none");
   });
 });

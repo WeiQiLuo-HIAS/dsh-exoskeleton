@@ -293,12 +293,12 @@ describe("wb.mjs watch cross-port self-healing (T-0011)", () => {
     expect(stDefault.out).toContain("Pending Approvals (1):");
     expect(stDefault.out).toContain("Stalled workers (1):");
     expect(stDefault.out).not.toContain("T-1(one)");
-    expect(stDefault.out).toContain("T-7(seven)");
+    expect(stDefault.out).toContain("\n  - T-7(seven)");
     expect(stDefault.out).toContain("--all");
 
     const stAll = await runCli(["status", "--all", "--endpoint", endpointFile, "--workspace", ws]);
     expect(stAll.code).toBe(0);
-    expect(stAll.out).toContain("T-1(one)");
-    expect(stAll.out).toContain("T-7(seven)");
+    expect(stAll.out).toContain("\n  - T-1(one)");
+    expect(stAll.out).toContain("\n  - T-7(seven)");
   }, 30_000);
 });

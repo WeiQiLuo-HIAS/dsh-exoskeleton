@@ -94,6 +94,7 @@ export function multiTermLikeSearch(db: DatabaseSync, term: string, topK: number
 function walkStat(dir: string, filterExt: RegExp | null, acc: { count: number; maxMtime: number; totalBytes: number }): void {
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && (entry.name === "node_modules" || entry.name === ".git")) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walkStat(full, filterExt, acc);
       else if (entry.isFile() && (!filterExt || filterExt.test(entry.name))) {

@@ -7,6 +7,36 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+const CORDIS_ROOT = Symbol.for("cordis.root");
+
+/** Resolve Cordis root context safely without touching the removed string `ctx.root` getter. */
+export function getRootCtx(ctx) {
+  if (!ctx || typeof ctx !== "object") return null;
+  if (ctx[CORDIS_ROOT]) return ctx[CORDIS_ROOT];
+  if (typeof ctx.get === "function") return ctx;
+  if (Object.prototype.hasOwnProperty.call(ctx, "root")) return ctx.root ?? ctx;
+  return ctx;
+}
+
+/** Safely look up a host service from Cordis root/current context without triggering missing-inject throws. */
+export function getHostService(ctx, name) {
+  if (!ctx || !name) return null;
+  try {
+    const root = getRootCtx(ctx);
+    if (root && typeof root.get === "function") {
+      const fromRoot = root.get(name);
+      if (fromRoot !== undefined && fromRoot !== null) return fromRoot;
+    }
+  } catch { /* ignore */ }
+  try {
+    if (typeof ctx.get === "function") {
+      const direct = ctx.get(name);
+      if (direct !== undefined && direct !== null) return direct;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
 export function resolveDshRoot(env = process.env) {
   const explicit = env.DSH_HOME?.trim();
   return explicit ? resolve(explicit) : join(homedir(), ".dsh");
@@ -497,20 +527,26 @@ function normalizePathKey(p) {
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 
-function findMatchingWorkspace(registry, cwd) {
+async function findMatchingWorkspace(registry, cwd) {
   if (!registry || !cwd) return null;
   const targetKey = normalizePathKey(cwd);
   if (!targetKey) return null;
   try {
+    if (typeof registry.resolveByPath === "function") {
+      const resolved = await Promise.resolve(registry.resolveByPath(cwd));
+      if (resolved && resolved.id) return resolved;
+    }
+  } catch { /* fallback to findByPath / list */ }
+  try {
     if (typeof registry.findByPath === "function") {
-      const hit = registry.findByPath(cwd);
+      const hit = await Promise.resolve(registry.findByPath(cwd));
       if (hit && hit.id) return hit;
     }
   } catch { /* fallback to list */ }
   let list = [];
   try {
-    if (typeof registry.list === "function") list = registry.list();
-    else if (typeof registry.getAll === "function") list = registry.getAll();
+    if (typeof registry.list === "function") list = await Promise.resolve(registry.list());
+    else if (typeof registry.getAll === "function") list = await Promise.resolve(registry.getAll());
     else if (Array.isArray(registry.workspaces)) list = registry.workspaces;
     else if (registry.workspaces instanceof Map) list = [...registry.workspaces.values()];
   } catch { list = []; }
@@ -523,6 +559,34 @@ function findMatchingWorkspace(registry, cwd) {
     }
   }
   return null;
+}
+
+function isAbortSignalLike(value) {
+  return Boolean(value && typeof value === "object" && typeof value.aborted === "boolean" && typeof value.addEventListener === "function");
+}
+
+function ensureAbortSignal(signal, fallbackTimeoutMs) {
+  if (isAbortSignalLike(signal)) return signal;
+  const ms = typeof fallbackTimeoutMs === "number" && Number.isFinite(fallbackTimeoutMs) && fallbackTimeoutMs > 0
+    ? Math.floor(fallbackTimeoutMs)
+    : 60_000;
+  return AbortSignal.timeout(ms);
+}
+
+async function resolveSupportedReasoningEffort(llmSvc, provider, modelId, requestedEffort) {
+  if (!requestedEffort) return undefined;
+  if (!llmSvc || typeof llmSvc.resolveModelInfo !== "function" || !provider) return requestedEffort;
+  try {
+    const info = await Promise.resolve(llmSvc.resolveModelInfo(provider, modelId));
+    if (!info || info.reasoning === undefined || info.reasoning === null) return undefined;
+    if (Array.isArray(info.reasoning.efforts)) {
+      const allowed = info.reasoning.efforts.some((e) => e === requestedEffort || e?.id === requestedEffort);
+      if (!allowed) return undefined;
+    }
+    return requestedEffort;
+  } catch {
+    return requestedEffort;
+  }
 }
 
 /** Wrap DSH's native `sessionController` into our generic AgentRuntimeDriver (`dsh.session`). */
@@ -543,7 +607,7 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
               ? extraServices.getWorkspaceRegistry()
               : extraServices?.workspaceRegistry)
           : null;
-      const matchedWs = opts.roleId === "coordinator" ? findMatchingWorkspace(registry, opts.cwd) : null;
+      const matchedWs = opts.roleId === "coordinator" ? await findMatchingWorkspace(registry, opts.cwd) : null;
       let created;
       try {
         if (matchedWs?.id) {
@@ -582,13 +646,29 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
       const modelId = typeof opts.model?.model === "string" ? opts.model.model.trim() : "";
       if (modelId && typeof sc.selectModel === "function") {
         const modelKey = opts.model.provider ? `${opts.model.provider}/${modelId}` : modelId;
+        const llmSvc = typeof extraServices?.getLlm === "function" ? extraServices.getLlm() : extraServices?.llm;
+        const effectiveEffort = await resolveSupportedReasoningEffort(
+          llmSvc,
+          opts.model.provider,
+          modelId,
+          opts.model.reasoningEffort,
+        );
+        const baseReq = {
+          sessionId,
+          ...(opts.model.provider ? { provider: opts.model.provider } : {}),
+          model: modelId,
+        };
         try {
-          await sc.selectModel({
-            sessionId,
-            ...(opts.model.provider ? { provider: opts.model.provider } : {}),
-            model: modelId,
-            ...(opts.model.reasoningEffort ? { reasoningEffort: opts.model.reasoningEffort } : {}),
-          });
+          try {
+            await sc.selectModel(effectiveEffort ? { ...baseReq, reasoningEffort: effectiveEffort } : baseReq);
+          } catch (firstErr) {
+            const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+            if (effectiveEffort && /reasoning\s*effort|UNSUPPORTED_REASONING_EFFORT/i.test(firstMsg)) {
+              await sc.selectModel(baseReq);
+            } else {
+              throw firstErr;
+            }
+          }
           rejectedModels.delete(modelKey);
         } catch (err) {
           rejectedModels.add(modelKey);
@@ -642,6 +722,10 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
       if (typeof sc.wait !== "function") {
         throw new Error("DSH sessionController.wait is unavailable");
       }
+      const waitBudgetMs = typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.floor(opts.timeoutMs) + 15_000
+        : 120_000;
+      const waitSignal = ensureAbortSignal(opts.signal, waitBudgetMs);
       const out = await sc.wait(
         {
           sessionId,
@@ -649,7 +733,7 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
           ...(typeof opts.timeoutMs === "number" ? { timeoutMs: opts.timeoutMs } : {}),
           maxMessages: typeof opts.maxMessages === "number" ? opts.maxMessages : 50,
         },
-        opts.signal,
+        waitSignal,
       );
       const rawRecords = Array.isArray(out?.output?.records) ? out.output.records : out?.records;
       const extracted = extractAssistantReplyFromRecords(rawRecords);
@@ -659,7 +743,8 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
       let extraRecords = null;
       if (readSurfaceEvents && cursor > (typeof opts.afterSeq === "number" ? opts.afterSeq : -1)) {
         try {
-          const evPage = await readSurfaceEvents({ sessionId, throughSeq: cursor, maxMessages: 50 }, opts.signal);
+          const evSignal = ensureAbortSignal(opts.signal, 10_000);
+          const evPage = await readSurfaceEvents({ sessionId, throughSeq: cursor, maxMessages: 50 }, evSignal);
           extraRecords = Array.isArray(evPage?.records) ? evPage.records : null;
         } catch { extraRecords = null; }
       }
@@ -732,7 +817,7 @@ export function createDshSessionRuntime(sc, onBeforeCreate, extraServices = {}) 
 /** Read genuine human user messages from host session history since `sinceIso` (for QA Dream Context). */
 export async function readRecentHumanMessages(ctx, sessionId, sinceIso, maxChars = 2500) {
   if (!sessionId || typeof sessionId !== "string") return [];
-  const sessionsSvc = ctx?.root?.get?.("sessions") ?? ctx?.get?.("sessions") ?? null;
+  const sessionsSvc = getHostService(ctx, "sessions");
   if (!sessionsSvc || typeof sessionsSvc.get !== "function") return [];
   let sessionObj;
   try {
@@ -740,29 +825,53 @@ export async function readRecentHumanMessages(ctx, sessionId, sinceIso, maxChars
   } catch {
     return [];
   }
-  const rawList = Array.isArray(sessionObj)
-    ? sessionObj
-    : Array.isArray(sessionObj?.events)
+  let rawList = [];
+  try {
+    if (typeof sessionObj?.readEvents === "function") {
+      const read = await Promise.resolve(sessionObj.readEvents());
+      if (Array.isArray(read)) rawList = read;
+    } else if (typeof sessionObj?.snapshotEvents === "function") {
+      const snap = await Promise.resolve(sessionObj.snapshotEvents());
+      if (Array.isArray(snap)) rawList = snap;
+    } else if (Array.isArray(sessionObj)) {
+      rawList = sessionObj;
+    } else if (Array.isArray(sessionObj?.events)) {
+      rawList = sessionObj.events;
+    } else if (Array.isArray(sessionObj?.messages)) {
+      rawList = sessionObj.messages;
+    }
+  } catch {
+    rawList = Array.isArray(sessionObj?.events)
       ? sessionObj.events
       : Array.isArray(sessionObj?.messages)
         ? sessionObj.messages
         : [];
+  }
   const sinceMs = typeof sinceIso === "string" && sinceIso ? Date.parse(sinceIso) : 0;
-  const blockedKinds = new Set(["time-context", "system-reminder", "user-approval"]);
+  const blockedKinds = new Set(["time-context", "system-reminder", "user-approval", "workbench-sync-pulse"]);
   const out = [];
   let total = 0;
 
   for (const ev of rawList) {
     if (!ev || typeof ev !== "object") continue;
-    const role = ev.role ?? ev.author ?? ev.message?.role;
+    const msg = ev.data?.message ?? ev.message ?? (ev.type === "user/message" ? ev.data : undefined);
+    const role = ev.role ?? ev.author ?? msg?.role;
     const type = ev.type ?? "";
-    if (role !== "user" && type !== "user_message" && type !== "user") continue;
-    const srcKind = ev.source?.kind ?? ev.metadata?.source?.kind ?? "";
+    if (role !== "user" && type !== "user_message" && type !== "user/message" && type !== "user") continue;
+    const srcKind = ev.source?.kind ?? msg?.source?.kind ?? ev.metadata?.source?.kind ?? "";
     if (typeof srcKind === "string" && blockedKinds.has(srcKind)) continue;
-    const atStr = typeof ev.at === "string" ? ev.at : typeof ev.timestamp === "string" ? ev.timestamp : typeof ev.createdAt === "string" ? ev.createdAt : "";
+    const atStr = typeof ev.at === "string"
+      ? ev.at
+      : typeof ev.timestamp === "string"
+        ? ev.timestamp
+        : typeof ev.createdAt === "string"
+          ? ev.createdAt
+          : typeof msg?.createdAt === "string"
+            ? msg.createdAt
+            : "";
     const evMs = atStr ? Date.parse(atStr) : NaN;
     if (sinceMs && Number.isFinite(evMs) && evMs <= sinceMs) continue;
-    const content = ev.content ?? ev.message?.content ?? ev.text ?? "";
+    const content = ev.content ?? msg?.content ?? ev.text ?? msg?.text ?? "";
     const text = Array.isArray(content)
       ? content.map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : "")).filter(Boolean).join(" ").trim()
       : String(content || "").trim();

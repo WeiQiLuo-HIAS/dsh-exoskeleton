@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from "./pulse-hooks.ts";
+import {
+  buildPreExecuteCursor,
+  cursorEventFor,
+  HUMAN_ADDR_TOKENS,
+  isHumanAddress,
+  matchRecipient,
+  wrapToolResultContexts,
+} from "./pulse-hooks.ts";
 
 describe("kernel-side pre/post-execute hooks", () => {
   it("stays silent without a bound role, then reports activity and a semantic cursor", () => {
@@ -82,5 +89,23 @@ describe("kernel-side pre/post-execute hooks", () => {
       "同步脉冲 A",
       "同步脉冲 B",
     ]);
+  });
+
+  it("recognizes shellmind/mobile/companion/human:*/mobile:* identities as human in HUMAN_ADDR_TOKENS, isHumanAddress & matchRecipient", () => {
+    for (const token of ["human", "ui", "user", "shellmind", "mobile", "companion", "human:mobile"]) {
+      expect(HUMAN_ADDR_TOKENS.has(token)).toBe(true);
+      expect(isHumanAddress(token)).toBe(true);
+      expect(isHumanAddress(`@${token}`)).toBe(true);
+    }
+    for (const prefixed of ["human:owner", "human:remote", "mobile:pixel9", "MOBILE:session-1", "@human:phone"]) {
+      expect(isHumanAddress(prefixed)).toBe(true);
+    }
+    for (const ai of ["coordinator", "worker.dev", "qa.blackbox", "dialogue-router", ""]) {
+      expect(isHumanAddress(ai)).toBe(false);
+    }
+    expect(matchRecipient("@human", { actor: "shellmind" })).toBe(true);
+    expect(matchRecipient("@human:mobile", { actor: "mobile:s1" })).toBe(true);
+    expect(matchRecipient("@shellmind", { actor: "human" })).toBe(true);
+    expect(matchRecipient("@human", { actor: "worker.dev", roleId: "worker.dev" })).toBe(false);
   });
 });

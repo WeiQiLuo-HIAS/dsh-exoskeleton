@@ -1,8 +1,11 @@
 /** Self-contained novice-friendly mobile web remote UI (/api/workbench-v2/remote/ui). */
 import { renderMobileUiScript } from "./mobile-ui-script.ts";
 
-export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string {
+export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2", opts: { ticketExpired?: boolean } = {}): string {
   const safePrefix = apiPrefix.replace(/["'<>\\]/g, "");
+  const ticketExpiredHint = opts.ticketExpired === true
+    ? `<p class="muted" style="color:var(--warn)">⚠️ 该扫码门票已过期或已被使用，请在电脑端重新点一次「📱 手机扫码」生成新二维码，或手动粘贴访问密钥。</p>`
+    : "";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -61,6 +64,7 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
 
   <div id="authCard" class="card hidden">
     <h2>需要输入访问密钥</h2>
+    ${ticketExpiredHint}
     <p class="muted">请到电脑端右下角「🦾 外骨骼 → 📱 手机遥控」复制访问密钥，或直接扫面板上的二维码打开。</p>
     <input id="tokenInput" type="password" placeholder="粘贴外骨骼工作台访问密钥…" />
     <button id="unlockBtn" type="button" class="primary">解锁并连接</button>
@@ -88,7 +92,7 @@ export function renderMobileRemoteHtml(apiPrefix = "/api/workbench-v2"): string 
 
     <div id="companionCard" class="card">
       <div class="head">
-        <h2>🦾 ShellMind（随身外骨骼）</h2>
+        <h2>📡 无线移动伴侣</h2>
         <span id="compStatus" class="pill">⚪ 未连接</span>
       </div>
       <div id="compDevice" class="muted"></div>

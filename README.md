@@ -1,152 +1,158 @@
 # DSH 外骨骼工作台（dsh-exoskeleton）
 
-**👉 免安装在线点开即玩：[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**（电脑/手机浏览器打开就能直接点界面、体验看板和编队演示） · **简体中文** · [English](README.en.md) · [3 分钟装好](#三3-分钟装好--第一次怎么用) · [开源外骨骼生态](#二我们的开源外骨骼生态) · [常见问题](#四常见问题qa)
+在线体验（不用安装，点开就能试）：[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · 简体中文 · [English](README.en.md) · [1 分钟装好](#一1-分钟装好--怎么开始用) · [常见问题](#三常见问题)
 
-**DSH 外骨骼工作台**是装在电脑端 **[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)** 上的免费开源插件：它给 AI 装上一套可拆装的「团队协作外骨骼」——**平时聊天几乎隐形（只在右下角留一个小按钮），遇到做网页、写软件或跑实验的大活时，立刻让强模型当总指挥和独立质检员，带着几个便宜快速的模型在各自隔间里并行干活、先让你看效果图拍板再动手、半夜半价时段自动跑重活，出门还能用手机远程遥控。**
+DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 里的免费开源协作插件。平时安静收在边上不挡你聊天，遇到做网页、写报告、整理数据或改大型项目时，直接住进 DSH 右侧边栏，把计划、资料库、预览验收台和手机遥控摆在你手边，让强模型负责出方案和验收，便宜快速的模型分头并行把活干完。
+
+> 第一次用 GitHub 也能 1 分钟装好：把下面这句话直接复制发给你电脑里的 DeepSeek Harness（DSH）或桌面端 AI 助手，它会自动帮你装完并教会你用。
+
+```text
+帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成电脑端 DeepSeek Harness (DSH) 插件，确认启用成功后，用大白话教我怎么打开右侧边栏开始用。
+```
+
+也可以在电脑端 DSH 左侧栏打开「插件 → 添加插件」，粘贴 `https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton` 点击安装。还没装 DSH？先去 [DeepSeek Harness 官方页面](https://github.com/deepseek-ai/deepseek-harness) 下载电脑版（支持 Windows / macOS / Linux；手机上的 DeepSeek App 无法安装插件）。
 
 ![DSH 外骨骼工作台界面预览](docs/assets/preview.png)
 
-*界面效果预览：左边照常和 AI 聊天，右边同屏展开蓝图、看板、编队星图与实时光标；点开上方在线体验页可以直接用鼠标点着玩。*
+*界面预览：左边照常和 AI 对话，右边同屏展开计划、进度看板、资料库、预览验收台与实时协作状态。*
 
 ---
 
-## 一、它能帮你解决哪 6 件烦心事？
+## 一、1 分钟装好 & 怎么开始用
 
-1. **强弱模型各司其职，既不跑偏又省钱**：贵而聪明的强模型坐镇当「总指挥」和「独立质检员」，只管拆方案、盯全局和真机验货；便宜快速的模型当「施工员」，关进各自独立隔间里并行写代码或跑数据，互不覆盖，也不允许自己给自己打满分。
-2. **先看效果图拍板再动手，点谁都能现场插话**：做界面或改功能前，先在右侧实时沙盘看清样子，你点一下「拍板定稿」才正式拆单；干活过程中点开看板卡片、星图节点或小光标，随时像微信聊天一样给任意成员插话纠偏。
-3. **后台卡死亮黄灯，一键原地换人不丢进度**：长任务再也不怕超时被误杀；要是哪个成员真的卡住停转没交卷，面板会立刻亮黄灯提醒，点一下「重拉工位」就能保住已写好的半成品、原地换一个新会话接着干。
-4. **半夜半价时段自动发车，急单照样随时插队**：开启「角色级实时峰谷闸门」后，自动避开白天高价时段、等到夜间半价窗口再放行批量重活（白天有急事点一下「急单」也能立刻插队），强模型总指挥和质检员白天照常不停工。
-5. **聊太久变慢？「主控转生」零失忆接力**：对话长了模型容易糊涂，点一下「主控转生」就能换上全新干净的总指挥窗口，所有方案、进度和经验笔记自动从硬盘接过来，丝滑续跑不丢记忆。
-6. **出门手机扫码遥控，不想要的功能随时关**：手机扫一下二维码就能远程看进度、下指令、拍板审核甚至收实拍图；所有功能零件都能按需逐个开关，关掉就彻底零打扰。
+装好之后，完全不需要背菜单或命令，直接像平时聊天一样开口就行：
 
----
-
-## 二、我们的开源「外骨骼」生态
-
-我们把日常做研发与做科研最顺手的工具拆成了三块开源积木——各自能独立使用，合在一起就是一整套从手机随身拍到电脑自动算的完整外骨骼：
-
-| 项目 | 开源地址 | 它负责什么 |
-|---|---|---|
-| 🖥️ **DSH 外骨骼工作台（`dsh-exoskeleton`）** | [GitHub 仓库](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton) · [在线体验](https://weiqiluo-hias.github.io/dsh-exoskeleton/) | 电脑端多模型协作指挥舱：负责拆方案、隔间并行施工、独立黑盒验收、峰谷省钱调度与手机远程总控。 |
-| 📱 **ShellMind（随身外骨骼）** | [GitHub 仓库](https://github.com/WeiQiLuo-HIAS/ShellMind) | 手机上的随身拍档：出门在外语音/拍照发需求、扫码无线连上电脑工作台、把现场照片或手机画面直接投进电脑沙盘。 |
-| 🧪 **ChemSmith（化学科研外挂）** | [GitHub 仓库](https://github.com/WeiQiLuo-HIAS/chemsmith) | 面向化学实验与科研的即插工具箱：配比核算、机理推导与论文级反应图示绘制，插上即被各角色安全调用。 |
-
-- **✨ 三合一真实使用画面**：在实验室里，打开手机上的 **ShellMind** 拍一张手写实验记录照片，无线传回电脑端的 **DSH 外骨骼工作台**；总指挥立刻把计算和画图任务派给搭载 **ChemSmith** 的科研与验收团队，算清当量并把论文级反应图示直接摆进电脑预览沙盘；你在手机上点一下确认，全套结果与文档已经落盘归档。
-- **🔓 完全开放，不绑死任何工具**：不只是这三件套——无论你平时用 **Claude Code、Antigravity、Codex、OpenCode** 当总指挥，还是自己写了一个行业专用小脚本或外部工具，都可以随时接进来当大脑或外挂，绝不锁死你的工作流。
+1. 先按需挑好搭档模型：打开 DSH 的「设置 → 外骨骼工作台」，给负责出方案的总控、干活的执行助手、以及验收助手选好顺手的模型；想省费用可以打开「夜间半价排队」。
+2. 直接说你想做什么：
+   - 小改动一句话就行：「帮我把导出的表格处理好中文兼容问题，改完帮我测一遍再交给我。」
+   - 大一点的活先看样再干：「帮我做一个带趋势图的数据整理页面，先把预览摆在右边让我看看，我满意后再拆开并行做好并逐项核对。」
+3. 拿不准怎么点，直接问对话框里的 AI：插件自带面向普通人的无黑话使用指南，你在对话框里问「怎么挂自己的资料夹」「怎么连手机」「怎么暂停桌面操作」，AI 会用日常话一步步教你，或者直接替你办好。
 
 ---
 
-## 三、3 分钟装好 & 第一次怎么用
+## 二、它能帮你省下哪些心力
 
-> **先不想装？直接点开试玩**：访问 **[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**，手机和电脑浏览器都能直接点看板、切星图、试「演练流转」。
+1. 直接住进新版 DSH 右侧边栏  
+   在新版 DSH 里，工作台会直接放进官方右侧边栏标签页里，左边照常聊天，右边同步查看计划、进度、资料和成品预览，不会遮挡对话文字；如果你用的是老版本 DSH，它会自动切回右下角悬浮抽屉，无需手动调整。
 
-### 第 1 步：准备电脑端 DeepSeek Harness（DSH）
+2. 我的资料库  
+   平时常用的项目说明卡、经验文档、写作规范或参考模板，都可以把本地文件夹一键挂进「我的资料库」。AI 平时只记一份很轻的目录清单，不占聊天记忆；真正遇到相关任务时，它会自己翻开整篇资料细读，省得你每次重复交代背景。
 
-去 **[DeepSeek Harness 官方仓库](https://github.com/deepseek-ai/deepseek-harness)** 下载并装好电脑端程序（Windows / macOS / Linux 都可以）。*注：手机上下载的官方 DeepSeek App 无法安装插件。*
+3. 多类型预览验收台  
+   不只是网页，AI 生成的图片合集、文档逐页渲染图、长文稿件和数据表格，都会直接摆进右侧预览台。支持翻页浏览、点击放大看原图、以及两个版本并排对比；觉得没问题点一下「满意定稿」，哪一页或哪一处想调整，点「提修改意见」写一句话回车，马上转告对话框里的 AI 去改。
 
-### 第 2 步：两种零门槛安装方式（任选其一）
+4. 电脑与手机双向配合  
+   支持与开源安卓应用 [ShellMind（随身外骨骼）](https://github.com/WeiQiLuo-HIAS/ShellMind) 双向联动，也可以免装软件直接用手机浏览器扫码打开：
+   - 同一 Wi-Fi 或手机热点下，电脑和手机互相发现后点一下「允许」就能完成配对，也提供两边互输的 6 位临时配对码备用，换网络后自动重连。
+   - 出门在外可以随时查看电脑进度、批复确认弹窗、发加急任务，或者用手机拍一张手写笔记、白板或现场照片直接传回电脑预览台，让电脑里的 AI 接着整理。
 
-- **方法 A · 图形界面一键粘链接（推荐）**：打开电脑端 DSH → 左侧栏点 **插件 → 添加插件** → 粘贴 `https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton` → 点击 **安装** 即可，不用敲任何命令行。
-- **方法 B · 复制一句话让电脑里的 AI 帮你装**：如果你电脑上已经开着 DSH 或其他电脑端 AI 助手，把下面这句话直接发给它：
+5. 省心干大活  
+   - 分批边干边存：遇到要处理很多文件、很多页面或很多条目的大任务，会自动按小批次逐批落盘保存并核对，中途断网、关闭软件或改天续跑，都能从下一批接着干，不白费功夫。
+   - 盯紧进度不瞎猜：实时观察后台助手是不是真的在输出和干活，长时间没动静时会温和提醒；点一下「重拉工位」会完整保住已经改好的文件，原地换一个新助手接力。
+   - 操作桌面懂让路：需要 AI 帮忙操作电脑桌面软件时，默认处在「礼貌让路」模式——只要你动了鼠标或键盘，AI 就会立刻暂停把电脑还给你；准备离开座位时，点一下顶部的状态按钮切到「离桌值守」，它就会安心连续干活。
+   - 夜间省钱与无失忆接力：打开夜间半价排队后，批量重活自动等到低谷时段执行，白天有急事随时点「急单」插队；对话聊太长变慢时，点一下「主控转生」即可换上干净的新窗口，计划、进度和笔记自动接过来。
 
-```text
-帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成电脑端 DeepSeek Harness (DSH) 插件，并帮我确认已经启用成功。
-```
-
-### 第 3 步：第一次怎么用？（直接说人话就行，不用背任何指令）
-
-1. **选好搭档与省钱开关**：打开 DSH 的 **设置 → 外骨骼工作台**，给总指挥、施工员、质检员分别选好你顺手的模型；想省钱可以顺手打开「夜间谷价排队」。
-2. **像平时一样用自然语言提需求**：
-   - *小改动直接做*：「帮我把导出表格默认加上中文表头兼容性，做完帮我测一遍再交付。」（工作台会自动拉出小工单，做完自测直接合入。）
-   - *大工程先看样再干*：「帮我做一个带趋势图的实验数据整理工具，先出预览页面让我确认布局，我拍板后再拆成几块并行开发并做黑盒测试。」（它会先让你看图拍板，再开多路施工并做独立验货。）
-3. **出门用手机连上电脑**：点右下角 **`🦾 外骨骼 → 📱 手机遥控`**，用手机浏览器或 **ShellMind** 扫一下屏幕上的二维码，就能在手机上实时看进度、发急单或拍板。
-
----
-
-## 四、常见问题（Q&A）
-
-- **Q：为什么在手机上点开 GitHub 链接只有文字说明，看不到操作界面？**  
-  **A**：GitHub 是存放开源代码和说明书的地方，不是直接运行界面的网址。想立刻点开界面体验，请直接访问 **[在线交互体验页](https://weiqiluo-hias.github.io/dsh-exoskeleton/)**。
-- **Q：手机上装的官方 DeepSeek App（或网页版聊天窗口）能直接安装这个插件吗？**  
-  **A**：**不能。** 手机 App 和网页版聊天窗口没有插件安装入口，也无法读写你电脑硬盘上的文件；本插件必须装在电脑端的 DeepSeek Harness（DSH）里。
-- **Q：那装在电脑上之后，我出门在外用手机还能干嘛？**  
-  **A**：电脑端跑起来之后，用手机扫工作台里的二维码打开远程控制页，或者搭配 **ShellMind**，就能在外面随时给电脑团队派发任务、接收完工提醒、拍照回传资料或远程拍板。
-- **Q：「把安装那句话发给 AI」是指发给哪个 AI？**  
-  **A**：发给你**电脑上**已经装好的 DSH，或者能够操作你电脑文件夹的桌面端 AI 助手（例如 Claude Code、Antigravity、Codex 等），不要发给手机聊天软件。
-- **Q：它和 Claude Code、Antigravity、Codex 是竞争替代关系吗？**  
-  **A**：**不是竞争，而是搭档。** 外骨骼工作台做的是中立的协作底座：你可以把任意拿手的强模型请进来当「总指挥」或「独立质检员」，再让高性价比模型负责大量并行施工与验真。
+6. 不懂不用背教程  
+   没有需要死记硬背的术语、快捷键或配置文件。任何功能随时可单独开关，关掉就安静不打扰；碰到任何不清楚的地方，直接在对话框里问 AI 就行。
 
 ---
 
-## 五、进阶原理、外部工具接入与开发者指南
+## 三、常见问题
 
-*以下折叠区面向开发者、命令行用户与需要扩展自定义工具的高级玩家，普通用户无需展开。*
+- 问：为什么在手机上点开 GitHub 只有文字和文件夹，看不到界面？  
+  答：GitHub 是放代码和说明的地方，不是运行界面的页面。想立刻用手机或电脑浏览器体验界面，请点开顶部的 [在线体验页](https://weiqiluo-hias.github.io/dsh-exoskeleton/)。
+
+- 问：手机上装的官方 DeepSeek App 或网页版聊天能安装这个插件吗？  
+  答：不能。手机 App 和网页版聊天不支持安装插件，也无法读写电脑上的文件夹。这个插件必须装在电脑端的 DeepSeek Harness（DSH）里。
+
+- 问：装在电脑上之后，我出门时怎么用手机配合？  
+  答：打开电脑端工作台的「手机遥控」，用手机浏览器扫二维码，或者安装开源安卓应用 [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) 与电脑配对。之后就可以在手机上看进度、拍图传电脑、发急单或点审批。
+
+- 问：「复制一句话发给 AI」应该发给谁？  
+  答：发给你电脑上已经装好的 DeepSeek Harness（DSH），或者能直接帮你操作电脑的桌面端 AI 助手（例如 Claude Code、Antigravity、Codex 等），不要发给手机里的聊天软件。
+
+- 问：它和 Claude Code、Antigravity、Codex 是替代关系吗？  
+  答：不是替代，而是互相配合。外骨骼工作台是一个中立的协作工作台，你可以请自己顺手的强模型来当总控和验收员，同时把大量并行工作交给性价比高的模型去跑，也可以把自己的单文件小工具挂进来一起用。
+
+---
+
+## 四、开发者说明、架构与进阶资料
+
+*以下折叠内容面向开发者、命令行用户与需要二次扩展的朋友，普通用户不用展开。*
 
 <details>
-<summary>📦 1. 目录结构、命令行安装、构建校验与自愈体检（开发者向）</summary>
+<summary>1. 目录结构、命令行安装、构建测试与工程文档索引</summary>
 
 ```text
 dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-workbench-v2
-├── loader/                      # 静态保护壳（工具代理注册、工作区内核池、热换芯与回滚）
-├── core/                        # 极薄底板（5 大正交契约、时间轴与全链路 E2E）
+├── loader/                      # 静态保护壳（工具代理、工作区内核池、宿主事件桥与热换芯）
+├── core/                        # 极薄底板（5 组契约、时间轴、流式活性追踪与全链路测试）
 ├── parts/                       # 16 个零横向耦合独立零件（非测试源码均 <= 350 行）
-├── examples/parts/              # 标准单文件热插拔生态样板（如 mobile-companion.mjs）
-├── client/index.js              # 预编译好的 DSH 前端叠层包
+├── examples/parts/              # 官方单文件热插拔外挂（mobile-companion.mjs、desktop-cua-guard.mjs）
+├── client/index.js              # 预编译好的 DSH 前端叠层与原生右侧栏包
 ├── dist/                        # 预编译内核版本、contracts 与 boot.py
 ├── docs/demo/index.html         # GitHub Pages 在线交互体验页（直连真实 client/index.js）
-├── sandbox/                     # 早期独立浮窗历史原型（请克隆后本地双击打开）
+├── docs/knowledge_base/         # 开源脱敏工程与设计哲学知识库
+├── docs/assets/                 # 能力资产卡与界面预览图
 └── scripts/                     # esbuild 打包、架构门禁、脱敏脚本与 doctor 体检工具
 ```
 
-- **DSH Web / CLI 安装**（注：`desktop` profile 由桌面端独占，请勿在命令行跑 `dsh plugin --profile desktop`）：
+- DSH Web / CLI 安装（注意 `desktop` profile 由桌面端独占，请勿在终端运行 `dsh plugin --profile desktop`）：
   ```bash
   dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
-  # 或先克隆本地再挂载：
+  # 或克隆本地后挂载：
   git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
   dsh plugin --profile web add <本仓库本地路径>
   ```
-- **修改源码后的构建、回归与焊点体检**（需 Node.js ≥ 24；更多细节见 [`docs/blueprint.md`](docs/blueprint.md)、[`docs/HOST-SEAMS.md`](docs/HOST-SEAMS.md) 与 [`CHANGELOG.md`](CHANGELOG.md)）：
+- 本地构建、回归与宿主焊点体检（需 Node.js >= 24）：
   ```bash
   npm install
-  npm run verify                 # tsc --noEmit + check:parts + vitest run (29套/394测试) + esbuild打包
+  npm run verify                 # tsc --noEmit + check:parts + vitest run + esbuild 打包
   node scripts/wb.mjs doctor     # 宿主 7 大焊点 14 项检查（支持 --json）
   node scripts/curate-showcase.mjs --dry-run
   ```
+- 进阶工程文档入口：
+  - 工程与设计哲学知识库总览：[`docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md)
+  - 外骨骼与 DSH 能力资产卡：[`docs/assets/00_外骨骼与DSH能力资产卡.md`](docs/assets/00_外骨骼与DSH能力资产卡.md)
+  - 2.0 演进设计与分期路线图：[`docs/roadmap-v2.md`](docs/roadmap-v2.md)
+  - 宿主焊点与自愈 SOP：[`docs/HOST-SEAMS.md`](docs/HOST-SEAMS.md)
+  - 架构蓝图与更新日志：[`docs/blueprint.md`](docs/blueprint.md) · [`CHANGELOG.md`](CHANGELOG.md)
 
 </details>
 
 <details>
-<summary>🧩 2. 六大架构原则、双层热更新与 16 个零耦合零件清单</summary>
+<summary>2. 核心架构原则、双层热更新与 16 个零耦合零件表</summary>
 
-1. **能量最低点与状态大于动作**：真值落盘于 `.workbench/`（`blueprint.json`、`questions.json`、四列工单与事件日志），支持 `reuseFrom` 热复用槽位与 `skipQa` 直结，主控转生零失忆。
-2. **沙盘 / 活蓝图 / 看板三层分离**：纯净同源 `/preview`（无 `CSP: sandbox` 与探针注入，支持 ES Modules / `localStorage` / `.mp4` Range / 父页直读 DOM）、活蓝图三轴锁定与零转述机械装配派单。
-3. **大脑与手彻底分离，物理能力封闭**：通过 `tools.restrict` 与 `tools.deny` 物理封闭越权工具（主控无改码权、QA 无源码直读捷径、执行层禁弹窗）。
-4. **黑盒 QA 两步判滑坡 + 先验后合**：先测真机可用性再对照定稿蓝图核查滑坡，通过后主仓安全合入再进 `done/`。
-5. **双账本记忆 + 前缀缓存冻结保护**：`wb_vault` 区分长期账本（`USER.md` / `wiki` / `journal.jsonl` 按 `mtime` 增量重建 SQLite FTS5）与短期项目便签（`ttlHours`），`loader/index.js` 首轮预热保护 `sessionFrozenMemory` 不锁空串。
-6. **一切皆零件，双层热换芯**：外壳 `loader/index.js` + 无状态内核 `dist/releases/v*/kernel.mjs`（异常 `200ms` 自动回滚），`client/index.js` 支持 CSP 安全原地热更新；`host-reloader` 在修改外壳时支持 Windows 全宿主双空闲静默自启；解耦 `turnTimeoutMs` 并发上限与 `checkWorkerUnsubmittedIdle` 确定性四项核查；多光标由 `applyCursorFlocking` 与 `Micro-drift` 实现半圆扇形防叠展开。
+1. 状态落盘优先：计划、提问、四列工单、分批进度与事件日志全部以纯文本保存在 `.workbench/` 中，支持 `reuseFrom` 复用槽位、`skipQa` 直结与主控无失忆转生。
+2. 预览、计划与看板三层分离：同源 `/preview` 支持网页、图片集、文档逐页图、Markdown 与表格展示以及版本对比；计划三轴锁定后机械装配派单，减少转述失真。
+3. 决策、施工与验收职责隔离：通过 `tools.restrict` 与 `tools.deny` 限制越权工具（总控不直接改业务源码、黑盒验收不走源码捷径、后台执行不擅自弹窗打断人）。
+4. 真实活性观测与分批韧性：通过宿主 `agent/assistant-stream` 与 `ctx.jobs.events` 做零轮询真实活性观测，不靠粗暴超时误杀慢任务；多对象工单支持分批存档与断点续跑。
+5. 三轨本地资料库与前缀缓存保护：`knowledge-vault` 同时支持长期/短期记忆与本地文件夹挂载（能力资产卡、思维知识库、原典样板库），首轮只注入极薄目录名片，命中后按需整篇细读。
+6. 一切皆零件与双层热更新：静态外壳 `loader/index.js` 搭配无状态内核 `dist/releases/v*/kernel.mjs`（异常 200ms 自动回滚），`client/index.js` 支持 CSP 安全原地热更新，并兼容 DSH `0.3.0-rc.2` 原生右侧边栏与老宿主悬浮抽屉。
 
 | 零件 ID | 职责摘要 | 零件 ID | 职责摘要 |
 |---|---|---|---|
-| `worktree-isolation` | 三种隔离驱动 + 槽位重挂载 + 安全合入 | `dropin-parts` | 监听 `.workbench/parts/` 热收录单文件零件 |
+| `worktree-isolation` | 三种隔离驱动、槽位重挂载与安全合入 | `dropin-parts` | 监听 `.workbench/parts/` 热加载单文件零件 |
 | `python-runtime` | 会话级常驻 Python、看图与大日志落盘 | `execution-guard` | 防误杀审批红线、QA 源码防火墙、写前语法检 |
-| `knowledge-vault` | 纯文本知识库 + Node 24 内置 SQLite FTS5 | `overlay-drawer` | 右侧停靠避让坐标、钉住主权与 HTTP 桥接 |
-| `temporal-pulse` | 有未读跨代理消息时尾部追加脉冲（静默 0 字节） | `virtual-cursors` | 灵动停靠坞、星图/光束/战术光标与设置页 |
-| `role-confinement` | 可继承角色体系 + 物理封闭与动态授权 | `external-router` | 通用 ACP stdio JSON-RPC 2.0 路由槽 |
-| `blueprint-board` | 三面蓝图、草稿本、`/preview` 对比与 `wb_ticket` | `client-bridge` | 跨端大脑触手 `SKILL.md` 门铃 + `/manual` |
-| `blackbox-qa` | 常驻黑盒验收出口 `wb_review` 与先合后归档 | `host-reloader` | `0.1s` 热换芯 + Windows 空闲静默重启 |
-| `session-orchestrator` | 会话绑定、并发槽位、重拉工位与主控转生 | `remote-commander` | 远程插座、`GET /remote/ui` 与 `wb_remote` |
+| `knowledge-vault` | 纯文本知识库、SQLite FTS5 与三类本地资料挂载 | `overlay-drawer` | 停靠布局避让协调、钉住控制与 HTTP 桥接 |
+| `temporal-pulse` | 有未读跨代理消息时尾部追加增量通知（静默 0 字节） | `virtual-cursors` | 原生右侧栏宿主、停靠抽屉、协作关系图与光标 |
+| `role-confinement` | 可继承角色体系、物理工具封闭与动态授权 | `external-router` | 通用 ACP stdio JSON-RPC 2.0 外部路由 |
+| `blueprint-board` | 三面蓝图、草稿本、多类型 `/preview` 与分批工单 | `client-bridge` | 跨端门铃 `SKILL.md`、技术手册与零黑话用户指南 |
+| `blackbox-qa` | 独立黑盒验收出口 `wb_review` 与先验后合 | `host-reloader` | 0.1s 热换芯与 Windows 双空闲静默重启 |
+| `session-orchestrator` | 会话绑定、并发槽位、活性监护、重拉与主控转生 | `remote-commander` | 远程网关、手机网页界面与 `wb_remote` |
 
-完整零件元数据见 [`parts-manifest.json`](parts-manifest.json)，早期独立浮窗概念原型见 [`sandbox/tabletop-v2-sandbox.html`](sandbox/tabletop-v2-sandbox.html)。
+完整零件元数据见 [`parts-manifest.json`](parts-manifest.json)。
 
 </details>
 
 <details>
-<summary>🔌 3. 外部工具接入协议：ACP、门铃脚本、MCP、无线伴侣与 RoleToolGrant 扩展</summary>
+<summary>3. 外部协议、热插拔外挂与 RoleToolGrant 扩展</summary>
 
-- **ACP 外源路由与 `wb_bridge` 门铃**：支持将本地 `acp --stdio` 模型接入主控/QA 下拉框；也可用 `wb_bridge(action:"link", targetId:"antigravity" | "claude-code" | "codex-cli" | "opencode")` 写入约 15 行 `SKILL.md` 门铃或用 `node scripts/wb.mjs {bind,plan,dispatch,watch,status}` 直驱。
-- **自描述远程网关与 Streamable HTTP MCP**：提供 `POST /api/workbench-v2/remote/command`、`GET /remote/state?sinceSeq=<n>`、`GET /remote/skill.md`（支持 `?token=` / `Bearer` / 回环免密）、`POST /remote/mcp`（动态读取 `scripts/mcp-bridge.mjs` 与 `/state`）以及免插件网页 `GET /api/workbench-v2/remote/ui`。
-- **热插拔无线伴侣（[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)）**：支持一键热装入或访问 `/remote/mobile/*` 零点击懒挂载到 `~/.dsh/workbench-v2/parts/`，长出多工作区共享 `:8952` 网关（`EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并报告 `lanFallbackFrom`）、`:8953` + UDP `:8954` + mDNS `_dsh-exoskeleton._tcp.local.` 自动发现（兼容 Tailscale `100.64.0.0/10` 与 ADB `127.0.0.1:18953`）、`wb_mobile` 工具与 `worker.errand`（`skipQa: true`）。
-- **零硬编码 `RoleToolGrant` 单文件扩展**：第三方领域插件可通过单文件 `.mjs`/`.ts`/`.py`（丢入 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`）声明 `DropinModule.roleToolGrants`、`chassis.registerRoleToolGrant` 或 `config.roleToolGrants`，按精确工具名或前缀 `*` 授权各角色并无缝对接 `/preview` 同源沙盘（`tools.deny` 红线永远不可绕过）。
+- 外部模型与客户端接入：API Key 及兼容网关模型直接使用 DSH 原生「设置 → 模型」；`external-router` 聚焦免 API Key 的本机订阅制 `acp --stdio` 客户端；也可用 `wb_bridge` 或 `node scripts/wb.mjs` 从外部客户端联动。
+- 自描述远程接口与 MCP：提供 `GET /remote/state?sinceSeq=<n>`、`POST /remote/command`、`POST /remote/ui-ticket`（2 分钟一次性扫码门票换 `HttpOnly` Cookie 与 CSRF 校验）、`GET /remote/skill.md`、`POST /remote/mcp`（Streamable HTTP JSON-RPC 2.0）及 `GET /api/workbench-v2/remote/ui`。
+- 单文件热插拔无线伴侣（[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)）：提供共享 `:8952` 网关（冲突自动顺延）、独立伴侣账本 `~/.dsh/workbench-v2/mobile-companion.json`（多实例防互抢）、双向 1 步弹窗确认配对与对称 6 位限时码、局域网/热点/mDNS/UDP 自适应发现与反向中继，以及 `wb_mobile` 工具与 `worker.errand` 角色。
+- 单文件热插拔桌面礼貌让路外挂（[`examples/parts/desktop-cua-guard.mjs`](examples/parts/desktop-cua-guard.mjs)）：对接 DSH `cua/operation-submit` 与 `cua-activity` 事件，提供 `polite`（默认让路）/ `paused`（已暂停）/ `unattended`（离桌值守）三态切换、`wb_cua_guard` 工具与 `/cua-guard` 路由，停用或移除后零残留且不削弱 `execution-guard` 红线。
+- 通用 `RoleToolGrant` 扩展：任意单文件 `.mjs`/`.ts`/`.py` 外挂放入 `.workbench/parts/` 或 `~/.dsh/workbench-v2/parts/`，声明 `roleToolGrants` 即可按工具名或前缀 `*` 接入角色体系与 `/preview`（`tools.deny` 红线不可绕过）。
 
 </details>
 
@@ -154,10 +160,10 @@ dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-workbench-v2
 
 ## 致谢
 
-- **DeepSeek Harness (DSH)**：插件宿主架构与原生能力底座。
-- **[2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents)**：持久计算环境、追加式账本与纯文本记忆灵感。
-- **[mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench)**：「一切皆零件」可拆装工作台理念与外壳/热更新分离实践。
-- **Sakana AI · Continuous Thought Machines (CTM)**：时间节拍与跨单元同步思路启发。
+- DeepSeek Harness (DSH)：插件宿主架构与原生能力支持。
+- [2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents)：持久计算环境、追加式账本与纯文本记忆思路。
+- [mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench)：「一切皆零件」可拆装工作台理念与外壳/热更新分离实践。
+- Sakana AI · Continuous Thought Machines (CTM)：时间节拍与跨单元同步思路启发。
 
 ## License
 

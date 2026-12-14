@@ -899,4 +899,41 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     expect(missRes.res.statusCode).toBe(404);
     bridge.dispose();
   });
+
+  it("declares auth: anonymous on every route and subscribes to webserver/index-inject for Electron prefix injection", () => {
+    const registered: Array<{ kind: string; path: string; auth?: string }> = [];
+    const injectListeners: Array<(table: unknown[]) => void> = [];
+    let disposedInject = 0;
+    const ws = {
+      register: (route: { kind: "exact" | "prefix"; path: string; auth?: "anonymous" | "required"; handler: unknown }) => {
+        registered.push({ kind: route.kind, path: route.path, auth: route.auth });
+        return () => {};
+      },
+      tapIndex: () => () => {},
+    };
+    const hostCtx = {
+      on: (event: string, fn: (table: unknown[]) => void) => {
+        if (event === "webserver/index-inject") injectListeners.push(fn);
+        return () => { disposedInject += 1; };
+      },
+    };
+    const bridge = mountWebServerBridge(ws, {
+      ...makeDeps(new AbortController().signal).deps,
+      ctx: hostCtx,
+      extraRoutes: () => [{ suffix: "/custom", handler: () => {} }],
+    });
+
+    expect(registered.length).toBeGreaterThan(5);
+    for (const r of registered) {
+      expect(r.auth).toBe("anonymous");
+    }
+    expect(injectListeners).toHaveLength(1);
+    const table: unknown[] = [];
+    injectListeners[0](table);
+    injectListeners[0](table); // idempotent: never duplicates
+    expect(table).toEqual([{ kind: "global", name: "__DSH_WORKBENCH_V2_API__", value: API_PREFIX }]);
+
+    bridge.dispose();
+    expect(disposedInject).toBe(1);
+  });
 });

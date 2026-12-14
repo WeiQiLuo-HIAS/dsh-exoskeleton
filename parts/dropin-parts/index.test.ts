@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { ALL_PARTS, bootKernel } from "../../core/entry.ts";
 import { createKernel } from "../../core/kernel.ts";
 import { dropinPartsPart, getDropinRegistry, parsePythonDropinHeader, seedDropinExamples } from "./index.ts";
 
@@ -459,6 +460,109 @@ describe("dropin-parts", () => {
       rmSync(dropinFile);
       await reg.rescan();
       expect(chassis.getRoleToolGrants?.()).toEqual([]);
+    } finally {
+      await kernel.dispose();
+    }
+  });
+
+  it("hot-mounts examples/parts/desktop-cua-guard.mjs, enforces polite/paused/unattended + /cua-guard route, preserves execution-guard redlines, and cleans up with zero residue", async () => {
+    const ws = makeTemp();
+    const homeDir = makeTemp();
+    const slotDir = join(ws, ".workbench", "parts");
+    mkdirSync(slotDir, { recursive: true });
+    copyFileSync(resolve(process.cwd(), "examples", "parts", "desktop-cua-guard.mjs"), join(slotDir, "desktop-cua-guard.mjs"));
+
+    const kernel = await bootKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: ALL_PARTS.filter((p) => p.id === "execution-guard" || p.id === "dropin-parts"),
+      config: { cuaQuietMs: 10_000 },
+    });
+
+    try {
+      const chassis = kernel.getChassis();
+      const reg = getDropinRegistry(chassis)!;
+      const report = reg.list().find((r) => r.id === "desktop-cua-guard");
+      expect(report?.status).toBe("active");
+      expect(report?.provides).toEqual(expect.arrayContaining(["tool:wb_cua_guard", "route:/cua-guard"]));
+      expect(chassis.getToolGuards?.()).toHaveLength(1);
+
+      // 1. Default polite mode allows CUA when no recent human desktop activity
+      await expect(kernel.checkToolCall("s1", "cua", { action: "click" })).resolves.toMatchObject({ allow: true });
+      await expect(kernel.checkToolCall("s1", "cua_run_code", { code: "pass" })).resolves.toMatchObject({ allow: true });
+
+      // 2. Receiving cua.activity politely pauses cua & cua_run_code, while regular tools keep working
+      const guardEvents: Array<Record<string, unknown>> = [];
+      chassis.on("cua.guard.changed", (p) => guardEvents.push(p as Record<string, unknown>));
+      chassis.emit("cua.operation", { sessionId: "s1", method: "click", appName: "Code", at: Date.now() });
+      chassis.emit("cua.activity", { sessionId: "s1", at: Date.now() });
+
+      const politeBlocked = await kernel.checkToolCall("s1", "cua_run_code", {});
+      expect(politeBlocked.allow).toBe(false);
+      expect(politeBlocked.reason).toContain("礼貌让路");
+      await expect(kernel.checkToolCall("s1", "read", { path: "README.md" })).resolves.toMatchObject({ allow: true });
+      const stAfterHuman = kernel.getState().cuaGuard as Record<string, unknown>;
+      expect(stAfterHuman).toMatchObject({ mode: "polite", pausedByHuman: true });
+      expect((stAfterHuman.lastOp as Record<string, unknown>)?.appName).toBe("Code");
+      expect(guardEvents.length).toBeGreaterThanOrEqual(1);
+
+      // 3. wb_cua_guard switches to paused (blocks) and unattended (allows even after cua.activity)
+      const pausedRes = (await kernel.handleTool("wb_cua_guard", { action: "set_mode", mode: "paused" }, { role: "coordinator" })) as Record<string, unknown>;
+      expect(pausedRes.mode).toBe("paused");
+      await expect(kernel.checkToolCall("s1", "cua", {})).resolves.toMatchObject({ allow: false });
+
+      const unattendedRes = (await kernel.handleTool("wb_cua_guard", { action: "set_mode", mode: "unattended" }, { role: "coordinator" })) as Record<string, unknown>;
+      expect(unattendedRes.mode).toBe("unattended");
+      chassis.emit("cua.activity", { sessionId: "s1", at: Date.now() });
+      await expect(kernel.checkToolCall("s1", "cua", {})).resolves.toMatchObject({ allow: true });
+      await expect(kernel.checkToolCall("s1", "cua_run_code", {})).resolves.toMatchObject({ allow: true });
+
+      // Core execution-guard redline (process kill) remains unbypassable even in unattended mode
+      const killBlocked = await kernel.checkToolCall("s1", "powershell", { command: "taskkill /F /PID 1234" });
+      expect(killBlocked.allow).toBe(false);
+      expect(killBlocked.rule).toBe("process-kill");
+
+      // 4. HTTP route GET /cua-guard and POST /cua-guard (mode switch & resume)
+      const route = chassis.getRoutes?.().find((r) => r.suffix === "/cua-guard");
+      expect(route).toBeDefined();
+      const invokeRoute = async (method: string, body?: unknown) => {
+        let status = 200;
+        let payload = "";
+        await route!.handler({
+          req: { method, ...(body !== undefined ? { body } : {}) },
+          res: {
+            set statusCode(v: number) { status = v; },
+            get statusCode() { return status; },
+            setHeader: () => undefined,
+            end: (s: string) => { payload = s; },
+          },
+          url: new URL("http://127.0.0.1/api/workbench-v2/cua-guard"),
+        });
+        return { status, json: JSON.parse(payload) as Record<string, unknown> };
+      };
+
+      const got = await invokeRoute("GET");
+      expect(got.status).toBe(200);
+      expect(got.json).toMatchObject({ ok: true, mode: "unattended" });
+
+      const postedPaused = await invokeRoute("POST", { mode: "paused" });
+      expect(postedPaused.status).toBe(200);
+      expect(postedPaused.json.mode).toBe("paused");
+      await expect(kernel.checkToolCall("s1", "cua", {})).resolves.toMatchObject({ allow: false });
+
+      const postedResume = await invokeRoute("POST", { resume: true });
+      expect(postedResume.status).toBe(200);
+      expect(postedResume.json).toMatchObject({ ok: true, mode: "polite", pausedByHuman: false });
+      await expect(kernel.checkToolCall("s1", "cua", {})).resolves.toMatchObject({ allow: true });
+
+      // 5. Delete drop-in file -> rescan -> zero residue across tools, routes, state, and guards
+      rmSync(join(slotDir, "desktop-cua-guard.mjs"));
+      await reg.rescan();
+      expect(chassis.getTools().some((t) => t.name === "wb_cua_guard")).toBe(false);
+      expect(chassis.getRoutes?.().some((r) => r.suffix === "/cua-guard")).toBe(false);
+      expect(chassis.getStateContributions?.().cuaGuard).toBeUndefined();
+      expect(chassis.getToolGuards?.()).toHaveLength(0);
+      expect(kernel.getState().cuaGuard).toBeUndefined();
     } finally {
       await kernel.dispose();
     }

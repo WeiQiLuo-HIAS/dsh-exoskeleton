@@ -77,6 +77,7 @@ function normalizeApprovalItems(raw: unknown, workspaceDir: string, out: Map<str
     if (!approvalId) continue;
     const status = typeof rec.status === "string" ? rec.status.trim() : "pending";
     if (status && status !== "pending") continue;
+    if (rec.triageStage === "coordinator") continue;
     const itemWs = typeof rec.workspaceDir === "string" ? rec.workspaceDir.trim() : "";
     if (itemWs && normalizeWs(itemWs) !== targetWs) continue;
     out.set(approvalId, {

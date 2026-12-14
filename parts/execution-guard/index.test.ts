@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -190,6 +190,80 @@ describe("execution-guard", () => {
 
     const goodJs = await guard.checkToolCall("s1", "write", { file_path: "a.mjs", content: "export const x = 42;\n" });
     expect(goodJs.allow).toBe(true);
+  });
+
+  it("enforces pre-write syntax & QA source boundary on DSH 0.3.0-rc.2 apply_patch and str_replace_editor", async () => {
+    const guard = new ExecutionGuard();
+    const ws = makeTemp("eg-patch-");
+    const targetFile = join(ws, "sample.mjs");
+    writeFileSync(targetFile, "export const a = 1;\nexport const b = 2;\n", "utf8");
+
+    // 1. str_replace_editor create & str_replace syntax check
+    const badCreate = await guard.checkToolCall(
+      "w1",
+      "str_replace_editor",
+      { command: "create", path: join(ws, "broken.json"), file_text: "{ broken" },
+      { workspaceDir: ws },
+    );
+    expect(badCreate).toMatchObject({ allow: false, rule: "syntax-error" });
+
+    const badReplace = await guard.checkToolCall(
+      "w1",
+      "str_replace_editor",
+      { command: "str_replace", path: targetFile, old_str: "export const a = 1;", new_str: "export const a = ((;" },
+      { workspaceDir: ws },
+    );
+    expect(badReplace).toMatchObject({ allow: false, rule: "syntax-error" });
+
+    const goodReplace = await guard.checkToolCall(
+      "w1",
+      "str_replace_editor",
+      { command: "str_replace", path: targetFile, old_str: "export const a = 1;", new_str: "export const a = 10;" },
+      { workspaceDir: ws },
+    );
+    expect(goodReplace.allow).toBe(true);
+
+    // 2. apply_patch Add File & Update File syntax check
+    const badPatchAdd = await guard.checkToolCall(
+      "w1",
+      "apply_patch",
+      { input: "*** Begin Patch\n*** Add File: bad.json\n+{oops\n*** End Patch" },
+      { cwd: ws, workspaceDir: ws },
+    );
+    expect(badPatchAdd).toMatchObject({ allow: false, rule: "syntax-error" });
+
+    const badPatchUpd = await guard.checkToolCall(
+      "w1",
+      "apply_patch",
+      { input: "*** Begin Patch\n*** Update File: sample.mjs\n@@\n-export const a = 1;\n+export const a = (((;\n export const b = 2;\n*** End Patch" },
+      { cwd: ws, workspaceDir: ws },
+    );
+    expect(badPatchUpd).toMatchObject({ allow: false, rule: "syntax-error" });
+
+    const goodPatchUpd = await guard.checkToolCall(
+      "w1",
+      "apply_patch",
+      { input: "*** Begin Patch\n*** Update File: sample.mjs\n@@\n-export const a = 1;\n+export const a = 99;\n export const b = 2;\n*** End Patch" },
+      { cwd: ws, workspaceDir: ws },
+    );
+    expect(goodPatchUpd.allow).toBe(true);
+
+    // 3. QA source boundary blocks both apply_patch and str_replace_editor on workspace source
+    const qaPatch = await guard.checkToolCall(
+      "qa1",
+      "apply_patch",
+      { input: "*** Begin Patch\n*** Update File: parts/execution-guard/index.ts\n@@\n-a\n+b\n*** End Patch" },
+      { roleCategory: "qa", workspaceDir: ws },
+    );
+    expect(qaPatch).toMatchObject({ allow: false, rule: "qa-source-boundary" });
+
+    const qaEditor = await guard.checkToolCall(
+      "qa1",
+      "str_replace_editor",
+      { command: "str_replace", path: "core/entry.ts", old_str: "a", new_str: "b" },
+      { roleCategory: "qa", workspaceDir: ws },
+    );
+    expect(qaEditor).toMatchObject({ allow: false, rule: "qa-source-boundary" });
   });
 
   it("mounts cleanly onto kernel chassis and detects interrupted sessions", async () => {

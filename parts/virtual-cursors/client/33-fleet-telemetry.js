@@ -2,8 +2,9 @@
 var RECYCLE_URL = API + "/sessions/recycle";
 var TOOL_HUMAN_LABELS = {
   present: "呈递页面", wb_python: "运行分析", wb_review: "黑盒验收", wb_plan: "规划蓝图",
-  wb_ticket: "管理工单", wb_submit: "提交验收", wb_sync: "角色同步", wb_role: "配置角色",
-  wb_bridge: "外部触手", wb_remote: "手机遥控", wb_mobile: "移动副屏", wb_surface: "呈递面板",
+  wb_ticket: "管理任务", wb_submit: "提交验收", wb_sync: "角色同步", wb_role: "配置角色",
+  wb_bridge: "外部接入", wb_remote: "手机遥控", wb_mobile: "随身副屏", wb_surface: "打开面板",
+  wb_vault: "查阅资料库", wb_orchestrator: "调度助手", wb_cua_guard: "桌面让路",
   run_command: "运行命令", read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
 };
 function humanizeToolName(name) {
@@ -20,6 +21,9 @@ function cloneActivityEntry(ev) {
     lastTool: ev.lastTool && typeof ev.lastTool === "object" ? Object.assign({}, ev.lastTool) : null,
     turnState: ev.turnState ? String(ev.turnState) : "idle",
     updatedAt: ev.updatedAt ? String(ev.updatedAt) : new Date().toISOString(),
+    lastPulseAt: ev.lastPulseAt ? String(ev.lastPulseAt) : "",
+    silentMs: typeof ev.silentMs === "number" ? ev.silentMs : undefined,
+    pulseSource: ev.pulseSource ? String(ev.pulseSource) : "",
   };
 }
 
@@ -93,14 +97,41 @@ function formatElapsedShort(isoAt) {
   return Math.floor(min / 60) + "h" + (min % 60) + "m";
 }
 
+function pulseSilentSec(act) {
+  if (!act) return 0;
+  if (typeof act.silentMs === "number" && isFinite(act.silentMs) && act.silentMs >= 0) {
+    return Math.floor(act.silentMs / 1000);
+  }
+  var ref = act.lastPulseAt || act.updatedAt;
+  var ms = typeof ref === "string" ? Date.parse(ref) : NaN;
+  return isNaN(ms) ? 0 : Math.max(0, Math.floor((Date.now() - ms) / 1000));
+}
+
+function pulseSummary(act) {
+  if (!act || act.turnState !== "running" || act.pendingApproval) return null;
+  var sec = pulseSilentSec(act);
+  if (sec >= 120) {
+    var mins = Math.max(2, Math.floor(sec / 60));
+    return { text: "已安静 " + mins + " 分钟，如疑似卡住可点重拉", warn: true };
+  }
+  var src = String(act.pulseSource || "");
+  if (src === "job") return { text: "后台执行中 · 刚有进展", warn: false };
+  if (src === "stream") return { text: "正在思考/输出 · 刚有进展", warn: false };
+  if (act.lastPulseAt && sec < 20) return { text: "正在推进 · 刚有进展", warn: false };
+  return null;
+}
+
 function fleetNodeTelemetrySub(state, roleKey, ticketId, fallbackSub) {
   var act = resolveSessionActivity(state, roleKey, ticketId, "");
   if (act && act.turnState === "awaiting_approval") {
     return "⏳ 等待人工确认";
   }
+  var pulse = pulseSummary(act);
+  if (pulse && pulse.warn) return "💤 " + pulse.text;
   if (act && act.activeTool && act.activeTool.name) {
     return "🛠️ " + humanizeToolName(act.activeTool.name) + " · " + formatElapsedShort(act.activeTool.startedAt);
   }
+  if (pulse) return "💓 " + pulse.text;
   if (act && act.turnState === "idle_unsubmitted") {
     return "⏸️ 已停轮次·未交单";
   }
@@ -114,7 +145,9 @@ function fleetNodeTelemetryTone(state, roleKey, ticketId) {
   var act = resolveSessionActivity(state, roleKey, ticketId, "");
   if (!act) return "";
   if (act.turnState === "awaiting_approval") return "warn";
-  if (act.activeTool && act.activeTool.name) return "active";
+  var pulse = pulseSummary(act);
+  if (pulse && pulse.warn) return "warn";
+  if ((act.activeTool && act.activeTool.name) || pulse) return "active";
   if (act.turnState === "idle_unsubmitted") return "warn";
   return "";
 }
@@ -128,6 +161,13 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
       style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.14)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.32)" },
     }, "⏳ 等待人工确认（请在安全确认条允许或拒绝后再继续）");
   }
+  var pulse = pulseSummary(act);
+  if (pulse && pulse.warn) {
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "silent",
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.12)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.28)" },
+    }, "💤 " + pulse.text);
+  }
   if (act.activeTool && act.activeTool.name) {
     var activeLbl = humanizeToolName(act.activeTool.name);
     var activeRawSum = String(act.activeTool.summary || "").trim();
@@ -136,6 +176,12 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
       className: "wb-row", "data-telemetry-pill": "active",
       style: { padding: "4px 10px", fontSize: 11, background: "rgba(51,112,255,.08)", color: C.link, borderBottom: "1px solid " + C.border },
     }, "🛠️ " + activeLbl + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
+  }
+  if (pulse) {
+    return h("div", {
+      className: "wb-row", "data-telemetry-pill": "pulse",
+      style: { padding: "4px 10px", fontSize: 11, background: "rgba(22,163,74,.08)", color: C.ok, borderBottom: "1px solid " + C.border },
+    }, "💓 " + pulse.text);
   }
   if (act.turnState === "idle_unsubmitted") {
     return h("div", {
@@ -229,7 +275,8 @@ function renderStarMapRecycleBar(state) {
     var isAppr = act.turnState === "awaiting_approval";
     var isIdle = act.turnState === "idle_unsubmitted";
     var hasTool = !!(act.activeTool && act.activeTool.name);
-    if (!hasTool && !isIdle && !isAppr) return;
+    var hasPulse = !!pulseSummary(act);
+    if (!hasTool && !isIdle && !isAppr && !hasPulse) return;
     slots.push(act);
   });
   if (!slots.length) return null;
@@ -238,12 +285,19 @@ function renderStarMapRecycleBar(state) {
       var isAppr = act.turnState === "awaiting_approval";
       var isIdle = act.turnState === "idle_unsubmitted";
       var hasTool = !!(act.activeTool && act.activeTool.name);
+      var pulse = pulseSummary(act);
       var startedMs = hasTool && act.activeTool.startedAt ? Date.parse(act.activeTool.startedAt) : NaN;
       var isLong = hasTool && !isNaN(startedMs) && (Date.now() - startedMs > 120000);
-      var warn = isIdle || isAppr || isLong;
+      var warn = isIdle || isAppr || isLong || !!(pulse && pulse.warn);
       var statusText = isAppr
         ? "⏳ 等待人工确认"
-        : (isIdle ? "⏸️ 已停轮次·未交单" : ("🛠️ " + humanizeToolName(act.activeTool.name) + (isLong ? (" · ⏱️ " + formatElapsedShort(act.activeTool.startedAt)) : "")));
+        : (pulse && pulse.warn
+          ? "💤 " + pulse.text
+          : (isIdle
+            ? "⏸️ 已停轮次·未交单"
+            : (hasTool
+              ? ("🛠️ " + humanizeToolName(act.activeTool.name) + (isLong ? (" · ⏱️ " + formatElapsedShort(act.activeTool.startedAt)) : ""))
+              : ("💓 " + (pulse ? pulse.text : "正在推进")))));
       var lbl = (act.ticketId || act.roleId || act.sessionId) + " · " + statusText;
       return h("div", {
         key: act.sessionId, className: "wb-row",

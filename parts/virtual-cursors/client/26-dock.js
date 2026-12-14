@@ -36,6 +36,7 @@ function activeDockPanelId(state) {
 
 function visibleDockMap(state) {
   var map = {};
+  if (typeof isNativeSidebarMounted === "function" && isNativeSidebarMounted()) return map;
   if (state && state.dockCollapsed) return map;
   var docked = dockedPanelIds(state);
   if (!docked.length) return map;

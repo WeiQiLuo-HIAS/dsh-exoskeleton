@@ -1,4 +1,4 @@
-import type { LiveActivityEntry, PendingApprovalActivity, SessionLiveActivity, SessionTurnState } from "./contracts.ts";
+import type { LiveActivityEntry, PendingApprovalActivity, SessionLiveActivity, SessionPulseSource, SessionTurnState } from "./contracts.ts";
 import { listPendingMobileApprovals } from "./remote-approval.ts";
 
 export interface ToolStartInput {
@@ -40,6 +40,28 @@ function cleanStr(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function normalizeIso(at?: string | number): string {
+  if (typeof at === "number" && Number.isFinite(at) && at > 0) return new Date(at).toISOString();
+  const text = cleanStr(at);
+  if (text && !Number.isNaN(Date.parse(text))) return text;
+  return new Date().toISOString();
+}
+
+function pickLatestIso(...candidates: Array<string | undefined>): string {
+  let best = "";
+  let bestMs = -Infinity;
+  for (const iso of candidates) {
+    const clean = cleanStr(iso);
+    if (!clean) continue;
+    const ms = Date.parse(clean);
+    if (!Number.isNaN(ms) && ms >= bestMs) {
+      bestMs = ms;
+      best = clean;
+    }
+  }
+  return best || new Date().toISOString();
+}
+
 function cloneActivity(entry: SessionLiveActivity): SessionLiveActivity {
   return {
     sessionId: entry.sessionId,
@@ -50,6 +72,11 @@ function cloneActivity(entry: SessionLiveActivity): SessionLiveActivity {
     ...(entry.pendingApproval ? { pendingApproval: { ...entry.pendingApproval } } : {}),
     turnState: entry.turnState,
     updatedAt: entry.updatedAt,
+    ...(entry.lastPulseAt ? { lastPulseAt: entry.lastPulseAt } : {}),
+    ...(typeof entry.silentMs === "number" ? { silentMs: entry.silentMs } : {}),
+    ...(entry.pulseSource ? { pulseSource: entry.pulseSource } : {}),
+    ...(typeof entry.streamBytes === "number" ? { streamBytes: entry.streamBytes } : {}),
+    ...(typeof entry.jobBytes === "number" ? { jobBytes: entry.jobBytes } : {}),
   };
 }
 
@@ -110,6 +137,10 @@ export class SessionActivityTracker {
       ...(prev?.lastTool ? { lastTool: { ...prev.lastTool } } : {}),
       turnState: "running",
       updatedAt: now,
+      lastPulseAt: pickLatestIso(prev?.lastPulseAt, now),
+      pulseSource: "tool",
+      ...(typeof prev?.streamBytes === "number" ? { streamBytes: prev.streamBytes } : {}),
+      ...(typeof prev?.jobBytes === "number" ? { jobBytes: prev.jobBytes } : {}),
     };
     this.entries.set(sessionId, next);
     return cloneActivity(next);
@@ -136,6 +167,10 @@ export class SessionActivityTracker {
       },
       turnState: prev?.turnState === "idle" || prev?.turnState === "idle_unsubmitted" ? prev.turnState : "running",
       updatedAt: now,
+      lastPulseAt: pickLatestIso(prev?.lastPulseAt, now),
+      pulseSource: "tool",
+      ...(typeof prev?.streamBytes === "number" ? { streamBytes: prev.streamBytes } : {}),
+      ...(typeof prev?.jobBytes === "number" ? { jobBytes: prev.jobBytes } : {}),
     };
     this.entries.set(sessionId, next);
     return cloneActivity(next);
@@ -154,6 +189,12 @@ export class SessionActivityTracker {
       input.turnState === "awaiting_approval"
         ? (input.pendingApproval ? { ...input.pendingApproval } : prev?.pendingApproval ? { ...prev.pendingApproval } : undefined)
         : undefined;
+    const startedNewTurn = input.turnState === "running" && prev?.turnState !== "running";
+    const lastPulseAt = startedNewTurn ? pickLatestIso(prev?.lastPulseAt, now) : (prev?.lastPulseAt ?? now);
+    const pulseSource: SessionPulseSource =
+      input.turnState === "idle" || input.turnState === "idle_unsubmitted"
+        ? "idle"
+        : (prev?.pulseSource && prev.pulseSource !== "idle" ? prev.pulseSource : "tool");
     const next: SessionLiveActivity = {
       sessionId,
       ...(roleId ? { roleId } : {}),
@@ -163,8 +204,65 @@ export class SessionActivityTracker {
       ...(pendingApproval ? { pendingApproval } : {}),
       turnState: input.turnState,
       updatedAt: now,
+      lastPulseAt,
+      pulseSource,
+      ...(typeof prev?.streamBytes === "number" ? { streamBytes: prev.streamBytes } : {}),
+      ...(startedNewTurn ? { jobBytes: 0 } : typeof prev?.jobBytes === "number" ? { jobBytes: prev.jobBytes } : {}),
     };
     this.entries.set(sessionId, next);
+    return cloneActivity(next);
+  }
+
+  recordStream(sessionId: string, deltaBytes: number, at?: string | number): SessionLiveActivity | null {
+    const sid = cleanStr(sessionId);
+    if (!sid) return null;
+    const delta = Number.isFinite(deltaBytes) && deltaBytes > 0 ? Math.floor(deltaBytes) : 0;
+    const prev = this.entries.get(sid);
+    if (delta <= 0 && prev) return cloneActivity(prev);
+    const now = normalizeIso(at);
+    const next: SessionLiveActivity = {
+      sessionId: sid,
+      ...(prev?.roleId ? { roleId: prev.roleId } : {}),
+      ...(prev?.ticketId ? { ticketId: prev.ticketId } : {}),
+      ...(prev?.activeTool ? { activeTool: { ...prev.activeTool } } : {}),
+      ...(prev?.lastTool ? { lastTool: { ...prev.lastTool } } : {}),
+      ...(prev?.pendingApproval ? { pendingApproval: { ...prev.pendingApproval } } : {}),
+      turnState: prev?.turnState === "awaiting_approval" ? "awaiting_approval" : "running",
+      updatedAt: pickLatestIso(prev?.updatedAt, now),
+      lastPulseAt: pickLatestIso(prev?.lastPulseAt, now),
+      pulseSource: "stream",
+      streamBytes: (prev?.streamBytes ?? 0) + delta,
+      ...(typeof prev?.jobBytes === "number" ? { jobBytes: prev.jobBytes } : {}),
+    };
+    this.entries.set(sid, next);
+    return cloneActivity(next);
+  }
+
+  recordJobOutput(sessionId: string, totalBytes: number, at?: string | number): SessionLiveActivity | null {
+    const sid = cleanStr(sessionId);
+    if (!sid) return null;
+    const total = Number.isFinite(totalBytes) && totalBytes >= 0 ? Math.floor(totalBytes) : 0;
+    const prev = this.entries.get(sid);
+    const prevBytes = typeof prev?.jobBytes === "number" ? prev.jobBytes : undefined;
+    if (prev && prevBytes !== undefined && total > 0 && total <= prevBytes) {
+      return cloneActivity(prev);
+    }
+    const now = normalizeIso(at);
+    const next: SessionLiveActivity = {
+      sessionId: sid,
+      ...(prev?.roleId ? { roleId: prev.roleId } : {}),
+      ...(prev?.ticketId ? { ticketId: prev.ticketId } : {}),
+      ...(prev?.activeTool ? { activeTool: { ...prev.activeTool } } : {}),
+      ...(prev?.lastTool ? { lastTool: { ...prev.lastTool } } : {}),
+      ...(prev?.pendingApproval ? { pendingApproval: { ...prev.pendingApproval } } : {}),
+      turnState: prev?.turnState === "awaiting_approval" ? "awaiting_approval" : "running",
+      updatedAt: pickLatestIso(prev?.updatedAt, now),
+      lastPulseAt: pickLatestIso(prev?.lastPulseAt, now),
+      pulseSource: "job",
+      ...(typeof prev?.streamBytes === "number" ? { streamBytes: prev.streamBytes } : {}),
+      jobBytes: Math.max(prevBytes ?? 0, total),
+    };
+    this.entries.set(sid, next);
     return cloneActivity(next);
   }
 
@@ -174,6 +272,7 @@ export class SessionActivityTracker {
     openQuestions: ReadonlySet<string> = new Set(),
     getSessionFeed?: (sessionId: string) => LiveActivityEntry[],
     getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "awaiting_approval" | "unknown",
+    nowMs = Date.now(),
   ): Record<string, SessionLiveActivity> {
     const out: Record<string, SessionLiveActivity> = {};
     const pendingBySid = new Map<string, PendingApprovalActivity>();
@@ -234,7 +333,27 @@ export class SessionActivityTracker {
         activeTool?.startedAt ??
         lastTool?.finishedAt ??
         cleanStr(binding?.boundAt) ??
-        new Date().toISOString();
+        new Date(nowMs).toISOString();
+
+      const lastPulseAt = pickLatestIso(
+        existing?.lastPulseAt,
+        activeTool?.startedAt,
+        lastTool?.finishedAt,
+        updatedAt,
+      );
+      const pulseSource: SessionPulseSource =
+        turnState === "idle" || turnState === "idle_unsubmitted"
+          ? "idle"
+          : (existing?.pulseSource && existing.pulseSource !== "idle"
+              ? existing.pulseSource
+              : activeTool
+                ? "tool"
+                : "idle");
+      const lastPulseMs = Date.parse(lastPulseAt);
+      const silentMs =
+        turnState === "running" && !pendingApproval
+          ? Math.max(0, Number.isNaN(lastPulseMs) ? 0 : nowMs - lastPulseMs)
+          : undefined;
 
       out[sid] = {
         sessionId: sid,
@@ -245,6 +364,11 @@ export class SessionActivityTracker {
         ...(turnState === "awaiting_approval" && pendingApproval ? { pendingApproval } : {}),
         turnState,
         updatedAt,
+        lastPulseAt,
+        ...(typeof silentMs === "number" ? { silentMs } : {}),
+        pulseSource,
+        ...(typeof existing?.streamBytes === "number" ? { streamBytes: existing.streamBytes } : {}),
+        ...(typeof existing?.jobBytes === "number" ? { jobBytes: existing.jobBytes } : {}),
       };
     }
     return out;

@@ -21,6 +21,9 @@ const SAFE_AUTO_TOOLS = new Set([
 const WRITE_EDIT_TOOL_RE =
   /^(?:write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|create_file|delete_file|remove_file|write|edit|patch|notebook_edit)$/i;
 
+const DESTRUCTIVE_SHELL_RE =
+  /(?:^|[\s;&|()])(?:rm|del|erase|rmdir|rd|mv|move|ren|rename|chmod|chown|truncate|dd|mkfs|format|remove-item|set-content|add-content|clear-content|out-file)\b|\bgit\s+(?:reset\s+--hard|clean\s+-[^\s]*f|push\b|checkout\s+--|restore\b)|\b(?:writeFileSync|rmSync|unlinkSync|renameSync)\b|(?:\s|^)>{1,2}\s*[^\s&]/i;
+
 export function readSessionMap(storePath: string): Record<string, string> {
   if (!storePath || !existsSync(storePath)) return {};
   try {
@@ -86,14 +89,17 @@ function extractTargetPaths(toolCall: Record<string, unknown>): string[] {
   return paths;
 }
 
+function isWriteOrDeleteTool(toolCall: Record<string, unknown>, name: string): boolean {
+  const kind = typeof toolCall.kind === "string" ? toolCall.kind : "";
+  return kind === "edit" || kind === "delete" || kind === "move" || WRITE_EDIT_TOOL_RE.test(name);
+}
+
 function isCoordinatorBlockedWrite(
   toolCall: Record<string, unknown>,
   name: string,
   workspaceDir?: string,
 ): boolean {
-  const kind = typeof toolCall.kind === "string" ? toolCall.kind : "";
-  const isWriteTool = kind === "edit" || kind === "delete" || kind === "move" || WRITE_EDIT_TOOL_RE.test(name);
-  if (!isWriteTool) return false;
+  if (!isWriteOrDeleteTool(toolCall, name)) return false;
   const paths = extractTargetPaths(toolCall);
   if (paths.length === 0) return true;
   const wsResolved = workspaceDir ? resolve(workspaceDir) : "";
@@ -133,24 +139,36 @@ export function isWbMcpToolCall(toolCall: Record<string, unknown>): boolean {
   return false;
 }
 
+function isSubagentRole(role?: string): boolean {
+  const clean = typeof role === "string" ? role.trim().toLowerCase() : "";
+  return clean === "subagent" || clean.startsWith("subagent.");
+}
+
+function isReadOnlySubagent(role?: string, readOnly?: boolean): boolean {
+  if (!isSubagentRole(role)) return false;
+  if (readOnly === true) return true;
+  const clean = typeof role === "string" ? role.trim().toLowerCase() : "";
+  return clean === "subagent.readonly" || clean.endsWith(".readonly") || clean.endsWith(".ro");
+}
+
 function isCoordinatorRole(role?: string): boolean {
   const clean = typeof role === "string" ? role.trim().toLowerCase() : "";
-  if (!clean || clean === "companion.brain" || clean === "chat" || clean === "worker.errand") return false;
+  if (!clean || clean === "companion.brain" || clean === "chat" || clean === "worker.errand" || isSubagentRole(clean)) return false;
   return clean === "coordinator" || clean.startsWith("coordinator.");
 }
 
 /**
  * 4-tier ACP permission evaluator:
  * 1) Process-kill red line: ALWAYS requires explicit human "approved" via DSH native approval card (fail-closed).
- * 2) Workbench MCP tools: smooth auto-allow.
- * 3) Coordinator file-write confinement: block direct project source writes and guide to `wb_ticket`.
+ * 2) Workbench MCP tools: smooth auto-allow (blocked for isolated native subagent).
+ * 3) Coordinator file-write confinement & read-only subagent destructive-write fail-closed guard.
  * 4) Safe read/search tools auto-allow; other write/exec tools route through DSH native approval card (or mobile approval).
  */
 export async function evaluateAcpPermission(
   params: Record<string, unknown>,
   requestApproval: ApprovalHandler | null,
   signal?: AbortSignal,
-  opts?: { role?: string; workspaceDir?: string; sessionId?: string },
+  opts?: { role?: string; workspaceDir?: string; sessionId?: string; readOnly?: boolean },
 ): Promise<{ allow: boolean; optionId: string; name: string; isKill: boolean; blockedReason?: string; approvalId?: string }> {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const options = Array.isArray(params.options)
@@ -163,6 +181,9 @@ export async function evaluateAcpPermission(
   const isWbMcp = isWbMcpToolCall(toolCall);
   const isSafeRead = SAFE_AUTO_TOOLS.has(name) || toolCall.kind === "read" || toolCall.kind === "search";
   const isCoordinator = isCoordinatorRole(opts?.role);
+  const isSubagent = isSubagentRole(opts?.role);
+  const isReadOnlySub = isReadOnlySubagent(opts?.role, opts?.readOnly);
+  const isDestructiveWrite = isWriteOrDeleteTool(toolCall, name) || DESTRUCTIVE_SHELL_RE.test(cmdText);
 
   let allow = false;
   let blockedReason: string | undefined;
@@ -201,13 +222,36 @@ export async function evaluateAcpPermission(
         : `触发防误杀软件红线，需人类明确同意${approvalId ? ` (approvalId=${approvalId})` : ""}`;
     }
   } else if (isWbMcp) {
-    allow = true;
+    if (isSubagent) {
+      allow = false;
+      blockedReason = "独立子代理（Subagent）不走主控高权策略，默认拦截工作台编排工具";
+    } else {
+      allow = true;
+    }
   } else if (isCoordinator && isCoordinatorBlockedWrite(toolCall, name, opts?.workspaceDir)) {
     allow = false;
     blockedReason = "主控（Coordinator）禁止直接修改项目源码，请改用 wb_ticket 派发给 Worker 执行";
   } else if (isSafeRead) {
     allow = true;
-  } else if (!isCoordinator && (consumeUserApprovedOnce(opts?.sessionId) || consumeUserApprovedOnce(getActiveMobileTurn(opts?.sessionId)?.dshSessionId))) {
+  } else if (isReadOnlySub && isDestructiveWrite) {
+    if (requestApproval) {
+      const title = typeof toolCall.title === "string" && toolCall.title ? toolCall.title : name;
+      const decision = await requestApproval({
+        toolName: `acp:${name}`,
+        callId,
+        reason: `【只读审校保护】子代理请求执行写入或破坏性操作，需人类明确批准：${title}${cmdText ? ` (${cmdText.slice(0, 180)})` : ""}`,
+        rawInput: (toolCall.args ?? toolCall.rawInput) as Record<string, unknown> | undefined,
+        isDangerous: true,
+        signal,
+      }).catch(() => "unavailable" as const);
+      allow = decision === "approved";
+    } else {
+      allow = false;
+    }
+    if (!allow) {
+      blockedReason = "只读审校子代理（Subagent）默认拦截写入或破坏性操作，需人类明确批准";
+    }
+  } else if (!isCoordinator && !isReadOnlySub && (consumeUserApprovedOnce(opts?.sessionId) || consumeUserApprovedOnce(getActiveMobileTurn(opts?.sessionId)?.dshSessionId))) {
     allow = true;
   } else if (requestApproval) {
     const title = typeof toolCall.title === "string" && toolCall.title ? toolCall.title : name;

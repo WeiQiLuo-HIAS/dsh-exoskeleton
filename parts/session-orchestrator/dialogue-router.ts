@@ -13,6 +13,7 @@ import {
   spawnDialogueRole,
   strField as str,
   type DialogueTarget,
+  type EnsureCoordinatorResult,
 } from "./dialogue-targets.ts";
 
 export type { DialogueTarget };
@@ -36,6 +37,7 @@ export interface DialogueRouterContext {
   save: () => string | undefined;
   announceSpawn: (record: SessionRecord, source: string) => void;
   emit?: (event: string, payload: unknown) => void;
+  ensureCoordinator?: (opts?: { reason?: string }) => Promise<EnsureCoordinatorResult>;
   getHostSessionTurnState?: (sessionId: string) => "running" | "idle" | "unknown";
   onTurnSettled?: (info: { sessionId: string; ticketId?: string; turnStamp: string; inFlightSends: number }) => Promise<void> | void;
 }
@@ -239,7 +241,7 @@ export class DialogueRouter {
     if (!payload || typeof payload !== "object") return false;
     const rec = payload as Record<string, unknown>;
     const data = asRec(rec.data);
-    if (data.autoCaptured === true) return false;
+    if (data.autoCaptured === true || data.alreadyRouted === true) return false;
     const topic = str(rec.topic) || "sync";
     if (topic === "dialogue.circuit_breaker") return false;
     const message = str(rec.message) || str(rec.summary);

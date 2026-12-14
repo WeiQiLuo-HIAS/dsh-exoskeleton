@@ -2,11 +2,15 @@ import type { PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contr
 import { BlueprintStore } from "./blueprint.ts";
 import { executePlanAction, optional, raw, text } from "./plan-actions.ts";
 import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
+import { checkpointTicketBatch, planTicketBatches, type TicketBatchStatus } from "./ticket-batches.ts";
 import { deferQuestion, handleSyncQuestionEvent, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
 import { createTicketDetailHandler } from "./ticket-route.ts";
 import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
-export { BlueprintStore, TicketBoard, compileWorkerPacket };
+export { BlueprintStore, TicketBoard, compileWorkerPacket, planTicketBatches, checkpointTicketBatch };
+export { inferPreviewKind, collectPreviewItems, buildPreviewMetaPayload } from "./preview-gallery.ts";
+export type { PreviewItem, PreviewKind } from "./preview-gallery.ts";
+export type { TicketBatch, TicketBatchProgress, TicketBatchResult, TicketBatchStatus } from "./ticket-batches.ts";
 export type {
   AdoptDraftInput,
   Blueprint,
@@ -85,8 +89,10 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       whyChanged: { type: "string", description: "本次蓝图变更原因或人类拍板依据（可选）。" },
       op: { type: "string", description: "预览子操作：register | switch | approve（preview 时使用）。" },
       versionId: { type: "string", description: "原型预览版本 ID（preview 时使用）。" },
-      filePath: { type: "string", description: "工作区内原型文件路径（register 时使用）。" },
+      filePath: { type: "string", description: "工作区内原型文件或图片目录路径（register 时使用）。" },
       label: { type: "string", description: "供界面展示的可读预览标签（可选）。" },
+      kind: { type: "string", description: "可选预览类型：web | images | markdown | table（省略时按文件/目录自动识别）。" },
+      items: { type: "array", description: "可选多图预览列表（路径字符串或 { path, label } 对象数组）。", items: { type: "object" } },
     },
     execute(args, callCtx) {
       return executePlanAction(chassis, blueprint, args, callCtx);
@@ -109,7 +115,7 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     parameters: {
       action: {
         type: "string",
-        description: "操作类型：dispatch | quick | release | start | rework | intervene | defer | open_question | resolve_question | snapshot",
+        description: "操作类型：dispatch | quick | release | start | rework | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot",
         required: true,
       },
       nodeId: { type: "string", description: "引用的蓝图章节 ID（dispatch 时必填）。" },
@@ -134,6 +140,11 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       options: { type: "array", description: "可选：供人类参考的候选选项列表（defer 时使用）。", items: { type: "string" } },
       questionId: { type: "string", description: "待裁决问题主键（resolve_question 时必填）。" },
       answer: { type: "string", description: "人类的裁决答案文本（resolve_question 时必填）。" },
+      batches: { type: "array", description: "微批次规划数组（batch_plan 时必填，每项含 id/label 及可选 items）。", items: { type: "object" } },
+      batchId: { type: "string", description: "微批次编号（batch_checkpoint 时必填，如 B1）。" },
+      status: { type: "string", description: "微批次状态（batch_checkpoint 时必填：pending | done | failed）。" },
+      artifactPath: { type: "string", description: "本批真实落盘产物路径（batch_checkpoint 可选）。" },
+      note: { type: "string", description: "本批完成或失败简短说明（batch_checkpoint 可选）。" },
     },
     async execute(args, callCtx) {
       const action = text(args, "action");
@@ -175,6 +186,32 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
       if (action === "start") return board.start(text(args, "ticketId"), actor);
       if (action === "rework") return board.rework(text(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
       if (action === "intervene") return board.intervene(text(args, "ticketId"), raw(args, "text") || raw(args, "note"), optional(args, "prefix"));
+      if (action === "batch_plan") {
+        const res = planTicketBatches(board.ticketsRoot, text(args, "ticketId"), args.batches);
+        chassis.timeline.append({
+          kind: "ticket", topic: res.ticketId, actor,
+          summary: `规划分批存档 ${res.ticketId}（共 ${res.totalCount} 批）`,
+          data: { action: "batch_plan", ticketId: res.ticketId, totalCount: res.totalCount, doneCount: res.doneCount },
+        });
+        chassis.emit("ticket.batch_saved", { event: "ticket.batch_saved", action: "batch_plan", ...res, actor, at: new Date().toISOString() });
+        return res;
+      }
+      if (action === "batch_checkpoint") {
+        const batchId = text(args, "batchId");
+        const status = (text(args, "status") || "done") as TicketBatchStatus;
+        const artifactPath = optional(args, "artifactPath");
+        const note = raw(args, "note") || undefined;
+        const res = checkpointTicketBatch(board.ticketsRoot, text(args, "ticketId"), batchId, status, artifactPath, note);
+        chassis.timeline.append({
+          kind: "ticket", topic: res.ticketId, actor,
+          summary: `分批存档 ${res.ticketId} · ${batchId}（${res.doneCount}/${res.totalCount}）`,
+          data: { action: "batch_checkpoint", ticketId: res.ticketId, batchId, status, ...(artifactPath ? { artifactPath } : {}), doneCount: res.doneCount, totalCount: res.totalCount },
+        });
+        chassis.emit("ticket.batch_saved", {
+          event: "ticket.batch_saved", action: "batch_checkpoint", batchId, status, ...(artifactPath ? { artifactPath } : {}), ...res, actor, at: new Date().toISOString(),
+        });
+        return res;
+      }
       if (action === "defer" || action === "open_question") {
         return deferQuestion(chassis.timeline, chassis.emit, {
           topic: args.topic, question: raw(args, "question") || raw(args, "text"),

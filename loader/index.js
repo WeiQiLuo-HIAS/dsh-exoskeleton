@@ -12,6 +12,7 @@ import { createHostBridge, cursorEventFor } from "./host-bridge.js";
 import {
   computeShellHash,
   createDshSessionRuntime,
+  getHostService,
   loadDefineTool,
   persistRuntimeEndpoint,
   readManifestTools,
@@ -39,9 +40,10 @@ const HOST_DEFINE_TOOL = await loadDefineTool();
 
 const CAPABILITY_SIGNPOST =
   "[外骨骼工作台能力路标] " +
+  "当用户问外骨骼怎么用或遇到问题→直接调 wb_bridge(action=\"guide\") 读内置大白话活说明书，用日常大白话一步步引导或直接代劳，绝不甩技术黑话、绝不让普通人改配置文件；" +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
   "手机遥控/微信QQ飞书通知→wb_remote 或右下角「📱 手机遥控」面板；" +
-  "接外部模型/配角色分工→见 wb_bridge(manual)《装机模型引导》（只查本机 ACP CLI 与密钥环境变量名，绝不打印明文，接入 externalRouters 后刷出下拉选项）；" +
+  "接外部模型/配角色分工→API Key 与兼容网关模型请走 DSH 原生「设置 → 模型」，免 API Key 本地订阅制 ACP CLI（如 agy / claude-agent-acp）见 wb_bridge(manual)《装机模型引导》写入 externalRouters 后刷出下拉选项；" +
   "查已有能力/面板→调 wb_surface(catalog) 或读 parts-manifest.json；" +
   "开关零件/改角色模型→DSH 原生「设置 → 外骨骼工作台」或右下角抽屉。";
 
@@ -79,6 +81,7 @@ export function apply(ctx, config = {}) {
     getPool: () => pool,
     getLastHostSessionId: () => lastHostSessionId,
     setLastHostSessionId: (sid) => { lastHostSessionId = sid; },
+    coordinatorTriageTimeoutMs: typeof config.coordinatorTriageTimeoutMs === "number" ? config.coordinatorTriageTimeoutMs : undefined,
   });
 
   const syncRuntimeEndpoint = () => {
@@ -215,17 +218,14 @@ export function apply(ctx, config = {}) {
   const createHostSessionRuntime = (sc) =>
     createDshSessionRuntime(sc, onBeforeSpawn, {
       dshRoot: resolveDshRoot(),
-      getWorkspaceController: () => {
-        try { return ctx?.root?.get?.("workspaceController") ?? ctx?.get?.("workspaceController") ?? null; } catch { return null; }
-      },
-      getWorkspaceRegistry: () => {
-        try { return ctx?.root?.get?.("workspaceRegistry") ?? ctx?.get?.("workspaceRegistry") ?? null; } catch { return null; }
-      },
+      getLlm: () => hostBridge.resolveLlmService(),
+      getWorkspaceController: () => getHostService(ctx, "workspaceController"),
+      getWorkspaceRegistry: () => getHostService(ctx, "workspaceRegistry"),
     });
 
   const resolveSessionRuntime = () => {
     if (!hostSessionRuntime) {
-      const sc = ctx?.root?.get?.("sessionController") ?? ctx?.get?.("sessionController");
+      const sc = getHostService(ctx, "sessionController");
       const rt = createHostSessionRuntime(sc);
       if (rt) { hostSessionRuntime = rt; pool?.registerRuntimeOnAll?.(rt); }
     }
@@ -314,9 +314,7 @@ export function apply(ctx, config = {}) {
           spawn: true,
           force: true,
         }),
-      getDshIm: () => {
-        try { return ctx?.root?.get?.("dshIm") ?? ctx?.get?.("dshIm") ?? null; } catch { return null; }
-      },
+      getDshIm: () => getHostService(ctx, "dshIm"),
       /* Process-wide reload state and event fan-out shared by every workspace kernel. */
       reloadHub,
       emitWorkbenchEvent: (event, payload) => {
@@ -397,6 +395,7 @@ export function apply(ctx, config = {}) {
     llmAdapterHandles: globalThis[STABLE_LLM_KEY],
     getLastHostSessionId: () => lastHostSessionId,
     setLastHostSessionId: (sid) => { lastHostSessionId = sid; },
+    hostCtx: ctx,
   });
 
   pool = createWorkspacePool({
@@ -416,6 +415,7 @@ export function apply(ctx, config = {}) {
           warmBootMemory(kernel, wsDir, true);
           const chassis = kernel.getChassis?.();
           chassis?.on?.("qa.reviewed", () => warmBootMemory(kernel, wsDir, true));
+          chassis?.on?.("vault.changed", () => warmBootMemory(kernel, wsDir, true));
           chassis?.on?.("dropin.changed", () => {
             hostBridge.syncHostTools(kernel);
             hostBridge.confineAlreadyLiveBoundAgents(kernel);
@@ -640,7 +640,29 @@ export function apply(ctx, config = {}) {
           }
         }
       }
-      if ((role || inWbDir || hasDangerSignal) && k && typeof k.checkToolCall === "function") {
+      const hasCustomGuards = Boolean(k?.getChassis?.()?.getToolGuards?.().length);
+      if ((role || inWbDir || hasDangerSignal || hasCustomGuards) && k && typeof k.checkToolCall === "function") {
+        const recordBlockedActivity = () => {
+          if (!startedActivity) return;
+          const endAt = new Date().toISOString();
+          const endSummary = `已拦截 ${toolName}`;
+          recordLiveActivity(String(sid), {
+            at: endAt,
+            tool: toolName,
+            phase: "end",
+            summary: endSummary,
+            ...(ticketId ? { ticketId } : {}),
+          });
+          k.recordToolActivity?.("end", {
+            sessionId: String(sid),
+            ...(role?.id ? { roleId: role.id } : {}),
+            ...(ticketId ? { ticketId } : {}),
+            toolName,
+            summary: endSummary,
+            ok: false,
+            at: endAt,
+          });
+        };
         try {
           const decision = await k.checkToolCall(String(sid), toolName, args, {
             roleCategory: role?.category,
@@ -651,29 +673,11 @@ export function apply(ctx, config = {}) {
             signal: exec?.signal,
           });
           if (decision && decision.allow === false) {
-            throw new Error(decision.reason || `Execution guard blocked tool "${toolName}"`);
+            recordBlockedActivity();
+            return { kind: "deny", reason: decision.reason || `Execution guard blocked tool "${toolName}"` };
           }
         } catch (err) {
-          if (startedActivity) {
-            const endAt = new Date().toISOString();
-            const endSummary = `已拦截 ${toolName}`;
-            recordLiveActivity(String(sid), {
-              at: endAt,
-              tool: toolName,
-              phase: "end",
-              summary: endSummary,
-              ...(ticketId ? { ticketId } : {}),
-            });
-            k.recordToolActivity?.("end", {
-              sessionId: String(sid),
-              ...(role?.id ? { roleId: role.id } : {}),
-              ...(ticketId ? { ticketId } : {}),
-              toolName,
-              summary: endSummary,
-              ok: false,
-              at: endAt,
-            });
-          }
+          recordBlockedActivity();
           throw err;
         }
       }
@@ -681,6 +685,86 @@ export function apply(ctx, config = {}) {
     });
 
     ctx.on("approval/request", (req, next) => hostBridge.handleNativeApprovalRequest(req, next), { prepend: true });
+
+    try {
+      ctx.on("cua/operation-submit", (ev) => {
+        try {
+          pool?.emitAll?.("cua.operation", {
+            sessionId: ev?.sessionId,
+            method: ev?.method,
+            appName: ev?.target?.appName,
+            at: Date.now(),
+          });
+        } catch { /* ignore */ }
+      });
+      ctx.on("session/event", (session, ev) => {
+        try {
+          if (ev?.source?.kind === "cua-activity") {
+            pool?.emitAll?.("cua.activity", { sessionId: session?.id, at: Date.now() });
+          }
+        } catch { /* ignore */ }
+      }, { global: true });
+    } catch { /* older host without CUA events */ }
+
+    let jobsEventDispose = null;
+    const disposeJobsEvents = () => {
+      if (!jobsEventDispose) return;
+      const fn = jobsEventDispose;
+      jobsEventDispose = null;
+      try {
+        if (typeof fn === "function") fn();
+        else if (typeof fn.dispose === "function") fn.dispose();
+      } catch { /* ignore */ }
+    };
+
+    try {
+      const estimateFrameBytes = (frame) => {
+        if (!frame || typeof frame !== "object") return 0;
+        let total = 0;
+        const addVal = (v) => {
+          if (typeof v === "string" && v.length > 0) total += Buffer.byteLength(v, "utf8");
+          else if (v && typeof v === "object") {
+            try { total += Buffer.byteLength(JSON.stringify(v), "utf8"); } catch { /* ignore */ }
+          }
+        };
+        addVal(frame.text);
+        addVal(frame.delta);
+        addVal(frame.reasoning);
+        addVal(frame.thinking);
+        addVal(frame.content);
+        addVal(frame.arguments);
+        if (frame.toolCall && typeof frame.toolCall === "object") {
+          addVal(frame.toolCall.arguments);
+          addVal(frame.toolCall.input);
+        }
+        return total;
+      };
+      ctx.on("agent/assistant-stream", ({ agent, frame } = {}) => {
+        try {
+          if (frame?.type !== "chunk") return;
+          const sid = typeof agent?.session?.id === "string" ? agent.session.id.trim() : "";
+          if (!sid) return;
+          const bytes = estimateFrameBytes(frame);
+          if (bytes <= 0) return;
+          const k = pool?.resolveEntry?.({ sessionId: sid })?.loader?.getKernel?.();
+          k?.recordStream?.(sid, bytes, frame.time);
+        } catch { /* ignore */ }
+      }, { global: true });
+    } catch { /* older host without assistant-stream events */ }
+
+    try {
+      if (typeof ctx?.jobs?.events?.subscribe === "function") {
+        jobsEventDispose = ctx.jobs.events.subscribe({ owners: "all" }, (ev) => {
+          try {
+            if (!ev || (ev.type !== "output" && ev.type !== "progress")) return;
+            const owner = typeof ev.owner === "string" ? ev.owner.trim() : "";
+            if (!owner) return;
+            const k = pool?.resolveEntry?.({ sessionId: owner })?.loader?.getKernel?.();
+            k?.recordJobOutput?.(owner, typeof ev.total === "number" ? ev.total : 0, ev.time);
+          } catch { /* ignore */ }
+        });
+      }
+    } catch { /* older host without jobs.events */ }
 
     ctx.on("tools/post-execute", async (exec, _result, next) => {
       const sid = exec?.agent?.session?.id ?? exec?.sessionId ?? "";
@@ -749,6 +833,7 @@ export function apply(ctx, config = {}) {
     });
 
     ctx.on("dispose", () => {
+      disposeJobsEvents();
       removeRuntimeEndpoint(endpointPath, process.pid);
       hostBridge.disposeHostLlmAdapters();
       const toolStore = globalThis[STABLE_TOOLS_KEY];

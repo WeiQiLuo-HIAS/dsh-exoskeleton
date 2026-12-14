@@ -214,7 +214,8 @@ export class RemoteReplyTracker {
           failureKind: info.failureKind,
           stepReached: info.stepReached,
           humanReason: info.humanReason,
-          ...(info.handoffPackage ? { handoffPackage: info.handoffPackage } : {}),
+          ...(info.handoffTarget ? { handoffTarget: info.handoffTarget } : {}),
+          ...(info.handoffPackage !== undefined ? { handoffPackage: info.handoffPackage } : {}),
           ...(info.approvalId ? { approvalId: info.approvalId } : {}),
           completedAt: new Date().toISOString(),
         });

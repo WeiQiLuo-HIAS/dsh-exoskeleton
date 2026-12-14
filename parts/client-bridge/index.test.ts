@@ -361,4 +361,61 @@ describe("client-bridge part", () => {
       await kernel.dispose();
     }
   });
+
+  it("exposes the zero-jargon self-explaining plain user guide via wb_bridge(guide) and GET /manual?mode=plain", async () => {
+    const ws = makeTemp();
+    const home = makeTemp();
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir: home,
+      parts: [clientBridgePart],
+      config: { userHomeDir: home, pkgRoot: repoRoot },
+    });
+    try {
+      const guide = (await kernel.handleTool("wb_bridge", { action: "guide" }, { role: "coordinator" })) as {
+        ok: boolean;
+        title: string;
+        askAiTip: string;
+        aiInstruction: string;
+        topics: Array<{ id: string; question: string; answer: string; steps: string[] }>;
+        markdown: string;
+      };
+      expect(guide.ok).toBe(true);
+      expect(guide.topics.length).toBeGreaterThanOrEqual(6);
+      expect(guide.askAiTip).toContain("问 AI");
+      expect(guide.aiInstruction).toContain("大白话");
+      expect(guide.markdown).toContain("我的资料库");
+      expect(guide.markdown).toContain("礼貌让路");
+      expect(guide.markdown).toContain("分批存档");
+      expect(guide.markdown).toContain("手机遥控");
+
+      // Strict zero-jargon redline on user-facing plain guide
+      const forbidden = [/\bCUA\b/i, /\bMCP\b/i, /\bAPI\b/i, /\bSSE\b/i, /\bworktree\b/i, /\bvault\b/i, /\bmountId\b/i, /Bearer Token/i, /\bJSON\b/i, /\bstreamBytes\b/i, /\bjobId\b/i, /端口/];
+      for (const re of forbidden) {
+        expect(guide.markdown).not.toMatch(re);
+      }
+
+      const route = kernel.getChassis().getRoutes!().find((item) => item.suffix === "/manual")!;
+      const plainJsonRes = fakeRes();
+      await route.handler({
+        req: { method: "GET" },
+        res: plainJsonRes,
+        url: new URL("http://127.0.0.1/api/workbench-v2/manual?mode=plain"),
+      });
+      expect(plainJsonRes.statusCode).toBe(200);
+      expect(JSON.parse(plainJsonRes.body)).toMatchObject({ ok: true, title: guide.title });
+
+      const plainMdRes = fakeRes();
+      await route.handler({
+        req: { method: "GET" },
+        res: plainMdRes,
+        url: new URL("http://127.0.0.1/api/workbench-v2/manual?mode=plain&format=md"),
+      });
+      expect(plainMdRes.statusCode).toBe(200);
+      expect(plainMdRes.headers["content-type"]).toContain("text/markdown");
+      expect(plainMdRes.body).toContain(guide.title);
+    } finally {
+      await kernel.dispose();
+    }
+  });
 });

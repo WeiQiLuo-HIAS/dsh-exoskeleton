@@ -2,7 +2,7 @@
 import type { RouterDeps } from "./auth.ts";
 import { clipText, formatHelpCard, formatStatusCard } from "./formatter.ts";
 import { resolveOptionAnswer, type ParsedCommand } from "./parser.ts";
-import { runReincarnateCommand } from "./reincarnate.ts";
+import { ensureCoordinatorSession, rebindImTargets, runReincarnateCommand } from "./reincarnate.ts";
 import { setWorkspacePaused } from "./store.ts";
 import type { BoardStatusSnapshot, RemoteCommandResult } from "./types.ts";
 
@@ -50,15 +50,36 @@ export async function executeLocalParsedCommand(
     try {
       const title = clipText(parsed.text, 28) || "手机新增任务";
       const urgent = parsed.urgent === true;
+      let coordinatorSessionId = deps.getCoordinatorSessionId().trim();
+      let autoSpawned = false;
+      if (!snap.paused && !coordinatorSessionId) {
+        const ensured = await ensureCoordinatorSession(deps);
+        if (ensured.ok && ensured.sessionId) {
+          coordinatorSessionId = ensured.sessionId;
+          autoSpawned = Boolean(ensured.autoSpawned);
+          if (autoSpawned) await rebindImTargets(coordinatorSessionId, deps);
+        }
+      }
       const created = (await callTool("wb_ticket", {
         action: "quick", title, goal: parsed.text, ...(urgent ? { urgent: true } : {}),
       })) as Record<string, unknown>;
       const tid = String(created?.ticketId || "");
+      if (!snap.paused && autoSpawned) {
+        deps.chassis.emit("remote.updated", { paused: false, at: new Date().toISOString() });
+      }
+      const hasCoordinator = Boolean(coordinatorSessionId);
+      const reply = snap.paused
+        ? `📝 已记入暂存队列（${tid || title}），等你发「继续」就会立刻安排 AI 开始做。`
+        : !hasCoordinator
+          ? `📝 已记入待办队列（${tid || title}），但当前工作区尚未绑定在岗主控，请先在电脑端打开/绑定工作区主控以启动执行。`
+          : autoSpawned
+            ? `${urgent ? "⚡ 已自动拉起主控并加急派单" : "🚀 已自动拉起主控并新建任务"}${tid ? `（${tid}）` : ""}，已送入执行队列！`
+            : `${urgent ? "⚡ 已加急派单" : "🚀 已新建任务"} ${tid ? `（${tid}）` : ""} 并送入执行队列！${urgent ? "（豁免峰谷限流）" : "做好或验收时会提醒你。"}`;
       return {
-        ok: true, mode: "local", action: "ticket", data: created,
-        reply: snap.paused
-          ? `📝 已记入暂存队列（${tid || title}），等你发「继续」就会立刻安排 AI 开始做。`
-          : `${urgent ? "⚡ 已加急派单" : "🚀 已新建任务"} ${tid ? `（${tid}）` : ""} 并送入执行队列！${urgent ? "（豁免峰谷限流）" : "做好或验收时会提醒你。"}`,
+        ok: true, mode: "local", action: "ticket",
+        ...(coordinatorSessionId ? { sessionId: coordinatorSessionId } : {}),
+        data: { ...created, coordinatorAttached: hasCoordinator, ...(autoSpawned ? { autoSpawned: true } : {}) },
+        reply,
       };
     } catch (err) {
       return { ok: false, mode: "local", action: "ticket", reply: `记任务失败：${err instanceof Error ? err.message : String(err)}` };

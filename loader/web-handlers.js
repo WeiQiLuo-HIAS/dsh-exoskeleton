@@ -17,6 +17,7 @@ function listFallbackPendingApprovals(workspaceDir) {
   const out = [];
   for (const item of mirror.values()) {
     if (!item || item.status !== "pending") continue;
+    if (item.triageStage === "coordinator") continue;
     if (targetKey) {
       const itemKey = typeof item.workspaceDir === "string" && item.workspaceDir.trim()
         ? normalizeWorkspaceKey(item.workspaceDir)
@@ -136,16 +137,53 @@ function listDirectoriesPayload(rawPath, activeWorkspaceDir) {
 
 function parseModelCatalogFilter(rawCatalog) {
   if (!rawCatalog) return null;
+  const blockedProviders = new Set();
+  const allowedProviders = new Set();
+  const blockedModels = new Set();
+  let sawProviderPresence = false;
+
+  // DSH 0.3.0-rc.2 `modelController.catalog()` shape:
+  // `{ default, routableProviders: string[], groups: [{ id, name, models: [...] }], failures: [{ id, name, message }] }`
+  if (
+    typeof rawCatalog === "object" &&
+    !Array.isArray(rawCatalog) &&
+    (Array.isArray(rawCatalog.groups) || Array.isArray(rawCatalog.routableProviders) || Array.isArray(rawCatalog.failures))
+  ) {
+    for (const pid of Array.isArray(rawCatalog.routableProviders) ? rawCatalog.routableProviders : []) {
+      if (typeof pid === "string" && pid.trim()) {
+        sawProviderPresence = true;
+        allowedProviders.add(pid.trim());
+      }
+    }
+    for (const group of Array.isArray(rawCatalog.groups) ? rawCatalog.groups : []) {
+      const pid = typeof group?.id === "string" ? group.id.trim() : "";
+      if (!pid) continue;
+      const models = Array.isArray(group.models) ? group.models : [];
+      if (models.length > 0) {
+        sawProviderPresence = true;
+        allowedProviders.add(pid);
+      }
+      for (const m of models) {
+        const mid = typeof m?.id === "string" ? m.id.trim() : "";
+        if (!mid) continue;
+        if (m.configured === false || m.available === false || m.routable === false || m.enabled === false || m.disabled === true) {
+          blockedModels.add(`${pid}/${mid}`);
+        }
+      }
+    }
+    for (const fail of Array.isArray(rawCatalog.failures) ? rawCatalog.failures : []) {
+      const pid = typeof fail?.id === "string" ? fail.id.trim() : "";
+      if (pid && !allowedProviders.has(pid)) blockedProviders.add(pid);
+    }
+    return { blockedProviders, allowedProviders, blockedModels, sawProviderPresence };
+  }
+
   const items = Array.isArray(rawCatalog)
     ? rawCatalog
     : Array.isArray(rawCatalog.providers) || Array.isArray(rawCatalog.models) || Array.isArray(rawCatalog.entries)
       ? [...(Array.isArray(rawCatalog.providers) ? rawCatalog.providers : []), ...(Array.isArray(rawCatalog.models) ? rawCatalog.models : []), ...(Array.isArray(rawCatalog.entries) ? rawCatalog.entries : [])]
       : (typeof rawCatalog === "object" ? Object.entries(rawCatalog).map(([id, val]) => (val && typeof val === "object" ? { id, ...val } : { id, available: val })) : []);
   if (!items.length) return null;
-  const blockedProviders = new Set();
-  const allowedProviders = new Set();
-  const blockedModels = new Set();
-  let sawProviderPresence = false;
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const provider = typeof item.provider === "string" && item.provider.trim()
@@ -214,6 +252,7 @@ export function createWebServerHandlers({
   llmAdapterHandles,
   getLastHostSessionId,
   setLastHostSessionId,
+  hostCtx,
 }) {
   /** First paint must never read an empty shell while the kernel is still booting. */
   const awaitEntryReady = async (entry) => {
@@ -255,6 +294,7 @@ export function createWebServerHandlers({
   };
 
   return {
+    ...(hostCtx ? { ctx: hostCtx } : {}),
     getState: async (_req, url) => {
       const entry = pool.resolveEntryForUrl(url);
       await awaitEntryReady(entry);
@@ -376,16 +416,30 @@ export function createWebServerHandlers({
       // First paint may race the kernel boot; the disk hash must reflect a booted kernel's view.
       await awaitEntryReady(pool.primary);
       const llmSvc = hostBridge.resolveLlmService();
+      const mc = hostBridge.resolveModelController?.();
       const sc = hostBridge.resolveSessionController?.();
+      const readCatalog = typeof mc?.catalog === "function"
+        ? () => mc.catalog()
+        : (typeof sc?.modelCatalog === "function" ? () => sc.modelCatalog() : null);
+      let rawCatalog = null;
       let catalogFilter = null;
-      if (typeof sc?.modelCatalog === "function") {
+      if (readCatalog) {
         try {
-          const catalog = await Promise.race([
-            Promise.resolve(sc.modelCatalog()),
-            new Promise((resolveTimeout) => setTimeout(() => resolveTimeout(null), 3000)),
+          rawCatalog = await Promise.race([
+            Promise.resolve(readCatalog()),
+            new Promise((resolveTimeout) => setTimeout(() => resolveTimeout(null), 1500)),
           ]);
-          catalogFilter = parseModelCatalogFilter(catalog);
-        } catch { catalogFilter = null; }
+          catalogFilter = parseModelCatalogFilter(rawCatalog);
+        } catch { rawCatalog = null; catalogFilter = null; }
+      }
+      // Reuse model lists already resolved by DSH 0.3.0-rc.2 `modelController.catalog().groups`
+      // so `/config` avoids calling `llm.listModels()` twice per provider.
+      const preloadedModelsByProvider = new Map();
+      if (rawCatalog && typeof rawCatalog === "object" && Array.isArray(rawCatalog.groups)) {
+        for (const g of rawCatalog.groups) {
+          const gid = typeof g?.id === "string" ? g.id.trim() : "";
+          if (gid && Array.isArray(g.models)) preloadedModelsByProvider.set(gid, g.models);
+        }
       }
       let hostLlmProviders = [];
       const registeredModelsCount = {};
@@ -410,13 +464,17 @@ export function createWebServerHandlers({
           seenProviders.add(pid);
           orderedProviders.push({ id: pid, name: pid });
         }
-        if (typeof llmSvc?.listModels === "function" && orderedProviders.length > 0) {
+        if ((preloadedModelsByProvider.size > 0 || typeof llmSvc?.listModels === "function") && orderedProviders.length > 0) {
           const results = await Promise.all(
             orderedProviders.map(async (prov) => {
+              if (preloadedModelsByProvider.has(prov.id)) {
+                return { prov, list: preloadedModelsByProvider.get(prov.id) };
+              }
+              if (typeof llmSvc?.listModels !== "function") return { prov, list: [] };
               try {
                 const list = await Promise.race([
                   Promise.resolve(llmSvc.listModels(prov.id)),
-                  new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+                  new Promise((resolve) => setTimeout(() => resolve([]), 1500)),
                 ]);
                 return { prov, list: Array.isArray(list) ? list : [] };
               } catch {
@@ -449,6 +507,9 @@ export function createWebServerHandlers({
       const rt = resolveSessionRuntime();
       const unavailableModels = typeof rt?.getRejectedModels === "function" ? rt.getRejectedModels() : [];
       const shell = shellFingerprint();
+      const roleConfinementProbe = typeof hostBridge.probeRoleConfinement === "function"
+        ? hostBridge.probeRoleConfinement()
+        : undefined;
       return {
         ...userCfg,
         maxConcurrentWorkers: userCfg.maxConcurrentWorkers ?? config.maxConcurrentWorkers ?? 2,
@@ -457,6 +518,7 @@ export function createWebServerHandlers({
         lastSessionId: getLastHostSessionId(),
         sessionControllerReady: Boolean(rt),
         llmReady: Boolean(llmSvc && typeof llmSvc.registerAdapter === "function"),
+        ...(roleConfinementProbe ? { roleConfinementReady: roleConfinementProbe.ok, roleConfinementProbe } : {}),
         registeredLlmProviders: [...llmAdapterHandles.keys()],
         registeredModelsCount,
         availableModelGroups,

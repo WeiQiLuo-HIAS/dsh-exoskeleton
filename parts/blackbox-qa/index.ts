@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   WORKBENCH_DIR_NAME,
@@ -10,9 +10,13 @@ import {
   type TimelineReaderWriter,
 } from "../../core/contracts.ts";
 import {
+  WB_REVIEW_PARAMETERS,
+  buildFullReviewReport,
   formatReviewMarkdown,
+  normalizeEvidenceImages,
   parseReviewMarkdown,
   readTicketMeta,
+  renameWithRetry,
   requireBlueprintCheckWhenCommitted,
   validateVerdict,
   type BlackboxReview,
@@ -52,26 +56,10 @@ export interface SubmitBlackboxReviewResult {
   conflict?: boolean;
   mergeDetail?: string;
   blueprintCheck?: string;
+  evidenceImages?: string[];
   ticketDir: string;
   ticketEvent: TimelineEvent;
   lessonEvent?: TimelineEvent;
-}
-
-function renameWithRetry(src: string, dest: string): void {
-  for (let i = 0; i < 6; i += 1) {
-    try {
-      renameSync(src, dest);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && i < 5) {
-        const end = Date.now() + 25;
-        while (Date.now() < end) { /* short backoff */ }
-        continue;
-      }
-      throw err;
-    }
-  }
 }
 
 interface OutcomeInput {
@@ -90,10 +78,12 @@ interface OutcomeInput {
   conflict?: boolean;
   mergeDetail?: string;
   blueprintCheck?: string;
+  evidenceImages?: string[];
 }
 
 function recordAndEmitReview(p: OutcomeInput): SubmitBlackboxReviewResult {
-  const { input, ticketId, actor, verdict, requestedVerdict, missingBlocks, report, reviewMarkdown, reviewPath, ticketDir, moved, merged, conflict, mergeDetail, blueprintCheck } = p;
+  const { input, ticketId, actor, verdict, requestedVerdict, missingBlocks, report, reviewMarkdown, reviewPath, ticketDir, moved, merged, conflict, mergeDetail, blueprintCheck, evidenceImages } = p;
+  const hasEvidence = Array.isArray(evidenceImages) && evidenceImages.length > 0;
   const summary = conflict !== undefined && verdict === "blocked" && requestedVerdict === "pass"
     ? `QA pass blocked on merge: ${ticketId} kept in in-review`
     : `QA ${verdict}: ${ticketId}${moved ? " moved to done" : " kept in in-review"}`;
@@ -113,6 +103,7 @@ function recordAndEmitReview(p: OutcomeInput): SubmitBlackboxReviewResult {
       ...(mergeDetail ? { mergeDetail } : {}),
       reviewPath,
       ...(blueprintCheck ? { blueprintCheck } : {}),
+      ...(hasEvidence ? { evidenceImages } : {}),
     },
   });
   const lesson = input.lesson?.trim();
@@ -133,6 +124,7 @@ function recordAndEmitReview(p: OutcomeInput): SubmitBlackboxReviewResult {
     missingBlocks,
     report,
     ...(blueprintCheck ? { blueprintCheck } : {}),
+    ...(hasEvidence ? { evidenceImages } : {}),
     moved,
     merged,
     ...(conflict !== undefined ? { conflict } : {}),
@@ -153,6 +145,7 @@ function recordAndEmitReview(p: OutcomeInput): SubmitBlackboxReviewResult {
     ...(conflict !== undefined ? { conflict } : {}),
     ...(mergeDetail ? { mergeDetail } : {}),
     ...(blueprintCheck ? { blueprintCheck } : {}),
+    ...(hasEvidence ? { evidenceImages } : {}),
     ticketDir,
     ticketEvent,
     ...(lessonEvent ? { lessonEvent } : {}),
@@ -174,9 +167,8 @@ export async function submitBlackboxReview(
   }
   const baseReview = validateVerdict(input);
   const blueprintCheck = typeof input.blueprintCheck === "string" ? input.blueprintCheck.trim() : "";
-  const fullReport = blueprintCheck
-    ? `${baseReview.report}\n\n## 蓝图滑坡核查与缺口评估\n\n${blueprintCheck}`
-    : baseReview.report;
+  const evidenceImages = normalizeEvidenceImages(input.evidenceImages);
+  const fullReport = buildFullReviewReport(baseReview.report, blueprintCheck, evidenceImages);
   const review: BlackboxReview = { ...baseReview, report: fullReport };
 
   const ticketsRoot = resolve(input.ticketsRoot);
@@ -249,6 +241,7 @@ export async function submitBlackboxReview(
             conflict: Boolean(hookRes.conflict),
             mergeDetail: hookRes.detail,
             blueprintCheck: blueprintCheck || undefined,
+            evidenceImages: evidenceImages.length > 0 ? evidenceImages : undefined,
           });
         }
         if (hookRes.merged) merged = true;
@@ -276,6 +269,7 @@ export async function submitBlackboxReview(
     merged,
     mergeDetail,
     blueprintCheck: blueprintCheck || undefined,
+    evidenceImages: evidenceImages.length > 0 ? evidenceImages : undefined,
   });
 }
 
@@ -302,17 +296,7 @@ export const blackboxQaPart: PartDefinition = {
       description:
         "黑盒 QA 验收代理的唯一出口：在隔离环境中以真实用户视角实测后提交完整验收报告。须回答三件事：① 真机可用性结论（verdict）；② 用户视角体验与复现步骤（report）；③ 对照定稿蓝图核查是否滑坡降级及尚缺拼图（blueprintCheck）。仅靠 Mock 替身或存在未测核心路径时严禁判 pass。",
       roles: ["qa"],
-      parameters: {
-        ticketId: { type: "string", description: "待验收工单 ID（位于 .workbench/tickets/in-review/ 下）。", required: true },
-        verdict: { type: "string", description: '验收结论：仅允许 "pass"、"fail" 或 "blocked"。', required: true },
-        missingBlocks: { type: "array", description: "尚未实际跑通的核心路径列表；非空时严禁判 pass。", items: { type: "string" } },
-        report: { type: "string", description: "真实用户视角的完整体验与问题复现报告（严禁截断）。", required: true },
-        blueprintCheck: {
-          type: "string",
-          description: "对照定稿蓝图核查工单是否存在滑坡降级，以及蓝图还缺哪些拼图。",
-        },
-        lesson: { type: "string", description: "可选的跨工单可复用经验教训脉冲。" },
-      },
+      parameters: WB_REVIEW_PARAMETERS,
       async execute(args, callCtx) {
         return submitBlackboxReview({
           ticketsRoot,
@@ -325,6 +309,7 @@ export const blackboxQaPart: PartDefinition = {
           missingBlocks: args.missingBlocks as string[] | undefined,
           report: args.report as string,
           blueprintCheck: args.blueprintCheck as string | undefined,
+          evidenceImages: args.evidenceImages as string[] | undefined,
           lesson: args.lesson as string | undefined,
           actor: callCtx.actor,
         });

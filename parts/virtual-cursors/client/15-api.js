@@ -12,14 +12,14 @@ var SSE_EVENT_NAMES = [
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
   "session.bound", "session.spawned", "session.failed", "coordinator.presence", "role.updated", "dropin.changed",
-  "bridge.updated", "remote.updated", "remote.notify", "remote.approval", "mobile.updated", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated"
+  "bridge.updated", "remote.updated", "remote.notify", "remote.approval", "mobile.updated", "mobile.pair_request", "session.activity", "client.reload", "reload.status", "reload.recovered", "coordinator.reincarnated", "offpeak.updated", "vault.changed", "cua.guard.changed", "ticket.batch_saved", "worker.silent_stall"
 ];
 var STATE_REFRESH_EVENTS = {};
 [
   "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
-  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "remote.approval", "mobile.updated", "offpeak.updated"
+  "agent.sync", "session.bound", "session.spawned", "role.updated", "dropin.changed", "bridge.updated", "remote.updated", "remote.approval", "mobile.updated", "mobile.pair_request", "offpeak.updated", "vault.changed", "cua.guard.changed", "ticket.batch_saved", "worker.silent_stall"
 ].forEach(function (evName) { STATE_REFRESH_EVENTS[evName] = true; });
 
 function readQueryParam(search, key) {
@@ -101,45 +101,59 @@ function unsubscribeSessions() {
 }
 function subscribeSessions(ctx) {
   unsubscribeSessions();
-  var s = null;
+  var s = null, uiWs = null;
   try { s = ctx && typeof ctx.get === "function" ? ctx.get("sessions") : null; } catch (e) { s = null; }
-  if (!s) return function () {};
-  var disposedSub = false;
+  try { uiWs = ctx && typeof ctx.get === "function" ? ctx.get("uiWorkspace") : null; } catch (e2) { uiWs = null; }
+  if (!s && !uiWs) return function () {};
+  var disposedSub = false, cleanups = [];
+  var syncFromStores = function () {
+    if (disposedSub || (typeof runtimeDisposed !== "undefined" && runtimeDisposed)) return;
+    var sid = readSessionIdFromHost(s, uiWs);
+    if (sid) applyHostSession(sid);
+  };
   var next = function (v) {
     if (disposedSub || (typeof runtimeDisposed !== "undefined" && runtimeDisposed)) return;
     if (v && typeof v === "object") {
       if (v.contextPressure !== undefined) store.set({ pressure: v.contextPressure });
-      applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId);
-    } else store.set({ pressure: v });
+      applyHostSession(v.activeSessionId || v.currentSessionId || v.sessionId || readSessionIdFromHost(s, uiWs));
+    } else if (v !== undefined) store.set({ pressure: v });
+    else syncFromStores();
   };
-  if (s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
-  applyHostSession(s.activeSessionId || s.currentSessionId || s.sessionId);
-  var rawUnsub = null;
-  try { rawUnsub = typeof s.subscribe === "function" ? s.subscribe(next) : (typeof s.on === "function" ? s.on("contextPressure", next) : null); } catch (e) {}
+  if (s && s.contextPressure !== undefined) store.set({ pressure: s.contextPressure });
+  syncFromStores();
+  try {
+    if (s && typeof s.subscribe === "function") {
+      var u1 = s.subscribe(next);
+      cleanups.push(typeof u1 === "function" ? u1 : function () { if (typeof s.unsubscribe === "function") s.unsubscribe(next); });
+    } else if (s && typeof s.on === "function") {
+      var u2 = s.on("contextPressure", next);
+      cleanups.push(typeof u2 === "function" ? u2 : function () {
+        if (typeof s.off === "function") s.off("contextPressure", next);
+        else if (typeof s.removeListener === "function") s.removeListener("contextPressure", next);
+      });
+    }
+    if (s && s.list && typeof s.list.subscribe === "function") {
+      var u3 = s.list.subscribe(syncFromStores);
+      if (typeof u3 === "function") cleanups.push(u3);
+    }
+    if (uiWs && uiWs.navigation && typeof uiWs.navigation.subscribe === "function") {
+      var u4 = uiWs.navigation.subscribe(syncFromStores);
+      if (typeof u4 === "function") cleanups.push(u4);
+    }
+  } catch (e3) {}
   sessionUnsub = function () {
     disposedSub = true;
-    try {
-      if (typeof rawUnsub === "function") rawUnsub();
-      else if (typeof s.unsubscribe === "function") s.unsubscribe(next);
-      else if (typeof s.off === "function") s.off("contextPressure", next);
-      else if (typeof s.removeListener === "function") s.removeListener("contextPressure", next);
-    } catch (e) {}
-    rawUnsub = null;
+    for (var i = 0; i < cleanups.length; i += 1) { try { cleanups[i](); } catch (e) {} }
+    cleanups = [];
   };
   return unsubscribeSessions;
 }
 function hydrateTimeline(tail) {
   if (!Array.isArray(tail)) return [];
   return tail.slice().reverse().map(function (ev, idx) {
-    return {
-      id: ev.id || ("tl-" + String(ev.seq || idx)), seq: ev.seq, event: ev.kind || "system",
-      kind: ev.kind || "system", topic: ev.topic || "", to: ev.to || "", actor: ev.actor || "系统",
-      summary: ev.summary || ev.topic || ev.kind || "系统事件", data: ev.data || null,
-      at: ev.recordedAt || ev.validFrom || new Date().toISOString()
-    };
+    return { id: ev.id || ("tl-" + String(ev.seq || idx)), seq: ev.seq, event: ev.kind || "system", kind: ev.kind || "system", topic: ev.topic || "", to: ev.to || "", actor: ev.actor || "系统", summary: ev.summary || ev.topic || ev.kind || "系统事件", data: ev.data || null, at: ev.recordedAt || ev.validFrom || new Date().toISOString() };
   });
 }
-
 /** GET /state — hydrate catalog, parts, real disk tickets/blueprint/previews, timelineTail, and surface. */
 function loadState() {
   if (typeof fetch !== "function") { store.set({ catalogLoaded: true }); return; }
@@ -147,66 +161,45 @@ function loadState() {
   fetchJson(withContextQuery(URLS.state)).then(function (b) {
     if (reqSeq !== loadStateSeq) return;
     if (!b || typeof b !== "object") { store.set({ catalogLoaded: true }); return; }
-    var cur = store.get();
-    var patch = { catalogLoaded: true };
-    var fullSnap = Array.isArray(b.panels) && Array.isArray(b.parts);
+    var cur = store.get(), patch = { catalogLoaded: true }, fullSnap = Array.isArray(b.panels) && Array.isArray(b.parts);
     if (Array.isArray(b.panels)) patch.catalog = b.panels;
     if (Array.isArray(b.parts)) { patch.parts = b.parts; patch.partsLoaded = true; }
     if (Array.isArray(b.roles)) { patch.roles = b.roles; patch.rolesLoaded = true; }
     if (typeof b.workspaceDir === "string" && b.workspaceDir) {
       patch.workspaceDir = b.workspaceDir;
-      if (cur.workspaceDir && b.workspaceDir !== cur.workspaceDir) {
-        patch.selectedTicketId = null; patch.miniTicket = null; patch.roleChatTarget = null;
-      }
+      if (cur.workspaceDir && b.workspaceDir !== cur.workspaceDir) { patch.selectedTicketId = null; patch.miniTicket = null; patch.roleChatTarget = null; }
     }
-    if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) {
-      patch.ticketsSnapshot = b.tickets;
-      patch.tickets = flattenTicketSnapshot(b.tickets);
-    } else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
+    if (b.tickets && typeof b.tickets === "object" && b.tickets.columns) { patch.ticketsSnapshot = b.tickets; patch.tickets = flattenTicketSnapshot(b.tickets); }
+    else if (Array.isArray(b.tickets)) patch.tickets = b.tickets;
     else if (fullSnap) { patch.tickets = []; patch.ticketsSnapshot = EMPTY_SNAP; }
     if (b.blueprint && typeof b.blueprint === "object") {
       var bp = b.blueprint;
-      patch.blueprint = {
-        version: bp.version || 1, updatedAt: bp.updatedAt || "",
-        title: typeof bp.title === "string" ? bp.title : "", overview: typeof bp.overview === "string" ? bp.overview : "",
-        principles: Array.isArray(bp.principles) ? bp.principles : [], previewVersionId: typeof bp.previewVersionId === "string" ? bp.previewVersionId : "",
-        nodes: Array.isArray(bp.nodes) ? bp.nodes : [], scratchpad: Array.isArray(bp.scratchpad) ? bp.scratchpad : []
-      };
+      patch.blueprint = { version: bp.version || 1, updatedAt: bp.updatedAt || "", title: typeof bp.title === "string" ? bp.title : "", overview: typeof bp.overview === "string" ? bp.overview : "", principles: Array.isArray(bp.principles) ? bp.principles : [], previewVersionId: typeof bp.previewVersionId === "string" ? bp.previewVersionId : "", nodes: Array.isArray(bp.nodes) ? bp.nodes : [], scratchpad: Array.isArray(bp.scratchpad) ? bp.scratchpad : [] };
     } else if (fullSnap) patch.blueprint = EMPTY_BP;
     if (b.previews && typeof b.previews === "object") {
-      patch.previews = {
-        currentVersionId: b.previews.currentVersionId || null,
-        approvedVersionId: b.previews.approvedVersionId || null,
-        versions: Array.isArray(b.previews.versions) ? b.previews.versions : []
-      };
-      var newest = patch.previews.currentVersionId;
-      var prevNewest = cur.previews ? cur.previews.currentVersionId : null;
+      patch.previews = { currentVersionId: b.previews.currentVersionId || null, approvedVersionId: b.previews.approvedVersionId || null, versions: Array.isArray(b.previews.versions) ? b.previews.versions : [] };
+      var newest = patch.previews.currentVersionId, prevNewest = cur.previews ? cur.previews.currentVersionId : null;
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
     } else if (fullSnap) { patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] }; patch.selectedPreviewId = null; }
     if (Array.isArray(b.timelineTail)) patch.events = hydrateTimeline(b.timelineTail);
-    if (Array.isArray(b.questions)) patch.questions = b.questions;
-    else if (fullSnap) patch.questions = [];
+    if (Array.isArray(b.questions)) patch.questions = b.questions; else if (fullSnap) patch.questions = [];
     if (fullSnap && cur.panels) {
-      var valid = {};
+      var valid = {}, keptPanels = {};
       b.panels.forEach(function (p) { if (p && p.id) valid[p.id] = true; });
       valid[SETTINGS_PANEL.id] = true;
-      var keptPanels = {};
       Object.keys(cur.panels).forEach(function (pid) { if (valid[pid]) keptPanels[pid] = cur.panels[pid]; });
       patch.panels = keptPanels;
     }
     if (typeof b.coordinatorOnline === "boolean") patch.coordinatorOnline = b.coordinatorOnline;
     if (typeof b.coordinatorSessionId === "string" || b.coordinatorSessionId === null) patch.coordinatorSessionId = b.coordinatorSessionId || "";
-    if (b.clientBridge && typeof b.clientBridge === "object") {
-      patch.clientBridge = {
-        targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [],
-        wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : ""
-      };
-    }
+    if (b.clientBridge && typeof b.clientBridge === "object") patch.clientBridge = { targets: Array.isArray(b.clientBridge.targets) ? b.clientBridge.targets : [], wakePrompt: typeof b.clientBridge.wakePrompt === "string" ? b.clientBridge.wakePrompt : "" };
     if (b.remoteCommander && typeof b.remoteCommander === "object") patch.remoteCommander = b.remoteCommander;
     if (b.mobileCompanion && typeof b.mobileCompanion === "object") patch.mobileCompanion = b.mobileCompanion; else if (fullSnap) patch.mobileCompanion = null;
     if (b.offpeak && typeof b.offpeak === "object") patch.offpeak = b.offpeak;
+    if (b.vault && typeof b.vault === "object") patch.vault = b.vault;
+    if (b.cuaGuard && typeof b.cuaGuard === "object") patch.cuaGuard = b.cuaGuard; else if (fullSnap) patch.cuaGuard = null;
     if (b.sessionActivity && typeof b.sessionActivity === "object") patch.sessionActivity = b.sessionActivity;
     if (Array.isArray(b.pendingApprovals)) patch.pendingApprovals = b.pendingApprovals; else if (fullSnap) patch.pendingApprovals = [];
     if (b.unavailableModels !== undefined) patch.unavailableModels = b.unavailableModels;
@@ -318,6 +311,7 @@ function connectEvents() {
         if (evType === "client.reload") maybeHotSwapFromPayload(parsed);
         if (evType === "reload.status") applyReloadStatus(parsed);
         if (evType === "coordinator.reincarnated") handleCoordinatorReincarnated(parsed);
+        if (evType === "vault.changed" && typeof refreshVaultIfLoaded === "function") refreshVaultIfLoaded();
         if (STATE_REFRESH_EVENTS[evType]) scheduleRefresh();
       } catch (e) {}
     };

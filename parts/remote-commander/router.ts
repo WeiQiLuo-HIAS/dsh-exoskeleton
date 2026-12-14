@@ -15,8 +15,9 @@ import { handleRemoteApproveRequest, runLifeSessionCleanup } from "./life-cleanu
 import { dispatchLifePrompt } from "./life-session.ts";
 import { executeLocalParsedCommand } from "./local-verbs.ts";
 import { renderMobileRemoteHtml } from "./mobile-ui.ts";
+import { buildMobileUiCookieHeader, consumeMobileUiTicket, issueMobileUiTicket } from "./pair-ticket.ts";
 import { parseRemoteCommand } from "./parser.ts";
-import { dispatchCoordinatorPrompt } from "./reincarnate.ts";
+import { dispatchCoordinatorPrompt, ensureCoordinatorSession, rebindImTargets } from "./reincarnate.ts";
 import { maskToken } from "./store.ts";
 import { formatStructuredRemotePrompt, hasStructuredFields } from "./structured.ts";
 import type { RemoteCommandInput, RemoteCommandResult } from "./types.ts";
@@ -60,15 +61,32 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
     const title = clipText(input.text || (Array.isArray(input.ownerQuotes) ? input.ownerQuotes[0] : "") || "远程快单任务", 32);
     const roleId = input.roleId?.trim() || deps.store.getConfig().errandRoleId || "worker.errand";
     try {
+      let coordSid = deps.getCoordinatorSessionId().trim();
+      let autoSpawned = false;
+      if (!snap.paused && !coordSid) {
+        const ensured = await ensureCoordinatorSession(deps);
+        if (ensured.ok && ensured.sessionId) {
+          coordSid = ensured.sessionId;
+          autoSpawned = Boolean(ensured.autoSpawned);
+          if (autoSpawned) await rebindImTargets(coordSid, deps);
+        }
+      }
       const created = (await callTool("wb_ticket", {
         action: "quick", title, goal: prompt, roleId, skipQa: true, urgent: true,
       })) as Record<string, unknown>;
+      if (!snap.paused && autoSpawned) {
+        deps.chassis.emit("remote.updated", { paused: false, at: new Date().toISOString() });
+      }
       const ticketId = typeof created?.ticketId === "string" ? created.ticketId : "";
+      const hasCoordinator = Boolean(coordSid);
       result = {
         ok: true, contractVersion: 2, mode: "errand", action: "errand_ticket", effectiveTier: "errand_no_qa",
         ...(ticketId ? { ticketId } : {}),
-        reply: `🏃 已直派快单${ticketId ? `（${ticketId}）` : ""}（免 QA 快速结单），完成后立即回传结论。`,
-        data: created,
+        ...(coordSid ? { sessionId: coordSid } : {}),
+        reply: !hasCoordinator && !snap.paused
+          ? `📝 快单已写入待办${ticketId ? `（${ticketId}）` : ""}，但当前工作区尚未绑定在岗主控，请先在电脑端打开/绑定工作区主控以启动执行。`
+          : `🏃 已${autoSpawned ? "自动拉起主控并" : ""}直派快单${ticketId ? `（${ticketId}）` : ""}（免 QA 快速结单），完成后立即回传结论。`,
+        data: { ...created, coordinatorAttached: hasCoordinator, ...(autoSpawned ? { autoSpawned: true } : {}) },
       };
     } catch (err) {
       result = {
@@ -91,6 +109,10 @@ export async function executeRemoteCommand(input: RemoteCommandInput, deps: Rout
       );
       result = await dispatchCoordinatorPrompt(prompt, actor, {
         requestId, mobileSessionId, waitMs, trackReply, contractV2: structured, effectiveTier,
+        userApprovedOnce: input.userApprovedOnce === true,
+        preferFallbackFlash: input.preferFallbackFlash === true,
+        skipMobileTools: input.skipMobileTools === true,
+        resumeAfterHandoff: input.resumeAfterHandoff === true,
       }, deps);
     }
   }
@@ -183,9 +205,24 @@ export function registerRemoteRoutes(deps: RouterDeps): Array<{ suffix: string; 
     const req = ctx.req as ReqLike;
     const res = ctx.res as ResLike;
     if (methodOf(req) !== "GET") { sendJson(res, 405, { ok: false, error: "仅支持 GET" }); return; }
+    const rawTicket = ctx.url?.searchParams?.get("pairTicket")?.trim() ?? "";
+    let ticketExpired = false;
+    if (rawTicket) {
+      const tok = consumeMobileUiTicket(rawTicket, (c) => store.verifyToken(c));
+      if (tok) res.setHeader?.("set-cookie", buildMobileUiCookieHeader(tok));
+      else ticketExpired = true;
+    }
     res.statusCode = 200; res.setHeader?.("content-type", "text/html; charset=utf-8"); res.setHeader?.("cache-control", "no-store");
-    res.end?.(renderMobileRemoteHtml("/api/workbench-v2"));
+    res.end?.(renderMobileRemoteHtml("/api/workbench-v2", { ticketExpired }));
   });
+
+  mountRoute("/remote/ui-ticket", guardPost({ loopbackOnly: true }, (_body, ctx) => {
+    const issued = issueMobileUiTicket(store.revealToken());
+    const pub = buildPublicState(deps);
+    const base = pub.lanMobileUiUrl || pub.mobileUiUrl || "/api/workbench-v2/remote/ui";
+    const sep = base.includes("?") ? "&" : "?";
+    sendJson(ctx.res as ResLike, 200, { ok: true, ...issued, url: `${base}${sep}pairTicket=${encodeURIComponent(issued.pairTicket)}` });
+  }));
 
   mountRoute("/remote/config", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     let next;

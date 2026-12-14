@@ -32,13 +32,18 @@
     },
     {
       "id": "knowledge-vault",
-      "name": "纯文本知识库",
-      "summary": "双账本纯文本知识库：长期偏好、项目笔记与经验日志按项目隔离并支持全文检索，搭配自动过期的短期临时便签，不污染核心偏好。",
+      "name": "知识与资产库",
+      "summary": "三轨本地知识与资产库（能力资产卡 / 思维知识库 / 原典样板库）与双账本纯文本记忆：按需整篇通读、开机极薄目录名片、支持全文检索与可视化挂载管理。",
       "requires": [],
       "provides": [
         "tool:wb_vault",
         "knowledge:memory",
-        "knowledge:corpus"
+        "knowledge:corpus",
+        "panel:knowledge-vault",
+        "route:/vault",
+        "route:/vault/mount",
+        "route:/vault/toggle",
+        "route:/vault/doc"
       ],
       "standalone": true,
       "path": "parts/knowledge-vault"
@@ -228,6 +233,7 @@
         "route:/remote/life-session/cleanup",
         "route:/remote/token",
         "route:/remote/ui",
+        "route:/remote/ui-ticket",
         "route:/remote/guide",
         "route:/remote/seed-adapter",
         "route:/remote/skill.md",
@@ -264,7 +270,7 @@
     {
       "name": "wb_vault",
       "partId": "knowledge-vault",
-      "description": "检索或写入双账本纯文本知识库（长期 USER.md/wiki/journal + 短期工作区临时便签 scratch-notes，支持 TTL 自动过期归档）。",
+      "description": "三轨知识与资产库工具（能力资产卡 / 思维知识库 / 原典样板库）与双账本纯文本记忆：支持 catalog 查看挂载目录与文件、read 整篇通读总览或资产卡、save_doc 沉淀新资产卡/知识文档、search 全文检索、write 写经验日志或短期临时便签。",
       "roles": [
         "coordinator",
         "worker",
@@ -273,8 +279,24 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：search（检索） | write（写入日志或临时便签） | read_notes（读取未过期临时便签） | index（查看索引摘要）。",
+          "description": "操作类型：catalog（列出挂载库或某库文件） | read（整篇通读总览/文档） | save_doc（沉淀结构化 .md/.txt 文档） | search（全文检索） | write（写经验日志或临时便签） | read_notes（读临时便签） | index（索引摘要）。",
           "required": true
+        },
+        "mountId": {
+          "type": "string",
+          "description": "挂载库 ID（catalog/read/save_doc 使用；save_doc 省略时默认 builtin.memory 写入 wiki/）。"
+        },
+        "path": {
+          "type": "string",
+          "description": "库内相对路径（read 省略时自动读总览入口 00_*.md/README.md；save_doc 必填，如 assets/my-tool.md）。"
+        },
+        "content": {
+          "type": "string",
+          "description": "文档正文 Markdown/纯文本（action=save_doc 时必填）。"
+        },
+        "maxChars": {
+          "type": "number",
+          "description": "整篇通读字符上限（action=read 时可选，默认 24000）。"
         },
         "query": {
           "type": "string",
@@ -556,11 +578,22 @@
         },
         "filePath": {
           "type": "string",
-          "description": "工作区内原型文件路径（register 时使用）。"
+          "description": "工作区内原型文件或图片目录路径（register 时使用）。"
         },
         "label": {
           "type": "string",
           "description": "供界面展示的可读预览标签（可选）。"
+        },
+        "kind": {
+          "type": "string",
+          "description": "可选预览类型：web | images | markdown | table（省略时按文件/目录自动识别）。"
+        },
+        "items": {
+          "type": "array",
+          "description": "可选多图预览列表（路径字符串或 { path, label } 对象数组）。",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
@@ -576,7 +609,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：dispatch | quick | release | start | rework | intervene | defer | open_question | resolve_question | snapshot",
+          "description": "操作类型：dispatch | quick | release | start | rework | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot",
           "required": true
         },
         "nodeId": {
@@ -672,6 +705,29 @@
         "answer": {
           "type": "string",
           "description": "人类的裁决答案文本（resolve_question 时必填）。"
+        },
+        "batches": {
+          "type": "array",
+          "description": "微批次规划数组（batch_plan 时必填，每项含 id/label 及可选 items）。",
+          "items": {
+            "type": "object"
+          }
+        },
+        "batchId": {
+          "type": "string",
+          "description": "微批次编号（batch_checkpoint 时必填，如 B1）。"
+        },
+        "status": {
+          "type": "string",
+          "description": "微批次状态（batch_checkpoint 时必填：pending | done | failed）。"
+        },
+        "artifactPath": {
+          "type": "string",
+          "description": "本批真实落盘产物路径（batch_checkpoint 可选）。"
+        },
+        "note": {
+          "type": "string",
+          "description": "本批完成或失败简短说明（batch_checkpoint 可选）。"
         }
       }
     },
@@ -729,6 +785,13 @@
           "type": "string",
           "description": "对照定稿蓝图核查工单是否存在滑坡降级，以及蓝图还缺哪些拼图。"
         },
+        "evidenceImages": {
+          "type": "array",
+          "description": "可选：视觉盲审通过 read_image 核验过的关键截图/渲染图路径列表。",
+          "items": {
+            "type": "string"
+          }
+        },
         "lesson": {
           "type": "string",
           "description": "可选的跨工单可复用经验教训脉冲。"
@@ -738,14 +801,14 @@
     {
       "name": "wb_orchestrator",
       "partId": "session-orchestrator",
-      "description": "会话编排控制工具：支持单槽原地热替换（recycle，保留隔离工作树与未提交改动并换新会话续跑）与查看编排快照（status）。",
+      "description": "会话编排控制工具：支持单槽原地热替换（recycle）、子会话审批拦截分诊（triage_approval：reject 拦截并指导安全方案，或 escalate 升级请人类确认；主控无权代人类批准）与查看编排快照（status）。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：recycle | status",
+          "description": "操作类型：recycle | triage_approval | status",
           "required": true
         },
         "ticketId": {
@@ -760,9 +823,21 @@
           "type": "string",
           "description": "目标角色 ID（recycle 时按角色查找活跃会话，禁止指定 coordinator）。"
         },
+        "approvalId": {
+          "type": "string",
+          "description": "子会话待分诊审批 ID（triage_approval 时必填）。"
+        },
+        "decision": {
+          "type": "string",
+          "description": "分诊决定：reject（拦截并指导安全替代方案）| escalate（升级找人类本人确认）；严禁 approve。"
+        },
+        "guidance": {
+          "type": "string",
+          "description": "给被拦截子会话的安全替代指导（triage_approval reject 时推荐提供）。"
+        },
         "reason": {
           "type": "string",
-          "description": "热替换原因或断点交接备注（recycle 时写入新会话首条续跑提示）。"
+          "description": "热替换原因或升级给人类审批的说明。"
         }
       }
     },
@@ -807,7 +882,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：status（探测）| link（发放触手）| unlink（拔除触手）| manual（活说明书）",
+          "description": "操作类型：status（探测）| link（发放触手）| unlink（拔除触手）| manual（完整活说明书）| guide（面向普通用户的零黑话问答说明书）",
           "required": true
         },
         "targetId": {

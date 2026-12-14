@@ -13,9 +13,11 @@ import {
   type BridgeTargetReport,
 } from "./targets.ts";
 import { buildLiveManual, summariseManual, WAKE_PROMPT, type LiveManualTargetSummary } from "./manual.ts";
+import { buildPlainUserGuide } from "./plain-guide.ts";
 
 export * from "./targets.ts";
 export * from "./manual.ts";
+export * from "./plain-guide.ts";
 
 const PANEL_ID = "client-bridge";
 const DEFAULT_API_BASE = "http://127.0.0.1:10977/api/workbench-v2";
@@ -118,11 +120,12 @@ export const clientBridgePart: PartDefinition = {
           return;
         }
         const manual = manualFor();
+        const plainOnly = url.searchParams.get("mode") === "plain";
         if (url.searchParams.get("format") === "md") {
-          sendText(res, 200, "text/markdown", manual.markdown);
+          sendText(res, 200, "text/markdown", plainOnly ? manual.plainGuide.markdown : manual.markdown);
           return;
         }
-        sendJson(res, 200, manual);
+        sendJson(res, 200, plainOnly ? manual.plainGuide : manual);
       },
       { kind: "exact" },
     );
@@ -133,7 +136,7 @@ export const clientBridgePart: PartDefinition = {
         "跨端大脑触手：探测本机外部 AI 客户端（Antigravity / Claude Code / Codex / OpenCode / 当前工程 .agents）的官方技能目录，一键发放或按托管指纹安全拔除约 15 行门铃技能，并读取内置活说明书。",
       roles: ["coordinator"],
       parameters: {
-        action: { type: "string", description: "操作类型：status（探测）| link（发放触手）| unlink（拔除触手）| manual（活说明书）", required: true },
+        action: { type: "string", description: "操作类型：status（探测）| link（发放触手）| unlink（拔除触手）| manual（完整活说明书）| guide（面向普通用户的零黑话问答说明书）", required: true },
         targetId: {
           type: "string",
           description: "目标客户端 id：antigravity | claude-code | codex-cli | opencode | workspace-agents | custom（status 时可只查单个）",
@@ -173,7 +176,11 @@ export const clientBridgePart: PartDefinition = {
           return summariseManual(manualFor());
         }
 
-        throw new Error(`wb_bridge 不支持的动作 "${action}"；可选：status | link | unlink | manual`);
+        if (action === "guide") {
+          return buildPlainUserGuide();
+        }
+
+        throw new Error(`wb_bridge 不支持的动作 "${action}"；可选：status | link | unlink | manual | guide`);
       },
     });
   },

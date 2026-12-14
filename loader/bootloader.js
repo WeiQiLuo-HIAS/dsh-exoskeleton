@@ -219,12 +219,13 @@ export function createBootloader({ distDir, bootOptions = {}, onRollback, onKern
     async stop() {
       stopped = true;
       swapping = true;
-      await drainInFlight();
-      await swapQueue.catch(() => {});
+      // Release host webServer routes synchronously so hot-reloader re-mount never hits duplicate route errors.
       for (const d of bridgeDisposers) {
         try { d(); } catch { /* ignore */ }
       }
       bridgeDisposers.clear();
+      await drainInFlight();
+      await swapQueue.catch(() => {});
       if (currentController) currentController.abort();
       if (currentKernel) await currentKernel.dispose();
       currentKernel = null;

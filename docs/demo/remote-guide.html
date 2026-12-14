@@ -70,9 +70,9 @@
   <div class="card">
     <h2>一、3 步连上手机遥控（免装 App，手机浏览器直接用）</h2>
     <ol class="steps">
-      <li><b>保持同一局域网或异地组网</b>：手机和装有 DeepSeek Harness (DSH) 的电脑连在同一个 Wi-Fi，或开启 Tailscale。</li>
-      <li><b>扫码打开遥控网页</b>：在电脑端工作台点右下角 <code>🦾 外骨骼 → 📱 手机遥控</code>，点「📱 手机扫码」用手机扫屏幕二维码（会自动使用电脑的局域网地址）。</li>
-      <li><b>解锁一次即可记住</b>：如果提示输入访问密钥，在电脑面板点一下「显示并复制」，粘贴到手机网页即可，后续直接免密进入。</li>
+      <li><b>保持同一局域网、手机热点或异地组网</b>：手机和装有 DeepSeek Harness (DSH) 的电脑连在同一个 Wi-Fi、手机热点，或开启 Tailscale。</li>
+      <li><b>扫码免密直接进入</b>：在电脑端工作台点右下角 <code>🦾 外骨骼 → 📱 手机遥控</code>，点「📱 手机扫码」会自动生成带 <b>2 分钟一次性免密门票</b> 的二维码，手机一扫即进，无需手动抄写密钥。</li>
+      <li><b>过期重扫即续</b>：2 分钟门票用过一次或过期后会自动作废以防泄漏，电脑端重新点一下「🔄 刷新 2 分钟扫码门票」即可继续免密进入。</li>
     </ol>
   </div>
 
@@ -99,8 +99,9 @@
       如果你在手机上安装了开源拍档 <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener" style="color:var(--primary);font-weight:600;">ShellMind（随身外骨骼）</a>，它不仅能自动发现电脑端工作台，还多了两项核心能力：
     </p>
     <ul class="steps">
+      <li><b>双向 1 步弹窗确认配对 + 对称 6 位限时码</b>：无论是电脑扫描后点「🔗 请求连接（手机弹窗允许）」，还是手机发起后在电脑右下角点「允许」，核对 4 位数字点一下即可完成双向配对；也支持两边互生 5 分钟有效的 6 位限时码作为备用。配对记录独立保存，切换热点/Wi-Fi 自动重连。</li>
       <li><b>拍照 / 截图直接投进电脑沙盘</b>：在实验室拍一张手写记录或手机界面截图，无线上传后直接落进电脑的同源沙盘（<a href="./sandbox-v1.html" style="color:var(--primary);">点此看沙盘演示</a>），主控和黑盒 QA 可以直接对着图施工和验收。</li>
-      <li><b>随身主脑（<code>companion.brain</code>）+ 外勤轻骑（<code>worker.errand</code>）</b>：日常闲聊或记灵感走随身主脑，需要跑电脑任务时再派给工作台并行施工，互不干扰。</li>
+      <li><b>随身主脑（<code>companion.brain</code>）+ 外勤轻骑（<code>worker.errand</code>）</b>：日常闲聊或记灵感走随身主脑，需要跑电脑任务或手机副屏外勤时再派给工作台并行施工，互不干扰。</li>
     </ul>
   </div>
 
@@ -118,7 +119,6 @@ POST /api/workbench-v2/remote/mcp                   # Streamable HTTP MCP 入口
         相关项目：
         <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener" style="color:var(--primary);">dsh-exoskeleton</a> ·
         <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener" style="color:var(--primary);">ShellMind</a> ·
-        <a href="https://github.com/WeiQiLuo-HIAS/chemsmith" target="_blank" rel="noopener" style="color:var(--primary);">ChemSmith</a> ·
         <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener" style="color:var(--primary);">DeepSeek Harness</a>
       </p>
     </details>

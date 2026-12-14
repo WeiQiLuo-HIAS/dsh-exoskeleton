@@ -150,20 +150,28 @@ function bridgeWakeBar(state) {
 function bridgeManualDrawer(state) {
   var data = state.manualData || null;
   var sections = data && Array.isArray(data.sections) ? data.sections : [];
+  var plain = data && data.plainGuide && Array.isArray(data.plainGuide.topics) ? data.plainGuide : null;
   return h("div", { className: "wb-manual-drawer", "data-bridge-manual": "true" },
     h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
-      h("span", { className: "wb-manual-title" }, "📖 内置活说明书 /manual（内核实时生成）"),
+      h("span", { className: "wb-manual-title" }, "📖 内置活说明书（不会用？直接问对话框里的 AI 就行）"),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": state.manualOpen ? "plain" : "link",
         "data-bridge-manual-toggle": "true",
         onClick: function () { toggleBridgeManual(); },
-      }, state.manualOpen ? "收起说明书" : "展开 5 大场景速查")),
+      }, state.manualOpen ? "收起说明书" : "展开新手问答与速查")),
     state.manualOpen
       ? (state.manualError
         ? h("p", { className: "wb-muted", "data-bridge-manual-error": "true" }, "加载失败：" + state.manualError)
         : (state.manualLoading && !data
-          ? h("p", { className: "wb-muted", "data-bridge-manual-loading": "true" }, "正在向内核请求 /manual …")
+          ? h("p", { className: "wb-muted", "data-bridge-manual-loading": "true" }, "正在加载内置活说明书…")
           : h("div", { style: { display: "grid", gap: 7 } },
+            plain ? h("div", { className: "wb-manual-cards", "data-plain-guide-cards": "true" }, plain.topics.map(function (t, i) {
+              var tSteps = Array.isArray(t.steps) ? t.steps : [];
+              return h("div", { key: t.id || ("pg-" + i), className: "wb-manual-card" },
+                h("strong", null, "💬 " + String(t.question || "")),
+                h("p", { className: "wb-muted" }, String(t.answer || "")),
+                h("ul", { className: "wb-manual-steps" }, tSteps.map(function (st, j) { return h("li", { key: j }, String(st)); })));
+            })) : null,
             h("div", { className: "wb-manual-cards", "data-manual-cards": "true" }, sections.map(function (sec, idx) {
               var steps = Array.isArray(sec.steps) ? sec.steps : [];
               return h("div", { key: sec.id || idx, className: "wb-manual-card", "data-manual-card": String(sec.id || idx) },
@@ -172,7 +180,7 @@ function bridgeManualDrawer(state) {
                 h("ul", { className: "wb-manual-steps" }, steps.map(function (step, k) { return h("li", { key: k }, String(step)); })));
             })),
             h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
-              h("span", { className: "wb-muted" }, "GET /manual 原文（含热插拔单文件零件）"),
+              h("span", { className: "wb-muted" }, "完整说明书原文（随功能启用实时更新）"),
               data && data.generatedAt ? h("span", { className: "wb-muted" }, String(data.generatedAt)) : null),
             h("pre", { className: "wb-manual-pre", "data-bridge-manual-markdown": "true" }, String((data && data.markdown) || "")))))
       : null);

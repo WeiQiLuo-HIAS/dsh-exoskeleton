@@ -19,12 +19,14 @@ import {
   SessionOrchestrator,
   SessionStateStore,
   checkWorkerUnsubmittedIdle,
+  createLivenessWatch,
   createSessionOrchestrator,
   getSessionOrchestrator,
   sessionOrchestratorPart,
   wakeCoordinatorOnSessionFailure,
   type SessionOrchestratorOptions,
 } from "./index.ts";
+import { SessionActivityTracker } from "../../core/session-activity.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { createJumpCoordinatorHandler, inferClientTitle } from "./jump-coordinator.ts";
 
@@ -1152,7 +1154,9 @@ describe("Step 1 reliability: failure wake, deterministic unsubmitted idle recei
     // Clear pause and emit remote.updated({ paused: false }) -> sync drains up to default 4 concurrent workers!
     rmSync(join(workspaceDir, ".workbench", "paused"), { force: true });
     stub.chassis.emit("remote.updated", { paused: false });
-    await new Promise((r) => setTimeout(r, 550));
+    for (let i = 0; i < 40 && engine.listActiveWorkers().length < 4; i += 1) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
     expect(engine.listActiveWorkers()).toHaveLength(4);
     expect(existsSync(join(workspaceDir, ".workbench", "tickets", "backlog", "T-0005"))).toBe(true);
     stub.controller.abort();
@@ -1291,5 +1295,111 @@ describe("Step 1 reliability: failure wake, deterministic unsubmitted idle recei
     );
     expect(fired).toBe(false);
     expect(fake.sent).toHaveLength(0);
+  });
+
+  it("triggers worker.silent_stall calmly without killing, resets on stream/job pulse, and never false-alarms on pendingApproval or open questions", async () => {
+    let clock = 1_700_000_000_000;
+    const tracker = new SessionActivityTracker();
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    const alerts: Array<Record<string, unknown>> = [];
+    let openQuestions: Array<{ ticketId: string }> = [];
+    let activeWorkers: Array<{ sessionId: string; roleId: string; ticketId: string; model: null }> = [];
+    const fake = new FakeDriver(BUILTIN_DRIVER_ID);
+
+    const chassis = {
+      getLiveActivity: () => tracker.snapshot(
+        Object.fromEntries(activeWorkers.map((w) => [w.sessionId, { roleId: w.roleId, status: "busy", activeTicketId: w.ticketId }])),
+        new Set(activeWorkers.map((w) => w.ticketId)),
+        new Set(openQuestions.map((q) => q.ticketId)),
+        undefined,
+        undefined,
+        clock,
+      ),
+      getStateContributions: () => ({ questions: () => openQuestions }),
+      getRoles: baseRoles,
+      getRuntimes: () => [fake],
+      emit: (event: string, payload: unknown) => { emitted.push({ event, payload }); },
+    } as unknown as WorkbenchChassis;
+
+    const watch = createLivenessWatch({
+      chassis,
+      engine: {
+        listActiveWorkers: () => activeWorkers,
+        snapshot: () => ({ hostAttached: true, hostSessionId: "coord-1", statePath: "", sessions: {} }),
+      },
+      silentStallMs: 180_000,
+      now: () => clock,
+      notifyCoordinator: (alert) => { alerts.push(alert as unknown as Record<string, unknown>); return true; },
+    });
+
+    try {
+      // 1. Idle with zero active workers -> zero timer armed
+      watch.schedule();
+      expect(watch.hasTimer()).toBe(false);
+
+      // 2. Active running worker starts with fresh tool pulse -> timer armed, no stall yet
+      activeWorkers = [{ sessionId: "w-1", roleId: "worker.dev", ticketId: "T-0100", model: null }];
+      tracker.onToolStart({ sessionId: "w-1", roleId: "worker.dev", ticketId: "T-0100", toolName: "run_command", at: new Date(clock).toISOString() });
+      watch.schedule();
+      expect(watch.hasTimer()).toBe(true);
+      expect(emitted).toHaveLength(0);
+
+      // 3. Advance 185s with no output -> fires worker.silent_stall once, calmly notifies coordinator, never stops driver
+      clock += 185_000;
+      watch.schedule();
+      await Promise.resolve();
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(1);
+      expect(alerts).toHaveLength(1);
+      expect(fake.stopped).toHaveLength(0);
+
+      // Calling schedule again while still silent must not spam duplicate alerts
+      watch.schedule();
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(1);
+
+      // 4. Stream pulse arrives -> resets silentMs & alert flag; job output pulse also keeps it alive
+      tracker.recordStream("w-1", 42, clock);
+      watch.schedule();
+      const snapAfterStream = chassis.getLiveActivity!()["w-1"];
+      expect(snapAfterStream.pulseSource).toBe("stream");
+      expect(snapAfterStream.silentMs).toBe(0);
+
+      clock += 100_000;
+      tracker.recordJobOutput("w-1", 1024, clock);
+      watch.schedule();
+      expect(chassis.getLiveActivity!()["w-1"].pulseSource).toBe("job");
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(1);
+
+      // Another 185s silence after reset -> alerts again
+      clock += 185_000;
+      watch.schedule();
+      await Promise.resolve();
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(2);
+
+      // 5. Pending approval -> NEVER false-alarms even after 10 minutes
+      tracker.onTurnEvent({
+        sessionId: "w-1",
+        turnState: "awaiting_approval",
+        pendingApproval: { approvalId: "ap-1", toolName: "run_command", reason: "confirm", startedAt: new Date(clock).toISOString() },
+        at: new Date(clock).toISOString(),
+      });
+      clock += 600_000;
+      watch.schedule();
+      expect(chassis.getLiveActivity!()["w-1"].silentMs).toBeUndefined();
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(2);
+
+      // 6. Open human question on ticket -> NEVER false-alarms even when running & silent
+      tracker.onTurnEvent({ sessionId: "w-1", turnState: "running", at: new Date(clock).toISOString() });
+      openQuestions = [{ ticketId: "T-0100" }];
+      clock += 600_000;
+      watch.schedule();
+      expect(emitted.filter((e) => e.event === "worker.silent_stall")).toHaveLength(2);
+
+      // 7. Workers all finished -> timer cleared
+      activeWorkers = [];
+      watch.schedule();
+      expect(watch.hasTimer()).toBe(false);
+    } finally {
+      watch.dispose();
+    }
   });
 });

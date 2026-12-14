@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, 
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { RouteHandler, TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
 import type { BlueprintStore } from "./blueprint.ts";
+import { buildPreviewMetaPayload, collectPreviewItems } from "./preview-gallery.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -22,6 +23,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
   ".markdown": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".tsv": "text/tab-separated-values; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -254,10 +257,34 @@ export function createPreviewRouteHandler(
       return;
     }
 
+    if (url.searchParams.get("meta") === "1") {
+      try {
+        const metaPayload = buildPreviewMetaPayload(workspaceDir, version);
+        httpRes.statusCode = 200;
+        httpRes.setHeader?.("content-type", "application/json; charset=utf-8");
+        httpRes.setHeader?.("cache-control", "no-store");
+        httpRes.end?.(method === "HEAD" ? undefined : JSON.stringify(metaPayload));
+      } catch (err) {
+        sendStatus(httpRes, 403, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    const itemParam = url.searchParams.get("item")?.trim() || "";
     const queryAsset = url.searchParams.get("asset")?.trim() || url.searchParams.get("file")?.trim() || "";
     const relAsset = queryAsset || tail.pathAsset || "";
     let resolved = entryResolved;
-    if (relAsset) {
+    let resolvedFromItem = false;
+    if (itemParam !== "") {
+      const idx = Number(itemParam);
+      const items = (Array.isArray(version.items) && version.items.length > 0 ? version.items : collectPreviewItems(workspaceDir, rawPath)) ?? [];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= items.length) {
+        sendStatus(httpRes, 404, `未找到第 ${itemParam} 项预览图片`);
+        return;
+      }
+      resolved = resolve(workspaceDir, items[idx].path);
+      resolvedFromItem = true;
+    } else if (relAsset) {
       if (isAbsolute(relAsset) || hasUnsafeSegment(relAsset)) {
         sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
         return;
@@ -268,6 +295,10 @@ export function createPreviewRouteHandler(
         sendStatus(httpRes, 403, "静态资源路径越出预览目录边界");
         return;
       }
+    } else if (statSync(entryResolved).isDirectory()) {
+      const items = (Array.isArray(version.items) && version.items.length > 0 ? version.items : collectPreviewItems(workspaceDir, rawPath)) ?? [];
+      if (items.length > 0) { resolved = resolve(workspaceDir, items[0].path); resolvedFromItem = true; }
+      else if (existsSync(resolve(entryResolved, "index.html"))) resolved = resolve(entryResolved, "index.html");
     }
 
     if (!existsSync(resolved) || !statSync(resolved).isFile()) {
@@ -279,7 +310,7 @@ export function createPreviewRouteHandler(
     const realEntry = realpathSync(entryResolved);
     const realTarget = realpathSync(resolved);
     const realEntryDir = statSync(realEntry).isDirectory() ? realEntry : dirname(realEntry);
-    if (!isContained(realWs, realEntry) || !isContained(realWs, realTarget) || (relAsset && !isContained(realEntryDir, realTarget))) {
+    if (!isContained(realWs, realEntry) || !isContained(realWs, realTarget) || (!resolvedFromItem && relAsset && !isContained(realEntryDir, realTarget))) {
       sendStatus(httpRes, 403, "预览资源通过链接越出工作区或预览目录边界");
       return;
     }

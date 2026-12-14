@@ -36,8 +36,11 @@ export interface DshStreamChunk {
   reason?: { kind: "stop" | "error" | "aborted" };
 }
 
-const HUMAN_SOURCE_KINDS = new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal"]);
+const HUMAN_SOURCE_KINDS = new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal", "agent-message"]);
 const SYNTHETIC_TEXT_RE = /^(?:\s*Time sampled while preparing turn\b|\s*<(?:dsh-time-context|system-reminder)\b)/i;
+const DELEGATED_SUBAGENT_RE = /\b(?:you are a delegated subagent|delegated subagent)\b/i;
+const SUBAGENT_READONLY_RE =
+  /(?:\bread[\s-]?only\b|\breview[\s-]?only\b|\baudit[\s-]?only\b|\bdo not (?:edit|modify|write|change) (?:any )?(?:files?|code|repo|repository|source)\b|\bdon't (?:edit|modify|write|change) (?:any )?(?:files?|code|repo|repository|source)\b|只读|只审不改|仅(?:做|作|限)?(?:审校|审稿|评审|审查|会诊|分析)|(?:不要|禁止|切勿|严禁|勿)(?:直接)?(?:修改|改动|写入|编辑|删改)(?:任何)?(?:文件|代码|源码|项目|仓库))/i;
 
 export function contentToText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -185,21 +188,32 @@ export function formatAcpToolUpdate(upd: Record<string, unknown>): string {
 
 export function detectStreamTurnContext(
   messages: DshMessageLike[] = [],
-  systemPrompt = "",
+  systemPrompt: unknown = "",
   defaultWorkspaceDir = "",
 ): {
   turnRole: string;
   isCompanionBrain: boolean;
   allowCoordinatorPrompt: boolean;
+  readOnly: boolean;
   workspaceDir: string;
 } {
   const texts: string[] = [];
-  if (typeof systemPrompt === "string" && systemPrompt.trim()) texts.push(systemPrompt);
+  const systemTexts: string[] = [];
+  const sysText = contentToText(systemPrompt);
+  if (sysText.trim()) {
+    texts.push(sysText);
+    systemTexts.push(sysText);
+  }
   let sessionWsDir = "";
   for (const m of messages) {
     if (!m) continue;
     const t = contentToText(m.content);
-    if (t) texts.push(t);
+    if (t) {
+      texts.push(t);
+      if (m.role === "system" || (m.role === "user" && !isRealHumanUserMessage(m))) {
+        systemTexts.push(t);
+      }
+    }
     if (!sessionWsDir && m.role === "user" && !isRealHumanUserMessage(m) && t) {
       const tagMatch = /<working-directory>\s*([^<\r\n]+?)\s*<\/working-directory>/i.exec(t);
       const lineMatch = /(?:^|\n)\s*(?:Working directory|当前工作目录|cwd)\s*[:：]\s*([^\r\n<]+)/i.exec(t);
@@ -208,6 +222,7 @@ export function detectStreamTurnContext(
     }
   }
   const joined = texts.join("\n");
+  const systemJoined = systemTexts.join("\n");
   const isCompanionBrain =
     joined.includes("[ShellMind 随身主脑]") ||
     joined.includes("📱 ShellMind") ||
@@ -218,6 +233,7 @@ export function detectStreamTurnContext(
       turnRole: "chat",
       isCompanionBrain: true,
       allowCoordinatorPrompt: false,
+      readOnly: false,
       workspaceDir: sessionWsDir || defaultWorkspaceDir,
     };
   }
@@ -229,6 +245,7 @@ export function detectStreamTurnContext(
       turnRole: "worker.errand",
       isCompanionBrain: false,
       allowCoordinatorPrompt: false,
+      readOnly: false,
       workspaceDir: sessionWsDir || defaultWorkspaceDir,
     };
   }
@@ -238,6 +255,19 @@ export function detectStreamTurnContext(
       turnRole: nonCoordMatch[1],
       isCompanionBrain: false,
       allowCoordinatorPrompt: false,
+      readOnly: false,
+      workspaceDir: sessionWsDir || defaultWorkspaceDir,
+    };
+  }
+  const isDelegatedSubagent =
+    DELEGATED_SUBAGENT_RE.test(systemJoined) ||
+    /\byou are a delegated subagent\b/i.test(joined);
+  if (isDelegatedSubagent) {
+    return {
+      turnRole: "subagent",
+      isCompanionBrain: false,
+      allowCoordinatorPrompt: false,
+      readOnly: SUBAGENT_READONLY_RE.test(joined),
       workspaceDir: sessionWsDir || defaultWorkspaceDir,
     };
   }
@@ -245,6 +275,7 @@ export function detectStreamTurnContext(
     turnRole: "auto",
     isCompanionBrain: false,
     allowCoordinatorPrompt: true,
+    readOnly: false,
     workspaceDir: sessionWsDir || defaultWorkspaceDir,
   };
 }

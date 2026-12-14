@@ -9,6 +9,7 @@ import type {
   TimelineEvent,
 } from "../../core/contracts.ts";
 import { ALL_PARTS, bootKernel } from "../../core/entry.ts";
+import { createMobileApprovalRequest, listPendingMobileApprovals, resolveMobileApproval } from "../../core/remote-approval.ts";
 import { BUILTIN_DRIVER_ID, getSessionOrchestrator } from "./index.ts";
 
 const roots: string[] = [];
@@ -396,5 +397,162 @@ describe("bidirectional dialogue router", () => {
     // Must never fall back to a duplicate "queue" send after a timeout
     expect(sentModes.every((m) => m === "queue" || m === "steer")).toBe(true);
     expect(sentModes).toHaveLength(2);
+  });
+
+  it("8) treats mobile/shellmind/human:mobile as human (never dropped when busy or circuit-broken) and lazy-spawns @coordinator honestly", async () => {
+    const dir = tempRoot();
+    const driver = new DialogueFakeDriver();
+    const spawnCoordCalls: Array<Record<string, unknown>> = [];
+
+    // Case A: unbound workspace with spawnCoordinator callback auto-spawns coordinator on POST /dialogue
+    let orchRef: ReturnType<typeof getSessionOrchestrator>;
+    const kernelA = await bootKernel({
+      workspaceDir: dir,
+      homeDir: tempRoot(),
+      runtimes: [driver],
+      config: {
+        spawnCoordinator: async (opts: Record<string, unknown>) => {
+          spawnCoordCalls.push(opts);
+          await orchRef!.ensure({ sessionId: "coord-lazy-1" });
+          return { ok: true, sessionId: "coord-lazy-1" };
+        },
+      },
+      parts: ALL_PARTS.filter((p) =>
+        p.id === "temporal-pulse" || p.id === "blueprint-board" || p.id === "session-orchestrator",
+      ),
+    });
+    for (const r of makeRoles()) kernelA.getChassis().registerRole(r);
+    orchRef = getSessionOrchestrator(kernelA.getChassis())!;
+    cleanups.push(() => kernelA.dispose());
+
+    expect(orchRef.snapshot().hostAttached).toBe(false);
+    const resLazy = await invokeDialogueRoute(kernelA, "POST", "/api/workbench-v2/dialogue", {
+      target: "@coordinator",
+      actor: "shellmind",
+      message: "手机端喊主控开工",
+    });
+    expect(resLazy.status).toBe(200);
+    expect(resLazy.json).toMatchObject({ ok: true, target: "@coordinator", sessionId: "coord-lazy-1", autoSpawned: true, delivered: true });
+    expect(spawnCoordCalls).toHaveLength(1);
+    expect(driver.sent.some((m) => m.sessionId === "coord-lazy-1" && m.content.includes("手机端喊主控开工"))).toBe(true);
+
+    // Mobile identity delivers to busy worker even with urgent:false and resets circuit breaker
+    writeTicket(dir, "backlog", "T-0088", "worker.dev");
+    await orchRef.sync();
+    const workerSid = orchRef.getSessionForTicket("T-0088")!.sessionId;
+    const beforeMob = driver.sent.filter((m) => m.sessionId === workerSid).length;
+    const mobOk = await orchRef.handleAgentSync({
+      actor: "human:mobile",
+      to: "@T-0088",
+      topic: "dialogue.chat",
+      ticketId: "T-0088",
+      message: "手机补充一个细节",
+      urgent: false,
+    });
+    expect(mobOk).toBe(true);
+    expect(driver.sent.filter((m) => m.sessionId === workerSid).length).toBe(beforeMob + 1);
+
+    // Case B: unbound workspace where spawnCoordinator fails must return ok: false (NEVER fake ok: true)
+    const dirB = tempRoot();
+    const kernelB = await bootKernel({
+      workspaceDir: dirB,
+      homeDir: tempRoot(),
+      config: {
+        spawnCoordinator: async () => ({ ok: false, error: "DSH 会话控制器未就绪" }),
+      },
+      parts: ALL_PARTS.filter((p) =>
+        p.id === "temporal-pulse" || p.id === "blueprint-board" || p.id === "session-orchestrator",
+      ),
+    });
+    for (const r of makeRoles()) kernelB.getChassis().registerRole(r);
+    cleanups.push(() => kernelB.dispose());
+
+    const resFail = await invokeDialogueRoute(kernelB, "POST", "/api/workbench-v2/dialogue", {
+      target: "@coordinator",
+      actor: "mobile:phone-1",
+      message: "有人在吗",
+    });
+    expect(resFail.json.ok).toBe(false);
+    expect(String(resFail.json.error || "")).toContain("DSH 会话控制器未就绪");
+  });
+
+  it("9) routes child approval triage to coordinator first, blocks coordinator from approving, allows reject+guide and escalate", async () => {
+    const dir = tempRoot();
+    const driver = new DialogueFakeDriver();
+    const kernel = await bootDialogueKernel(dir, driver);
+    const orch = getSessionOrchestrator(kernel.getChassis())!;
+
+    writeTicket(dir, "backlog", "T-0091", "worker.dev");
+    await orch.sync();
+    const workerSid = orch.getSessionForTicket("T-0091")!.sessionId;
+
+    // 1. child.approval_triage wakes coordinator with approvalId & guidance options
+    let escalatedCalled = false;
+    const apr1 = createMobileApprovalRequest({
+      sessionId: workerSid,
+      roleId: "qa.blackbox",
+      ticketId: "T-0091",
+      workspaceDir: dir,
+      toolName: "pwsh",
+      reason: "检测到 taskkill /IM chrome.exe",
+      triageStage: "coordinator",
+      onEscalateToHuman: () => { escalatedCalled = true; },
+    });
+    // Coordinator-stage approval must NOT surface in human pending list yet
+    expect(listPendingMobileApprovals(dir)).toHaveLength(0);
+    expect(listPendingMobileApprovals(dir, { includeCoordinatorTriage: true })).toHaveLength(1);
+
+    await orch.handleChildApprovalTriage({
+      approvalId: apr1.approvalId,
+      sessionId: workerSid,
+      roleId: "qa.blackbox",
+      ticketId: "T-0091",
+      toolName: "pwsh",
+      reason: "检测到 taskkill /IM chrome.exe",
+    });
+    expect(driver.sent.some((m) => m.sessionId === "host-1" && m.content.includes(apr1.approvalId) && m.content.includes("triage_approval"))).toBe(true);
+
+    // 2. Coordinator is HARD-BLOCKED from approving (True Bottom Line #1)
+    const illegalApprove = (await kernel.handleTool(
+      "wb_orchestrator",
+      { action: "triage_approval", approvalId: apr1.approvalId, decision: "approve" },
+      { actor: "coordinator", role: "coordinator", roleId: "coordinator" },
+    )) as { ok: boolean; error?: string };
+    expect(illegalApprove.ok).toBe(false);
+    expect(illegalApprove.error).toContain("无权代人类批准");
+
+    // 3. Coordinator rejects unnecessary kill and guides child session safely without bothering human
+    const rejected = (await kernel.handleTool(
+      "wb_orchestrator",
+      { action: "triage_approval", approvalId: apr1.approvalId, decision: "reject", guidance: "请调用 browser.close() 关闭浏览器后直接交卷" },
+      { actor: "coordinator", role: "coordinator", roleId: "coordinator" },
+    )) as { ok: boolean; action: string; guided: boolean };
+    expect(rejected).toMatchObject({ ok: true, action: "reject", guided: true });
+    expect(await apr1.promise).toBe("rejected");
+    expect(escalatedCalled).toBe(false);
+    expect(driver.sent.some((m) => m.sessionId === workerSid && m.content.includes("browser.close()"))).toBe(true);
+
+    // 4. When coordinator cannot resolve, escalate surfaces to human pending list and human can approve
+    const apr2 = createMobileApprovalRequest({
+      sessionId: workerSid,
+      roleId: "qa.blackbox",
+      ticketId: "T-0091",
+      workspaceDir: dir,
+      toolName: "pwsh",
+      reason: "需终止顽固测试占用进程",
+      triageStage: "coordinator",
+      onEscalateToHuman: () => { escalatedCalled = true; },
+    });
+    const escalated = (await kernel.handleTool(
+      "wb_orchestrator",
+      { action: "triage_approval", approvalId: apr2.approvalId, decision: "escalate", reason: "端口已被僵尸进程锁死，需机主本人确认" },
+      { actor: "coordinator", role: "coordinator", roleId: "coordinator" },
+    )) as { ok: boolean; action: string; triageStage: string };
+    expect(escalated).toMatchObject({ ok: true, action: "escalate", triageStage: "human" });
+    expect(escalatedCalled).toBe(true);
+    expect(listPendingMobileApprovals(dir)).toHaveLength(1);
+
+    resolveMobileApproval(apr2.approvalId, "approved", { actor: "human" });
+    expect(await apr2.promise).toBe("approved");
   });
 });

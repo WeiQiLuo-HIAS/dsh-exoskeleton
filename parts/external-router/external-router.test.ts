@@ -834,6 +834,144 @@ rl.on("line", (line) => {
     expect(sentPrompt).not.toContain("CODING_WORKBENCH_ONLY_INSTRUCTIONS");
     expect(sentPrompt).not.toContain("wb_ticket");
     expect(sentPrompt).toContain("明天杭州天气？");
+
+    // DSH 0.3.0-rc.2 imageRequestTarget must return positive integer maxImageBytes & imageTargetBytes (keeping maxBytes)
+    const target = adapter.imageRequestTarget("external-cap", "cap-model", { width: 1280, height: 720, bytes: 204800 });
+    expect(target).toEqual({
+      width: 1280,
+      height: 720,
+      maxBytes: 204800,
+      maxImageBytes: 204800,
+      imageTargetBytes: 204800,
+    });
+    await kernel.dispose();
+  });
+
+  it("extracts native subagent agent-message prompts, isolates delegated subagents from coordinator prompts, and guards read-only subagent writes", async () => {
+    const ws = makeTempDir();
+
+    // 1) source.kind === "agent-message" is recognized as real task input (never filtered as synthetic noise)
+    const subagentTurn1 = [
+      { id: "inst-1", role: "user", source: { kind: "agent-instructions" }, content: [{ type: "text", text: "<system-reminder>You are a delegated subagent. Perform a read-only code review.</system-reminder>" }] },
+      { id: "wd-1", role: "user", source: { kind: "working-directory" }, content: [{ type: "text", text: `<working-directory>${ws}</working-directory>` }] },
+      { id: "am-1", role: "user", source: { kind: "agent-message" }, content: [{ type: "text", text: "请只读审校 parts/external-router/protocol.ts，不要修改任何文件。" }] },
+      { role: "user", content: [{ type: "text", text: "Time sampled while preparing turn 1, step 1: 2026-12-15 03:00" }] },
+    ];
+    expect(isRealHumanUserMessage(subagentTurn1[0])).toBe(false);
+    expect(isRealHumanUserMessage(subagentTurn1[2])).toBe(true);
+    expect(isRealHumanUserMessage({ role: "user", source: { kind: "agent-message" }, content: "无 id 的 send_message" })).toBe(true);
+    expect(extractConversationKey(subagentTurn1)).toBe("am-1");
+    expect(extractLatestUserTurn(subagentTurn1).text).toBe("请只读审校 parts/external-router/protocol.ts，不要修改任何文件。");
+    expect(extractLatestUserText(subagentTurn1)).toBe("请只读审校 parts/external-router/protocol.ts，不要修改任何文件。");
+
+    const subagentTurn2 = [
+      ...subagentTurn1,
+      { id: "asst-1", role: "assistant", content: [{ type: "text", text: "已完成初审。" }] },
+      { id: "am-2", role: "user", source: { kind: "agent-message" }, content: [{ type: "text", text: "请再核查边界条件。" }] },
+    ];
+    expect(extractConversationKey(subagentTurn2)).toBe("am-1");
+    expect(extractLatestUserTurn(subagentTurn2).text).toBe("请再核查边界条件。");
+
+    // 2) detectStreamTurnContext identifies delegated subagent & readOnly accurately without false positives on normal chat
+    const roCtx = detectStreamTurnContext(subagentTurn1, "", ws);
+    expect(roCtx).toMatchObject({ turnRole: "subagent", isCompanionBrain: false, allowCoordinatorPrompt: false, readOnly: true });
+
+    const rwSubCtx = detectStreamTurnContext(
+      [{ id: "am-rw", role: "user", source: { kind: "agent-message" }, content: "修复 bug 并跑测试，严禁修改 cordis.patch.yml" }],
+      [{ type: "text", text: "You are a delegated subagent working on a task." }],
+      ws,
+    );
+    expect(rwSubCtx).toMatchObject({ turnRole: "subagent", isCompanionBrain: false, allowCoordinatorPrompt: false, readOnly: false });
+
+    const humanMentionCtx = detectStreamTurnContext(
+      [{ id: "u-chat", role: "user", source: { kind: "user" }, content: "帮我查一下 delegated subagent 为什么没有触发" }],
+      "",
+      ws,
+    );
+    expect(humanMentionCtx).toMatchObject({ turnRole: "auto", allowCoordinatorPrompt: true, readOnly: false });
+
+    // 3) evaluateAcpPermission keeps subagent out of coordinator policy and fail-closes destructive writes in read-only mode
+    const wbTicketCall = { toolCall: { toolCallId: "wb-1", name: "mcp_dsh-workbench-v2_wb_ticket", title: "wb_ticket" } };
+    const subWbRes = await evaluateAcpPermission(wbTicketCall, null, undefined, { role: "subagent", workspaceDir: ws });
+    expect(subWbRes.allow).toBe(false);
+    expect(subWbRes.blockedReason).toContain("Subagent");
+
+    const readCall = { toolCall: { toolCallId: "r-1", name: "read_file", kind: "read", args: { path: "protocol.ts" } } };
+    expect((await evaluateAcpPermission(readCall, null, undefined, { role: "subagent.readonly", workspaceDir: ws })).allow).toBe(true);
+
+    const writeCall = { toolCall: { toolCallId: "w-1", name: "write_file", kind: "edit", args: { path: join(ws, "src", "x.ts") } } };
+    const subNormalWrite = await evaluateAcpPermission(writeCall, async () => "unavailable", undefined, { role: "subagent", workspaceDir: ws });
+    expect(subNormalWrite.allow).toBe(true);
+    expect(subNormalWrite.blockedReason).toBeUndefined();
+
+    const subRoNull = await evaluateAcpPermission(writeCall, null, undefined, { role: "subagent", readOnly: true, workspaceDir: ws });
+    expect(subRoNull.allow).toBe(false);
+    expect(subRoNull.blockedReason).toContain("只读");
+    expect((await evaluateAcpPermission(writeCall, async () => "unavailable", undefined, { role: "subagent.readonly", workspaceDir: ws })).allow).toBe(false);
+    expect((await evaluateAcpPermission(writeCall, async () => "policy-never", undefined, { role: "subagent.readonly", workspaceDir: ws })).allow).toBe(false);
+    expect((await evaluateAcpPermission(writeCall, async () => "approved", undefined, { role: "subagent.readonly", workspaceDir: ws })).allow).toBe(true);
+
+    const destructiveCmd = { toolCall: { toolCallId: "d-1", name: "run_command", args: { command: "rm -rf dist" } } };
+    expect((await evaluateAcpPermission(destructiveCmd, async () => "policy-never", undefined, { role: "subagent.readonly", workspaceDir: ws })).allow).toBe(false);
+
+    // 4) End-to-end stream(): agent-message is delivered verbatim without coordinator prompt injection
+    const capturePromptFile = join(ws, "subagent-prompt.txt");
+    const captureRoleFile = join(ws, "subagent-role.txt");
+    const captureScript = join(ws, "subagent-acp.mjs");
+    writeFileSync(
+      captureScript,
+      `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: false } } } });
+  if (msg.method === "session/new") {
+    writeFileSync(${JSON.stringify(captureRoleFile)}, process.env.DSH_WORKBENCH_ROLE || "", "utf8");
+    return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-sub-1", models: { currentModelId: "m1", availableModels: [{ modelId: "m1", name: "M1" }] } } });
+  }
+  if (msg.method === "session/prompt") {
+    writeFileSync(${JSON.stringify(capturePromptFile)}, msg.params.prompt[0].text, "utf8");
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-sub-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "审校完成" } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+    const shim = writeCliShim(ws, "sub-acp", captureScript);
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir: makeTempDir(),
+      parts: [externalRouterPart],
+      config: {
+        autoDiscoverCli: false,
+        isCoordinatorBound: () => true,
+        getCoordinatorPrompt: () => "SHOULD_NEVER_INJECT_COORDINATOR_PROMPT",
+        externalRouters: [{ id: "external-sub", name: "Subagent ACP", binary: shim, extraArgs: ["acp"], protocol: "acp-stdio" }],
+      },
+    });
+    const adapter = getExternalRouterHub(kernel.getChassis())!.getLlmAdapters()[0].adapter;
+    const chunks = [];
+    for await (const chunk of adapter.stream({
+      provider: "external-sub",
+      model: "m1",
+      system: "You are a delegated subagent.",
+      messages: subagentTurn1,
+    } as Parameters<typeof adapter.stream>[0])) {
+      chunks.push(chunk);
+    }
+    const outText = chunks.filter((c) => c.type === "text-delta").map((c) => c.text).join("");
+    expect(outText).toBe("审校完成");
+    expect(outText).not.toContain("未收到用户输入内容");
+    const sentPrompt = readFileSync(capturePromptFile, "utf8");
+    expect(sentPrompt).toBe("请只读审校 parts/external-router/protocol.ts，不要修改任何文件。");
+    expect(sentPrompt).not.toContain("SHOULD_NEVER_INJECT_COORDINATOR_PROMPT");
+    expect(sentPrompt).not.toContain("wb_ticket");
+    expect(readFileSync(captureRoleFile, "utf8")).toBe("subagent.readonly");
     await kernel.dispose();
   });
 });

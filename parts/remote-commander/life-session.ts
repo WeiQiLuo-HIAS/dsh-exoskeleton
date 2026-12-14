@@ -120,10 +120,13 @@ function hasExplicitStructuredFacts(input: RemoteCommandInput): boolean {
 }
 
 function buildCompanionHeader(input: RemoteCommandInput): string {
-  if (input.skipMobileTools === true || input.resumeAfterHandoff === true) {
+  if (input.skipMobileTools === true) {
     return "[ShellMind 随身主脑 · 仅推理总结] 请直接基于已有上下文推理回答，不要再调用 wb_mobile 手机工具。";
   }
   const flashHint = input.preferFallbackFlash === true ? ", preferFallbackFlash: true" : "";
+  if (input.resumeAfterHandoff === true) {
+    return `[ShellMind 随身主脑 · 人工接管已完成续跑] 机主已在手机前台完成登录/验证或确认操作，请优先继续调用 wb_mobile（可先通过 wb_mobile({ op: "mobile_snapshot" }) 或 wb_mobile({ op: "delegate_errand", goal, app${flashHint} }) 重抓最新页面快照）续跑并完成原任务，绝不要跳过手机实时核查。`;
+  }
   return `[ShellMind 随身主脑] 直接处理推理与总结；任何手机 App 搜索/比价/订票/多步 UI 操作，严禁自行遍历 UI 树，请单次调用 wb_mobile({ op: "delegate_errand", goal, app${flashHint} }) 委派外勤轻骑执行并汇总摘要。`;
 }
 

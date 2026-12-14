@@ -114,6 +114,21 @@
 
   <div class="card">
     <div class="head">
+      <h2>📡 无线移动伴侣</h2>
+      <span class="chip" style="color:var(--ok);border:1px solid rgba(22,163,74,.35);background:rgba(22,163,74,.08);padding:3px 9px;border-radius:999px;font-size:12px;">🟢 在线就绪</span>
+    </div>
+    <div class="muted" style="font-weight:600;color:var(--text);">ShellMind 随身外骨骼</div>
+    <p class="muted">已连接手机：ShellMind 随身外骨骼（局域网直连）· 支持后台查 App、拍照传预览窗与实时审批同步。</p>
+    <div class="row">
+      <span class="muted" style="padding:3px 9px;border-radius:999px;border:1px solid var(--border);font-size:12px;">后台查 App</span>
+      <span class="muted" style="padding:3px 9px;border-radius:999px;border:1px solid var(--border);font-size:12px;">画面读取</span>
+      <span class="muted" style="padding:3px 9px;border-radius:999px;border:1px solid var(--border);font-size:12px;">界面操作</span>
+      <span class="muted" style="padding:3px 9px;border-radius:999px;border:1px solid var(--border);font-size:12px;">快捷配方</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
       <h2>🛡️ 一键安全放行（Execution Guard）</h2>
       <span id="guardBadge" class="muted">待审批 1 项</span>
     </div>
@@ -186,7 +201,7 @@
       stats: { prog: 1, rev: 2, back: 1, done: 3 },
       guard: { pending: true, title: "worker.research 请求执行：python clean_batch.py --overwrite", reason: "检测到将覆盖中间清洗缓存，需确认只写输出目录。" },
       dialogues: [
-        { who: "@coordinator", text: "实验管道已接入 ChemSmith 当量核算脚本，夜间谷价排队 1 项。" },
+        { who: "@coordinator", text: "实验管道已接入参数核算脚本，夜间谷价排队 1 项。" },
         { who: "@qa.blackbox", text: "已完成第 2 批色谱峰值校验，均值误差 < 0.2%。" }
       ]
     }

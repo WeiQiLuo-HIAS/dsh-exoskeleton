@@ -3,6 +3,7 @@
  * 只读、零副作用；外部客户端与设置面板读的是同一份真值。
  */
 import type { WorkbenchChassis } from "../../core/contracts.ts";
+import { buildPlainUserGuide, type PlainUserGuide } from "./plain-guide.ts";
 
 export interface LiveManualSection {
   id: string;
@@ -37,6 +38,7 @@ export interface LiveManual {
   roles: string[];
   panels: string[];
   markdown: string;
+  plainGuide: PlainUserGuide;
   generatedAt: string;
 }
 
@@ -94,7 +96,7 @@ function buildSections(ctx: {
         `也可以自己动手：\`node scripts/wb.mjs quick <标题> <目标> --workspace ${ctx.workspaceDir}\`。`,
         "跨角色主动沟通：`wb_sync` 支持 `@coordinator` / `@qa` / `@worker.<role>` / `@T-xxxx` / `@human` / `@all` 及 `ticketId`、`urgent`、`needDecision`、`options`；空闲时自动唤醒回传气泡，忙碌时自动延后送达（内置 4 轮防互刷熔断，裁决结果自动推回原工单执行人）。",
         "双账本知识库（`wb_vault`）：长期账本（`USER.md`/`wiki`/`journal.jsonl` 按工作区隔离并基于 `mtime` 增量自动重建 FTS5 索引，首轮抢跑不锁死空 KV 缓存）+ 短期便签（`ttlHours` / `scope:\"transient\"`，自动过期不污染冻结 `USER.md`）。",
-        "交卷前执行代理必须跑通 typecheck 与测试；`wb_submit` 之后黑盒 QA 先测真机可用性，再对照蓝图判是否滑坡降级；带 `skipQa: true` 的专职角色（如 `worker.errand`）可直接结单，教训按工作区沉淀进纯文本知识库。",
+        "交卷前执行代理必须跑通 typecheck 与测试；测试或施工触发敏感操作拦截时先由主控通过 `wb_orchestrator(action=\"triage_approval\")` 分诊（拦截并指导改安全方案，或升级请人类确认，绝不代人批准）；`wb_submit` 之后黑盒 QA 先测真机可用性，再对照蓝图判是否滑坡降级；带 `skipQa: true` 的专职角色（如 `worker.errand`）可直接结单，教训按工作区沉淀进纯文本知识库。",
       ],
     },
     {
@@ -104,8 +106,8 @@ function buildSections(ctx: {
       steps: [
         "外部桌面客户端：在「跨端大脑触手」点「一键接入」，或调 `wb_bridge action=link targetId=claude-code`；写入受管 SKILL.md + scripts/wb.mjs 副本；也可在「📱 手机遥控」点「📋 复制 AI 接入引导卡」直接复制 `/remote/skill.md` 与 Streamable HTTP MCP 入口。",
         `去外部客户端粘贴唤醒口令：「${WAKE_PROMPT}」；\`scripts/mcp-bridge.mjs\` 从 \`/state\` 动态同步工具/角色，远程 AI 亦可直连 \`GET ${ctx.apiBase}/remote/skill.md\`（\`?token=\` / Bearer / 回环免密）与 Streamable HTTP \`POST ${ctx.apiBase}/remote/mcp\`。`,
-        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`（扫描面板二维码直开）、ShellMind（随身外骨骼）直连、`急单：xxx`、`草稿：xxx`、局域网通知推送与微信/飞书等聊天工具。",
-        "跨端实拍回传闭环：ShellMind（随身外骨骼）或手机网页可直接把现场照片/截图传入原型沙盘预览，并按需唤醒对应工单。",
+        "手机端与远程通知：打开右下角「📱 手机遥控」或调 `wb_remote(action=\"guide\")`，支持自带手机网页 `/remote/ui`（点「📱 手机扫码」自动生成 2 分钟一次性免密门票二维码，换领 `HttpOnly` Cookie 免手输密钥）、ShellMind（随身外骨骼）双向 1 步弹窗确认配对与对称 6 位限时配对码、`急单：xxx`、`草稿：xxx`、局域网通知推送与微信/飞书等聊天工具。",
+        "跨端实拍与标准 MCP 闭环：ShellMind（随身外骨骼）或手机网页可直接把现场照片/截图传入原型沙盘预览并按需唤醒对应工单；副屏操作优先走标准 `POST /mcp` JSON-RPC 2.0 协议，已配对设备信息独立持久化于 `~/.dsh/workbench-v2/mobile-companion.json`（按 USB/LAN/热点/Tailscale 分槽且防多实例互抢）。",
         `活说明书随时可取：GET ${ctx.apiBase}/manual 或 \`wb_bridge action=manual\`（本地回环一行 curl 直调，无需多余自定义头）。`,
       ],
     },
@@ -116,7 +118,7 @@ function buildSections(ctx: {
       steps: [
         "典型官方样板 ShellMind（随身外骨骼）：在「📱 手机遥控」点「🧩 一键装入无线移动伴侣扩展零件」、直接访问 `/remote/mobile/*` 触发零点击懒挂载，或手动放进全局零件目录。",
         "装入后无需改动内核即可热挂载多工作区共享的局域网手机控制台（端口占用时会自动顺延更换）、局域网广播发现服务，以及电脑主动直连手机副屏的反向执行通道。",
-        "自动发现与开放权限闭环：自动探测同 Wi-Fi / 手机热点网关、局域网邻居、Tailscale 与 USB 调试通道；内置核心角色动态放行匹配工具，第三方单文件插件也可按角色零硬编码授予工具权限（禁用红线永远不可绕过），同时支持免验收直结的外勤轻骑角色。",
+        "自动发现与双向 1 步配对闭环：自适应探测同 Wi-Fi、手机热点网关、中文 Windows ARP 邻居、mDNS（`_shellmind._tcp.local.` / `_dsh-exoskeleton._tcp.local.`）、UDP 广播、Tailscale 与 USB 调试通道（自动屏蔽虚拟网卡与代理假 IP）；支持电脑/手机双向 1 步弹窗确认配对与 6 位限时码备用；内置核心角色动态放行匹配工具，第三方单文件插件也可按角色零硬编码授予工具权限（禁用红线永远不可绕过），同时支持免验收直结的外勤轻骑角色。",
         "新零件与新工具会自动出现在 `wb_surface action=catalog`、`GET /state` 与「设置 → 外骨骼工作台」开关里；删文件或停用即零残留退场（含关联 `RoleToolGrant` 自动注销）。",
         "需要接外部模型或外部 Harness 时，走通用 ACP stdio 插槽（external-router）或原生 ctx.llm.registerAdapter，不必造第二宿主。",
       ],
@@ -124,11 +126,11 @@ function buildSections(ctx: {
     {
       id: "model-onboarding",
       title: "装机模型引导与实时谷价错峰省钱发车",
-      summary: "不维护会过时的厂商与日历死名单：用 AI 自动检索本机 ACP 与 API Key 渠道，并按需开启角色级实时峰谷工单闸门错峰省钱。",
+      summary: "向宿主做减法：API Key / 兼容网关模型请直接使用 DSH 原生「设置 → 模型」（内置 llm-pi-ai 多模型支持）；工作台 external-router 专注免 API Key 本地订阅制 ACP CLI Client，并可按需开启角色级实时峰谷工单闸门。",
       steps: [
-        `先查现状：GET ${ctx.apiBase}/config 读取 \`availableModelGroups\` 与 \`hostLlmProviders\`，看清 DSH 当前已就绪的渠道与模型下拉清单。`,
-        "再做开放式本机探测（铁律：绝不读取、打印或上传密钥明文）：在 PATH 排查支持 ACP stdio 的本地 CLI（看 `--help` 是否含 `acp` / `--stdio`），同时只盘点外部模型 API Key 环境变量名。",
-        `把新发现写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（或 POST ${ctx.apiBase}/config）并刷新；在「设置 → 外骨骼工作台 → 角色模型分工」勾选主控 / 执行 / 科研 / 黑盒 QA 模型。`,
+        `先查现状：GET ${ctx.apiBase}/config 读取 \`availableModelGroups\` 与 \`hostLlmProviders\`，看清 DSH 原生「设置 → 模型」已配置的渠道与本机 ACP 模型下拉清单。`,
+        "API Key 与 OpenAI/Anthropic/Gemini/DeepSeek 兼容网关模型：直接在 DSH 原生「设置 → 模型」填写并启用，工作台会自动同步进角色模型下拉框，无需走工作台外接。",
+        `免 API Key 本地订阅制 ACP CLI（如 \`agy\`、\`claude-agent-acp\`、\`codex-acp\`、\`gemini --acp\` 等）：排查 PATH 中支持 \`acp\` / \`--stdio\` 的已登录本地命令，写入 \`~/.dsh/workbench-v2/config.json\` 的 \`externalRouters\`（或 POST ${ctx.apiBase}/config）并刷新，再在「设置 → 外骨骼工作台 → 角色模型分工」勾选主控 / 执行 / 科研 / 黑盒 QA 模型。`,
         "错峰省钱发车：在设置页开启「🌙 角色级实时峰谷工单闸门」（`new-only` 或 `checkpoint`），运行时实时抓取 DeepSeek 峰谷时段与当年法定节假日，只拦分时计价 Worker，主控/QA 不受阻，急单可点「⚡ 急单」随时豁免。",
       ],
     },
@@ -198,6 +200,7 @@ export function buildLiveManual(opts: LiveManualOptions): LiveManual {
     targets,
   });
   const generatedAt = new Date().toISOString();
+  const plainGuide = buildPlainUserGuide();
   const markdown = buildMarkdown({
     workspaceDir: opts.workspaceDir,
     apiBase,
@@ -219,11 +222,12 @@ export function buildLiveManual(opts: LiveManualOptions): LiveManual {
     roles,
     panels,
     markdown,
+    plainGuide,
     generatedAt,
   };
 }
 
-/** 供工具返回的紧凑摘要：不重复整份 Markdown。 */
+/** 供工具返回的紧凑摘要：不重复整份 Markdown，同时附上面向普通人的零黑话活说明书。 */
 export function summariseManual(manual: LiveManual): Record<string, unknown> {
   return {
     ok: true,
@@ -239,6 +243,9 @@ export function summariseManual(manual: LiveManual): Record<string, unknown> {
       summary: clip(section.summary, 120),
       stepCount: section.steps.length,
     })),
+    plainGuideAiInstruction: manual.plainGuide.aiInstruction,
+    plainGuideTopics: manual.plainGuide.topics.map((t) => ({ id: t.id, question: t.question })),
+    plainGuideMarkdown: manual.plainGuide.markdown,
     markdown: manual.markdown,
   };
 }

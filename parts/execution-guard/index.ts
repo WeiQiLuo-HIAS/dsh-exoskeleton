@@ -7,10 +7,11 @@
  *   3. Pre-write real syntax check (.json / .js / .mjs / .cjs / .py): blocks broken syntax only.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { resolveWorkbenchDir, type PartDefinition, type ToolGuardContext, type WorkbenchChassis } from "../../core/contracts.ts";
+import { collectWriteSyntaxTargets, extractApplyPatchPaths } from "./patch-syntax.ts";
 
 const GUARD_KEY = Symbol.for("dsh-workbench-v2.execution-guard");
 
@@ -21,11 +22,10 @@ const SHELL_TOOLS = new Set([
 const WRITE_TOOLS = new Set([
   "write", "edit", "write_file", "edit_file", "create_file", "apply_patch", "multi_edit", "ops_write", "str_replace_editor",
 ]);
-const QA_INSPECT_TOOLS = new Set(["read", "read_file", "view_file", "grep", "glob", "search_files", "str_replace_editor"]);
+const QA_INSPECT_TOOLS = new Set(["read", "read_file", "view_file", "grep", "glob", "search_files", "str_replace_editor", "apply_patch"]);
 const KILL_CMD_RE = /\b(stop-process|taskkill|tskill|pkill|killall|spps|pskill)\b|(^|[\s;&|(])kill\s+(-\d+|-[A-Z]+|\d+|\$[A-Za-z_]\w*)|\.kill\s*\(|\bwmic\b[\s\S]*\bprocess\b[\s\S]*\b(?:delete|call\s+terminate)\b|invoke-cimmethod[\s\S]*\bterminate\b|\bterminateprocess\b|\b(?:os|process)\.kill\s*\(/i;
 const QA_SHELL_READ_RE = /\b(?:get-content|gc|cat|type|more|less|head|tail|findstr|rg|grep|select-string|open\s*\(|readfilesync|read_file|path\s*\()\b/i;
 const QA_SOURCE_PATH_RE = /(?:^|[\s"'`(/\\])(?:parts|core|loader|scripts|src)(?:[/\\]|$)|\bpackage\.json\b|\btsconfig[^/\s]*\.json\b|\.tsx?\b/i;
-const CODE_EXTS = new Set([".json", ".js", ".mjs", ".cjs", ".py"]);
 const QA_BLOCK_REASON =
   "黑盒 QA 物理边界：禁止读取业务源码目录，请仅查看 .workbench/（工单、蓝图、原型预览）或运行隔离测试环境。";
 
@@ -103,8 +103,14 @@ function checkQaSourceBoundary(toolName: string, args: Record<string, unknown>, 
     return null;
   }
   if (!QA_INSPECT_TOOLS.has(toolName)) return null;
-  if (toolName === "str_replace_editor" && String(args.command ?? "") !== "view") return null;
   const wsRoot = resolve(guardCtx.workspaceDir || process.cwd());
+  if (toolName === "apply_patch") {
+    const patchPaths = extractApplyPatchPaths(args);
+    if (patchPaths.length === 0 || patchPaths.some((p) => !isAllowedQaPath(p, wsRoot))) {
+      return { allow: false, rule: "qa-source-boundary", mode: "deny", reason: QA_BLOCK_REASON };
+    }
+    return null;
+  }
   const rawArg = args.file_path ?? args.path ?? args.Path ?? args.dir ?? "";
   let rawTarget = typeof rawArg === "string" ? rawArg.trim() : "";
   const pattern = typeof args.pattern === "string" ? args.pattern.trim() : "";
@@ -142,47 +148,34 @@ export async function checkSyntaxBeforeWrite(
   guardCtx?: Pick<ToolGuardContext, "cwd" | "workspaceDir">,
 ): Promise<string | null> {
   if (!WRITE_TOOLS.has(toolName)) return null;
-  const rawFp = String(args.file_path ?? args.path ?? args.Path ?? "");
-  const ext = extname(rawFp).toLowerCase();
-  if (!rawFp || !CODE_EXTS.has(ext)) return null;
   const baseDir = guardCtx?.cwd || guardCtx?.workspaceDir || process.cwd();
-  const fp = isAbsolute(rawFp) ? rawFp : resolve(baseDir, rawFp);
+  const targets = collectWriteSyntaxTargets(toolName, args, baseDir);
+  if (targets.length === 0) return null;
 
-  let content: string | null = null;
-  if (typeof args.content === "string") content = args.content;
-  else if (typeof args.Content === "string") content = args.Content;
-  else if (typeof args.file_text === "string") content = args.file_text;
-  else if (typeof args.old_string === "string" && typeof args.new_string === "string") {
+  for (const { path: fp, ext, content } of targets) {
+    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) continue;
+    if (ext === ".json") {
+      if (/tsconfig[^/\\]*\.json$/i.test(fp)) continue;
+      try {
+        JSON.parse(content);
+      } catch (e) {
+        return `JSON 语法错误（${fp}）：${e instanceof Error ? e.message : String(e)}`;
+      }
+      continue;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "wb-syntax-"));
+    const file = join(dir, `check${ext}`);
     try {
-      const before = readFileSync(fp, "utf8");
-      if (!before.includes(args.old_string)) return null;
-      content = args.replace_all === true
-        ? before.split(args.old_string).join(args.new_string)
-        : before.replace(args.old_string, () => args.new_string as string);
-    } catch {
-      return null;
+      writeFileSync(file, content, "utf8");
+      const err = ext === ".py"
+        ? await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file])
+        : await runCheck(process.execPath, ["--check", file], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
+      if (err) return err;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }
-  if (content === null || Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) return null;
-
-  if (ext === ".json") {
-    if (/tsconfig[^/\\]*\.json$/i.test(fp)) return null;
-    try {
-      JSON.parse(content);
-      return null;
-    } catch (e) {
-      return `JSON 语法错误：${e instanceof Error ? e.message : String(e)}`;
-    }
-  }
-  const dir = mkdtempSync(join(tmpdir(), "wb-syntax-"));
-  const file = join(dir, `check${ext}`);
-  try {
-    writeFileSync(file, content, "utf8");
-    if (ext === ".py") return await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file]);
-    return await runCheck(process.execPath, ["--check", file], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return null;
 }
 
 export class ExecutionGuard {

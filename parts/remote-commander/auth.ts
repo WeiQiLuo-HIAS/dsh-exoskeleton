@@ -5,6 +5,7 @@ import type { RemoteDispatcher } from "./delivery.ts";
 import type { FeishuIntakeManager } from "./feishu-intake.ts";
 import type { RemoteReplyTracker } from "./reply-tracker.ts";
 import { collectDiscoverableWorkspaces, collectPendingApprovals } from "./dialogue-proxy.ts";
+import { extractRemoteCookieToken } from "./pair-ticket.ts";
 import { isWorkspacePaused, maskToken, type RemoteConfigStore } from "./store.ts";
 import type { BoardStatusSnapshot, DshImLike, OpenQuestionSummary, RemotePublicState } from "./types.ts";
 
@@ -135,6 +136,17 @@ export function checkRemoteAccess(
     }
     if (store.verifyToken(token)) return { ok: true, status: 200, message: "ok" };
     return { ok: false, status: 401, message: "访问密钥不对，请在电脑端「手机遥控」里复制最新的密钥。" };
+  }
+
+  const cookieToken = extractRemoteCookieToken(req);
+  if (cookieToken && store.verifyToken(cookieToken)) {
+    if (opts.loopbackOnly && (!isLoopbackPeer(req) || hasProxyHop(req))) {
+      return { ok: false, status: 403, message: "出于安全保护，查看密钥或修改系统配置只能在本机电脑操作。" };
+    }
+    if (!checkSameHostOrigin(req)) {
+      return { ok: false, status: 403, message: "请求来源不匹配，请从工作台页面重试。" };
+    }
+    return { ok: true, status: 200, message: "ok" };
   }
 
   if (!isLoopbackPeer(req) || hasProxyHop(req)) {

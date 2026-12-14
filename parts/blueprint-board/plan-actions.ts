@@ -1,5 +1,6 @@
 import type { WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 import type { BlueprintNode, BlueprintStore, PreviewOp } from "./blueprint.ts";
+import type { PreviewItem, PreviewKind } from "./preview-gallery.ts";
 
 export function text(args: Record<string, unknown>, key: string): string {
   const value = args[key];
@@ -176,11 +177,15 @@ export async function executePlanAction(
   if (action === "preview") {
     const op = (text(args, "op") || text(args, "previewOp") || "register") as PreviewOp;
     const versionId = text(args, "versionId");
+    const kind = optional(args, "kind") as PreviewKind | undefined;
+    const items = Array.isArray(args.items) ? (args.items as Array<string | PreviewItem>) : undefined;
     const state = blueprint.managePreview({
       op,
       versionId,
       filePath: optional(args, "filePath") || optional(args, "entryFile"),
       label: optional(args, "label"),
+      ...(kind ? { kind } : {}),
+      ...(items ? { items } : {}),
     });
     if (op === "approve") {
       chassis.emit("preview.approved", {

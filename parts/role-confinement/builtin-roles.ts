@@ -3,6 +3,28 @@ import type { RoleProvider } from "../../core/contracts.ts";
 
 export type BuiltinRoleProvider = RoleProvider & { builtin?: boolean };
 
+/** New DSH 0.3.0+ file-mutation / document-mutation tools denied on non-writing roles. */
+const NEW_MUTATION_DENY = [
+  "apply_patch",
+  "str_replace_editor",
+  "document_convert",
+  "document_recalculate",
+  "document_render",
+] as const;
+
+/** Host-level, cross-session, worktree-control & real-desktop CUA tools denied on background workers. */
+const WORKER_HIGH_PRIV_DENY = [
+  "plugin_manager",
+  "cordis_inspect",
+  "change_host",
+  "enter_worktree",
+  "exit_worktree",
+  "session_send_message",
+  "cua_run_code",
+  "cua_reset",
+  "cua_get_api_reference",
+] as const;
+
 export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
   {
     id: "coordinator",
@@ -38,6 +60,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
         "todo_write",
         "working_directory",
       ],
+      deny: [...NEW_MUTATION_DENY],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },
@@ -64,9 +87,19 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     icon: "💻",
     color: "#7c3aed",
     promptInjection:
-      "你在隔离工作区中独立完成单个工单；提交 wb_submit 前，若工作区存在 package.json 且定义了 typecheck/test 脚本则先跑通（否则用交付物的真实运行环境验证），遇阻塞请通过 wb_sync 上报主控。",
+      "你在隔离工作区中独立完成单个工单；提交 wb_submit 前，若工作区存在 package.json 且定义了 typecheck/test 脚本则先跑通（否则用交付物的真实运行环境验证）；测试/调试启动的 Playwright 浏览器或本地临时 HTTP 服务必须优先调用原生 browser.close() / server.close() 优雅关闭，严禁执行 taskkill / Stop-Process / pkill 等强杀进程命令；遇阻塞请通过 wb_sync 上报主控。",
     tools: {
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
+      deny: [
+        "ask_user_question",
+        "ask_user",
+        "ask_question",
+        "user_questions",
+        "wb_review",
+        "wb_ticket",
+        "wb_plan",
+        "wb_role",
+        ...WORKER_HIGH_PRIV_DENY,
+      ],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:capabilities", "workbench:lessons"],
     runtime: { preset: "cordis", isolation: "git-worktree", preCheck: ["npm run typecheck", "npm run test"] },
@@ -74,6 +107,8 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     rules: [
       "只在分配的隔离工作区内聚焦完成本单实现，保持改动内聚可回滚。",
       "调 wb_submit 交卷前先完成验证：若项目有 package.json 且含 typecheck/test 脚本则跑通 npm run typecheck 与 npm run test，否则用交付物真实运行环境实测通过，并附清晰使用说明。",
+      "测试或自检启动的 Playwright 浏览器、本地临时 HTTP 服务必须调用 browser.close() / server.close() 原生优雅关闭，严禁执行 taskkill / Stop-Process / pkill 等强杀进程命令。",
+      "多个互不依赖的只读查询或独立批量检查鼓励并行调用工具，减少无谓串行等待。",
       "遇环境或依赖阻塞时通过 wb_sync 上报主控。",
     ],
     qaHint: "在隔离工作区黑盒实测交付产物，禁止读源码。",
@@ -89,7 +124,18 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
       "你通过常驻 Python 运行时（wb_python）进行数据分析与科研计算，产出可复现的结果与使用说明，完成后调 wb_submit 交卷；遇阻塞通过 wb_sync 上报主控。",
     tools: {
       allow: ["wb_python", "wb_submit", "wb_sync", "wb_vault", "read", "read_file", "read_image"],
-      deny: ["ask_user_question", "ask_user", "ask_question", "user_questions", "wb_review", "wb_ticket", "wb_plan", "wb_role"],
+      deny: [
+        "ask_user_question",
+        "ask_user",
+        "ask_question",
+        "user_questions",
+        "wb_review",
+        "wb_ticket",
+        "wb_plan",
+        "wb_role",
+        ...NEW_MUTATION_DENY,
+        ...WORKER_HIGH_PRIV_DENY,
+      ],
       pythonRuntime: true,
     },
     knowledgeMounts: ["rag:local", "data:workspace-readonly", "workbench:lessons"],
@@ -98,6 +144,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     rules: [
       "优先用常驻 wb_python 计算与画图，结果写入指定输出目录并确保可复现。",
       "先探测本地环境再下结论，如实附真实来源与数据路径后调 wb_submit 交卷。",
+      "多个互不依赖的只读查询或独立批量检查鼓励并行调用工具，减少无谓串行等待。",
       "遇数据缺失或环境阻塞通过 wb_sync 上报主控。",
     ],
     qaHint: "核验提交脚本、数据路径与分析结果的可复现性。",
@@ -110,7 +157,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     icon: "🔍",
     color: "#d97706",
     promptInjection:
-      "你是常驻黑盒 QA，站在真实用户视角在隔离环境实测交付成果，完成后通过 wb_review 提交真机可用性结论、用户视角体验与对照活蓝图的滑坡/缺口核查报告。",
+      "你是常驻黑盒 QA，站在真实用户视角在隔离环境实测交付成果，完成后通过 wb_review 提交真机可用性结论、用户视角体验与对照活蓝图的滑坡/缺口核查报告。测试中启动的 Playwright 浏览器与本地临时 HTTP 服务必须优先调用原生 browser.close() / server.close() 优雅关闭，严禁图省事直接执行 taskkill / Stop-Process / pkill 等强杀进程命令。",
     tools: {
       allow: [
         "wb_review",
@@ -126,7 +173,7 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
         "read_file",
         "read_image",
       ],
-      deny: ["wb_ticket"],
+      deny: ["wb_ticket", ...NEW_MUTATION_DENY, ...WORKER_HIGH_PRIV_DENY],
     },
     knowledgeMounts: ["workbench:blueprint", "workbench:preview", "workbench:lessons"],
     runtime: { preset: "standard", isolation: "none" },
@@ -138,6 +185,8 @@ export const BUILTIN_ROLES: BuiltinRoleProvider[] = [
     rules: [
       "以真实运行体验与用户体感为准；核心路径未实测或靠替身环境一律不得判 pass。",
       "先测产物能否正常使用，再对照 .workbench/blueprint.json 总纲与对应分节核查滑坡和缺口（blueprintCheck）。",
+      "测试启动的 Playwright 浏览器、本地临时 HTTP 服务必须在脚本 finally 中调用原生 browser.close() / server.close() 优雅关闭，严禁执行 taskkill / Stop-Process / pkill 等强杀进程命令。",
+      "涉及界面、文档渲染图、图像或可视化产物时，必须结合 read_image 等视觉核验并把关键截图路径写入 evidenceImages，不可仅凭文字自述判通过。",
       "给出可复现现象，跨工单教训写进 wb_review(lesson) 或 wb_vault。",
     ],
     qaHint: "核心路径未实测一律判阻断，严禁不跑真机直接放行。",

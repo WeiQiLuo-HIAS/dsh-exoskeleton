@@ -196,8 +196,8 @@ export function buildRemoteGuide(opts: {
       fitFor: "想让电脑和手机端 ShellMind（随身外骨骼）副屏双向闭环（@coordinator/@worker/@qa 动态放行 wb_mobile、实拍 includeScreenshot 直达沙盘、免 QA 直结）的用户。",
       steps: [
         "在「📱 手机遥控」点「📋 复制 AI 接入引导卡」获取 /remote/skill.md 与 /remote/mcp，或点「🧩 一键装入无线移动伴侣扩展零件」（访问 /remote/mobile/* 也会自动零点击懒挂载）",
-        "免改内核热挂载多工作区共享 :8952 多租户网关（遇 EADDRINUSE 自动顺延 8955..8962->0 并报 lanFallbackFrom）、UDP :8954、mDNS _dsh-exoskeleton._tcp.local.、:8953 反向引擎、wb_mobile 与 worker.errand",
-        "点「🔍 扫描局域网手机」走统一 /remote/mobile/discover（found/phoneHost/pairError/devices），自动串联 UDP、mDNS、Tailscale 100.64.0.0/10、ADB 回环（127.0.0.1:18953）与 DHCP 换 IP 自愈",
+        "免改内核热挂载多工作区共享 :8952 多租户网关（顺延 8955..8962->0）、独立伴侣账本 mobile-companion.json（分槽防多实例互抢）、标准 POST /mcp 优先收敛、UDP :8954、mDNS、:8953 反向引擎、wb_mobile 与 worker.errand",
+        "支持双向对称 1 步弹窗确认配对（电脑发起 /pair/initiate 或手机发起 /pair/request）、对称 6 位限时配对码，以及自适应中文 Windows ARP / 热点网关 / mDNS _shellmind._tcp.local. / Tailscale / ADB 发现与自动重连",
       ],
     },
     {
@@ -222,7 +222,7 @@ export function buildRemoteGuide(opts: {
       id: "mobile-web",
       title: "5. 免装任何软件的手机网页教具",
       fitFor: "同一个 Wi-Fi 或开启了 Tailscale，手机浏览器直接点开使用。",
-      steps: [`访问 ${env.apiBase}/remote/ui（/remote/state 提供真实局域网 lanMobileUiUrl）`, "点击「📱 手机扫码」用零依赖纯 ES5 SVG 二维码（37-a-qr-svg.js）扫码即开，首次粘贴访问密钥即可"],
+      steps: [`访问 ${env.apiBase}/remote/ui（/remote/state 提供真实局域网 lanMobileUiUrl）`, "点「📱 手机扫码」自动生成带 2 分钟一次性免密门票（POST /remote/ui-ticket）的 SVG 二维码，扫码直接换领 HttpOnly Cookie 免手输密钥"],
     },
     {
       id: "custom-dropin",

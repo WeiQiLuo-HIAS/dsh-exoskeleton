@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { join } from "node:path";
 import type { TimelineReaderWriter } from "../../core/contracts.ts";
 import { BlueprintStore } from "./blueprint.ts";
+import { summarizeBatchProgress } from "./ticket-batches.ts";
 import {
   assertTicketId, compileWorkerPacket, readTicketMeta, SAFE_ID, sanitizePrefix,
   TICKET_COLUMNS, validateDependsOn, writeMetaAtomic,
@@ -296,6 +297,7 @@ export function buildBoardSnapshot(h: BoardHelpers): TicketSnapshot {
         const meta = h.readMeta(itemDir, name);
         const deps = Array.isArray(meta.dependsOn) ? meta.dependsOn : undefined;
         const unmet = deps && column !== "done" ? deps.filter((d) => !doneIds.has(d)) : undefined;
+        const batchProgress = summarizeBatchProgress(meta.batches);
         return {
           ticketId: name, nodeId: meta.nodeId, title: meta.title, roleId: meta.roleId,
           createdAt: meta.createdAt, ticketPath: h.rel(join(itemDir, "ticket.md")),
@@ -305,6 +307,7 @@ export function buildBoardSnapshot(h: BoardHelpers): TicketSnapshot {
           ...(meta.workerSessionId ? { workerSessionId: meta.workerSessionId } : {}),
           ...(meta.slotId ? { slotId: meta.slotId } : {}), ...(meta.reworkCount ? { reworkCount: meta.reworkCount } : {}),
           ...(existsSync(join(itemDir, "review.md")) ? { hasReview: true } : {}),
+          ...(batchProgress ? { batchProgress } : {}),
         };
       });
   };

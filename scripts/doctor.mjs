@@ -174,7 +174,7 @@ async function probeJson(apiBase, path, timeoutMs) {
 export async function runDoctor(options = {}) {
   const workspaceDir = resolve(String(options.workspaceDir ?? process.cwd()));
   const pkgRoot = resolvePkgRootForDoctor(workspaceDir, options.pkgRoot);
-  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 2500;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 5000;
   const checks = [];
   const add = (id, seam, status, detail) => checks.push({ id, seam, status, detail });
 
@@ -291,12 +291,44 @@ export async function runDoctor(options = {}) {
     }
   }
 
-  // 焊点 3：角色封闭零件
+  // 焊点 3：角色物理权限封闭（真实运行态核验宿主 tools.restrict + getAll/view，绝不只查文件存在）
   const confinementEntry = join(pkgRoot, "parts", "role-confinement", "index.ts");
-  if (existsSync(confinementEntry)) {
-    add("role-confinement", 3, STATUS_PASS, "parts/role-confinement/index.ts 就位");
-  } else {
+  const confinementPart = Array.isArray(parts) ? parts.find((p) => p?.id === "role-confinement") : undefined;
+  const confinementDisabled =
+    (Array.isArray(config?.disabledParts) && config.disabledParts.includes("role-confinement")) ||
+    (confinementPart && confinementPart.status !== "active");
+  if (!existsSync(confinementEntry)) {
     add("role-confinement", 3, STATUS_FAIL, "缺少 parts/role-confinement/index.ts：工具越权封闭失效");
+  } else if (config === undefined) {
+    add("role-confinement", 3, STATUS_FAIL, "读不到 /config，无法确认宿主 tools.restrict + getAll/view 运行态就绪");
+  } else if (confinementDisabled) {
+    add("role-confinement", 3, STATUS_WARN, "role-confinement 零件已被停用或未就绪，角色物理工具封闭暂未启用");
+  } else if (config.roleConfinementProbe && typeof config.roleConfinementProbe === "object") {
+    const probe = config.roleConfinementProbe;
+    if (probe.ok === true) {
+      const api = typeof probe.listApi === "string" ? probe.listApi : "getAll";
+      const toolsCnt = typeof probe.knownToolsCount === "number" ? probe.knownToolsCount : 0;
+      const confinedCnt = typeof probe.confinedCount === "number" ? probe.confinedCount : 0;
+      add("role-confinement", 3, STATUS_PASS, `宿主 tools.restrict + tools.${api} 运行态就绪（已知工具 ${toolsCnt}，已封闭会话 ${confinedCnt}）`);
+    } else {
+      add(
+        "role-confinement",
+        3,
+        STATUS_FAIL,
+        `宿主角色封闭运行态失效（restrictReady=${Boolean(probe.restrictReady)}，listApi=${probe.listApi ?? "none"}）：请检查 DSH tools.getAll / tools.restrict 焊点`,
+      );
+    }
+  } else if (config.roleConfinementReady === false) {
+    add("role-confinement", 3, STATUS_FAIL, "roleConfinementReady = false：宿主 tools.restrict / getAll 未就绪");
+  } else if (config.roleConfinementReady === true) {
+    add("role-confinement", 3, STATUS_PASS, "roleConfinementReady = true（宿主 tools.restrict 运行态就绪）");
+  } else {
+    add(
+      "role-confinement",
+      3,
+      STATUS_WARN,
+      "源码已就位，但当前运行中的静态外壳未上报 roleConfinementProbe 运行态探测（重启宿主后可完成真机核验）",
+    );
   }
 
   // 焊点 7 与内核指针
@@ -349,5 +381,23 @@ export function formatDoctorReport(result) {
       : "结论：存在脱焊点，请对照 docs/HOST-SEAMS.md 对应编号修复后重跑",
   );
   lines.push("对照文档：docs/HOST-SEAMS.md");
+  const warnCount = result.checks.filter((c) => c.status === STATUS_WARN).length;
+  const failCount = result.checks.filter((c) => c.status === STATUS_FAIL).length;
+  lines.push("");
+  if (result.ok) {
+    lines.push(
+      warnCount === 0
+        ? "大白话总结：一切正常！工作台和 DSH 的各项连接都很健康，放心继续使用就行。"
+        : `大白话总结：整体正常可用（有 ${warnCount} 项小提醒，属于正常降级或手动停用，不影响日常干活）。`,
+    );
+    lines.push(
+      warnCount === 0
+        ? "下一步建议：不需要做任何修理，直接回到窗口继续让 AI 帮您干活吧。"
+        : "下一步建议：可以直接继续用；如果想消除小提醒，按上面 [WARN] 里的说明点一下即可。",
+    );
+  } else {
+    lines.push(`大白话总结：体检发现 ${failCount} 处连接异常，当前部分功能可能暂时用不了。`);
+    lines.push("下一步建议：先确认 DSH 已打开并加载工作台，再对照上面 [FAIL] 的提示逐项修好后重跑一次体检。");
+  }
   return lines.join("\n");
 }

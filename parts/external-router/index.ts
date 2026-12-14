@@ -45,6 +45,8 @@ export interface DshLlmAdapter {
     width: number;
     height: number;
     maxBytes: number;
+    maxImageBytes: number;
+    imageTargetBytes: number;
   };
   listModels: (provider: string) => Promise<
     Array<{
@@ -177,7 +179,8 @@ function buildDshAdapter(
       return undefined;
     },
     imageRequestTarget(_p, _m, image) {
-      return { width: image.width, height: image.height, maxBytes: image.bytes };
+      const bytes = Number.isFinite(image?.bytes) && image.bytes > 0 ? Math.floor(image.bytes) : 1;
+      return { width: image.width, height: image.height, maxBytes: bytes, maxImageBytes: bytes, imageTargetBytes: bytes };
     },
     async listModels(provider) {
       const catalog = await discoverProfileModels(profile, homeDir);
@@ -221,8 +224,8 @@ function buildDshAdapter(
       }
       const convKey = extractConversationKey(messages);
       const sessionKey = `${profile.id}:${convKey}`;
-      const systemText = typeof (options as { system?: unknown }).system === "string" ? String((options as { system?: unknown }).system) : "";
-      const turnCtx = detectStreamTurnContext(messages, systemText, getWorkspaceDir());
+      const optRec = options as { system?: unknown; systemPrompt?: unknown };
+      const turnCtx = detectStreamTurnContext(messages, optRec.system ?? optRec.systemPrompt ?? "", getWorkspaceDir());
       const wsDir = turnCtx.workspaceDir;
       const boundCoord = turnCtx.allowCoordinatorPrompt && isCoordinatorBound(wsDir);
       const turnRole = turnCtx.turnRole !== "auto" ? turnCtx.turnRole : (boundCoord ? "coordinator" : "chat");
@@ -231,8 +234,9 @@ function buildDshAdapter(
       const promptText = isWarm || !boundCoord ? turn.text || "请分析这张图片。" : buildFirstTurnPrompt(wsDir, messages, turn.text || "请分析这张图片。", bridgeCtx);
       const imageBlocks = turn.images.length > 0 ? await resolveImageBlocks(turn.images, getAttachments(), options.signal) : [];
       const blocks: AcpPromptBlock[] = [{ type: "text", text: promptText }, ...imageBlocks];
-      const cwdOverride = turnCtx.isCompanionBrain || turnCtx.turnRole === "worker.errand" ? wsDir : undefined;
-      yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal, turnRole, cwdOverride);
+      const cwdOverride = turnCtx.isCompanionBrain || turnCtx.turnRole === "worker.errand" || turnCtx.turnRole === "subagent" ? wsDir : undefined;
+      const effectiveRole = turnRole === "subagent" && turnCtx.readOnly ? "subagent.readonly" : turnRole;
+      yield* acpPool.sendTurn(sessionKey, profile, options.model, blocks, options.signal, effectiveRole, cwdOverride);
     },
   };
   return adapter;

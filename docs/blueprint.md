@@ -1,6 +1,6 @@
 # dsh-exoskeleton（DSH 外骨骼工作台）架构蓝图（第一性原理 · 局部能量最低点终版）
 
-> **最后修订**：2026-12-10（收敛为 16 个零耦合核心零件 + 开放自描述 MCP/伴侣协议）  
+> **最后修订**：2026-12-14（全面适配 DSH `0.3.0-rc.2` 391 原生包：Cordis `Symbol.for("cordis.root")`、WebServer `auth: "anonymous"` + `webserver/index-inject`、`tools.getAll` 角色封闭与新版写操作/CUA 工具纳管、退让原生目录浏览器与原生 `llm-pi-ai` 多模型渠道）  
 > **定位**：面向中文开源社区的 DeepSeek Harness（DSH）多 Agent 协作插件——DSH 外骨骼工作台（`dsh-exoskeleton`，内部宿主插件 ID `dsh-workbench-v2`）（零第三方运行时依赖，纯 Node 24 + TypeScript + `esbuild`）。  
 > **核心哲学**：**「小模型的支撑骨架，大模型的外挂工具箱，不限死任何东西」**——向 DSH 原生能力做减法、不造第二宿主、不养影子模拟世界。内核只保留 **16 个零耦合通用工程零件**、**4 大核心角色**（`coordinator`、`worker.dev`、`worker.research`、`qa.blackbox`）、**纯净 `/preview` 同源沙盘**（零前置自定义 Header 门槛）与 **3 条真底线**（禁未经人类批准杀进程、禁 Worker/QA 弹窗打扰人类、黑盒 QA 零放水），其余扩展能力一律通过 `dropin-parts` 单文件热插拔自由生长。
 
@@ -42,15 +42,17 @@
 
 ## 三、向 DSH 原生能力做减法：宿主 vs. 工作台精确边界
 
-经过对 DSH `app.asar`（338 个 `@deepseek-ai/*` 原生包）的实核与真机全链路推演，确立一条总原则：**凡是 DSH 原生已经做得很好的基础能力，工作台一律退让复用，绝不重复造第二宿主导致双轨冲突。**
+经过对 DSH `0.3.0-rc.2` `app.asar`（391 个 `@deepseek-ai/*` 原生包）的实核与真机全链路推演，确立一条总原则：**凡是 DSH 原生已经做得很好的基础能力，工作台一律退让复用，绝不重复造第二宿主导致双轨冲突。**
 
 | 能力领域 | DSH 原生已有能力（直接复用，不重造） | 工作台真正不可替代的职责（只做这部分） |
 |---|---|---|
 | **时间上下文** | `dsh-time-context`（每轮尾部原生报时与间隔） | `temporal-pulse` **去掉重复报时**；挂 DSH 原生 `tools/post-execute`（`additionalContexts`），**仅在有新 `wb_sync` 跨代理消息时尾挂 2 行增量，平时 0 字节** |
 | **上下文压缩与长对话** | `dsh-compaction-basic` + `dsh-token-meter`（原生原地压缩，不断裂聊天窗） | 彻底删除冗余 `session-rotation`，交由 `dsh-compaction-basic` 与 `session-orchestrator` 按需从磁盘真值恢复，并支持 `reuseFrom` 槽位锚定热复用 |
-| **防死循环与输出溢写** | `dsh-repeat-tool-reminder` + `dsh-spill-policy` | `execution-guard` **去掉重复计数与步数熔断**，只守真实宿主审批拦截杀进程、QA 禁读源码防火墙与写前真语法检查（`ELECTRON_RUN_AS_NODE=1`）；`worktree-isolation` 专注隔离与先合后结 |
-| **多代理编排与权限** | `sessionController`、`tools.restrict`、`systemPrompt.section`、`ctx.llm.registerAdapter` | 角色边界树（含禁 Worker/QA 弹窗打扰人类）、双轨工单（`quick` + `dispatch`）、Worktree 先验后合、黑盒 QA 验收门禁、免 API 外部 CLI 路由与 MCP 反哺 |
-| **桌面呈现与个人外骨** | `shell.overlay`、`settings.section`、`webServer` | 4 块真数据浮窗 + 实时干预 + 虚拟光标、单文件热收录（`dropin-parts`）、持久 Python（`wb_python`）、纯文本可检索知识库（`wb_vault`） |
+| **防死循环与输出溢写** | `dsh-repeat-tool-reminder` + `dsh-spill-policy` | `execution-guard` **去掉重复计数与步数熔断**，只守真实宿主审批拦截杀进程、QA 禁读源码防火墙（含 `apply_patch`/`str_replace_editor`）与写前真语法检查（`ELECTRON_RUN_AS_NODE=1`）；`worktree-isolation` 专注隔离与先合后结 |
+| **多模型渠道（API Key / 网关）** | `dsh-llm-pi-ai` + 原生「设置 → 模型」+ `modelController.catalog()` | **退让复用原生 API Key / 网关接入**；工作台 `external-router` 精准聚焦**免 API Key 本地订阅制 ACP CLI Client**（`agy`、`claude-agent-acp` 等） |
+| **应用内目录选择** | `dsh-client-ui-directory-picker-browse`（原生 Miller 分栏目录浏览器 + `uiWorkspace.listDirectory`） | `19-dir-picker.js` 在新版 DSH `0.3.0-rc.2` 下自动退让、不劫持，仅作无原生 `listDirectory` 旧版网页宿主兜底 |
+| **多代理编排与权限** | `sessionController`、`tools.getAll` + `tools.restrict`、`systemPrompt.section`、`ctx.llm.registerAdapter` | 角色边界树（禁 Worker/QA 弹窗打扰人类、禁非写角色调用 `apply_patch`/`str_replace_editor`/`document_*`、禁后台施工角色调用宿主管控/工作树/真实桌面 CUA 工具）、双轨工单（`quick` + `dispatch`）、Worktree 先验后合、黑盒 QA 验收门禁与 MCP 反哺 |
+| **桌面呈现与个人外骨** | `shell.overlay`、`settings.section`、`webServer`（`auth: "anonymous"` + `webserver/index-inject`） | 4 块真数据浮窗 + 实时干预 + 虚拟光标、单文件热收录（`dropin-parts`）、持久 Python（`wb_python`）、纯文本可检索知识库（`wb_vault`） |
 
 ---
 
@@ -190,7 +192,7 @@ flowchart LR
 
 ## 七、六条硬红线与生态热插拔扩展（含 3 条真底线）
 
-1. **【真底线 1】一刀切防误杀用户软件红线（`execution-guard` + `external-router` 双重物理生效）**：任何代理（含主控与外部 CLI）执行 `Stop-Process / taskkill / tskill / kill / pkill / killall / wmic process delete` 一律物理拦截，**必须上报人类本人当场确认**；在外部 `agy` CLI 侧同步由 `permissions.deny`（优先级 `Deny > Ask > Allow`）强制兜底。
+1. **【真底线 1】一刀切防误杀用户软件红线 + 主控先分诊再升级（`execution-guard` + `session-orchestrator` + `external-router` 物理生效）**：任何代理执行 `Stop-Process / taskkill / tskill / kill / pkill / killall / wmic process delete` 一律物理拦截，**必须由人类本人确认**；子代理测试或施工触发工具权限拦截时，先由总指挥调用 `wb_orchestrator(triage_approval)` 分诊（仅支持 `reject` 拦截并指导改用 `browser.close()` / `server.close()` 等安全关闭，或 `escalate` 升级请人类本人审批，**严禁主控代人批准**）；在外部 `agy` CLI 侧同步由 `permissions.deny`（优先级 `Deny > Ask > Allow`）强制兜底。
 2. **【真底线 2】保护人类注意力（`role-confinement`）**：Worker 与 QA 物理拔掉 `ask_user_question` / `ask_user` / `ask_question` / `user_questions`；遇缺工具或阻塞只向主控上报。
 3. **【真底线 3】黑盒 QA 零放水铁律（`blackbox-qa`）**：① 考生不得自建考场；② 替身环境永不签发最终 `pass`（未真机验真项必写 `missingBlocks`）；③ 实测出现静默丢失或并发孤儿资源一律禁判 `pass`。
 4. **跨会话 `steer` 推单 + 跨进程锁（`session-orchestrator`）**：默认 `steer` 插入投递（空闲回退 `queue`），`send` 成功后才落账去重，写 `sessions.json` 必须持 `.lock` 并兼容 Windows `EPERM`；同时保留按角色实时峰谷工单闸门与跨谷无损续跑。
@@ -202,14 +204,18 @@ flowchart LR
      - **真白盒实时思维链与工具进度**：监听 `session/update`，把 `agent_thought_chunk` 与 `tool_call` / `tool_call_update`（搜索/读文件/调 MCP）实时流式映射到 DSH 原生 `reasoning` 折叠块，告别黑盒干等；
      - **原生审批透传 + 精准中断**：监听 `session/request_permission` 对接 DSH 原生 `user-approval`（`approval/request`）内联弹窗卡片（杀进程类高危命令必须经人类点允许），DSH 点击停止联动发送 `session/cancel`；
      - **零配置动态注入工作台 MCP**：通过 ACP `session/new` 原生自带的 `mcpServers` 字段在建会话时按需注入 `dsh-workbench-v2`（[mcp-bridge.mjs](../scripts/mcp-bridge.mjs)）；`mcp-bridge.mjs` 从 `/state` 动态读取 `state.tools` 与 `state.roles`（支持 `extends` 继承与 `.workbench/parts/*` 热插拔自定义工具），**不再修改用户全局 `~/.gemini/config/mcp_config.json` 或 `~/.gemini/antigravity-cli/settings.json`**；
-   - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx.root.get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
+   - **已核实 `app.asar` 的 DSH 挂载点校正**：DSH 的 `ctx.agents` 仅支持单一 `AgentFactory`（由 `dsh-agent-loop` 独占），不能强占 `ctx.agents`（否则会破坏原生 Flash Max Worker/QA）；正确共存挂载点仍是绑定到常驻根上下文的 `ctx[Symbol.for("cordis.root")].get("llm").registerAdapter(...)`，**并且不向 `dsh-agent-loop` 吐 DSH `tool-call` 块**（把 ACP 内部工具过程映射为只读 `reasoning` 流展示，避免 DSH 抢跑外部工具）；
    - **消息与角色边界**：严格按 DSH `source.kind` 过滤 `dsh-time-context` 等系统块，只放行人类正文与工作台高价值终态回执；显式绑定工程主控时可选只读源码防主控越俎代庖。
 
 ### 生态扩展：`dropin-parts` 标准单文件热插拔伴侣零件与开放自描述协议
 
-内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`dsh-im`、开放 Webhook（支持公网及局域网/私网地址），并新增 **`GET /remote/skill.md`**（`?token=` / Bearer / 回环免密）、**Streamable HTTP `POST /remote/mcp`** 与桌面 UI **「📋 复制 AI 接入引导卡」** 极简自描述协议；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需或零点击热插拔：
+内核 `remote-commander` 保持纯文本远控、`/remote/command`、`/remote/ui`、`POST /remote/ui-ticket`（2 分钟一次性扫码免密门票换 `HttpOnly` 同源 Cookie，带跨源 CSRF 校验与过期友好提示）、`dsh-im`、开放 Webhook（支持公网及局域网/私网地址），并提供 **`GET /remote/skill.md`**（`?token=` / Bearer / 回环免密）、**Streamable HTTP `POST /remote/mcp`** 与桌面 UI **「📋 复制 AI 接入引导卡」** 极简自描述协议；无线局域网伴侣网关与外勤副屏能力通过随仓提供的标准单文件零件 [`examples/parts/mobile-companion.mjs`](../examples/parts/mobile-companion.mjs) 按需或零点击热插拔：
 
-- **生态扩展 · 无线伴侣零件**（`examples/parts/mobile-companion.mjs`）：支持点击安装或首次访问 `/remote/mobile/*` **零点击懒挂载**（`ensureCompanionMounted`），热挂载**多工作区共享 `:8952` 多租户网关**（`EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`、`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `builtin: true` 核心角色（`coordinator` / `worker.*` / `qa.blackbox`）动态放行的 `wb_mobile` 工具**（`registerPreview: true` 自动透传 `includeScreenshot: true`）与 `skipQa: true` 的 `worker.errand` 角色，兼容任意无线移动伴侣客户端（如 `ShellMind` 等）。同时内置 **`:8953` + UDP `:8954`（`DSH_EXOSKELETON_FIND_HUB`）+ RFC 6762/6763 mDNS `_dsh-exoskeleton._tcp.local.` 免防火墙自动发现与反向伴侣协议**（`POST /remote/mobile/discover` 统一返回 `{ found, phoneHost, pairError, devices }`，支持 Tailscale `100.64.0.0/10`、真实子网掩码广播与 ADB `127.0.0.1:18953`；配对吸收 `/companion/manifest` 并在 `/state`、`wb_remote(guide)` 与 `wb_orchestrator(status)` 透出 `companionSummary`）；`/remote/state` 暴露真实局域网 `lanMobileUiUrl`，前端内置纯 ES5 ISO 18004 SVG 二维码（`37-a-qr-svg.js`）；`remote-commander` 原生支持 `急单：xxx`（豁免峰谷限流）、`草稿：xxx`（直落蓝图草稿本）与 `GET /remote/state?sinceSeq=<n>` 增量事件流。
+- **生态扩展 · 无线伴侣零件与双端联合收敛**（`examples/parts/mobile-companion.mjs`）：支持点击安装或首次访问 `/remote/mobile/*` **零点击懒挂载**（`ensureCompanionMounted`），热挂载**多工作区共享 `:8952` 多租户网关**（`EADDRINUSE` 自动顺延 `8955..8962 -> 0` 并暴露 `lanFallbackFrom`、`GET /remote/ping` 报告 `workspaceCount`、`POST /remote/mobile/{poll,result,artifact}`）、**对 `builtin: true` 核心角色（`coordinator` / `worker.*` / `qa.blackbox`）动态放行的 `wb_mobile` 工具**（优先走手机端标准 `POST /mcp` JSON-RPC 2.0 并兼容旧端点回退，`registerPreview: true` 自动透传 `includeScreenshot: true`）与 `skipQa: true` 的 `worker.errand` 角色，兼容任意无线移动伴侣客户端（如 `ShellMind` 等）。
+  - **独立原子伴侣账本与多实例防互抢**：设备身份、配对状态与 USB / LAN / 热点 / Tailscale 分槽地址独立落盘于 `~/.dsh/workbench-v2/mobile-companion.json`（与 `remote-commander.json` 解耦、支持旧配置一次性迁移），并记录最近主动配对的 `hubLanPort` / `hubOrigin`——当手机 `/companion/ping` 或本机活跃端口表明已被另一工作台实例持有时，后台心跳绝不静默覆盖手机 `hubUrl`。
+  - **双向对称 1 步弹窗确认配对 + 对称 6 位限时码**：方向 A（电脑发起 `POST /remote/mobile/pair/initiate` → 手机弹窗核对 4 位数字点允许）与方向 B（手机发起 `POST /remote/mobile/pair/request` → 电脑右下角按需弹 Tier-2 确认条点允许 → `GET /remote/mobile/pair/status` 一次性消费凭据防重放），并配备 5 分钟有效、连错 5 次熔断的对称 6 位限时配对码（`/pair/code/generate` + `/pair/code`）；桌面与手机状态统一收口于单一真值 `companionLinkState`。
+  - **热点 / 中文 Windows 自适应发现与零防火墙全路由中继**：串联中文 Windows GBK `arp -a`、热点默认网关（PowerShell `Get-NetRoute`）、mDNS `_shellmind._tcp.local.` / `_dsh-exoskeleton._tcp.local.`、UDP `:8954`（`DSH_EXOSKELETON_FIND_HUB`）、Tailscale `100.64.0.0/10` 与 ADB `127.0.0.1:18953`，自动过滤虚拟网卡与代理 `198.18.0.0/15`；出站反向中继完整等价透传 `/remote/{command,approve,mobile/artifact,dialogue,replies,state}`。
+  - **手机遥控网页去黑话与免密扫码**：`/remote/state` 暴露真实局域网 `lanMobileUiUrl`，前端内置纯 ES5 ISO 18004 SVG 二维码（`37-a-qr-svg.js`）并自动签发 2 分钟一次性 `pairTicket`；`/remote/ui` 伴侣状态卡仅显示面向普通人的大白话状态与中文能力标签，不透传大模型提示词原文。
 - **双账本 `wb_vault`、KV Cache 零锁死与强模型慢回合通道**：`knowledge-vault` 支持 `ttlHours` 短期便签（不污染冻结 `USER.md`）、`mtime` 增量 FTS5 自动重建与按工作区隔离的 `qa.reviewed` 教训；`loader/index.js` 首轮预热竞态不再永久锁死 `""` 空缓存；`session-orchestrator` 默认并发 `maxConcurrentWorkers: 4`、`turnTimeoutMs` 与 `spawnTimeoutMs`（15s）解耦，并支持 ACP `driver.stop()` 与全宿主多工作区空闲静默重启；前端在场光标叠加 `Micro-drift` 与双向能量光束脉冲。
 - **透明动作表盘与确定性终态回执（`core/session-activity.ts` + `turn-receipt.ts` + `slot-recycle.ts`）**：
   - **`SessionActivityTracker`（`core/session-activity.ts`）**：结合工具起止钩子与宿主 `getHostSessionTurnState` 实时投影 `/state.sessionActivity` 并广播 `session.activity` SSE；当执行代理停轮却未调用 `wb_submit` 且无待裁决提问时，标出 `turnState: "idle_unsubmitted"`（星图/气泡亮起 `⏸️ 已停轮次·未交单`）。

@@ -3,9 +3,16 @@
  * and stdin-backed Python subprocess execution.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
-import type { RoleToolGrant, ToolParamSpec, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import type { PartEnv, RoleToolGrant, ToolParamSpec, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
+
+export const CORE_PART_IDS = new Set([
+  "worktree-isolation", "python-runtime", "knowledge-vault", "temporal-pulse",
+  "role-confinement", "blueprint-board", "blackbox-qa", "session-orchestrator",
+  "dropin-parts", "execution-guard", "overlay-drawer", "virtual-cursors",
+  "external-router", "client-bridge", "host-reloader", "remote-commander",
+]);
 
 export interface DropinModule {
   id: string;
@@ -227,4 +234,94 @@ export async function runPythonDropin(
     }
   }
   throw lastErr ?? new Error("未找到可用的 Python 运行时以执行外挂零件");
+}
+
+export function resolveDropinDirs(env: PartEnv): string[] {
+  const configured = env.config.dropinDirs;
+  if (Array.isArray(configured)) {
+    return configured.filter((d): d is string => typeof d === "string" && d.trim().length > 0);
+  }
+  return [join(env.workspaceDir, ".workbench", "parts"), join(env.homeDir, "parts")];
+}
+
+export function nearestExistingDir(target: string): string | null {
+  let cur = resolve(target);
+  while (true) {
+    if (existsSync(cur)) {
+      try { if (statSync(cur).isDirectory()) return cur; } catch { /* walk up */ }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+/** Build a disposal-tracked chassis proxy so unloading a drop-in leaves zero residue. */
+export function createTrackedDropinChassis(
+  chassis: WorkbenchChassis,
+  signal: AbortSignal,
+  dynamicProvides: Set<string>,
+  disposers: Array<() => void>,
+): WorkbenchChassis {
+  return {
+    ...chassis,
+    signal,
+    registerTool(t: WorkbenchToolDef) {
+      chassis.registerTool(t);
+      dynamicProvides.add(`tool:${t.name}`);
+      disposers.push(() => chassis.unregisterTool?.(t.name));
+    },
+    registerRole(role) {
+      chassis.registerRole(role);
+      dynamicProvides.add(`role:${role.id}`);
+      disposers.push(() => chassis.unregisterRole?.(role.id));
+    },
+    registerRoleToolGrant(grant) {
+      chassis.registerRoleToolGrant?.(grant);
+      if (grant?.id?.trim()) {
+        dynamicProvides.add(`grant:${grant.id.trim()}`);
+        disposers.push(() => chassis.unregisterRoleToolGrant?.(grant.id.trim()));
+      }
+    },
+    registerPanel(p) {
+      chassis.registerPanel(p);
+      dynamicProvides.add(`panel:${p.id}`);
+      disposers.push(() => chassis.unregisterPanel?.(p.id));
+    },
+    registerRoute(suffix, handler, opts) {
+      const cleanSuffix = suffix.startsWith("/") ? suffix : `/${suffix}`;
+      chassis.registerRoute?.(suffix, handler, opts);
+      dynamicProvides.add(`route:${cleanSuffix}`);
+      disposers.push(() => chassis.unregisterRoute?.(suffix));
+    },
+    contributeState(key, fn) {
+      chassis.contributeState?.(key, fn);
+      disposers.push(() => chassis.uncontributeState?.(key));
+    },
+    on(event, listener) {
+      const off = chassis.on(event, listener);
+      disposers.push(off);
+      return off;
+    },
+    onToolResult(hook) {
+      const off = chassis.onToolResult?.(hook) ?? (() => {});
+      disposers.push(off);
+      return off;
+    },
+    registerToolGuard(fn) {
+      const off = chassis.registerToolGuard?.(fn) ?? (() => {});
+      if (typeof off === "function") disposers.push(off);
+      return off;
+    },
+    onPrepareWorker(hook) {
+      const off = chassis.onPrepareWorker?.(hook) ?? (() => {});
+      if (typeof off === "function") disposers.push(off);
+      return off;
+    },
+    onFinalizeTicket(hook) {
+      const off = chassis.onFinalizeTicket?.(hook) ?? (() => {});
+      if (typeof off === "function") disposers.push(off);
+      return off;
+    },
+  };
 }

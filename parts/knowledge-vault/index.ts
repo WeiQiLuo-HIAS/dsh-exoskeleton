@@ -1,65 +1,55 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { KnowledgeHit, PartDefinition, PartEnv, WorkbenchChassis } from "../../core/contracts.ts";
 import { computeCorpusStats, ftsSearch, multiTermLikeSearch, type CorpusDirRef } from "./fts.ts";
+import {
+  appendJournalEntry,
+  normalizeVaultWorkspaceKey,
+  pushJsonlDocs,
+  readBootSnapshot,
+  type BootSnapshotOptions,
+  type DocRow,
+  type JournalEntry,
+  type JournalInput,
+} from "./journal.ts";
 import { appendScratchNote, readScratchNotes, resolveScratchDir, searchScratchNotes, type ScratchNoteInput } from "./scratch-notes.ts";
 import { registerVaultTool } from "./tool.ts";
+import {
+  buildBootDirectoryCard,
+  clipText,
+  detectOverviewFile,
+  extractDocTitle,
+  listBuiltinMemoryFiles,
+  listVaultFiles,
+  loadVaultMounts,
+  MEMORY_SOURCE,
+  normalizeCorpusDirs,
+  readTextFile,
+  readVaultDoc,
+  removeVaultMount,
+  saveVaultDoc,
+  saveVaultMount,
+  toggleVaultMount,
+  walkFiles,
+  type SaveVaultMountInput,
+  type VaultMount,
+} from "./vault-registry.ts";
+import { registerVaultRoutes } from "./vault-route.ts";
 
-const MEMORY_SOURCE = "builtin.memory";
-const DEFAULT_USER_MAX = 4_000, DEFAULT_JOURNAL_MAX = 8_000, DEFAULT_WINDOW_HOURS = 48, DEFAULT_TOP_K = 8;
+export { normalizeVaultWorkspaceKey, type BootSnapshotOptions, type JournalEntry, type JournalInput } from "./journal.ts";
+export * from "./vault-registry.ts";
+
+const DEFAULT_TOP_K = 8;
 export type CorpusDir = CorpusDirRef;
-export interface BootSnapshotOptions { now?: Date; userMaxChars?: number; journalMaxChars?: number; windowHours?: number; workspaceDir?: string; workspaceKey?: string }
-export interface JournalInput { topic: string; summary: string; tags?: string[]; recordedAt?: string; workspaceKey?: string }
-export interface JournalEntry { topic: string; summary: string; tags: string[]; recordedAt: string; workspaceKey?: string }
-interface DocRow { group: string; title: string; body: string; locator: string }
 
-export function normalizeVaultWorkspaceKey(dir?: string): string | undefined {
-  if (typeof dir !== "string" || !dir.trim()) return undefined;
-  const normalized = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-function clip(text: string, max: number): string {
-  if (max <= 0) return "";
-  return text.length <= max ? text : max === 1 ? "…" : `${text.slice(0, max - 1)}…`;
-}
-function readText(path: string): string | undefined {
-  try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); } catch { return undefined; }
-}
-function titleOf(text: string, fallback: string): string {
-  const first = text.split(/\r?\n/, 1)[0]?.trim() ?? "";
-  return first.startsWith("#") ? first.replace(/^#+\s*/, "").trim() || fallback : fallback;
-}
-function walk(dir: string, visit: (full: string, rel: string) => void, rel = ""): void {
-  try {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const full = join(dir, entry.name);
-      const next = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) walk(full, visit, next);
-      else if (entry.isFile()) visit(full, next);
-    }
-  } catch { /* missing directory */ }
-}
-function normalizeCorpusDirs(value: unknown): CorpusDir[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const out: CorpusDir[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const raw = item as Record<string, unknown>;
-    if (typeof raw.id !== "string" || !raw.id || typeof raw.dir !== "string" || !raw.dir || seen.has(raw.id)) continue;
-    seen.add(raw.id);
-    out.push({ id: raw.id, name: typeof raw.name === "string" && raw.name ? raw.name : raw.id, dir: raw.dir });
-  }
-  return out;
-}
-
-/** Plain-text personal memory + transient workspace notes + disposable SQLite FTS5 trigram index. */
+/** Plain-text personal memory + three-track local mounts + transient notes + disposable SQLite FTS5 trigram index. */
 export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: CorpusDir[]; workspaceDir?: string; scratchDir?: string }) {
   const memoryDir = opts.memoryDir;
   const corpusDirs = opts.corpusDirs ?? [];
-  const defaultWorkspaceKey = normalizeVaultWorkspaceKey(opts.workspaceDir);
-  const scratchDir = opts.scratchDir ?? resolveScratchDir(opts.workspaceDir, memoryDir);
+  const workspaceDir = opts.workspaceDir;
+  const defaultWorkspaceKey = normalizeVaultWorkspaceKey(workspaceDir);
+  const scratchDir = opts.scratchDir ?? resolveScratchDir(workspaceDir, memoryDir);
   const indexPath = join(memoryDir, "index.sqlite");
   let db: DatabaseSync | undefined;
   let lastFingerprint = "";
@@ -70,6 +60,10 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
     opChain = run.then(() => undefined, () => undefined);
     return run;
   };
+  const listMounts = (): VaultMount[] => loadVaultMounts(memoryDir, corpusDirs, workspaceDir);
+  const activeCorpusRefs = (): CorpusDirRef[] =>
+    listMounts().filter((m) => m.enabled).map((m) => ({ id: m.id, name: m.name, dir: m.dir }));
+
   function closeHandle(handle?: DatabaseSync): void {
     const target = handle ?? db;
     if (!target) return;
@@ -77,36 +71,19 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
     try { target.close(); } catch { /* close is idempotent */ }
   }
   function pushFile(out: DocRow[], full: string, group: string, locator: string): void {
-    const text = readText(full);
-    if (text !== undefined) out.push({ group, title: titleOf(text, basename(full).replace(/\.[^.]+$/, "")), body: text, locator });
-  }
-  function pushJsonlDocs(out: DocRow[], fileName: string): void {
-    const raw = readText(join(memoryDir, fileName));
-    for (const [index, line] of (raw ?? "").split(/\r?\n/).entries()) {
-      if (!line.trim()) continue;
-      try {
-        const rec = JSON.parse(line) as Record<string, unknown>;
-        if (!rec || typeof rec !== "object" || Array.isArray(rec)) continue;
-        const topic = typeof rec.topic === "string" ? rec.topic : "";
-        const summary = typeof rec.summary === "string" ? rec.summary : "";
-        const tags = Array.isArray(rec.tags) ? rec.tags.filter((tag): tag is string => typeof tag === "string") : [];
-        out.push({
-          group: MEMORY_SOURCE, title: topic || `${fileName} line ${index + 1}`,
-          body: [topic, summary, tags.join(" ")].filter(Boolean).join(" · "), locator: `${fileName}:${index + 1}`,
-        });
-      } catch { /* ignore */ }
-    }
+    const text = readTextFile(full);
+    if (text !== undefined) out.push({ group, title: extractDocTitle(text, basename(full).replace(/\.[^.]+$/, "")), body: text, locator });
   }
   function collectDocs(): DocRow[] {
     mkdirSync(memoryDir, { recursive: true });
     const out: DocRow[] = [];
     pushFile(out, join(memoryDir, "USER.md"), MEMORY_SOURCE, "USER.md");
-    walk(join(memoryDir, "wiki"), (full, rel) => { if (/\.md$/i.test(full)) pushFile(out, full, MEMORY_SOURCE, `wiki/${rel}`); });
-    walk(join(memoryDir, "lessons"), (full, rel) => { if (/\.(md|txt)$/i.test(full)) pushFile(out, full, MEMORY_SOURCE, `lessons/${rel}`); });
-    pushJsonlDocs(out, "journal.jsonl");
-    pushJsonlDocs(out, "lessons.jsonl");
-    for (const corpus of corpusDirs) {
-      walk(corpus.dir, (full, rel) => { if (/\.(md|txt)$/i.test(full)) pushFile(out, full, corpus.id, rel); });
+    walkFiles(join(memoryDir, "wiki"), (full, rel) => { if (/\.(md|txt)$/i.test(full)) pushFile(out, full, MEMORY_SOURCE, `wiki/${rel}`); });
+    walkFiles(join(memoryDir, "lessons"), (full, rel) => { if (/\.(md|txt)$/i.test(full)) pushFile(out, full, MEMORY_SOURCE, `lessons/${rel}`); });
+    pushJsonlDocs(memoryDir, out, "journal.jsonl");
+    pushJsonlDocs(memoryDir, out, "lessons.jsonl");
+    for (const corpus of activeCorpusRefs()) {
+      walkFiles(corpus.dir, (full, rel) => { if (/\.(md|txt)$/i.test(full)) pushFile(out, full, corpus.id, rel); });
     }
     return out;
   }
@@ -143,7 +120,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
           const result = insertDoc.run(doc.group, doc.title, doc.body, doc.locator);
           insertFts?.run(result.lastInsertRowid, doc.title, doc.body);
         }
-        const fp = computeCorpusStats(memoryDir, corpusDirs).fingerprint;
+        const fp = computeCorpusStats(memoryDir, activeCorpusRefs()).fingerprint;
         upsertMeta.run("fingerprint", fp);
         handle.exec("COMMIT");
         lastFingerprint = fp;
@@ -156,7 +133,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
 
   function indexNeedsRebuild(): boolean {
     if (!existsSync(indexPath)) return true;
-    const stats = computeCorpusStats(memoryDir, corpusDirs);
+    const stats = computeCorpusStats(memoryDir, activeCorpusRefs());
     try { if (stats.maxMtimeMs > statSync(indexPath).mtimeMs) return true; } catch { return true; }
     if (lastFingerprint) return stats.fingerprint !== lastFingerprint;
     const handle = openIndexDb();
@@ -175,9 +152,7 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
       if (!term) return [];
       const topK = Math.min(50, Math.max(1, Math.floor(queryOpts.topK ?? DEFAULT_TOP_K) || DEFAULT_TOP_K));
       const sg = queryOpts.sourceGroup;
-      if (sg === "transient" || sg === "transient.notes") {
-        return searchScratchNotes(scratchDir, term, { topK });
-      }
+      if (sg === "transient" || sg === "transient.notes") return searchScratchNotes(scratchDir, term, { topK });
       if (indexNeedsRebuild()) rebuildIndexSync();
       const handle = openIndexDb();
       let dbHits: KnowledgeHit[];
@@ -194,116 +169,95 @@ export function createKnowledgeVault(opts: { memoryDir: string; corpusDirs?: Cor
       return dbHits;
     });
 
-  async function getBootSnapshot(snapOpts: BootSnapshotOptions = {}): Promise<{ userMd: string; recentJournal: string; totalChars: number }> {
-    const now = (snapOpts.now ?? new Date()).getTime();
-    const windowHours = snapOpts.windowHours ?? DEFAULT_WINDOW_HOURS;
-    const targetWsKey = normalizeVaultWorkspaceKey(snapOpts.workspaceKey ?? snapOpts.workspaceDir) ?? defaultWorkspaceKey;
-    const userMd = clip(readText(join(memoryDir, "USER.md")) ?? "", snapOpts.userMaxChars ?? DEFAULT_USER_MAX);
-    const cutoff = now - windowHours * 3_600_000;
-    const entries: JournalEntry[] = [];
-    for (const line of (readText(join(memoryDir, "journal.jsonl")) ?? "").split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const rec = JSON.parse(line) as JournalEntry;
-        if (!rec || typeof rec !== "object" || typeof rec.recordedAt !== "string") continue;
-        const recorded = Date.parse(rec.recordedAt);
-        if (!Number.isFinite(recorded) || recorded < cutoff) continue;
-        const entryWsKey = typeof rec.workspaceKey === "string" ? normalizeVaultWorkspaceKey(rec.workspaceKey) : undefined;
-        if (targetWsKey && entryWsKey && entryWsKey !== targetWsKey) continue;
-        entries.push({
-          topic: String(rec.topic ?? ""), summary: String(rec.summary ?? ""),
-          tags: Array.isArray(rec.tags) ? rec.tags.map(String) : [], recordedAt: rec.recordedAt,
-          ...(entryWsKey ? { workspaceKey: entryWsKey } : {}),
-        });
-      } catch { /* skip malformed historical lines */ }
-    }
-    entries.sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt));
-    const picked: string[] = [];
-    let budget = snapOpts.journalMaxChars ?? DEFAULT_JOURNAL_MAX;
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const line = JSON.stringify(entries[i]);
-      const cost = line.length + (picked.length > 0 ? 1 : 0);
-      if (cost <= budget) { picked.push(line); budget -= cost; }
-      else {
-        if (picked.length === 0 && budget > 0) picked.push(clip(line, budget));
-        break;
-      }
-    }
-    const recentJournal = picked.reverse().join("\n");
-    return { userMd, recentJournal, totalChars: userMd.length + recentJournal.length };
-  }
-
-  async function appendJournal(entry: JournalInput): Promise<JournalEntry> {
-    if (!entry || typeof entry.topic !== "string" || typeof entry.summary !== "string") {
-      throw new TypeError("appendJournal requires topic and summary strings");
-    }
-    const wsKey = normalizeVaultWorkspaceKey(entry.workspaceKey) ?? defaultWorkspaceKey;
-    const record: JournalEntry = {
-      topic: entry.topic, summary: entry.summary,
-      tags: Array.isArray(entry.tags) ? entry.tags.filter((tag) => typeof tag === "string") : [],
-      recordedAt: entry.recordedAt ?? new Date().toISOString(),
-      ...(wsKey ? { workspaceKey: wsKey } : {}),
-    };
-    mkdirSync(memoryDir, { recursive: true });
-    const file = join(memoryDir, "journal.jsonl");
-    let needsNewline = false;
-    try {
-      const size = statSync(file).size;
-      if (size > 0) {
-        const fd = openSync(file, "r");
-        try {
-          const buf = Buffer.alloc(1);
-          readSync(fd, buf, 0, 1, size - 1);
-          needsNewline = buf[0] !== 0x0a;
-        } finally { closeSync(fd); }
-      }
-    } catch { /* first entry */ }
-    appendFileSync(file, `${needsNewline ? "\n" : ""}${JSON.stringify(record)}\n`, "utf8");
-    return record;
-  }
-
-  async function appendNote(entry: ScratchNoteInput) {
-    return appendScratchNote(scratchDir, entry);
-  }
-  async function readNotes() {
-    return readScratchNotes(scratchDir);
-  }
-  async function getWikiIndex(): Promise<string> {
+  const getBootSnapshot = async (snapOpts: BootSnapshotOptions = {}) => readBootSnapshot(memoryDir, defaultWorkspaceKey, snapOpts);
+  const appendJournal = async (entry: JournalInput): Promise<JournalEntry> => appendJournalEntry(memoryDir, defaultWorkspaceKey, entry);
+  const appendNote = async (entry: ScratchNoteInput) => appendScratchNote(scratchDir, entry);
+  const readNotes = async () => readScratchNotes(scratchDir);
+  const getWikiIndex = async (): Promise<string> => {
     const entries: Array<[string, string]> = [];
-    walk(join(memoryDir, "wiki"), (full, rel) => {
-      if (!/\.md$/i.test(full)) return;
-      entries.push([`wiki/${rel}`, titleOf(readText(full) ?? "", rel.replace(/\.md$/i, ""))]);
+    walkFiles(join(memoryDir, "wiki"), (full, rel) => {
+      if (/\.(md|txt)$/i.test(full)) entries.push([`wiki/${rel}`, extractDocTitle(readTextFile(full) ?? "", rel.replace(/\.[^.]+$/, ""))]);
     });
     entries.sort(([a], [b]) => a.localeCompare(b));
     return entries.map(([rel, title]) => `- ${rel} — ${title}`).join("\n");
-  }
+  };
+  const listMountFiles = (mountId: string) => {
+    const cleanId = mountId.trim();
+    if (cleanId === MEMORY_SOURCE) return { mountId: MEMORY_SOURCE, name: "个人记忆与沉淀 (wiki)", overviewFile: "USER.md", files: listBuiltinMemoryFiles(memoryDir) };
+    const found = listMounts().find((m) => m.id === cleanId);
+    if (!found) throw new Error(`未找到知识或资产挂载项：${cleanId}`);
+    return { mountId: found.id, name: found.name, overviewFile: detectOverviewFile(found.dir, found.overviewFile), files: listVaultFiles(found) };
+  };
+  const readDoc = (mountId: string, relPath?: string, maxChars?: number) => readVaultDoc(listMounts(), memoryDir, mountId, relPath, maxChars);
+  const saveDoc = async (mountId: string, relPath: string, content: string) => {
+    const res = saveVaultDoc(listMounts(), memoryDir, mountId, relPath, content);
+    await rebuildIndex();
+    return res;
+  };
+  const saveMount = async (input: SaveVaultMountInput) => {
+    const saved = saveVaultMount(memoryDir, input, { corpusDirs, workspaceDir });
+    await rebuildIndex();
+    return saved;
+  };
+  const toggleMount = async (id: string, enabled: boolean) => {
+    const updated = toggleVaultMount(memoryDir, id, enabled, { corpusDirs, workspaceDir });
+    if (updated) await rebuildIndex();
+    return updated;
+  };
+  const removeMount = async (id: string) => {
+    const removed = removeVaultMount(memoryDir, id, { corpusDirs, workspaceDir });
+    if (removed) await rebuildIndex();
+    return removed;
+  };
 
-  return { getBootSnapshot, appendJournal, appendNote, readNotes, rebuildIndex, query, getWikiIndex, close: () => closeHandle() };
+  return {
+    getBootSnapshot, appendJournal, appendNote, readNotes, rebuildIndex, query, getWikiIndex,
+    listMounts, listMountFiles, readDoc, saveDoc, saveMount, toggleMount, removeMount,
+    close: () => closeHandle(),
+  };
 }
 
-/** Single self-describing part: dual-ledger personal memory + per-corpus knowledge sources. */
+/** Single self-describing part: three-track knowledge/asset vault + dual-ledger personal memory. */
 export const knowledgeVaultPart: PartDefinition = {
   id: "knowledge-vault",
-  name: "纯文本知识库",
-  summary: "双账本纯文本知识库：长期偏好、项目笔记与经验日志按项目隔离并支持全文检索，搭配自动过期的短期临时便签，不污染核心偏好。",
+  name: "知识与资产库",
+  summary: "三轨本地知识与资产库（能力资产卡 / 思维知识库 / 原典样板库）与双账本纯文本记忆：按需整篇通读、开机极薄目录名片、支持全文检索与可视化挂载管理。",
   requires: [],
-  provides: ["tool:wb_vault", "knowledge:memory", "knowledge:corpus"],
+  provides: [
+    "tool:wb_vault", "knowledge:memory", "knowledge:corpus", "panel:knowledge-vault",
+    "route:/vault", "route:/vault/mount", "route:/vault/toggle", "route:/vault/doc",
+  ],
   standalone: true,
   async mount(chassis: WorkbenchChassis, env: PartEnv) {
     const corpusDirs = normalizeCorpusDirs(env.config.corpusDirs);
     const memoryDir = typeof env.config.memoryDir === "string" && env.config.memoryDir.trim()
       ? env.config.memoryDir : join(env.homeDir, "memory");
     const vault = createKnowledgeVault({ memoryDir, corpusDirs, workspaceDir: env.workspaceDir });
-    registerVaultTool(chassis, vault);
+    registerVaultTool(chassis, vault, {
+      onChanged: (payload) => chassis.emit("vault.changed", { ...payload, at: new Date().toISOString() }),
+    });
+    registerVaultRoutes(chassis, vault, memoryDir);
+    chassis.registerPanel({
+      id: "knowledge-vault",
+      title: "我的资料库",
+      group: "core",
+      icon: "📚",
+      whenToShow: "管理自己的参考资料、写作经验库与原典样板文件夹，或随时翻看其中文档时",
+      defaultSize: { w: 460, h: 480 },
+      minSize: { w: 320, h: 260 },
+      render: (ctx) => ({ panelId: "knowledge-vault", ctx }),
+    });
+    chassis.contributeState?.("vault", () => ({ mounts: vault.listMounts() }));
     chassis.contributeBootMemory?.(async () => {
       const snap = await vault.getBootSnapshot({
-        userMaxChars: 2_000, journalMaxChars: 3_000, windowHours: 168, workspaceDir: env.workspaceDir,
+        userMaxChars: 2_000, journalMaxChars: 2_200, windowHours: 168, workspaceDir: env.workspaceDir,
       });
       const parts: string[] = [];
       if (snap.userMd.trim()) parts.push(`个人偏好与规范（USER.md）：\n${snap.userMd.trim()}`);
       if (snap.recentJournal.trim()) parts.push(`近期经验日志（journal）：\n${snap.recentJournal.trim()}`);
-      if (parts.length === 0) return "";
-      return clip(`[长期记忆与近期经验（启动冻结快照）]\n${parts.join("\n\n")}`, 4_800);
+      const memBlock = parts.length > 0 ? clipText(`[长期记忆与近期经验（启动冻结快照）]\n${parts.join("\n\n")}`, 3_900) : "";
+      const card = buildBootDirectoryCard(vault.listMounts(), 1_400);
+      return clipText([memBlock, card].filter(Boolean).join("\n\n"), 5_400);
     });
     chassis.registerKnowledge({
       id: MEMORY_SOURCE, name: "Personal Memory", kind: "memory",

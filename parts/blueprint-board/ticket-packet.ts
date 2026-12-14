@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TimelineReaderWriter } from "../../core/contracts.ts";
 import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts";
+import type { TicketBatch, TicketBatchProgress } from "./ticket-batches.ts";
 
 /** A prototype preview reference embedded verbatim into a worker packet. */
 export interface PreviewRef { versionId: string; filePath: string; label?: string; approved?: boolean; }
@@ -31,6 +32,7 @@ export interface TicketMeta {
   slotId?: string;
   isolationDriver?: string;
   workerSessionId?: string;
+  batches?: TicketBatch[];
 }
 export interface TicketCard {
   ticketId: string;
@@ -49,6 +51,7 @@ export interface TicketCard {
   slotId?: string;
   reworkCount?: number;
   hasReview?: boolean;
+  batchProgress?: TicketBatchProgress;
 }
 export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
 export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }

@@ -11,6 +11,24 @@ type Req = {
   connection?: { remoteAddress?: string };
 };
 
+export const ALL_SSE_EVENTS = [
+  "surface.changed", "surface.cursor", "surface.draft", "agent.cursor", "ticket.draft.field", "agent.sync",
+  "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
+  "ticket.dispatched", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
+  "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",
+  "session.bound", "session.spawned", "session.failed", "dropin.changed", "bridge.updated", "offpeak.updated",
+  "role.updated", "client.reload", "reload.status", "reload.recovered", "remote.updated", "remote.notify",
+  "mobile.updated", "coordinator.reincarnated", "session.activity", "vault.changed", "cua.guard.changed",
+  "ticket.batch_saved", "worker.silent_stall",
+];
+
+export const injectApiPrefixScript = (html: string, apiPrefix: string): string => {
+  const script = `<script>window.__DSH_WORKBENCH_V2_API__ = "${apiPrefix}";</script>`;
+  if (html.includes("__DSH_WORKBENCH_V2_API__")) return html;
+  const head = html.search(/<\/head>/i);
+  return head < 0 ? script + html : html.slice(0, head) + script + html.slice(head);
+};
+
 export const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
 
 const headerValue = (req: Req, name: string): string => {

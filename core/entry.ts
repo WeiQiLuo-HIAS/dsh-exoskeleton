@@ -37,6 +37,7 @@ import { buildPreExecuteCursor, cursorEventFor, wrapToolResultContexts } from ".
 import type { PreExecuteCursorInput, PreExecuteCursorResult } from "./pulse-hooks.ts";
 import {
   createMobileApprovalRequest,
+  escalateMobileApproval,
   listPendingMobileApprovals,
   resolveMobileApproval,
   setMobileApprovalEmitter,
@@ -102,8 +103,13 @@ const BRIDGE_EVENTS = [
   "remote.reply",
   "remote.progress",
   "remote.approval",
+  "child.approval_triage",
   "mobile.updated",
   "coordinator.reincarnated",
+  "vault.changed",
+  "cua.guard.changed",
+  "ticket.batch_saved",
+  "worker.silent_stall",
 ];
 
 export interface BootKernelOptions extends Omit<CreateKernelOptions, "parts"> {
@@ -161,10 +167,13 @@ export interface WorkbenchKernel extends KernelRuntime {
       at?: string;
     },
   ) => SessionLiveActivity | null;
+  recordStream: (sessionId: string, deltaBytes: number, at?: string | number) => SessionLiveActivity | null;
+  recordJobOutput: (sessionId: string, totalBytes: number, at?: string | number) => SessionLiveActivity | null;
   refreshExternalModels?: (profileId?: string) => Promise<Record<string, number>>;
   seedDropinExamples: () => string[];
   createMobileApprovalRequest?: typeof createMobileApprovalRequest;
   resolveMobileApproval?: typeof resolveMobileApproval;
+  escalateMobileApproval?: typeof escalateMobileApproval;
   listPendingMobileApprovals?: typeof listPendingMobileApprovals;
 }
 
@@ -306,6 +315,32 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
       return projected;
     }
     return null;
+  };
+
+  const lastPulseBroadcastAt = new Map<string, number>();
+
+  const emitPulseUpdate = (sid: string, entry: SessionLiveActivity | null): SessionLiveActivity | null => {
+    if (!entry) return null;
+    chassis.emit("session.pulse", { sessionId: sid, lastPulseAt: entry.lastPulseAt, pulseSource: entry.pulseSource });
+    const nowMs = Date.now();
+    if (nowMs - (lastPulseBroadcastAt.get(sid) ?? 0) >= 3_000) {
+      lastPulseBroadcastAt.set(sid, nowMs);
+      const projected = getLiveActivity()[sid] ?? entry;
+      chassis.emit("session.activity", projected);
+    }
+    return entry;
+  };
+
+  const recordStream: WorkbenchKernel["recordStream"] = (sid, deltaBytes, at) => {
+    const clean = typeof sid === "string" ? sid.trim() : "";
+    if (!clean) return null;
+    return emitPulseUpdate(clean, activityTracker.recordStream(clean, deltaBytes, at));
+  };
+
+  const recordJobOutput: WorkbenchKernel["recordJobOutput"] = (sid, totalBytes, at) => {
+    const clean = typeof sid === "string" ? sid.trim() : "";
+    if (!clean) return null;
+    return emitPulseUpdate(clean, activityTracker.recordJobOutput(clean, totalBytes, at));
   };
 
   const offSessionTurn = chassis.on("session.turn", (payload) => {
@@ -476,6 +511,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     attachWebServer(webServer, extra = {}) {
       setActiveSurfaceClients(chassis, 0);
       return mountWebServerBridge(webServer, {
+        ...(extra.ctx ? { ctx: extra.ctx } : {}),
         getState: extra.getState ?? (() => getState()),
         handleSurface: extra.handleSurface ?? ((body) => handleToolWithCursor("wb_surface", body, { actor: "ui", role: "coordinator" })),
         listParts: extra.listParts ?? listAllParts,
@@ -548,8 +584,19 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
             ) => Promise<{ allow: boolean; rule?: string; mode?: string; reason?: string }>;
           }
         | undefined;
-      if (!guard) return { allow: true };
-      return guard.checkToolCall(sid, toolName, args, guardCtx);
+      if (guard) {
+        const base = await guard.checkToolCall(sid, toolName, args, guardCtx);
+        if (base && base.allow === false) return base;
+      }
+      for (const fn of chassis.getToolGuards?.() ?? []) {
+        try {
+          const decision = await fn({ sessionId: sid, toolName, args, guardCtx });
+          if (decision && decision.allow === false) return decision;
+        } catch {
+          // Isolate optional drop-in guard errors from core execution.
+        }
+      }
+      return { allow: true };
     },
     async collectToolResultContexts(ctx) {
       const out: string[] = [];
@@ -582,6 +629,8 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     getBootMemory: () => chassis.getBootMemory?.() ?? Promise.resolve(""),
     getLiveActivity: () => getLiveActivity(),
     recordToolActivity,
+    recordStream,
+    recordJobOutput,
     getLlmAdapters: () => getExternalRouterHub(chassis)?.getLlmAdapters() ?? [],
     getClientBundleHash: () => readClientBundleHash(pkgRoot),
     async refreshExternalModels(profileId) {
@@ -591,6 +640,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
     seedDropinExamples: () => (dropin ? dropin.seedExamples() : []),
     createMobileApprovalRequest,
     resolveMobileApproval,
+    escalateMobileApproval,
     listPendingMobileApprovals,
   };
 }

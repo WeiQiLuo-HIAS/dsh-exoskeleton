@@ -3087,7 +3087,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     });
     internals.openPanel("remote-commander", { pinned: true });
     const missingTree = tree();
-    expect(textOf(missingTree)).toContain("无线移动伴侣生态零件（未装入）");
+    expect(textOf(missingTree)).toContain("手机无线连接组件（未开启）");
     const seedBtn = find(missingTree, (n) => n.props?.["data-seed-companion"] === "true");
     expect(seedBtn).toBeDefined();
     expect(textOf(seedBtn)).toContain("一键装入无线移动伴侣扩展零件");
@@ -3098,7 +3098,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(seedCall).toBeDefined();
     expect(JSON.parse(String(seedCall!.body))).toEqual({ template: "companion", scope: "global" });
     const rcText = textOf(tree());
-    expect(rcText).toContain("无线移动伴侣生态零件（在线）");
+    expect(rcText).toContain("手机无线连接组件（在线）");
     expect(rcText).toContain("Companion-01");
     expect(rcText).toContain("192.168.1.5:8952");
     expect(find(tree(), (n) => n.props?.["data-seed-companion"] === "true")).toBeUndefined();
@@ -4301,5 +4301,560 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     const pickedJson = await (await pickPromise).json();
     expect(pickedJson).toEqual({ ok: true, value: "/ws/chosen" });
     expect(origFetchCalls).toEqual([]);
+  });
+
+  it("renders Tier-2 bottom-right pending pair request strip, supports 1-tap initiate & 6-digit code UI, fixes double-prefix LAN URL, uses 2-min pairTicket QR, and keeps top/bottom companionLinkState consistent", async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    const mockRc = { enabled: false, mobileUiUrl: "/api/workbench-v2/remote/ui" };
+    let mockMc: Record<string, unknown> | null = null;
+    const mounted = mountOverlay({
+      locationOrigin: "http://127.0.0.1:8080",
+      fetchImpl: async (url, init) => {
+        const method = String(init?.method || "GET").toUpperCase();
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, method, body });
+        if (url.includes("/remote/mobile/pair/decide")) {
+          if (mockMc && Array.isArray(mockMc.pendingPairRequests)) {
+            mockMc = { ...mockMc, pendingPairRequests: [] };
+          }
+          return { ok: true, json: async () => ({ ok: true, decision: body?.decision }) };
+        }
+        if (url.includes("/remote/mobile/pair/initiate")) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              requestId: "out-req-1",
+              verifyCode: "4829",
+              phoneHost: "192.168.43.1:8953",
+              deviceName: "ShellMind 随身外骨骼",
+              pairStatus: "pending",
+              message: "已向手机发送连接请求，请在手机弹窗核对数字 4829 后点「允许」…",
+            }),
+          };
+        }
+        if (url.includes("/remote/mobile/pair/code/generate")) {
+          return { ok: true, json: async () => ({ ok: true, pairingCode: "739204", expiresInSec: 300, expiresAt: "2026-12-14T00:15:00.000Z" }) };
+        }
+        if (url.includes("/remote/ui-ticket")) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              pairTicket: "tkt_2min_xyz",
+              expiresInSec: 120,
+              url: "http://192.168.43.100:8952/api/workbench-v2/remote/ui?pairTicket=tkt_2min_xyz",
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            panels: [{ id: "remote-commander", title: "手机遥控", icon: "📱" }],
+            parts: [],
+            remoteCommander: mockRc,
+            mobileCompanion: mockMc,
+          }),
+        };
+      },
+    });
+    const { internals, tree } = mounted;
+
+    // 1. No pending pair request -> zero footprint (strip not rendered)
+    expect(find(tree(), (n) => n.props?.["data-pending-pair-strip"] === "true")).toBeUndefined();
+
+    // 2. Incoming phone pair request -> renders on-demand Tier-2 strip above capsule with verifyCode & Allow/Deny
+    mockMc = {
+      lanPort: 8952,
+      lanListening: true,
+      candidateUrls: ["http://192.168.43.100:8952/api/workbench-v2/remote"],
+      companionLinkState: {
+        status: "reconnecting",
+        transport: "",
+        deviceId: "dev-1",
+        deviceName: "ShellMind 随身外骨骼",
+        lastSeenAt: "2026-12-14T00:00:00.000Z",
+        activeEndpoint: "",
+      },
+      mobileDevice: { online: true, deviceName: "Stale-90s-TTL" }, // deliberately stale to prove single truth wins
+      outbound: { active: false },
+      pendingPairRequests: [{ requestId: "in-req-9", deviceId: "p-9", deviceName: "Pocket Exo", verifyCode: "4829" }],
+    };
+    internals.store.set({
+      remoteCommander: mockRc,
+      mobileCompanion: mockMc,
+    });
+
+    const strip = find(tree(), (n) => n.props?.["data-pending-pair-strip"] === "true");
+    expect(strip).toBeDefined();
+    expect(textOf(strip)).toContain("📱 手机「Pocket Exo」请求连接（核对码 4829），是否允许？");
+    const allowBtn = find(strip!, (n) => n.props?.["data-mobile-pair-allow"] === "in-req-9")!;
+    expect(allowBtn).toBeDefined();
+    (allowBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls.some((c) => c.url.includes("/remote/mobile/pair/decide") && (c.body as { decision?: string })?.decision === "approved")).toBe(true);
+
+    // 3. Open remote-commander panel: single companionLinkState drives both top & bottom badges consistently (no TTL fighting)
+    internals.openPanel("remote-commander", { pinned: true });
+    const topBadge = find(tree(), (n) => n.props?.["data-companion-top-status"] === "reconnecting");
+    const bottomBox = find(tree(), (n) => n.props?.["data-companion-link-status"] === "reconnecting");
+    expect(topBadge).toBeDefined();
+    expect(bottomBox).toBeDefined();
+    expect(textOf(topBadge)).toContain("正在重连");
+    expect(textOf(bottomBox)).toContain("正在重连");
+
+    // 4. Double-prefix LAN UI fallback bug is fixed + clicking QR fetches 2-min pairTicket URL
+    const qrBtn = find(tree(), (n) => n.props?.["data-mobile-ui-qr"] === "true")!;
+    expect(qrBtn).toBeDefined();
+    (qrBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    const qrBox = find(tree(), (n) => n.props?.["data-qr-preview-box"] === "true");
+    expect(qrBox).toBeDefined();
+    const qrUrl = String(qrBox!.props?.["data-qr-url"] || "");
+    expect(qrUrl).not.toContain("/api/workbench-v2/remote/api/workbench-v2/remote");
+    expect(qrUrl).toContain("pairTicket=tkt_2min_xyz");
+
+    // 5. Unpaired scanned device shows 1-tap "🔗 请求连接（手机弹窗允许）" + symmetric 6-digit code generation
+    internals.store.set({
+      companionScanResult: {
+        devices: [{ host: "192.168.43.1:8953", deviceName: "ShellMind 随身外骨骼", paired: false, requiresApproval: true }],
+      },
+    });
+    const reqBtn = find(tree(), (n) => n.props?.["data-companion-request-connect"] === "192.168.43.1:8953")!;
+    expect(reqBtn).toBeDefined();
+    (reqBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(textOf(tree())).toContain("4829");
+
+    const genBtn = find(tree(), (n) => n.props?.["data-companion-gen-code"] === "true")!;
+    (genBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(find(tree(), (n) => n.props?.["data-companion-generated-code"] === "739204")).toBeDefined();
+
+    // 6. Scanning unpaired 127.0.0.1:18953 must NOT auto-fill manual companionHostDraft; Star-Map role subtitles stay Chinese
+    const scanMounted = mountOverlay({
+      locationOrigin: "http://127.0.0.1:8080",
+      fetchImpl: async (url) => {
+        if (url.includes("/remote/mobile/discover")) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              found: "127.0.0.1:18953",
+              phoneHost: "127.0.0.1:18953",
+              devices: [{ host: "127.0.0.1:18953", deviceName: "NX789J", paired: false, requiresApproval: true }],
+              candidates: ["127.0.0.1:18953"],
+            }),
+          };
+        }
+        if (url.includes("/remote/mobile/pair/initiate")) {
+          return { ok: true, json: async () => ({ ok: true, requestId: "req-usb", phoneHost: "127.0.0.1:18953", deviceName: "NX789J", verifyCode: "9102", pairStatus: "pending" }) };
+        }
+        return { ok: true, json: async () => ({ panels: [{ id: "remote-commander", title: "手机遥控", icon: "📱" }], parts: [], mobileCompanion: { lanListening: true, outbound: { active: false } } }) };
+      },
+    });
+    scanMounted.internals.loadState();
+    await new Promise((r) => setTimeout(r, 0));
+    scanMounted.internals.store.set({
+      companionHostDraft: "",
+      mobileCompanion: { lanListening: true, outbound: { active: false } },
+      remoteCommander: { enabled: true },
+    });
+    scanMounted.internals.openPanel("remote-commander", { pinned: true });
+    const discBtn = find(scanMounted.tree(), (n) => n.props?.["data-companion-discover"] === "true")!;
+    (discBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scanMounted.internals.store.get().companionHostDraft).toBe("");
+    const usbReqBtn = find(scanMounted.tree(), (n) => n.props?.["data-companion-request-connect"] === "127.0.0.1:18953")!;
+    expect(usbReqBtn).toBeDefined();
+    (usbReqBtn.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scanMounted.internals.store.get().companionHostDraft).toBe("");
+
+    // Star-Map idle worker nodes use plain Chinese subtitles (never English worker.research / worker.errand)
+    const cnFleet = scanMounted.internals.buildFleetModel({
+      roles: [
+        { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff" },
+        { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff" },
+        { id: "worker.research", name: "研究分析", category: "worker", icon: "🔬", color: "#059669" },
+        { id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true },
+      ],
+      mobileCompanion: { lanListening: true },
+      tickets: [],
+    }, { w: 1200, h: 720 }) as { nodes: Array<{ id: string; sub: string }> };
+    const byNodeId = new Map(cnFleet.nodes.map((n) => [n.id, n.sub]));
+    expect(byNodeId.get("role-worker.research")).toBe("深度调研");
+    expect(byNodeId.get("role-worker.errand")).toBe("手机外勤");
+    expect(byNodeId.get("coord")).toBe("总控调度");
+    expect([...byNodeId.values()].join(" ")).not.toContain("worker.research");
+    expect([...byNodeId.values()].join(" ")).not.toContain("worker.errand");
+  });
+
+  it("adapts to DSH 0.3.0-rc.2 frontend: SnapshotStore sessions.list, [data-composer-input], no-.dsh-main host-push, and yields dir-picker to native uiWorkspace.listDirectory", async () => {
+    // 1. 19-dir-picker yields when uiWorkspace.listDirectory exists (native Miller directory browser)
+    const dirResult = await loadOverlay({
+      dom: { querySelector: () => null, querySelectorAll: () => [] },
+    });
+    const dirMod = dirResult.registration.factory(() => ({
+      createElement: (t: unknown, p?: Record<string, unknown>, ...c: unknown[]) => ({ type: t, props: p || {}, children: c }),
+      useState: <T,>(v: T) => [v, vi.fn()] as const,
+      useEffect: () => undefined,
+    }));
+    const dirInternals = dirMod.__internals as unknown as Internals & {
+      isWebDirPickerMode: (ctx?: Record<string, unknown>) => boolean;
+      focusCoordinatorInput: () => boolean;
+    };
+    const origPick = vi.fn(async () => "/native-miller");
+    const nativeBrowseWs = { pickDirectory: origPick, listDirectory: async () => ({ entries: [] }) };
+    const nativeCtx = { get: (k: string) => (k === "uiWorkspace" ? nativeBrowseWs : undefined) };
+    expect(dirInternals.isWebDirPickerMode(nativeCtx)).toBe(false);
+    expect(dirInternals.installWebDirPicker(nativeCtx)).toBe(false);
+    expect(nativeBrowseWs.pickDirectory).toBe(origPick);
+
+    // 2. 15-api.js reads active session from DSH 0.3.0-rc.2 SnapshotStore `sessions.list`
+    const listListeners: Array<() => void> = [];
+    let activeSnap = {
+      byId: {
+        "s-old": { id: "s-old", retainedBy: { mainView: 0 } },
+        "s-rc2": { id: "s-rc2", retainedBy: { mainView: 1 } },
+      },
+    };
+    dirInternals.subscribeSessions({
+      get: (k: string) =>
+        k === "sessions"
+          ? {
+              list: {
+                getSnapshot: () => activeSnap,
+                subscribe: (cb: () => void) => { listListeners.push(cb); return () => {}; },
+              },
+            }
+          : null,
+    });
+    expect((dirInternals.store.get() as { sessionId: string }).sessionId).toBe("s-rc2");
+    activeSnap = { byId: { "s-old": { id: "s-old", retainedBy: { mainView: 1 } }, "s-rc2": { id: "s-rc2", retainedBy: { mainView: 0 } } } };
+    for (const cb of listListeners) cb();
+    expect((dirInternals.store.get() as { sessionId: string }).sessionId).toBe("s-old");
+
+    // 3. 17-jump-api.js prioritizes [data-composer-input] + 26-a-host-push.js falls back to [data-global-panel] when .dsh-main absent
+    let composerFocused = false;
+    const globalPanelEl = {
+      style: { paddingRight: "", boxSizing: "" },
+      getBoundingClientRect: () => ({ width: 1200, height: 800 }),
+    };
+    const mountedRc2 = mountOverlay({
+      dom: {
+        querySelector: (sel: string) => {
+          if (sel === "[data-composer-input]") return { focus: () => { composerFocused = true; } };
+          if (sel === "[data-global-panel]") return globalPanelEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      },
+    });
+    mountedRc2.internals.openPanel("task-board", { pinned: true });
+    mountedRc2.tree();
+    expect(globalPanelEl.style.paddingRight).toMatch(/^\d+px$/);
+    expect((mountedRc2.internals as unknown as { focusCoordinatorInput: () => boolean }).focusCoordinatorInput()).toBe(true);
+    expect(composerFocused).toBe(true);
+  });
+
+  it("integrates with DSH 0.3.0-rc.2 native sidebarRight conditionally with zero setInterval( and graceful fallback on old hosts", async () => {
+    // 1. Built bundle includes conditional native sidebar registration and zero setInterval( literal
+    const source = bundleClientSource();
+    expect(source).not.toContain("setInterval(");
+    expect(source).toContain('inject: ["slots"]');
+    expect(source).toContain('"sidebarRight", "sidebarRightTabs"');
+    expect(source).toContain('"dsh-workbench-v2.dock"');
+    expect(source).toContain('"sidebar.right.pane.tab"');
+
+    // 2. Old host where ctx.inject throws or omits sidebarRight -> zero error, falls back to drawer/dock
+    const oldLoaded = loadOverlay();
+    const makeReact = () => {
+      const cleanups: Array<() => void> = [];
+      const React = {
+        createElement: (type: unknown, props?: Record<string, unknown>, ...children: unknown[]) => ({
+          type,
+          props: { ...(props ?? {}) },
+          children,
+        }),
+        useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+        useEffect: (fn: () => unknown) => {
+          const ret = fn();
+          if (typeof ret === "function") cleanups.push(ret as () => void);
+        },
+      };
+      return { React, cleanups };
+    };
+    const oldReact = makeReact();
+    const oldMod = oldLoaded.registration.factory(() => oldReact.React);
+    const oldApply = oldMod.apply as (ctx: Record<string, unknown>) => unknown;
+    expect(() =>
+      oldApply({
+        slots: {
+          register: () => "ok",
+          inject: (_name: string, fn: () => unknown) => fn(),
+        },
+        inject: () => {
+          throw new Error("sidebarRight not installed on old host");
+        },
+      }),
+    ).not.toThrow();
+    const oldInternals = oldMod.__internals as unknown as {
+      WB_NATIVE_SIDEBAR: { available: boolean; mounted: boolean };
+    };
+    expect(oldInternals.WB_NATIVE_SIDEBAR.available).toBe(false);
+    expect(oldInternals.WB_NATIVE_SIDEBAR.mounted).toBe(false);
+
+    // 3. DSH 0.3.0-rc.2 host with sidebarRight + sidebarRightTabs + slots
+    const hostMainEl = {
+      style: { paddingRight: "380px", boxSizing: "" },
+      getBoundingClientRect: () => ({ width: 1200, height: 800 }),
+    };
+    const postedUrls: Array<{ url: string; body?: string }> = [];
+    const rc2Loaded = loadOverlay({
+      dom: {
+        querySelector: (sel: string) => (sel === "[data-global-panel]" ? hostMainEl : null),
+        querySelectorAll: () => [],
+      },
+      fetchImpl: (url, init) => {
+        if (init?.method === "POST") postedUrls.push({ url, body: init.body });
+        if (url.includes("/cua-guard")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ ok: true, mode: "paused", quietMs: 15000, lastHumanAt: 0, lastOp: null, pausedByHuman: false }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      },
+    });
+    const rc2React = makeReact();
+    const rc2Mod = rc2Loaded.registration.factory(() => rc2React.React);
+    const rc2Apply = rc2Mod.apply as (ctx: Record<string, unknown>) => unknown;
+
+    const tabRegs: Array<Record<string, unknown>> = [];
+    const slotRegs: Array<{ meta: Record<string, unknown>; comp: () => VNode }> = [];
+    const openedTabs: string[] = [];
+    let tabDisposed = false;
+    let slotDisposed = false;
+    let effectCleanup: (() => void) | undefined;
+
+    const hostSlots = {
+      register(meta: Record<string, unknown>, comp: () => VNode) {
+        slotRegs.push({ meta, comp });
+        return () => {
+          if (meta.name === "sidebar.right.pane.tab") slotDisposed = true;
+        };
+      },
+      inject(_name: string, fn: () => unknown) {
+        return fn();
+      },
+    };
+    rc2Apply({
+      slots: hostSlots,
+      inject(deps: string[], cb: (scoped: Record<string, unknown>) => unknown) {
+        if (deps.includes("sidebarRight") && deps.includes("sidebarRightTabs")) {
+          cb({
+            slots: hostSlots,
+            sidebarRight: { openTab: (kind: string) => openedTabs.push(kind) },
+            sidebarRightTabs: {
+              register(def: Record<string, unknown>) {
+                tabRegs.push(def);
+                return () => { tabDisposed = true; };
+              },
+            },
+            effect(fn: () => () => void) {
+              effectCleanup = fn();
+            },
+          });
+        }
+      },
+    });
+
+    expect(tabRegs).toHaveLength(1);
+    expect(tabRegs[0]).toMatchObject({
+      id: "dsh-workbench-v2.dock",
+      kind: "dsh-workbench-v2",
+      keepMounted: true,
+      multiple: false,
+    });
+    expect((tabRegs[0].title as () => string)()).toBe("外骨骼工作台");
+    const sidebarSlot = slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab");
+    expect(sidebarSlot?.meta.key).toBe("dsh-workbench-v2.dock");
+
+    const rc2Internals = rc2Mod.__internals as unknown as Internals & {
+      WB_NATIVE_SIDEBAR: { available: boolean; mounted: boolean; open: (id?: string) => boolean };
+      Overlay: () => VNode;
+    };
+    expect(rc2Internals.WB_NATIVE_SIDEBAR.available).toBe(true);
+
+    // Clicking a drawer tile opens the native right sidebar tab instead of spawning a floating dock window
+    rc2Internals.store.set({
+      drawerOpen: true,
+      cuaGuard: { mode: "polite", quietMs: 15000, lastHumanAt: 0, lastOp: null, pausedByHuman: false },
+    });
+    const drawerOverlay = rc2Internals.Overlay();
+    const bpTile = find(drawerOverlay, (n) => n.props?.["data-dsh-tile"] === "blueprint");
+    expect(bpTile).toBeDefined();
+    (bpTile!.props!.onClick as () => void)();
+    expect(openedTabs).toEqual(["dsh-workbench-v2"]);
+    expect((rc2Internals.store.get() as Record<string, unknown>).nativeSidebarPanelId).toBe("blueprint");
+
+    // Mount the native sidebar body -> sets mounted=true, renders tab strip + CUA pill + panel body
+    const sidebarTree = sidebarSlot!.comp();
+    expect(rc2Internals.WB_NATIVE_SIDEBAR.mounted).toBe(true);
+    expect(sidebarTree.props?.["data-dsh-native-sidebar"]).toBe("true");
+    expect(sidebarTree.props?.["data-dsh-panel-id"]).toBe("blueprint");
+    expect(find(sidebarTree, (n) => n.props?.["data-native-sidebar-tab"] === "task-board")).toBeDefined();
+    expect(find(sidebarTree, (n) => n.props?.["data-native-sidebar-tab"] === "workbench.settings")).toBeDefined();
+    const cuaPill = find(sidebarTree, (n) => n.props?.["data-dsh-cua-guard-pill"] === "polite");
+    expect(cuaPill).toBeDefined();
+    expect(textOf(cuaPill)).toContain("桌面自动操作");
+    expect(textOf(cuaPill)).not.toMatch(/\bCUA\b/i);
+    expect(textOf(sidebarTree)).toContain("问 AI");
+    (cuaPill!.props!.onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(postedUrls.some((p) => p.url.includes("/cua-guard") && p.body?.includes('"paused"'))).toBe(true);
+
+    // While native sidebar is mounted, host-push resets paddingRight and docked floating panels are suppressed
+    rc2Internals.openPanel("task-board", { pinned: true });
+    rc2Internals.applyHostMainPush(rc2Internals.store.get() as unknown as Record<string, unknown>);
+    expect(hostMainEl.style.paddingRight).toBe("");
+    const overlayWhileNative = rc2Internals.Overlay();
+    expect(find(overlayWhileNative, (n) => n.props?.["data-dsh-panel-id"] === "task-board")).toBeUndefined();
+
+    // Unmount sidebar tab and dispose registration cleanly
+    for (const c of rc2React.cleanups) c();
+    expect(rc2Internals.WB_NATIVE_SIDEBAR.mounted).toBe(false);
+    effectCleanup?.();
+    expect(rc2Internals.WB_NATIVE_SIDEBAR.available).toBe(false);
+    expect(tabDisposed).toBe(true);
+    expect(slotDisposed).toBe(true);
+  });
+
+  it("renders Batch 3 multimodal preview gallery/markdown/table, ticket batch checkpoints, plain pulse telemetry, and zero-jargon UX", async () => {
+    const loaded = loadOverlay({
+      fetchImpl: (url) => {
+        if (url.includes("versionId=md-v1") && url.includes("meta=1")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ ok: true, kind: "markdown", text: "# 标题\n\n- 要点一\n", truncated: false }),
+          });
+        }
+        if (url.includes("versionId=tbl-v1") && url.includes("meta=1")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ ok: true, kind: "table", columns: ["项目", "结果"], rows: [["实验A", "通过"]], totalRows: 1, truncated: false }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ mounts: [] }) });
+      },
+    });
+    const mod = loaded.registration.factory(() => ({
+      createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children }),
+      useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+      useEffect: () => {},
+    }));
+    const internals = mod.__internals as unknown as Record<string, any>;
+
+    // 1. Images gallery preview + next page + plain action buttons
+    internals.store.set({
+      previews: {
+        currentVersionId: "img-v1",
+        approvedVersionId: null,
+        versions: [
+          {
+            versionId: "img-v1",
+            filePath: ".workbench/preview/slides",
+            label: "讲义逐页图",
+            kind: "images",
+            items: [
+              { path: ".workbench/preview/slides/page-1.png", label: "第1页" },
+              { path: ".workbench/preview/slides/page-2.png", label: "第2页" },
+            ],
+            registeredAt: "2026-01-01T00:00:00Z",
+          },
+          { versionId: "md-v1", filePath: ".workbench/preview/note.md", label: "摘要文稿", kind: "markdown", registeredAt: "2026-01-01T00:00:00Z" },
+          { versionId: "tbl-v1", filePath: ".workbench/preview/data.csv", label: "数据表", kind: "table", registeredAt: "2026-01-01T00:00:00Z" },
+        ],
+      },
+      selectedPreviewId: "img-v1",
+    });
+    internals.openPanel("prototype-preview", { pinned: true });
+    let overlay = internals.Overlay();
+    const pvText1 = textOf(overlay);
+    expect(pvText1).toContain("👍 满意定稿");
+    expect(pvText1).toContain("✏️ 提修改意见");
+    expect(pvText1).toContain("回到主控");
+    expect(pvText1).toContain("第 1 / 2 页");
+    const nextBtn = find(overlay, (n) => n.props?.["data-gallery-next"] === "true");
+    expect(nextBtn).toBeDefined();
+    (nextBtn!.props!.onClick as () => void)();
+    overlay = internals.Overlay();
+    expect(textOf(overlay)).toContain("第 2 / 2 页");
+
+    // 2. Markdown & Table previews via ?meta=1 without dangerouslySetInnerHTML
+    internals.store.set({ selectedPreviewId: "md-v1" });
+    internals.Overlay();
+    await new Promise((res) => setTimeout(res, 10));
+    overlay = internals.Overlay();
+    expect(textOf(overlay)).toContain("要点一");
+
+    internals.store.set({ selectedPreviewId: "tbl-v1" });
+    internals.Overlay();
+    await new Promise((res) => setTimeout(res, 10));
+    overlay = internals.Overlay();
+    expect(textOf(overlay)).toContain("实验A");
+
+    // 3. Ticket mini-window batch checkpoints + live pulse telemetry
+    internals.store.set({
+      sessionActivity: {
+        "w-stream": { sessionId: "w-stream", roleId: "worker.dev", ticketId: "T-0009", turnState: "running", pulseSource: "stream", silentMs: 500, lastPulseAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+        "w-quiet": { sessionId: "w-quiet", roleId: "worker.dev", ticketId: "T-0010", turnState: "running", pulseSource: "tool", silentMs: 195_000, lastPulseAt: new Date(Date.now() - 195_000).toISOString(), updatedAt: new Date().toISOString() },
+      },
+      miniTicket: {
+        ticketId: "T-0009",
+        tab: "feed",
+        loading: false,
+        data: {
+          column: "in-progress",
+          meta: {
+            ticketId: "T-0009",
+            roleId: "worker.dev",
+            workerSessionId: "w-stream",
+            batches: [
+              { id: "B1", label: "整理第1批章节", status: "done", artifactPath: "out/ch1.md" },
+              { id: "B2", label: "整理第2批章节", status: "pending" },
+            ],
+          },
+          liveFeed: [],
+          timeline: [],
+        },
+      },
+    });
+    const miniTree = internals.Overlay();
+    const miniText = textOf(miniTree);
+    expect(miniText).toContain("分批存档进度：已完成 1 / 2 批");
+    expect(miniText).toContain("ch1.md");
+    expect(miniText).toContain("正在思考/输出 · 刚有进展");
+
+    internals.store.set({
+      miniTicket: {
+        ticketId: "T-0010",
+        tab: "feed",
+        loading: false,
+        data: { column: "in-progress", meta: { ticketId: "T-0010", roleId: "worker.dev", workerSessionId: "w-quiet" }, liveFeed: [], timeline: [] },
+      },
+    });
+    expect(textOf(internals.Overlay())).toContain("已安静 3 分钟，如疑似卡住可点重拉");
+
+    // 4. Plain-language library panel & ask-AI hint
+    internals.store.set({
+      catalog: [{ id: "knowledge-vault", title: "我的资料库", group: "core", icon: "📚" }],
+    });
+    internals.openPanel("knowledge-vault", { pinned: true });
+    const vaultText = textOf(internals.Overlay());
+    expect(vaultText).toContain("📚 我的资料库");
+    expect(vaultText).toContain("问 AI");
+    expect(vaultText).not.toMatch(/\b(CUA|MCP|mountId|vault|streamBytes|jobId)\b/i);
   });
 });

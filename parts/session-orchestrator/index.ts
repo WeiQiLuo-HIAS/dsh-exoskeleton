@@ -9,12 +9,14 @@ import { asSessionRuntime, installRuntimeDrivers } from "./driver.ts";
 import { createDialogueRouteHandler } from "./dialogue-route.ts";
 import { SessionOrchestrator } from "./engine.ts";
 import { createJumpCoordinatorHandler } from "./jump-coordinator.ts";
+import { createLivenessWatch } from "./liveness-watch.ts";
 import { OffPeakGate } from "./offpeak-gate.ts";
 import { resolveRoleInheritance } from "./roles.ts";
 import { createRecycleRouteHandler } from "./slot-recycle.ts";
 import { normalizeModel } from "./state.ts";
 import type { SessionOrchestratorOptions } from "./types.ts";
 
+export * from "./coordinator-ops.ts";
 export * from "./coordinator-wake.ts";
 export * from "./dialogue-router.ts";
 export * from "./dialogue-route.ts";
@@ -22,6 +24,7 @@ export * from "./driver.ts";
 export * from "./engine.ts";
 export * from "./host-bind.ts";
 export * from "./jump-coordinator.ts";
+export * from "./liveness-watch.ts";
 export * from "./offpeak-live.ts";
 export * from "./offpeak-eval.ts";
 export * from "./offpeak-gate.ts";
@@ -137,6 +140,7 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     createDialogueRouteHandler({
       timeline: chassis.timeline,
       emit: (event, payload) => chassis.emit(event, payload),
+      deliver: (payload) => engine.deliverDialogue(payload),
     }),
     { kind: "exact" },
   );
@@ -146,14 +150,17 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
   chassis.registerTool({
     name: "wb_orchestrator",
     description:
-      "会话编排控制工具：支持单槽原地热替换（recycle，保留隔离工作树与未提交改动并换新会话续跑）与查看编排快照（status）。",
+      "会话编排控制工具：支持单槽原地热替换（recycle）、子会话审批拦截分诊（triage_approval：reject 拦截并指导安全方案，或 escalate 升级请人类确认；主控无权代人类批准）与查看编排快照（status）。",
     roles: ["coordinator"],
     parameters: {
-      action: { type: "string", description: "操作类型：recycle | status", required: true },
+      action: { type: "string", description: "操作类型：recycle | triage_approval | status", required: true },
       ticketId: { type: "string", description: "目标工单 ID（recycle 时定位对应槽位会话）。" },
       sessionId: { type: "string", description: "目标会话 ID（recycle 时直接指定被替换会话）。" },
       roleId: { type: "string", description: "目标角色 ID（recycle 时按角色查找活跃会话，禁止指定 coordinator）。" },
-      reason: { type: "string", description: "热替换原因或断点交接备注（recycle 时写入新会话首条续跑提示）。" },
+      approvalId: { type: "string", description: "子会话待分诊审批 ID（triage_approval 时必填）。" },
+      decision: { type: "string", description: "分诊决定：reject（拦截并指导安全替代方案）| escalate（升级找人类本人确认）；严禁 approve。" },
+      guidance: { type: "string", description: "给被拦截子会话的安全替代指导（triage_approval reject 时推荐提供）。" },
+      reason: { type: "string", description: "热替换原因或升级给人类审批的说明。" },
     },
     async execute(args) {
       const action = strParam(args.action) ?? "status";
@@ -162,6 +169,14 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
           ticketId: strParam(args.ticketId),
           sessionId: strParam(args.sessionId),
           roleId: strParam(args.roleId),
+          reason: strParam(args.reason),
+        });
+      }
+      if (action === "triage_approval") {
+        return engine.triageChildApproval({
+          approvalId: strParam(args.approvalId),
+          decision: strParam(args.decision),
+          guidance: strParam(args.guidance),
           reason: strParam(args.reason),
         });
       }
@@ -192,17 +207,35 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     },
   });
 
+  const silentStallMs = typeof env.config.silentStallMs === "number" && env.config.silentStallMs > 0
+    ? env.config.silentStallMs
+    : undefined;
+  const liveness = createLivenessWatch({
+    chassis,
+    engine,
+    coordinatorRoleId: typeof env.config.coordinatorRoleId === "string" && env.config.coordinatorRoleId.trim()
+      ? env.config.coordinatorRoleId.trim()
+      : "coordinator",
+    silentStallMs,
+  });
+
   const offs = [
     chassis.on("ticket.dispatched", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
     chassis.on("ticket.released", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
-    chassis.on("ticket.started", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketStarted(payload).catch(() => {}); }),
-    chassis.on("ticket.submitted", (p) => { engine.resetDialogueForTicket(p); void engine.sync().catch(() => {}); }),
-    chassis.on("ticket.completed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketCompleted(payload).catch(() => {}); }),
-    chassis.on("ticket.reworked", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleRework(payload).catch(() => {}); }),
-    chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).catch(() => {}); }),
+    chassis.on("ticket.started", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketStarted(payload).then(() => liveness.schedule()).catch(() => {}); }),
+    chassis.on("ticket.submitted", (p) => { engine.resetDialogueForTicket(p); liveness.schedule(); void engine.sync().catch(() => {}); }),
+    chassis.on("ticket.completed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleTicketCompleted(payload).then(() => liveness.schedule()).catch(() => {}); }),
+    chassis.on("ticket.reworked", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleRework(payload).then(() => liveness.schedule()).catch(() => {}); }),
+    chassis.on("worktree.merged", (payload) => { void engine.handleWorktreeMerged(payload).then(() => liveness.schedule()).catch(() => {}); }),
     chassis.on("worktree.conflict", (payload) => { void engine.handleWorktreeConflict(payload).catch(() => {}); }),
-    chassis.on("qa.reviewed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleQaReviewed(payload).catch(() => {}); }),
-    chassis.on("question.resolved", (payload) => { void engine.handleQuestionResolved(payload).catch(() => {}); }),
+    chassis.on("qa.reviewed", (payload) => { engine.resetDialogueForTicket(payload); void engine.handleQaReviewed(payload).then(() => liveness.schedule()).catch(() => {}); }),
+    chassis.on("question.opened", () => { liveness.schedule(); }),
+    chassis.on("question.resolved", (payload) => { liveness.schedule(); void engine.handleQuestionResolved(payload).catch(() => {}); }),
+    chassis.on("worker.spawned", () => { liveness.schedule(); }),
+    chassis.on("session.spawned", () => { liveness.schedule(); }),
+    chassis.on("session.activity", () => { liveness.schedule(); }),
+    chassis.on("session.pulse", () => { liveness.schedule(); }),
+    chassis.on("child.approval_triage", (payload) => { void engine.handleChildApprovalTriage(payload).catch(() => {}); }),
     chassis.on("agent.sync", (payload) => { void engine.handleAgentSync(payload).catch(() => {}); }),
     chassis.on("remote.updated", (payload) => {
       const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
@@ -226,6 +259,7 @@ const mount = (chassis: WorkbenchChassis, env: PartEnv): void => {
     "abort",
     () => {
       for (const off of offs) off();
+      liveness.dispose();
       gate.dispose();
       engine.dispose();
       const carrier = chassis as unknown as Carrier;

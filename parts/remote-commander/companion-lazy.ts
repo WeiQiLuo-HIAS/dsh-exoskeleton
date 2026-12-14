@@ -1,7 +1,10 @@
 /** Zero-click lazy companion drop-in activation and /remote/mobile/* prefix delegation. */
 import { join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
-import { checkRemoteAccess, readJsonBody, sendJson, type ReqLike, type ResLike, type RouterDeps } from "./auth.ts";
+import {
+  checkRemoteAccess, hasProxyHop, isPrivateOrLoopbackPeer, readJsonBody, sendJson,
+  type ReqLike, type ResLike, type RouterDeps,
+} from "./auth.ts";
 import { seedRemoteAdapterExample, syncOfficialCompanionIfNeeded } from "./guide.ts";
 
 const DROPIN_SYMBOL = Symbol.for("dsh-workbench-v2.dropin-parts");
@@ -92,8 +95,19 @@ export function registerLazyMobilePrefix(deps: RouterDeps): void {
         res.end?.();
         return;
       }
-      const gate = checkRemoteAccess(req, deps.store);
-      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+      const isPrivatePairRoute = tail === "/remote/mobile/pair/request"
+        || tail === "/remote/mobile/pair/status"
+        || tail === "/remote/mobile/pair/code";
+      if (isPrivatePairRoute) {
+        const peer = req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "";
+        if (hasProxyHop(req) || !isPrivateOrLoopbackPeer(peer)) {
+          sendJson(res, 403, { ok: false, error: "仅允许同一局域网、手机热点或本机回环发起配对请求。" });
+          return;
+        }
+      } else {
+        const gate = checkRemoteAccess(req, deps.store);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.message }); return; }
+      }
       const mountRes = await ensureCompanionMounted(deps);
       const mounted = findExact();
       if (mounted) { await mounted.handler(ctx); return; }

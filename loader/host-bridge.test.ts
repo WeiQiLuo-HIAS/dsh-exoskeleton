@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMobileApprovalRequest, listPendingMobileApprovals, resolveMobileApproval } from "../core/remote-approval.ts";
+import {
+  createMobileApprovalRequest,
+  escalateMobileApproval,
+  listPendingMobileApprovals,
+  resolveMobileApproval,
+} from "../core/remote-approval.ts";
 import { mountWebServerBridge } from "../parts/overlay-drawer/bridge.ts";
 import { apply, createBootloader } from "./index.js";
 import { cursorAnchorFor, cursorEventFor, cursorIntentFor } from "./host-bridge.js";
@@ -1092,10 +1097,12 @@ describe("toDshParameters manifest contract", () => {
       await loader.start();
       const events = (globalThis as Record<string, unknown>).__wbTestBridgeEvents as Array<Record<string, unknown>>;
 
-      // 1. start activity happens BEFORE checkToolCall, and deny immediately records end(ok:false)
-      await expect(
-        handlers.get("tools/pre-execute")!({ agent: { session: { id: "w-apr" } }, tool: { name: "blocked_tool" }, args: {} }, () => "ok"),
-      ).rejects.toThrow("denied by guard");
+      // 1. start activity happens BEFORE checkToolCall, and deny returns standard { kind: "deny", reason } + records end(ok:false)
+      const denyRes = await handlers.get("tools/pre-execute")!(
+        { agent: { session: { id: "w-apr" } }, tool: { name: "blocked_tool" }, args: {} },
+        () => ({ kind: "allow" }),
+      );
+      expect(denyRes).toEqual({ kind: "deny", reason: "denied by guard" });
       const startIdx = events.findIndex((e) => e.kind === "act:start");
       const checkIdx = events.findIndex((e) => e.kind === "checkToolCall");
       const endIdx = events.findIndex((e) => e.kind === "act:end");
@@ -1328,6 +1335,309 @@ describe("toDshParameters manifest contract", () => {
       expect(existsSync(epFile)).toBe(false);
     } finally {
       delete (globalThis as Record<string, unknown>).__wbTestOrder;
+      await loader.stop();
+    }
+  });
+
+  it("triages background QA/worker approvals to live coordinator first, forbids AI approval, and escalates to human on demand or timeout", async () => {
+    const distDir = makeTemp();
+    const wsDir = makeTemp();
+    const homeDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    const triageEvents: Array<Record<string, unknown>> = [];
+    (globalThis as Record<string, unknown>).__wbTestTriageEvents = triageEvents;
+
+    writeFileSync(
+      join(distDir, "releases", "k-triage.mjs"),
+      `export async function bootKernel() {
+        const listeners = new Map();
+        const chassis = {
+          getTools: () => [{ name: "wb_ticket", roles: ["coordinator", "worker", "qa"], parameters: {} }],
+          getRoles: () => [],
+          timeline: { append: (ev) => { globalThis.__wbTestTriageEvents.push({ kind: "timeline", ...ev }); return { id: "t1", seq: 1, ...ev }; } },
+          on: (ev, fn) => {
+            if (!listeners.has(ev)) listeners.set(ev, new Set());
+            listeners.get(ev).add(fn);
+            return () => listeners.get(ev)?.delete(fn);
+          },
+          emit: (ev, p) => {
+            globalThis.__wbTestTriageEvents.push({ kind: "emit", ev, p });
+            for (const fn of listeners.get(ev) || []) fn(p);
+          },
+        };
+        return {
+          getChassis: () => chassis,
+          listParts: () => [],
+          resolveRoleForSession: (sid) => sid === "qa-1" ? { id: "qa.blackbox", name: "黑盒QA", category: "qa" } : undefined,
+          getOrchestrator: () => ({ snapshot: () => ({ hostAttached: true, hostSessionId: "coord-live-1", sessions: { "qa-1": { activeTicketId: "T-0055" } } }) }),
+          async handleTool(name, args) {
+            globalThis.__wbTestTriageEvents.push({ kind: "tool:" + name, args });
+            if (name === "wb_ticket" && args.action === "open_question") return { questionId: "Q-esc-1" };
+            return { ok: true };
+          },
+          async dispose() {},
+        };
+      }\n`,
+    );
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/k-triage.mjs", prev: null }));
+
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+    const loader = apply(
+      {
+        on: (ev: string, fn: (...args: unknown[]) => Promise<unknown>) => { handlers.set(ev, fn); },
+        root: { get: (name: string) => (name === "tools" ? { register: () => {} } : null) },
+      },
+      {
+        distDir,
+        homeDir,
+        workspaceDir: wsDir,
+        configPath: join(homeDir, "config.json"),
+        defineTool: (d: unknown) => d,
+        coordinatorTriageTimeoutMs: 60_000,
+      },
+    );
+
+    try {
+      await loader.start();
+
+      // 1. QA triggers approval while live coordinator exists -> enters coordinator triage WITHOUT opening human question yet
+      const p1 = handlers.get("approval/request")!(
+        { agent: { session: { id: "qa-1" } }, toolName: "pwsh", reason: "taskkill /IM chrome.exe" },
+        () => "next",
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(triageEvents.some((e) => e.kind === "emit" && e.ev === "child.approval_triage")).toBe(true);
+      expect(triageEvents.some((e) => e.kind === "tool:wb_ticket" && (e.args as Record<string, unknown>)?.action === "open_question")).toBe(false);
+      expect(listPendingMobileApprovals(wsDir)).toHaveLength(0);
+      const inTriage = listPendingMobileApprovals(wsDir, { includeCoordinatorTriage: true });
+      expect(inTriage).toHaveLength(1);
+
+      // Coordinator cannot approve on behalf of human
+      const deniedApprove = resolveMobileApproval(inTriage[0].approvalId, "approved", { actor: "coordinator" });
+      expect(deniedApprove.ok).toBe(false);
+
+      // Coordinator rejects -> resolves cleanly without ever bothering human
+      const coordReject = resolveMobileApproval(inTriage[0].approvalId, "rejected", { actor: "coordinator" });
+      expect(coordReject.ok).toBe(true);
+      expect(await p1).toBe("rejected");
+      expect(triageEvents.some((e) => e.kind === "tool:wb_ticket" && (e.args as Record<string, unknown>)?.action === "open_question")).toBe(false);
+
+      // 2. Second request escalated by coordinator -> opens human question + surfaces in human pending list
+      const p2 = handlers.get("approval/request")!(
+        { agent: { session: { id: "qa-1" } }, toolName: "pwsh", reason: "Stop-Process -Id 9999" },
+        () => "next",
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      const inTriage2 = listPendingMobileApprovals(wsDir, { includeCoordinatorTriage: true });
+      expect(inTriage2).toHaveLength(1);
+      const esc = escalateMobileApproval(inTriage2[0].approvalId, "确实需要机主放行");
+      expect(esc).toMatchObject({ ok: true, triageStage: "human" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(triageEvents.some((e) => e.kind === "tool:wb_ticket" && (e.args as Record<string, unknown>)?.action === "open_question")).toBe(true);
+      expect(listPendingMobileApprovals(wsDir)).toHaveLength(1);
+      resolveMobileApproval(inTriage2[0].approvalId, "approved", { actor: "human" });
+      expect(await p2).toBe("allowed-once");
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbTestTriageEvents;
+      await loader.stop();
+    }
+  });
+
+  it("adapts cleanly to DSH 0.3.0-rc.2: Symbol.for(cordis.root) strict proxy, modelController.catalog(), mandatory AbortSignal, session.readEvents(), resolveByPath(), and reasoningEffort guard", async () => {
+    const distDir = makeTemp();
+    const homeDir = makeTemp();
+    const wsDir = makeTemp();
+    mkdirSync(join(distDir, "releases"), { recursive: true });
+    writeFileSync(join(distDir, "active.json"), JSON.stringify({ current: "releases/v-rc2.mjs" }));
+    writeFileSync(
+      join(distDir, "releases", "v-rc2.mjs"),
+      `export async function bootKernel(opts) {
+        globalThis.__wbRc2Opts = opts;
+        const routes = [];
+        return {
+          workspaceDir: opts.workspaceDir,
+          getState: () => ({ workspaceDir: opts.workspaceDir, panels: [], parts: [] }),
+          listParts: () => [],
+          getRoutes: () => [],
+          getLlmAdapters: () => [],
+          getChassis: () => ({ getTools: () => [], getRoles: () => [], on: () => () => {}, registerRuntime: () => {} }),
+          resolveRoleForSession: () => undefined,
+          attachWebServer: (ws, handlers) => {
+            globalThis.__wbRc2Handlers = handlers;
+            ws.register({ kind: "exact", path: "/api/workbench-v2/config", auth: "anonymous", handler: () => {} });
+            return { dispose: () => {} };
+          },
+          dispose: async () => {},
+        };
+      }\n`,
+    );
+
+    const observedSignals: Array<{ fn: string; isSignal: boolean }> = [];
+    const selectModelCalls: Array<Record<string, unknown>> = [];
+    const resolveByPathCalls: string[] = [];
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+
+    const sc = {
+      create: async (req: Record<string, unknown>) => ({ sessionId: req.workspaceId ? "sess-ws-rc2" : "sess-cwd-rc2" }),
+      rename: async () => ({ ok: true }),
+      selectModel: async (req: Record<string, unknown>) => {
+        selectModelCalls.push(req);
+        if (req.reasoningEffort && req.provider === "external-agy") {
+          throw new Error('provider "external-agy" model "gemini-3" does not support reasoning effort "high"');
+        }
+        return { selected: req };
+      },
+      wait: async (_req: Record<string, unknown>, sig: unknown) => {
+        observedSignals.push({ fn: "wait", isSignal: sig instanceof AbortSignal });
+        if (!(sig instanceof AbortSignal)) throw new TypeError("wait requires AbortSignal");
+        return {
+          reason: "idle",
+          state: { cursor: 5 },
+          output: { records: [{ seq: 5, type: "assistant/message", data: { message: { role: "assistant", content: "ok-rc2" } } }] },
+        };
+      },
+      events: async (_req: Record<string, unknown>, sig: unknown) => {
+        observedSignals.push({ fn: "events", isSignal: sig instanceof AbortSignal });
+        if (!(sig instanceof AbortSignal)) throw new TypeError("events requires AbortSignal");
+        return { records: [] };
+      },
+      state: async (_req: Record<string, unknown>, sig: unknown) => {
+        observedSignals.push({ fn: "state", isSignal: sig instanceof AbortSignal });
+        if (!(sig instanceof AbortSignal)) throw new TypeError("state requires AbortSignal");
+        return { cursor: 5, active: true, running: false, queue: [] };
+      },
+    };
+
+    const services: Record<string, unknown> = {
+      tools: {
+        register: () => () => {},
+        getAll: () => [{ name: "read" }, { name: "apply_patch" }, { name: "run_code" }],
+        restrict: () => () => {},
+      },
+      sessionController: sc,
+      modelController: {
+        catalog: async () => ({
+          default: { provider: "deepseek", model: "deepseek-chat" },
+          routableProviders: ["deepseek"],
+          groups: [{ id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }] }],
+          failures: [{ id: "broken-provider", name: "Broken", message: "no key" }],
+        }),
+      },
+      llm: {
+        registerAdapter: () => () => {},
+        listProviders: () => [
+          { id: "deepseek", name: "DeepSeek" },
+          { id: "broken-provider", name: "Broken" },
+        ],
+        listModels: async (pid: string) => (pid === "deepseek" ? [{ id: "deepseek-chat", name: "DeepSeek Chat" }] : [{ id: "dead", name: "Dead" }]),
+        resolveModelInfo: async (pid: string) =>
+          pid === "external-agy" ? { id: "gemini-3" } : { id: "deepseek-chat", reasoning: { efforts: [{ id: "high" }] } },
+      },
+      workspaceRegistry: {
+        resolveByPath: async (cwd: string) => {
+          resolveByPathCalls.push(cwd);
+          return { id: "ws-rc2-1", path: cwd, sessionIds: [], attachSession: async () => {} };
+        },
+      },
+      sessions: {
+        get: async () => ({
+          readEvents: async () => [
+            {
+              type: "user/message",
+              timestamp: "2026-12-14T10:00:00.000Z",
+              data: { message: { role: "user", source: { kind: "human" }, content: [{ type: "text", text: "请把按钮调大一点" }] } },
+            },
+            {
+              type: "user/message",
+              timestamp: "2026-12-14T10:01:00.000Z",
+              data: { message: { role: "user", source: { kind: "time-context" }, content: [{ type: "text", text: "ignore me" }] } },
+            },
+          ],
+        }),
+      },
+    };
+
+    const rootTarget = {
+      get: (name: string) => services[name] ?? null,
+    };
+    const cordisRootSym = Symbol.for("cordis.root");
+    // Strict Cordis 0.3.0-rc.2 proxy: accessing string "root" throws immediately!
+    const strictCtx = new Proxy(
+      {
+        [cordisRootSym]: rootTarget,
+        get: (name: string) => services[name] ?? null,
+        on: (ev: string, fn: (...args: unknown[]) => unknown) => { handlers.set(ev, fn); },
+        inject: (deps: string[], fn: (scoped: Record<string, unknown>) => void) => {
+          const scoped: Record<string, unknown> = {};
+          for (const d of deps) {
+            if (d === "webServer") scoped.webServer = { register: () => () => {}, getOrigin: () => "http://127.0.0.1:4321" };
+            else scoped[d] = services[d];
+          }
+          fn(scoped);
+        },
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop === "root") throw new Error('cannot get property "root" without inject');
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+
+    const loader = apply(strictCtx, {
+      distDir,
+      homeDir,
+      workspaceDir: wsDir,
+      configPath: join(homeDir, "config.json"),
+      defineTool: (d: unknown) => d,
+    });
+
+    try {
+      await loader.start();
+      const opts = (globalThis as Record<string, unknown>).__wbRc2Opts as {
+        sessionRuntime: {
+          spawn: (o: Record<string, unknown>) => Promise<{ sessionId: string }>;
+          getState: (sid: string) => Promise<unknown>;
+          waitForReply: (sid: string, o?: Record<string, unknown>) => Promise<{ reply: string }>;
+        };
+        readHumanMessages: (sid: string, sinceIso?: string) => Promise<Array<{ text: string }>>;
+      };
+      const webHandlers = (globalThis as Record<string, unknown>).__wbRc2Handlers as {
+        getConfig: () => Promise<Record<string, unknown>>;
+      };
+
+      // 1. modelController.catalog() filters out broken-provider + reports runtime roleConfinementProbe
+      const cfg = await webHandlers.getConfig();
+      expect((cfg.availableModelGroups as Array<{ provider: string }>).map((g) => g.provider)).toEqual(["deepseek"]);
+      expect(cfg.roleConfinementReady).toBe(true);
+      expect(cfg.roleConfinementProbe).toMatchObject({ ok: true, restrictReady: true, listApi: "getAll", knownToolsCount: 3 });
+
+      // 2. workspaceRegistry.resolveByPath() async resolution + selectModel omits unsupported reasoningEffort
+      const spawned = await opts.sessionRuntime.spawn({
+        roleId: "coordinator",
+        cwd: wsDir,
+        model: { provider: "external-agy", model: "gemini-3", reasoningEffort: "high" },
+      });
+      expect(spawned.sessionId).toBe("sess-ws-rc2");
+      expect(resolveByPathCalls).toEqual([wsDir]);
+      expect(selectModelCalls).toEqual([{ sessionId: "sess-ws-rc2", provider: "external-agy", model: "gemini-3" }]);
+
+      // 3. sc.wait / sc.events / sc.state always receive a valid AbortSignal even when opts.signal is omitted
+      await opts.sessionRuntime.getState("sess-ws-rc2");
+      const waited = await opts.sessionRuntime.waitForReply("sess-ws-rc2", { afterSeq: 0, timeoutMs: 5000 });
+      expect(waited.reply).toBe("ok-rc2");
+      expect(observedSignals).toEqual([
+        { fn: "state", isSignal: true },
+        { fn: "wait", isSignal: true },
+        { fn: "events", isSignal: true },
+      ]);
+
+      // 4. readRecentHumanMessages uses async session.readEvents() and filters out time-context
+      const msgs = await opts.readHumanMessages("sess-ws-rc2");
+      expect(msgs.map((m) => m.text)).toEqual(["请把按钮调大一点"]);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__wbRc2Opts;
+      delete (globalThis as Record<string, unknown>).__wbRc2Handlers;
       await loader.stop();
     }
   });

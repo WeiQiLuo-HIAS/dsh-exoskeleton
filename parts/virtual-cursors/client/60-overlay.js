@@ -123,6 +123,7 @@ function Overlay() {
   ticketMiniWindow(state),
   typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
   typeof renderPendingApprovalsStrip === "function" ? renderPendingApprovalsStrip(state) : null,
+  typeof renderPendingPairRequestsStrip === "function" ? renderPendingPairRequestsStrip(state) : null,
   h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }

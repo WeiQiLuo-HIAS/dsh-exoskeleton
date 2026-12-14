@@ -90,7 +90,7 @@ function fleetStreamBody(state, panelRect) {
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-fleet-toolbar" },
       h("div", { className: "wb-tabs" },
-        tabBtn("🕸️ 编队星图", isGraph, function () { store.set({ fleetView: "graph" }); }),
+        tabBtn("🕸️ 协作关系图", isGraph, function () { store.set({ fleetView: "graph" }); }),
         tabBtn("⚡ 纯日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
       h("div", { className: "wb-row", style: { gap: 6, alignItems: "center" } },
         typeof offpeakFleetBadge === "function" ? offpeakFleetBadge(state) : null,

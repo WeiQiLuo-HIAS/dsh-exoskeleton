@@ -239,14 +239,20 @@ function formatReload(out) {
 
 function formatStatus(s, showAll = false) {
   const cols = s?.tickets?.columns ?? {};
-  const listCol = (arr) => (Array.isArray(arr) ? arr.map((c) => {
+  const formatTicketItem = (c) => {
     const tags = [
       c.held ? "⏸待开闸" : "",
       Array.isArray(c.unmetDeps) && c.unmetDeps.length ? `⏳等${c.unmetDeps.join(",")}` : "",
       c.reworkCount ? `返工×${c.reworkCount}` : "",
     ].filter(Boolean).join("/");
     return `${c.ticketId}(${c.title || c.nodeId || "quick"}${tags ? `:${tags}` : ""})`;
-  }).join(", ") || "无" : "无");
+  };
+  const listCol = (arr) => (Array.isArray(arr) ? arr.map(formatTicketItem).join(", ") || "无" : "无");
+  const formatDoneBlock = (arr, totalCount, suffix) => {
+    if (!Array.isArray(arr) || arr.length === 0) return `Done (${totalCount}): 无`;
+    const head = `Done (${totalCount}):${suffix ? ` ${suffix}` : ""}`;
+    return [head, ...arr.map((c) => `  - ${formatTicketItem(c)}`)].join("\n");
+  };
 
   const sessions = s?.sessions && typeof s.sessions === "object" ? s.sessions : {};
   const activity = s?.sessionActivity && typeof s.sessionActivity === "object" ? s.sessionActivity : {};
@@ -279,7 +285,7 @@ function formatStatus(s, showAll = false) {
     `Backlog (${backlogArr.length}): ${listCol(backlogArr)}`,
     `InProgress (${inProgArr.length}): ${listCol(inProgArr)}`,
     `InReview (${inRevArr.length}): ${listCol(inRevArr)}`,
-    `Done (${doneArr.length}): ${listCol(shownDone)}${doneSuffix}`,
+    formatDoneBlock(shownDone, doneArr.length, doneSuffix),
   ];
   const qs = Array.isArray(s.questions) ? s.questions : [];
   if (qs.length > 0) {

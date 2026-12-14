@@ -6,7 +6,7 @@ var ROLE_SPECS = [
   { id: "qa.blackbox", label: "黑盒 QA 验收代理" },
 ];
 var MODEL_GUIDE_PROMPT =
-  "请按 DSH 外骨骼工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已装好的 ACP CLI（如支持 acp/--stdio 的命令）和外部模型 API Key 环境变量（只报变量名和可用渠道，绝不读取或打印密钥明文）；经我确认后接入 externalRouters 并刷新外骨骼工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
+  "请按 DSH 外骨骼工作台《装机模型引导》（调 wb_bridge(action=\"manual\") 查看最新步骤）帮我检测本机已登录、免 API Key 的订阅制 ACP CLI（如 agy、claude-agent-acp、codex-acp、gemini --acp 等支持 acp/--stdio 的本地命令）；API Key 或兼容网关模型我会直接在 DSH 原生「设置 → 模型」里配置。经我确认后请把本地 ACP CLI 写入 externalRouters 并刷新工作台模型列表，再帮我从下拉选项里推荐主控与开发/科研/黑盒 QA 的分工配置。";
 
 function roleModelSpecs(state) {
   var roles = Array.isArray(state.roles) ? state.roles : [];
@@ -201,7 +201,7 @@ function controlsBody(state, expandedByDefault) {
       h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center" } },
         h("h4", { className: "wb-card-title", style: { margin: 0 } }, "角色模型分工（全下拉勾选，失效自动回退默认模型）"),
         h("button", { type: "button", className: "wb-btn", "data-copy-model-guide": "true", onClick: copyModelGuidePrompt }, "📋 复制 AI 检索引导词")),
-      h("p", { className: "wb-muted", style: { margin: "2px 0 6px" } }, "选项自动同步本机已启用的 DSH 渠道与 ACP 模型；想接入新渠道时点右上角引导词发给 AI 自动扫出即可，不必手敲模型代号。"),
+      h("p", { className: "wb-muted", style: { margin: "2px 0 6px" } }, "选项自动同步 DSH 原生「设置 → 模型」渠道（API Key / 兼容网关请直接在原生模型页配置）以及本机免 API Key 的订阅制 ACP CLI；想接新 ACP CLI 时点右上角引导词发给 AI 自动扫出即可。"),
       h("div", { className: "wb-form-grid" }, roleModelSpecs(state).map(function (r) {
         var groups = Array.isArray(state.availableModelGroups) ? state.availableModelGroups : [];
         var savedEntry = (state.roleModels && state.roleModels[r.id]) || r.defaultModel || null;

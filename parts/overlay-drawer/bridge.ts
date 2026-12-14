@@ -1,7 +1,9 @@
 import type { RegisteredRoute } from "../../core/contracts.ts";
 import {
+  ALL_SSE_EVENTS,
   allowMethod as allow,
   checkLocalBridgeAccess,
+  injectApiPrefixScript,
   isRecord,
   normalizeCursorBody,
   parseBridgeUrl as parseUrl,
@@ -17,12 +19,23 @@ export const API_PREFIX = "/api/workbench-v2";
 type Listener = (event: string, payload: unknown, workspaceKey?: string) => void;
 type Req = any;
 type Res = any;
+type HostEventCtx = {
+  on?: (event: string, listener: (...args: any[]) => unknown) => unknown;
+};
 export type WebServer = {
-  register: (route: { kind: "exact" | "prefix"; path: string; handler: (req: Req, res: Res) => unknown }) => unknown;
+  register: (route: {
+    kind: "exact" | "prefix";
+    path: string;
+    auth?: "anonymous" | "required";
+    handler: (req: Req, res: Res) => unknown;
+  }) => unknown;
   tapIndex?: (transform: (html: string) => string) => unknown;
+  ctx?: HostEventCtx;
 };
 
 export type BridgeDeps = {
+  /** Optional host Cordis context for `webserver/index-inject` (Electron & static worker index injection). */
+  ctx?: HostEventCtx;
   getState: (req?: Req, url?: URL) => unknown | Promise<unknown>;
   handleSurface: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>;
   listParts: (req?: Req, url?: URL) => unknown | Promise<unknown>;
@@ -48,45 +61,7 @@ export type BridgeDeps = {
   extraRoutes?: () => RegisteredRoute[];
 };
 
-const ALL_SSE_EVENTS = [
-  "surface.changed",
-  "surface.cursor",
-  "surface.draft",
-  "agent.cursor",
-  "ticket.draft.field",
-  "agent.sync",
-  "plan.drafted",
-  "blueprint.updated",
-  "preview.updated",
-  "preview.approved",
-  "ticket.dispatched",
-  "ticket.released",
-  "ticket.submitted",
-  "ticket.completed",
-  "ticket.reworked",
-  "ticket.intervene",
-  "question.opened",
-  "question.resolved",
-  "worktree.merged",
-  "worktree.conflict",
-  "qa.reviewed",
-  "session.bound",
-  "session.spawned",
-  "session.failed",
-  "dropin.changed",
-  "bridge.updated",
-  "offpeak.updated",
-  "role.updated",
-  "client.reload",
-  "reload.status", "reload.recovered", "remote.updated", "remote.notify", "mobile.updated", "coordinator.reincarnated", "session.activity",
-];
-
-const apiScript = (html: string): string => {
-  const script = `<script>window.__DSH_WORKBENCH_V2_API__ = "${API_PREFIX}";</script>`;
-  if (html.includes("__DSH_WORKBENCH_V2_API__")) return html;
-  const head = html.search(/<\/head>/i);
-  return head < 0 ? script + html : html.slice(0, head) + script + html.slice(head);
-};
+const apiScript = (html: string): string => injectApiPrefixScript(html, API_PREFIX);
 
 /** Register the JSON + SSE overlay, dynamic part routes, and human control routes on DSH webServer. */
 export function mountWebServerBridge(
@@ -297,7 +272,7 @@ export function mountWebServerBridge(
         await handler(req, res);
       } catch (error) { sendError(res, 400, error); }
     };
-    const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, handler: wrapped });
+    const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, auth: "anonymous", handler: wrapped });
     if (typeof result === "function") disposers.push(result as () => void);
   }
   if (typeof deps.extraRoutes === "function" && !reserved.has("/")) {
@@ -327,8 +302,20 @@ export function mountWebServerBridge(
         await matched.route.handler({ req, res, url });
       } catch (error) { sendError(res, 400, error); }
     };
-    const dynReg = webServer.register({ kind: "prefix", path: `${API_PREFIX}/`, handler: dynamicHandler });
+    const dynReg = webServer.register({ kind: "prefix", path: `${API_PREFIX}/`, auth: "anonymous", handler: dynamicHandler });
     if (typeof dynReg === "function") disposers.push(dynReg as () => void);
+  }
+  const injectCtx = deps.ctx ?? webServer.ctx;
+  if (typeof injectCtx?.on === "function") {
+    const offInject = injectCtx.on("webserver/index-inject", (table: unknown) => {
+      if (
+        Array.isArray(table) &&
+        !table.some((row) => isRecord(row) && row.kind === "global" && row.name === "__DSH_WORKBENCH_V2_API__")
+      ) {
+        table.push({ kind: "global", name: "__DSH_WORKBENCH_V2_API__", value: API_PREFIX });
+      }
+    });
+    if (typeof offInject === "function") disposers.push(offInject as () => void);
   }
   if (typeof webServer.tapIndex === "function") {
     const untap = webServer.tapIndex(apiScript);

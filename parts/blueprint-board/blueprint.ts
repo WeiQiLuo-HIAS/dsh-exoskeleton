@@ -8,6 +8,7 @@ import {
   type TimelineReaderWriter,
 } from "../../core/contracts.ts";
 import { adoptDraftIntoStore, collectClosedDraftIds, discardDraftInTimeline } from "./blueprint-drafts.ts";
+import { preparePreviewRegistration, type PreviewItem, type PreviewKind } from "./preview-gallery.ts";
 
 /**
  * Living sectioned design blueprint (overview, principles, sections, notes).
@@ -38,10 +39,10 @@ export interface Blueprint {
 export interface SetOverviewInput { title?: string; overview?: string; principles?: string[]; previewVersionId?: string; }
 export interface AdoptDraftInput { draftId: string; nodeId?: string; mode?: "merge" | "note" | "new"; title?: string; actor?: string; }
 export interface CommitDraftInput { draftId?: string; node: BlueprintNode; whyChanged: string; actor: string; }
-export interface PreviewVersion { versionId: string; filePath: string; label: string; registeredAt: string; approvedAt?: string; }
+export interface PreviewVersion { versionId: string; filePath: string; label: string; registeredAt: string; approvedAt?: string; kind?: PreviewKind; items?: PreviewItem[]; }
 export interface PreviewState { currentVersionId: string | null; approvedVersionId: string | null; versions: PreviewVersion[]; }
 export type PreviewOp = "register" | "switch" | "approve";
-export interface ManagePreviewInput { op: PreviewOp; versionId: string; filePath?: string; label?: string; }
+export interface ManagePreviewInput { op: PreviewOp; versionId: string; filePath?: string; label?: string; kind?: PreviewKind; items?: Array<string | PreviewItem>; }
 export interface BlueprintStoreOptions { workspaceDir?: string; root?: string; blueprintPath?: string; filePath?: string; }
 
 export const NODE_FIELDS = ["id", "title", "form", "scenario", "capability"] as const;
@@ -303,18 +304,17 @@ export class BlueprintStore {
     const now = new Date().toISOString();
     if (input.op === "register") {
       const rawFile = (input.filePath?.trim() || existing?.filePath || "").trim();
-      if (!rawFile) throw new Error("注册原型预览必须提供有效的 filePath");
-      if (!/^https?:\/\//i.test(rawFile)) {
-        const abs = isAbsolute(rawFile) ? resolve(rawFile) : resolve(this.workspaceDir, rawFile);
-        const rel = relative(this.workspaceDir, abs);
-        if (rel.startsWith("..") || isAbsolute(rel)) throw new Error(`预览文件路径越出工作区边界，无法注册：${rawFile}`);
-        if (!existsSync(abs)) throw new Error(`预览文件不存在，无法注册：${rawFile}`);
-      }
+      const reg = preparePreviewRegistration(this.workspaceDir, rawFile, input.kind, input.items);
       if (existing) {
-        existing.filePath = rawFile;
+        existing.filePath = reg.filePath;
+        existing.kind = reg.kind;
+        if (reg.items) existing.items = reg.items; else delete existing.items;
         if (input.label?.trim()) existing.label = input.label.trim();
       } else {
-        state.versions.push({ versionId, filePath: rawFile, label: input.label?.trim() || versionId, registeredAt: now });
+        state.versions.push({
+          versionId, filePath: reg.filePath, label: input.label?.trim() || versionId,
+          registeredAt: now, kind: reg.kind, ...(reg.items ? { items: reg.items } : {}),
+        });
       }
     } else if (input.op === "switch") {
       if (!existing) throw new Error(`未知的预览版本：${versionId}`);

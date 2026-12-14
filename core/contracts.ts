@@ -37,6 +37,24 @@ export interface ToolGuardContext {
   signal?: AbortSignal;
 }
 
+export interface ToolPreGuardContext {
+  sessionId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  guardCtx?: ToolGuardContext;
+}
+
+export interface ToolPreGuardResult {
+  allow: boolean;
+  rule?: string;
+  mode?: string;
+  reason?: string;
+}
+
+export type ToolPreGuard = (
+  ctx: ToolPreGuardContext,
+) => Promise<ToolPreGuardResult | void> | ToolPreGuardResult | void;
+
 export interface PanelProvider {
   id: string;
   title: string;
@@ -193,6 +211,7 @@ export interface LiveActivityEntry {
 }
 
 export type SessionTurnState = "running" | "idle" | "idle_unsubmitted" | "awaiting_approval";
+export type SessionPulseSource = "stream" | "tool" | "job" | "idle";
 
 export interface PendingApprovalActivity {
   approvalId: string;
@@ -210,6 +229,11 @@ export interface SessionLiveActivity {
   pendingApproval?: PendingApprovalActivity;
   turnState: SessionTurnState;
   updatedAt: string;
+  lastPulseAt?: string;
+  silentMs?: number;
+  pulseSource?: SessionPulseSource;
+  streamBytes?: number;
+  jobBytes?: number;
 }
 
 export type SessionActivityRecord = SessionLiveActivity;
@@ -379,6 +403,8 @@ export interface WorkbenchChassis {
   getRoutes?: () => RegisteredRoute[];
   onToolResult?: (hook: ToolResultHook) => () => void;
   getToolResultHooks?: () => ToolResultHook[];
+  registerToolGuard?: (fn: ToolPreGuard) => () => void;
+  getToolGuards?: () => ToolPreGuard[];
   onPrepareWorker?: (hook: WorkerPrepHook) => () => void;
   getWorkerPrepHooks?: () => WorkerPrepHook[];
   onFinalizeTicket?: (hook: TicketFinalizeHook) => () => void;

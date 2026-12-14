@@ -1,10 +1,42 @@
 /** Self-describing GET /remote/skill.md and Streamable HTTP POST /remote/mcp gateway. */
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { HttpRouteContext, RoleProvider, ToolParamSpec, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 import {
   buildPublicState, checkRemoteAccess, headerValue, readBoardSnapshot, readJsonBody, sendJson,
   type ReqLike, type ResLike, type RouterDeps,
 } from "./auth.ts";
 import type { RemoteConfigStore } from "./store.ts";
+
+let cachedPkgVersion: string | undefined;
+
+function readWorkbenchPackageVersion(pkgRoot?: string): string {
+  if (cachedPkgVersion) return cachedPkgVersion;
+  const candidates: string[] = [];
+  if (pkgRoot && pkgRoot.trim()) candidates.push(join(pkgRoot.trim(), "package.json"));
+  try {
+    let dir = dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 5; i += 1) {
+      candidates.push(join(dir, "package.json"));
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch { /* ignore */ }
+  candidates.push(join(resolve(process.cwd()), "package.json"));
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { name?: unknown; version?: unknown };
+      if (typeof parsed?.version === "string" && parsed.version.trim()) {
+        cachedPkgVersion = parsed.version.trim();
+        return cachedPkgVersion;
+      }
+    } catch { /* try next candidate */ }
+  }
+  return "0.0.0";
+}
 
 type RoleWithBuiltin = RoleProvider & { builtin?: boolean };
 
@@ -95,13 +127,23 @@ function resolveRemoteBase(req: ReqLike, deps: RouterDeps, pub: Record<string, u
 }
 
 function formatManifestList(items: unknown): string[] {
+  if (items && typeof items === "object" && !Array.isArray(items)) {
+    return Object.entries(items as Record<string, unknown>).map(([key, val]) => {
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        const rec = val as Record<string, unknown>;
+        const detail = rec.summary ?? rec.description ?? "";
+        return detail ? `- ${key}: ${String(detail)}` : `- ${key}`;
+      }
+      return `- ${key}`;
+    });
+  }
   if (!Array.isArray(items) || items.length === 0) return [];
   return items.map((item) => {
     if (typeof item === "string") return `- ${item}`;
     if (item && typeof item === "object") {
       const rec = item as Record<string, unknown>;
-      const title = rec.name ?? rec.title ?? rec.op ?? rec.label ?? rec.package ?? "";
-      const detail = rec.summary ?? rec.description ?? rec.package ?? "";
+      const title = rec.displayName ?? rec.name ?? rec.title ?? rec.app ?? rec.appName ?? rec.op ?? rec.label ?? rec.package ?? rec.packageName ?? "";
+      const detail = rec.summary ?? rec.description ?? rec.packageName ?? rec.package ?? "";
       return title ? `- ${String(title)}${detail && detail !== title ? `: ${String(detail)}` : ""}` : `- ${JSON.stringify(rec)}`;
     }
     return `- ${String(item)}`;
@@ -226,7 +268,7 @@ export function registerSelfDescribeRoutes(deps: RouterDeps): void {
     if (rpcMethod === "initialize") {
       sendJson(res, 200, {
         jsonrpc: "2.0", id,
-        result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "dsh-workbench-v2-remote-mcp", version: "0.3.0" } },
+        result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "dsh-workbench-v2-remote-mcp", version: readWorkbenchPackageVersion(deps.pkgRoot) } },
       });
       return;
     }
