@@ -180,6 +180,11 @@ function loadState() {
       patch.previews = { currentVersionId: b.previews.currentVersionId || null, approvedVersionId: b.previews.approvedVersionId || null, versions: Array.isArray(b.previews.versions) ? b.previews.versions : [] };
       var newest = patch.previews.currentVersionId, prevNewest = cur.previews ? cur.previews.currentVersionId : null;
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
+      if (!cur.catalogLoaded && (newest || lastId)) {
+        var baseMap = Object.assign({}, cur.baselinePreviewIds || {});
+        baseMap[String(newest || lastId)] = 1;
+        patch.baselinePreviewIds = baseMap;
+      }
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
     } else if (fullSnap) { patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] }; patch.selectedPreviewId = null; }

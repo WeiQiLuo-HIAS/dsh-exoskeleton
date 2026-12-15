@@ -241,22 +241,22 @@ function previewBody(state) {
           !isApproved ? h("button", {
             type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
             onClick: function () { approvePreview(active.versionId); },
-          }, "👍 满意定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          }, typeof wbIcon === "function" ? wbIcon("check", 13) : null, "满意定稿") : h("span", { className: "wb-chip" }, "已定稿"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
             onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
-          }, "✏️ 提修改意见"),
+          }, typeof wbIcon === "function" ? wbIcon("edit", 13) : null, "提修改意见"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-jump-coordinator": "true",
             title: "收起预览窗口，回到对话主控",
             onClick: function () { jumpToCoordinator({ fromAuto: false }); },
-          }, "回到主控"),
+          }, typeof wbIcon === "function" ? wbIcon("back", 13) : null, "回到主控"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-auto-jump": "true",
             "data-active": state.autoJumpCoordinator ? "true" : "false",
             title: "开启后，定稿或发完意见会自动切回对话主控",
             onClick: function () { toggleAutoJumpCoordinator(); },
-          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
+          }, typeof wbIcon === "function" ? wbIcon("sync", 12) : null, "自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
@@ -301,5 +301,5 @@ function previewBody(state) {
       p.note ? h("p", { className: "wb-muted" }, renderMarkdownLinks(p.note)) : null);
   }
   return h("div", { "data-cursor-anchor": "preview" },
-    emptyState("🏔", "作品预览验收台", "还没有可预览的作品。让 AI 生成网页、文档逐页图、图片或表格并放到这里，你就能直接翻页验收和提意见。不会用？直接在对话框里问 AI 就行。"));
+    emptyState("preview", "暂无可预览成品", "让 AI 生成网页、图片、文档或表格放到这里，就可以直接查看和提修改意见。"));
 }

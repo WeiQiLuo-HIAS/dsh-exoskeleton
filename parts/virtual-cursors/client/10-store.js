@@ -158,10 +158,8 @@ var store = (function () {
     /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
     reloadStatus: null,
     reloadClock: 0,
-    fleetView: "graph",
-    fleetRehearsing: false,
-    roleChatTarget: null,
-    sessionActivity: {},
+    fleetView: "graph", fleetRehearsing: false, roleChatTarget: null, sessionActivity: {},
+    ackedPreviewKeys: {}, baselinePreviewIds: {}, dismissedDockSigs: {}, nativeMoreOpen: false,
   };
   var subs = [];
   function set(patch) {

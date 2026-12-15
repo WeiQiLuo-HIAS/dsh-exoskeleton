@@ -62,6 +62,14 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
     patch.zTop = rebased.zTop;
   }
   patch.catalogLoaded = true;
+  if (patch.previews && (patch.previews.currentVersionId || (Array.isArray(patch.previews.versions) && patch.previews.versions.length))) {
+    var hotPvId = patch.previews.currentVersionId || patch.previews.versions[patch.previews.versions.length - 1].versionId;
+    if (hotPvId) {
+      var hotBase = Object.assign({}, patch.baselinePreviewIds || {});
+      hotBase[String(hotPvId)] = 1;
+      patch.baselinePreviewIds = hotBase;
+    }
+  }
   store.set(patch);
   /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
   if (patch.toast) {
@@ -113,6 +121,11 @@ function Overlay() {
   var anchorStyle = anchorPos
     ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
     : undefined;
+  var rsPhase = state.reloadStatus && state.reloadStatus.phase ? String(state.reloadStatus.phase) : "";
+  var reloadVisible = rsPhase === "armed" || rsPhase === "counting" || rsPhase === "restarting";
+  var suppressCapsule = typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable()
+    && typeof isNativeSidebarOpen === "function" && isNativeSidebarOpen()
+    && !state.drawerOpen && !reloadVisible;
   return h("div", {
     className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
     style: { position: "fixed", top: 0, left: 0, width: 0, height: 0, pointerEvents: "none", background: "transparent", overflow: "visible", zIndex: Z_ROOT },
@@ -124,7 +137,7 @@ function Overlay() {
   typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
   typeof renderPendingApprovalsStrip === "function" ? renderPendingApprovalsStrip(state) : null,
   typeof renderPendingPairRequestsStrip === "function" ? renderPendingPairRequestsStrip(state) : null,
-  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
+  suppressCapsule ? null : h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 

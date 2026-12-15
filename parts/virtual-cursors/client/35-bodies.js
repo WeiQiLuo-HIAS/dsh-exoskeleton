@@ -1,7 +1,10 @@
 /* Panel bodies: blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
+  var iconEl = (typeof wbIcon === "function" && typeof WB_ICON_PATHS === "object" && WB_ICON_PATHS && WB_ICON_PATHS[icon])
+    ? wbIcon(icon, 18)
+    : icon;
   return h("div", { className: "wb-empty" },
-    h("span", { className: "wb-empty-icon" }, icon), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
+    h("span", { className: "wb-empty-icon" }, iconEl), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
 }
 function tabBtn(label, active, onClick) {
   return h("button", { type: "button", className: "wb-tab", "data-active": active ? "true" : "false", onClick: onClick }, label);
@@ -133,8 +136,19 @@ function questionsBar(state) {
           }, "批复")));
     }));
 }
+function boardColTone(key) {
+  if (key === "inProgress") return "var(--dsw-alias-link,#4176e6)";
+  if (key === "inReview") return "var(--dsw-alias-state-warn-primary,#f59e0b)";
+  if (key === "done") return "var(--dsw-alias-state-success-primary,#22c55e)";
+  return "var(--dsw-alias-state-idle-primary,#848587)";
+}
 function boardBody(state) {
-  var cols = [{ key: "backlog", label: "待派" }, { key: "inProgress", label: "施工中" }, { key: "inReview", label: "待验" }, { key: "done", label: "已完成" }];
+  var cols = [
+    { key: "inProgress", label: "施工中" },
+    { key: "inReview", label: "待验" },
+    { key: "backlog", label: "待派" },
+    { key: "done", label: "已完成" },
+  ];
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
@@ -147,29 +161,34 @@ function boardBody(state) {
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
-        tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
-        tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
+        tabBtn("按状态", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
+        tabBtn("按蓝图", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
       h("div", { className: "wb-row" },
         typeof offpeakBoardChip === "function" ? offpeakBoardChip(state) : null,
-        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "🔔 待人类裁决 (" + questions.length + ")") : null,
-        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "待确认 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "全部开闸 (" + heldCount + ")") : null)),
     typeof fleetMiniBar === "function" ? fleetMiniBar(state) : null,
     questionsBar(state),
-    groupByBp
-      ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
-        var bpNode = bpNodesById[nid];
-        var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
-        return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
-      }))
-      : h("div", { className: "wb-board" }, cols.map(function (col) {
-        var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-        return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
-          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-          list.map(function (t) { return renderTicketCard(state, t); }));
-      })),
+    tickets.length === 0
+      ? emptyState("tasks", "暂无进行中的任务", "在左侧对话下达多步任务后，进展与待确认项会自动出现在这里。")
+      : (groupByBp
+        ? h("div", { style: { display: "grid", gap: 8 } }, Object.keys(bpGroups).map(function (nid) {
+          var bpNode = bpNodesById[nid];
+          var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
+          return h("div", { key: nid, className: "wb-col" }, h("div", { className: "wb-col-title" }, h("span", null, groupLabel), h("span", { className: "wb-nav-cnt" }, String(bpGroups[nid].length))), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+        }))
+        : h("div", { className: "wb-board" }, cols.map(function (col) {
+          var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
+          return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
+            h("div", { className: "wb-col-title" },
+              h("i", { className: "wb-cua-dot", style: { background: boardColTone(col.key) } }),
+              h("span", null, col.label),
+              h("span", { className: "wb-nav-cnt" }, String(list.length))),
+            list.map(function (t) { return renderTicketCard(state, t); }));
+        }))),
     tickets.length
-      ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
-      : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
+      ? h("p", { className: "wb-muted" }, "点击任意任务卡片可查看实时详情并直接补充要求。")
+      : null);
 }
 
 function eventsBody(state, panelRect) {

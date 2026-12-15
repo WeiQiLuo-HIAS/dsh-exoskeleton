@@ -98,8 +98,9 @@ function offpeakBoardChip(state) {
     h("button", {
       type: "button", className: "wb-btn", title: "刷新实时峰谷规则与节假日",
       disabled: state.busyId === "__offpeak__",
+      style: { padding: "4px 6px" },
       onClick: function () { postOffpeak({ action: "refresh" }); },
-    }, "🔄"));
+    }, typeof wbIcon === "function" ? wbIcon("sync", 13) : "刷新"));
 }
 
 function offpeakUrgentBtn(state, ticket) {

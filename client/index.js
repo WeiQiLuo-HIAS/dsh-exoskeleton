@@ -11,7 +11,7 @@
     id: "dsh-exoskeleton",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "b2fc311a9723";
+      var CLIENT_BUNDLE_HASH = "4f0efca9fba2";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -495,6 +495,128 @@ function applyCursorFlocking(pairs) {
   return pairs;
 }
 
+/* Minimal monochrome 15px linear SVG icon kit aligned with DSH native sidebar primitives (pure ES5). */
+var WB_ICON_PATHS = {
+  preview: [
+    { t: "rect", x: "3", y: "4", width: "18", height: "16", rx: "2.5" },
+    { t: "line", x1: "3", y1: "9", x2: "21", y2: "9" },
+    { t: "circle", cx: "6.5", cy: "6.5", r: "0.7" },
+    { t: "circle", cx: "9.5", cy: "6.5", r: "0.7" },
+  ],
+  tasks: [
+    { t: "rect", x: "3.5", y: "4", width: "17", height: "16", rx: "2.5" },
+    { t: "path", d: "M7.5 9.5l1.6 1.6 3-3.2" },
+    { t: "line", x1: "14", y1: "9.5", x2: "17", y2: "9.5" },
+    { t: "line", x1: "7.5", y1: "15", x2: "17", y2: "15" },
+  ],
+  blueprint: [
+    { t: "rect", x: "3.5", y: "3.5", width: "17", height: "17", rx: "2.5" },
+    { t: "line", x1: "9.5", y1: "3.5", x2: "9.5", y2: "20.5" },
+    { t: "line", x1: "9.5", y1: "11.5", x2: "20.5", y2: "11.5" },
+  ],
+  vault: [
+    { t: "path", d: "M4.5 6.5A2 2 0 0 1 6.5 4.5H19v14.5H6.5a2 2 0 0 0-2 2V6.5z" },
+    { t: "path", d: "M4.5 19a2 2 0 0 1 2-2H19" },
+    { t: "line", x1: "8.5", y1: "9", x2: "15.5", y2: "9" },
+  ],
+  activity: [
+    { t: "polyline", points: "3 12 7 12 9.5 6 14 18 16.5 12 21 12" },
+  ],
+  remote: [
+    { t: "rect", x: "6.5", y: "2.5", width: "11", height: "19", rx: "2.5" },
+    { t: "line", x1: "10.5", y1: "18", x2: "13.5", y2: "18" },
+  ],
+  bridge: [
+    { t: "path", d: "M10 13a4 4 0 0 1 0-5.6l2.4-2.4a4 4 0 0 1 5.6 5.6L16.5 12" },
+    { t: "path", d: "M14 11a4 4 0 0 1 0 5.6L11.6 19A4 4 0 0 1 6 13.4L7.5 12" },
+  ],
+  settings: [
+    { t: "circle", cx: "12", cy: "12", r: "3" },
+    { t: "path", d: "M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" },
+  ],
+  more: [
+    { t: "circle", cx: "5.5", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" },
+    { t: "circle", cx: "12", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" },
+    { t: "circle", cx: "18.5", cy: "12", r: "1.2", fill: "currentColor", stroke: "none" },
+  ],
+  desktop: [
+    { t: "rect", x: "3", y: "4", width: "18", height: "12", rx: "2" },
+    { t: "line", x1: "8.5", y1: "20", x2: "15.5", y2: "20" },
+    { t: "line", x1: "12", y1: "16", x2: "12", y2: "20" },
+  ],
+  close: [
+    { t: "line", x1: "6", y1: "6", x2: "18", y2: "18" },
+    { t: "line", x1: "18", y1: "6", x2: "6", y2: "18" },
+  ],
+  play: [
+    { t: "polygon", points: "7 5 19 12 7 19 7 5" },
+  ],
+  graph: [
+    { t: "circle", cx: "6", cy: "12", r: "2.2" },
+    { t: "circle", cx: "17.5", cy: "6.5", r: "2.2" },
+    { t: "circle", cx: "17.5", cy: "17.5", r: "2.2" },
+    { t: "line", x1: "8.1", y1: "11", x2: "15.4", y2: "7.5" },
+    { t: "line", x1: "8.1", y1: "13", x2: "15.4", y2: "16.5" },
+  ],
+  check: [
+    { t: "polyline", points: "5 12.5 9.5 17 19 7.5" },
+  ],
+  edit: [
+    { t: "path", d: "M12 20h9" },
+    { t: "path", d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" },
+  ],
+  bell: [
+    { t: "path", d: "M18 8a6 6 0 0 0-12 0c0 6-2.5 8-2.5 8h17S18 14 18 8" },
+    { t: "path", d: "M10 19.5a2 2 0 0 0 4 0" },
+  ],
+  back: [
+    { t: "polyline", points: "15 18 9 12 15 6" },
+  ],
+  sync: [
+    { t: "polyline", points: "17 1 21 5 17 9" },
+    { t: "path", d: "M3 11V9a4 4 0 0 1 4-4h14" },
+    { t: "polyline", points: "7 23 3 19 7 15" },
+    { t: "path", d: "M21 13v2a4 4 0 0 1-4 4H3" },
+  ],
+  plugin: [
+    { t: "rect", x: "4", y: "4", width: "7", height: "7", rx: "1.5" },
+    { t: "rect", x: "13", y: "4", width: "7", height: "7", rx: "1.5" },
+    { t: "rect", x: "4", y: "13", width: "7", height: "7", rx: "1.5" },
+    { t: "rect", x: "13", y: "13", width: "7", height: "7", rx: "1.5" },
+  ],
+};
+
+function wbIcon(name, size, extraProps) {
+  var shapes = WB_ICON_PATHS[name] || WB_ICON_PATHS.plugin;
+  var sz = size || 15;
+  var props = Object.assign({
+    width: sz, height: sz, viewBox: "0 0 24 24", fill: "none",
+    stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round",
+    "aria-hidden": "true",
+    style: { flexShrink: 0, display: "inline-block", verticalAlign: "middle" },
+  }, extraProps || {});
+  return h("svg", props, shapes.map(function (s, idx) {
+    var attrs = { key: "s-" + idx };
+    var keys = Object.keys(s);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i] !== "t") attrs[keys[i]] = s[keys[i]];
+    }
+    return h(s.t, attrs);
+  }));
+}
+
+function wbPanelIconName(panelId) {
+  if (panelId === "prototype-preview") return "preview";
+  if (panelId === "task-board") return "tasks";
+  if (panelId === "blueprint") return "blueprint";
+  if (panelId === "knowledge-vault") return "vault";
+  if (panelId === "activity-stream") return "activity";
+  if (panelId === "remote-commander") return "remote";
+  if (panelId === "client-bridge") return "bridge";
+  if (panelId === "workbench.settings") return "settings";
+  return "plugin";
+}
+
 /* Injected stylesheet: glass panels, 300px drawer, cursors, toast. Inline <style> only (no eval). */
 var DARK_ROOTS = [
   "html[data-theme=dark]",
@@ -921,6 +1043,130 @@ var CSS_FLEET = [
 ].join("\n");
 CSS_TEXT = CSS_TEXT + "\n" + CSS_FLEET;
 
+/* DSH native design-system alignment (Linear + dsh-timeline aesthetic): monochrome icons, 38px nav, 0.5px borders, zero cyber glow. */
+var CSS_NATIVE = [
+  /* Native sidebar root uses DSH base surface & container-query width adaptation */
+  ".wb-native-sidebar{background:var(--dsw-alias-bg-base,#fff)!important;color:var(--dsw-alias-label-primary,#0f1115)!important;font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif);font-size:var(--dsh-content-font-size-secondary,13px);font-variant-numeric:tabular-nums}",
+  ".wb-native-body{flex:1;min-height:0;overflow:auto;padding:14px 16px;container-type:inline-size;container-name:wb-panel;display:flex;flex-direction:column;gap:12px}",
+  /* Single-row 38px navigation bar aligned with DSH 38px tabStrip (= 76px total) */
+  ".wb-nav-bar{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;height:38px;min-height:38px;padding:0 8px 0 14px;background:var(--dsw-alias-bg-base,#fff);border-bottom:0.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.12));flex-shrink:0}",
+  ".wb-nav-tabs{display:flex;align-items:stretch;gap:16px;height:100%;min-width:0;overflow-x:auto;scrollbar-width:none}",
+  ".wb-nav-tabs::-webkit-scrollbar{display:none}",
+  ".wb-nav-tab{position:relative;display:inline-flex;align-items:center;gap:5px;height:100%;padding:0 1px;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;transition:color .12s ease}",
+  ".wb-nav-tab:hover{color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-nav-tab[data-active=true]{color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-nav-tab[data-active=true]::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--dsw-alias-link,#4176e6)}",
+  ".wb-nav-cnt{font-size:11px;line-height:1;padding:2px 5px;border-radius:5px;background:var(--dsw-alias-bg-module-platform,rgba(0,0,0,.06));color:var(--dsw-alias-label-secondary,#61666b);font-weight:500}",
+  ".wb-nav-tab[data-active=true] .wb-nav-cnt{color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-nav-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}",
+  ".wb-nav-tools{display:flex;align-items:center;gap:2px;flex-shrink:0}",
+  ".wb-nav-icon-btn{position:relative;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,#61666b);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .12s ease,color .12s ease}",
+  ".wb-nav-icon-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-nav-icon-btn[data-active=true]{background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.1));color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-nav-icon-badge{position:absolute;right:4px;top:4px;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#22c55e)}",
+  /* Compact overflow menu anchored under the 38px nav */
+  ".wb-nav-menu{position:absolute;right:8px;top:42px;min-width:196px;padding:5px;border-radius:var(--dsw-radius-md,12px);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:var(--dsw-specific-menu,rgba(252,253,254,.96));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));box-shadow:var(--dsw-elevation-prominent,0 8px 24px rgba(0,0,0,.12));display:flex;flex-direction:column;gap:2px;z-index:40}",
+  ".wb-nav-menu-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 9px;border:none;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-primary,#0f1115);font:inherit;font-size:12.5px;font-weight:500;text-align:left;cursor:pointer;transition:background .12s ease}",
+  ".wb-nav-menu-item:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}",
+  ".wb-nav-menu-item[data-active=true]{background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.1))}",
+  ".wb-nav-menu-left{display:inline-flex;align-items:center;gap:8px;min-width:0}",
+  ".wb-nav-menu-sep{height:0.5px;margin:3px 6px;background:var(--dsw-alias-border-l2,rgba(0,0,0,.1))}",
+  /* Clean 28px bottom status footer inside native sidebar */
+  ".wb-native-foot{flex-shrink:0;height:30px;padding:0 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06));background:var(--dsw-alias-bg-base,#fff);font-size:11px;color:var(--dsw-alias-label-tertiary,#81858c)}",
+  ".wb-cua-status{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;font-size:11px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s ease,color .12s ease}",
+  ".wb-cua-status:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-cua-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}",
+  /* Native SegmentedControl replacing loud blue outline tabs */
+  ".wb-native-sidebar .wb-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-module-platform,#f5f6f7)}",
+  ".wb-native-sidebar .wb-tab{border:none;border-radius:6px;padding:4px 10px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font-size:12px;font-weight:500;line-height:1.3;transition:background .12s ease,color .12s ease,box-shadow .12s ease}",
+  ".wb-native-sidebar .wb-tab:hover{color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-native-sidebar .wb-tab[data-active=true]{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);box-shadow:0 1px 2px rgba(0,0,0,.08)}",
+  /* Native crisp buttons, inputs, cards, and hairline dividers */
+  ".wb-native-sidebar .wb-btn{display:inline-flex;align-items:center;gap:5px;border:0.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.14));background:transparent;color:var(--dsw-alias-label-primary,#0f1115);border-radius:var(--dsw-radius-sm,8px);padding:5px 10px;font-size:12px;font-weight:500;line-height:1.25;transition:background .12s ease,border-color .12s ease}",
+  ".wb-native-sidebar .wb-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));border-color:var(--dsw-alias-border-l4,rgba(0,0,0,.2))}",
+  ".wb-native-sidebar .wb-btn[data-tone=link]{background:var(--dsw-alias-brand-primary,#0f1115);border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff)}",
+  ".wb-native-sidebar .wb-btn[data-tone=link]:hover{opacity:.88}",
+  ".wb-native-sidebar .wb-card,.wb-native-sidebar .wb-bp-sec,.wb-native-sidebar .wb-bp-head{background:var(--dsw-alias-bg-layer-1,#fafafa);border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);box-shadow:none}",
+  ".wb-native-sidebar .wb-input{border:0.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.14));background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#0f1115);border-radius:var(--dsw-radius-sm,8px);padding:6px 10px}",
+  ".wb-native-sidebar .wb-input:focus{border-color:var(--dsw-alias-link,#4176e6);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-link,#4176e6) 18%,transparent)}",
+  /* De-cybered neutral Fleet Mini-Bar (replaces blue glow strip) */
+  ".wb-native-sidebar .wb-fleet-mini{padding:7px 10px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1,#f9fafb);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.09));box-shadow:none;color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-native-sidebar .wb-fleet-mini-left{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#61666b);gap:7px}",
+  ".wb-native-sidebar .wb-fleet-mini-btn{display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);border-radius:6px;padding:3px 7px;font-size:11.5px;font-weight:500;transition:background .12s ease,color .12s ease}",
+  ".wb-native-sidebar .wb-fleet-mini-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#0f1115);transform:none}",
+  /* Linear-style compact grouped task list in narrow sidebar; 4-col only when wide (>680px) */
+  ".wb-native-sidebar .wb-board-body{gap:10px;height:auto;flex:1;min-height:0}",
+  ".wb-native-sidebar .wb-board{display:grid;grid-template-columns:1fr;gap:10px;height:auto;flex:none;align-content:start}",
+  ".wb-native-sidebar .wb-col{padding:0;border:none;border-radius:0;background:transparent;overflow:visible;flex:none}",
+  ".wb-native-sidebar .wb-col[data-empty=true]{display:none}",
+  ".wb-native-sidebar .wb-col-title{display:flex;align-items:center;justify-content:flex-start;gap:6px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary,#61666b);padding:2px 2px 6px;margin-bottom:6px;border-bottom:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.07))}",
+  ".wb-native-sidebar .wb-col-title .wb-nav-cnt{margin-left:auto}",
+  ".wb-native-sidebar .wb-ticket{padding:8px 10px;margin-bottom:5px;border-radius:var(--dsw-radius-md,10px);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.09));border-left-width:0.5px;background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:none;transition:background .12s ease,border-color .12s ease}",
+  ".wb-native-sidebar .wb-ticket:hover{background:var(--dsw-alias-card-fill-hover,#f5f5f5);border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.16));transform:none;box-shadow:none}",
+  ".wb-native-sidebar .wb-ticket-code{font-family:var(--ds-font-family-code,ui-monospace,Consolas,monospace);font-size:11px;font-weight:500;color:var(--dsw-alias-label-secondary,#61666b)}",
+  ".wb-native-sidebar .wb-ticket-role{font-size:10.5px;font-weight:500;padding:1px 6px;border-radius:4px;background:var(--dsw-alias-bg-module-platform,rgba(0,0,0,.06));color:var(--dsw-alias-label-secondary,#61666b)}",
+  ".wb-native-sidebar .wb-ticket-title{font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary,#0f1115);margin-top:4px;line-height:1.45}",
+  darkCss([".wb-native-sidebar .wb-col", ".wb-native-sidebar .wb-empty"], "background:transparent;border:none"),
+  "@container wb-panel (min-width: 680px){.wb-native-sidebar .wb-board{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.wb-native-sidebar .wb-col[data-empty=true]{display:block;opacity:.62}.wb-native-sidebar .wb-col{padding:8px;border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-radius:var(--dsw-radius-md,12px);background:var(--dsw-specific-sidebar-fill,#f9fafb)}}",
+  /* Breathable centered empty state without loud dashed clutter */
+  ".wb-native-sidebar .wb-empty{margin:auto 0;padding:32px 20px;border:none;border-radius:var(--dsw-radius-md,12px);background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}",
+  ".wb-native-sidebar .wb-empty-icon{width:38px;height:38px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#f5f6f7);border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.07));color:var(--dsw-alias-label-tertiary,#81858c);display:flex;align-items:center;justify-content:center}",
+  ".wb-native-sidebar .wb-empty-title{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-native-sidebar .wb-empty .wb-muted{max-width:28ch;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary,#81858c)}",
+  /* Clean native welcome card & input dock with inline dismiss X */
+  ".wb-native-sidebar .wb-welcome-card{margin:10px 14px 0;padding:12px 13px;border-radius:var(--dsw-radius-md,12px);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:var(--dsw-alias-bg-layer-1,#f9fafb);box-shadow:none}",
+  ".wb-native-sidebar .wb-welcome-head{font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-native-sidebar .wb-welcome-btn{border:0.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#0f1115);border-radius:var(--dsw-radius-sm,8px);padding:5px 10px;font-size:12px;font-weight:500}",
+  ".wb-native-sidebar .wb-welcome-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));border-color:var(--dsw-alias-border-l4,rgba(0,0,0,.18))}",
+  ".wb-input-dock-shell{width:100%;display:flex;align-items:center;gap:4px;padding:3px 4px 3px 6px;border-radius:var(--dsw-radius-md,12px);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-layer-1,rgba(255,255,255,.94));box-shadow:var(--dsw-elevation-panel,0 2px 10px rgba(0,0,0,.06));transition:border-color .14s ease}",
+  ".wb-input-dock-shell:hover{border-color:var(--dsw-alias-border-l4,rgba(0,0,0,.2))}",
+  ".wb-input-dock-shell .wb-input-dock-bar{flex:1;min-width:0;border:none;background:transparent;box-shadow:none;padding:4px 6px;border-radius:8px;color:var(--dsw-alias-label-primary,#0f1115);font-size:12.5px;font-weight:500}",
+  ".wb-input-dock-shell .wb-input-dock-bar:hover{transform:none;background:transparent;border-color:transparent}",
+  ".wb-input-dock-main{display:inline-flex;align-items:center;gap:7px;min-width:0;overflow:hidden}",
+  ".wb-input-dock-dismiss{flex-shrink:0;width:24px;height:24px;padding:0;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,#81858c);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .12s ease,color .12s ease}",
+  ".wb-input-dock-dismiss:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.08));color:var(--dsw-alias-label-primary,#0f1115)}",
+  ".wb-input-dock[data-signal-kind=approval] .wb-input-dock-shell{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 45%,transparent)}",
+  /* Dark-theme native surface fallbacks when host doesn't expose full --dsw-* variables */
+  darkCss(".wb-native-sidebar", "background:var(--dsw-alias-bg-base,#151517)!important;color:var(--dsw-alias-label-primary,#f9fafb)!important"),
+  darkCss([".wb-nav-bar", ".wb-native-foot"], "background:var(--dsw-alias-bg-base,#151517)"),
+  darkCss(".wb-nav-bar", "border-bottom-color:var(--dsw-alias-border-l3,rgba(255,255,255,.12))"),
+  darkCss(".wb-native-foot", "border-top-color:var(--dsw-alias-border-l1,rgba(255,255,255,.06))"),
+  darkCss(".wb-nav-tab", "color:var(--dsw-alias-label-secondary,#cfd3d6)"),
+  darkCss([".wb-nav-tab:hover", ".wb-nav-tab[data-active=true]"], "color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-nav-cnt", "background:var(--dsw-alias-bg-module-platform,#2c2c2e);color:var(--dsw-alias-label-secondary,#adb2b8)"),
+  darkCss(".wb-nav-icon-btn", "color:var(--dsw-alias-label-secondary,#adb2b8)"),
+  darkCss(".wb-nav-icon-btn:hover", "background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08));color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-nav-icon-btn[data-active=true]", "background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.13));color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-nav-menu", "background:var(--dsw-specific-menu,rgba(35,35,38,.95));border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12))"),
+  darkCss(".wb-nav-menu-item", "color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-tabs", "background:var(--dsw-alias-bg-module-platform,#262628)"),
+  darkCss(".wb-native-sidebar .wb-tab[data-active=true]", "background:var(--dsw-alias-bg-layer-3,#353638);color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-btn", "border-color:var(--dsw-alias-border-l3,rgba(255,255,255,.14));color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-btn[data-tone=link]", "background:var(--dsw-alias-brand-primary,#f9fafb);color:var(--dsw-alias-label-primary-foreground,#0f1115)"),
+  darkCss([".wb-native-sidebar .wb-fleet-mini", ".wb-native-sidebar .wb-card", ".wb-native-sidebar .wb-bp-sec", ".wb-native-sidebar .wb-bp-head", ".wb-native-sidebar .wb-ticket", ".wb-native-sidebar .wb-welcome-card"], "background:var(--dsw-alias-bg-layer-1,#232324);border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.1))"),
+  darkCss(".wb-native-sidebar .wb-ticket:hover", "background:var(--dsw-alias-card-fill-hover,#2a2a2c);border-color:var(--dsw-alias-border-l3,rgba(255,255,255,.16))"),
+  darkCss(".wb-native-sidebar .wb-welcome-btn", "background:var(--dsw-alias-bg-layer-2,#2c2c2e);border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12));color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-empty-icon", "background:var(--dsw-alias-bg-layer-1,#232324);border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.08))"),
+  darkCss(".wb-input-dock-shell", "background:var(--dsw-alias-bg-layer-1,#232324);border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12))"),
+  darkCss(".wb-input-dock-shell .wb-input-dock-bar", "color:var(--dsw-alias-label-primary,#f9fafb)"),
+  /* De-cybered neutral Fleet KPI / canvas / stage / log rows inside native sidebar */
+  ".wb-native-sidebar .wb-fleet-kpi{background:var(--dsw-alias-bg-layer-1,#f9fafb);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));box-shadow:none}",
+  ".wb-native-sidebar .wb-fleet-kpi-val{color:var(--dsw-alias-label-primary,#0f1115);font-weight:500}",
+  ".wb-native-sidebar .wb-fleet-kpi-lbl{color:var(--dsw-alias-label-tertiary,#81858c)}",
+  ".wb-native-sidebar .wb-fleet-canvas{background-color:var(--dsw-specific-sidebar-fill,#f7f8fa);background-image:radial-gradient(var(--dsw-alias-border-l2,rgba(0,0,0,.08)) 1px,transparent 1px);border:0.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));box-shadow:none}",
+  ".wb-native-sidebar .wb-fleet-canvas-head{color:var(--dsw-alias-label-secondary,#61666b);font-weight:500}",
+  ".wb-native-sidebar .wb-fleet-stage{background:var(--dsw-alias-bg-layer-1,#f9fafb);border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));color:var(--dsw-alias-label-secondary,#61666b);font-weight:500;box-shadow:none}",
+  ".wb-native-sidebar .wb-fleet-stage[data-active=true]{background:var(--dsw-alias-bg-layer-2,#fff);border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.16));color:var(--dsw-alias-label-primary,#0f1115);box-shadow:none}",
+  ".wb-native-sidebar .wb-signal-row{background:var(--dsw-alias-bg-layer-1,#fff);border:0.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-left:2px solid var(--dsw-alias-border-l4,rgba(0,0,0,.18))}",
+  ".wb-native-sidebar .wb-signal-actor{background:var(--dsw-alias-bg-module-platform,rgba(0,0,0,.06));color:var(--dsw-alias-label-secondary,#61666b);font-weight:500}",
+  darkCss([".wb-native-sidebar .wb-fleet-kpi", ".wb-native-sidebar .wb-fleet-stage", ".wb-native-sidebar .wb-signal-row"], "background:var(--dsw-alias-bg-layer-1,#232324);border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.1))"),
+  darkCss(".wb-native-sidebar .wb-fleet-canvas", "background-color:var(--dsw-specific-sidebar-fill,#1b1b1c);border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.1))"),
+  darkCss(".wb-native-sidebar .wb-fleet-stage[data-active=true]", "background:var(--dsw-alias-bg-layer-3,#353638);border-color:var(--dsw-alias-border-l3,rgba(255,255,255,.16));color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-fleet-kpi-val", "color:var(--dsw-alias-label-primary,#f9fafb)"),
+  darkCss(".wb-native-sidebar .wb-signal-actor", "background:var(--dsw-alias-bg-module-platform,#2c2c2e);color:var(--dsw-alias-label-secondary,#cfd3d6)"),
+].join("\n");
+CSS_TEXT = CSS_TEXT + "\n" + CSS_NATIVE;
+
 /* Panel registry + observable store + SSE merge. */
 var FALLBACK_PANELS = [
   { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "🏔", desc: "定稿原型与产物预览" },
@@ -1081,10 +1327,8 @@ var store = (function () {
     /* host-reloader: armed/counting/restarting status for the capsule side-strip. */
     reloadStatus: null,
     reloadClock: 0,
-    fleetView: "graph",
-    fleetRehearsing: false,
-    roleChatTarget: null,
-    sessionActivity: {},
+    fleetView: "graph", fleetRehearsing: false, roleChatTarget: null, sessionActivity: {},
+    ackedPreviewKeys: {}, baselinePreviewIds: {}, dismissedDockSigs: {}, nativeMoreOpen: false,
   };
   var subs = [];
   function set(patch) {
@@ -1438,6 +1682,11 @@ function loadState() {
       patch.previews = { currentVersionId: b.previews.currentVersionId || null, approvedVersionId: b.previews.approvedVersionId || null, versions: Array.isArray(b.previews.versions) ? b.previews.versions : [] };
       var newest = patch.previews.currentVersionId, prevNewest = cur.previews ? cur.previews.currentVersionId : null;
       var lastId = patch.previews.versions.length ? patch.previews.versions[patch.previews.versions.length - 1].versionId : null;
+      if (!cur.catalogLoaded && (newest || lastId)) {
+        var baseMap = Object.assign({}, cur.baselinePreviewIds || {});
+        baseMap[String(newest || lastId)] = 1;
+        patch.baselinePreviewIds = baseMap;
+      }
       if (!cur.selectedPreviewId) patch.selectedPreviewId = newest || patch.previews.approvedVersionId || lastId;
       else if (newest && newest !== prevNewest) patch.selectedPreviewId = newest;
     } else if (fullSnap) { patch.previews = { currentVersionId: null, approvedVersionId: null, versions: [] }; patch.selectedPreviewId = null; }
@@ -1703,6 +1952,7 @@ function deliveryHint() {
 
 function approvePreview(versionId) {
   if (!versionId || typeof fetch !== "function") return;
+  if (typeof acknowledgePreviewDock === "function") acknowledgePreviewDock(versionId);
   callTool("wb_plan", { action: "preview", op: "approve", versionId: versionId }).then(function () {
     return callTool("wb_sync", {
       to: "@coordinator",
@@ -2906,8 +3156,9 @@ function offpeakBoardChip(state) {
     h("button", {
       type: "button", className: "wb-btn", title: "刷新实时峰谷规则与节假日",
       disabled: state.busyId === "__offpeak__",
+      style: { padding: "4px 6px" },
       onClick: function () { postOffpeak({ action: "refresh" }); },
-    }, "🔄"));
+    }, typeof wbIcon === "function" ? wbIcon("sync", 13) : "刷新"));
 }
 
 function offpeakUrgentBtn(state, ticket) {
@@ -3778,7 +4029,7 @@ function restoreLayout() {
   flash("已还原布局（" + Object.keys(panels).length + " 块面板）");
 }
 
-/* DSH 0.3.0-rc.2 native right-sidebar tab host with guide card, openTabIn & rising-edge auto-reveal (pure ES5). */
+/* DSH 0.3.0-rc.2 native right-sidebar host: 38px monochrome single-row nav, guide card, openTabIn & rising-edge auto-reveal (pure ES5). */
 var WB_NATIVE_SIDEBAR_KEY = "__DSH_WB_NATIVE_SIDEBAR__";
 var WB_NATIVE_SIDEBAR = (function () {
   var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
@@ -3791,6 +4042,17 @@ var WB_NATIVE_SIDEBAR = (function () {
 var NATIVE_DIRECT_PANELS = {
   "prototype-preview": 1, blueprint: 1, "task-board": 1, "activity-stream": 1, "knowledge-vault": 1, "remote-commander": 1,
 };
+var NATIVE_PRIMARY_TABS = [
+  { id: "prototype-preview", label: "预览" },
+  { id: "task-board", label: "任务" },
+  { id: "blueprint", label: "蓝图" },
+  { id: "knowledge-vault", label: "资料库" },
+];
+var NATIVE_ICON_TABS = [
+  { id: "activity-stream", title: "动态与协作关系图" },
+  { id: "remote-commander", title: "手机随身联动" },
+  { id: "workbench.settings", title: "设置与零件" },
+];
 
 function isNativeSidebarAvailable() { return !!(WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.available); }
 function isNativeSidebarMounted() { return !!(WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.mounted); }
@@ -3821,10 +4083,9 @@ function isNativeSidebarOpen(sessionId) {
 
 function ExoskeletonGuideIcon(props) {
   var sz = (props && props.size) || 22;
-  var cls = props && props.className ? props.className : undefined;
   return React.createElement("svg", {
-    width: sz, height: sz, className: cls, viewBox: "0 0 24 24",
-    fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round", strokeLinejoin: "round",
+    width: sz, height: sz, className: props && props.className ? props.className : undefined, viewBox: "0 0 24 24",
+    fill: "none", stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round",
   },
   React.createElement("rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }),
   React.createElement("line", { x1: "14", y1: "4", x2: "14", y2: "20" }),
@@ -3867,16 +4128,16 @@ function openNativeSidebar(panelId, sessionId) {
   var validWanted = panelId && (panelSpec(panelId) || NATIVE_DIRECT_PANELS[panelId] === 1);
   var pid = validWanted ? panelId : resolveNativeSidebarPanelId(store.get(), specs);
   WB_NATIVE_SIDEBAR.activePanelId = pid;
-  store.set({ nativeSidebarPanelId: pid, drawerOpen: false });
+  store.set({ nativeSidebarPanelId: pid, drawerOpen: false, nativeMoreOpen: false });
   if (typeof SETTINGS_PANEL !== "undefined" && pid === SETTINGS_PANEL.id && typeof loadParts === "function") loadParts();
   var sr = WB_NATIVE_SIDEBAR.sidebarRight;
   if (!sr) return false;
   var sid = sessionId || currentMountedSessionId(sr) || (store.get().sessionId || "");
   if (sid && typeof sr.openTabIn === "function") {
-    try { sr.openTabIn(sid, "dsh-workbench-v2"); return true; } catch (e) {}
+    try { sr.openTabIn(sid, "dsh-workbench-v2"); if (typeof notifyLive === "function") notifyLive(); return true; } catch (e) {}
   }
   if (typeof sr.openTab === "function") {
-    try { sr.openTab("dsh-workbench-v2"); return true; } catch (e2) {}
+    try { sr.openTab("dsh-workbench-v2"); if (typeof notifyLive === "function") notifyLive(); return true; } catch (e2) {}
   }
   return false;
 }
@@ -3888,11 +4149,7 @@ function toggleNativeSidebar(panelId, sessionId) {
   var curPid = store.get().nativeSidebarPanelId || WB_NATIVE_SIDEBAR.activePanelId || "";
   if (isNativeSidebarOpen(sessionId) && (!panelId || curPid === targetPid)) {
     if (sr && typeof sr.toggleExpanded === "function") {
-      try {
-        sr.toggleExpanded();
-        if (typeof notifyLive === "function") notifyLive();
-        return false;
-      } catch (e) {}
+      try { sr.toggleExpanded(); if (typeof notifyLive === "function") notifyLive(); return false; } catch (e) {}
     }
   }
   return openNativeSidebar(targetPid, sessionId);
@@ -3906,101 +4163,118 @@ function isWideViewportForAutoReveal() {
 
 function cycleCuaGuardMode(curMode) {
   var nextMode = curMode === "polite" ? "paused" : (curMode === "paused" ? "unattended" : "polite");
-  var labels = { polite: "🖥️ 桌面自动操作：让路中", paused: "⏸ 桌面自动操作：已暂停", unattended: "🌙 桌面自动操作：离桌值守" };
+  var labels = { polite: "桌面自动操作：礼貌让路", paused: "桌面自动操作：已暂停", unattended: "桌面自动操作：离桌值守" };
   postJson(withContextQuery(API + "/cua-guard"), { mode: nextMode }).then(function (res) {
     if (res && typeof res === "object" && res.mode) {
-      store.set({
-        cuaGuard: {
-          mode: res.mode, quietMs: res.quietMs, lastHumanAt: res.lastHumanAt,
-          lastOp: res.lastOp || null, pausedByHuman: !!res.pausedByHuman,
-        },
-      });
+      store.set({ cuaGuard: { mode: res.mode, quietMs: res.quietMs, lastHumanAt: res.lastHumanAt, lastOp: res.lastOp || null, pausedByHuman: !!res.pausedByHuman } });
     }
     flash("已切换为：" + (labels[nextMode] || nextMode));
     if (typeof loadState === "function") loadState();
   }).catch(function (err) { flash("切换桌面自动操作模式失败：" + String((err && err.message) || err)); });
 }
 
-function nativeSidebarCuaPill(state) {
+function nativeSidebarCuaStatus(state) {
   var cg = state && state.cuaGuard && typeof state.cuaGuard === "object" ? state.cuaGuard : null;
   if (!cg || !cg.mode) return null;
   var mode = String(cg.mode);
-  var label = mode === "paused" ? "⏸ 桌面自动操作：已暂停"
-    : mode === "unattended" ? "🌙 桌面自动操作：离桌值守"
-      : (cg.pausedByHuman ? "🖥️ 桌面自动操作：让路中" : "🖥️ 桌面自动操作：礼貌让路");
-  var toneColor = mode === "paused" ? C.warn : (mode === "unattended" ? C.purple : C.ok);
+  var label = mode === "paused" ? "桌面自动操作：已暂停" : mode === "unattended" ? "桌面自动操作：离桌值守" : (cg.pausedByHuman ? "桌面自动操作：让路中" : "桌面自动操作：礼貌让路");
+  var dotColor = mode === "paused" ? "var(--dsw-alias-state-idle-primary,#848587)" : mode === "unattended" ? "var(--dsw-alias-state-done-primary,#a78bfa)" : (cg.pausedByHuman ? "var(--dsw-alias-state-warn-primary,#f59e0b)" : "var(--dsw-alias-state-success-primary,#22c55e)");
   return h("button", {
-    type: "button", className: "wb-dock-tab", "data-dsh-cua-guard-pill": mode,
+    type: "button", className: "wb-cua-status", "data-dsh-cua-guard-pill": mode,
     title: "点击切换桌面自动操作模式：有人用电脑时自动让路 / 已暂停 / 离桌值守",
-    style: { marginLeft: "auto", color: toneColor, borderColor: "rgba(15,23,42,0.12)", fontWeight: 600 },
     onClick: function () { cycleCuaGuardMode(mode); },
-  }, label);
+  }, h("i", { className: "wb-cua-dot", style: { background: dotColor } }), h("span", null, label));
+}
+
+function selectNativeTab(panelId) {
+  WB_NATIVE_SIDEBAR.activePanelId = panelId;
+  store.set({ nativeSidebarPanelId: panelId, nativeMoreOpen: false });
+  if (typeof SETTINGS_PANEL !== "undefined" && panelId === SETTINGS_PANEL.id && typeof loadParts === "function") loadParts();
 }
 
 function NativeSidebarTabBody() {
-  var state = useStoreTick();
+  var state = useStoreTick(), specs = nativeSidebarPanelSpecs();
+  var activePanel = resolveNativeSidebarPanelId(state, specs);
+  WB_NATIVE_SIDEBAR.activePanelId = activePanel;
+  var latestPvKey = typeof latestPreviewKey === "function" ? latestPreviewKey(state) : "";
   useEffect(function () {
     WB_NATIVE_SIDEBAR.mounted = true;
     if (!store.get().nativeSidebarMounted) store.set({ nativeSidebarMounted: true });
     if (typeof resetHostMainPush === "function") resetHostMainPush();
-    connectEvents();
-    loadState();
-    loadParts();
+    connectEvents(); loadState(); loadParts();
     return function () {
       WB_NATIVE_SIDEBAR.mounted = false;
       if (store.get().nativeSidebarMounted) store.set({ nativeSidebarMounted: false });
       if (typeof applyHostMainPush === "function") applyHostMainPush(store.get());
     };
   }, []);
-  var specs = nativeSidebarPanelSpecs();
-  var activePanel = resolveNativeSidebarPanelId(state, specs);
-  WB_NATIVE_SIDEBAR.activePanelId = activePanel;
+  useEffect(function () {
+    if (activePanel === "prototype-preview" && latestPvKey && isNativeSidebarOpen() && typeof acknowledgePreviewDock === "function") {
+      acknowledgePreviewDock(latestPvKey);
+    }
+  }, [activePanel, latestPvKey]);
+  var byId = {}, i, primaryTabs = [], primarySet = {}, iconTabs = [], iconSet = {}, overflowSpecs = [];
+  for (i = 0; i < specs.length; i += 1) byId[specs[i].id] = specs[i];
+  for (i = 0; i < NATIVE_PRIMARY_TABS.length; i += 1) {
+    if (byId[NATIVE_PRIMARY_TABS[i].id]) { primaryTabs.push({ spec: byId[NATIVE_PRIMARY_TABS[i].id], label: NATIVE_PRIMARY_TABS[i].label }); primarySet[NATIVE_PRIMARY_TABS[i].id] = 1; }
+  }
+  for (i = 0; i < NATIVE_ICON_TABS.length; i += 1) {
+    if (byId[NATIVE_ICON_TABS[i].id]) { iconTabs.push({ spec: byId[NATIVE_ICON_TABS[i].id], title: NATIVE_ICON_TABS[i].title }); iconSet[NATIVE_ICON_TABS[i].id] = 1; }
+  }
+  for (i = 0; i < specs.length; i += 1) if (!primarySet[specs[i].id] && !iconSet[specs[i].id]) overflowSpecs.push(specs[i]);
+  var overflowActive = overflowSpecs.some(function (s) { return s.id === activePanel; });
+  var mobileOnline = !!(state.mobileCompanion && state.mobileCompanion.connected);
+  var liveCursors = typeof activeCursors === "function" ? activeCursors(state).length > 0 : false;
   return h("div", {
     className: "dsh-wb-root wb-native-sidebar", "data-dsh-native-sidebar": "true",
     "data-dsh-panel-id": activePanel, "data-cursor-anchor": "panel:" + activePanel, "data-compact": "true",
-    style: { position: "relative", top: "auto", left: "auto", right: "auto", bottom: "auto", zIndex: "auto", pointerEvents: "auto", display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0, overflow: "hidden", background: C.bg, color: C.text },
+    style: { position: "relative", top: "auto", left: "auto", right: "auto", bottom: "auto", zIndex: "auto", pointerEvents: "auto", display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0, overflow: "hidden" },
   },
-  h("nav", { className: "wb-dock-bar", "data-dsh-native-sidebar-tabs": "true", role: "tablist", "aria-label": "外骨骼工作台原生侧栏标签" },
-  specs.map(function (spec) {
-    var active = spec.id === activePanel;
-    var dot = typeof panelCursorColor === "function" ? panelCursorColor(state, spec.id) : "";
-    var cnt = typeof dockTabCount === "function" ? dockTabCount(state, spec.id) : "";
-    return h("button", {
-      key: spec.id, type: "button", className: "wb-dock-tab", "data-native-sidebar-tab": spec.id,
-      "data-active": active ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false", title: spec.title,
-      onClick: function () {
-        WB_NATIVE_SIDEBAR.activePanelId = spec.id;
-        store.set({ nativeSidebarPanelId: spec.id });
-        if (typeof SETTINGS_PANEL !== "undefined" && spec.id === SETTINGS_PANEL.id && typeof loadParts === "function") loadParts();
-      },
-    },
-    dot ? h("i", { className: "wb-dock-dot", style: { background: dot } }) : null,
-    h("span", { className: "wb-dock-ico" }, spec.icon || "▦"),
-    h("span", { className: "wb-dock-lbl" }, shortPanelTitle(spec)),
-    cnt ? h("span", { className: "wb-dock-cnt" }, cnt) : null);
-  }),
-  nativeSidebarCuaPill(state),
-  h("button", {
-    type: "button", className: "wb-dock-tab", "data-dsh-native-sidebar-collapse": "true",
-    title: "收起右侧外骨骼侧栏",
-    style: { marginLeft: state && state.cuaGuard && state.cuaGuard.mode ? "2px" : "auto", padding: "4px 7px" },
-    onClick: function () {
-      var sr = WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.sidebarRight;
-      if (sr && typeof sr.toggleExpanded === "function") {
-        try { sr.toggleExpanded(); return; } catch (e) {}
-      }
-      if (typeof toggleNativeSidebar === "function") toggleNativeSidebar(activePanel);
-    },
-  }, "✕")),
+  h("header", { className: "wb-nav-bar", "data-dsh-native-sidebar-tabs": "true" },
+    h("nav", { className: "wb-nav-tabs", role: "tablist", "aria-label": "外骨骼工作台主视图" },
+      primaryTabs.map(function (item) {
+        var spec = item.spec, active = spec.id === activePanel;
+        var dot = typeof panelCursorColor === "function" ? panelCursorColor(state, spec.id) : "";
+        var cnt = typeof dockTabCount === "function" ? dockTabCount(state, spec.id) : "";
+        return h("button", {
+          key: spec.id, type: "button", className: "wb-nav-tab", "data-native-sidebar-tab": spec.id,
+          "data-active": active ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false", title: spec.title,
+          onClick: function () { selectNativeTab(spec.id); },
+        }, dot ? h("i", { className: "wb-nav-dot", style: { background: dot } }) : null, h("span", null, item.label), cnt ? h("span", { className: "wb-nav-cnt" }, cnt) : null);
+      })),
+    h("div", { className: "wb-nav-tools" },
+      iconTabs.map(function (item) {
+        var spec = item.spec, active = spec.id === activePanel;
+        var hasDot = (spec.id === "remote-commander" && mobileOnline) || (spec.id === "activity-stream" && liveCursors);
+        return h("button", {
+          key: spec.id, type: "button", className: "wb-nav-icon-btn", "data-native-sidebar-tab": spec.id,
+          "data-active": active ? "true" : "false", title: item.title || spec.title, "aria-label": item.title || spec.title,
+          onClick: function () { selectNativeTab(spec.id); },
+        }, typeof wbIcon === "function" ? wbIcon(wbPanelIconName(spec.id), 15) : spec.title, hasDot ? h("i", { className: "wb-nav-icon-badge" }) : null);
+      }),
+      overflowSpecs.length > 0 ? h("button", {
+        type: "button", className: "wb-nav-icon-btn", "data-dsh-native-more-btn": "true",
+        "data-active": (state.nativeMoreOpen || overflowActive) ? "true" : "false",
+        title: "更多面板", "aria-label": "更多面板", "aria-expanded": state.nativeMoreOpen ? "true" : "false",
+        onClick: function () { store.set({ nativeMoreOpen: !state.nativeMoreOpen }); },
+      }, typeof wbIcon === "function" ? wbIcon("more", 15) : "⋯") : null),
+    state.nativeMoreOpen && overflowSpecs.length > 0 ? h("div", { className: "wb-nav-menu", "data-dsh-native-more-menu": "true", role: "menu" },
+      overflowSpecs.map(function (spec) {
+        var active = spec.id === activePanel;
+        return h("button", {
+          key: spec.id, type: "button", className: "wb-nav-menu-item", role: "menuitem",
+          "data-native-sidebar-tab": spec.id, "data-active": active ? "true" : "false",
+          onClick: function () { selectNativeTab(spec.id); },
+        }, h("span", { className: "wb-nav-menu-left" }, typeof wbIcon === "function" ? wbIcon(wbPanelIconName(spec.id), 14) : null, h("span", null, shortPanelTitle(spec))), active && typeof wbIcon === "function" ? wbIcon("check", 13) : null);
+      })) : null),
   typeof FirstRunWelcomeCard === "function" ? FirstRunWelcomeCard(state) : null,
   h("div", {
-    className: "wb-panel-body", "data-dsh-native-sidebar-body": activePanel,
-    style: { flex: 1, minHeight: 0, overflow: "auto", padding: "10px 12px" },
+    className: "wb-panel-body wb-native-body", "data-dsh-native-sidebar-body": activePanel,
+    onClick: function () { if (store.get().nativeMoreOpen) store.set({ nativeMoreOpen: false }); },
   }, panelBody(activePanel, state)),
-  h("div", {
-    "data-dsh-ask-ai-hint": "true",
-    style: { flexShrink: 0, padding: "5px 12px", fontSize: 10.5, color: C.muted, borderTop: "1px solid " + C.border, textAlign: "left", paddingRight: "110px" },
-  }, "不会用？直接在对话框里问 AI 就行"));
+  h("footer", { className: "wb-native-foot" },
+    h("span", { "data-dsh-ask-ai-hint": "true" }, "不会用？直接问 AI"),
+    nativeSidebarCuaStatus(state)));
 }
 
 function NativeSidebarHost() { return currentComponent("NativeSidebarTabBody", NativeSidebarTabBody)(); }
@@ -4016,8 +4290,7 @@ function resolveScopedSlots(scoped) {
 }
 
 function registerNativeSidebarHost(scoped) {
-  if (!scoped || !scoped.sidebarRight || !scoped.sidebarRightTabs) return;
-  if (typeof scoped.sidebarRightTabs.register !== "function") return;
+  if (!scoped || !scoped.sidebarRight || !scoped.sidebarRightTabs || typeof scoped.sidebarRightTabs.register !== "function") return;
   var disposers = [];
   var addDisposer = function (d) {
     if (typeof d === "function") disposers.push(d);
@@ -4026,12 +4299,7 @@ function registerNativeSidebarHost(scoped) {
   addDisposer(scoped.sidebarRightTabs.register({
     id: "dsh-workbench-v2.dock", kind: "dsh-workbench-v2", keepMounted: true, multiple: false,
     title: function () { return "外骨骼"; },
-    guide: [{
-      id: "dsh-exoskeleton-guide", order: 40,
-      title: function () { return "外骨骼工作台"; },
-      description: function () { return "右侧可视化验收、我的资料库与手机无线联动"; },
-      icon: ExoskeletonGuideIcon,
-    }],
+    guide: [{ id: "dsh-exoskeleton-guide", order: 40, title: function () { return "外骨骼工作台"; }, description: function () { return "右侧可视化验收、我的资料库与手机无线联动"; }, icon: ExoskeletonGuideIcon }],
   }));
   var slots = resolveScopedSlots(scoped);
   if (slots && typeof slots.register === "function") {
@@ -4044,41 +4312,34 @@ function registerNativeSidebarHost(scoped) {
   WB_NATIVE_SIDEBAR.toggle = toggleNativeSidebar;
   var sessionEdgeMap = {}, revealing = false;
   var evaluateAutoReveal = function (st) {
-    if (revealing || !WB_NATIVE_SIDEBAR.available) return;
-    if (!st || st.catalogLoaded === false) return;
+    if (revealing || !WB_NATIVE_SIDEBAR.available || !st || st.catalogLoaded === false) return;
     var mountedSid = currentMountedSessionId(WB_NATIVE_SIDEBAR.sidebarRight);
     var storeSid = st && st.sessionId ? String(st.sessionId) : "";
     if (mountedSid && storeSid && mountedSid !== storeSid) return;
-    var rawSid = mountedSid || storeSid;
-    var mapKey = rawSid || "__default__";
+    var rawSid = mountedSid || storeSid, mapKey = rawSid || "__default__";
     var nowHas = typeof hasAutoRevealSignal === "function" ? hasAutoRevealSignal(st) : false;
-    var hasPrev = Object.prototype.hasOwnProperty.call(sessionEdgeMap, mapKey);
-    var prev = hasPrev ? sessionEdgeMap[mapKey] : undefined;
+    var hasPrev = Object.prototype.hasOwnProperty.call(sessionEdgeMap, mapKey), prev = hasPrev ? sessionEdgeMap[mapKey] : undefined;
     sessionEdgeMap[mapKey] = nowHas;
     if (!hasPrev) return;
     if (prev === false && nowHas === true && isWideViewportForAutoReveal() && !isNativeSidebarOpen(rawSid || undefined)) {
-      var targetPanel = typeof pickAutoRevealPanel === "function" ? pickAutoRevealPanel(st) : "task-board";
       revealing = true;
-      try { WB_NATIVE_SIDEBAR.open(targetPanel, rawSid || undefined); } finally { revealing = false; }
+      try { WB_NATIVE_SIDEBAR.open(typeof pickAutoRevealPanel === "function" ? pickAutoRevealPanel(st) : "task-board", rawSid || undefined); } finally { revealing = false; }
     }
   };
   evaluateAutoReveal(store.get());
   addDisposer(store.subscribe(function (st) { evaluateAutoReveal(st); }));
-  if (scoped.sidebarRight.mounted && typeof scoped.sidebarRight.mounted.subscribe === "function") {
-    try {
-      addDisposer(scoped.sidebarRight.mounted.subscribe(function () {
-        evaluateAutoReveal(store.get());
-        if (typeof notifyLive === "function") notifyLive();
-      }));
-    } catch (eM) {}
-  }
+  var subHost = function (sig) {
+    if (sig && typeof sig.subscribe === "function") {
+      try { addDisposer(sig.subscribe(function () { evaluateAutoReveal(store.get()); if (typeof notifyLive === "function") notifyLive(); })); } catch (eM) {}
+    }
+  };
+  subHost(scoped.sidebarRight.mounted);
+  subHost(scoped.sidebarRight.openTabs);
   var disposed = false;
   var cleanup = function () {
     if (disposed) return;
     disposed = true;
-    WB_NATIVE_SIDEBAR.available = false;
-    WB_NATIVE_SIDEBAR.mounted = false;
-    WB_NATIVE_SIDEBAR.sidebarRight = null;
+    WB_NATIVE_SIDEBAR.available = false; WB_NATIVE_SIDEBAR.mounted = false; WB_NATIVE_SIDEBAR.sidebarRight = null;
     for (var i = disposers.length - 1; i >= 0; i -= 1) { try { disposers[i](); } catch (e3) {} }
     disposers = [];
   };
@@ -4086,9 +4347,58 @@ function registerNativeSidebarHost(scoped) {
   return cleanup;
 }
 
-/* Composer input-dock handle (zero-pixel when idle) + one-time first-run GUI welcome card (pure ES5). */
+/* Composer input-dock handle (zero-pixel when idle, dismissible, never nags on seen/approved/historical previews) + lightweight welcome card (pure ES5). */
 var WELCOME_DISMISSED_KEY = "dsh-workbench-v2.welcomeDismissed.v1";
+var PREVIEW_DOCK_ACK_KEY = "dsh-workbench-v2.previewDockAck.v1";
 var WELCOME_DEMO_PROMPT = "请帮我生成一个简洁的互动小网页示例并展示到右侧预览台，让我体验一下右侧预览和批注效果。";
+
+function safeLocalStorage() {
+  try {
+    var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
+    if (w && w.localStorage) return w.localStorage;
+    if (typeof localStorage !== "undefined" && localStorage) return localStorage;
+  } catch (e) {}
+  return null;
+}
+function readAckedPreviewList() {
+  var ls = safeLocalStorage();
+  if (!ls || typeof ls.getItem !== "function") return [];
+  try {
+    var raw = ls.getItem(PREVIEW_DOCK_ACK_KEY);
+    var parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) { return []; }
+}
+function isPreviewDockAcked(st, key) {
+  if (!key) return false;
+  if (st && st.ackedPreviewKeys && st.ackedPreviewKeys[key] === 1) return true;
+  var list = readAckedPreviewList();
+  for (var i = 0; i < list.length; i += 1) if (list[i] === key) return true;
+  return false;
+}
+function acknowledgePreviewDock(key) {
+  var k = String(key || "").trim();
+  if (!k) return;
+  var cur = store.get();
+  var alreadyInStore = !!(cur && cur.ackedPreviewKeys && cur.ackedPreviewKeys[k] === 1);
+  var ls = safeLocalStorage();
+  if (ls && typeof ls.setItem === "function") {
+    try {
+      var list = readAckedPreviewList();
+      if (list.indexOf(k) < 0) {
+        list.push(k);
+        if (list.length > 32) list = list.slice(list.length - 32);
+        ls.setItem(PREVIEW_DOCK_ACK_KEY, JSON.stringify(list));
+      }
+    } catch (e) {}
+  }
+  if (!alreadyInStore) {
+    var next = Object.assign({}, (cur && cur.ackedPreviewKeys) || {});
+    next[k] = 1;
+    store.set({ ackedPreviewKeys: next });
+    if (typeof notifyLive === "function") notifyLive();
+  }
+}
 
 function countPendingApprovals(st) {
   return st && Array.isArray(st.pendingApprovals) ? st.pendingApprovals.length : 0;
@@ -4109,22 +4419,36 @@ function previewVersionsList(st) {
   if (Array.isArray(st.previews)) return st.previews;
   return [];
 }
+function latestPreviewRecord(st) {
+  var list = previewVersionsList(st);
+  var curId = st && st.previews && st.previews.currentVersionId ? st.previews.currentVersionId : null;
+  if (curId) {
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].versionId === curId) return list[i];
+    }
+  }
+  if (list.length > 0) return list[list.length - 1];
+  if (st && st.preview && typeof st.preview === "object") return st.preview;
+  return null;
+}
+function latestPreviewKey(st) {
+  var hit = latestPreviewRecord(st);
+  if (!hit) return "";
+  return String(hit.versionId || hit.url || hit.filePath || hit.label || "").trim();
+}
+function isLatestPreviewApproved(st) {
+  var hit = latestPreviewRecord(st);
+  if (!hit || !st || !st.previews) return false;
+  var appId = st.previews.approvedVersionId;
+  return !!(appId && hit.versionId && String(appId) === String(hit.versionId));
+}
 function countPreviews(st) {
   var list = previewVersionsList(st);
   if (list.length > 0) return list.length;
   return st && st.preview && typeof st.preview === "object" ? 1 : 0;
 }
 function latestPreviewTitle(st) {
-  var list = previewVersionsList(st);
-  var curId = st && st.previews && st.previews.currentVersionId ? st.previews.currentVersionId : null;
-  var hit = null;
-  if (curId) {
-    for (var i = 0; i < list.length; i += 1) {
-      if (list[i] && list[i].versionId === curId) { hit = list[i]; break; }
-    }
-  }
-  if (!hit && list.length > 0) hit = list[list.length - 1];
-  if (!hit && st && st.preview && typeof st.preview === "object") hit = st.preview;
+  var hit = latestPreviewRecord(st);
   var raw = String((hit && (hit.label || hit.title || hit.versionId)) || "最新成品").trim();
   return raw.length > 18 ? raw.slice(0, 17) + "…" : raw;
 }
@@ -4146,40 +4470,70 @@ function countInProgressTickets(st) {
   }
   return n;
 }
+function hasActionablePreview(st) {
+  if (countPreviews(st) <= 0) return false;
+  if (isLatestPreviewApproved(st)) return false;
+  var key = latestPreviewKey(st);
+  if (!key) return false;
+  if (st && st.baselinePreviewIds && st.baselinePreviewIds[key] === 1) return false;
+  if (isPreviewDockAcked(st, key)) return false;
+  return true;
+}
 function hasAutoRevealSignal(st) {
   if (!st || typeof st !== "object") return false;
-  return countPreviews(st) > 0 || (countPendingApprovals(st) + countOpenQuestions(st)) > 0 || countInProgressTickets(st) > 0;
+  return hasActionablePreview(st) || (countPendingApprovals(st) + countOpenQuestions(st)) > 0 || countInProgressTickets(st) > 0;
 }
 function pickAutoRevealPanel(st) {
   if (countPendingApprovals(st) + countOpenQuestions(st) > 0) return "task-board";
-  if (countPreviews(st) > 0) return "prototype-preview";
+  if (hasActionablePreview(st)) return "prototype-preview";
   return "task-board";
+}
+function dismissInputDockSignal(sig) {
+  if (!sig) return;
+  if (sig.kind === "preview" && sig.dismissKey) {
+    acknowledgePreviewDock(sig.dismissKey);
+    return;
+  }
+  if (sig.sigKey) {
+    var cur = store.get();
+    var next = Object.assign({}, (cur && cur.dismissedDockSigs) || {});
+    next[sig.sigKey] = 1;
+    store.set({ dismissedDockSigs: next });
+    if (typeof notifyLive === "function") notifyLive();
+  }
 }
 function computeInputDockSignal(st, sessionId) {
   if (!st || typeof st !== "object") return null;
+  var dismissed = st.dismissedDockSigs || {};
   var needConfirm = countPendingApprovals(st) + countOpenQuestions(st);
   if (needConfirm > 0) {
-    return {
-      kind: "approval", panelId: "task-board",
-      label: "🔔 有 " + needConfirm + " 项待确认 · 点击在右侧查看", count: needConfirm,
-    };
+    var apSig = "approval:" + String(needConfirm);
+    if (dismissed[apSig] !== 1) {
+      return {
+        kind: "approval", panelId: "task-board", icon: "bell", sigKey: apSig,
+        label: "有 " + needConfirm + " 项待确认 · 点击在右侧查看", count: needConfirm,
+      };
+    }
   }
-  var pvCount = countPreviews(st);
   var sidebarOpen = (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable())
     ? (typeof isNativeSidebarOpen === "function" && isNativeSidebarOpen(sessionId || undefined))
     : !!(st.panels && st.panels["prototype-preview"] && !st.dockCollapsed);
-  if (pvCount > 0 && !sidebarOpen) {
+  if (hasActionablePreview(st) && !sidebarOpen) {
+    var pvKey = latestPreviewKey(st);
     return {
-      kind: "preview", panelId: "prototype-preview",
-      label: "🏔 预览已就绪（" + latestPreviewTitle(st) + "）· 点击在右侧验收", count: pvCount,
+      kind: "preview", panelId: "prototype-preview", icon: "preview", dismissKey: pvKey, sigKey: "preview:" + pvKey,
+      label: "预览已就绪（" + latestPreviewTitle(st) + "）· 点击在右侧验收", count: countPreviews(st),
     };
   }
   var running = countInProgressTickets(st);
   if (running > 0) {
-    return {
-      kind: "progress", panelId: "task-board",
-      label: "📋 " + running + " 项任务进行中 · 点击查看进展", count: running,
-    };
+    var runSig = "progress:" + String(running);
+    if (dismissed[runSig] !== 1) {
+      return {
+        kind: "progress", panelId: "task-board", icon: "tasks", sigKey: runSig,
+        label: running + " 项任务进行中 · 点击查看进展", count: running,
+      };
+    }
   }
   return null;
 }
@@ -4190,6 +4544,7 @@ function InputDock(props) {
   var sig = computeInputDockSignal(state, sid);
   if (!sig) return null;
   var onToggle = function () {
+    if (sig.kind === "preview" && sig.dismissKey) acknowledgePreviewDock(sig.dismissKey);
     if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() &&
         typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.toggle === "function") {
       WB_NATIVE_SIDEBAR.toggle(sig.panelId, sid || undefined);
@@ -4197,27 +4552,30 @@ function InputDock(props) {
     }
     if (typeof togglePanel === "function") togglePanel(sig.panelId);
   };
+  var onDismiss = function (e) {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    dismissInputDockSignal(sig);
+  };
   return h("div", {
     className: "wb-input-dock", "data-dsh-input-dock": "true",
     "data-signal-kind": sig.kind, "data-target-panel": sig.panelId,
   },
-  h("button", {
-    type: "button", className: "wb-input-dock-bar", "data-dsh-input-dock-btn": "true",
-    title: "点击展开或收起右侧外骨骼工作台", onClick: onToggle,
-  },
-  h("span", { className: "wb-input-dock-label" }, sig.label),
-  h("span", { className: "wb-input-dock-arrow", "aria-hidden": "true" }, "›")));
+  h("div", { className: "wb-input-dock-shell" },
+    h("button", {
+      type: "button", className: "wb-input-dock-bar", "data-dsh-input-dock-btn": "true",
+      title: "点击展开右侧外骨骼工作台", onClick: onToggle,
+    },
+    h("span", { className: "wb-input-dock-main" },
+      typeof wbIcon === "function" ? wbIcon(sig.icon || "preview", 14) : null,
+      h("span", { className: "wb-input-dock-label" }, sig.label)),
+    h("span", { className: "wb-input-dock-arrow", "aria-hidden": "true" }, "›")),
+    h("button", {
+      type: "button", className: "wb-input-dock-dismiss", "data-dsh-input-dock-dismiss": "true",
+      title: "收起这条提示（有新内容时会再提醒）", "aria-label": "收起这条提示", onClick: onDismiss,
+    }, typeof wbIcon === "function" ? wbIcon("close", 13) : "✕")));
 }
 function InputDockHost(props) { return currentComponent("InputDock", InputDock)(props); }
 
-function safeLocalStorage() {
-  try {
-    var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
-    if (w && w.localStorage) return w.localStorage;
-    if (typeof localStorage !== "undefined" && localStorage) return localStorage;
-  } catch (e) {}
-  return null;
-}
 function isWelcomeDismissed(st) {
   if (st && st.welcomeDismissed === true) return true;
   var ls = safeLocalStorage();
@@ -4264,15 +4622,16 @@ function welcomeOpenPanel(panelId) {
 }
 function FirstRunWelcomeCard(st) {
   if (isWelcomeDismissed(st)) return null;
+  var ico = function (name) { return typeof wbIcon === "function" ? wbIcon(name, 14) : null; };
   return h("div", { className: "wb-welcome-card", "data-dsh-welcome-card": "true" },
     h("div", { className: "wb-welcome-head" },
-      h("span", null, "外骨骼工作台已就绪，可以直接点下面三件事试试"),
-      h("button", { type: "button", className: "wb-welcome-close", "data-welcome-dismiss": "true", onClick: dismissWelcomeCard }, "✕ 收起")),
+      h("span", null, "外骨骼工作台已就绪，可以直接试试下面三项"),
+      h("button", { type: "button", className: "wb-welcome-close", "data-welcome-dismiss": "true", onClick: dismissWelcomeCard }, "收起")),
     h("div", { className: "wb-welcome-actions" },
-      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "try-preview", onClick: welcomeTryPreview }, "🏔 试试右侧预览"),
-      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-vault", onClick: function () { welcomeOpenPanel("knowledge-vault"); } }, "📚 打开我的资料库"),
-      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-remote", onClick: function () { welcomeOpenPanel("remote-commander"); } }, "📱 连手机随身看")),
-    h("div", { className: "wb-welcome-foot" }, "平时不用点右上角收起即可，以后有不会的直接在左边对话框问 AI。"));
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "try-preview", onClick: welcomeTryPreview }, ico("preview"), "试试右侧预览"),
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-vault", onClick: function () { welcomeOpenPanel("knowledge-vault"); } }, ico("vault"), "打开资料库"),
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-remote", onClick: function () { welcomeOpenPanel("remote-commander"); } }, ico("remote"), "连接手机")),
+    h("div", { className: "wb-welcome-foot" }, "平时不用点右上角收起即可，有不会的直接在左侧对话框问 AI。"));
 }
 
 /* Bottom-right capsule + 300px drawer menu (core tiles, external group, layout actions). */
@@ -5518,22 +5877,22 @@ function previewBody(state) {
           !isApproved ? h("button", {
             type: "button", className: "wb-btn", "data-tone": "link", "data-approve-preview": "true",
             onClick: function () { approvePreview(active.versionId); },
-          }, "👍 满意定稿") : h("span", { className: "wb-chip" }, "✓ 已定稿"),
+          }, typeof wbIcon === "function" ? wbIcon("check", 13) : null, "满意定稿") : h("span", { className: "wb-chip" }, "已定稿"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-feedback-btn": "true",
             onClick: function () { store.set({ previewFeedbackOpen: !state.previewFeedbackOpen }); },
-          }, "✏️ 提修改意见"),
+          }, typeof wbIcon === "function" ? wbIcon("edit", 13) : null, "提修改意见"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-jump-coordinator": "true",
             title: "收起预览窗口，回到对话主控",
             onClick: function () { jumpToCoordinator({ fromAuto: false }); },
-          }, "回到主控"),
+          }, typeof wbIcon === "function" ? wbIcon("back", 13) : null, "回到主控"),
           h("button", {
             type: "button", className: "wb-btn", "data-preview-auto-jump": "true",
             "data-active": state.autoJumpCoordinator ? "true" : "false",
             title: "开启后，定稿或发完意见会自动切回对话主控",
             onClick: function () { toggleAutoJumpCoordinator(); },
-          }, "⇄ 自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
+          }, typeof wbIcon === "function" ? wbIcon("sync", 12) : null, "自动跳回：" + (state.autoJumpCoordinator ? "开" : "关")),
           versions.length >= 2 ? tabBtn("单版", !compareMode, function () { store.set({ previewMode: "single" }); }) : null,
           versions.length >= 2 ? tabBtn("对比", compareMode, function () {
             store.set({ previewMode: "compare", compareLeftId: state.compareLeftId || versions[0].versionId, compareRightId: state.compareRightId || active.versionId });
@@ -5578,13 +5937,16 @@ function previewBody(state) {
       p.note ? h("p", { className: "wb-muted" }, renderMarkdownLinks(p.note)) : null);
   }
   return h("div", { "data-cursor-anchor": "preview" },
-    emptyState("🏔", "作品预览验收台", "还没有可预览的作品。让 AI 生成网页、文档逐页图、图片或表格并放到这里，你就能直接翻页验收和提意见。不会用？直接在对话框里问 AI 就行。"));
+    emptyState("preview", "暂无可预览成品", "让 AI 生成网页、图片、文档或表格放到这里，就可以直接查看和提修改意见。"));
 }
 
 /* Panel bodies: blueprint & scratchpad, task board, activity stream, settings. */
 function emptyState(icon, title, desc) {
+  var iconEl = (typeof wbIcon === "function" && typeof WB_ICON_PATHS === "object" && WB_ICON_PATHS && WB_ICON_PATHS[icon])
+    ? wbIcon(icon, 18)
+    : icon;
   return h("div", { className: "wb-empty" },
-    h("span", { className: "wb-empty-icon" }, icon), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
+    h("span", { className: "wb-empty-icon" }, iconEl), h("span", { className: "wb-empty-title" }, title), h("span", { className: "wb-muted" }, desc));
 }
 function tabBtn(label, active, onClick) {
   return h("button", { type: "button", className: "wb-tab", "data-active": active ? "true" : "false", onClick: onClick }, label);
@@ -5716,8 +6078,19 @@ function questionsBar(state) {
           }, "批复")));
     }));
 }
+function boardColTone(key) {
+  if (key === "inProgress") return "var(--dsw-alias-link,#4176e6)";
+  if (key === "inReview") return "var(--dsw-alias-state-warn-primary,#f59e0b)";
+  if (key === "done") return "var(--dsw-alias-state-success-primary,#22c55e)";
+  return "var(--dsw-alias-state-idle-primary,#848587)";
+}
 function boardBody(state) {
-  var cols = [{ key: "backlog", label: "待派" }, { key: "inProgress", label: "施工中" }, { key: "inReview", label: "待验" }, { key: "done", label: "已完成" }];
+  var cols = [
+    { key: "inProgress", label: "施工中" },
+    { key: "inReview", label: "待验" },
+    { key: "backlog", label: "待派" },
+    { key: "done", label: "已完成" },
+  ];
   var tickets = collectTickets(state);
   var heldCount = tickets.filter(function (t) { return t.held; }).length;
   var questions = Array.isArray(state.questions) ? state.questions : [];
@@ -5730,29 +6103,34 @@ function boardBody(state) {
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
-        tabBtn("四列", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
-        tabBtn("按蓝图分组", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
+        tabBtn("按状态", !groupByBp, function () { store.set({ boardGroupBy: "column" }); }),
+        tabBtn("按蓝图", groupByBp, function () { store.set({ boardGroupBy: "blueprint" }); })),
       h("div", { className: "wb-row" },
         typeof offpeakBoardChip === "function" ? offpeakBoardChip(state) : null,
-        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "🔔 待人类裁决 (" + questions.length + ")") : null,
-        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "▶ 全部开闸 (" + heldCount + ")") : null)),
+        questions.length > 0 ? h("button", { type: "button", className: "wb-btn", onClick: function () { store.set({ boardQuestionsOpen: !state.boardQuestionsOpen }); } }, "待确认 (" + questions.length + ")") : null,
+        heldCount > 0 ? h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-release-all": "true", onClick: function () { releaseTickets(); } }, "全部开闸 (" + heldCount + ")") : null)),
     typeof fleetMiniBar === "function" ? fleetMiniBar(state) : null,
     questionsBar(state),
-    groupByBp
-      ? h("div", { style: { display: "grid", gap: 6 } }, Object.keys(bpGroups).map(function (nid) {
-        var bpNode = bpNodesById[nid];
-        var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
-        return h("div", { key: nid, className: "wb-card" }, h("div", { className: "wb-col-title" }, groupLabel), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
-      }))
-      : h("div", { className: "wb-board" }, cols.map(function (col) {
-        var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
-        return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
-          h("div", { className: "wb-col-title" }, col.label + " (" + list.length + ")"),
-          list.map(function (t) { return renderTicketCard(state, t); }));
-      })),
+    tickets.length === 0
+      ? emptyState("tasks", "暂无进行中的任务", "在左侧对话下达多步任务后，进展与待确认项会自动出现在这里。")
+      : (groupByBp
+        ? h("div", { style: { display: "grid", gap: 8 } }, Object.keys(bpGroups).map(function (nid) {
+          var bpNode = bpNodesById[nid];
+          var groupLabel = nid === "quick" ? "轻量直派任务" : (bpNode && bpNode.title ? bpNode.title : ("蓝图节点 · " + nid));
+          return h("div", { key: nid, className: "wb-col" }, h("div", { className: "wb-col-title" }, h("span", null, groupLabel), h("span", { className: "wb-nav-cnt" }, String(bpGroups[nid].length))), bpGroups[nid].map(function (t) { return renderTicketCard(state, t); }));
+        }))
+        : h("div", { className: "wb-board" }, cols.map(function (col) {
+          var list = tickets.filter(function (t) { return columnOf(t) === col.key; });
+          return h("div", { key: col.key, className: "wb-col", "data-col": col.key, "data-empty": list.length === 0 ? "true" : "false", "data-cursor-anchor": "col:" + col.key },
+            h("div", { className: "wb-col-title" },
+              h("i", { className: "wb-cua-dot", style: { background: boardColTone(col.key) } }),
+              h("span", null, col.label),
+              h("span", { className: "wb-nav-cnt" }, String(list.length))),
+            list.map(function (t) { return renderTicketCard(state, t); }));
+        }))),
     tickets.length
-      ? h("p", { className: "wb-muted" }, "点击任意工单卡片原地弹出小窗，可看实时动态并带前缀实时干预。")
-      : emptyState("📋", "看板还是空的", "主控派单后（支持一步快单或蓝图正式单），工单会自动出现在四列里。"));
+      ? h("p", { className: "wb-muted" }, "点击任意任务卡片可查看实时详情并直接补充要求。")
+      : null);
 }
 
 function eventsBody(state, panelRect) {
@@ -7866,24 +8244,30 @@ function renderFleetSvg(model) {
   }));
 }
 
+function openActivityView() {
+  if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() &&
+      typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.open === "function") {
+    WB_NATIVE_SIDEBAR.open("activity-stream");
+    return;
+  }
+  openPanel("activity-stream", { pinned: true });
+}
+
 function fleetMiniBar(state) {
   var cursors = activeCursors(state), tickets = collectTickets(state);
   var busy = cursors.length > 0 || tickets.some(function (t) { return columnOf(t) === "inProgress" || columnOf(t) === "inReview"; }) || !!state.fleetRehearsing;
+  var dotBg = busy ? "var(--dsw-alias-state-success-primary,#22c55e)" : "var(--dsw-alias-state-idle-primary,#848587)";
   return h("div", { className: "wb-fleet-mini", "data-dsh-fleet-mini": "true" },
     h("div", { className: "wb-fleet-mini-left" },
-      h("span", { className: "wb-fleet-live-dot", style: { background: busy ? "#34d399" : "#38bdf8" } }),
-      h("span", null, cursors.length ? (cursors.length + " 光标协同中") : (busy ? "编队流转中" : "编队待命")),
-      h("svg", { viewBox: "0 0 138 20", className: "wb-fleet-mini-svg", "aria-hidden": "true" },
-        h("path", { d: "M 10 10 L 128 10", stroke: "rgba(148,163,184,.32)", strokeWidth: "1.6", fill: "none" }),
-        busy ? h("path", { d: "M 10 10 L 128 10", className: "wb-fleet-edge-active", stroke: "#38bdf8", fill: "none" }) : null,
-        busy ? h("circle", { r: "2.6", fill: "#fff" }, h("animateMotion", { dur: "1.4s", repeatCount: "indefinite", path: "M 10 10 L 128 10" })) : null,
-        h("circle", { cx: "12", cy: "10", r: "5", fill: "#3370ff", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "50", cy: "10", r: "5", fill: "#7b61ff", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "88", cy: "10", r: "5", fill: "#ff7d00", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "126", cy: "10", r: "5", fill: "#10b981", stroke: "#fff", strokeWidth: "1" }))),
+      h("span", { className: busy ? "wb-fleet-live-dot" : "wb-cua-dot", style: { background: dotBg } }),
+      h("span", null, cursors.length ? (cursors.length + " 个助手协同中") : (busy ? "协作流转中" : "编队待命"))),
     h("div", { className: "wb-fleet-mini-actions" },
-      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-demo": "true", onClick: runFleetDemo }, state.fleetRehearsing ? "演练中…" : "✨ 演练"),
-      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-open-graph": "true", onClick: function () { openPanel("activity-stream", { pinned: true }); } }, "↗ 星图")));
+      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-demo": "true", onClick: runFleetDemo },
+        typeof wbIcon === "function" ? wbIcon("play", 12) : null,
+        state.fleetRehearsing ? "演练中" : "演练"),
+      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-open-graph": "true", onClick: openActivityView },
+        typeof wbIcon === "function" ? wbIcon("graph", 12) : null,
+        "关系图")));
 }
 
 function fleetStreamBody(state, panelRect) {
@@ -7892,11 +8276,13 @@ function fleetStreamBody(state, panelRect) {
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-fleet-toolbar" },
       h("div", { className: "wb-tabs" },
-        tabBtn("🕸️ 协作关系图", isGraph, function () { store.set({ fleetView: "graph" }); }),
-        tabBtn("⚡ 纯日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
+        tabBtn("协作关系图", isGraph, function () { store.set({ fleetView: "graph" }); }),
+        tabBtn("实时日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
       h("div", { className: "wb-row", style: { gap: 6, alignItems: "center" } },
         typeof offpeakFleetBadge === "function" ? offpeakFleetBadge(state) : null,
-        h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true", onClick: runFleetDemo }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转"))),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true", onClick: runFleetDemo },
+          typeof wbIcon === "function" ? wbIcon("play", 12) : null,
+          state.fleetRehearsing ? "演练中" : "演练流转"))),
     isGraph ? h("div", { className: "wb-fleet-kpis" }, model.kpis.map(function (k) {
       return h("div", { key: k.lbl, className: "wb-fleet-kpi" },
         h("span", { className: "wb-fleet-kpi-val", style: { color: k.color } }, k.val),
@@ -7917,7 +8303,7 @@ function fleetStreamBody(state, panelRect) {
           h("span", { className: "wb-signal-actor" }, ev.actor || "系统"),
           h("span", null, typeof humanizeEventText === "function" ? humanizeEventText(ev) : (ev.summary || ev.event)));
       }))
-      : emptyState("⚡", "等待编队信号脉冲", "主控派单、多代理并发或点击上方「✨ 演练流转」，光流与星图会实时动起来。"));
+      : emptyState("activity", "暂无后台动态", "有任务派发、协作流转或点击上方「演练流转」后，过程会实时记录在这里。"));
 }
 
 /* Independent glass panel frame: drag by title bar, resize from the corner, pin, close, focus. */
@@ -8852,6 +9238,14 @@ function hydrateFromHotSwap(snapshot, prevHostCtx) {
     patch.zTop = rebased.zTop;
   }
   patch.catalogLoaded = true;
+  if (patch.previews && (patch.previews.currentVersionId || (Array.isArray(patch.previews.versions) && patch.previews.versions.length))) {
+    var hotPvId = patch.previews.currentVersionId || patch.previews.versions[patch.previews.versions.length - 1].versionId;
+    if (hotPvId) {
+      var hotBase = Object.assign({}, patch.baselinePreviewIds || {});
+      hotBase[String(hotPvId)] = 1;
+      patch.baselinePreviewIds = hotBase;
+    }
+  }
   store.set(patch);
   /* A carried-over toast lost its timer with the old instance; re-arm it or it sticks forever. */
   if (patch.toast) {
@@ -8903,6 +9297,11 @@ function Overlay() {
   var anchorStyle = anchorPos
     ? { left: anchorPos.x + "px", top: anchorPos.y + "px", right: "auto", bottom: "auto" }
     : undefined;
+  var rsPhase = state.reloadStatus && state.reloadStatus.phase ? String(state.reloadStatus.phase) : "";
+  var reloadVisible = rsPhase === "armed" || rsPhase === "counting" || rsPhase === "restarting";
+  var suppressCapsule = typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable()
+    && typeof isNativeSidebarOpen === "function" && isNativeSidebarOpen()
+    && !state.drawerOpen && !reloadVisible;
   return h("div", {
     className: "dsh-wb-root", "data-dsh-workbench-overlay": "true",
     style: { position: "fixed", top: 0, left: 0, width: 0, height: 0, pointerEvents: "none", background: "transparent", overflow: "visible", zIndex: Z_ROOT },
@@ -8914,7 +9313,7 @@ function Overlay() {
   typeof roleChatWindow === "function" ? roleChatWindow(state) : null,
   typeof renderPendingApprovalsStrip === "function" ? renderPendingApprovalsStrip(state) : null,
   typeof renderPendingPairRequestsStrip === "function" ? renderPendingPairRequestsStrip(state) : null,
-  h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
+  suppressCapsule ? null : h("div", { className: "wb-drawer-anchor", "data-dsh-capsule-anchor": "true", style: anchorStyle }, drawer(state), reloadStrip(state), capsule(state)),
   state.toast ? h("div", { className: "wb-toast", "data-dsh-toast": "true", key: state.toast.id }, state.toast.text) : null);
 }
 

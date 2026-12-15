@@ -116,6 +116,7 @@ function deliveryHint() {
 
 function approvePreview(versionId) {
   if (!versionId || typeof fetch !== "function") return;
+  if (typeof acknowledgePreviewDock === "function") acknowledgePreviewDock(versionId);
   callTool("wb_plan", { action: "preview", op: "approve", versionId: versionId }).then(function () {
     return callTool("wb_sync", {
       to: "@coordinator",

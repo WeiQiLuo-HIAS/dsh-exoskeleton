@@ -1,28 +1,91 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>dsh-exoskeleton（DSH 外骨骼工作台）· 在线交互预览</title>
 <style>
+  :root {
+    --dsh-composer-card-max-width: 720px;
+    --dsh-composer-side-clearance: 16px;
+    --dsh-composer-dock-inset: 0px;
+    --dsw-alias-bg-layer-1: #f5f7fa;
+    --dsw-alias-bg-layer-2: #ffffff;
+    --dsw-alias-label-primary: #1f2329;
+    --dsw-alias-label-secondary: #646a73;
+    --dsw-alias-label-link: #3370ff;
+    --dsw-alias-border-l1: rgba(15, 23, 42, .11);
+    --dsw-alias-border-l2: rgba(15, 23, 42, .13);
+    --dsw-specific-menu: rgba(255, 255, 255, .94);
+    --dsw-radius-md: 10px;
+    --dsw-elevation-panel: 0 4px 14px rgba(15, 23, 42, .08);
+
+    --demo-surface-side: #fbfcfe;
+    --demo-surface-chat-ai: #f8fafc;
+    --demo-surface-chat-user: #eef3ff;
+    --demo-surface-input: #f8fafc;
+    --demo-surface-tabstrip: #f6f8fb;
+    --demo-surface-card: #ffffff;
+    --demo-border-subtle: rgba(15, 23, 42, .07);
+    --demo-border-input: #dbe2ee;
+    --demo-btn-bg: #ffffff;
+    --demo-btn-hover: #f3f6fc;
+    --demo-btn-active-bg: #eef3ff;
+    --demo-btn-active-fg: #1d4ed8;
+    --demo-accent-soft: #eef3ff;
+    --demo-accent-text: #1e40af;
+    --demo-muted-soft: #64748b;
+  }
+  html[data-theme="dark"] {
+    --dsw-alias-bg-layer-1: #14171f;
+    --dsw-alias-bg-layer-2: #1b1f29;
+    --dsw-alias-label-primary: #e6ebf5;
+    --dsw-alias-label-secondary: #9aa4b5;
+    --dsw-alias-label-link: #6897ff;
+    --dsw-alias-border-l1: rgba(255, 255, 255, .14);
+    --dsw-alias-border-l2: rgba(255, 255, 255, .16);
+    --dsw-specific-menu: rgba(30, 34, 43, .95);
+    --dsw-elevation-panel: 0 6px 20px rgba(0, 0, 0, .38);
+
+    --demo-surface-side: #171b24;
+    --demo-surface-chat-ai: rgba(255, 255, 255, .04);
+    --demo-surface-chat-user: rgba(51, 112, 255, .2);
+    --demo-surface-input: rgba(255, 255, 255, .05);
+    --demo-surface-tabstrip: #161a22;
+    --demo-surface-card: rgba(255, 255, 255, .045);
+    --demo-border-subtle: rgba(255, 255, 255, .09);
+    --demo-border-input: rgba(255, 255, 255, .14);
+    --demo-btn-bg: rgba(255, 255, 255, .05);
+    --demo-btn-hover: rgba(255, 255, 255, .1);
+    --demo-btn-active-bg: rgba(51, 112, 255, .22);
+    --demo-btn-active-fg: #93b4ff;
+    --demo-accent-soft: rgba(51, 112, 255, .18);
+    --demo-accent-text: #93b4ff;
+    --demo-muted-soft: #94a3b8;
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
-    background: #f5f7fa; color: #1f2329; overflow: hidden;
+    background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+    overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .dsh-shell {
-    display: grid; grid-template-columns: 216px 1fr; grid-template-rows: 44px 1fr;
+    display: flex; flex-direction: column;
     width: 100%; height: 100vh; position: relative; z-index: 1;
   }
   .dsh-top {
-    grid-column: 1 / -1; height: 44px; background: #fff;
-    border-bottom: 1px solid rgba(0, 0, 0, .08);
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 0 14px; position: relative; z-index: 960;
+    height: 44px; flex-shrink: 0;
+    background: var(--dsw-alias-bg-layer-2);
+    border-bottom: 1px solid var(--demo-border-subtle);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 0 12px; position: relative; z-index: 960;
   }
-  .dsh-brand { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 600; }
+  .dsh-brand {
+    display: flex; align-items: center; gap: 7px; min-width: 0;
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
   .dsh-logo {
     width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
     background: linear-gradient(135deg, #2563eb, #6366f1); color: #fff;
@@ -30,71 +93,245 @@
   }
   .dsh-badge {
     font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 999px;
-    background: #eef3ff; color: #2563eb; white-space: nowrap;
+    background: var(--demo-accent-soft); color: var(--dsw-alias-label-link); white-space: nowrap;
   }
-  .dsh-top-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .dsh-top-actions {
+    display: flex; align-items: center; gap: 5px; flex-shrink: 0; overflow-x: auto; scrollbar-width: none;
+  }
+  .dsh-top-actions::-webkit-scrollbar { display: none; }
   .demo-btn {
-    border: 1px solid rgba(15, 23, 42, .12); background: #fff; color: #1f2329;
-    border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 500;
+    border: 1px solid var(--dsw-alias-border-l1); background: var(--demo-btn-bg); color: var(--dsw-alias-label-primary);
+    border-radius: 8px; padding: 4px 8px; font-size: 11.5px; font-weight: 500;
     cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
-    transition: background .15s, border-color .15s; white-space: nowrap;
+    transition: background .15s, border-color .15s, color .15s; white-space: nowrap; font-family: inherit;
   }
-  .demo-btn:hover { background: #f3f6fc; border-color: #93c5fd; }
-  .demo-btn[data-active="true"] { background: #eef3ff; border-color: #3b82f6; color: #1d4ed8; }
+  .demo-btn:hover { background: var(--demo-btn-hover); border-color: var(--dsw-alias-label-link); }
+  .demo-btn[data-active="true"] {
+    background: var(--demo-btn-active-bg); border-color: var(--dsw-alias-label-link); color: var(--demo-btn-active-fg);
+  }
   .demo-btn-primary {
     background: #2563eb; border-color: #2563eb; color: #fff;
   }
-  .demo-btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
+  .demo-btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+  .demo-btn-accent {
+    background: var(--demo-accent-soft); border-color: rgba(51, 112, 255, .36);
+    color: var(--demo-btn-active-fg); font-weight: 600;
+  }
+  .demo-btn-accent:hover {
+    background: #dbeafe; border-color: #2563eb; color: #1d4ed8;
+  }
+  html[data-theme="dark"] .demo-btn-accent:hover {
+    background: rgba(51, 112, 255, .32); border-color: #6897ff; color: #bfdbfe;
+  }
+  .demo-icon-btn {
+    width: 28px; height: 28px; padding: 0; justify-content: center; font-size: 13px;
+  }
+
+  /* 3-column DSH 0.3.0-rc.2 workspace body: left sessions | center chat | native right sidebar */
+  .dsh-workspace {
+    flex: 1; min-height: 0; display: flex; width: 100%; overflow: hidden;
+    background: var(--dsw-alias-bg-layer-2);
+  }
   .dsh-side {
-    background: #fbfcfe; border-right: 1px solid rgba(0, 0, 0, .06);
-    padding: 14px 12px; font-size: 12px; color: #646a73;
-    display: flex; flex-direction: column; justify-content: space-between;
+    width: 204px; flex-shrink: 0;
+    background: var(--demo-surface-side); border-right: 1px solid var(--demo-border-subtle);
+    padding: 14px 11px; font-size: 12px; color: var(--dsw-alias-label-secondary);
+    display: flex; flex-direction: column; justify-content: space-between; overflow-y: auto;
   }
-  .side-title { font-weight: 600; color: #1f2329; margin-bottom: 8px; font-size: 12px; }
+  .side-title { font-weight: 600; color: var(--dsw-alias-label-primary); margin-bottom: 8px; font-size: 12px; }
   .side-item {
-    padding: 7px 9px; border-radius: 8px; margin-bottom: 4px; color: #475569; cursor: pointer;
+    padding: 7px 9px; border-radius: 8px; margin-bottom: 4px; color: var(--dsw-alias-label-secondary); cursor: pointer;
+    transition: background .12s, color .12s;
   }
-  .side-item.active { background: #eef3ff; color: #1d4ed8; font-weight: 600; }
+  .side-item:hover { background: var(--demo-btn-hover); color: var(--dsw-alias-label-primary); }
+  .side-item.active { background: var(--demo-accent-soft); color: var(--demo-btn-active-fg); font-weight: 600; }
+  .side-note {
+    margin-top: 12px; font-size: 11px; color: var(--demo-muted-soft); line-height: 1.55;
+  }
+  .side-tip {
+    margin-top: 10px; padding: 8px 9px; border-radius: 8px;
+    background: var(--demo-accent-soft); color: var(--demo-accent-text); font-size: 11px; line-height: 1.5;
+  }
   .side-foot {
-    padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, .06);
-    font-size: 11px; color: #64748b; line-height: 1.5;
+    padding-top: 10px; border-top: 1px solid var(--demo-border-subtle);
+    font-size: 11px; color: var(--demo-muted-soft); line-height: 1.55;
   }
+
   .dsh-main {
-    background: #fff; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-    position: relative; transition: padding-right .18s ease;
+    flex: 1; min-width: 0; background: var(--dsw-alias-bg-layer-2);
+    display: flex; flex-direction: column; overflow: hidden; position: relative;
   }
   .chat-scroll {
-    flex: 1; overflow-y: auto; padding: 24px 36px 96px;
+    flex: 1; min-height: 0; overflow-y: auto; padding: 22px 0 28px;
   }
-  .dsh-chat-box { max-width: 680px; margin: 0 0 0 28px; display: grid; gap: 14px; }
+  .dsh-chat-box {
+    width: 100%; max-width: var(--dsh-composer-card-max-width); margin: 0 auto;
+    padding: 0 calc(var(--dsh-composer-side-clearance) + var(--dsh-composer-dock-inset));
+    display: grid; gap: 13px;
+  }
   .msg-user {
-    justify-self: end; background: #eef3ff; color: #1f2329;
-    padding: 10px 14px; border-radius: 12px; font-size: 13px; line-height: 1.6; max-width: 82%;
+    justify-self: end; background: var(--demo-surface-chat-user); color: var(--dsw-alias-label-primary);
+    padding: 10px 14px; border-radius: 12px; font-size: 13px; line-height: 1.6; max-width: 84%;
   }
   .msg-ai {
-    background: #f8fafc; border: 1px solid rgba(0, 0, 0, .07);
-    padding: 14px 16px; border-radius: 12px; font-size: 13px; line-height: 1.7;
+    background: var(--demo-surface-chat-ai); border: 1px solid var(--demo-border-subtle);
+    padding: 13px 15px; border-radius: 12px; font-size: 13px; line-height: 1.68;
+    color: var(--dsw-alias-label-primary);
   }
-  .msg-ai-head { font-size: 11px; font-weight: 600; color: #3b82f6; margin-bottom: 6px; }
+  .msg-ai-head { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-link); margin-bottom: 5px; }
   .msg-step {
     margin-top: 8px; padding: 8px 10px; border-radius: 8px;
-    background: #fff; border: 1px dashed #cbd5e1; font-size: 12px; color: #475569;
+    background: var(--demo-surface-card); border: 1px dashed var(--dsw-alias-border-l2);
+    font-size: 12px; color: var(--dsw-alias-label-secondary);
+  }
+  .msg-ai code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; padding: 1px 5px; border-radius: 5px;
+    background: rgba(51, 112, 255, .09); color: var(--dsw-alias-label-link);
+  }
+
+  /* Bottom composer + zero-pixel conversation.input.dock slot right above input */
+  .composer-shell {
+    flex-shrink: 0; padding: 4px 0 14px;
+    background: linear-gradient(180deg, transparent 0%, var(--dsw-alias-bg-layer-2) 26%);
+  }
+  #demo-input-dock-slot {
+    width: 100%;
   }
   .composer-wrap {
-    padding: 10px 28px 16px; background: linear-gradient(180deg, rgba(255,255,255,0), #fff 24%);
-    border-top: 1px solid rgba(0, 0, 0, .05);
+    width: 100%; max-width: var(--dsh-composer-card-max-width); margin: 0 auto;
+    padding: 0 calc(var(--dsh-composer-side-clearance) + var(--dsh-composer-dock-inset));
   }
   .composer-box {
-    max-width: 680px; margin-left: 28px; display: flex; gap: 8px; align-items: center;
-    background: #f8fafc; border: 1px solid #dbe2ee; border-radius: 12px; padding: 6px 8px 6px 12px;
+    width: 100%; display: flex; gap: 8px; align-items: center;
+    background: var(--demo-surface-input); border: 1px solid var(--demo-border-input);
+    border-radius: var(--dsw-radius-md); padding: 7px 8px 7px 12px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, .04);
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .composer-box:focus-within {
+    border-color: var(--dsw-alias-label-link);
+    box-shadow: 0 0 0 2px rgba(51, 112, 255, .12);
   }
   .composer-input {
-    flex: 1; border: none; outline: none; background: transparent; font-size: 13px; color: #1f2329;
+    flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+    font-size: 13px; color: var(--dsw-alias-label-primary); font-family: inherit;
   }
+  .composer-input::placeholder { color: var(--demo-muted-soft); }
   .mobile-bar {
-    display: none; text-align: center; font-size: 11px; color: #64748b;
-    padding: 0 4px 6px; line-height: 1.4;
+    display: none; text-align: center; font-size: 11px; color: var(--demo-muted-soft);
+    padding: 0 12px 6px; line-height: 1.4;
   }
+
+  /* Simulated DSH 0.3.0-rc.2 native right sidebar (side-by-side split, ~46%-50%) */
+  .dsh-rightbar {
+    width: clamp(460px, 47vw, 680px); flex-shrink: 0; min-width: 0;
+    height: 100%; display: flex; flex-direction: column; overflow: hidden;
+    background: var(--dsw-alias-bg-layer-2);
+    border-left: 1px solid var(--dsw-alias-border-l1);
+    transition: width .22s cubic-bezier(.22, 1, .36, 1), opacity .18s ease, border-color .18s ease;
+  }
+  .dsh-rightbar[data-expanded="false"] {
+    width: 0; border-left-color: transparent; opacity: 0; pointer-events: none;
+  }
+  .rb-tabstrip {
+    height: 38px; flex-shrink: 0; padding: 0 8px;
+    background: var(--demo-surface-tabstrip);
+    border-bottom: 1px solid var(--demo-border-subtle);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .rb-tabs-left {
+    display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none;
+  }
+  .rb-tabs-left::-webkit-scrollbar { display: none; }
+  .rb-tabs-list { display: inline-flex; align-items: center; gap: 4px; }
+  .rb-tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 27px; padding: 0 8px 0 10px; border-radius: 7px;
+    border: 1px solid transparent; background: transparent;
+    color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; font-family: inherit;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  .rb-tab:hover { background: var(--demo-btn-hover); color: var(--dsw-alias-label-primary); }
+  .rb-tab[data-active="true"] {
+    background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary);
+    border-color: var(--dsw-alias-border-l1); font-weight: 600;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .06);
+  }
+  .rb-tab-dot {
+    width: 7px; height: 7px; border-radius: 999px; background: var(--dsw-alias-label-link); flex-shrink: 0;
+  }
+  .rb-tab-close {
+    width: 17px; height: 17px; border: none; border-radius: 4px; background: transparent;
+    color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0;
+  }
+  .rb-tab-close:hover { background: rgba(15, 23, 42, .09); color: var(--dsw-alias-label-primary); }
+  html[data-theme="dark"] .rb-tab-close:hover { background: rgba(255, 255, 255, .14); }
+  .rb-tool-btn {
+    height: 26px; padding: 0 8px; border-radius: 7px;
+    border: 1px solid transparent; background: transparent;
+    color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    font-family: inherit; transition: background .12s, color .12s, border-color .12s;
+  }
+  .rb-tool-btn:hover { background: var(--demo-btn-hover); color: var(--dsw-alias-label-primary); }
+  .rb-tool-btn[data-active="true"] {
+    background: var(--demo-btn-active-bg); color: var(--demo-btn-active-fg);
+    border-color: rgba(51, 112, 255, .3);
+  }
+  .rb-host-tag {
+    font-size: 10.5px; color: var(--demo-muted-soft); white-space: nowrap;
+    padding: 1px 6px; border-radius: 999px; background: rgba(100, 116, 139, .1);
+  }
+  .rb-body {
+    flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .rb-pane-mount {
+    flex: 1; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .rb-guide {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 24px 20px;
+    display: none; flex-direction: column; gap: 14px;
+    background: var(--dsw-alias-bg-layer-2);
+  }
+  .rb-guide-head { display: grid; gap: 4px; }
+  .rb-guide-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+  .rb-guide-sub { margin: 0; font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1.5; }
+  .rb-guide-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px;
+  }
+  .rb-guide-card {
+    display: flex; align-items: flex-start; gap: 11px; text-align: left;
+    padding: 13px 14px; border-radius: 12px;
+    border: 1px solid var(--dsw-alias-border-l1); background: var(--demo-surface-card);
+    color: var(--dsw-alias-label-primary); cursor: pointer; font-family: inherit;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, .04);
+    transition: border-color .15s, box-shadow .15s, transform .12s;
+  }
+  .rb-guide-card:hover {
+    border-color: var(--dsw-alias-label-link);
+    box-shadow: 0 6px 18px rgba(51, 112, 255, .12);
+    transform: translateY(-1px);
+  }
+  .rb-guide-card[data-builtin="true"] { opacity: .72; cursor: default; }
+  .rb-guide-card[data-builtin="true"]:hover { border-color: var(--dsw-alias-border-l1); box-shadow: none; transform: none; }
+  .rb-guide-icon {
+    width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0;
+    background: var(--demo-accent-soft); color: var(--dsw-alias-label-link);
+    display: grid; place-items: center;
+  }
+  .rb-guide-card-text { display: grid; gap: 3px; min-width: 0; }
+  .rb-guide-card-title { font-size: 13px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+  .rb-guide-card-desc { font-size: 11.5px; color: var(--dsw-alias-label-secondary); line-height: 1.48; }
+  .rb-guide-card-badge {
+    display: inline-flex; width: fit-content; margin-top: 2px;
+    font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: var(--demo-accent-soft); color: var(--dsw-alias-label-link); font-weight: 600;
+  }
+
+  /* About modal */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(15, 23, 42, .52); backdrop-filter: blur(4px);
     z-index: 1200; display: none; align-items: center; justify-content: center; padding: 16px;
@@ -102,12 +339,15 @@
   .modal-backdrop.open { display: flex; }
   .modal-card {
     width: 100%; max-width: 640px; max-height: 88vh; overflow-y: auto;
-    background: #fff; border-radius: 16px; box-shadow: 0 24px 60px rgba(15, 23, 42, .25);
-    padding: 20px 22px; color: #1f2329; font-size: 13px; line-height: 1.65;
+    background: var(--dsw-alias-bg-layer-2); border-radius: 16px;
+    border: 1px solid var(--dsw-alias-border-l1);
+    box-shadow: 0 24px 60px rgba(15, 23, 42, .25);
+    padding: 20px 22px; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.65;
   }
+  .modal-card a { color: var(--dsw-alias-label-link); }
   .modal-head {
     display: flex; align-items: center; justify-content: space-between;
-    padding-bottom: 10px; border-bottom: 1px solid #e2e8f0; margin-bottom: 12px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--demo-border-subtle); margin-bottom: 12px;
   }
   .modal-head h2 { margin: 0; font-size: 16px; }
   .code-box {
@@ -116,17 +356,22 @@
     white-space: pre-wrap; word-break: break-word; margin: 6px 0 10px; position: relative;
   }
   .copy-row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
-  .qa-item { background: #f8fafc; border-radius: 10px; padding: 9px 12px; margin-top: 8px; }
-  .qa-item b { display: block; margin-bottom: 2px; color: #0f172a; }
+  .qa-item { background: var(--demo-surface-chat-ai); border-radius: 10px; padding: 9px 12px; margin-top: 8px; }
+  .qa-item b { display: block; margin-bottom: 2px; color: var(--dsw-alias-label-primary); }
+
   body.screenshot-mode .hide-in-shot { display: none !important; }
-  body.screenshot-mode .dsh-chat-box { margin-left: 16px; max-width: 640px; }
-  body.screenshot-mode .composer-box { margin-left: 16px; max-width: 640px; }
+  @media (max-width: 1180px) {
+    .hide-compact { display: none; }
+    .dsh-rightbar { width: clamp(410px, 49vw, 560px); }
+  }
   @media (max-width: 960px) {
-    .dsh-shell { grid-template-columns: 1fr; }
     .dsh-side { display: none; }
-    .chat-scroll { padding: 16px 14px 96px; }
-    .dsh-chat-box, .composer-box { margin-left: 0; max-width: 100%; }
-    .composer-wrap { padding: 10px 12px 14px; }
+    .dsh-rightbar {
+      position: fixed; top: 44px; right: 0; bottom: 0; z-index: 952;
+      width: min(520px, 94vw);
+      box-shadow: -12px 0 36px rgba(15, 23, 42, .22);
+    }
+    .dsh-rightbar[data-expanded="false"] { width: 0; box-shadow: none; }
   }
   @media (max-width: 640px) {
     .dsh-badge, .hide-mobile { display: none; }
@@ -139,61 +384,90 @@
   <div class="dsh-top">
     <div class="dsh-brand">
       <div class="dsh-logo">外</div>
-      <span>DeepSeek Harness · 外骨骼工作台</span>
+      <span>DSH · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
-      <span class="dsh-badge hide-in-shot">v0.4.4</span>
+      <span class="dsh-badge hide-in-shot">v0.4.5</span>
     </div>
     <div class="dsh-top-actions">
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-split" data-active="true">双栏协作</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview">🏔 多类型预览</button>
+      <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-auto-reveal-demo" title="先进入 0 像素空态，600ms 后生成新预览并触发真实上升沿自动滑开右侧原生边栏">✨ 模拟空态→出预览自动展开</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview" data-active="true">🏔 多类型预览</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-vault">📚 我的资料库</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-fleet">协作关系图</button>
+      <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-view-fleet">协作关系图</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">🖥️ 桌面让路: 礼貌</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-offpeak">🌙 谷价: 开闸</button>
+      <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-toggle-offpeak">🌙 谷价: 开闸</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">📱 手机联动</button>
-      <button type="button" class="demo-btn hide-in-shot" id="btn-run-demo">✨ 演练流转</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
-      <a class="demo-btn hide-in-shot hide-mobile" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
-      <span class="hide-until-shot" style="display:none;color:#646a73;font-size:12px;font-weight:400;">主控 claude-sonnet-4-6 · 施工 deepseek-chat</span>
+      <a class="demo-btn hide-in-shot hide-compact" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
+      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-theme" title="切换亮色 / 暗色主题" aria-label="切换亮色或暗色主题">◐</button>
+      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起模拟 DSH 原生右侧边栏" aria-label="展开或收起右侧边栏">◨</button>
+      <span class="hide-until-shot" style="display:none;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;">主控 claude-sonnet-4-6 · 施工 deepseek-chat</span>
     </div>
   </div>
-  <div class="dsh-side">
-    <div>
-      <div class="side-title">工作区</div>
-      <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
-      <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
-      <div style="margin-top:14px;font-size:11px;color:#94a3b8;line-height:1.5;">
-        提示：新版 DSH 中平时 0 像素隐身不挡聊天，首次打开右侧提供轻引导卡，有成品预览或待确认时自动在官方右侧边栏展开；本页也可直接点上方按钮体验「我的资料库」「多类型预览」「桌面自动让路」与「协作关系图」。
+
+  <div class="dsh-workspace">
+    <div class="dsh-side">
+      <div>
+        <div class="side-title">工作区会话</div>
+        <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
+        <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
+        <div class="side-note">
+          本页已接入新版 DSH（0.3.0-rc.2）原生右侧边栏、导览卡与输入框上方 0 像素把手，直接运行仓库真实前端产物 <code>client/index.js</code>。
+        </div>
+        <div class="side-tip">
+          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「✨ 模拟空态→出预览自动展开」完整看一遍 0 像素隐身到自动滑开与可关闭轻提示条。
+        </div>
       </div>
-      <div style="margin-top:10px;padding:8px 9px;border-radius:8px;background:#eef3ff;color:#1e40af;font-size:11px;line-height:1.5;">
-        不会用？直接在右侧对话框里问 AI 就行，比如「怎么挂自己的资料库」或「怎么连手机」。
+      <div class="side-foot">
+        <div>角色分工：</div>
+        <div>• 主控：claude-sonnet-4-6</div>
+        <div>• 施工：deepseek-chat</div>
+        <div>• 验收：gemini-2.5-pro</div>
       </div>
     </div>
-    <div class="side-foot">
-      <div>角色分工：</div>
-      <div>• 主控：claude-sonnet-4-6</div>
-      <div>• 施工：deepseek-chat</div>
-      <div>• 验收：gemini-2.5-pro</div>
-    </div>
-  </div>
-  <div class="dsh-main">
-    <div class="chat-scroll" id="chat-scroll">
-      <div class="dsh-chat-box" id="chat-box">
-        <div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>
-        <div class="msg-ai">
-          <div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>
-          已将需求拆解成 3 个章节并锁定计划；程序已按章节装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工，多文件任务会自动分批落盘保存。
-          <div class="msg-step">点击右侧看板任意工单卡片、协作关系图角色节点或实时光标，即可直接打开<b>双向对话</b>与主控 / 执行 / 黑盒验收沟通；不会用某项功能时，直接在这里问 AI 就行。</div>
+
+    <div class="dsh-main">
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="dsh-chat-box" id="chat-box">
+          <div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>
+          <div class="msg-ai">
+            <div class="msg-ai-head">主控代理 · 已接入 DSH 原生右侧边栏</div>
+            已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧 DSH 原生边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。
+            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可看到真实注册进 DSH 的「外骨骼工作台」导览名片；点顶栏「✨ 模拟空态→出预览自动展开」可亲眼看一次从 0 像素隐身到自动滑开的完整交互。</div>
+          </div>
+        </div>
+      </div>
+      <div class="composer-shell">
+        <div class="mobile-bar">在线界面预览 · 需安装到电脑端 DeepSeek Harness (DSH) 后运行</div>
+        <div id="demo-input-dock-slot" data-slot="conversation.input.dock"></div>
+        <div class="composer-wrap">
+          <div class="composer-box">
+            <input class="composer-input" id="demo-input" data-composer-input="true" placeholder="不会用？直接在这里问 AI（如「怎么挂资料库」「怎么连手机」），或发需求体验响应…" />
+            <button type="button" class="demo-btn demo-btn-primary" id="btn-send-msg">发送</button>
+          </div>
         </div>
       </div>
     </div>
-    <div class="composer-wrap">
-      <div class="mobile-bar">在线界面预览 · 需安装到电脑端 DeepSeek Harness (DSH) 后运行</div>
-      <div class="composer-box">
-        <input class="composer-input" id="demo-input" placeholder="不会用？直接在这里问 AI（如「怎么挂资料库」「怎么连手机」），或发需求体验响应…" />
-        <button type="button" class="demo-btn demo-btn-primary" id="btn-send-msg">发送</button>
+
+    <aside class="dsh-rightbar" id="demo-rightbar-col" data-rightbar-col="true" data-expanded="true" aria-label="DSH 原生右侧边栏">
+      <div class="rb-tabstrip" id="demo-rightbar-tabstrip">
+        <div class="rb-tabs-left">
+          <div class="rb-tabs-list" id="demo-rightbar-tabs" role="tablist" aria-label="右侧边栏页签"></div>
+          <button type="button" class="rb-tool-btn" id="btn-rightbar-guide" data-active="false" title="打开右侧边栏导览页（查看已注册插件导览名片）">＋ 导览</button>
+        </div>
+        <span class="rb-host-tag hide-compact">DSH 0.3.0-rc.2 原生边栏</span>
+        <button type="button" class="rb-tool-btn" id="btn-rightbar-collapse" title="收起右侧边栏">⇥</button>
       </div>
-    </div>
+      <div class="rb-body" id="demo-rightbar-body">
+        <div class="rb-guide" id="demo-rightbar-guide">
+          <div class="rb-guide-head">
+            <h3 class="rb-guide-title">右侧边栏导览</h3>
+            <p class="rb-guide-sub">点击下方卡片在右侧边栏打开对应工具；外骨骼工作台通过 DSH <code>sidebarRightTabs.register({ guide })</code> 真实注册。</p>
+          </div>
+          <div class="rb-guide-grid" id="demo-rightbar-guide-cards"></div>
+        </div>
+        <div class="rb-pane-mount" id="demo-rightbar-pane-mount" data-slot="sidebar.right.pane.tab"></div>
+      </div>
+    </aside>
   </div>
 </div>
 <div id="overlay-mount"></div>
@@ -214,7 +488,7 @@
     </div>
     <div class="qa-item">
       <b>✨ 在本页面可以直接点着玩</b>
-      点击顶栏「🏔 多类型预览（网页/图片/表格）」「📚 我的资料库」「协作关系图」「🖥️ 桌面让路」「🌙 谷价」「📱 手机联动」和「✨ 演练流转」，或者在对话框里直接问 AI「怎么挂资料库」「怎么连手机」。
+      点击顶栏「✨ 模拟空态→出预览自动展开」「🏔 多类型预览」「📚 我的资料库」「协作关系图」「🖥️ 桌面让路」「🌙 谷价」「📱 手机联动」，或点击右侧边栏的「＋ 导览」和右上角 <b>⇥</b>，体验单行极简原生侧栏与可关闭 0 像素提示条。
     </div>
     <div class="copy-row">
       <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑里的 AI</b>
@@ -226,7 +500,7 @@
       <button type="button" class="demo-btn" data-copy-target="cli-copy">复制仓库地址</button>
     </div>
     <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton</div>
-    <p style="margin:4px 0 8px;color:#475569;font-size:12px;">
+    <p style="margin:4px 0 8px;color:var(--dsw-alias-label-secondary);font-size:12px;">
       • <b>DSH 桌面端</b>：左侧栏点击「插件 → 添加插件」，粘贴上方仓库地址并点击「安装」即可。<br/>
       • <b>也兼容其他工具</b>：支持接入 Claude Code、Antigravity、Codex、OpenCode 与任意单文件自定义扩展。
     </p>
@@ -269,6 +543,28 @@
     return next();
   }
 
+  function mountReactEl(container, element, existingRoot) {
+    if (!container || !window.ReactDOM) return null;
+    if (typeof window.ReactDOM.createRoot === "function") {
+      var root = existingRoot || window.ReactDOM.createRoot(container);
+      root.render(element);
+      return root;
+    }
+    window.ReactDOM.render(element, container);
+    return {
+      render: function (el) { window.ReactDOM.render(el, container); },
+      unmount: function () {
+        if (typeof window.ReactDOM.unmountComponentAtNode === "function") {
+          window.ReactDOM.unmountComponentAtNode(container);
+        }
+      }
+    };
+  }
+
+  function cloneData(v) {
+    return JSON.parse(JSON.stringify(v));
+  }
+
   var nowIso = new Date().toISOString();
   var sandboxV1Url = new URL("./sandbox-v1.html", window.location.href).href;
   var remoteUiUrl = new URL("./remote-ui.html", window.location.href).href;
@@ -278,7 +574,20 @@
     : new URL("./assets/preview.png", window.location.href).href;
   var lanRemoteUiUrl = "http://203.0.113.100:8952/api/workbench-v2/remote/ui";
   var coordSeq = 1;
+  var autoPreviewSeq = 0;
   var activeWorkspaceId = "open-cli-toolkit";
+  var syncCuaBtnFn = null;
+
+  var defaultPreviews = {
+    currentVersionId: "v1",
+    approvedVersionId: null,
+    versions: [
+      { versionId: "v1", kind: "web", filePath: "docs/demo/sandbox-v1.html", url: sandboxV1Url, label: "网页原型 v1" },
+      { versionId: "v2", kind: "images", filePath: "assets/preview.png", url: demoPreviewImgUrl, label: "界面/图集预览" },
+      { versionId: "v3", kind: "table", filePath: "out/summary.csv", label: "汇总数据表格" },
+      { versionId: "v4", kind: "markdown", filePath: "out/report.md", label: "验收说明稿件" }
+    ]
+  };
 
   var mockVaultMounts = [
     {
@@ -364,7 +673,7 @@
   var mockState = {
     workspaceDir: "<workspace>/open-cli-toolkit",
     coordinatorOnline: true,
-    coordinatorSessionId: "demo-coord-01",
+    coordinatorSessionId: "demo-session-open-cli",
     roleModels: {
       coordinator: { provider: "external-acp", model: "claude-sonnet-4-6" },
       "worker.dev": { provider: "deepseek-account", model: "deepseek-chat" },
@@ -414,16 +723,7 @@
         { id: "d1", topic: "sec-2", summary: "默认导出 UTF-8 BOM 以兼容 Windows Excel 直接双击打开", recordedAt: nowIso }
       ]
     },
-    previews: {
-      currentVersionId: "v1",
-      approvedVersionId: null,
-      versions: [
-        { versionId: "v1", kind: "web", filePath: "docs/demo/sandbox-v1.html", url: sandboxV1Url, label: "网页原型 v1" },
-        { versionId: "v2", kind: "images", filePath: "assets/preview.png", url: demoPreviewImgUrl, label: "界面/图集预览" },
-        { versionId: "v3", kind: "table", filePath: "out/summary.csv", label: "汇总数据表格" },
-        { versionId: "v4", kind: "markdown", filePath: "out/report.md", label: "验收说明稿件" }
-      ]
-    },
+    previews: cloneData(defaultPreviews),
     vault: { mounts: mockVaultMounts },
     cuaGuard: { mode: "polite", quietMs: 12000, lastHumanAt: 0, lastOp: null, pausedByHuman: false },
     offpeak: {
@@ -462,6 +762,7 @@
       { id: "tl-7", seq: 7, kind: "qa.reviewed", actor: "qa.blackbox", summary: "T-0003 黑盒验收通过，安全合入主仓", recordedAt: nowIso }
     ],
     questions: [],
+    pendingApprovals: [],
     panels: [
       { id: "prototype-preview", title: "作品预览验收台", icon: "🏔" },
       { id: "blueprint", title: "蓝图与草稿本", icon: "📐" },
@@ -535,19 +836,20 @@
 
   var workspacePresets = {
     "open-cli-toolkit": {
+      sessionId: "demo-session-open-cli",
       workspaceDir: "<workspace>/open-cli-toolkit",
-      blueprint: JSON.parse(JSON.stringify(mockState.blueprint)),
-      tickets: JSON.parse(JSON.stringify(mockState.tickets)),
-      timelineTail: JSON.parse(JSON.stringify(mockState.timelineTail)),
-      sessionActivity: JSON.parse(JSON.stringify(mockState.sessionActivity)),
+      blueprint: cloneData(mockState.blueprint),
+      tickets: cloneData(mockState.tickets),
+      previews: cloneData(defaultPreviews),
+      timelineTail: cloneData(mockState.timelineTail),
+      sessionActivity: cloneData(mockState.sessionActivity),
       chatHtml: '<div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>'
-        + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · 正在调度右侧协作团队</div>'
-        + '已将需求拆解成 3 个章节并锁定计划；程序已按章节装配 3 张工单，分配给隔离工作树与常驻 Python 代理并行施工，多文件任务会自动分批落盘保存。'
-        + '<div class="msg-step">点击右侧看板任意工单卡片、协作关系图角色节点或实时光标，即可直接打开<b>双向对话</b>与主控 / 执行 / 黑盒验收沟通；不会用某项功能时，直接在这里问 AI 就行。</div></div>',
-      cursorTicketId: "T-0001",
-      cursorNodeId: "sec-1"
+        + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · 已接入 DSH 原生右侧边栏</div>'
+        + '已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧 DSH 原生边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。'
+        + '<div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可看到真实注册进 DSH 的「外骨骼工作台」导览名片；点顶栏「✨ 模拟空态→出预览自动展开」可亲眼看一次从 0 像素隐身到自动滑开的完整交互。</div></div>'
     },
     "lab-data-pipeline": {
+      sessionId: "demo-session-lab-data",
       workspaceDir: "<workspace>/lab-data-pipeline",
       blueprint: {
         version: 3,
@@ -577,6 +879,7 @@
           "lab-3": { done: 1, total: 1 }
         }
       },
+      previews: cloneData(defaultPreviews),
       timelineTail: [
         { id: "tl-lab-1", seq: 1, kind: "ticket.dispatched", actor: "coordinator", summary: "已切换至 lab-data-pipeline 并派发 T-0101", recordedAt: nowIso },
         { id: "tl-lab-2", seq: 2, kind: "sync", topic: "dialogue.chat", actor: "coordinator", to: "@T-0101", summary: "请先完成仪器 CSV 基线对齐，保留原始只读副本并同步字段给 @T-0102。", data: { ticketId: "T-0101", roleId: "coordinator" }, recordedAt: nowIso },
@@ -596,9 +899,7 @@
       chatHtml: '<div class="msg-user">把昨天用 ShellMind 拍的实验记录导入 `lab-data-pipeline`，分批清洗数据、复算对照参数并生成报告。</div>'
         + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · lab-data-pipeline 工作区</div>'
         + '已识别实拍记录中的 3 组对照参数并更新蓝图：T-0101 正在隔离区清洗原始数据，T-0102 已提交对照图待黑盒 QA 验真，夜间谷价池已排队 1 项全量回归。'
-        + '<div class="msg-step">点击左侧工作区列表可随时在 <b>open-cli-toolkit</b> 与 <b>lab-data-pipeline</b> 之间切换，右侧蓝图、看板与对话实时同步。</div></div>',
-      cursorTicketId: "T-0101",
-      cursorNodeId: "lab-1"
+        + '<div class="msg-step">点击左侧工作区列表可随时在 <b>open-cli-toolkit</b> 与 <b>lab-data-pipeline</b> 之间切换，右侧原生边栏内容与会话上下文实时同步。</div></div>'
     }
   };
 
@@ -661,6 +962,447 @@
     }
   };
 
+  function flattenMockTickets(snap) {
+    if (!snap || !snap.columns) return [];
+    var c = snap.columns;
+    var out = [];
+    ["backlog", "inProgress", "inReview", "done"].forEach(function (k) {
+      var arr = Array.isArray(c[k]) ? c[k] : [];
+      arr.forEach(function (t) {
+        if (t && t.ticketId) out.push(Object.assign({}, t, { column: k }));
+      });
+    });
+    return out;
+  }
+
+  function appendChatBubble(role, head, htmlText) {
+    var chatBox = document.getElementById("chat-box");
+    var chatScroll = document.getElementById("chat-scroll");
+    if (!chatBox) return;
+    var div = document.createElement("div");
+    div.className = role === "user" ? "msg-user" : "msg-ai";
+    if (role === "user") {
+      div.textContent = htmlText;
+    } else {
+      div.innerHTML = (head ? ("<div class='msg-ai-head'>" + head + "</div>") : "") + htmlText;
+    }
+    chatBox.appendChild(div);
+    if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+  }
+
+  function patchPreviewFrameIfFileProtocol() {
+    if (/^https?:$/i.test(window.location.protocol)) return;
+    setTimeout(function () {
+      var fr = document.querySelector("iframe.wb-preview-frame");
+      if (!fr || fr.getAttribute("data-demo-patched") === "1") return;
+      fr.setAttribute("data-demo-patched", "1");
+      fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
+        + '<h3 style="margin:0 0 8px">报表导出预览（网页原型）</h3>'
+        + '<p style="font-size:12px;color:#475569;margin:0 0 12px">当前为本地文件打开预览；线上与真实 DSH 下直接同源加载完整交互页面。</p>'
+        + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
+        + '</body></html>';
+    }, 80);
+  }
+
+  /* =========================================================================
+   * Simulated DSH 0.3.0-rc.2 Host Runtime:
+   *   1) sidebarRightTabs + sidebarRight (+ guide cards + keepMounted pane)
+   *   2) conversation.input.dock slot (zero-pixel when idle)
+   *   3) sessions / uiWorkspace active session snapshot stores
+   * ========================================================================= */
+  function createDemoDshHost() {
+    var currentSessionId = workspacePresets[activeWorkspaceId].sessionId;
+    var sessionSubs = [];
+    var mountedSubs = [];
+    var registeredTabs = [];
+    var slotEntries = {};
+    var openTabs = [];
+    var expanded = window.innerWidth > 960;
+    var activeKind = null;
+    var lastActiveKind = null;
+    var paneRoot = null;
+    var paneMountedKind = "";
+    var guideRoot = null;
+    var inputDockRoot = null;
+    var onUiChangeListeners = [];
+
+    function emitList(list, arg) {
+      list.slice().forEach(function (fn) {
+        try { fn(arg); } catch (e) {}
+      });
+    }
+
+    function notifySessions() {
+      emitList(sessionSubs, { activeSessionId: currentSessionId, sessionId: currentSessionId });
+      emitList(mountedSubs, currentSessionId);
+      renderInputDock();
+      renderRightbar();
+    }
+
+    function notifyRightbarState() {
+      emitList(mountedSubs, currentSessionId);
+      renderRightbar();
+      emitList(onUiChangeListeners, null);
+    }
+
+    function findTabSpec(kindOrId) {
+      for (var i = 0; i < registeredTabs.length; i += 1) {
+        var t = registeredTabs[i];
+        if (t && (t.kind === kindOrId || t.id === kindOrId)) return t;
+      }
+      return null;
+    }
+
+    function findPaneComponent(tabSpec) {
+      var list = slotEntries["sidebar.right.pane.tab"] || [];
+      for (var i = 0; i < list.length; i += 1) {
+        var entry = list[i];
+        if (!entry || !entry.comp) continue;
+        var m = entry.meta || {};
+        if (tabSpec && (m.key === tabSpec.id || m.id === tabSpec.id || m.kind === tabSpec.kind)) return entry.comp;
+      }
+      return list.length ? list[0].comp : null;
+    }
+
+    function tabTitle(spec) {
+      if (!spec) return "标签页";
+      try { return typeof spec.title === "function" ? String(spec.title()) : String(spec.title || spec.id); } catch (e) { return String(spec.id || "标签页"); }
+    }
+
+    function GuideCardsView(props) {
+      var h = window.React.createElement;
+      var items = props.guides || [];
+      var cards = items.map(function (item) {
+        var g = item.guide;
+        var title = typeof g.title === "function" ? g.title() : String(g.title || g.id);
+        var desc = typeof g.description === "function" ? g.description() : String(g.description || "");
+        var iconNode = typeof g.icon === "function"
+          ? h(g.icon, { size: 22 })
+          : h("span", { style: { fontSize: 18 } }, "▦");
+        return h("button", {
+          key: g.id,
+          type: "button",
+          className: "rb-guide-card",
+          "data-guide-card-id": g.id,
+          "data-guide-kind": item.tabSpec.kind,
+          onClick: function () {
+            sidebarRight.openTabIn(currentSessionId, item.tabSpec.kind);
+          }
+        },
+        h("span", { className: "rb-guide-icon" }, iconNode),
+        h("span", { className: "rb-guide-card-text" },
+          h("span", { className: "rb-guide-card-title" }, title),
+          h("span", { className: "rb-guide-card-desc" }, desc),
+          h("span", { className: "rb-guide-card-badge" }, "插件注册 · 点击打开")));
+      });
+      cards.push(h("div", { key: "builtin-files", className: "rb-guide-card", "data-builtin": "true" },
+        h("span", { className: "rb-guide-icon", style: { background: "rgba(100,116,139,.12)", color: "var(--dsw-alias-label-secondary)" } }, "📁"),
+        h("span", { className: "rb-guide-card-text" },
+          h("span", { className: "rb-guide-card-title" }, "项目文件浏览器"),
+          h("span", { className: "rb-guide-card-desc" }, "DSH 桌面端自带右侧边栏页签（本演示页聚焦展示外骨骼工作台插件能力）。"))));
+      return h(window.React.Fragment, null, cards);
+    }
+
+    function collectGuides() {
+      var list = [];
+      registeredTabs.forEach(function (spec) {
+        if (!spec || !Array.isArray(spec.guide)) return;
+        spec.guide.forEach(function (g) {
+          if (g && g.id) list.push({ order: typeof g.order === "number" ? g.order : 100, guide: g, tabSpec: spec });
+        });
+      });
+      list.sort(function (a, b) { return a.order - b.order; });
+      return list;
+    }
+
+    function renderInputDock() {
+      var dockEl = document.getElementById("demo-input-dock-slot");
+      var list = slotEntries["conversation.input.dock"] || [];
+      if (!dockEl || !list.length || !window.React || !window.ReactDOM) return;
+      var Comp = list[0].comp;
+      inputDockRoot = mountReactEl(dockEl, window.React.createElement(Comp, { sessionId: currentSessionId }), inputDockRoot);
+    }
+
+    function renderRightbar() {
+      var colEl = document.getElementById("demo-rightbar-col");
+      var tabsEl = document.getElementById("demo-rightbar-tabs");
+      var guideEl = document.getElementById("demo-rightbar-guide");
+      var guideCardsEl = document.getElementById("demo-rightbar-guide-cards");
+      var paneEl = document.getElementById("demo-rightbar-pane-mount");
+      var guideBtn = document.getElementById("btn-rightbar-guide");
+      var topToggleBtn = document.getElementById("btn-toggle-rightbar");
+
+      if (colEl) {
+        colEl.setAttribute("data-expanded", expanded ? "true" : "false");
+        colEl.setAttribute("aria-hidden", expanded ? "false" : "true");
+      }
+      if (topToggleBtn) {
+        topToggleBtn.setAttribute("data-active", expanded ? "true" : "false");
+      }
+      if (guideBtn) {
+        guideBtn.setAttribute("data-active", (expanded && !activeKind) ? "true" : "false");
+      }
+
+      if (tabsEl) {
+        tabsEl.innerHTML = "";
+        openTabs.forEach(function (entry) {
+          var isAct = expanded && activeKind === entry.kind;
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "rb-tab";
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", isAct ? "true" : "false");
+          btn.setAttribute("data-rightbar-tab", entry.id);
+          btn.setAttribute("data-active", isAct ? "true" : "false");
+          btn.innerHTML = '<span class="rb-tab-dot"></span><span></span>';
+          btn.querySelector("span:last-child").textContent = tabTitle(entry.spec);
+          btn.addEventListener("click", function () {
+            sidebarRight.openTabIn(currentSessionId, entry.kind);
+          });
+          var closeBtn = document.createElement("span");
+          closeBtn.className = "rb-tab-close";
+          closeBtn.setAttribute("role", "button");
+          closeBtn.setAttribute("title", "关闭此页签");
+          closeBtn.setAttribute("data-rightbar-close-tab", entry.id);
+          closeBtn.textContent = "×";
+          closeBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            sidebarRight.closeTab(entry.kind);
+          });
+          btn.appendChild(closeBtn);
+          tabsEl.appendChild(btn);
+        });
+      }
+
+      var showGuide = expanded && !activeKind;
+      if (guideEl) guideEl.style.display = showGuide ? "flex" : "none";
+      if (guideCardsEl && window.React && window.ReactDOM) {
+        guideRoot = mountReactEl(guideCardsEl, window.React.createElement(GuideCardsView, { guides: collectGuides() }), guideRoot);
+      }
+
+      var activeEntry = null;
+      for (var i = 0; i < openTabs.length; i += 1) {
+        if (openTabs[i].kind === activeKind) { activeEntry = openTabs[i]; break; }
+      }
+      var hasOpenPlugin = openTabs.length > 0;
+      if (paneEl) {
+        if (!hasOpenPlugin) {
+          if (paneRoot && typeof paneRoot.unmount === "function") {
+            try { paneRoot.unmount(); } catch (e) {}
+          }
+          paneRoot = null;
+          paneMountedKind = "";
+          paneEl.style.display = "none";
+        } else {
+          var targetEntry = activeEntry || openTabs[0];
+          var PaneComp = findPaneComponent(targetEntry.spec);
+          if (PaneComp && (!paneRoot || paneMountedKind !== targetEntry.kind) && window.React && window.ReactDOM) {
+            paneRoot = mountReactEl(paneEl, window.React.createElement(PaneComp, { sessionId: currentSessionId, tab: targetEntry }), paneRoot);
+            paneMountedKind = targetEntry.kind;
+          }
+          paneEl.style.display = (expanded && activeEntry) ? "flex" : "none";
+        }
+      }
+      if (expanded && activeEntry) patchPreviewFrameIfFileProtocol();
+    }
+
+    var sidebarRightTabs = {
+      register: function (spec) {
+        if (!spec || !spec.id) return function () {};
+        registeredTabs = registeredTabs.filter(function (x) { return x.id !== spec.id; });
+        registeredTabs.push(spec);
+        renderRightbar();
+        return function () {
+          registeredTabs = registeredTabs.filter(function (x) { return x.id !== spec.id; });
+          renderRightbar();
+        };
+      }
+    };
+
+    var sidebarRight = {
+      mounted: {
+        getSnapshot: function () { return currentSessionId; },
+        subscribe: function (fn) {
+          if (typeof fn !== "function") return function () {};
+          mountedSubs.push(fn);
+          return function () { mountedSubs = mountedSubs.filter(function (x) { return x !== fn; }); };
+        }
+      },
+      isExpanded: function () { return !!expanded; },
+      active: function () {
+        if (!expanded || !activeKind) return null;
+        for (var i = 0; i < openTabs.length; i += 1) {
+          if (openTabs[i].kind === activeKind) {
+            return { id: openTabs[i].id, kind: openTabs[i].kind, title: tabTitle(openTabs[i].spec) };
+          }
+        }
+        return null;
+      },
+      openTabIn: function (sessionId, kindOrId) {
+        if (sessionId && typeof sessionId === "string" && sessionId.trim()) {
+          currentSessionId = sessionId.trim();
+        }
+        var spec = findTabSpec(kindOrId);
+        if (!spec) return false;
+        var exists = openTabs.some(function (t) { return t.kind === spec.kind; });
+        if (!exists) openTabs.push({ id: spec.id, kind: spec.kind, spec: spec });
+        expanded = true;
+        activeKind = spec.kind;
+        lastActiveKind = spec.kind;
+        notifyRightbarState();
+        return true;
+      },
+      openTab: function (kindOrId) {
+        return sidebarRight.openTabIn(currentSessionId, kindOrId);
+      },
+      toggleExpanded: function () {
+        if (expanded) {
+          expanded = false;
+        } else {
+          expanded = true;
+          if (!activeKind && lastActiveKind && openTabs.some(function (t) { return t.kind === lastActiveKind; })) {
+            activeKind = lastActiveKind;
+          }
+        }
+        notifyRightbarState();
+        return expanded;
+      },
+      setExpanded: function (flag) {
+        expanded = !!flag;
+        if (expanded && !activeKind && lastActiveKind && openTabs.some(function (t) { return t.kind === lastActiveKind; })) {
+          activeKind = lastActiveKind;
+        }
+        notifyRightbarState();
+        return expanded;
+      },
+      showGuide: function () {
+        expanded = true;
+        activeKind = null;
+        notifyRightbarState();
+      },
+      closeTab: function (kindOrId) {
+        openTabs = openTabs.filter(function (t) { return t.kind !== kindOrId && t.id !== kindOrId; });
+        if (activeKind === kindOrId) {
+          activeKind = openTabs.length ? openTabs[0].kind : null;
+        }
+        if (lastActiveKind === kindOrId) lastActiveKind = activeKind;
+        notifyRightbarState();
+      }
+    };
+
+    var slots = {
+      register: function (meta, comp) {
+        var name = meta && meta.name ? String(meta.name) : "";
+        if (!name || !comp) return function () {};
+        slotEntries[name] = (slotEntries[name] || []).filter(function (x) {
+          return !(meta.id && x.meta && x.meta.id === meta.id) && !(meta.key && x.meta && x.meta.key === meta.key);
+        });
+        slotEntries[name].push({ meta: meta, comp: comp });
+        if (name === "conversation.input.dock") renderInputDock();
+        if (name === "sidebar.right.pane.tab") renderRightbar();
+        return function () {
+          slotEntries[name] = (slotEntries[name] || []).filter(function (x) { return x.comp !== comp; });
+        };
+      },
+      inject: function (slotName, fnOrComp) {
+        if (typeof fnOrComp === "function") return fnOrComp();
+        return function () {};
+      }
+    };
+
+    var sessionsSvc = {
+      get activeSessionId() { return currentSessionId; },
+      list: {
+        getSnapshot: function () {
+          var byId = {};
+          byId[currentSessionId] = { id: currentSessionId, retainedBy: { mainView: 1 } };
+          return { activeSessionId: currentSessionId, byId: byId };
+        },
+        subscribe: function (fn) {
+          if (typeof fn !== "function") return function () {};
+          sessionSubs.push(fn);
+          return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
+        }
+      },
+      subscribe: function (fn) {
+        if (typeof fn !== "function") return function () {};
+        sessionSubs.push(fn);
+        return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
+      },
+      openSession: function (sid) {
+        if (!sid) return false;
+        currentSessionId = String(sid).trim();
+        notifySessions();
+        return true;
+      }
+    };
+
+    var uiWorkspaceSvc = {
+      get activeSessionId() { return currentSessionId; },
+      navigation: {
+        getSnapshot: function () { return { sessionId: currentSessionId, activeSessionId: currentSessionId }; },
+        subscribe: function (fn) {
+          if (typeof fn !== "function") return function () {};
+          sessionSubs.push(fn);
+          return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
+        }
+      },
+      openSession: function (sid) { return sessionsSvc.openSession(sid); }
+    };
+
+    function hostGet(name) {
+      if (name === "slots") return slots;
+      if (name === "sidebarRight") return sidebarRight;
+      if (name === "sidebarRightTabs") return sidebarRightTabs;
+      if (name === "sessions") return sessionsSvc;
+      if (name === "uiWorkspace") return uiWorkspaceSvc;
+      return null;
+    }
+
+    var ctx = {
+      slots: slots,
+      sidebarRight: sidebarRight,
+      sidebarRightTabs: sidebarRightTabs,
+      get: hostGet,
+      inject: function (deps, fn) {
+        if (typeof fn !== "function") return;
+        var scoped = {
+          slots: slots,
+          sidebarRight: sidebarRight,
+          sidebarRightTabs: sidebarRightTabs,
+          get: hostGet,
+          effect: function () {}
+        };
+        return fn(scoped);
+      }
+    };
+
+    return {
+      ctx: ctx,
+      slots: slots,
+      sidebarRight: sidebarRight,
+      sidebarRightTabs: sidebarRightTabs,
+      setSessionId: function (sid) {
+        if (!sid) return;
+        currentSessionId = String(sid).trim();
+        notifySessions();
+      },
+      getSessionId: function () { return currentSessionId; },
+      getOverlayComponent: function () {
+        var list = slotEntries["shell.overlay"] || [];
+        return list.length ? list[0].comp : null;
+      },
+      onUiChange: function (fn) {
+        if (typeof fn === "function") onUiChangeListeners.push(fn);
+      },
+      renderRightbar: renderRightbar,
+      renderInputDock: renderInputDock
+    };
+  }
+
+  var demoHost = createDemoDshHost();
+  window.__DEMO_HOST__ = demoHost;
+
   function okJson(data) {
     return Promise.resolve({
       ok: true,
@@ -677,7 +1419,7 @@
     if (opts && typeof opts.body === "string") {
       try { body = JSON.parse(opts.body); } catch (e) {}
     }
-    if (u.indexOf("/api/workbench-v2/state") >= 0) return okJson(mockState);
+    if (u.indexOf("/api/workbench-v2/state") >= 0) return okJson(cloneData(mockState));
     if (u.indexOf("/api/workbench-v2/preview") >= 0 && u.indexOf("meta=1") >= 0) {
       var mVid = /[?&]versionId=([^&#]+)/.exec(u);
       var vidKey = mVid ? decodeURIComponent(mVid[1]) : "";
@@ -734,6 +1476,7 @@
           pausedByHuman: false,
           lastHumanAt: body.mode === "polite" ? Date.now() : 0
         });
+        if (typeof syncCuaBtnFn === "function") syncCuaBtnFn();
       }
       return okJson(Object.assign({ ok: true }, mockState.cuaGuard));
     }
@@ -742,16 +1485,9 @@
       var newCoordId = "demo-coord-" + (coordSeq < 10 ? "0" + coordSeq : String(coordSeq));
       mockState.coordinatorSessionId = newCoordId;
       mockState.coordinatorOnline = true;
-      var chatBoxEl = document.getElementById("chat-box");
-      var chatScrollEl = document.getElementById("chat-scroll");
-      if (chatBoxEl) {
-        var reincDiv = document.createElement("div");
-        reincDiv.className = "msg-ai";
-        reincDiv.innerHTML = "<div class='msg-ai-head'>♻️ 主控已转生 · 新会话 " + newCoordId + "</div>"
-          + "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新至零包袱状态，继续发话即可顺畅接力。";
-        chatBoxEl.appendChild(reincDiv);
-        if (chatScrollEl) chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
-      }
+      demoHost.setSessionId(newCoordId);
+      appendChatBubble("ai", "♻️ 主控已转生 · 新会话 " + newCoordId,
+        "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新，继续发话即可接力。");
       mockState.timelineTail.push({
         id: "tl-reinc-" + Date.now(), seq: mockState.timelineTail.length + 10, kind: "sync", topic: "coordinator.reincarnated",
         actor: "coordinator", to: "human", summary: "♻️ 主控已转生为全新干净会话 " + newCoordId + "，已继承全部蓝图与工单。",
@@ -767,10 +1503,10 @@
     }
     if (u.indexOf("/api/workbench-v2/manual") >= 0) {
       var manualSections = [
-        { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "平时聊天几乎隐形，需要做大工程时在右侧同屏展开沙盘、蓝图与任务看板。", steps: ["点击右下角胶囊打开或收起各工作台面板。", "小事直接发一句话，大工程先看沙盘拍板再并行拆单。"] },
-        { id: "blueprint-sandbox", title: "同源沙盘与活蓝图", summary: "先看可交互效果再定稿，蓝图锁定后自动派给隔离工位并行开发。", steps: ["在「原型沙盘」里预览结果，点「✓ 拍板定稿」或「↩ 提意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 实时对话。"] },
+        { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "新版 DSH 中平时 0 像素隐身不挡聊天，有预览或待确认时在右侧原生边栏自动展开。", steps: ["点右侧边栏右上角 ✕ 可随时收起，输入框上方会浮出单行把手方便一键再打开。", "小事直接聊天，大工程先看预览拍板再分批推进。"] },
+        { id: "blueprint-sandbox", title: "同源预览台与活蓝图", summary: "支持网页、图集、数据表格与验收稿件多类型预览，支持版本左右对比与一键提意见。", steps: ["在「作品预览验收台」查看成果，点「✓ 拍板定稿」或「✏️ 提修改意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 对话。"] },
         { id: "offpeak", title: "夜间谷价错峰与急单插队", summary: "自动把批量重活排队到夜间半价时段，急事随时点「⚡ 急单」放行。", steps: ["在设置页或顶栏切换「🌙 谷价: 开闸」，强模型主控与 QA 白天照常工作。"] },
-        { id: "mobile-remote", title: "手机 1 步配对与免密扫码遥控", summary: "电脑与手机支持双向 1 步弹窗确认配对、对称 6 位限时码与 2 分钟免密扫码网页，换热点也能自动重连。", steps: ["打开「📱 手机遥控」点「📱 手机扫码」生成 2 分钟免密门票二维码，手机扫开即用免手输密钥。", "点「🔍 扫描局域网手机 → 🔗 请求连接」即可在手机弹窗点「允许」1 步配对，或点「🔑 生成 6 位配对码」备用。"] },
+        { id: "mobile-remote", title: "手机 1 步配对与免密扫码遥控", summary: "电脑与手机支持同网弹窗允许配对、6 位临时码与 2 分钟免密扫码网页，换热点也能自动重连。", steps: ["打开「📱 手机遥控」点「📱 手机扫码」生成 2 分钟免密门票二维码，手机扫开即用。", "点「🔍 扫描局域网手机 → 🔗 请求连接」即可在手机弹窗点「允许」完成配对。"] },
         { id: "reincarnate", title: "主控转生零失忆接力", summary: "聊太久变慢时点「♻️ 主控转生」，立刻换上全新干净的主控窗口。", steps: ["蓝图、草稿与看板真值均保存在工作区磁盘中，转生后自动接管。"] }
       ];
       return okJson({
@@ -782,7 +1518,7 @@
         tools: ["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_review", "wb_remote"],
         roles: mockState.roles.map(function (r) { return r.id; }),
         panels: mockState.panels.map(function (p) { return p.title; }),
-        markdown: "# DSH 外骨骼工作台 · 简明活说明书\n\n- 当前工作区：" + mockState.workspaceDir + "\n- 核心流程：先看沙盘拍板 → 蓝图拆单并行开发 → 黑盒 QA 验货合入。\n- 手机遥控：打开「📱 手机遥控」扫码即可查看进度、一键放行或发送急单。",
+        markdown: "# DSH 外骨骼工作台 · 简明活说明书\n\n- 当前工作区：" + mockState.workspaceDir + "\n- 核心流程：右侧原生边栏预览拍板 → 蓝图拆单并行开发 → 黑盒 QA 验货合入。\n- 手机遥控：打开「📱 手机遥控」扫码即可查看进度、一键放行或发送急单。",
         generatedAt: new Date().toISOString()
       });
     }
@@ -818,6 +1554,22 @@
           recordedAt: new Date().toISOString()
         };
         mockState.timelineTail.push(evObj);
+        if (/右侧预览|小网页示例/.test(dMsg)) {
+          appendChatBubble("user", "", dMsg);
+          setTimeout(function () {
+            if (!mockState.previews || !mockState.previews.versions || !mockState.previews.versions.length) {
+              mockState.previews = cloneData(defaultPreviews);
+            }
+            appendChatBubble("ai", "主控代理 · 示例预览已就绪", "已在右侧原生边栏打开网页原型预览，你可以切换顶部「界面/图集预览」「汇总数据表格」「验收说明稿件」，或点右上角 <b>✕</b> 收起体验输入框上方把手。");
+            if (window.__DEMO_MOD__ && window.__DEMO_MOD__.__internals) {
+              var intr = window.__DEMO_MOD__.__internals;
+              intr.loadState();
+              if (intr.WB_NATIVE_SIDEBAR && typeof intr.WB_NATIVE_SIDEBAR.open === "function") {
+                intr.WB_NATIVE_SIDEBAR.open("prototype-preview", demoHost.getSessionId());
+              }
+            }
+          }, 350);
+        }
         setTimeout(function () {
           var shortMsg = dMsg.length > 26 ? dMsg.slice(0, 26) + "…" : dMsg;
           var tLow = (dTarget + " " + dTicket).toLowerCase();
@@ -825,11 +1577,11 @@
             : /coordinator|主控/.test(tLow) ? "coordinator"
             : /research|t-0002/.test(tLow) ? "worker.research" : "worker.dev";
           var replyText = replyActor === "qa.blackbox"
-            ? ("收到！黑盒 QA 已把「" + shortMsg + "」纳入真盒验收清单，实测后第一时间回传。")
+            ? ("收到！黑盒 QA 已把「" + shortMsg + "」纳入验收清单，实测后第一时间回传。")
             : replyActor === "coordinator"
             ? ("主控已收到「" + shortMsg + "」，已同步协调各隔离工位按最新口径推进。")
             : replyActor === "worker.research"
-            ? ("科研代理（" + (dTicket || dTarget) + "）已收到：正在按「" + shortMsg + "」更新汇总与趋势图脚本。")
+            ? ("研究代理（" + (dTicket || dTarget) + "）已收到：正在按「" + shortMsg + "」更新汇总与趋势图脚本。")
             : ("执行代理（" + (dTicket || dTarget) + "）已收到：正在隔离工作树内按「" + shortMsg + "」实时调整代码，稍后跑测。");
           var repEv = {
             id: "tl-rep-" + Date.now(), seq: mockState.timelineTail.length + 11, kind: "sync", topic: "dialogue.reply",
@@ -1147,114 +1899,54 @@
     load: function (reg) { window.__ModReg__ = reg; }
   };
 
-  function syncDockPush(mod) {
-    var mainEl = document.querySelector(".dsh-main");
-    if (!mainEl || !mod || !mod.__internals || !mod.__internals.store) return;
-    var st = mod.__internals.store.get();
-    var vpW = window.innerWidth || 0;
-    if (vpW < 900 || st.dockCollapsed) {
-      mainEl.style.paddingRight = "0px";
-      return;
+  function openInNativeSidebar(mod, panelId) {
+    var int = mod && mod.__internals;
+    if (!int) return;
+    if (int.WB_NATIVE_SIDEBAR && typeof int.WB_NATIVE_SIDEBAR.open === "function") {
+      int.WB_NATIVE_SIDEBAR.open(panelId, demoHost.getSessionId());
+    } else {
+      int.store.set({ nativeSidebarPanelId: panelId, drawerOpen: false });
+      demoHost.sidebarRight.openTabIn(demoHost.getSessionId(), "dsh-workbench-v2");
     }
-    var panels = st.panels || {};
-    var hasDocked = Object.keys(panels).some(function (id) {
-      var p = panels[id];
-      return p && p.docked !== false && !p.maximized;
-    });
-    if (!hasDocked) {
-      mainEl.style.paddingRight = "0px";
-      return;
-    }
-    var baseW = st.dockWidth && st.dockWidth >= 320 ? st.dockWidth : Math.round(vpW * 0.255);
-    var dockW = Math.max(348, Math.min(Math.min(430, Math.round(vpW * 0.42)), baseW));
-    mainEl.style.paddingRight = (dockW + 24) + "px";
-  }
-
-  function seedCursors(mod, enableSplit) {
-    var int = mod.__internals;
-    var narrow = window.innerWidth < 900;
-    var preset = workspacePresets[activeWorkspaceId] || workspacePresets["open-cli-toolkit"];
-    if (narrow) {
-      int.openPanel("blueprint", { pinned: true });
-      int.openPanel("task-board", { pinned: true });
-      int.openPanel("activity-stream", { pinned: true });
-      int.store.set({ dockSplit: false, dockCollapsed: false, activeDockId: "activity-stream" });
-      syncDockPush(mod);
-      return;
-    }
-    int.openPanel("blueprint", { pinned: true });
-    int.openPanel("task-board", { pinned: true });
-    int.store.set({ dockSplit: enableSplit !== false, dockCollapsed: false, activeDockId: "blueprint" });
-    syncDockPush(mod);
-    setTimeout(function () {
-      var now = Date.now();
-      int.store.set({
-        cursors: {
-          coordinator: {
-            agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-            badgeNo: "#01", anchorId: "node:" + preset.cursorNodeId, nodeId: preset.cursorNodeId, action: "wb_plan", phase: "intent",
-            intent: "正在拆分蓝图边界", click: true, seenAt: now
-          },
-          "worker.dev": {
-            agentId: "worker.dev", roleName: "执行代理", roleId: "worker.dev", color: "#7b61ff",
-            badgeNo: "#02", anchorId: "ticket:" + preset.cursorTicketId, ticketId: preset.cursorTicketId, nodeId: preset.cursorNodeId, action: "edit", phase: "execution",
-            intent: "隔离工位并行施工", click: true, seenAt: now
-          }
-        }
-      });
-    }, 120);
+    if (panelId === "prototype-preview") patchPreviewFrameIfFileProtocol();
   }
 
   function wireControls(mod) {
     var int = mod.__internals;
-    if (int && int.store && typeof int.store.subscribe === "function") {
-      int.store.subscribe(function () { syncDockPush(mod); });
-    }
-    window.addEventListener("resize", function () { syncDockPush(mod); });
-    syncDockPush(mod);
-
-    var btnSplit = document.getElementById("btn-view-split");
+    var btnAutoReveal = document.getElementById("btn-auto-reveal-demo");
     var btnPreview = document.getElementById("btn-view-preview");
     var btnVault = document.getElementById("btn-view-vault");
     var btnFleet = document.getElementById("btn-view-fleet");
     var btnCua = document.getElementById("btn-toggle-cua");
     var btnOffpeak = document.getElementById("btn-toggle-offpeak");
     var btnRemote = document.getElementById("btn-open-remote");
-    var btnDemo = document.getElementById("btn-run-demo");
     var btnAbout = document.getElementById("btn-open-about");
     var btnCloseAbout = document.getElementById("btn-close-about");
+    var btnTheme = document.getElementById("btn-toggle-theme");
+    var btnToggleRightbar = document.getElementById("btn-toggle-rightbar");
+    var btnGuide = document.getElementById("btn-rightbar-guide");
+    var btnCollapseRb = document.getElementById("btn-rightbar-collapse");
     var modal = document.getElementById("about-modal");
 
-    document.querySelectorAll(".side-item[data-ws]").forEach(function (itemEl) {
-      itemEl.addEventListener("click", function () {
-        var wsId = itemEl.getAttribute("data-ws");
-        var preset = workspacePresets[wsId];
-        if (!preset) return;
-        activeWorkspaceId = wsId;
-        document.querySelectorAll(".side-item[data-ws]").forEach(function (other) {
-          other.classList.toggle("active", other.getAttribute("data-ws") === wsId);
-        });
-        mockState.workspaceDir = preset.workspaceDir;
-        mockState.blueprint = JSON.parse(JSON.stringify(preset.blueprint));
-        mockState.tickets = JSON.parse(JSON.stringify(preset.tickets));
-        mockState.timelineTail = JSON.parse(JSON.stringify(preset.timelineTail));
-        mockState.sessionActivity = JSON.parse(JSON.stringify(preset.sessionActivity));
-        var cBox = document.getElementById("chat-box");
-        var cScroll = document.getElementById("chat-scroll");
-        if (cBox) cBox.innerHTML = preset.chatHtml;
-        if (cScroll) cScroll.scrollTop = 0;
-        int.store.set({ selectedTicketId: null, miniTicket: null, roleChatTarget: null, selectedPreviewId: null });
-        int.loadState();
-        seedCursors(mod, true);
-      });
-    });
-
-    function setActiveTab(mode) {
-      if (btnSplit) btnSplit.setAttribute("data-active", mode === "split" ? "true" : "false");
-      if (btnPreview) btnPreview.setAttribute("data-active", mode === "preview" ? "true" : "false");
-      if (btnVault) btnVault.setAttribute("data-active", mode === "vault" ? "true" : "false");
-      if (btnFleet) btnFleet.setAttribute("data-active", mode === "fleet" ? "true" : "false");
+    var demoTimers = [];
+    function clearDemoTimers() {
+      while (demoTimers.length) clearTimeout(demoTimers.pop());
     }
+
+    function syncTopNavActive() {
+      var st = int.store.get();
+      var open = demoHost.sidebarRight.isExpanded() && !!(demoHost.sidebarRight.active() && demoHost.sidebarRight.active().kind === "dsh-workbench-v2");
+      var pid = open ? (st.nativeSidebarPanelId || "") : "";
+      if (btnPreview) btnPreview.setAttribute("data-active", pid === "prototype-preview" ? "true" : "false");
+      if (btnVault) btnVault.setAttribute("data-active", pid === "knowledge-vault" ? "true" : "false");
+      if (btnFleet) btnFleet.setAttribute("data-active", pid === "activity-stream" ? "true" : "false");
+      if (btnRemote) btnRemote.setAttribute("data-active", pid === "remote-commander" ? "true" : "false");
+    }
+
+    if (int && int.store && typeof int.store.subscribe === "function") {
+      int.store.subscribe(syncTopNavActive);
+    }
+    demoHost.onUiChange(syncTopNavActive);
 
     function syncCuaBtn() {
       if (!btnCua) return;
@@ -1264,6 +1956,7 @@
         : (m === "unattended" ? "🌙 桌面让路: 离桌值守" : "🖥️ 桌面让路: 礼貌");
       btnCua.setAttribute("data-active", m !== "polite" ? "true" : "false");
     }
+    syncCuaBtnFn = syncCuaBtn;
 
     function syncOffpeakBtn() {
       if (!btnOffpeak) return;
@@ -1272,67 +1965,136 @@
       btnOffpeak.setAttribute("data-active", peak ? "true" : "false");
     }
 
-    if (btnSplit) {
-      btnSplit.addEventListener("click", function () {
-        setActiveTab("split");
-        int.closePanel("activity-stream");
-        var act = int.store.get().panels["activity-stream"];
-        if (act && act.maximized) int.toggleMaximizePanel("activity-stream");
-        seedCursors(mod, true);
+    if (btnGuide) {
+      btnGuide.addEventListener("click", function () {
+        demoHost.sidebarRight.showGuide();
       });
     }
+    if (btnCollapseRb) {
+      btnCollapseRb.addEventListener("click", function () {
+        demoHost.sidebarRight.toggleExpanded();
+      });
+    }
+    if (btnToggleRightbar) {
+      btnToggleRightbar.addEventListener("click", function () {
+        demoHost.sidebarRight.toggleExpanded();
+      });
+    }
+    if (btnTheme) {
+      btnTheme.addEventListener("click", function () {
+        var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        var next = cur === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        btnTheme.setAttribute("data-active", next === "dark" ? "true" : "false");
+      });
+    }
+
+    document.querySelectorAll(".side-item[data-ws]").forEach(function (itemEl) {
+      itemEl.addEventListener("click", function () {
+        clearDemoTimers();
+        var wsId = itemEl.getAttribute("data-ws");
+        var preset = workspacePresets[wsId];
+        if (!preset) return;
+        activeWorkspaceId = wsId;
+        document.querySelectorAll(".side-item[data-ws]").forEach(function (other) {
+          other.classList.toggle("active", other.getAttribute("data-ws") === wsId);
+        });
+        mockState.workspaceDir = preset.workspaceDir;
+        mockState.coordinatorSessionId = preset.sessionId;
+        mockState.blueprint = cloneData(preset.blueprint);
+        mockState.tickets = cloneData(preset.tickets);
+        mockState.previews = cloneData(preset.previews || defaultPreviews);
+        mockState.questions = [];
+        mockState.pendingApprovals = [];
+        mockState.timelineTail = cloneData(preset.timelineTail);
+        mockState.sessionActivity = cloneData(preset.sessionActivity);
+        var cBox = document.getElementById("chat-box");
+        var cScroll = document.getElementById("chat-scroll");
+        if (cBox) cBox.innerHTML = preset.chatHtml;
+        if (cScroll) cScroll.scrollTop = 0;
+        demoHost.setSessionId(preset.sessionId);
+        int.store.set({ selectedTicketId: null, miniTicket: null, roleChatTarget: null, selectedPreviewId: null, panels: {}, cursors: {} });
+        int.loadState();
+      });
+    });
+
+    if (btnAutoReveal) {
+      btnAutoReveal.addEventListener("click", function () {
+        clearDemoTimers();
+        var sid = demoHost.getSessionId();
+
+        /* Step 1: Collapse native right sidebar & enter strict zero-pixel idle state */
+        mockState.previews = { currentVersionId: null, approvedVersionId: null, versions: [] };
+        mockState.tickets.columns.inProgress = [];
+        mockState.questions = [];
+        mockState.pendingApprovals = [];
+
+        int.store.set({
+          catalogLoaded: true,
+          sessionId: sid,
+          previews: { currentVersionId: null, approvedVersionId: null, versions: [] },
+          preview: null,
+          selectedPreviewId: null,
+          ticketsSnapshot: cloneData(mockState.tickets),
+          tickets: flattenMockTickets(mockState.tickets),
+          questions: [],
+          pendingApprovals: [],
+          panels: {},
+          cursors: {}
+        });
+        demoHost.sidebarRight.setExpanded(false);
+
+        appendChatBubble("user", "", "帮我做个小网页放到右边看看");
+        appendChatBubble("ai", "DSH 模拟演示 · 第 1 步（空态 0 像素隐身）",
+          "已收起右侧边栏并清空预览与进行中工单。注意看下方输入框上方：此时外骨骼严格 <b>0 像素隐身</b>，聊天区完整全宽无打扰；约 0.6 秒后新预览生成将触发真实 <code>false → true</code> 上升沿自动滑开右侧边栏…");
+
+        /* Step 2: After ~600ms inject a new preview & refresh state so client/index.js auto-reveals */
+        demoTimers.push(setTimeout(function () {
+          autoPreviewSeq += 1;
+          var newVerId = "v-auto-" + autoPreviewSeq;
+          var newPreview = {
+            versionId: newVerId,
+            kind: "web",
+            filePath: "docs/demo/sandbox-v1.html",
+            url: sandboxV1Url,
+            label: "互动小网页 v" + autoPreviewSeq
+          };
+          mockState.previews = {
+            currentVersionId: newVerId,
+            approvedVersionId: null,
+            versions: [
+              newPreview,
+              { versionId: "v2", kind: "images", filePath: "assets/preview.png", url: demoPreviewImgUrl, label: "界面/图集预览" },
+              { versionId: "v3", kind: "table", filePath: "out/summary.csv", label: "汇总数据表格" },
+              { versionId: "v4", kind: "markdown", filePath: "out/report.md", label: "验收说明稿件" }
+            ]
+          };
+          appendChatBubble("ai", "DSH 模拟演示 · 第 2 步（真实上升沿自动展开）",
+            "新网页预览 <b>" + newPreview.label + "</b> 已生成，真实前端产物检测到新预览后已通过 <code>sidebarRight.openTabIn</code> 自动在右侧边栏展开。现在你可以点右上角 <b>⇥</b> 收起侧栏（已看过该版本后不会再反复弹窗打扰；有新提示时输入框上方右侧也可点 <b>✕</b> 一键关闭）。");
+          /* Trigger genuine client/index.js state refresh -> evaluateAutoReveal rising edge */
+          int.loadState();
+        }, 620));
+      });
+    }
+
     if (btnPreview) {
       btnPreview.addEventListener("click", function () {
-        setActiveTab("preview");
-        int.openPanel("prototype-preview", { pinned: true });
-        int.store.set({ activeDockId: "prototype-preview", dockSplit: false, dockCollapsed: false });
-        setTimeout(function () {
-          var fr = document.querySelector("iframe.wb-preview-frame");
-          if (!fr) return;
-          var dropQaCursor = function () {
-            int.store.set({
-              cursors: {
-                "qa.blackbox": {
-                  agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-                  badgeNo: "#03", selector: "#demo-export-btn", action: "wb_review", phase: "review",
-                  intent: "同源直击沙盘导出按钮", click: true, seenAt: Date.now()
-                }
-              }
-            });
-          };
-          if (!/^https?:$/i.test(window.location.protocol)) {
-            fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:16px;background:#f8fafc;color:#0f172a">'
-              + '<h3 style="margin:0 0 8px">报表导出预览 v1（网页预览）</h3>'
-              + '<p style="font-size:12px;color:#475569;margin:0 0 12px">已启用同源预览，实时光标可直接定位页面中的导出按钮与表格元素。</p>'
-              + '<button id="demo-export-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;cursor:pointer">导出趋势报表 CSV</button>'
-              + '</body></html>';
-            fr.onload = dropQaCursor;
-          } else {
-            try {
-              if (fr.contentDocument && fr.contentDocument.getElementById("demo-export-btn")) {
-                dropQaCursor();
-                return;
-              }
-            } catch (e) {}
-            fr.onload = dropQaCursor;
-          }
-        }, 60);
+        if (!mockState.previews || !Array.isArray(mockState.previews.versions) || !mockState.previews.versions.length) {
+          mockState.previews = cloneData(defaultPreviews);
+          int.loadState();
+        }
+        openInNativeSidebar(mod, "prototype-preview");
       });
     }
     if (btnVault) {
       btnVault.addEventListener("click", function () {
-        setActiveTab("vault");
-        int.openPanel("knowledge-vault", { pinned: true });
-        int.store.set({ activeDockId: "knowledge-vault", dockSplit: false, dockCollapsed: false });
+        openInNativeSidebar(mod, "knowledge-vault");
       });
     }
     if (btnFleet) {
       btnFleet.addEventListener("click", function () {
-        setActiveTab("fleet");
-        int.store.set({ cursors: {}, dockCollapsed: false });
-        int.openPanel("activity-stream", { pinned: true });
-        var cur = int.store.get().panels["activity-stream"];
-        if (cur && !cur.maximized) int.toggleMaximizePanel("activity-stream");
+        int.store.set({ fleetView: "graph" });
+        openInNativeSidebar(mod, "activity-stream");
       });
     }
     if (btnCua) {
@@ -1343,20 +2105,12 @@
         mockState.cuaGuard = Object.assign({}, mockState.cuaGuard, { mode: nextMode, pausedByHuman: false });
         syncCuaBtn();
         int.store.set({ cuaGuard: Object.assign({}, mockState.cuaGuard) });
-        var cBox = document.getElementById("chat-box");
-        var cScroll = document.getElementById("chat-scroll");
-        if (cBox) {
-          var tipMap = {
-            polite: "已切换为「礼貌让路」：你在用鼠标或键盘时 AI 自动停手十几秒，绝不抢焦点。",
-            paused: "已切换为「已暂停」：已暂停全部桌面自动操作，放心自己使用电脑。",
-            unattended: "已切换为「离桌值守」：你离开电脑后，AI 会连续自动推进桌面操作任务。"
-          };
-          var noteDiv = document.createElement("div");
-          noteDiv.className = "msg-ai";
-          noteDiv.innerHTML = "<div class='msg-ai-head'>🖥️ 桌面自动操作三态切换</div>" + tipMap[nextMode];
-          cBox.appendChild(noteDiv);
-          if (cScroll) cScroll.scrollTop = cScroll.scrollHeight;
-        }
+        var tipMap = {
+          polite: "已切换为「礼貌让路」：你在用鼠标或键盘时 AI 自动停手十几秒，绝不抢焦点。",
+          paused: "已切换为「已暂停」：已暂停全部桌面自动操作，放心自己使用电脑。",
+          unattended: "已切换为「离桌值守」：你离开电脑后，AI 会连续自动推进桌面操作任务。"
+        };
+        appendChatBubble("ai", "🖥️ 桌面自动操作三态切换", tipMap[nextMode]);
       });
     }
     if (btnOffpeak) {
@@ -1367,154 +2121,16 @@
         mockState.offpeak.deferredCount = toPeak ? 1 : 0;
         mockState.offpeak.fetchedAt = new Date().toISOString();
         syncOffpeakBtn();
-        int.openPanel("task-board", { pinned: true });
         int.loadState();
+        openInNativeSidebar(mod, "task-board");
       });
     }
     if (btnRemote) {
       btnRemote.addEventListener("click", function () {
-        int.openPanel("remote-commander", { pinned: true });
-        int.store.set({ activeDockId: "remote-commander", dockSplit: false, dockCollapsed: false });
+        openInNativeSidebar(mod, "remote-commander");
       });
     }
-    var demoTimers = [];
-    function clearDemoTimers() {
-      while (demoTimers.length) clearTimeout(demoTimers.pop());
-    }
-    if (btnDemo) {
-      btnDemo.addEventListener("click", function () {
-        clearDemoTimers();
-        if (typeof int.stopFleetDemo === "function") int.stopFleetDemo();
-        setActiveTab("split");
-        if (!mockState.tickets.columns.inProgress.some(function (t) { return t.ticketId === "T-0005"; })) {
-          mockState.tickets.columns.inProgress.push({
-            ticketId: "T-0005", nodeId: "sec-3", title: "急单：修复移动端导出 BOM 编码", roleId: "worker.errand", urgent: true, skipQa: true, column: "inProgress"
-          });
-        }
-        if (!mockState.blueprint.scratchpad.some(function (d) { return d.id === "d-mob-1"; })) {
-          mockState.blueprint.scratchpad.push({
-            id: "d-mob-1", topic: "sec-3", summary: "草稿：移动端截图标注导出按钮间距微调 + 补齐 UTF-8 BOM", recordedAt: new Date().toISOString()
-          });
-        }
-        mockState.sessionActivity["demo-qa-1"] = {
-          sessionId: "demo-qa-1", roleId: "qa.blackbox", ticketId: "T-0001",
-          activeTool: { name: "wb_review", summary: "同源沙盘压测", startedAt: new Date().toISOString() },
-          turnState: "running", updatedAt: new Date().toISOString()
-        };
-        mockState.sessionActivity["demo-errand-1"] = {
-          sessionId: "demo-errand-1", roleId: "worker.errand", ticketId: "T-0005",
-          activeTool: { name: "wb_mobile", summary: "手机截图入沙盘", startedAt: new Date().toISOString() },
-          turnState: "running", updatedAt: new Date().toISOString()
-        };
-        int.openPanel("blueprint", { pinned: true });
-        int.openPanel("activity-stream", { pinned: true });
-        int.openPanel("prototype-preview", { pinned: true });
-        int.openPanel("task-board", { pinned: true });
-        int.store.set({
-          dockSplit: window.innerWidth >= 900,
-          dockCollapsed: false,
-          activeDockId: "prototype-preview",
-          fleetRehearsing: true,
-          tickets: mockState.tickets.columns.backlog.concat(mockState.tickets.columns.inProgress, mockState.tickets.columns.inReview, mockState.tickets.columns.done),
-          blueprint: Object.assign({}, mockState.blueprint),
-          sessionActivity: Object.assign({}, mockState.sessionActivity)
-        });
-        function buildRehearsalCursors(now) {
-          return {
-            coordinator: {
-              agentId: "coordinator", roleName: "主控编排", roleId: "coordinator", color: "#3370ff",
-              badgeNo: "#01", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "wb_ticket", phase: "intent",
-              intent: "拆解急单与工单切片（扇形微漂移）", click: true, seenAt: now
-            },
-            "worker.dev": {
-              agentId: "worker.dev", roleName: "开发执行", roleId: "worker.dev", color: "#7b61ff",
-              badgeNo: "#02", anchorId: "ticket:T-0001", ticketId: "T-0001", nodeId: "sec-1", action: "edit", phase: "execution",
-              intent: "隔离工作树流式施工（有机呼吸）", click: true, seenAt: now
-            },
-            "worker.research": {
-              agentId: "worker.research", roleName: "研究分析", roleId: "worker.research", color: "#14c9c9",
-              badgeNo: "#03", anchorId: "ticket:T-0002", ticketId: "T-0002", nodeId: "sec-2", action: "wb_python", phase: "execution",
-              intent: "常驻 Python 生成趋势图", click: false, seenAt: now
-            },
-            "qa.blackbox": {
-              agentId: "qa.blackbox", roleName: "黑盒 QA", roleId: "qa.blackbox", color: "#ff7d00",
-              badgeNo: "#04", selector: "#demo-export-btn", anchorId: "preview", ticketId: "T-0002", action: "wb_review", phase: "review",
-              intent: "穿透同源沙盘核验导出按钮", click: true, seenAt: now
-            },
-            "worker.errand": {
-              agentId: "worker.errand", roleName: "外勤轻骑", roleId: "worker.errand", color: "#0ea5e9",
-              badgeNo: "#05", selector: "#demo-mobile-shot", anchorId: "ticket:T-0005", ticketId: "T-0005", action: "wb_mobile", phase: "execution",
-              intent: "手机截图直投同源沙盘（急单免QA）", click: true, seenAt: now
-            },
-            "worker.audit": {
-              agentId: "worker.audit", roleName: "移动端巡检", roleId: "worker.audit", color: "#ec4899",
-              badgeNo: "#06", anchorId: "panel:activity-stream", action: "wb_sync", phase: "presence",
-              intent: "校验远控双向脉冲与草稿队列", click: false, seenAt: now
-            }
-          };
-        }
-        int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
-        setTimeout(function () {
-          var fr = document.querySelector("iframe.wb-preview-frame");
-          if (!fr) return;
-          if (!/^https?:$/i.test(window.location.protocol)) {
-            fr.srcdoc = '<!doctype html><html><body style="font-family:system-ui;padding:12px;background:#f8fafc;color:#0f172a;display:grid;gap:10px">'
-              + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'
-              + '<strong style="font-size:13px">🏔 同源沙盘 · 报表导出 & 手机截图回传</strong>'
-              + '<button id="demo-export-btn" style="padding:6px 12px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:11.5px;cursor:pointer">导出趋势报表 CSV</button>'
-              + '</div>'
-              + '<div id="demo-mobile-shot" style="border:1px solid #cbd5e1;border-radius:10px;padding:10px;background:#fff;display:flex;align-items:center;gap:10px">'
-              + '<svg width="54" height="82" viewBox="0 0 54 82"><rect x="2" y="2" width="50" height="78" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/><rect x="8" y="12" width="38" height="20" rx="4" fill="#1e293b"/><path d="M12 26 L22 18 L31 23 L42 14" stroke="#34d399" stroke-width="2" fill="none"/><rect x="8" y="38" width="38" height="8" rx="3" fill="#3370ff"/><rect x="8" y="52" width="28" height="6" rx="3" fill="#475569"/></svg>'
-              + '<div style="font-size:11.5px;line-height:1.5"><b>📱 手机截图已直投沙盘</b><div style="color:#475569">来源：<code>急单：</code> / <code>草稿：</code> 远控指令<br/>状态：允许同源 DOM 光标穿透标注</div></div>'
-              + '</div></body></html>';
-          }
-          fr.onload = function () {
-            int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
-          };
-        }, 70);
-        function pushRehearsalSync(evName, actor, to, topic, summary, dataObj) {
-          var ev = {
-            id: "tl-reh-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
-            seq: mockState.timelineTail.length + 1, kind: "sync", topic: topic,
-            actor: actor, to: to, summary: summary, data: dataObj || {}, recordedAt: new Date().toISOString()
-          };
-          mockState.timelineTail.push(ev);
-          int.store.ingest(Object.assign({ event: evName || "agent.sync" }, ev));
-        }
-        pushRehearsalSync("remote.updated", "human", "@coordinator", "remote.updated",
-          "📱 远控端下发：急单：修复移动端导出 BOM 编码 + 草稿：按钮间距微调",
-          { direction: "inbound", ticketId: "T-0005" });
-        pushRehearsalSync("ticket.dispatched", "coordinator", "@T-0001", "ticket.dispatched",
-          "🧭 主控派发 T-0001 与急单 T-0005 至隔离工作树",
-          { ticketId: "T-0001", roleId: "coordinator" });
-        pushRehearsalSync("agent.sync", "worker.dev", "@T-0002", "schema-sync",
-          "Worker-1 已对齐 CSV 分块流式 Schema，@T-0002 可直接消费出图。",
-          { ticketId: "T-0001", roleId: "worker.dev" });
-        demoTimers.push(setTimeout(function () {
-          int.store.set({ cursors: buildRehearsalCursors(Date.now()) });
-          pushRehearsalSync("agent.sync", "human", "@qa.blackbox", "dialogue.chat",
-            "📱 人类 -> 🔍 QA：请穿透同源沙盘核验导出按钮与手机回传截图",
-            { fromRole: "human", ticketId: "T-0002" });
-          pushRehearsalSync("mobile.updated", "qa.blackbox", "human", "mobile.updated",
-            "🔍 QA -> 📱 远控端：同源沙盘压测通过，趋势图与截图定位一致",
-            { direction: "outbound", roleId: "qa.blackbox", ticketId: "T-0002" });
-        }, 950));
-        demoTimers.push(setTimeout(function () {
-          pushRehearsalSync("qa.reviewed", "qa.blackbox", "@T-0001", "qa.reviewed",
-            "🔍 黑盒 QA 完成 100MB CSV 边界验真，准备合入交付",
-            { ticketId: "T-0001", roleId: "qa.blackbox" });
-          pushRehearsalSync("remote.notify", "coordinator", "human", "remote.notify",
-            "🧭 主控 -> 📱 远控端：6 路蜂群协同与截图沙盘已就绪，请审阅定稿",
-            { direction: "outbound", roleId: "coordinator" });
-          pushRehearsalSync("mobile.updated", "worker.errand", "human", "mobile.updated",
-            "🏃 外勤 -> 📱 远控端：急单 T-0005 已免 QA 直结并同步截图回执",
-            { direction: "outbound", roleId: "worker.errand", ticketId: "T-0005" });
-        }, 1900));
-        demoTimers.push(setTimeout(function () {
-          int.store.set({ fleetRehearsing: false });
-        }, 3600));
-      });
-    }
+
     if (btnAbout && modal) {
       btnAbout.addEventListener("click", function () { modal.classList.add("open"); });
     }
@@ -1540,34 +2156,33 @@
 
     var input = document.getElementById("demo-input");
     var sendBtn = document.getElementById("btn-send-msg");
-    var chatBox = document.getElementById("chat-box");
-    var chatScroll = document.getElementById("chat-scroll");
     function sendDemoMsg() {
       var text = input ? String(input.value || "").trim() : "";
-      if (!text || !chatBox) return;
+      if (!text) return;
       input.value = "";
-      var uDiv = document.createElement("div");
-      uDiv.className = "msg-user";
-      uDiv.textContent = text;
-      chatBox.appendChild(uDiv);
-      var aDiv = document.createElement("div");
-      aDiv.className = "msg-ai";
+      appendChatBubble("user", "", text);
       if (/资料|知识库|样板|资产卡/.test(text)) {
-        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 我的资料库</div>点上方「📚 我的资料库」打开资料面板，点右上角「＋ 添加资料文件夹」选好本地目录和分类（能力资产卡 / 思维知识库 / 原典样板库）即可。平时 AI 只记一份目录清单，遇到相关任务才整篇细读。";
-        int.openPanel("knowledge-vault", { pinned: true });
-        int.store.set({ activeDockId: "knowledge-vault", dockSplit: false, dockCollapsed: false });
+        appendChatBubble("ai", "无黑话使用指南 · 我的资料库",
+          "已在右侧原生边栏为你打开「📚 我的资料库」。点右上角「＋ 添加资料文件夹」选好本地目录和分类即可；平时 AI 只记一份目录清单，遇到相关任务才整篇细读。");
+        openInNativeSidebar(mod, "knowledge-vault");
       } else if (/手机|配对|扫码|ShellMind/i.test(text)) {
-        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 电脑与手机联动</div>点上方「📱 手机联动」即可扫码直连手机浏览器，或在同 Wi-Fi / 热点下与开源安卓应用 ShellMind 一键「允许」配对（也支持 6 位临时码），出门随时看进度、批确认或拍照传图回电脑。";
-        int.openPanel("remote-commander", { pinned: true });
-        int.store.set({ activeDockId: "remote-commander", dockSplit: false, dockCollapsed: false });
+        appendChatBubble("ai", "无黑话使用指南 · 电脑与手机联动",
+          "已在右侧原生边栏为你打开「📱 手机联动」。扫码即可直连手机浏览器，或在同 Wi-Fi / 热点下与开源安卓应用 ShellMind 一键「允许」配对（也支持 6 位临时码）。");
+        openInNativeSidebar(mod, "remote-commander");
       } else if (/桌面|让路|鼠标|键盘|离桌/.test(text)) {
-        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 桌面自动让路</div>点顶栏「🖥️ 桌面让路」可在「礼貌让路（默认，你一动键鼠 AI 立刻停手）」「已暂停」「离桌值守（离开电脑后连续操作）」三态之间一键切换。";
-      } else if (/预览|表格|图片|对比|怎么用|帮助/.test(text)) {
-        aDiv.innerHTML = "<div class='msg-ai-head'>无黑话使用指南 · 不会用直接问 AI 就行</div>点顶栏「🏔 多类型预览」可切换查看网页、图片、数据表格与验收稿件，点右上角「对比」可左右对照两个版本；任何功能记不住都没关系，像这样直接问对话框里的 AI 就行。";
-        int.openPanel("prototype-preview", { pinned: true });
-        int.store.set({ activeDockId: "prototype-preview", dockSplit: false, dockCollapsed: false });
+        appendChatBubble("ai", "无黑话使用指南 · 桌面自动让路",
+          "点顶栏或右侧原生边栏顶部「🖥️ 桌面自动操作」胶囊，可在「礼貌让路」「已暂停」「离桌值守」三态之间一键切换。");
+      } else if (/预览|表格|图片|对比|怎么用|帮助|小网页/.test(text)) {
+        if (!mockState.previews || !mockState.previews.versions || !mockState.previews.versions.length) {
+          mockState.previews = cloneData(defaultPreviews);
+          int.loadState();
+        }
+        appendChatBubble("ai", "无黑话使用指南 · 多类型预览与原生侧栏",
+          "已在右侧原生边栏打开「🏔 作品预览验收台」，可切换网页、图集、汇总表格与验收稿件；不想看时点右上角 <b>✕</b> 收起，输入框上方会自动浮出单行把手方便随时再开。");
+        openInNativeSidebar(mod, "prototype-preview");
       } else {
-        aDiv.innerHTML = "<div class='msg-ai-head'>主控代理 · 演练响应</div>已收到补充说明（在线预览模式）：已同步记录进右侧草稿本并刷新实时光标状态；真实环境中此时会自动分批派发或通知隔离工位里的执行代理。";
+        appendChatBubble("ai", "主控代理 · 演练响应",
+          "已收到补充说明（在线预览模式）：已同步记入右侧蓝图草稿本；真实 DSH 环境中此时会按需自动分批派发或通知隔离工位里的执行代理。");
         var curBp = int.store.get().blueprint;
         var firstTopic = (curBp.nodes && curBp.nodes[0] && curBp.nodes[0].id) || "sec-1";
         var nextScrap = (curBp.scratchpad || []).concat([{
@@ -1575,11 +2190,10 @@
         }]);
         int.store.set({ blueprint: Object.assign({}, curBp, { scratchpad: nextScrap }) });
       }
-      chatBox.appendChild(aDiv);
-      if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
     }
     if (sendBtn) sendBtn.addEventListener("click", sendDemoMsg);
     if (input) input.addEventListener("keydown", function (e) { if (e.key === "Enter") sendDemoMsg(); });
+    syncTopNavActive();
   }
 
   loadWithFallback([
@@ -1602,30 +2216,27 @@
       if (id === "react-dom") return window.ReactDOM;
       return null;
     });
-    var OverlayComp = null;
-    mod.apply({
-      slots: {
-        register: function (meta, comp) {
-          if (meta && meta.name === "shell.overlay") OverlayComp = comp;
-          return comp;
-        },
-        inject: function (slot, fn) { if (typeof fn === "function") fn(); }
-      },
-      get: function () { return null; }
-    });
+    mod.apply(demoHost.ctx);
+    var OverlayComp = demoHost.getOverlayComponent();
     var mountEl = document.getElementById("overlay-mount");
     if (OverlayComp && mountEl && window.ReactDOM) {
-      if (typeof window.ReactDOM.createRoot === "function") {
-        window.ReactDOM.createRoot(mountEl).render(window.React.createElement(OverlayComp));
-      } else {
-        window.ReactDOM.render(window.React.createElement(OverlayComp), mountEl);
-      }
-      window.__DEMO_MOD__ = mod;
-      setTimeout(function () {
-        seedCursors(mod, true);
-        wireControls(mod);
-      }, 150);
+      mountReactEl(mountEl, window.React.createElement(OverlayComp));
     }
+    demoHost.renderInputDock();
+    window.__DEMO_MOD__ = mod;
+
+    /* Default landing: clean side-by-side split with native right sidebar showing preview + first-run welcome card */
+    setTimeout(function () {
+      wireControls(mod);
+      if (window.innerWidth > 960) {
+        openInNativeSidebar(mod, "prototype-preview");
+      } else {
+        demoHost.sidebarRight.setExpanded(false);
+      }
+      if (mod.__internals && typeof mod.__internals.loadState === "function") {
+        mod.__internals.loadState();
+      }
+    }, 60);
   });
 })();
 </script>

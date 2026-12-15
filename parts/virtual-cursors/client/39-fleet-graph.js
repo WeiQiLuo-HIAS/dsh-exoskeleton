@@ -64,24 +64,30 @@ function renderFleetSvg(model) {
   }));
 }
 
+function openActivityView() {
+  if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() &&
+      typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.open === "function") {
+    WB_NATIVE_SIDEBAR.open("activity-stream");
+    return;
+  }
+  openPanel("activity-stream", { pinned: true });
+}
+
 function fleetMiniBar(state) {
   var cursors = activeCursors(state), tickets = collectTickets(state);
   var busy = cursors.length > 0 || tickets.some(function (t) { return columnOf(t) === "inProgress" || columnOf(t) === "inReview"; }) || !!state.fleetRehearsing;
+  var dotBg = busy ? "var(--dsw-alias-state-success-primary,#22c55e)" : "var(--dsw-alias-state-idle-primary,#848587)";
   return h("div", { className: "wb-fleet-mini", "data-dsh-fleet-mini": "true" },
     h("div", { className: "wb-fleet-mini-left" },
-      h("span", { className: "wb-fleet-live-dot", style: { background: busy ? "#34d399" : "#38bdf8" } }),
-      h("span", null, cursors.length ? (cursors.length + " 光标协同中") : (busy ? "编队流转中" : "编队待命")),
-      h("svg", { viewBox: "0 0 138 20", className: "wb-fleet-mini-svg", "aria-hidden": "true" },
-        h("path", { d: "M 10 10 L 128 10", stroke: "rgba(148,163,184,.32)", strokeWidth: "1.6", fill: "none" }),
-        busy ? h("path", { d: "M 10 10 L 128 10", className: "wb-fleet-edge-active", stroke: "#38bdf8", fill: "none" }) : null,
-        busy ? h("circle", { r: "2.6", fill: "#fff" }, h("animateMotion", { dur: "1.4s", repeatCount: "indefinite", path: "M 10 10 L 128 10" })) : null,
-        h("circle", { cx: "12", cy: "10", r: "5", fill: "#3370ff", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "50", cy: "10", r: "5", fill: "#7b61ff", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "88", cy: "10", r: "5", fill: "#ff7d00", stroke: "#fff", strokeWidth: "1" }),
-        h("circle", { cx: "126", cy: "10", r: "5", fill: "#10b981", stroke: "#fff", strokeWidth: "1" }))),
+      h("span", { className: busy ? "wb-fleet-live-dot" : "wb-cua-dot", style: { background: dotBg } }),
+      h("span", null, cursors.length ? (cursors.length + " 个助手协同中") : (busy ? "协作流转中" : "编队待命"))),
     h("div", { className: "wb-fleet-mini-actions" },
-      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-demo": "true", onClick: runFleetDemo }, state.fleetRehearsing ? "演练中…" : "✨ 演练"),
-      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-open-graph": "true", onClick: function () { openPanel("activity-stream", { pinned: true }); } }, "↗ 星图")));
+      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-demo": "true", onClick: runFleetDemo },
+        typeof wbIcon === "function" ? wbIcon("play", 12) : null,
+        state.fleetRehearsing ? "演练中" : "演练"),
+      h("button", { type: "button", className: "wb-fleet-mini-btn", "data-fleet-open-graph": "true", onClick: openActivityView },
+        typeof wbIcon === "function" ? wbIcon("graph", 12) : null,
+        "关系图")));
 }
 
 function fleetStreamBody(state, panelRect) {
@@ -90,11 +96,13 @@ function fleetStreamBody(state, panelRect) {
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-fleet-toolbar" },
       h("div", { className: "wb-tabs" },
-        tabBtn("🕸️ 协作关系图", isGraph, function () { store.set({ fleetView: "graph" }); }),
-        tabBtn("⚡ 纯日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
+        tabBtn("协作关系图", isGraph, function () { store.set({ fleetView: "graph" }); }),
+        tabBtn("实时日志", !isGraph, function () { store.set({ fleetView: "log" }); })),
       h("div", { className: "wb-row", style: { gap: 6, alignItems: "center" } },
         typeof offpeakFleetBadge === "function" ? offpeakFleetBadge(state) : null,
-        h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true", onClick: runFleetDemo }, state.fleetRehearsing ? "✨ 正在演练…" : "✨ 演练流转"))),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", "data-fleet-demo": "true", onClick: runFleetDemo },
+          typeof wbIcon === "function" ? wbIcon("play", 12) : null,
+          state.fleetRehearsing ? "演练中" : "演练流转"))),
     isGraph ? h("div", { className: "wb-fleet-kpis" }, model.kpis.map(function (k) {
       return h("div", { key: k.lbl, className: "wb-fleet-kpi" },
         h("span", { className: "wb-fleet-kpi-val", style: { color: k.color } }, k.val),
@@ -115,5 +123,5 @@ function fleetStreamBody(state, panelRect) {
           h("span", { className: "wb-signal-actor" }, ev.actor || "系统"),
           h("span", null, typeof humanizeEventText === "function" ? humanizeEventText(ev) : (ev.summary || ev.event)));
       }))
-      : emptyState("⚡", "等待编队信号脉冲", "主控派单、多代理并发或点击上方「✨ 演练流转」，光流与星图会实时动起来。"));
+      : emptyState("activity", "暂无后台动态", "有任务派发、协作流转或点击上方「演练流转」后，过程会实时记录在这里。"));
 }

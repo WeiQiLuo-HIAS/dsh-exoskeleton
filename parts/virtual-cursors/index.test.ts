@@ -874,10 +874,10 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     });
     const disabledCursorTree = injected[0].component();
     expect(find(disabledCursorTree, (node) => node.props?.["data-cursor-layer"] === "true")).toBeUndefined();
-    expect(textOf(disabledCursorTree)).toContain("待派 (10)");
-    expect(textOf(disabledCursorTree)).toContain("施工中 (0)");
-    expect(textOf(disabledCursorTree)).toContain("待验 (0)");
-    expect(textOf(disabledCursorTree)).toContain("已完成 (0)");
+    expect(textOf(disabledCursorTree)).toContain("待派10");
+    expect(textOf(disabledCursorTree)).toContain("施工中0");
+    expect(textOf(disabledCursorTree)).toContain("待验0");
+    expect(textOf(disabledCursorTree)).toContain("已完成0");
     expect(textOf(disabledCursorTree)).toContain("T-0010");
 
     // Stage B UI: floating TicketMiniWindow (4 tabs + prefixed append), preview approve/compare, held release, pending questions.
@@ -924,7 +924,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(stageBText).toContain("实时动态");
     expect(stageBText).toContain("工单正文");
     expect(stageBText).toContain("紧急纠偏");
-    expect(stageBText).toContain("▶ 全部开闸 (1)");
+    expect(stageBText).toContain("全部开闸 (1)");
     expect(stageBText).toContain("⏳ 等 T-0001");
     expect(stageBText).toContain("Cookie or JWT?");
   });
@@ -4783,8 +4783,8 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     internals.openPanel("prototype-preview", { pinned: true });
     let overlay = internals.Overlay();
     const pvText1 = textOf(overlay);
-    expect(pvText1).toContain("👍 满意定稿");
-    expect(pvText1).toContain("✏️ 提修改意见");
+    expect(pvText1).toContain("满意定稿");
+    expect(pvText1).toContain("提修改意见");
     expect(pvText1).toContain("回到主控");
     expect(pvText1).toContain("第 1 / 2 页");
     const nextBtn = find(overlay, (n) => n.props?.["data-gallery-next"] === "true");
@@ -5213,7 +5213,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
       expect(ruleMatch![0], `${label} pointer-events:auto!important`).toContain("pointer-events:auto!important");
     }
 
-    // 2. NativeSidebarTabBody inline style, collapse button, and footer hint avoiding bottom-right capsule
+    // 2. NativeSidebarTabBody inline style, single-row 38px nav (no redundant X button), footer hint, empty board & capsule suppression
     const loaded = loadOverlay();
     loaded.windowObj.matchMedia = () => ({ matches: true });
     const mod = loaded.registration.factory(() => makeTestReact());
@@ -5229,18 +5229,19 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
       pointerEvents: "auto",
     });
 
-    const collapseBtn = find(sidebarTree, (n) => n.props?.["data-dsh-native-sidebar-collapse"] === "true");
-    expect(collapseBtn).toBeDefined();
-    host.setExpanded(true, "dsh-workbench-v2");
-    (collapseBtn!.props!.onClick as () => void)();
-    expect(host.getToggleExpandedCount()).toBe(1);
+    // Single-row monochrome nav has no redundant duplicate close button; empty task board renders no empty columns
+    expect(find(sidebarTree, (n) => n.props?.["data-dsh-native-sidebar-collapse"] === "true")).toBeUndefined();
+    expect(find(sidebarTree, (n) => n.props?.["data-col"] === "backlog")).toBeUndefined();
 
     const askHint = find(sidebarTree, (n) => n.props?.["data-dsh-ask-ai-hint"] === "true");
     expect(askHint).toBeDefined();
-    expect(askHint?.props?.style).toMatchObject({
-      textAlign: "left",
-      paddingRight: "110px",
-    });
+    expect(textOf(askHint)).toContain("问 AI");
+
+    // While native sidebar is expanded, legacy bottom-right capsule hides so it never overlaps content
+    host.setExpanded(true, "dsh-workbench-v2");
+    expect(find(internals.Overlay(), (n) => n.props?.["data-dsh-workbench-capsule"] === "true")).toBeUndefined();
+    host.setExpanded(false, null);
+    expect(find(internals.Overlay(), (n) => n.props?.["data-dsh-workbench-capsule"] === "true")).toBeDefined();
 
     // 3. evaluateAutoReveal MUST ignore updates while catalogLoaded === false (no false rising edge on first load)
     const bootLoaded = loadOverlay();
@@ -5292,7 +5293,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     let dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
     expect(dockNode).not.toBeNull();
     expect(dockNode!.props?.["data-signal-kind"]).toBe("progress");
-    expect(textOf(dockNode)).toContain("📋 2 项任务进行中 · 点击查看进展");
+    expect(textOf(dockNode)).toContain("2 项任务进行中 · 点击查看进展");
 
     // Priority 2: preview ready while sidebar is collapsed
     internals.store.set({
@@ -5304,18 +5305,55 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     });
     dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
     expect(dockNode!.props?.["data-signal-kind"]).toBe("preview");
-    expect(textOf(dockNode)).toContain("🏔 预览已就绪（交互原型）· 点击在右侧验收");
+    expect(textOf(dockNode)).toContain("预览已就绪（交互原型）· 点击在右侧验收");
 
-    // Click handle -> opens prototype-preview in native sidebar via openTabIn
+    // Dismiss button immediately hides preview dock to 0px and persists ack in localStorage
+    const dismissBtn = find(dockNode, (n) => n.props?.["data-dsh-input-dock-dismiss"] === "true");
+    expect(dismissBtn).toBeDefined();
+    (dismissBtn!.props!.onClick as (e: { stopPropagation: () => void }) => void)({ stopPropagation: () => {} });
+    expect(loaded.storage.get("dsh-workbench-v2.previewDockAck.v1")).toContain("pv-2");
+    // Falls back to progress once pv-2 is dismissed; clearing progress drops dock strictly to null
+    expect(dockSlot!.comp({ sessionId: "sess-dock" })?.props?.["data-signal-kind"]).toBe("progress");
+
+    // Brand-new preview version surfaces again and clicking handle opens prototype-preview and marks seen
+    internals.store.set({
+      previews: {
+        currentVersionId: "pv-3",
+        approvedVersionId: null,
+        versions: [{ versionId: "pv-2", label: "交互原型" }, { versionId: "pv-3", label: "新版原型" }],
+      },
+    });
+    dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
+    expect(dockNode!.props?.["data-signal-kind"]).toBe("preview");
     const btn = find(dockNode, (n) => n.props?.["data-dsh-input-dock-btn"] === "true");
     expect(btn).toBeDefined();
     (btn!.props!.onClick as () => void)();
     expect(host.openTabInCalls).toEqual([{ sid: "sess-dock", kind: "dsh-workbench-v2" }]);
     expect(internals.store.get().nativeSidebarPanelId).toBe("prototype-preview");
 
-    // When sidebar is open and no approvals/inProgress, preview handle hides (returns null)
+    // Even after collapsing the sidebar without approving, pv-3 was seen and never nags again
+    host.setExpanded(false, null);
     internals.store.set({
       ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
+    });
+    expect(dockSlot!.comp({ sessionId: "sess-dock" })).toBeNull();
+
+    // Approved preview or boot-baseline historical preview must never trigger preview dock
+    internals.store.set({
+      previews: {
+        currentVersionId: "pv-approved",
+        approvedVersionId: "pv-approved",
+        versions: [{ versionId: "pv-approved", label: "已定稿" }],
+      },
+    });
+    expect(dockSlot!.comp({ sessionId: "sess-dock" })).toBeNull();
+    internals.store.set({
+      baselinePreviewIds: { "pv-old-disk": 1 },
+      previews: {
+        currentVersionId: "pv-old-disk",
+        approvedVersionId: null,
+        versions: [{ versionId: "pv-old-disk", label: "历史手机截图" }],
+      },
     });
     expect(dockSlot!.comp({ sessionId: "sess-dock" })).toBeNull();
 
@@ -5326,7 +5364,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     });
     dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
     expect(dockNode!.props?.["data-signal-kind"]).toBe("approval");
-    expect(textOf(dockNode)).toContain("🔔 有 2 项待确认 · 点击在右侧查看");
+    expect(textOf(dockNode)).toContain("有 2 项待确认 · 点击在右侧查看");
     const apBtn = find(dockNode, (n) => n.props?.["data-dsh-input-dock-btn"] === "true");
     (apBtn!.props!.onClick as () => void)();
     expect(internals.store.get().nativeSidebarPanelId).toBe("task-board");
@@ -5363,11 +5401,11 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     const card = find(tree1, (n) => n.props?.["data-dsh-welcome-card"] === "true");
     expect(card).toBeDefined();
     const cardText = textOf(card);
-    expect(cardText).toContain("外骨骼工作台已就绪，可以直接点下面三件事试试");
-    expect(cardText).toContain("🏔 试试右侧预览");
-    expect(cardText).toContain("📚 打开我的资料库");
-    expect(cardText).toContain("📱 连手机随身看");
-    expect(cardText).toContain("平时不用点右上角收起即可，以后有不会的直接在左边对话框问 AI。");
+    expect(cardText).toContain("外骨骼工作台已就绪，可以直接试试下面三项");
+    expect(cardText).toContain("试试右侧预览");
+    expect(cardText).toContain("打开资料库");
+    expect(cardText).toContain("连接手机");
+    expect(cardText).toContain("平时不用点右上角收起即可，有不会的直接在左侧对话框问 AI。");
     expect(cardText).not.toMatch(/\/[a-z]+|\b(CLI|MCP|JSON|API)\b/i);
 
     // Clicking "🏔 试试右侧预览" dismisses forever and posts natural Chinese via /dialogue
