@@ -141,7 +141,7 @@
       <div class="dsh-logo">外</div>
       <span>DeepSeek Harness · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
-      <span class="dsh-badge hide-in-shot">v0.4.0</span>
+      <span class="dsh-badge hide-in-shot">v0.4.3</span>
     </div>
     <div class="dsh-top-actions">
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-split" data-active="true">双栏协作</button>
@@ -163,7 +163,7 @@
       <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
       <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
       <div style="margin-top:14px;font-size:11px;color:#94a3b8;line-height:1.5;">
-        提示：新版 DSH 中会直接嵌进官方右侧边栏；也可点上方按钮体验「我的资料库」「多类型预览」「桌面自动让路」与「协作关系图」。
+        提示：新版 DSH 中平时 0 像素隐身不挡聊天，首次打开右侧提供轻引导卡，有成品预览或待确认时自动在官方右侧边栏展开；本页也可直接点上方按钮体验「我的资料库」「多类型预览」「桌面自动让路」与「协作关系图」。
       </div>
       <div style="margin-top:10px;padding:8px 9px;border-radius:8px;background:#eef3ff;color:#1e40af;font-size:11px;line-height:1.5;">
         不会用？直接在右侧对话框里问 AI 就行，比如「怎么挂自己的资料库」或「怎么连手机」。
@@ -205,7 +205,7 @@
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的免费开源插件（MIT 协议）。新版 DSH 下直接住进官方右侧边栏，平时安静不打扰；需要干大活时，把计划、我的资料库、多类型预览台、分批进度和手机遥控摆在你手边，不懂的地方直接在对话框里问 AI 就行。
+      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的免费开源插件（MIT 协议）。新版 DSH 下平时没活时 0 像素隐身不打扰，首次打开在右侧栏给出纯点击轻引导卡；产出成品预览或需要确认时自动在官方右侧边栏展开（输入框上方也会浮出单行提示条方便随时收放），把计划、我的资料库、多类型预览台、分批进度和手机遥控摆在你手边，不懂的地方直接在对话框里问 AI 就行。
     </p>
     <div class="qa-item">
       <b>🧩 双端开源联动（可单独用，也可手机电脑配合）</b>
@@ -276,7 +276,7 @@
   var demoPreviewImgUrl = /\/docs\/demo\//i.test(window.location.pathname || "")
     ? new URL("../assets/preview.png", window.location.href).href
     : new URL("./assets/preview.png", window.location.href).href;
-  var lanRemoteUiUrl = "http://192.168.1.100:8952/api/workbench-v2/remote/ui";
+  var lanRemoteUiUrl = "http://203.0.113.100:8952/api/workbench-v2/remote/ui";
   var coordSeq = 1;
   var activeWorkspaceId = "open-cli-toolkit";
 
@@ -748,7 +748,7 @@
         var reincDiv = document.createElement("div");
         reincDiv.className = "msg-ai";
         reincDiv.innerHTML = "<div class='msg-ai-head'>♻️ 主控已转生 · 新会话 " + newCoordId + "</div>"
-          + "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新至零包袱状态，继续发话即可无缝接力。";
+          + "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新至零包袱状态，继续发话即可顺畅接力。";
         chatBoxEl.appendChild(reincDiv);
         if (chatScrollEl) chatScrollEl.scrollTop = chatScrollEl.scrollHeight;
       }
@@ -932,7 +932,7 @@
       });
     }
     if (u.indexOf("/api/workbench-v2/remote/mobile/pair/initiate") >= 0) {
-      var initHost = String(body.phoneHost || "192.168.1.88:8953").trim();
+      var initHost = String(body.phoneHost || "203.0.113.88:8953").trim();
       var initName = String(body.deviceName || "ShellMind 随身外骨骼").trim();
       var vCode = String(Math.floor(1000 + Math.random() * 9000));
       var reqId = "demo-req-" + Date.now().toString(36);
@@ -966,9 +966,9 @@
         if (allowPair) {
           mockState.mobileCompanion.companionLinkState = {
             status: "connected", transport: "lan", deviceId: "companion-demo-01",
-            deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString(), activeEndpoint: "http://192.168.1.88:8953"
+            deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString(), activeEndpoint: "http://203.0.113.88:8953"
           };
-          mockState.mobileCompanion.outbound = { active: true, companionUrl: "http://192.168.1.88:8953", paired: true, relayedCount: 1 };
+          mockState.mobileCompanion.outbound = { active: true, companionUrl: "http://203.0.113.88:8953", paired: true, relayedCount: 1 };
         }
       }
       return okJson({ ok: true, decision: allowPair ? "approved" : "rejected" });
@@ -976,22 +976,22 @@
     if (u.indexOf("/api/workbench-v2/remote/mobile/discover") >= 0) {
       return okJson({
         ok: true,
-        found: "192.168.1.88:8953",
-        phoneHost: "192.168.1.88:8953",
-        candidates: ["192.168.1.88:8953"],
-        devices: [{ host: "192.168.1.88:8953", name: "ShellMind 随身外骨骼", deviceName: "ShellMind 随身外骨骼", paired: false, requiresApproval: true, transport: "lan" }],
+        found: "203.0.113.88:8953",
+        phoneHost: "203.0.113.88:8953",
+        candidates: ["203.0.113.88:8953"],
+        devices: [{ host: "203.0.113.88:8953", name: "ShellMind 随身外骨骼", deviceName: "ShellMind 随身外骨骼", paired: false, requiresApproval: true, transport: "lan" }],
         pairError: "",
-        message: "发现未配对手机「ShellMind 随身外骨骼」（192.168.1.88:8953），点「🔗 请求连接（手机弹窗允许）」即可 1 步配对"
+        message: "发现未配对手机「ShellMind 随身外骨骼」（203.0.113.88:8953），点「🔗 请求连接（手机弹窗允许）」即可 1 步配对"
       });
     }
     if (u.indexOf("/api/workbench-v2/remote/mobile/pair") >= 0) {
-      var rawHost = String(body.phoneHost || "192.168.1.88:8953").trim().replace(/^https?:\/\//i, "");
+      var rawHost = String(body.phoneHost || "203.0.113.88:8953").trim().replace(/^https?:\/\//i, "");
       var compUrl = "http://" + rawHost;
       mockState.remoteCommander.lanMobileUiUrl = lanRemoteUiUrl;
       if (!mockState.mobileCompanion) {
         mockState.mobileCompanion = {
           contractVersion: 2, lanPort: 8952, lanListening: true,
-          candidateUrls: ["http://192.168.1.100:8952/api/workbench-v2/remote"],
+          candidateUrls: ["http://203.0.113.100:8952/api/workbench-v2/remote"],
           mobileDevice: { online: true, deviceId: "companion-demo-01", deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString() },
           pendingMobileActions: []
         };
@@ -1018,22 +1018,22 @@
           contractVersion: 2,
           lanPort: 8952,
           lanListening: true,
-          candidateUrls: ["http://192.168.1.100:8952/api/workbench-v2/remote"],
+          candidateUrls: ["http://203.0.113.100:8952/api/workbench-v2/remote"],
           companionLinkState: {
             status: "connected",
             transport: "lan",
             deviceId: "companion-demo-01",
             deviceName: "ShellMind 随身外骨骼",
             lastSeenAt: new Date().toISOString(),
-            activeEndpoint: "http://192.168.1.88:8953"
+            activeEndpoint: "http://203.0.113.88:8953"
           },
-          outbound: { active: true, companionUrl: "http://192.168.1.88:8953", paired: true, relayedCount: 2 },
+          outbound: { active: true, companionUrl: "http://203.0.113.88:8953", paired: true, relayedCount: 2 },
           pendingPairRequests: [],
           mobileDevice: {
             online: true,
             deviceId: "companion-demo-01",
             deviceName: "ShellMind 随身外骨骼",
-            companionUrl: "http://192.168.1.88:8953",
+            companionUrl: "http://203.0.113.88:8953",
             capabilities: ["mobile_search", "mobile_snapshot", "mobile_act"],
             manifest: {
               name: "ShellMind 随身外骨骼",

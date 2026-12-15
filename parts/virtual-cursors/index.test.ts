@@ -631,9 +631,10 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
       },
     });
     expect(result).toBe("mounted");
-    expect(injected.map((entry) => entry.slot)).toEqual(["shell.overlay", "settings.section"]);
+    expect(injected.map((entry) => entry.slot)).toEqual(["shell.overlay", "settings.section", "conversation.input.dock"]);
     expect(registered[0].meta.name).toBe("shell.overlay");
     expect(registered[1].meta.name).toBe("settings.section");
+    expect(registered[2].meta.name).toBe("conversation.input.dock");
     expect(urls).toContain("/api/workbench-v2/events");
 
     const internals = mod.__internals as unknown as Internals;
@@ -4958,5 +4959,394 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     const missingAskBtn = find(missingCard, (n) => n.props?.["data-companion-ask-ai"] === "true");
     expect(missingAskBtn).toBeDefined();
     expect(textOf(missingAskBtn)).toContain("💬 让 AI 帮我连手机");
+  });
+});
+
+describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, one-time welcome card)", () => {
+  const makeTestReact = () => ({
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: props ?? {},
+      children,
+    }),
+    useState: <T,>(initial: T) => [initial, vi.fn()] as const,
+    useEffect: (fn: () => void | (() => void)) => {
+      fn();
+    },
+  });
+
+  const makeMockSidebarHost = (initialMountedSid: string | null = "sess-new") => {
+    let mountedSid: string | null = initialMountedSid;
+    let expanded = false;
+    let activeKind: string | null = null;
+    const mountedSubs = new Set<() => void>();
+    const openTabInCalls: Array<{ sid: string; kind: string }> = [];
+    const openTabCalls: string[] = [];
+    let toggleExpandedCount = 0;
+    const tabRegs: Array<Record<string, unknown>> = [];
+    const slotRegs: Array<{ meta: Record<string, unknown>; comp: (props?: Record<string, unknown>) => VNode | null }> = [];
+
+    const sidebarRight = {
+      mounted: {
+        getSnapshot: () => mountedSid,
+        subscribe: (fn: () => void) => {
+          mountedSubs.add(fn);
+          return () => { mountedSubs.delete(fn); };
+        },
+      },
+      isExpanded: () => expanded,
+      active: () => (activeKind ? { kind: activeKind } : null),
+      openTabIn: (sid: string, kind: string) => {
+        openTabInCalls.push({ sid, kind });
+        mountedSid = sid;
+        expanded = true;
+        activeKind = kind;
+      },
+      openTab: (kind: string) => {
+        openTabCalls.push(kind);
+        expanded = true;
+        activeKind = kind;
+      },
+      toggleExpanded: () => {
+        toggleExpandedCount += 1;
+        expanded = !expanded;
+      },
+    };
+    const hostSlots = {
+      register: (meta: Record<string, unknown>, comp: (props?: Record<string, unknown>) => VNode | null) => {
+        slotRegs.push({ meta, comp });
+        return () => {};
+      },
+      inject: (_name: string, fn: () => unknown) => fn(),
+    };
+    return {
+      sidebarRight,
+      hostSlots,
+      tabRegs,
+      slotRegs,
+      openTabInCalls,
+      openTabCalls,
+      getToggleExpandedCount: () => toggleExpandedCount,
+      setExpanded: (v: boolean, kind: string | null = activeKind) => { expanded = v; activeKind = kind; },
+      switchMountedSession: (nextSid: string | null) => {
+        mountedSid = nextSid;
+        for (const fn of mountedSubs) fn();
+      },
+      buildCtx: (extraGet?: (name: string) => unknown) => ({
+        slots: hostSlots,
+        get: (name: string) => (extraGet ? extraGet(name) : null),
+        inject: (deps: string[], cb: (scoped: Record<string, unknown>) => unknown) => {
+          if (deps.includes("sidebarRight") && deps.includes("sidebarRightTabs")) {
+            cb({
+              slots: hostSlots,
+              sidebarRight,
+              sidebarRightTabs: {
+                register: (def: Record<string, unknown>) => {
+                  tabRegs.push(def);
+                  return () => {};
+                },
+              },
+              effect: () => {},
+            });
+          }
+        },
+      }),
+    };
+  };
+
+  it("enforces LOC<=350, pure ES5, zero setInterval, classic bundle parse, and native CSS tokens", () => {
+    const guarded = [
+      "./client/27-native-sidebar.js",
+      "./client/28-input-dock.js",
+      "./client/06-style-dock.js",
+      "./client-overlay.js",
+      "./client/70-hotswap.js",
+    ];
+    for (const rel of guarded) {
+      const src = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
+      const lines = src.split(/\r?\n/).length;
+      expect(lines, `${rel} LOC`).toBeLessThanOrEqual(350);
+      expect(src, `${rel} no setInterval`).not.toContain("setInterval(");
+      expect(src, `${rel} pure ES5`).not.toMatch(/\b(const|let)\s+|=>|`|\b(import|export)\s+/);
+    }
+    const bundled = bundleClientSource();
+    expect(() => new Script(bundled)).not.toThrow();
+    expect(bundled).not.toContain("setInterval(");
+    expect(bundled).toContain("--dsh-composer-side-clearance");
+    expect(bundled).toContain("--dsh-composer-dock-inset");
+    expect(bundled).toContain("--dsh-composer-card-max-width");
+    expect(bundled).toContain("--dsw-specific-menu");
+    expect(bundled).toContain("--dsw-alias-border-l1");
+    expect(bundled).toContain("--dsw-radius-md");
+    expect(bundled).toContain("--dsw-elevation-panel");
+  });
+
+  it("registers guide card with renderable icon + supports openTabIn and toggleExpanded", () => {
+    const loaded = loadOverlay();
+    const mod = loaded.registration.factory(() => makeTestReact());
+    const host = makeMockSidebarHost("sess-alpha");
+    (mod.apply as (ctx: Record<string, unknown>) => void)(host.buildCtx());
+
+    expect(host.tabRegs).toHaveLength(1);
+    const reg = host.tabRegs[0] as {
+      id: string;
+      kind: string;
+      title: () => string;
+      guide: Array<{ id: string; order: number; title: () => string; description: () => string; icon: (p?: Record<string, unknown>) => VNode }>;
+    };
+    expect(reg.id).toBe("dsh-workbench-v2.dock");
+    expect(reg.kind).toBe("dsh-workbench-v2");
+    expect(reg.title()).toBe("外骨骼工作台");
+    expect(Array.isArray(reg.guide)).toBe(true);
+    expect(reg.guide).toHaveLength(1);
+    const guideItem = reg.guide[0];
+    expect(guideItem.id).toBe("dsh-exoskeleton-guide");
+    expect(guideItem.order).toBe(40);
+    expect(typeof guideItem.title).toBe("function");
+    expect(typeof guideItem.description).toBe("function");
+    expect(guideItem.title()).toBe("外骨骼工作台");
+    expect(guideItem.description()).toBe("右侧可视化验收、我的资料库与手机无线联动");
+    expect(guideItem.description()).not.toMatch(/\/[a-z]+|\b(CLI|MCP|JSON|API)\b/i);
+
+    const iconNode = guideItem.icon({ size: 20, className: "custom-ico" });
+    expect(iconNode.type).toBe("svg");
+    expect(iconNode.props?.width).toBe(20);
+    expect(iconNode.props?.className).toBe("custom-ico");
+
+    const internals = mod.__internals as unknown as Record<string, any>;
+    expect(internals.WB_NATIVE_SIDEBAR.open("prototype-preview", "sess-alpha")).toBe(true);
+    expect(host.openTabInCalls).toEqual([{ sid: "sess-alpha", kind: "dsh-workbench-v2" }]);
+    expect(internals.isNativeSidebarOpen("sess-alpha")).toBe(true);
+    expect(internals.isNativeSidebarOpen("sess-other")).toBe(false);
+
+    // Toggle same panel while open -> calls toggleExpanded() to fold
+    expect(internals.WB_NATIVE_SIDEBAR.toggle("prototype-preview", "sess-alpha")).toBe(false);
+    expect(host.getToggleExpandedCount()).toBe(1);
+    expect(internals.isNativeSidebarOpen("sess-alpha")).toBe(false);
+
+    // Toggle again while collapsed -> reopens via openTabIn
+    expect(internals.WB_NATIVE_SIDEBAR.toggle("prototype-preview", "sess-alpha")).toBe(true);
+    expect(host.openTabInCalls).toHaveLength(2);
+
+    // runtimeRecord exposes InputDock for zero-restart hotswap
+    expect(typeof internals.runtimeRecord().InputDock).toBe("function");
+  });
+
+  it("auto-reveals only on false->true rising edge on wide screens and never steals focus on history sessions or narrow viewports", () => {
+    // 1. Wide screen, fresh session starts idle (false), then gains preview -> rises false->true -> opens prototype-preview
+    const wideLoaded = loadOverlay();
+    let isWide = true;
+    wideLoaded.windowObj.matchMedia = (q: string) => ({ matches: q === "(width > 768px)" ? isWide : false });
+    const wideMod = wideLoaded.registration.factory(() => makeTestReact());
+    const wideHost = makeMockSidebarHost("sess-fresh");
+    (wideMod.apply as (ctx: Record<string, unknown>) => void)(wideHost.buildCtx());
+    const wideInt = wideMod.__internals as unknown as Record<string, any>;
+    expect(wideHost.openTabInCalls).toHaveLength(0);
+
+    wideInt.store.set({
+      previews: {
+        currentVersionId: "v1",
+        approvedVersionId: null,
+        versions: [{ versionId: "v1", label: "互动示例页" }],
+      },
+    });
+    expect(wideHost.openTabInCalls).toEqual([{ sid: "sess-fresh", kind: "dsh-workbench-v2" }]);
+    expect(wideInt.store.get().nativeSidebarPanelId).toBe("prototype-preview");
+
+    // 2. Switching to a history session that already has previews (undefined -> true) must NEVER auto-open
+    wideHost.setExpanded(false, null);
+    wideHost.switchMountedSession("sess-history-with-preview");
+    expect(wideHost.openTabInCalls).toHaveLength(1);
+    wideInt.store.set({ notice: "unrelated update" });
+    expect(wideHost.openTabInCalls).toHaveLength(1);
+
+    // 3. Initial mount directly onto a session that already has previews (undefined -> true) must NEVER auto-open
+    const histLoaded = loadOverlay();
+    histLoaded.windowObj.matchMedia = () => ({ matches: true });
+    const histMod = histLoaded.registration.factory(() => makeTestReact());
+    const histInt = histMod.__internals as unknown as Record<string, any>;
+    histInt.store.set({
+      previews: {
+        currentVersionId: "old-v1",
+        approvedVersionId: null,
+        versions: [{ versionId: "old-v1", label: "历史原型" }],
+      },
+    });
+    const histHost = makeMockSidebarHost("sess-old-boot");
+    (histMod.apply as (ctx: Record<string, unknown>) => void)(histHost.buildCtx());
+    expect(histHost.openTabInCalls).toHaveLength(0);
+    histInt.store.set({ notice: "tick" });
+    expect(histHost.openTabInCalls).toHaveLength(0);
+
+    // 4. Narrow screen (<= 768px) must NOT auto-open on false -> true
+    const narrowLoaded = loadOverlay();
+    narrowLoaded.windowObj.matchMedia = () => ({ matches: false });
+    const narrowMod = narrowLoaded.registration.factory(() => makeTestReact());
+    const narrowHost = makeMockSidebarHost("sess-narrow");
+    (narrowMod.apply as (ctx: Record<string, unknown>) => void)(narrowHost.buildCtx());
+    const narrowInt = narrowMod.__internals as unknown as Record<string, any>;
+    narrowInt.store.set({
+      pendingApprovals: [{ approvalId: "ap-1", reason: "待确认操作" }],
+    });
+    expect(narrowHost.openTabInCalls).toHaveLength(0);
+  });
+
+  it("registers conversation.input.dock: 0-pixel null when idle, prioritized clickable handle for approvals/previews/inProgress", () => {
+    const loaded = loadOverlay();
+    const mod = loaded.registration.factory(() => makeTestReact());
+    const host = makeMockSidebarHost("sess-dock");
+    (mod.apply as (ctx: Record<string, unknown>) => void)(host.buildCtx());
+    const internals = mod.__internals as unknown as Record<string, any>;
+
+    const dockSlot = host.slotRegs.find((r) => r.meta.name === "conversation.input.dock");
+    expect(dockSlot).toBeDefined();
+    expect(dockSlot!.meta).toMatchObject({ name: "conversation.input.dock", id: "dsh-exoskeleton-dock", order: 25 });
+
+    // Idle: strictly returns null (0px invisible)
+    expect(dockSlot!.comp({ sessionId: "sess-dock" })).toBeNull();
+
+    // Priority 3: inProgress tickets
+    internals.store.set({
+      ticketsSnapshot: { columns: { backlog: [], inProgress: [{ ticketId: "T-1" }, { ticketId: "T-2" }], inReview: [], done: [] }, nodeProgress: {} },
+    });
+    let dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
+    expect(dockNode).not.toBeNull();
+    expect(dockNode!.props?.["data-signal-kind"]).toBe("progress");
+    expect(textOf(dockNode)).toContain("📋 2 项任务进行中 · 点击查看进展");
+
+    // Priority 2: preview ready while sidebar is collapsed
+    internals.store.set({
+      previews: {
+        currentVersionId: "pv-2",
+        approvedVersionId: null,
+        versions: [{ versionId: "pv-2", label: "交互原型" }],
+      },
+    });
+    dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
+    expect(dockNode!.props?.["data-signal-kind"]).toBe("preview");
+    expect(textOf(dockNode)).toContain("🏔 预览已就绪（交互原型）· 点击在右侧验收");
+
+    // Click handle -> opens prototype-preview in native sidebar via openTabIn
+    const btn = find(dockNode, (n) => n.props?.["data-dsh-input-dock-btn"] === "true");
+    expect(btn).toBeDefined();
+    (btn!.props!.onClick as () => void)();
+    expect(host.openTabInCalls).toEqual([{ sid: "sess-dock", kind: "dsh-workbench-v2" }]);
+    expect(internals.store.get().nativeSidebarPanelId).toBe("prototype-preview");
+
+    // When sidebar is open and no approvals/inProgress, preview handle hides (returns null)
+    internals.store.set({
+      ticketsSnapshot: { columns: { backlog: [], inProgress: [], inReview: [], done: [] }, nodeProgress: {} },
+    });
+    expect(dockSlot!.comp({ sessionId: "sess-dock" })).toBeNull();
+
+    // Priority 1: pending approvals / open questions always take top priority
+    internals.store.set({
+      pendingApprovals: [{ approvalId: "ap-9", reason: "需要确认" }],
+      questions: [{ questionId: "q-1", question: "选哪种方案" }],
+    });
+    dockNode = dockSlot!.comp({ sessionId: "sess-dock" });
+    expect(dockNode!.props?.["data-signal-kind"]).toBe("approval");
+    expect(textOf(dockNode)).toContain("🔔 有 2 项待确认 · 点击在右侧查看");
+    const apBtn = find(dockNode, (n) => n.props?.["data-dsh-input-dock-btn"] === "true");
+    (apBtn!.props!.onClick as () => void)();
+    expect(internals.store.get().nativeSidebarPanelId).toBe("task-board");
+  });
+
+  it("shows one-time GUI welcome card in native sidebar, persists dismissal in localStorage, and handles all 3 quick actions", async () => {
+    const dialogueCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const openedSessions: string[] = [];
+    const copiedTexts: string[] = [];
+    let dialogueOk = true;
+
+    const loaded = loadOverlay({
+      clipboard: { writeText: async (text: string) => { copiedTexts.push(text); } },
+      fetchImpl: (url, init) => {
+        if (url.includes("/dialogue") && init?.method === "POST") {
+          dialogueCalls.push({ url, body: JSON.parse(String(init.body || "{}")) });
+          if (!dialogueOk) return Promise.reject(new Error("offline"));
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, sessionId: "sess-demo-1" }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      },
+    });
+    const mod = loaded.registration.factory(() => makeTestReact());
+    const host = makeMockSidebarHost("sess-welcome");
+    (mod.apply as (ctx: Record<string, unknown>) => void)(
+      host.buildCtx((name) => (name === "uiWorkspace" ? { openSession: (sid: string) => { openedSessions.push(sid); return true; } } : null)),
+    );
+    const internals = mod.__internals as unknown as Record<string, any>;
+    const tabSlot = host.slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab");
+    expect(tabSlot).toBeDefined();
+
+    // First render: welcome card visible with plain Chinese copy and 3 action buttons
+    const tree1 = tabSlot!.comp();
+    const card = find(tree1, (n) => n.props?.["data-dsh-welcome-card"] === "true");
+    expect(card).toBeDefined();
+    const cardText = textOf(card);
+    expect(cardText).toContain("外骨骼工作台已就绪，可以直接点下面三件事试试");
+    expect(cardText).toContain("🏔 试试右侧预览");
+    expect(cardText).toContain("📚 打开我的资料库");
+    expect(cardText).toContain("📱 连手机随身看");
+    expect(cardText).toContain("平时不用点右上角收起即可，以后有不会的直接在左边对话框问 AI。");
+    expect(cardText).not.toMatch(/\/[a-z]+|\b(CLI|MCP|JSON|API)\b/i);
+
+    // Clicking "🏔 试试右侧预览" dismisses forever and posts natural Chinese via /dialogue
+    const tryPreviewBtn = find(card, (n) => n.props?.["data-welcome-action"] === "try-preview");
+    await (tryPreviewBtn!.props!.onClick as () => Promise<unknown>)();
+    expect(loaded.storage.get("dsh-workbench-v2.welcomeDismissed.v1")).toBe("1");
+    expect(dialogueCalls).toHaveLength(1);
+    expect(dialogueCalls[0].body).toMatchObject({
+      target: "@coordinator",
+      actor: "human",
+      message: "请帮我生成一个简洁的互动小网页示例并展示到右侧预览台，让我体验一下右侧预览和批注效果。",
+    });
+    expect(openedSessions).toEqual(["sess-demo-1"]);
+    expect(find(tabSlot!.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")).toBeUndefined();
+
+    // Reloading with persisted localStorage key never shows welcome card again
+    const reloaded = loadOverlay({ initialStorage: { "dsh-workbench-v2.welcomeDismissed.v1": "1" } });
+    const reloadedMod = reloaded.registration.factory(() => makeTestReact());
+    const reloadedHost = makeMockSidebarHost("sess-reloaded");
+    (reloadedMod.apply as (ctx: Record<string, unknown>) => void)(reloadedHost.buildCtx());
+    const reloadedTabSlot = reloadedHost.slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab");
+    expect(find(reloadedTabSlot!.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")).toBeUndefined();
+
+    // Test "✕ 收起", "📚 打开我的资料库", "📱 连手机随身看", and clipboard fallback
+    const loaded2 = loadOverlay({
+      clipboard: { writeText: async (text: string) => { copiedTexts.push(text); } },
+      fetchImpl: () => Promise.reject(new Error("offline")),
+    });
+    const mod2 = loaded2.registration.factory(() => makeTestReact());
+    const host2 = makeMockSidebarHost("sess-w2");
+    (mod2.apply as (ctx: Record<string, unknown>) => void)(host2.buildCtx());
+    const int2 = mod2.__internals as unknown as Record<string, any>;
+    const tab2 = host2.slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab")!;
+    const card2 = find(tab2.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")!;
+    (find(card2, (n) => n.props?.["data-welcome-action"] === "open-vault")!.props!.onClick as () => void)();
+    expect(loaded2.storage.get("dsh-workbench-v2.welcomeDismissed.v1")).toBe("1");
+    expect(int2.store.get().nativeSidebarPanelId).toBe("knowledge-vault");
+
+    // Reset dismissal to verify "📱 连手机随身看" & "✕ 收起" & clipboard fallback
+    loaded2.storage.delete("dsh-workbench-v2.welcomeDismissed.v1");
+    int2.store.set({ welcomeDismissed: false });
+    const card3 = find(tab2.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")!;
+    (find(card3, (n) => n.props?.["data-welcome-action"] === "open-remote")!.props!.onClick as () => void)();
+    expect(int2.store.get().nativeSidebarPanelId).toBe("remote-commander");
+
+    loaded2.storage.delete("dsh-workbench-v2.welcomeDismissed.v1");
+    int2.store.set({ welcomeDismissed: false });
+    const card4 = find(tab2.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")!;
+    (find(card4, (n) => n.props?.["data-welcome-dismiss"] === "true")!.props!.onClick as () => void)();
+    expect(loaded2.storage.get("dsh-workbench-v2.welcomeDismissed.v1")).toBe("1");
+    expect(find(tab2.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")).toBeUndefined();
+
+    // Clipboard fallback when /dialogue fails
+    dialogueOk = false;
+    loaded2.storage.delete("dsh-workbench-v2.welcomeDismissed.v1");
+    int2.store.set({ welcomeDismissed: false });
+    const card5 = find(tab2.comp(), (n) => n.props?.["data-dsh-welcome-card"] === "true")!;
+    await (find(card5, (n) => n.props?.["data-welcome-action"] === "try-preview")!.props!.onClick as () => Promise<unknown>)();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(copiedTexts.at(-1)).toContain("互动小网页示例");
   });
 });

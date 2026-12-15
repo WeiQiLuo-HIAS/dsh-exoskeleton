@@ -24,6 +24,17 @@ function apply(ctx) {
         return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "外骨骼工作台"; } }, SettingsHost);
       });
     }
+    if (hasReg && typeof InputDockHost === "function") {
+      try {
+        slots.inject("conversation.input.dock", function () {
+          return slots.register({
+            name: "conversation.input.dock",
+            id: "dsh-exoskeleton-dock",
+            order: 25
+          }, InputDockHost);
+        });
+      } catch (err) { /* 老宿主无 conversation.input.dock 槽位，静默忽略 */ }
+    }
     if (typeof ctx.inject === "function") {
       try {
         ctx.inject(["sidebarRight", "sidebarRightTabs"], function (scoped) {
@@ -118,6 +129,13 @@ module.exports = {
     WB_NATIVE_SIDEBAR: WB_NATIVE_SIDEBAR, registerNativeSidebarHost: registerNativeSidebarHost,
     NativeSidebarTabBody: NativeSidebarTabBody, NativeSidebarHost: NativeSidebarHost,
     isNativeSidebarAvailable: isNativeSidebarAvailable, isNativeSidebarMounted: isNativeSidebarMounted,
+    ExoskeletonGuideIcon: ExoskeletonGuideIcon, currentMountedSessionId: currentMountedSessionId,
+    isNativeSidebarOpen: isNativeSidebarOpen, openNativeSidebar: openNativeSidebar,
+    toggleNativeSidebar: toggleNativeSidebar, hasAutoRevealSignal: hasAutoRevealSignal,
+    pickAutoRevealPanel: pickAutoRevealPanel, computeInputDockSignal: computeInputDockSignal,
+    InputDock: InputDock, InputDockHost: InputDockHost,
+    FirstRunWelcomeCard: FirstRunWelcomeCard, isWelcomeDismissed: isWelcomeDismissed,
+    dismissWelcomeCard: dismissWelcomeCard, WELCOME_DISMISSED_KEY: WELCOME_DISMISSED_KEY,
   },
 };
 return module.exports;

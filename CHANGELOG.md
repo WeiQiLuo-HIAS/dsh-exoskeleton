@@ -4,6 +4,18 @@
 
 ---
 
+## v0.4.3（2026-12-15）
+
+> 升级提示：本次更新仅涉及前端原生右侧栏与输入框轻把手（`parts/virtual-cursors/`、`client/index.js`）以及文档与开源知识库，本地运行热刷新（`node scripts/wb.mjs reload --hot`）即可生效，无需重启 DSH。
+
+- **空右侧栏导览页名片入口（`parts/virtual-cursors/client/27-native-sidebar.js`）**：向 DSH `sidebarRightTabs.guide` 注册「外骨骼工作台」名片与图标，右侧栏为空时直接可点击进入预览台、我的资料库与手机联动。
+- **输入框上方单行轻把手，平时 0 像素不占版面（`parts/virtual-cursors/client/28-input-dock.js` + `client-overlay.js` + `06-style-dock.js`）**：挂载 `conversation.input.dock`（`id: "dsh-exoskeleton-dock"`）；平时没有预览、没有待确认项且没有进行中任务时严格返回 `null`（0 像素隐身）；有待确认事项、新预览就绪或任务进行中时浮出单行提示条，点击即可展开或收起右侧对应面板，老版本宿主缺失该槽位时自动静默忽略。
+- **首次产出预览或待确认时上升沿自动展开（`parts/virtual-cursors/client/27-native-sidebar.js`）**：监听当前会话状态，仅当预览或待确认信号从无到有（`false -> true` 上升沿）、窗口宽度大于 768px 且右侧栏未打开时，调用 `sidebarRight.openTabIn` 温和展开对应标签页；切换历史会话不会重复弹屏。
+- **仅出现一次的纯点击新用户轻欢迎卡（`parts/virtual-cursors/client/28-input-dock.js`）**：新用户首次打开右侧工作台时显示包含「试试右侧预览」「打开我的资料库」「连手机随身看」三个按钮的轻欢迎卡，无需敲任何命令；点击任意按钮或右上角收起后记录在本地存储中，此后不再打扰。
+- **开源工程与设计哲学知识库增补（`docs/knowledge_base/01_外骨骼设计哲学与两次跑偏红队推导录.md`）**：新增两条工程规律——代码层只负责摊开一手事实与守住物理安全锁，将判断权交给模型与人类（反对厚脚手架与死正则裁判）；以及面向普通人坚持彻底的 GUI 主义，平时 0 像素隐身、有活自然显形，并将动工前检查链更新为 6 步。
+
+---
+
 ## v0.4.2（2026-12-15）
 
 > 升级提示：本次更新将对外 npm/DSH 包名与模块入口标识正名为 `dsh-exoskeleton`（含 `loader/index.js`、`package.json`、`cordis.patch.yml` 及前端包），升级后需同步挂载并重启一次 DSH 生效。

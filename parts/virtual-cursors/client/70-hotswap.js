@@ -79,6 +79,7 @@ function runtimeRecord() {
     Overlay: Overlay,
     SettingsSection: SettingsSection,
     NativeSidebarTabBody: typeof NativeSidebarTabBody === "function" ? NativeSidebarTabBody : null,
+    InputDock: typeof InputDock === "function" ? InputDock : null,
     loadState: loadState,
     loadParts: loadParts,
     connectEvents: connectEvents,

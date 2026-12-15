@@ -64,6 +64,23 @@ var CSS_DOCK = [
   /* Right-edge cursor badge flip so right-dock badges never clip */
   ".wb-cursor[data-flip=true] .wb-cursor-badge{margin-left:-196px;margin-top:16px}",
   ".wb-cursor[data-flip=true] .wb-cursor-pop{margin-left:-240px}",
+  /* Input dock above composer: native width alignment & adaptive theme */
+  ".wb-input-dock{width:100%;max-width:var(--dsh-composer-card-max-width,780px);margin:0 auto 6px;padding:0 calc(var(--dsh-composer-side-clearance,12px) + var(--dsh-composer-dock-inset,0px));box-sizing:border-box;pointer-events:auto}",
+  ".wb-input-dock-bar{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--dsw-alias-border-l1,rgba(15,23,42,.12));background:var(--dsw-specific-menu,rgba(255,255,255,.92));box-shadow:var(--dsw-elevation-panel,0 4px 14px rgba(15,23,42,.08));color:var(--dsw-alias-label-primary,#1f2329);font:inherit;font-size:12px;font-weight:500;cursor:pointer;text-align:left;transition:border-color .14s,background .14s,transform .12s}",
+  ".wb-input-dock-bar:hover{border-color:var(--dsw-alias-label-link,#3370ff);transform:translateY(-1px)}",
+  ".wb-input-dock-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+  ".wb-input-dock-arrow{flex-shrink:0;font-size:14px;line-height:1;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-input-dock[data-signal-kind=approval] .wb-input-dock-bar{border-color:rgba(217,119,6,.42)}",
+  ".wb-input-dock[data-signal-kind=preview] .wb-input-dock-bar{border-color:rgba(51,112,255,.32)}",
+  /* First-run lightweight GUI welcome card inside native right sidebar */
+  ".wb-welcome-card{margin:8px 10px 0;padding:10px 11px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--dsw-alias-border-l1,rgba(51,112,255,.22));background:var(--dsw-specific-menu,rgba(248,250,253,.96));display:flex;flex-direction:column;gap:8px;flex-shrink:0}",
+  ".wb-welcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}",
+  ".wb-welcome-close{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:11px;cursor:pointer;padding:2px 6px;border-radius:6px;white-space:nowrap}",
+  ".wb-welcome-close:hover{background:rgba(15,23,42,.06);color:var(--dsw-alias-label-primary,#1f2329)}",
+  ".wb-welcome-actions{display:flex;flex-wrap:wrap;gap:6px}",
+  ".wb-welcome-btn{display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(15,23,42,.12));background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#1f2329);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;transition:border-color .14s,background .14s}",
+  ".wb-welcome-btn:hover{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06)}",
+  ".wb-welcome-foot{font-size:10.5px;color:var(--dsw-alias-label-secondary,#646a73);line-height:1.45}",
   /* Dark theme refinements */
   darkCss(".wb-panel", "background:linear-gradient(180deg,rgba(26,29,36,.95),rgba(20,22,28,.95));border-color:rgba(255,255,255,.12);box-shadow:0 18px 46px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)"),
   darkCss(".wb-panel-header", "background:rgba(255,255,255,.04);border-bottom-color:rgba(255,255,255,.08)"),
@@ -77,5 +94,10 @@ var CSS_DOCK = [
   darkCss(".wb-col", "background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.09)"),
   darkCss(".wb-ticket", "background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)"),
   darkCss(".wb-ticket-code,.wb-ticket-title", "color:#e6ebf5"),
+  darkCss(".wb-input-dock-bar", "background:var(--dsw-specific-menu,rgba(30,34,43,.94));border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.14));color:var(--dsw-alias-label-primary,#e6ebf5)"),
+  darkCss(".wb-welcome-card", "background:var(--dsw-specific-menu,rgba(30,34,43,.92));border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.14))"),
+  darkCss(".wb-welcome-btn", "background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12);color:#e6ebf5"),
+  darkCss(".wb-welcome-btn:hover", "background:rgba(51,112,255,.18);border-color:rgba(51,112,255,.45)"),
+  darkCss(".wb-welcome-close:hover", "background:rgba(255,255,255,.08);color:#e6ebf5"),
 ].join("\n");
 CSS_TEXT = CSS_TEXT + "\n" + CSS_DOCK;

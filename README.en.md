@@ -2,7 +2,7 @@
 
 Live interactive demo (no install needed): [https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [1-Minute Setup](#1-1-minute-setup--getting-started) · [FAQ](#3-faq)
 
-DSH Exoskeleton Workbench is a free, open-source collaboration plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). It stays out of the way during normal chat, and opens inside the DSH right sidebar when you take on larger tasks—giving you a shared plan, local library, multi-format preview bench, and phone remote control while stronger models handle planning and verification and fast low-cost models run parallel work.
+DSH Exoskeleton Workbench is a free, open-source collaboration plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). It stays completely invisible (zero pixels) during normal chat; on first install it shows a one-time click-only welcome card in the right sidebar, and once a task produces a preview or needs confirmation it gently opens inside the DSH right sidebar—giving you a shared plan, local library, multi-format preview bench, and phone remote control while stronger models handle planning and verification and fast low-cost models run parallel work.
 
 > New to GitHub? You can install it in one minute. Copy the sentence below and send it to your desktop DeepSeek Harness (DSH) or desktop AI assistant—it will install the plugin and walk you through using it.
 
@@ -32,8 +32,8 @@ Once installed, there are no commands to memorize—just talk naturally:
 
 ## 2. What It Helps You Do
 
-1. Lives right inside the new DSH right sidebar  
-   On newer DSH builds, the workbench docks directly into the native right sidebar so you can chat on the left and view plans, progress, library folders, and previews on the right without blocking your conversation. On older DSH versions, it automatically falls back to a bottom-right drawer.
+1. Invisible during normal chat, auto-opens when outputs are ready  
+   On newer DSH builds, the workbench takes zero screen space while you chat normally; an entry card sits quietly on the empty right-sidebar guide page, and your first open shows a one-time welcome card with three quick actions (dismiss once and it stays out of the way). As soon as a task produces a preview or needs your confirmation, the right sidebar opens automatically—with a single-line status bar above the input box for quick expand/collapse—without blocking your conversation. On older DSH versions, it automatically falls back to a bottom-right drawer.
 
 2. My Library (local folders, zero repeated explanations)  
    Mount local folders containing project reference cards, working notes, writing guidelines, or template examples in one click. The AI keeps only a lightweight directory card in memory during normal chat, then reads the full document on demand when a matching task comes up.

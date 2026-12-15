@@ -11,7 +11,7 @@
     id: "dsh-exoskeleton",
     factory: function (require) {
       var React = require("react");
-      var CLIENT_BUNDLE_HASH = "f7fe439affb0";
+      var CLIENT_BUNDLE_HASH = "3e1ed055182a";
 /* Shared constants, color tokens and pure helpers for the workbench overlay client. */
 var API = (typeof window !== "undefined" && window.__DSH_WORKBENCH_V2_API__) || "/api/workbench-v2";
 var URLS = {
@@ -787,6 +787,23 @@ var CSS_DOCK = [
   /* Right-edge cursor badge flip so right-dock badges never clip */
   ".wb-cursor[data-flip=true] .wb-cursor-badge{margin-left:-196px;margin-top:16px}",
   ".wb-cursor[data-flip=true] .wb-cursor-pop{margin-left:-240px}",
+  /* Input dock above composer: native width alignment & adaptive theme */
+  ".wb-input-dock{width:100%;max-width:var(--dsh-composer-card-max-width,780px);margin:0 auto 6px;padding:0 calc(var(--dsh-composer-side-clearance,12px) + var(--dsh-composer-dock-inset,0px));box-sizing:border-box;pointer-events:auto}",
+  ".wb-input-dock-bar{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--dsw-alias-border-l1,rgba(15,23,42,.12));background:var(--dsw-specific-menu,rgba(255,255,255,.92));box-shadow:var(--dsw-elevation-panel,0 4px 14px rgba(15,23,42,.08));color:var(--dsw-alias-label-primary,#1f2329);font:inherit;font-size:12px;font-weight:500;cursor:pointer;text-align:left;transition:border-color .14s,background .14s,transform .12s}",
+  ".wb-input-dock-bar:hover{border-color:var(--dsw-alias-label-link,#3370ff);transform:translateY(-1px)}",
+  ".wb-input-dock-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+  ".wb-input-dock-arrow{flex-shrink:0;font-size:14px;line-height:1;color:var(--dsw-alias-label-secondary,#646a73)}",
+  ".wb-input-dock[data-signal-kind=approval] .wb-input-dock-bar{border-color:rgba(217,119,6,.42)}",
+  ".wb-input-dock[data-signal-kind=preview] .wb-input-dock-bar{border-color:rgba(51,112,255,.32)}",
+  /* First-run lightweight GUI welcome card inside native right sidebar */
+  ".wb-welcome-card{margin:8px 10px 0;padding:10px 11px;border-radius:var(--dsw-radius-md,10px);border:1px solid var(--dsw-alias-border-l1,rgba(51,112,255,.22));background:var(--dsw-specific-menu,rgba(248,250,253,.96));display:flex;flex-direction:column;gap:8px;flex-shrink:0}",
+  ".wb-welcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}",
+  ".wb-welcome-close{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#646a73);font:inherit;font-size:11px;cursor:pointer;padding:2px 6px;border-radius:6px;white-space:nowrap}",
+  ".wb-welcome-close:hover{background:rgba(15,23,42,.06);color:var(--dsw-alias-label-primary,#1f2329)}",
+  ".wb-welcome-actions{display:flex;flex-wrap:wrap;gap:6px}",
+  ".wb-welcome-btn{display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(15,23,42,.12));background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-primary,#1f2329);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;transition:border-color .14s,background .14s}",
+  ".wb-welcome-btn:hover{border-color:var(--dsw-alias-label-link,#3370ff);background:rgba(51,112,255,.06)}",
+  ".wb-welcome-foot{font-size:10.5px;color:var(--dsw-alias-label-secondary,#646a73);line-height:1.45}",
   /* Dark theme refinements */
   darkCss(".wb-panel", "background:linear-gradient(180deg,rgba(26,29,36,.95),rgba(20,22,28,.95));border-color:rgba(255,255,255,.12);box-shadow:0 18px 46px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)"),
   darkCss(".wb-panel-header", "background:rgba(255,255,255,.04);border-bottom-color:rgba(255,255,255,.08)"),
@@ -800,6 +817,11 @@ var CSS_DOCK = [
   darkCss(".wb-col", "background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.09)"),
   darkCss(".wb-ticket", "background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)"),
   darkCss(".wb-ticket-code,.wb-ticket-title", "color:#e6ebf5"),
+  darkCss(".wb-input-dock-bar", "background:var(--dsw-specific-menu,rgba(30,34,43,.94));border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.14));color:var(--dsw-alias-label-primary,#e6ebf5)"),
+  darkCss(".wb-welcome-card", "background:var(--dsw-specific-menu,rgba(30,34,43,.92));border-color:var(--dsw-alias-border-l1,rgba(255,255,255,.14))"),
+  darkCss(".wb-welcome-btn", "background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12);color:#e6ebf5"),
+  darkCss(".wb-welcome-btn:hover", "background:rgba(51,112,255,.18);border-color:rgba(51,112,255,.45)"),
+  darkCss(".wb-welcome-close:hover", "background:rgba(255,255,255,.08);color:#e6ebf5"),
 ].join("\n");
 CSS_TEXT = CSS_TEXT + "\n" + CSS_DOCK;
 
@@ -3755,19 +3777,60 @@ function restoreLayout() {
   flash("已还原布局（" + Object.keys(panels).length + " 块面板）");
 }
 
-/* DSH 0.3.0-rc.2 native right-sidebar tab host (graceful fallback on older hosts; pure ES5). */
+/* DSH 0.3.0-rc.2 native right-sidebar tab host with guide card, openTabIn & rising-edge auto-reveal (pure ES5). */
 var WB_NATIVE_SIDEBAR_KEY = "__DSH_WB_NATIVE_SIDEBAR__";
 var WB_NATIVE_SIDEBAR = (function () {
   var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
   var existing = w && w[WB_NATIVE_SIDEBAR_KEY];
   if (existing && typeof existing === "object") return existing;
-  var state = { available: false, mounted: false, activePanelId: "", sidebarRight: null, open: null };
+  var state = { available: false, mounted: false, activePanelId: "", sidebarRight: null, open: null, toggle: null };
   if (w) w[WB_NATIVE_SIDEBAR_KEY] = state;
   return state;
 })();
+var NATIVE_DIRECT_PANELS = {
+  "prototype-preview": 1, blueprint: 1, "task-board": 1, "activity-stream": 1, "knowledge-vault": 1, "remote-commander": 1,
+};
 
 function isNativeSidebarAvailable() { return !!(WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.available); }
 function isNativeSidebarMounted() { return !!(WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.mounted); }
+
+function currentMountedSessionId(sr) {
+  var target = sr || (WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.sidebarRight);
+  try {
+    if (target && target.mounted && typeof target.mounted.getSnapshot === "function") {
+      var sid = target.mounted.getSnapshot();
+      return sid ? String(sid) : null;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function isNativeSidebarOpen(sessionId) {
+  var sr = WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.sidebarRight;
+  if (!sr) return false;
+  try {
+    if (sessionId && sr.mounted && typeof sr.mounted.getSnapshot === "function") {
+      if (currentMountedSessionId(sr) !== String(sessionId)) return false;
+    }
+    if (typeof sr.isExpanded !== "function" || !sr.isExpanded()) return false;
+    var act = typeof sr.active === "function" ? sr.active() : null;
+    return !!(act && act.kind === "dsh-workbench-v2");
+  } catch (e) { return false; }
+}
+
+function ExoskeletonGuideIcon(props) {
+  var sz = (props && props.size) || 22;
+  var cls = props && props.className ? props.className : undefined;
+  return React.createElement("svg", {
+    width: sz, height: sz, className: cls, viewBox: "0 0 24 24",
+    fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round", strokeLinejoin: "round",
+  },
+  React.createElement("rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }),
+  React.createElement("line", { x1: "14", y1: "4", x2: "14", y2: "20" }),
+  React.createElement("path", { d: "M7 9.5h4M7 13.5h3" }),
+  React.createElement("circle", { cx: "17.5", cy: "10", r: "1.3" }),
+  React.createElement("path", { d: "M16.2 14.5h2.6" }));
+}
 
 function nativeSidebarPanelSpecs() {
   var groups = drawerPanels(), out = [], seen = {};
@@ -3793,23 +3856,52 @@ function nativeSidebarPanelSpecs() {
 function resolveNativeSidebarPanelId(state, specs) {
   var wanted = (state && state.nativeSidebarPanelId) || WB_NATIVE_SIDEBAR.activePanelId || "";
   for (var i = 0; i < specs.length; i += 1) if (specs[i].id === wanted) return wanted;
+  if (wanted && NATIVE_DIRECT_PANELS[wanted] === 1) return wanted;
   for (var j = 0; j < specs.length; j += 1) if (specs[j].id === "task-board") return "task-board";
   return specs.length ? specs[0].id : "task-board";
 }
 
-function openNativeSidebar(panelId) {
+function openNativeSidebar(panelId, sessionId) {
   var specs = nativeSidebarPanelSpecs();
-  var pid = panelId && panelSpec(panelId) ? panelId : resolveNativeSidebarPanelId(store.get(), specs);
+  var validWanted = panelId && (panelSpec(panelId) || NATIVE_DIRECT_PANELS[panelId] === 1);
+  var pid = validWanted ? panelId : resolveNativeSidebarPanelId(store.get(), specs);
   WB_NATIVE_SIDEBAR.activePanelId = pid;
   store.set({ nativeSidebarPanelId: pid, drawerOpen: false });
   if (typeof SETTINGS_PANEL !== "undefined" && pid === SETTINGS_PANEL.id && typeof loadParts === "function") loadParts();
   var sr = WB_NATIVE_SIDEBAR.sidebarRight;
-  if (sr && typeof sr.openTab === "function") {
-    try { sr.openTab("dsh-workbench-v2"); return true; } catch (e) {}
+  if (!sr) return false;
+  var sid = sessionId || currentMountedSessionId(sr) || (store.get().sessionId || "");
+  if (sid && typeof sr.openTabIn === "function") {
+    try { sr.openTabIn(sid, "dsh-workbench-v2"); return true; } catch (e) {}
+  }
+  if (typeof sr.openTab === "function") {
+    try { sr.openTab("dsh-workbench-v2"); return true; } catch (e2) {}
   }
   return false;
 }
 WB_NATIVE_SIDEBAR.open = openNativeSidebar;
+
+function toggleNativeSidebar(panelId, sessionId) {
+  var sr = WB_NATIVE_SIDEBAR.sidebarRight;
+  var targetPid = panelId || resolveNativeSidebarPanelId(store.get(), nativeSidebarPanelSpecs());
+  var curPid = store.get().nativeSidebarPanelId || WB_NATIVE_SIDEBAR.activePanelId || "";
+  if (isNativeSidebarOpen(sessionId) && (!panelId || curPid === targetPid)) {
+    if (sr && typeof sr.toggleExpanded === "function") {
+      try {
+        sr.toggleExpanded();
+        if (typeof notifyLive === "function") notifyLive();
+        return false;
+      } catch (e) {}
+    }
+  }
+  return openNativeSidebar(targetPid, sessionId);
+}
+WB_NATIVE_SIDEBAR.toggle = toggleNativeSidebar;
+
+function isWideViewportForAutoReveal() {
+  var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
+  try { return !!(w && typeof w.matchMedia === "function" && w.matchMedia("(width > 768px)").matches); } catch (e) { return false; }
+}
 
 function cycleCuaGuardMode(curMode) {
   var nextMode = curMode === "polite" ? "paused" : (curMode === "paused" ? "unattended" : "polite");
@@ -3825,19 +3917,15 @@ function cycleCuaGuardMode(curMode) {
     }
     flash("已切换为：" + (labels[nextMode] || nextMode));
     if (typeof loadState === "function") loadState();
-  }).catch(function (err) {
-    flash("切换桌面自动操作模式失败：" + String((err && err.message) || err));
-  });
+  }).catch(function (err) { flash("切换桌面自动操作模式失败：" + String((err && err.message) || err)); });
 }
 
 function nativeSidebarCuaPill(state) {
   var cg = state && state.cuaGuard && typeof state.cuaGuard === "object" ? state.cuaGuard : null;
   if (!cg || !cg.mode) return null;
   var mode = String(cg.mode);
-  var label = mode === "paused"
-    ? "⏸ 桌面自动操作：已暂停"
-    : mode === "unattended"
-      ? "🌙 桌面自动操作：离桌值守"
+  var label = mode === "paused" ? "⏸ 桌面自动操作：已暂停"
+    : mode === "unattended" ? "🌙 桌面自动操作：离桌值守"
       : (cg.pausedByHuman ? "🖥️ 桌面自动操作：让路中" : "🖥️ 桌面自动操作：礼貌让路");
   var toneColor = mode === "paused" ? C.warn : (mode === "unattended" ? C.purple : C.ok);
   return h("button", {
@@ -3867,25 +3955,18 @@ function NativeSidebarTabBody() {
   var activePanel = resolveNativeSidebarPanelId(state, specs);
   WB_NATIVE_SIDEBAR.activePanelId = activePanel;
   return h("div", {
-    className: "dsh-wb-root wb-native-sidebar",
-    "data-dsh-native-sidebar": "true",
-    "data-dsh-panel-id": activePanel,
-    "data-cursor-anchor": "panel:" + activePanel,
-    "data-compact": "true",
+    className: "dsh-wb-root wb-native-sidebar", "data-dsh-native-sidebar": "true",
+    "data-dsh-panel-id": activePanel, "data-cursor-anchor": "panel:" + activePanel, "data-compact": "true",
     style: { display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0, overflow: "hidden", background: C.bg, color: C.text },
   },
-  h("nav", {
-    className: "wb-dock-bar", "data-dsh-native-sidebar-tabs": "true",
-    role: "tablist", "aria-label": "外骨骼工作台原生侧栏标签",
-  },
+  h("nav", { className: "wb-dock-bar", "data-dsh-native-sidebar-tabs": "true", role: "tablist", "aria-label": "外骨骼工作台原生侧栏标签" },
   specs.map(function (spec) {
     var active = spec.id === activePanel;
     var dot = typeof panelCursorColor === "function" ? panelCursorColor(state, spec.id) : "";
     var cnt = typeof dockTabCount === "function" ? dockTabCount(state, spec.id) : "";
     return h("button", {
-      key: spec.id, type: "button", className: "wb-dock-tab",
-      "data-native-sidebar-tab": spec.id, "data-active": active ? "true" : "false",
-      role: "tab", "aria-selected": active ? "true" : "false", title: spec.title,
+      key: spec.id, type: "button", className: "wb-dock-tab", "data-native-sidebar-tab": spec.id,
+      "data-active": active ? "true" : "false", role: "tab", "aria-selected": active ? "true" : "false", title: spec.title,
       onClick: function () {
         WB_NATIVE_SIDEBAR.activePanelId = spec.id;
         store.set({ nativeSidebarPanelId: spec.id });
@@ -3898,6 +3979,7 @@ function NativeSidebarTabBody() {
     cnt ? h("span", { className: "wb-dock-cnt" }, cnt) : null);
   }),
   nativeSidebarCuaPill(state)),
+  typeof FirstRunWelcomeCard === "function" ? FirstRunWelcomeCard(state) : null,
   h("div", {
     className: "wb-panel-body", "data-dsh-native-sidebar-body": activePanel,
     style: { flex: 1, minHeight: 0, overflow: "auto", padding: "10px 12px" },
@@ -3908,20 +3990,14 @@ function NativeSidebarTabBody() {
   }, "不会用？直接在对话框里问 AI 就行"));
 }
 
-function NativeSidebarHost() {
-  return currentComponent("NativeSidebarTabBody", NativeSidebarTabBody)();
-}
+function NativeSidebarHost() { return currentComponent("NativeSidebarTabBody", NativeSidebarTabBody)(); }
 
 function resolveScopedSlots(scoped) {
   var slots = scoped && scoped.slots ? scoped.slots : null;
-  if (!slots && scoped && typeof scoped.get === "function") {
-    try { slots = scoped.get("slots"); } catch (e) { slots = null; }
-  }
+  if (!slots && scoped && typeof scoped.get === "function") { try { slots = scoped.get("slots"); } catch (e) { slots = null; } }
   if (!slots && typeof hostCtx !== "undefined" && hostCtx) {
     slots = hostCtx.slots || null;
-    if (!slots && typeof hostCtx.get === "function") {
-      try { slots = hostCtx.get("slots"); } catch (e2) { slots = null; }
-    }
+    if (!slots && typeof hostCtx.get === "function") { try { slots = hostCtx.get("slots"); } catch (e2) { slots = null; } }
   }
   return slots;
 }
@@ -3935,22 +4011,53 @@ function registerNativeSidebarHost(scoped) {
     else if (d && typeof d.dispose === "function") disposers.push(function () { d.dispose(); });
   };
   addDisposer(scoped.sidebarRightTabs.register({
-    id: "dsh-workbench-v2.dock",
-    kind: "dsh-workbench-v2",
-    keepMounted: true,
-    multiple: false,
+    id: "dsh-workbench-v2.dock", kind: "dsh-workbench-v2", keepMounted: true, multiple: false,
     title: function () { return "外骨骼工作台"; },
+    guide: [{
+      id: "dsh-exoskeleton-guide", order: 40,
+      title: function () { return "外骨骼工作台"; },
+      description: function () { return "右侧可视化验收、我的资料库与手机无线联动"; },
+      icon: ExoskeletonGuideIcon,
+    }],
   }));
   var slots = resolveScopedSlots(scoped);
   if (slots && typeof slots.register === "function") {
-    var regBody = function () {
-      return slots.register({ name: "sidebar.right.pane.tab", key: "dsh-workbench-v2.dock" }, NativeSidebarHost);
-    };
+    var regBody = function () { return slots.register({ name: "sidebar.right.pane.tab", key: "dsh-workbench-v2.dock" }, NativeSidebarHost); };
     addDisposer(typeof slots.inject === "function" ? slots.inject("sidebar.right.pane.tab", regBody) : regBody());
   }
   WB_NATIVE_SIDEBAR.available = true;
   WB_NATIVE_SIDEBAR.sidebarRight = scoped.sidebarRight;
   WB_NATIVE_SIDEBAR.open = openNativeSidebar;
+  WB_NATIVE_SIDEBAR.toggle = toggleNativeSidebar;
+  var sessionEdgeMap = {}, revealing = false;
+  var evaluateAutoReveal = function (st) {
+    if (revealing || !WB_NATIVE_SIDEBAR.available) return;
+    var mountedSid = currentMountedSessionId(WB_NATIVE_SIDEBAR.sidebarRight);
+    var storeSid = st && st.sessionId ? String(st.sessionId) : "";
+    if (mountedSid && storeSid && mountedSid !== storeSid) return;
+    var rawSid = mountedSid || storeSid;
+    var mapKey = rawSid || "__default__";
+    var nowHas = typeof hasAutoRevealSignal === "function" ? hasAutoRevealSignal(st) : false;
+    var hasPrev = Object.prototype.hasOwnProperty.call(sessionEdgeMap, mapKey);
+    var prev = hasPrev ? sessionEdgeMap[mapKey] : undefined;
+    sessionEdgeMap[mapKey] = nowHas;
+    if (!hasPrev) return;
+    if (prev === false && nowHas === true && isWideViewportForAutoReveal() && !isNativeSidebarOpen(rawSid || undefined)) {
+      var targetPanel = typeof pickAutoRevealPanel === "function" ? pickAutoRevealPanel(st) : "task-board";
+      revealing = true;
+      try { WB_NATIVE_SIDEBAR.open(targetPanel, rawSid || undefined); } finally { revealing = false; }
+    }
+  };
+  evaluateAutoReveal(store.get());
+  addDisposer(store.subscribe(function (st) { evaluateAutoReveal(st); }));
+  if (scoped.sidebarRight.mounted && typeof scoped.sidebarRight.mounted.subscribe === "function") {
+    try {
+      addDisposer(scoped.sidebarRight.mounted.subscribe(function () {
+        evaluateAutoReveal(store.get());
+        if (typeof notifyLive === "function") notifyLive();
+      }));
+    } catch (eM) {}
+  }
   var disposed = false;
   var cleanup = function () {
     if (disposed) return;
@@ -3958,15 +4065,200 @@ function registerNativeSidebarHost(scoped) {
     WB_NATIVE_SIDEBAR.available = false;
     WB_NATIVE_SIDEBAR.mounted = false;
     WB_NATIVE_SIDEBAR.sidebarRight = null;
-    for (var i = disposers.length - 1; i >= 0; i -= 1) {
-      try { disposers[i](); } catch (e3) {}
-    }
+    for (var i = disposers.length - 1; i >= 0; i -= 1) { try { disposers[i](); } catch (e3) {} }
     disposers = [];
   };
-  if (typeof scoped.effect === "function") {
-    try { scoped.effect(function () { return cleanup; }); } catch (e4) {}
-  }
+  if (typeof scoped.effect === "function") { try { scoped.effect(function () { return cleanup; }); } catch (e4) {} }
   return cleanup;
+}
+
+/* Composer input-dock handle (zero-pixel when idle) + one-time first-run GUI welcome card (pure ES5). */
+var WELCOME_DISMISSED_KEY = "dsh-workbench-v2.welcomeDismissed.v1";
+var WELCOME_DEMO_PROMPT = "请帮我生成一个简洁的互动小网页示例并展示到右侧预览台，让我体验一下右侧预览和批注效果。";
+
+function countPendingApprovals(st) {
+  return st && Array.isArray(st.pendingApprovals) ? st.pendingApprovals.length : 0;
+}
+function countOpenQuestions(st) {
+  if (!st || !Array.isArray(st.questions)) return 0;
+  var n = 0;
+  for (var i = 0; i < st.questions.length; i += 1) {
+    var q = st.questions[i];
+    if (!q || q.resolved === true || q.status === "resolved" || q.status === "closed") continue;
+    n += 1;
+  }
+  return n;
+}
+function previewVersionsList(st) {
+  if (!st) return [];
+  if (st.previews && Array.isArray(st.previews.versions)) return st.previews.versions;
+  if (Array.isArray(st.previews)) return st.previews;
+  return [];
+}
+function countPreviews(st) {
+  var list = previewVersionsList(st);
+  if (list.length > 0) return list.length;
+  return st && st.preview && typeof st.preview === "object" ? 1 : 0;
+}
+function latestPreviewTitle(st) {
+  var list = previewVersionsList(st);
+  var curId = st && st.previews && st.previews.currentVersionId ? st.previews.currentVersionId : null;
+  var hit = null;
+  if (curId) {
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].versionId === curId) { hit = list[i]; break; }
+    }
+  }
+  if (!hit && list.length > 0) hit = list[list.length - 1];
+  if (!hit && st && st.preview && typeof st.preview === "object") hit = st.preview;
+  var raw = String((hit && (hit.label || hit.title || hit.versionId)) || "最新成品").trim();
+  return raw.length > 18 ? raw.slice(0, 17) + "…" : raw;
+}
+function countInProgressTickets(st) {
+  if (!st) return 0;
+  var cols = st.ticketsSnapshot && st.ticketsSnapshot.columns;
+  if (cols && Array.isArray(cols.inProgress) && cols.inProgress.length > 0) return cols.inProgress.length;
+  var list = Array.isArray(st.tickets) ? st.tickets : [];
+  var n = 0;
+  for (var i = 0; i < list.length; i += 1) {
+    var t = list[i];
+    if (!t) continue;
+    if (typeof columnOf === "function") {
+      if (columnOf(t) === "inProgress") n += 1;
+    } else {
+      var v = String(t.column || t.status || "").toLowerCase();
+      if (v === "in-progress" || v === "inprogress" || v === "进行中" || v === "施工中") n += 1;
+    }
+  }
+  return n;
+}
+function hasAutoRevealSignal(st) {
+  if (!st || typeof st !== "object") return false;
+  return countPreviews(st) > 0 || (countPendingApprovals(st) + countOpenQuestions(st)) > 0 || countInProgressTickets(st) > 0;
+}
+function pickAutoRevealPanel(st) {
+  if (countPendingApprovals(st) + countOpenQuestions(st) > 0) return "task-board";
+  if (countPreviews(st) > 0) return "prototype-preview";
+  return "task-board";
+}
+function computeInputDockSignal(st, sessionId) {
+  if (!st || typeof st !== "object") return null;
+  var needConfirm = countPendingApprovals(st) + countOpenQuestions(st);
+  if (needConfirm > 0) {
+    return {
+      kind: "approval", panelId: "task-board",
+      label: "🔔 有 " + needConfirm + " 项待确认 · 点击在右侧查看", count: needConfirm,
+    };
+  }
+  var pvCount = countPreviews(st);
+  var sidebarOpen = (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable())
+    ? (typeof isNativeSidebarOpen === "function" && isNativeSidebarOpen(sessionId || undefined))
+    : !!(st.panels && st.panels["prototype-preview"] && !st.dockCollapsed);
+  if (pvCount > 0 && !sidebarOpen) {
+    return {
+      kind: "preview", panelId: "prototype-preview",
+      label: "🏔 预览已就绪（" + latestPreviewTitle(st) + "）· 点击在右侧验收", count: pvCount,
+    };
+  }
+  var running = countInProgressTickets(st);
+  if (running > 0) {
+    return {
+      kind: "progress", panelId: "task-board",
+      label: "📋 " + running + " 项任务进行中 · 点击查看进展", count: running,
+    };
+  }
+  return null;
+}
+
+function InputDock(props) {
+  var state = useStoreTick();
+  var sid = props && props.sessionId ? String(props.sessionId) : "";
+  var sig = computeInputDockSignal(state, sid);
+  if (!sig) return null;
+  var onToggle = function () {
+    if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() &&
+        typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.toggle === "function") {
+      WB_NATIVE_SIDEBAR.toggle(sig.panelId, sid || undefined);
+      return;
+    }
+    if (typeof togglePanel === "function") togglePanel(sig.panelId);
+  };
+  return h("div", {
+    className: "wb-input-dock", "data-dsh-input-dock": "true",
+    "data-signal-kind": sig.kind, "data-target-panel": sig.panelId,
+  },
+  h("button", {
+    type: "button", className: "wb-input-dock-bar", "data-dsh-input-dock-btn": "true",
+    title: "点击展开或收起右侧外骨骼工作台", onClick: onToggle,
+  },
+  h("span", { className: "wb-input-dock-label" }, sig.label),
+  h("span", { className: "wb-input-dock-arrow", "aria-hidden": "true" }, "›")));
+}
+function InputDockHost(props) { return currentComponent("InputDock", InputDock)(props); }
+
+function safeLocalStorage() {
+  try {
+    var w = typeof liveWindow === "function" ? liveWindow() : (typeof window !== "undefined" ? window : null);
+    if (w && w.localStorage) return w.localStorage;
+    if (typeof localStorage !== "undefined" && localStorage) return localStorage;
+  } catch (e) {}
+  return null;
+}
+function isWelcomeDismissed(st) {
+  if (st && st.welcomeDismissed === true) return true;
+  var ls = safeLocalStorage();
+  try { if (ls && typeof ls.getItem === "function" && ls.getItem(WELCOME_DISMISSED_KEY) === "1") return true; } catch (e) {}
+  return false;
+}
+function dismissWelcomeCard() {
+  var ls = safeLocalStorage();
+  try { if (ls && typeof ls.setItem === "function") ls.setItem(WELCOME_DISMISSED_KEY, "1"); } catch (e) {}
+  store.set({ welcomeDismissed: true });
+}
+function welcomeTryPreview() {
+  dismissWelcomeCard();
+  var fallbackCopy = function () {
+    if (typeof bridgeCopyText === "function") bridgeCopyText(WELCOME_DEMO_PROMPT, "已复制示例请求，粘贴到左边对话框发给 AI 即可");
+    else if (typeof flash === "function") flash("已复制示例请求，粘贴到左边对话框发给 AI 即可");
+    if (typeof focusCoordinatorInput === "function") focusCoordinatorInput();
+  };
+  if (typeof postJson !== "function" || typeof withContextQuery !== "function" || !URLS || !URLS.dialogue) {
+    fallbackCopy();
+    return Promise.resolve({ ok: false, fallback: true });
+  }
+  return postJson(withContextQuery(URLS.dialogue), {
+    target: "@coordinator", message: WELCOME_DEMO_PROMPT, actor: "human",
+  }).then(function (res) {
+    if (res && res.ok !== false) {
+      if (typeof flash === "function") flash("已发给 AI 助手，稍后右侧预览台会自动展示示例。");
+      if (res.sessionId && typeof switchHostSession === "function") switchHostSession(res.sessionId);
+      else if (typeof focusCoordinatorInput === "function") focusCoordinatorInput();
+      return res;
+    }
+    fallbackCopy();
+    return res;
+  }).catch(function () { fallbackCopy(); return null; });
+}
+function welcomeOpenPanel(panelId) {
+  dismissWelcomeCard();
+  if (typeof isNativeSidebarAvailable === "function" && isNativeSidebarAvailable() &&
+      typeof WB_NATIVE_SIDEBAR === "object" && WB_NATIVE_SIDEBAR && typeof WB_NATIVE_SIDEBAR.open === "function") {
+    WB_NATIVE_SIDEBAR.open(panelId);
+    return;
+  }
+  if (typeof openPanel === "function") openPanel(panelId, { pinned: true });
+}
+function FirstRunWelcomeCard(st) {
+  if (isWelcomeDismissed(st)) return null;
+  return h("div", { className: "wb-welcome-card", "data-dsh-welcome-card": "true" },
+    h("div", { className: "wb-welcome-head" },
+      h("span", null, "外骨骼工作台已就绪，可以直接点下面三件事试试"),
+      h("button", { type: "button", className: "wb-welcome-close", "data-welcome-dismiss": "true", onClick: dismissWelcomeCard }, "✕ 收起")),
+    h("div", { className: "wb-welcome-actions" },
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "try-preview", onClick: welcomeTryPreview }, "🏔 试试右侧预览"),
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-vault", onClick: function () { welcomeOpenPanel("knowledge-vault"); } }, "📚 打开我的资料库"),
+      h("button", { type: "button", className: "wb-welcome-btn", "data-welcome-action": "open-remote", onClick: function () { welcomeOpenPanel("remote-commander"); } }, "📱 连手机随身看")),
+    h("div", { className: "wb-welcome-foot" }, "平时不用点右上角收起即可，以后有不会的直接在左边对话框问 AI。"));
 }
 
 /* Bottom-right capsule + 300px drawer menu (core tiles, external group, layout actions). */
@@ -8703,6 +8995,7 @@ function runtimeRecord() {
     Overlay: Overlay,
     SettingsSection: SettingsSection,
     NativeSidebarTabBody: typeof NativeSidebarTabBody === "function" ? NativeSidebarTabBody : null,
+    InputDock: typeof InputDock === "function" ? InputDock : null,
     loadState: loadState,
     loadParts: loadParts,
     connectEvents: connectEvents,
@@ -8935,6 +9228,17 @@ function apply(ctx) {
         return slots.register({ name: "settings.section", id: "dsh-workbench-v2", order: 45, label: function () { return "外骨骼工作台"; } }, SettingsHost);
       });
     }
+    if (hasReg && typeof InputDockHost === "function") {
+      try {
+        slots.inject("conversation.input.dock", function () {
+          return slots.register({
+            name: "conversation.input.dock",
+            id: "dsh-exoskeleton-dock",
+            order: 25
+          }, InputDockHost);
+        });
+      } catch (err) { /* 老宿主无 conversation.input.dock 槽位，静默忽略 */ }
+    }
     if (typeof ctx.inject === "function") {
       try {
         ctx.inject(["sidebarRight", "sidebarRightTabs"], function (scoped) {
@@ -9029,6 +9333,13 @@ module.exports = {
     WB_NATIVE_SIDEBAR: WB_NATIVE_SIDEBAR, registerNativeSidebarHost: registerNativeSidebarHost,
     NativeSidebarTabBody: NativeSidebarTabBody, NativeSidebarHost: NativeSidebarHost,
     isNativeSidebarAvailable: isNativeSidebarAvailable, isNativeSidebarMounted: isNativeSidebarMounted,
+    ExoskeletonGuideIcon: ExoskeletonGuideIcon, currentMountedSessionId: currentMountedSessionId,
+    isNativeSidebarOpen: isNativeSidebarOpen, openNativeSidebar: openNativeSidebar,
+    toggleNativeSidebar: toggleNativeSidebar, hasAutoRevealSignal: hasAutoRevealSignal,
+    pickAutoRevealPanel: pickAutoRevealPanel, computeInputDockSignal: computeInputDockSignal,
+    InputDock: InputDock, InputDockHost: InputDockHost,
+    FirstRunWelcomeCard: FirstRunWelcomeCard, isWelcomeDismissed: isWelcomeDismissed,
+    dismissWelcomeCard: dismissWelcomeCard, WELCOME_DISMISSED_KEY: WELCOME_DISMISSED_KEY,
   },
 };
 return module.exports;
