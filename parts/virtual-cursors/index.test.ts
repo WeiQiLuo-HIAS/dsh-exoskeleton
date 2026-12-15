@@ -4678,7 +4678,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       keepMounted: true,
       multiple: false,
     });
-    expect((tabRegs[0].title as () => string)()).toBe("外骨骼工作台");
+    expect((tabRegs[0].title as () => string)()).toBe("外骨骼");
     const sidebarSlot = slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab");
     expect(sidebarSlot?.meta.key).toBe("dsh-workbench-v2.dock");
 
@@ -5096,7 +5096,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     };
     expect(reg.id).toBe("dsh-workbench-v2.dock");
     expect(reg.kind).toBe("dsh-workbench-v2");
-    expect(reg.title()).toBe("外骨骼工作台");
+    expect(reg.title()).toBe("外骨骼");
     expect(Array.isArray(reg.guide)).toBe(true);
     expect(reg.guide).toHaveLength(1);
     const guideItem = reg.guide[0];
@@ -5133,7 +5133,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
   });
 
   it("auto-reveals only on false->true rising edge on wide screens and never steals focus on history sessions or narrow viewports", () => {
-    // 1. Wide screen, fresh session starts idle (false), then gains preview -> rises false->true -> opens prototype-preview
+    // 1. Wide screen, fresh session starts idle (catalogLoaded=true, false baseline), then gains preview -> rises false->true -> opens prototype-preview
     const wideLoaded = loadOverlay();
     let isWide = true;
     wideLoaded.windowObj.matchMedia = (q: string) => ({ matches: q === "(width > 768px)" ? isWide : false });
@@ -5141,6 +5141,10 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     const wideHost = makeMockSidebarHost("sess-fresh");
     (wideMod.apply as (ctx: Record<string, unknown>) => void)(wideHost.buildCtx());
     const wideInt = wideMod.__internals as unknown as Record<string, any>;
+    expect(wideHost.openTabInCalls).toHaveLength(0);
+
+    // Establish initial loaded idle baseline (false)
+    wideInt.store.set({ catalogLoaded: true });
     expect(wideHost.openTabInCalls).toHaveLength(0);
 
     wideInt.store.set({
@@ -5166,6 +5170,7 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     const histMod = histLoaded.registration.factory(() => makeTestReact());
     const histInt = histMod.__internals as unknown as Record<string, any>;
     histInt.store.set({
+      catalogLoaded: true,
       previews: {
         currentVersionId: "old-v1",
         approvedVersionId: null,
@@ -5185,10 +5190,85 @@ describe("GUI 显隐三件套 (guide card, rising-edge auto-reveal, input dock, 
     const narrowHost = makeMockSidebarHost("sess-narrow");
     (narrowMod.apply as (ctx: Record<string, unknown>) => void)(narrowHost.buildCtx());
     const narrowInt = narrowMod.__internals as unknown as Record<string, any>;
+    narrowInt.store.set({ catalogLoaded: true });
     narrowInt.store.set({
       pendingApprovals: [{ approvalId: "ap-1", reason: "待确认操作" }],
     });
     expect(narrowHost.openTabInCalls).toHaveLength(0);
+  });
+
+  it("prevents native sidebar fullscreen overlay regression, guards catalogLoaded=false false rising edge, and keeps collapse/footer layout clean", () => {
+    // 1. CSS override in 06-style-dock.js, freshly bundled source, and built client/index.js
+    const styleDockSrc = readFileSync(fileURLToPath(new URL("./client/06-style-dock.js", import.meta.url)), "utf8");
+    const bundledSrc = bundleClientSource();
+    const builtClientSrc = readFileSync(fileURLToPath(new URL("../../client/index.js", import.meta.url)), "utf8");
+    for (const [label, cssSrc] of [
+      ["06-style-dock.js", styleDockSrc],
+      ["bundleClientSource()", bundledSrc],
+      ["client/index.js", builtClientSrc],
+    ] as const) {
+      const ruleMatch = cssSrc.match(/\.wb-native-sidebar\{[^}]+\}/);
+      expect(ruleMatch, `${label} .wb-native-sidebar rule`).not.toBeNull();
+      expect(ruleMatch![0], `${label} position:relative!important`).toContain("position:relative!important");
+      expect(ruleMatch![0], `${label} pointer-events:auto!important`).toContain("pointer-events:auto!important");
+    }
+
+    // 2. NativeSidebarTabBody inline style, collapse button, and footer hint avoiding bottom-right capsule
+    const loaded = loadOverlay();
+    loaded.windowObj.matchMedia = () => ({ matches: true });
+    const mod = loaded.registration.factory(() => makeTestReact());
+    const host = makeMockSidebarHost("sess-regression");
+    (mod.apply as (ctx: Record<string, unknown>) => void)(host.buildCtx());
+    const internals = mod.__internals as unknown as Record<string, any>;
+    const tabSlot = host.slotRegs.find((r) => r.meta.name === "sidebar.right.pane.tab");
+    expect(tabSlot).toBeDefined();
+
+    const sidebarTree = tabSlot!.comp();
+    expect(sidebarTree?.props?.style).toMatchObject({
+      position: "relative",
+      pointerEvents: "auto",
+    });
+
+    const collapseBtn = find(sidebarTree, (n) => n.props?.["data-dsh-native-sidebar-collapse"] === "true");
+    expect(collapseBtn).toBeDefined();
+    host.setExpanded(true, "dsh-workbench-v2");
+    (collapseBtn!.props!.onClick as () => void)();
+    expect(host.getToggleExpandedCount()).toBe(1);
+
+    const askHint = find(sidebarTree, (n) => n.props?.["data-dsh-ask-ai-hint"] === "true");
+    expect(askHint).toBeDefined();
+    expect(askHint?.props?.style).toMatchObject({
+      textAlign: "left",
+      paddingRight: "110px",
+    });
+
+    // 3. evaluateAutoReveal MUST ignore updates while catalogLoaded === false (no false rising edge on first load)
+    const bootLoaded = loadOverlay();
+    bootLoaded.windowObj.matchMedia = () => ({ matches: true });
+    const bootMod = bootLoaded.registration.factory(() => makeTestReact());
+    const bootHost = makeMockSidebarHost("sess-first-load");
+    (bootMod.apply as (ctx: Record<string, unknown>) => void)(bootHost.buildCtx());
+    const bootInt = bootMod.__internals as unknown as Record<string, any>;
+
+    expect(bootInt.store.get().catalogLoaded).toBe(false);
+    // Signals arriving before first /state finishes (catalogLoaded still false) must NOT open sidebar
+    bootInt.store.set({
+      previews: {
+        currentVersionId: "v-hist",
+        approvedVersionId: null,
+        versions: [{ versionId: "v-hist", label: "历史预览" }],
+      },
+    });
+    expect(bootHost.openTabInCalls).toHaveLength(0);
+
+    // Even when the first /state arrives with catalogLoaded: true AND pre-existing previews,
+    // it establishes the first baseline (undefined -> true) and must NOT trigger a false rising edge!
+    bootInt.store.set({ catalogLoaded: true });
+    expect(bootHost.openTabInCalls).toHaveLength(0);
+
+    // Subsequent unrelated store updates also stay closed
+    bootInt.store.set({ notice: "heartbeat" });
+    expect(bootHost.openTabInCalls).toHaveLength(0);
   });
 
   it("registers conversation.input.dock: 0-pixel null when idle, prioritized clickable handle for approvals/previews/inProgress", () => {

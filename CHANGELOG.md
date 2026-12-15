@@ -4,6 +4,17 @@
 
 ---
 
+## v0.4.4（2026-12-15）
+
+> 升级提示：本次更新仅涉及前端原生右侧栏样式与行为修复（`parts/virtual-cursors/`、`client/index.js`），本地热刷新（`node scripts/wb.mjs reload --hot`）即可生效，无需重启 DSH。
+
+- **修复原生右侧栏继承全屏定位遮罩（`parts/virtual-cursors/client/06-style-dock.js` + `27-native-sidebar.js`）**：为 `.wb-native-sidebar` 显式覆写 `position: relative` 与 `pointer-events: auto`（同步补齐组件内联样式），避免沿用外层浮窗基类的全屏固定定位遮住主界面或吞掉点击事件。
+- **修复首次加载时的假上升沿自动展开（`parts/virtual-cursors/client/27-native-sidebar.js`）**：`evaluateAutoReveal` 在首帧目录与状态尚未加载完成前（`catalogLoaded: false`）不写入基线也不触发展开，消除打开历史会话时误弹右侧栏的问题。
+- **新增侧栏顶部收起按钮并微调两处细微排版（`parts/virtual-cursors/client/27-native-sidebar.js`）**：在原生右侧栏顶栏右侧增加「✕」直接收起按钮；将窄页签标题精简为「外骨骼」（空栏导览名片仍保留完整名称「外骨骼工作台」）防止末尾截字；将底栏「不会用？直接在对话框里问 AI 就行」改为左对齐并右侧留白，避开右下角悬浮胶囊。
+- **本机真实浏览器全流程验收与回归单测覆盖**：上述修复已在本机真实 DSH 浏览器环境中通过全流程截屏验收，并补充对应防回归单元测试。
+
+---
+
 ## v0.4.3（2026-12-15）
 
 > 升级提示：本次更新仅涉及前端原生右侧栏与输入框轻把手（`parts/virtual-cursors/`、`client/index.js`）以及文档与开源知识库，本地运行热刷新（`node scripts/wb.mjs reload --hot`）即可生效，无需重启 DSH。

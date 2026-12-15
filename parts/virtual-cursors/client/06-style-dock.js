@@ -1,6 +1,7 @@
 /* Studio Glass aesthetic + right-side dock rail, compact kanban swimlanes, typography fixes, cursor flip. */
 var CSS_DOCK = [
   ".dsh-wb-root{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;line-height:1.5;letter-spacing:0}",
+  ".dsh-wb-root.wb-native-sidebar,.wb-native-sidebar{position:relative!important;top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;width:100%;height:100%;pointer-events:auto!important;z-index:auto!important;overflow:hidden}",
   ".dsh-wb-root h2,.dsh-wb-root h3,.dsh-wb-root h4,.dsh-wb-root p,.dsh-wb-root span,.dsh-wb-root button{letter-spacing:0;line-height:1.45}",
   ".dsh-wb-root h4{margin:0}",
   ".wb-panel{border-radius:14px;border:1px solid rgba(15,23,42,.1);background:linear-gradient(180deg,rgba(248,250,253,.96) 0%,rgba(241,245,250,.95) 100%);box-shadow:0 16px 40px rgba(15,23,42,.11),0 2px 8px rgba(15,23,42,.05),inset 0 1px 0 rgba(255,255,255,.85)}",

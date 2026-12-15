@@ -178,7 +178,7 @@ function NativeSidebarTabBody() {
   return h("div", {
     className: "dsh-wb-root wb-native-sidebar", "data-dsh-native-sidebar": "true",
     "data-dsh-panel-id": activePanel, "data-cursor-anchor": "panel:" + activePanel, "data-compact": "true",
-    style: { display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0, overflow: "hidden", background: C.bg, color: C.text },
+    style: { position: "relative", top: "auto", left: "auto", right: "auto", bottom: "auto", zIndex: "auto", pointerEvents: "auto", display: "flex", flexDirection: "column", height: "100%", width: "100%", minHeight: 0, overflow: "hidden", background: C.bg, color: C.text },
   },
   h("nav", { className: "wb-dock-bar", "data-dsh-native-sidebar-tabs": "true", role: "tablist", "aria-label": "外骨骼工作台原生侧栏标签" },
   specs.map(function (spec) {
@@ -199,7 +199,19 @@ function NativeSidebarTabBody() {
     h("span", { className: "wb-dock-lbl" }, shortPanelTitle(spec)),
     cnt ? h("span", { className: "wb-dock-cnt" }, cnt) : null);
   }),
-  nativeSidebarCuaPill(state)),
+  nativeSidebarCuaPill(state),
+  h("button", {
+    type: "button", className: "wb-dock-tab", "data-dsh-native-sidebar-collapse": "true",
+    title: "收起右侧外骨骼侧栏",
+    style: { marginLeft: state && state.cuaGuard && state.cuaGuard.mode ? "2px" : "auto", padding: "4px 7px" },
+    onClick: function () {
+      var sr = WB_NATIVE_SIDEBAR && WB_NATIVE_SIDEBAR.sidebarRight;
+      if (sr && typeof sr.toggleExpanded === "function") {
+        try { sr.toggleExpanded(); return; } catch (e) {}
+      }
+      if (typeof toggleNativeSidebar === "function") toggleNativeSidebar(activePanel);
+    },
+  }, "✕")),
   typeof FirstRunWelcomeCard === "function" ? FirstRunWelcomeCard(state) : null,
   h("div", {
     className: "wb-panel-body", "data-dsh-native-sidebar-body": activePanel,
@@ -207,7 +219,7 @@ function NativeSidebarTabBody() {
   }, panelBody(activePanel, state)),
   h("div", {
     "data-dsh-ask-ai-hint": "true",
-    style: { flexShrink: 0, padding: "5px 12px", fontSize: 10.5, color: C.muted, borderTop: "1px solid " + C.border, textAlign: "right" },
+    style: { flexShrink: 0, padding: "5px 12px", fontSize: 10.5, color: C.muted, borderTop: "1px solid " + C.border, textAlign: "left", paddingRight: "110px" },
   }, "不会用？直接在对话框里问 AI 就行"));
 }
 
@@ -233,7 +245,7 @@ function registerNativeSidebarHost(scoped) {
   };
   addDisposer(scoped.sidebarRightTabs.register({
     id: "dsh-workbench-v2.dock", kind: "dsh-workbench-v2", keepMounted: true, multiple: false,
-    title: function () { return "外骨骼工作台"; },
+    title: function () { return "外骨骼"; },
     guide: [{
       id: "dsh-exoskeleton-guide", order: 40,
       title: function () { return "外骨骼工作台"; },
@@ -253,6 +265,7 @@ function registerNativeSidebarHost(scoped) {
   var sessionEdgeMap = {}, revealing = false;
   var evaluateAutoReveal = function (st) {
     if (revealing || !WB_NATIVE_SIDEBAR.available) return;
+    if (!st || st.catalogLoaded === false) return;
     var mountedSid = currentMountedSessionId(WB_NATIVE_SIDEBAR.sidebarRight);
     var storeSid = st && st.sessionId ? String(st.sessionId) : "";
     if (mountedSid && storeSid && mountedSid !== storeSid) return;
