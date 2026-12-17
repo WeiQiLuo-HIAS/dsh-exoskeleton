@@ -1,8 +1,8 @@
 {
   "name": "dsh-exoskeleton",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
-  "description": "面向中文开源社区的外骨骼工作台（dsh-exoskeleton）：单实例独立本地外骨骼中枢 + DSH 原生协同薄壳 + Antigravity（反重力）官方插件薄壳 + 16 个零耦合零件 + 手机遥控伴侣 + 活体自适配教具，让多款桌面 AI 软件共用同一套记忆、资料库、预览台与手机手脚。",
+  "description": "面向中文开源社区的外骨骼工作台（dsh-exoskeleton）：单实例独立本地外骨骼中枢 + 外置皮层三轨本地记忆 + 桌面极简人机指挥面 + DSH / Antigravity 原生插件薄壳 + 16 个零耦合零件 + 手机 ShellMind 双向联动与零服务器远程回呼，让多款桌面 AI 软件共用同一份记忆、资料库、预览台与手机手脚。",
   "icon": "./assets/icon.svg",
   "homepage": "https://weiqiluo-hias.github.io/dsh-exoskeleton/",
   "bugs": {
@@ -39,6 +39,7 @@
   },
   "files": [
     "assets",
+    "cortex",
     "daemon",
     "shells",
     "locale",
@@ -58,13 +59,16 @@
     "dist/kernel.mjs",
     "dist/boot.py",
     "dist/contracts.js",
+    "docs/demo/vendor",
     "cordis.patch.yml",
     "parts-manifest.json",
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
     "LICENSE",
-    "!**/*.test.*"
+    "!**/*.test.*",
+    "!shells/**/node_modules/**",
+    "!shells/**/.shots/**"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

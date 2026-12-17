@@ -1,0 +1,363 @@
+/**
+ * Exocortex HTTP route module (`daemon/cortex-routes.mjs`).
+ *
+ * Mounts clean REST endpoints under `/api/exoskeleton/memory/*` and `/api/exoskeleton/tape/*`
+ * onto any `WebServer` adapter implementing `register({ kind, path, auth, handler }) => dispose`.
+ * Pure Node ESM, zero external dependencies.
+ */
+
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+function sendJson(res, status, body) {
+  if (res.writableEnded) return;
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.end(JSON.stringify(body));
+}
+
+function headerValue(req, name) {
+  const headers = req?.headers ?? {};
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    const raw = headers[key];
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    return typeof val === "string" ? val.trim() : "";
+  }
+  return "";
+}
+
+function isLoopbackAddress(rawAddr) {
+  const clean = String(rawAddr || "").trim().replace(/^::ffff:/i, "").toLowerCase();
+  return clean === "127.0.0.1" || clean === "::1";
+}
+
+function isLoopbackHostHeader(hostHeader) {
+  if (!hostHeader) return true;
+  const lower = hostHeader.trim().toLowerCase();
+  if (lower.startsWith("[::1]")) {
+    const rest = lower.slice(5);
+    return rest === "" || /^:\d+$/.test(rest);
+  }
+  const hostname = lower.split(":")[0] ?? "";
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+function defaultCheckLocalAccess(req) {
+  if (req?.socket === undefined && req?.connection === undefined && req?.headers === undefined) {
+    return { ok: true, status: 200, error: "" };
+  }
+  const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+  if (rawAddr && !isLoopbackAddress(rawAddr)) {
+    return { ok: false, status: 403, error: "仅允许本机回环地址访问外置皮层接口" };
+  }
+  for (const proxy of ["x-forwarded-for", "x-real-ip", "forwarded"]) {
+    if (headerValue(req, proxy)) {
+      return { ok: false, status: 403, error: `禁止通过代理头 (${proxy}) 访问外置皮层接口` };
+    }
+  }
+  const host = headerValue(req, "host");
+  if (host && !isLoopbackHostHeader(host)) {
+    return { ok: false, status: 403, error: "非法 Host 请求头" };
+  }
+  const origin = headerValue(req, "origin");
+  if (origin) {
+    if (origin === "null") return { ok: false, status: 403, error: "禁止来自 null 来源的请求" };
+    let parsed;
+    try { parsed = new URL(origin); } catch { return { ok: false, status: 403, error: "非法 Origin 请求头" }; }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, status: 403, error: "不支持的 Origin 协议" };
+    }
+    if (host && parsed.host.toLowerCase() !== host.toLowerCase()) {
+      return { ok: false, status: 403, error: "跨源请求已被外置皮层安全网关拦截" };
+    }
+    if (!host && !isLoopbackHostHeader(parsed.host)) {
+      return { ok: false, status: 403, error: "非本机来源请求已被拦截" };
+    }
+  }
+  return { ok: true, status: 200, error: "" };
+}
+
+async function readJsonBody(req) {
+  if (req?.body !== undefined) {
+    const parsed = typeof req.body === "string" ? (req.body.trim() ? JSON.parse(req.body) : {}) : req.body;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Request body must be a JSON object");
+    }
+    return parsed;
+  }
+  let text = "";
+  let bytes = 0;
+  for await (const chunk of req) {
+    const part = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    bytes += Buffer.byteLength(part, "utf8");
+    if (bytes > MAX_JSON_BODY_BYTES) throw new Error("Request body too large");
+    text += part;
+  }
+  let parsed = {};
+  try {
+    parsed = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    throw new Error("Invalid JSON body");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Request body must be a JSON object");
+  }
+  return parsed;
+}
+
+function parseBoolParam(val, fallback) {
+  if (val === null || val === undefined || val === "") return fallback;
+  const low = String(val).trim().toLowerCase();
+  if (low === "1" || low === "true" || low === "yes") return true;
+  if (low === "0" || low === "false" || low === "no") return false;
+  return fallback;
+}
+
+function resolveMarkStaleCardPath(body) {
+  let raw = "";
+  for (const key of ["path", "cardId", "id"]) {
+    const val = body?.[key];
+    if (typeof val === "string" && val.trim()) {
+      raw = val.trim();
+      break;
+    }
+  }
+  if (!raw || /[\0\r\n:?#]/.test(raw) || raw.startsWith("/") || raw.startsWith("\\") || /^[a-zA-Z]:/.test(raw)) {
+    return "";
+  }
+  const parts = raw.replace(/\\/g, "/").split("/");
+  if (parts.some((seg) => !seg || seg === "." || seg === "..")) return "";
+  const rel = parts[0] === "cortex" ? parts.slice(1).join("/") : parts.join("/");
+  if (!rel || rel === "00_INDEX.md" || !/^(canon|domains|playbooks|archive)\/.+\.md$/i.test(rel)) return "";
+  const base = rel.slice(rel.lastIndexOf("/") + 1);
+  if (!base || base.toLowerCase() === ".md") return "";
+  return `cortex/${rel}`;
+}
+
+/**
+ * Mount all Exocortex REST routes onto `webServer`.
+ *
+ * @param {{ register: Function }} webServer
+ * @param {{ cortex: any; ensureAuth?: (req: any, res: any) => boolean | Promise<boolean> | { ok: boolean; status?: number; error?: string } }} deps
+ * @returns {() => void} composite disposer
+ */
+export function mountCortexRoutes(webServer, { cortex, ensureAuth } = {}) {
+  if (!webServer || typeof webServer.register !== "function") {
+    throw new TypeError("mountCortexRoutes requires a WebServer with register()");
+  }
+  if (!cortex) {
+    throw new TypeError("mountCortexRoutes requires a cortex instance");
+  }
+
+  async function runAuth(req, res) {
+    if (typeof ensureAuth === "function") {
+      const verdict = await ensureAuth(req, res);
+      if (res.writableEnded) return false;
+      if (verdict === false) {
+        sendJson(res, 403, { ok: false, error: "Forbidden" });
+        return false;
+      }
+      if (verdict && typeof verdict === "object" && verdict.ok === false) {
+        sendJson(res, verdict.status || 403, { ok: false, error: verdict.error || "Forbidden" });
+        return false;
+      }
+      return true;
+    }
+    const gate = defaultCheckLocalAccess(req);
+    if (!gate.ok) {
+      sendJson(res, gate.status, { ok: false, error: gate.error });
+      return false;
+    }
+    return true;
+  }
+
+  function registerEndpoint(path, allowedMethods, handler) {
+    const methods = new Set(allowedMethods.map((m) => m.toUpperCase()));
+    return webServer.register({
+      kind: "exact",
+      path,
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const ok = await runAuth(req, res);
+        if (!ok) return;
+        const method = String(req.method || "GET").toUpperCase();
+        if (!methods.has(method)) {
+          res.setHeader("allow", [...methods].join(", "));
+          sendJson(res, 405, { ok: false, error: `Method ${method} not allowed` });
+          return;
+        }
+        try {
+          await handler(req, res, method);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isClientErr = /required|not found|traversal|invalid|cannot|must (not )?be|already archived|already exists|patch target|missing/i.test(msg);
+          sendJson(res, isClientErr ? 400 : 500, { ok: false, error: msg });
+        }
+      },
+    });
+  }
+
+  const disposers = [];
+
+  // 1. POST /api/exoskeleton/memory/search
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/search", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.search({
+        query: body.query,
+        queries: Array.isArray(body.queries) ? body.queries : undefined,
+        domain: body.domain,
+        includeArchive: body.includeArchive === true,
+        includeTape: body.includeTape !== false,
+        topK: body.topK,
+        envFingerprint: body.envFingerprint,
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 2. POST /api/exoskeleton/memory/read
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/read", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.readRange({
+        path: body.path,
+        lineStart: body.lineStart,
+        lineEnd: body.lineEnd,
+        maxChars: body.maxChars,
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 3. GET /api/exoskeleton/memory/tree
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/tree", ["GET"], async (req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const domain = url.searchParams.get("domain") || undefined;
+      const query = url.searchParams.get("query") || undefined;
+      const includeArchive = parseBoolParam(url.searchParams.get("includeArchive"), false);
+      const includeTape = parseBoolParam(url.searchParams.get("includeTape"), true);
+      const topKRaw = url.searchParams.get("topK");
+      const result = cortex.getTree({
+        domain,
+        query,
+        includeArchive,
+        includeTape,
+        ...(topKRaw ? { topK: Number(topKRaw) } : {}),
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 4. POST /api/exoskeleton/memory/propose
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/propose", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.propose(body);
+      sendJson(res, result.blocked ? 403 : 200, result);
+    }),
+  );
+
+  // 4b. POST /api/exoskeleton/memory/proposals/decide
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/proposals/decide", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const proposalId = typeof body.proposalId === "string" ? body.proposalId.trim() : "";
+      if (!proposalId) {
+        sendJson(res, 400, { ok: false, error: "proposalId is required" });
+        return;
+      }
+      const result = cortex.resolveProposal(proposalId, {
+        decision: body.decision === "reject" ? "reject" : "approve",
+        actor: body.actor || "human",
+        confirmed: body.confirmed === true,
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 5. GET /api/exoskeleton/memory/cards
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/cards", ["GET"], async (req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const envFingerprint = url.searchParams.get("envFingerprint") || "";
+      sendJson(res, 200, cortex.getCards({ envFingerprint }));
+    }),
+  );
+
+  // 6. POST /api/exoskeleton/memory/mark-stale
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/mark-stale", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const cardPath = resolveMarkStaleCardPath(body);
+      if (!cardPath) {
+        sendJson(res, 400, { ok: false, error: "Missing or invalid cortex card path" });
+        return;
+      }
+      const result = cortex.markStale({
+        path: cardPath,
+        stale: parseBoolParam(body.stale, true),
+        reason: body.reason,
+        supersededBy: body.supersededBy,
+        actor: body.actor || "human",
+        confirmed: body.confirmed === true,
+      });
+      sendJson(res, result.ok === false ? (result.requiresHumanApproval ? 403 : 400) : 200, result);
+    }),
+  );
+
+  // 7. POST /api/exoskeleton/memory/feedback
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/feedback", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.recordFeedback(body.locator, body.outcome);
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 8. POST /api/exoskeleton/tape/append
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/tape/append", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.appendTape(body);
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 9. GET | POST /api/exoskeleton/memory/sync
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/sync", ["GET", "POST"], async (req, res, method) => {
+      if (method === "GET") {
+        sendJson(res, 200, cortex.getSyncStatus());
+        return;
+      }
+      const body = await readJsonBody(req);
+      const action = String(body.action || "sync").trim().toLowerCase();
+      if (action === "status") {
+        sendJson(res, 200, cortex.getSyncStatus());
+        return;
+      }
+      if (action === "configure") {
+        sendJson(res, 200, cortex.configureSync(body));
+        return;
+      }
+      if (action === "restore") {
+        const result = cortex.restoreFromSync(body);
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      const result = cortex.runSync(body);
+      sendJson(res, result.ok ? 200 : 400, result);
+    }),
+  );
+
+  return () => {
+    for (const dispose of disposers) {
+      try { dispose(); } catch { /* ignore */ }
+    }
+    disposers.length = 0;
+  };
+}

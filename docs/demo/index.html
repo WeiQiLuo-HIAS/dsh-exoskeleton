@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 21l5-8 4 5 3-4 4 7' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <title>dsh-exoskeleton（DSH 外骨骼工作台）· 在线交互预览</title>
 <style>
   :root {
@@ -357,7 +358,26 @@
   }
   .copy-row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
   .qa-item { background: var(--demo-surface-chat-ai); border-radius: 10px; padding: 9px 12px; margin-top: 8px; }
-  .qa-item b { display: block; margin-bottom: 2px; color: var(--dsw-alias-label-primary); }
+  .qa-item > b:first-child { display: block; margin-bottom: 3px; color: var(--dsw-alias-label-primary); }
+  .highlight-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin: 10px 0 12px;
+  }
+  .highlight-card {
+    background: var(--demo-surface-chat-ai); border: 1px solid var(--demo-border-subtle);
+    border-radius: 10px; padding: 10px 11px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .highlight-kicker {
+    font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-link); letter-spacing: .02em;
+  }
+  .highlight-title {
+    font-size: 12.5px; font-weight: 650; color: var(--dsw-alias-label-primary); line-height: 1.35;
+  }
+  .highlight-desc {
+    font-size: 11.5px; color: var(--dsw-alias-label-secondary); line-height: 1.5;
+  }
+  @media (max-width: 640px) {
+    .highlight-grid { grid-template-columns: 1fr; }
+  }
 
   body.screenshot-mode .hide-in-shot { display: none !important; }
   @media (max-width: 1180px) {
@@ -386,20 +406,20 @@
       <div class="dsh-logo">外</div>
       <span>DSH · 外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
-      <span class="dsh-badge hide-in-shot">v0.5.0</span>
+      <span class="dsh-badge hide-in-shot">v0.6.0</span>
     </div>
     <div class="dsh-top-actions">
-      <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-auto-reveal-demo" title="先进入 0 像素空态，600ms 后生成新预览并触发真实上升沿自动滑开右侧原生边栏">✨ 模拟空态→出预览自动展开</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview" data-active="true">🏔 多类型预览</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-vault">📚 我的资料库</button>
+      <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-auto-reveal-demo" title="先进入零遮挡空态，随后生成新预览并自动滑开右侧边栏">模拟空态→自动展开</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview" data-active="true">多类型预览</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-vault">我的资料库</button>
       <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-view-fleet">协作关系图</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">🖥️ 桌面让路: 礼貌</button>
-      <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-toggle-offpeak">🌙 谷价: 开闸</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">📱 手机联动</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">桌面让路: 礼貌</button>
+      <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-toggle-offpeak">谷价: 开闸</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">手机联动</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
       <a class="demo-btn hide-in-shot hide-compact" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
       <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-theme" title="切换亮色 / 暗色主题" aria-label="切换亮色或暗色主题">◐</button>
-      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起模拟 DSH 原生右侧边栏" aria-label="展开或收起右侧边栏">◨</button>
+      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起右侧边栏" aria-label="展开或收起右侧边栏">◨</button>
       <span class="hide-until-shot" style="display:none;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;">主控 claude-sonnet-4-6 · 施工 deepseek-chat</span>
     </div>
   </div>
@@ -411,10 +431,10 @@
         <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
         <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
         <div class="side-note">
-          本页已接入新版 DSH（0.3.0-rc.2）原生右侧边栏、导览卡与输入框上方 0 像素把手，直接运行仓库真实前端产物 <code>client/index.js</code>。
+          当前演示纯静态运行，完整还原右侧边栏、空栏导览名片与输入框上方按需提示条。v0.6.0 同步新增外置皮层本地记忆、桌面独立人机指挥面与手机双向记忆同步。
         </div>
         <div class="side-tip">
-          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「✨ 模拟空态→出预览自动展开」完整看一遍 0 像素隐身到自动滑开与可关闭轻提示条。
+          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「模拟空态→自动展开」，也可以点「关于与安装」查看 v0.6.0 亮点与 1 分钟安装方法。
         </div>
       </div>
       <div class="side-foot">
@@ -430,9 +450,9 @@
         <div class="dsh-chat-box" id="chat-box">
           <div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>
           <div class="msg-ai">
-            <div class="msg-ai-head">主控代理 · 已接入 DSH 原生右侧边栏</div>
-            已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧 DSH 原生边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。
-            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可看到真实注册进 DSH 的「外骨骼工作台」导览名片；点顶栏「✨ 模拟空态→出预览自动展开」可亲眼看一次从 0 像素隐身到自动滑开的完整交互。</div>
+            <div class="msg-ai-head">主控助手 · 右侧工作台已展开</div>
+            已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。
+            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可查看「外骨骼工作台」快捷名片；点顶栏「模拟空态→自动展开」可直观看到从零遮挡到自动展开的完整体验，点「关于与安装」可查看 v0.6.0 全部新特性。</div>
           </div>
         </div>
       </div>
@@ -454,14 +474,14 @@
           <div class="rb-tabs-list" id="demo-rightbar-tabs" role="tablist" aria-label="右侧边栏页签"></div>
           <button type="button" class="rb-tool-btn" id="btn-rightbar-guide" data-active="false" title="打开右侧边栏导览页（查看已注册插件导览名片）">＋ 导览</button>
         </div>
-        <span class="rb-host-tag hide-compact">DSH 0.3.0-rc.2 原生边栏</span>
+        <span class="rb-host-tag hide-compact">原生右侧边栏</span>
         <button type="button" class="rb-tool-btn" id="btn-rightbar-collapse" title="收起右侧边栏">⇥</button>
       </div>
       <div class="rb-body" id="demo-rightbar-body">
         <div class="rb-guide" id="demo-rightbar-guide">
           <div class="rb-guide-head">
             <h3 class="rb-guide-title">右侧边栏导览</h3>
-            <p class="rb-guide-sub">点击下方卡片在右侧边栏打开对应工具；外骨骼工作台通过 DSH <code>sidebarRightTabs.register({ guide })</code> 真实注册。</p>
+            <p class="rb-guide-sub">点击下方卡片即可在右侧边栏打开对应工具，平时普通聊天时不占画面空间。</p>
           </div>
           <div class="rb-guide-grid" id="demo-rightbar-guide-cards"></div>
         </div>
@@ -475,20 +495,37 @@
 <div class="modal-backdrop" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title">
   <div class="modal-card">
     <div class="modal-head">
-      <h2 id="about-title">关于 DSH 外骨骼工作台</h2>
+      <h2 id="about-title">关于 DSH 外骨骼工作台（v0.6.0）</h2>
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是装在电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a> 上的免费开源插件（MIT 协议）。新版 DSH 下平时没活时 0 像素隐身不打扰，首次打开在右侧栏给出纯点击轻引导卡；产出成品预览或需要确认时自动在官方右侧边栏展开（输入框上方也会浮出单行提示条方便随时收放），把计划、我的资料库、多类型预览台、分批进度和手机遥控摆在你手边，不懂的地方直接在对话框里问 AI 就行。
+      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是免费的开源本地 AI 协作底座（MIT 协议），同时提供独立的桌面人机指挥面与电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a>、Antigravity 原生插件薄壳。平时在 DSH 中零遮挡隐身，产出成品预览或需要确认时自动在右侧边栏展开；不会用可以直接在对话框里问 AI。
     </p>
-    <div class="qa-item">
-      <b>🧩 双端开源联动（可单独用，也可手机电脑配合）</b>
-      • 🖥️ <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（DSH 外骨骼工作台）</b></a>：电脑端协作工作台——原生右侧边栏、本地资料库、多类型预览验收、桌面礼貌让路与分批省心续跑。<br/>
-      • 📱 <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind（随身外骨骼）</b></a>：开源安卓手机端——同一 Wi-Fi/热点下点一下「允许」或输 6 位临时码即可配对，出门看进度、批确认、随手拍照传回电脑预览台。
+    <div class="highlight-grid">
+      <div class="highlight-card">
+        <span class="highlight-kicker">v0.6.0 · 本地记忆</span>
+        <div class="highlight-title">外置皮层与三轨精确检索</div>
+        <div class="highlight-desc">一份纯文本记忆目录让电脑上多款 AI 共用，本地毫秒级搜索、不额外下载大模型权重，支持提案审批与随时标过时撤销。</div>
+      </div>
+      <div class="highlight-card">
+        <span class="highlight-kicker">v0.6.0 · 桌面指挥面</span>
+        <div class="highlight-title">极简独立人机指挥面</div>
+        <div class="highlight-desc">清爽无干扰布局与首次 3 步引导，按需展开查看真实运行状态、链路耗时与成品预览，改错了随时一键无损撤销。</div>
+      </div>
+      <div class="highlight-card">
+        <span class="highlight-kicker">v0.6.0 · 手机联动</span>
+        <div class="highlight-title">手机同步与远程回呼</div>
+        <div class="highlight-desc">在家直连 ShellMind 4.0 双向同步记忆卡片；出门切 4G 借官方远程网页免服务器回呼口袋手机查数据，敏感操作本地拦截。</div>
+      </div>
     </div>
     <div class="qa-item">
-      <b>✨ 在本页面可以直接点着玩</b>
-      点击顶栏「✨ 模拟空态→出预览自动展开」「🏔 多类型预览」「📚 我的资料库」「协作关系图」「🖥️ 桌面让路」「🌙 谷价」「📱 手机联动」，或点击右侧边栏的「＋ 导览」和右上角 <b>⇥</b>，体验单行极简原生侧栏与可关闭 0 像素提示条。
+      <b>双端开源联动（可单独用，也可手机电脑配合）</b>
+      • <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（DSH 外骨骼工作台）</b></a>：电脑端本地中枢与协作工作台——外置皮层记忆、桌面独立指挥面、原生右侧边栏、多类型预览验收与桌面礼貌让路。<br/>
+      • <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind 4.0（随身外骨骼）</b></a>：开源安卓手机端——在家一键允许或输 6 位码配对双向同步记忆，出门切 4G 支持免服务器远程回呼，随时看进度、批确认与拍照传电脑预览台。
+    </div>
+    <div class="qa-item">
+      <b>在本页面可以直接点着玩</b>
+      点击顶栏「模拟空态→自动展开」「多类型预览」「我的资料库」「协作关系图」「桌面让路」「谷价」「手机联动」，或点击右侧边栏的「＋ 导览」和右上角 <b>⇥</b>，体验极简侧栏与可关闭按需提示条。
     </div>
     <div class="copy-row">
       <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑里的 AI</b>
@@ -1952,8 +1989,8 @@
       if (!btnCua) return;
       var m = (mockState.cuaGuard && mockState.cuaGuard.mode) || "polite";
       btnCua.textContent = m === "paused"
-        ? "⏸ 桌面让路: 已暂停"
-        : (m === "unattended" ? "🌙 桌面让路: 离桌值守" : "🖥️ 桌面让路: 礼貌");
+        ? "桌面让路: 已暂停"
+        : (m === "unattended" ? "桌面让路: 离桌值守" : "桌面让路: 礼貌");
       btnCua.setAttribute("data-active", m !== "polite" ? "true" : "false");
     }
     syncCuaBtnFn = syncCuaBtn;
@@ -1961,7 +1998,7 @@
     function syncOffpeakBtn() {
       if (!btnOffpeak) return;
       var peak = mockState.offpeak && mockState.offpeak.status === "peak";
-      btnOffpeak.textContent = peak ? "☀️ 峰时待机 (点此开闸)" : "🌙 谷价: 开闸";
+      btnOffpeak.textContent = peak ? "峰时待机 (点此开闸)" : "谷价: 开闸";
       btnOffpeak.setAttribute("data-active", peak ? "true" : "false");
     }
 
@@ -2045,8 +2082,8 @@
         demoHost.sidebarRight.setExpanded(false);
 
         appendChatBubble("user", "", "帮我做个小网页放到右边看看");
-        appendChatBubble("ai", "DSH 模拟演示 · 第 1 步（空态 0 像素隐身）",
-          "已收起右侧边栏并清空预览与进行中工单。注意看下方输入框上方：此时外骨骼严格 <b>0 像素隐身</b>，聊天区完整全宽无打扰；约 0.6 秒后新预览生成将触发真实 <code>false → true</code> 上升沿自动滑开右侧边栏…");
+        appendChatBubble("ai", "交互演练 · 第 1 步（平时零遮挡）",
+          "已收起右侧边栏并清空预览与进行中任务。注意看下方输入框上方：此时工作台完全不占画面，聊天区保持全宽无打扰；片刻后新预览生成会自动滑开右侧边栏…");
 
         /* Step 2: After ~600ms inject a new preview & refresh state so client/index.js auto-reveals */
         demoTimers.push(setTimeout(function () {
@@ -2069,8 +2106,8 @@
               { versionId: "v4", kind: "markdown", filePath: "out/report.md", label: "验收说明稿件" }
             ]
           };
-          appendChatBubble("ai", "DSH 模拟演示 · 第 2 步（真实上升沿自动展开）",
-            "新网页预览 <b>" + newPreview.label + "</b> 已生成，真实前端产物检测到新预览后已通过 <code>sidebarRight.openTabIn</code> 自动在右侧边栏展开。现在你可以点右上角 <b>⇥</b> 收起侧栏（已看过该版本后不会再反复弹窗打扰；有新提示时输入框上方右侧也可点 <b>✕</b> 一键关闭）。");
+          appendChatBubble("ai", "交互演练 · 第 2 步（有成品自动展开）",
+            "新网页预览 <b>" + newPreview.label + "</b> 已生成，右侧边栏已自动展开呈现成品。你可以点右上角 <b>⇥</b> 收起侧栏（看过的版本不会反复弹出；有新提示时输入框上方右侧也可点 <b>✕</b> 一键关闭）。");
           /* Trigger genuine client/index.js state refresh -> evaluateAutoReveal rising edge */
           int.loadState();
         }, 620));
@@ -2161,28 +2198,31 @@
       if (!text) return;
       input.value = "";
       appendChatBubble("user", "", text);
-      if (/资料|知识库|样板|资产卡/.test(text)) {
-        appendChatBubble("ai", "无黑话使用指南 · 我的资料库",
-          "已在右侧原生边栏为你打开「📚 我的资料库」。点右上角「＋ 添加资料文件夹」选好本地目录和分类即可；平时 AI 只记一份目录清单，遇到相关任务才整篇细读。");
+      if (/记忆|皮层|过时|偏好|资料|知识库|样板|资产卡/.test(text)) {
+        appendChatBubble("ai", "日常使用指南 · 本地记忆与资料库",
+          "已在右侧边栏为你打开「我的资料库」。v0.6.0 新增外置皮层本地纯文本记忆，电脑上接入的多款 AI 软件共用同一份记忆并支持毫秒级本地精确搜索，不用额外下载大模型权重，随时可审批、标过时或撤销。");
         openInNativeSidebar(mod, "knowledge-vault");
-      } else if (/手机|配对|扫码|ShellMind/i.test(text)) {
-        appendChatBubble("ai", "无黑话使用指南 · 电脑与手机联动",
-          "已在右侧原生边栏为你打开「📱 手机联动」。扫码即可直连手机浏览器，或在同 Wi-Fi / 热点下与开源安卓应用 ShellMind 一键「允许」配对（也支持 6 位临时码）。");
+      } else if (/手机|配对|扫码|远程|4G|5G|回呼|ShellMind/i.test(text)) {
+        appendChatBubble("ai", "日常使用指南 · 手机联动与免服务器远程回呼",
+          "已在右侧边栏为你打开「手机联动」。在家同网下与 ShellMind 4.0 点一下「允许」或输 6 位码就能配对并双向同步记忆卡片；出门切 4G 可借常用 AI 官方远程网页免服务器回呼口袋手机查数据。");
         openInNativeSidebar(mod, "remote-commander");
+      } else if (/指挥面|监控|撤销|后悔药|状态/.test(text)) {
+        appendChatBubble("ai", "日常使用指南 · 桌面独立人机指挥面",
+          "v0.6.0 自带清爽的桌面独立人机指挥面，首次打开 3 步即可自动发现本机软件与手机，右侧画板可随时查看真实运行状态、链路耗时与历史改动，支持一键无损撤销。");
       } else if (/桌面|让路|鼠标|键盘|离桌/.test(text)) {
-        appendChatBubble("ai", "无黑话使用指南 · 桌面自动让路",
-          "点顶栏或右侧原生边栏顶部「🖥️ 桌面自动操作」胶囊，可在「礼貌让路」「已暂停」「离桌值守」三态之间一键切换。");
+        appendChatBubble("ai", "日常使用指南 · 桌面自动让路",
+          "点顶栏或右侧边栏的「桌面让路」按钮，可在「礼貌让路」「已暂停」「离桌值守」三态之间一键切换。");
       } else if (/预览|表格|图片|对比|怎么用|帮助|小网页/.test(text)) {
         if (!mockState.previews || !mockState.previews.versions || !mockState.previews.versions.length) {
           mockState.previews = cloneData(defaultPreviews);
           int.loadState();
         }
-        appendChatBubble("ai", "无黑话使用指南 · 多类型预览与原生侧栏",
-          "已在右侧原生边栏打开「🏔 作品预览验收台」，可切换网页、图集、汇总表格与验收稿件；不想看时点右上角 <b>✕</b> 收起，输入框上方会自动浮出单行把手方便随时再开。");
+        appendChatBubble("ai", "日常使用指南 · 多类型预览与右侧边栏",
+          "已在右侧边栏打开作品预览验收台，可切换网页、图集、汇总表格与验收稿件；不想看时点右上角 <b>⇥</b> 收起，有新成果时输入框上方会自动浮出单行提示条方便随时再开。");
         openInNativeSidebar(mod, "prototype-preview");
       } else {
-        appendChatBubble("ai", "主控代理 · 演练响应",
-          "已收到补充说明（在线预览模式）：已同步记入右侧蓝图草稿本；真实 DSH 环境中此时会按需自动分批派发或通知隔离工位里的执行代理。");
+        appendChatBubble("ai", "主控助手 · 演练响应",
+          "已收到补充说明（在线预览模式）：已同步记入右侧蓝图草稿本；在实际本地环境中会按需自动分批安排执行并保存进度。");
         var curBp = int.store.get().blueprint;
         var firstTopic = (curBp.nodes && curBp.nodes[0] && curBp.nodes[0].id) || "sec-1";
         var nextScrap = (curBp.scratchpad || []).concat([{

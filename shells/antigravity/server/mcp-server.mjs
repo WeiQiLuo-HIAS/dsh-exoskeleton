@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(SERVER_DIR, "..");
 const SERVER_NAME = "exoskeleton-shell-bridge";
-const SERVER_VERSION = "0.5.0";
+const SERVER_VERSION = "0.6.0";
 const PANEL_URI = "ui://exoskeleton/panel.html";
 const PANEL_MIME = "text/html;profile=mcp-app";
 const HOST_ID = "antigravity";
@@ -406,7 +406,7 @@ async function daemonFetch(path, opts = {}, retryOnce = true) {
   const daemon = await ensureDaemonAndRegister(false);
   const fullUrl = path.startsWith("http://")
     ? path
-    : path.startsWith("/health")
+    : path.startsWith("/health") || path.startsWith("/api/exoskeleton/")
       ? `${daemon.origin}${path}`
       : `${daemon.apiBase}${path.startsWith("/") ? path : `/${path}`}`;
   try {
@@ -419,6 +419,10 @@ async function daemonFetch(path, opts = {}, retryOnce = true) {
     }
     throw err;
   }
+}
+
+function isNotFoundError(err) {
+  return Boolean(err && typeof err === "object" && err.status === 404);
 }
 
 async function invokeDaemonTool(name, args = {}, opts = {}) {
@@ -730,28 +734,51 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "exo_memory",
-    title: "外骨骼资料库",
+    title: "外置皮层与本地资料库",
     description:
-      "查询、通读或沉淀本地三轨外骨骼资料库（个人记忆、能力资产卡、知识库与原典样板库），直连独立中枢 wb_vault。",
+      "直连本机外置皮层三轨检索脊柱（优先 /api/exoskeleton/memory/*，连旧中枢报 404 时平滑降级回 wb_vault）：支持多扩词混合检索(search)、按行精读(read)、目录树下钻(tree)、增量演进/提案(propose)、一键标旧归档(mark_stale)，并兼容旧 catalog/save 操作。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["search", "read", "catalog", "save"],
-          description: "操作类型：catalog（查看挂载库或文件清单）| search（全文检索）| read（整篇通读）| save（写入文档或经验日志）。",
+          enum: ["search", "read", "tree", "propose", "mark_stale", "catalog", "save"],
+          description:
+            "操作类型：search（三轨检索返线索卡）| read（强制行号区间精读）| tree（浏览结构与时间目录树）| propose（增量演进正面认知或提交 canon 提案）| mark_stale（显式标过时移入 archive）| catalog/save（兼容旧资料库操作）。",
         },
-        query: { type: "string", description: "检索关键词（op=search 时使用）。" },
-        mountId: { type: "string", description: "资料库挂载 ID（如 builtin.memory，省略时先用 catalog 查看）。" },
-        path: { type: "string", description: "库内相对路径（op=read 省略时自动读总览；op=save 保存文档时必填）。" },
-        content: { type: "string", description: "要保存的 Markdown/纯文本正文（op=save 时使用）。" },
-        topic: { type: "string", description: "写入经验日志或临时便签的主题（op=save 且未指定 path 时使用）。" },
-        summary: { type: "string", description: "写入经验日志或临时便签的内容（op=save 且未指定 path 时使用）。" },
-        tags: { type: "array", items: { type: "string" }, description: "可选标签数组（写入日志时使用）。" },
-        scope: { type: "string", enum: ["longterm", "transient"], description: "可选：日志范围 longterm（默认）或 transient（短期便签）。" },
-        topK: { type: "number", description: "最多返回条数（op=search 时可选，默认 8）。" },
-        maxChars: { type: "number", description: "通读字符上限（op=read 时可选，默认 24000）。" },
-        sourceGroup: { type: "string", description: "按知识源 ID 过滤（op=search 时可选）。" },
+        query: { type: "string", description: "检索关键词（op=search 或 tree 筛选时使用）。" },
+        queries: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选：并联多组同义/概念扩词（op=search 时一次召回多路结果）。",
+        },
+        domain: { type: "string", description: "可选：按域过滤（如 chemistry / exoskeleton）。" },
+        includeArchive: { type: "boolean", description: "可选：是否纳入 archive/ 历史归档通道，默认 false。" },
+        includeTape: { type: "boolean", description: "可选：是否联合检索 tape/ 原始事实流，默认 true。" },
+        envFingerprint: { type: "string", description: "可选：当前环境指纹（op=search 用于剧本硬失效降权；op=propose 用于记录适用环境）。" },
+        mountId: { type: "string", description: "可选：旧资料库挂载 ID（如 builtin.memory，仅在兼容外部资料库或旧中枢降级时使用）。" },
+        path: { type: "string", description: "文档相对路径或带行号定位符（如 cortex/domains/exoskeleton.md 或 tape/blobs/xxx.txt）。" },
+        lineStart: { type: "number", description: "起始行号（op=read 时可选，默认 1）。" },
+        lineEnd: { type: "number", description: "结束行号（op=read 时可选，默认最多读 120 行）。" },
+        content: { type: "string", description: "要保存或追加的正文（op=propose / save 时使用）。" },
+        mode: {
+          type: "string",
+          enum: ["upsert", "append", "patch", "archive"],
+          description: "演进模式（op=propose 时可选，默认 upsert；patch 需配合 oldText/newText）。",
+        },
+        oldText: { type: "string", description: "局部替换原文片段（op=propose 且 mode=patch 时必填）。" },
+        newText: { type: "string", description: "局部替换新片段（op=propose 且 mode=patch 时使用）。" },
+        reason: { type: "string", description: "演进或标过时原因说明（op=propose / mark_stale）。" },
+        supersededBy: { type: "string", description: "取代的新文档路径（op=mark_stale 时可选）。" },
+        actor: { type: "string", description: "操作主体标识（如 agent / human，canon/ 仅允许 human 显式确认覆写）。" },
+        confirmed: { type: "boolean", description: "是否经人类显式确认（canon/ 写入门控）。" },
+        topic: { type: "string", description: "写入经验日志或事件流的主题（op=save 且未指定 path 时使用）。" },
+        summary: { type: "string", description: "写入经验日志或事件流的内容（op=save 且未指定 path 时使用）。" },
+        tags: { type: "array", items: { type: "string" }, description: "可选标签数组。" },
+        scope: { type: "string", enum: ["longterm", "transient"], description: "可选：旧版日志范围。" },
+        topK: { type: "number", description: "最多返回条数（op=search 时可选，默认 10）。" },
+        maxChars: { type: "number", description: "精读字符上限（op=read 时可选，默认 8000）。" },
+        sourceGroup: { type: "string", description: "按旧知识源 ID 过滤（降级 wb_vault 时使用）。" },
         workspaceDir: { type: "string", description: "可选：指定工作区目录。" },
       },
       required: ["op"],
@@ -915,54 +942,211 @@ async function handleOpenExoskeleton(args = {}) {
 }
 
 async function handleExoMemory(args = {}) {
-  const op = String(args.op || "catalog").trim().toLowerCase();
+  const op = String(args.op || "tree").trim().toLowerCase();
   const wsDir = typeof args.workspaceDir === "string" ? args.workspaceDir : undefined;
+  const rawMountId = typeof args.mountId === "string" ? args.mountId.trim() : "";
+  const isExternalVaultMount = Boolean(rawMountId && rawMountId !== "builtin.memory");
+
+  if (op === "tree") {
+    const qs = new URLSearchParams();
+    if (typeof args.domain === "string" && args.domain.trim()) qs.set("domain", args.domain.trim());
+    if (typeof args.query === "string" && args.query.trim()) qs.set("query", args.query.trim());
+    if (typeof args.includeArchive === "boolean") qs.set("includeArchive", String(args.includeArchive));
+    if (typeof args.includeTape === "boolean") qs.set("includeTape", String(args.includeTape));
+    if (typeof args.topK === "number") qs.set("topK", String(args.topK));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    try {
+      const data = await daemonFetch(`/api/exoskeleton/memory/tree${suffix}`, { method: "GET", timeoutMs: 8000 });
+      const docCount = data?.stats?.cortexDocCount ?? (Array.isArray(data?.cortex) ? data.cortex.length : 0);
+      const tapeEvents = data?.stats?.tapeEventCount ?? 0;
+      return okResult(
+        `外置皮层目录树：现行文档 ${docCount} 篇，原始录像带事件 ${tapeEvents} 条。\n${clipText(JSON.stringify(data, null, 2), 12000)}`,
+        { ok: true, op, backend: "cortex", data },
+      );
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
+      const data = await invokeDaemonTool(
+        "wb_vault",
+        { action: "catalog", ...(rawMountId ? { mountId: rawMountId } : {}) },
+        { workspaceDir: wsDir },
+      );
+      return okResult(
+        `（旧中枢平滑降级）当前挂载了 ${data?.count ?? 0} 个本地资料库。\n${clipText(JSON.stringify(data, null, 2), 12000)}`,
+        { ok: true, op, backend: "wb_vault", data },
+      );
+    }
+  }
 
   if (op === "catalog") {
     const data = await invokeDaemonTool(
       "wb_vault",
-      { action: "catalog", ...(args.mountId ? { mountId: String(args.mountId) } : {}) },
+      { action: "catalog", ...(rawMountId ? { mountId: rawMountId } : {}) },
       { workspaceDir: wsDir },
     );
-    const text = args.mountId
-      ? `资料库 ${args.mountId} 共 ${data?.count ?? 0} 个文件。`
+    const text = rawMountId
+      ? `资料库 ${rawMountId} 共 ${data?.count ?? 0} 个文件。`
       : `当前挂载了 ${data?.count ?? 0} 个本地资料库。`;
-    return okResult(`${text}\n${clipText(JSON.stringify(data, null, 2), 12000)}`, { ok: true, op, data });
+    return okResult(`${text}\n${clipText(JSON.stringify(data, null, 2), 12000)}`, { ok: true, op, backend: "wb_vault", data });
   }
 
   if (op === "search") {
     const query = typeof args.query === "string" ? args.query.trim() : "";
-    if (!query) return errorResult("exo_memory(search) 需要提供非空的 query 检索词");
+    const queries = Array.isArray(args.queries)
+      ? args.queries.filter((q) => typeof q === "string" && q.trim()).map((q) => q.trim())
+      : [];
+    if (!query && queries.length === 0) {
+      return errorResult("exo_memory(search) 需要提供非空的 query 或 queries 检索词");
+    }
+
+    if (!args.sourceGroup && !isExternalVaultMount) {
+      try {
+        const data = await daemonFetch("/api/exoskeleton/memory/search", {
+          method: "POST",
+          timeoutMs: 10000,
+          body: {
+            ...(query ? { query } : {}),
+            ...(queries.length > 0 ? { queries } : {}),
+            ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
+            ...(typeof args.includeArchive === "boolean" ? { includeArchive: args.includeArchive } : {}),
+            ...(typeof args.includeTape === "boolean" ? { includeTape: args.includeTape } : {}),
+            ...(typeof args.topK === "number" ? { topK: args.topK } : {}),
+            ...(typeof args.envFingerprint === "string" && args.envFingerprint.trim() ? { envFingerprint: args.envFingerprint.trim() } : {}),
+          },
+        });
+        const label = query || queries.join(" / ");
+        const header = data?.abstained
+          ? `检索「${label}」无可靠命中（已诚实弃权）。`
+          : `外置皮层三轨检索「${label}」命中 ${data?.count ?? 0} 条线索卡（耗时 ${data?.elapsedMs ?? 0}ms）：`;
+        return okResult(`${header}\n${clipText(JSON.stringify(data, null, 2), 14000)}`, {
+          ok: true,
+          op,
+          backend: "cortex",
+          data,
+        });
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
+    }
+
+    const fallbackQuery = query || queries[0];
     const data = await invokeDaemonTool(
       "wb_vault",
       {
         action: "search",
-        query,
+        query: fallbackQuery,
         ...(typeof args.topK === "number" ? { topK: args.topK } : {}),
         ...(typeof args.sourceGroup === "string" && args.sourceGroup.trim() ? { sourceGroup: args.sourceGroup.trim() } : {}),
       },
       { workspaceDir: wsDir },
     );
     return okResult(
-      `检索「${query}」命中 ${data?.count ?? 0} 条结果：\n${clipText(JSON.stringify(data, null, 2), 14000)}`,
-      { ok: true, op, data },
+      `检索「${fallbackQuery}」命中 ${data?.count ?? 0} 条结果：\n${clipText(JSON.stringify(data, null, 2), 14000)}`,
+      { ok: true, op, backend: "wb_vault", data },
     );
   }
 
   if (op === "read") {
-    const mountId = typeof args.mountId === "string" && args.mountId.trim() ? args.mountId.trim() : "builtin.memory";
+    const cleanPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!isExternalVaultMount) {
+      try {
+        const data = await daemonFetch("/api/exoskeleton/memory/read", {
+          method: "POST",
+          timeoutMs: 8000,
+          body: {
+            path: cleanPath || "cortex/00_INDEX.md",
+            ...(typeof args.lineStart === "number" ? { lineStart: args.lineStart } : {}),
+            ...(typeof args.lineEnd === "number" ? { lineEnd: args.lineEnd } : {}),
+            ...(typeof args.maxChars === "number" ? { maxChars: args.maxChars } : {}),
+          },
+        });
+        const body = typeof data?.content === "string" ? data.content : JSON.stringify(data, null, 2);
+        return okResult(clipText(body, 24000), { ok: true, op, backend: "cortex", data });
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
+    }
+
+    const mountId = rawMountId || "builtin.memory";
     const data = await invokeDaemonTool(
       "wb_vault",
       {
         action: "read",
         mountId,
-        ...(typeof args.path === "string" && args.path.trim() ? { path: args.path.trim() } : {}),
+        ...(cleanPath ? { path: cleanPath } : {}),
         ...(typeof args.maxChars === "number" ? { maxChars: args.maxChars } : {}),
       },
       { workspaceDir: wsDir },
     );
     const body = typeof data?.content === "string" ? data.content : JSON.stringify(data, null, 2);
-    return okResult(clipText(body, 24000), { ok: true, op, data });
+    return okResult(clipText(body, 24000), { ok: true, op, backend: "wb_vault", data });
+  }
+
+  if (op === "propose") {
+    const cleanPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!cleanPath) return errorResult("exo_memory(propose) 需要提供目标文档路径 path");
+    try {
+      const data = await daemonFetch("/api/exoskeleton/memory/propose", {
+        method: "POST",
+        timeoutMs: 10000,
+        body: {
+          path: cleanPath,
+          ...(typeof args.content === "string" ? { content: args.content } : {}),
+          ...(typeof args.mode === "string" ? { mode: args.mode } : {}),
+          ...(typeof args.oldText === "string" ? { oldText: args.oldText } : {}),
+          ...(typeof args.newText === "string" ? { newText: args.newText } : {}),
+          ...(typeof args.domain === "string" ? { domain: args.domain } : {}),
+          ...(typeof args.envFingerprint === "string" ? { envFingerprint: args.envFingerprint } : {}),
+          ...(Array.isArray(args.tags) ? { tags: args.tags } : {}),
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.supersededBy === "string" ? { supersededBy: args.supersededBy } : {}),
+          actor: typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : "antigravity",
+          ...(typeof args.confirmed === "boolean" ? { confirmed: args.confirmed } : {}),
+        },
+      });
+      const msg = data?.status === "pending_approval"
+        ? `已将对 ${cleanPath} 的修改建议提交到待人类确认队列（提案 ID：${data?.proposal?.proposalId || ""}）。`
+        : `已更新外置皮层文档：${data?.path || cleanPath}`;
+      return okResult(msg, { ok: true, op, backend: "cortex", data });
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
+      const content = typeof args.content === "string" ? args.content : (typeof args.newText === "string" ? args.newText : "");
+      if (!content.trim()) return errorResult("旧中枢降级保存文档时需要提供非空的 content");
+      const data = await invokeDaemonTool(
+        "wb_vault",
+        { action: "save_doc", ...(rawMountId ? { mountId: rawMountId } : {}), path: cleanPath, content },
+        { workspaceDir: wsDir },
+      );
+      return okResult(`（旧中枢平滑降级）已保存文档：${data?.path || cleanPath}`, { ok: true, op, backend: "wb_vault", data });
+    }
+  }
+
+  if (op === "mark_stale") {
+    const cleanPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!cleanPath) return errorResult("exo_memory(mark_stale) 需要提供待归档文档路径 path");
+    try {
+      const data = await daemonFetch("/api/exoskeleton/memory/mark-stale", {
+        method: "POST",
+        timeoutMs: 8000,
+        body: {
+          path: cleanPath,
+          ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+          ...(typeof args.supersededBy === "string" ? { supersededBy: args.supersededBy } : {}),
+          actor: typeof args.actor === "string" && args.actor.trim() ? args.actor.trim() : "human",
+          confirmed: args.confirmed === true,
+        },
+      });
+      return okResult(`已将 ${cleanPath} 显式标为过时并移入归档：${data?.archivePath || ""}`, {
+        ok: true,
+        op,
+        backend: "cortex",
+        data,
+      });
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return errorResult("当前连接的是旧版外骨骼中枢，暂未挂载外置皮层归档路由（/api/exoskeleton/memory/mark-stale）。");
+      }
+      throw err;
+    }
   }
 
   if (op === "save") {
@@ -970,22 +1154,56 @@ async function handleExoMemory(args = {}) {
     if (hasPath) {
       const content = typeof args.content === "string" ? args.content : (typeof args.summary === "string" ? args.summary : "");
       if (!content.trim()) return errorResult("exo_memory(save) 保存文档时需要提供非空的 content");
+      if (!isExternalVaultMount) {
+        try {
+          const data = await daemonFetch("/api/exoskeleton/memory/propose", {
+            method: "POST",
+            timeoutMs: 10000,
+            body: {
+              path: args.path.trim(),
+              content,
+              mode: "upsert",
+              actor: typeof args.actor === "string" ? args.actor : "antigravity",
+              ...(typeof args.domain === "string" ? { domain: args.domain } : {}),
+              ...(Array.isArray(args.tags) ? { tags: args.tags } : {}),
+            },
+          });
+          return okResult(`已保存文档：${data?.path || args.path}`, { ok: true, op, backend: "cortex", data });
+        } catch (err) {
+          if (!isNotFoundError(err)) throw err;
+        }
+      }
       const data = await invokeDaemonTool(
         "wb_vault",
         {
           action: "save_doc",
-          ...(typeof args.mountId === "string" && args.mountId.trim() ? { mountId: args.mountId.trim() } : {}),
+          ...(rawMountId ? { mountId: rawMountId } : {}),
           path: args.path.trim(),
           content,
         },
         { workspaceDir: wsDir },
       );
-      return okResult(`已保存文档：${data?.path || args.path}`, { ok: true, op, data });
+      return okResult(`已保存文档：${data?.path || args.path}`, { ok: true, op, backend: "wb_vault", data });
     }
     const topic = typeof args.topic === "string" ? args.topic.trim() : "";
     const summary = typeof args.summary === "string" ? args.summary.trim() : (typeof args.content === "string" ? args.content.trim() : "");
     if (!topic || !summary) {
       return errorResult("exo_memory(save) 需要提供 path + content（保存文档）或 topic + summary（记录经验日志）");
+    }
+    try {
+      const data = await daemonFetch("/api/exoskeleton/tape/append", {
+        method: "POST",
+        timeoutMs: 8000,
+        body: {
+          source: "antigravity",
+          domain: typeof args.domain === "string" && args.domain.trim() ? args.domain.trim() : "general",
+          sessionId: topic,
+          text: `${topic}：${summary}`,
+        },
+      });
+      return okResult(`已追加外置皮层事件流：${topic}`, { ok: true, op, backend: "cortex", data });
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
     }
     const data = await invokeDaemonTool(
       "wb_vault",
@@ -998,7 +1216,7 @@ async function handleExoMemory(args = {}) {
       },
       { workspaceDir: wsDir },
     );
-    return okResult(`已写入资料库日志：${topic}`, { ok: true, op, data });
+    return okResult(`已写入资料库日志：${topic}`, { ok: true, op, backend: "wb_vault", data });
   }
 
   return errorResult(`未知的 exo_memory 操作类型：${op}`);

@@ -1,0 +1,11 @@
+/**
+ * Public entry point for the local Exocortex & three-track vectorless retrieval spine.
+ */
+export { createExocortex } from "./store.mjs";
+export { createSearchSpine } from "./search-spine.mjs";
+export { tokenizeForIndex, buildFtsQuery, extractQueryTerms } from "./tokenizer.mjs";
+export { buildTreeIndex, loadTreeIndex, queryTreeIndex } from "./tree-index.mjs";
+export { loadSparseGraph, matchSeedConcepts, runSparsePpr } from "./graph-ppr.mjs";
+export { externalizeLargeOutput, maskOldToolOutputs, buildPrefixSafeEnvelope } from "./context-hygiene.mjs";
+export { getSyncStatus, configureSync, runSync, restoreFromSync } from "./sync.mjs";
+export { parseFrontmatter, serializeFrontmatter, chunkMarkdownDocument, extractConcepts } from "./chunker.mjs";

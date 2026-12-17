@@ -43,7 +43,7 @@ function buildMockSnapshot() {
     daemon: {
       online: true,
       pid: 24680,
-      version: "0.5.0",
+      version: "0.6.0",
       uptimeSec: 1842,
       origin: "http://127.0.0.1:49152",
       apiBase: "http://127.0.0.1:49152/api/workbench-v2",
@@ -83,7 +83,7 @@ function buildMockSnapshot() {
         { deviceId: "dev-1", deviceName: "ShellMind · 随身手机", paired: true, online: true },
       ],
       pendingPairRequests: [
-        { requestId: "req-demo-1", deviceName: "备用平板 ShellMind", peerIp: "192.168.1.48" },
+        { requestId: "req-demo-1", deviceName: "备用平板 ShellMind", peerIp: "203.0.113.48" },
       ],
       summary: "ShellMind（在线）",
     },

@@ -23,7 +23,10 @@ import {
 } from "../loader/host-config.js";
 import { createWebServerHandlers } from "../loader/web-handlers.js";
 import { createWorkspacePool } from "../loader/workspace-pool.js";
+import { createExocortex } from "../cortex/store.mjs";
+import { mountCortexRoutes } from "./cortex-routes.mjs";
 import { renderStandaloneHtml } from "./standalone-ui.mjs";
+import { mountVitalsRoutes } from "./vitals-routes.mjs";
 
 const API_PREFIX = "/api/workbench-v2";
 const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
@@ -35,6 +38,8 @@ const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 export const CORE_CAPABILITIES = [
   "preview.multiType",
   "vault.threeTrack",
+  "exocortex.threeTrack",
+  "cockpit.vitals",
   "blueprint.board",
   "worktree.isolation",
   "python.runtime",
@@ -941,6 +946,22 @@ export async function startExoskeletonDaemon(options = {}) {
     }),
   );
 
+  const cortex = createExocortex({
+    homeDir: exoHome,
+    legacyMemoryDir: isIsolated ? undefined : join(homedir(), ".dsh", "memory"),
+  });
+  daemonDisposers.push(mountCortexRoutes(webServer, { cortex, ensureAuth: checkLocalDaemonAccess }));
+  daemonDisposers.push(
+    mountVitalsRoutes(webServer, {
+      startedAtMs,
+      getPort: () => actualPort,
+      getConnectedShells: () => snapshotShells().connectedShells,
+      getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+      workspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+      checkAccess: checkLocalDaemonAccess,
+    }),
+  );
+
   // Boot primary workspace kernel and attach the WebServer bridge.
   pool.primary.loader.attachWebServer(webServer);
   pool.primary.startPromise = pool.primary.loader.start();
@@ -1032,6 +1053,7 @@ export async function startExoskeletonDaemon(options = {}) {
         }
       });
       await pool.stopAll().catch(() => {});
+      try { cortex.close(); } catch { /* ignore */ }
     })();
     return closePromise;
   }
@@ -1051,6 +1073,7 @@ export async function startExoskeletonDaemon(options = {}) {
     server,
     pool,
     webServer,
+    cortex,
     getCapabilities: getCapabilitiesPayload,
     close,
   };

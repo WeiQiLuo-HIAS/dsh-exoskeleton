@@ -6,7 +6,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-const app = new App({ name: "外骨骼", version: "0.5.0" }, {});
+const app = new App({ name: "外骨骼", version: "0.6.0" }, {});
 
 const CAP_LABELS = {
   "ui.embedPane": "右侧栏内嵌",

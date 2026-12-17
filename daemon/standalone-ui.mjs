@@ -1,9 +1,13 @@
 /**
- * Standalone browser console HTML for Exoskeleton Core Daemon (`GET /`).
- * Provides a minimal DSH-compatible host shim (`sidebarRight`, `sidebarRightTabs`, `slots`,
- * `sessions`, `uiWorkspace`, `window.__ModuleLoader__`) and auto light/dark theme tokens
- * so `/api/workbench-v2/client-bundle.js` runs directly in any browser with zero CDN calls.
+ * Standalone Human Cockpit v1 HTML for Exoskeleton Core Daemon (`GET /`).
+ *
+ * Exports both `renderStandaloneHtml` (used by `daemon/server.mjs`) and
+ * `renderStandaloneConsoleHtml` (alias). Zero external CDN, zero colored emoji,
+ * 1.5px monochrome linear SVG icons, light/dark system theme sync, and on-demand
+ * Classic Workbench fallback (`sidebarRight` / `sidebarRightTabs` DSH host shim).
  */
+import { renderCockpitScript } from "./cockpit-script.mjs";
+import { renderCockpitStyles } from "./cockpit-styles.mjs";
 
 function escapeHtml(text) {
   return String(text ?? "")
@@ -23,14 +27,14 @@ function safeJsonForScript(value) {
 }
 
 /**
- * Render the standalone Exoskeleton web console page.
- * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number }} [opts]
+ * Render the standalone Exoskeleton Human Cockpit v1 console page.
+ * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number }} [meta]
  */
-export function renderStandaloneHtml(opts = {}) {
-  const version = String(opts.version || "0.5.0");
-  const apiPrefix = String(opts.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
-  const workspaceDir = String(opts.workspaceDir || "");
-  const port = Number.isInteger(opts.port) ? opts.port : 0;
+export function renderStandaloneHtml(meta = {}) {
+  const version = String(meta.version || "0.6.0");
+  const apiPrefix = String(meta.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
+  const workspaceDir = String(meta.workspaceDir || "");
+  const port = Number.isInteger(meta.port) ? meta.port : 0;
   const bootConfig = {
     version,
     apiPrefix,
@@ -39,637 +43,561 @@ export function renderStandaloneHtml(opts = {}) {
   };
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>外骨骼工作台 · 独立中枢</title>
+<title>桌面外骨骼 · 人机指挥台</title>
 <script>
 (function () {
   window.__DSH_WORKBENCH_V2_API__ = ${safeJsonForScript(apiPrefix)};
   window.__EXOSKELETON_STANDALONE__ = ${safeJsonForScript(bootConfig)};
+  var qTheme = "";
+  try { qTheme = new URLSearchParams(window.location.search || "").get("theme") || ""; } catch (e) {}
   var saved = "";
   try { saved = window.localStorage.getItem("exoskeleton.standalone.theme") || ""; } catch (e) {}
   var prefersDark = false;
   try { prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); } catch (e) {}
-  var theme = (saved === "dark" || saved === "light") ? saved : (prefersDark ? "dark" : "light");
+  var theme = (qTheme === "dark" || qTheme === "light")
+    ? qTheme
+    : ((saved === "dark" || saved === "light") ? saved : (prefersDark ? "dark" : "light"));
   document.documentElement.setAttribute("data-theme", theme);
 })();
 </script>
-<style>
-  :root {
-    --dsw-alias-bg-layer-1: #f5f7fa;
-    --dsw-alias-bg-layer-2: #ffffff;
-    --dsw-alias-bg-layer-3: #f1f4f9;
-    --dsw-alias-label-primary: #1f2329;
-    --dsw-alias-label-secondary: #646a73;
-    --dsw-alias-label-tertiary: #8f959e;
-    --dsw-alias-label-link: #3370ff;
-    --dsw-alias-border-l1: rgba(15, 23, 42, .09);
-    --dsw-alias-border-l2: rgba(15, 23, 42, .13);
-    --dsw-alias-state-success-primary: #16a34a;
-    --dsw-alias-state-warn-primary: #d97706;
-    --dsw-alias-state-idle-primary: #848587;
-    --dsw-alias-state-done-primary: #7c3aed;
-    --dsw-specific-menu: rgba(255, 255, 255, .96);
-    --dsw-radius-md: 10px;
-    --dsw-elevation-panel: 0 6px 20px rgba(15, 23, 42, .08);
-    --exo-chrome-bg: #fafbfc;
-    --exo-hover: rgba(15, 23, 42, .05);
-    --exo-pill-bg: rgba(51, 112, 255, .09);
-    --exo-pill-fg: #2563eb;
-  }
-  html[data-theme="dark"] {
-    --dsw-alias-bg-layer-1: #111318;
-    --dsw-alias-bg-layer-2: #161922;
-    --dsw-alias-bg-layer-3: #1d2230;
-    --dsw-alias-label-primary: #e8ecf4;
-    --dsw-alias-label-secondary: #98a2b3;
-    --dsw-alias-label-tertiary: #6b7280;
-    --dsw-alias-label-link: #6b9bff;
-    --dsw-alias-border-l1: rgba(255, 255, 255, .09);
-    --dsw-alias-border-l2: rgba(255, 255, 255, .14);
-    --dsw-alias-state-success-primary: #22c55e;
-    --dsw-alias-state-warn-primary: #f59e0b;
-    --dsw-alias-state-idle-primary: #94a3b8;
-    --dsw-alias-state-done-primary: #a78bfa;
-    --dsw-specific-menu: rgba(26, 30, 40, .96);
-    --dsw-elevation-panel: 0 8px 24px rgba(0, 0, 0, .42);
-    --exo-chrome-bg: #13161e;
-    --exo-hover: rgba(255, 255, 255, .07);
-    --exo-pill-bg: rgba(107, 155, 255, .16);
-    --exo-pill-fg: #93b4ff;
-  }
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    background: var(--dsw-alias-bg-layer-1);
-    color: var(--dsw-alias-label-primary);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  .exo-app {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    height: 100vh;
-    background: var(--dsw-alias-bg-layer-2);
-  }
-  .exo-topbar {
-    height: 40px;
-    flex-shrink: 0;
-    padding: 0 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    background: var(--exo-chrome-bg);
-    border-bottom: 1px solid var(--dsw-alias-border-l1);
-  }
-  .exo-brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .exo-brand-icon {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--dsw-alias-label-primary);
-    background: var(--exo-hover);
-    flex-shrink: 0;
-  }
-  .exo-brand-title {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-  }
-  .exo-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--exo-pill-fg);
-    background: var(--exo-pill-bg);
-    white-space: nowrap;
-  }
-  .exo-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: var(--dsw-alias-state-success-primary);
-  }
-  .exo-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .exo-ws {
-    max-width: 260px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11.5px;
-    color: var(--dsw-alias-label-secondary);
-    padding: 0 4px;
-  }
-  .exo-btn {
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 7px;
-    border: 1px solid var(--dsw-alias-border-l1);
-    background: transparent;
-    color: var(--dsw-alias-label-secondary);
-    font-size: 12px;
-    font-family: inherit;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    transition: background .12s, color .12s, border-color .12s;
-    white-space: nowrap;
-  }
-  .exo-btn:hover {
-    background: var(--exo-hover);
-    color: var(--dsw-alias-label-primary);
-    border-color: var(--dsw-alias-border-l2);
-  }
-  .exo-main {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    position: relative;
-    overflow: hidden;
-  }
-  #exo-input-dock-mount {
-    flex-shrink: 0;
-    width: 100%;
-  }
-  #exo-sidebar-mount {
-    flex: 1;
-    min-height: 0;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .exo-boot-state {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 24px;
-    color: var(--dsw-alias-label-secondary);
-    font-size: 13px;
-    text-align: center;
-  }
-  .exo-boot-error {
-    color: #dc2626;
-    max-width: 480px;
-    line-height: 1.6;
-  }
-  @media (max-width: 640px) {
-    .exo-ws { display: none; }
-  }
-</style>
+<style>${renderCockpitStyles()}</style>
 </head>
 <body>
-<div class="exo-app" data-exoskeleton-standalone="true">
-  <header class="exo-topbar">
-    <div class="exo-brand">
-      <span class="exo-brand-icon" aria-hidden="true">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-          <line x1="14" y1="4" x2="14" y2="20"></line>
-          <path d="M7 9.5h4M7 13.5h3"></path>
-          <circle cx="17.5" cy="10" r="1.2"></circle>
-          <path d="M16.2 14.5h2.6"></path>
-        </svg>
-      </span>
-      <span class="exo-brand-title">外骨骼工作台</span>
-      <span class="exo-pill" id="exo-shell-pill" title="已连接本机独立外骨骼中枢"><span class="exo-dot"></span><span id="exo-shell-text">独立中枢 v${escapeHtml(version)}</span></span>
+<div class="cockpit-shell" data-exoskeleton-standalone="true" data-cockpit-version="v1">
+  <div class="drawer-scrim" id="drawerScrim"></div>
+
+  <!-- 1. Left narrow sidebar (240px, collapsible) -->
+  <aside class="sidebar" id="sidebar" aria-label="导航与记忆侧栏">
+    <div class="sidebar-top">
+      <div class="sidebar-brand-row">
+        <button type="button" class="btn-new-topic" id="btnNewTopic">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新话题</span>
+        </button>
+        <button type="button" class="icon-btn" id="collapseSidebarBtn" title="收起侧栏">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
+      <label class="search-box">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="text" id="sideSearch" placeholder="搜聊过的事与记忆" autocomplete="off" />
+      </label>
     </div>
-    <div class="exo-actions">
-      <span class="exo-ws" id="exo-ws-label" title="${escapeHtml(workspaceDir)}">${escapeHtml(workspaceDir)}</span>
-      <button type="button" class="exo-btn" id="exo-btn-refresh" title="刷新当前状态">刷新</button>
-      <button type="button" class="exo-btn" id="exo-btn-theme" title="切换亮色 / 暗色主题">◐ 主题</button>
+
+    <div class="sidebar-scroll" id="sidebarScroll">
+      <!-- Live search results -->
+      <section class="nav-group hidden" id="searchResultGroup">
+        <div class="nav-head"><span>搜索结果</span></div>
+        <div id="searchResultList" style="display:flex;flex-direction:column;gap:6px"></div>
+      </section>
+
+      <!-- Pending approvals / inbox (auto-collapsed when 0) -->
+      <section class="nav-group hidden" id="pendingGroup">
+        <div class="nav-head">
+          <span>待你拍板 / 暂存</span>
+          <span class="nav-badge" id="pendingCount">0</span>
+        </div>
+        <div id="pendingList" style="display:flex;flex-direction:column;gap:6px"></div>
+      </section>
+
+      <!-- External cortex memory shortcuts -->
+      <section class="nav-group" id="memoryGroup">
+        <div class="nav-head">
+          <span>我记住的事</span>
+          <span class="nav-count-sub" id="sideMemCount">0 条</span>
+        </div>
+        <button type="button" class="nav-item" data-open-cabinet="habit">
+          <span class="nav-item-left">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4V4z"/></svg>
+            <span class="nav-item-title">个人习惯与偏好</span>
+          </span>
+          <span class="nav-item-meta" id="sideHabitMeta">0 条</span>
+        </button>
+        <button type="button" class="nav-item" data-open-cabinet="work">
+          <span class="nav-item-left">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <span class="nav-item-title">工作与写作规范</span>
+          </span>
+          <span class="nav-item-meta" id="sideWorkMeta">0 条</span>
+        </button>
+        <button type="button" class="nav-item" data-open-cabinet="all">
+          <span class="nav-item-left">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></svg>
+            <span class="nav-item-title">当前项目认知</span>
+          </span>
+          <span class="nav-item-meta" id="sideProjMeta">已同步</span>
+        </button>
+      </section>
+
+      <!-- Past topics -->
+      <section class="nav-group" id="historyGroup">
+        <div class="nav-head"><span>以前聊过</span></div>
+        <div id="historyTopicList"></div>
+      </section>
     </div>
+
+    <!-- Footer: plain-language members online + theme + settings -->
+    <div class="sidebar-footer">
+      <button type="button" class="members-btn" id="membersBtn" title="查看接入成员与配对">
+        <span class="status-dot" id="membersDot"></span>
+        <span class="members-text" id="membersText">本地中枢待命</span>
+      </button>
+      <button type="button" class="icon-btn" id="sidebarThemeBtn" title="切换亮色 / 暗色主题">
+        <svg class="ic ic-sm" id="sidebarThemeIcon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="settingsBtn" title="设置与进阶选项">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 2. Center main stage -->
+  <section class="center-pane" id="centerPane">
+    <header class="center-topbar">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn" id="expandSidebarBtn" style="display:none" title="展开侧栏">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <span class="topic-title" id="topTopicTitle">桌面外骨骼指挥台</span>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" class="btn-stop-top" id="topStopBtn" title="暂停当前后台任务">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span>停下</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="topMonitorBtn" title="实时状态监控">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          <span class="mini-dot" id="topMonitorDot"></span>
+        </button>
+
+        <button type="button" class="icon-btn" id="topPreviewBtn" title="成品预览画板">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+          <span class="mini-count" id="previewBadge">0</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="stage-scroll" id="stageScroll">
+      <!-- State A: Daily command & review stream -->
+      <div class="cockpit-stream active" id="cockpitStream">
+        <div class="live-bar" id="liveBar">
+          <div class="live-bar-left">
+            <span class="status-dot pulse" id="liveDot"></span>
+            <span class="live-bar-title" id="liveTitle">正在协同处理任务</span>
+          </div>
+          <div class="live-bar-actions">
+            <button type="button" class="inline-action" id="liveNudgeBtn">轻拍改方向</button>
+            <button type="button" class="inline-action danger" id="liveStopBtn">停下</button>
+          </div>
+        </div>
+
+        <div class="nudge-box" id="nudgeBox">
+          <svg class="ic ic-sm" style="color:var(--text-sub)" viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          <input type="text" id="nudgeInput" placeholder="直接说一句微调要求，不必从头重跑" />
+          <button type="button" class="btn-primary" id="applyNudgeBtn" style="height:28px;padding:0 11px;font-size:12px">顺手调整</button>
+        </div>
+
+        <div id="streamMessages" style="display:flex;flex-direction:column;gap:16px"></div>
+      </div>
+
+      <!-- State B: First-run 3-minute auto-discovery onboarding -->
+      <div class="onboarding-view" id="onboardingView">
+        <div class="onb-hero">
+          <div class="onb-mark" aria-hidden="true">
+            <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M4 15.5 9 9l4 5 3-4 4 5.5"/><circle cx="9" cy="9" r="1"/><circle cx="16" cy="10" r="1"/></svg>
+          </div>
+          <h1 class="onb-title">你好，桌面外骨骼已准备就绪</h1>
+          <p class="onb-sub" id="onbSub">我们顺手查看了这台电脑与局域网，不用填端口或配置，点一下就能连成同一套记忆与指挥面。</p>
+        </div>
+
+        <div class="discovery-card">
+          <div class="discovery-head">
+            <span class="discovery-title" id="discoveryTitle">正在自动发现本机常用入口</span>
+            <span class="pill-neutral" id="discoveryPill"><span>探测中</span></span>
+          </div>
+
+          <div class="discovery-list" id="discoveryList"></div>
+
+          <div class="deliverable-actions">
+            <button type="button" class="btn-primary" id="connectDiscoveredBtn">进入指挥面并查看连接</button>
+            <button type="button" class="btn-secondary" id="skipOnboardingBtn">先直接体验工作台</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-head" style="padding:0 2px 8px"><span>或者点下面任意一件事立刻开干</span></div>
+          <div class="starter-grid">
+            <button type="button" class="starter-card" data-starter-prompt="帮我把桌面最近一周的表格和 PDF 按项目分类整理，并写一页简明摘要">
+              <svg class="ic" style="color:var(--text-sub)" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+              <div class="starter-card-title">整理桌面零散文档</div>
+              <div class="starter-card-desc">丢进来几份文件，自动按项目归档并生成可读摘要。</div>
+            </button>
+
+            <button type="button" class="starter-card" data-starter-prompt="让手机在后台帮我查一下最近关注商品的实盘价格并汇总回来">
+              <svg class="ic" style="color:var(--text-sub)" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>
+              <div class="starter-card-title">让手机后台查软件比价</div>
+              <div class="starter-card-desc">电脑开口下令，手机安静查完把结构化结果回传。</div>
+            </button>
+
+            <button type="button" class="starter-card" data-starter-prompt="记住我的长期工作习惯：汇报直说结论与下一步，修改文件前先留快照备份">
+              <svg class="ic" style="color:var(--text-sub)" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4V4z"/></svg>
+              <div class="starter-card-title">记住我的长期习惯</div>
+              <div class="starter-card-desc">说一遍排版与做事偏好，所有接入的工具一起记住。</div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom one-second drop & paste composer -->
+    <footer class="composer-outer">
+      <div class="composer-box" id="composerBox">
+        <div class="composer-attachments" id="composerAttachments"></div>
+        <div class="composer-row">
+          <input type="file" id="hiddenFileInput" multiple style="display:none" />
+          <button type="button" class="icon-btn" id="attachFileBtn" title="添加文件或截图">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <input type="text" class="composer-input" id="desktopInput" placeholder="直接说你想办的事，或拖入图片、PDF、表格..." autocomplete="off" />
+          <button type="button" class="btn-send" id="sendBtn" title="发送">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </div>
+        <div class="composer-meta">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span>支持 Ctrl+V 直接粘贴截图或拖放文件</span>
+            <div class="swarm-pill" id="swarmPill">
+              <button type="button" class="swarm-opt active" data-swarm="single">单兵</button>
+              <button type="button" class="swarm-opt" data-swarm="multi">多兵协作</button>
+            </div>
+          </div>
+          <span>回车发送</span>
+        </div>
+      </div>
+    </footer>
+  </section>
+
+  <!-- 3. Right on-demand panel (default 0px closed, expands to 400px) -->
+  <aside class="right-panel closed" id="rightPanel" aria-label="右侧按需画板">
+    <div class="right-header">
+      <div class="right-tabs">
+        <button type="button" class="right-tab active" data-rtab="monitor">实时监控</button>
+        <button type="button" class="right-tab" data-rtab="preview">成品预览</button>
+        <button type="button" class="right-tab" data-rtab="memory">记忆柜</button>
+      </div>
+      <button type="button" class="icon-btn" id="closeRightBtn" title="关闭画板">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="right-scroll">
+      <!-- Right View 1: Real-time Status Monitor -->
+      <div class="right-view active" id="viewMonitor">
+        <div class="sm-toolbar">
+          <div class="sm-toolbar-title">
+            <span class="status-dot"></span>
+            <span>实时状态监控</span>
+          </div>
+          <button type="button" class="btn-mini" id="probeBtn">探测</button>
+        </div>
+
+        <div class="sm-card sm-hero">
+          <div class="sm-check-ring" id="smCheckRing">
+            <div class="sm-check-core" id="smCheckCore">
+              <svg class="ic ic-sm" viewBox="0 0 24 24" style="stroke-width:2.2"><path d="m5 12 4.5 4.5L19 7"/></svg>
+            </div>
+          </div>
+          <div class="sm-hero-body">
+            <div class="sm-hero-top">
+              <span class="sm-state-tag" id="smStateBadge">空闲待命</span>
+              <span class="sm-hero-right" id="smHeroRight">在线</span>
+            </div>
+            <div class="sm-hero-title" id="smHeroTitle">空闲待命 · 连接正常</div>
+            <div class="sm-hero-sub" id="smHeroSub">正在获取本地中枢实时状态…</div>
+          </div>
+        </div>
+
+        <div class="sm-card">
+          <div class="sm-chart-head">
+            <span class="sm-card-label">本地链路延迟实测</span>
+            <div class="sm-chart-metrics">
+              <span>当前 <b id="latCur">--</b></span>
+              <span>均值 <b id="latAvg">--</b></span>
+              <span>可用率 <b id="latAvail">--</b></span>
+            </div>
+          </div>
+          <div class="sm-spark-wrap">
+            <svg viewBox="0 0 340 46" preserveAspectRatio="none" id="sparkSvg" aria-label="延迟趋势折线图">
+              <defs>
+                <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#22A06B" stop-opacity="0.22" />
+                  <stop offset="100%" stop-color="#22A06B" stop-opacity="0.0" />
+                </linearGradient>
+              </defs>
+              <path id="sparkArea" d="M0,26 L336,26 L336,46 L0,46 Z" fill="url(#sparkFill)" />
+              <path id="sparkLine" d="M0,26 L336,26" fill="none" stroke="var(--green-line)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />
+              <circle id="sparkEndDot" cx="336" cy="26" r="3" fill="var(--green)" />
+            </svg>
+          </div>
+          <div class="sm-chart-foot" id="probeFoot">尚未采样 · 点击右上「探测」发起真实探活</div>
+        </div>
+
+        <div class="sm-card sm-stack">
+          <div class="sm-stack-row">
+            <div>
+              <div class="sm-row-kicker">动作心跳</div>
+              <div class="sm-row-val" id="hbStep">等待首个动作</div>
+              <div class="sm-row-sub" id="hbSub">中枢空闲中，有任务动作将实时记录</div>
+            </div>
+            <span class="sm-row-right">实时</span>
+          </div>
+          <div class="sm-stack-row">
+            <div>
+              <div class="sm-row-kicker">接入成员与链路</div>
+              <div class="sm-row-val" id="smMembersVal">仅本窗口在线</div>
+              <div class="sm-row-sub" id="smMembersSub">暂未连入其他软件</div>
+            </div>
+            <span class="sm-row-right ok">连通正常</span>
+          </div>
+          <div class="sm-stack-row">
+            <div>
+              <div class="sm-row-kicker">本地中枢服务</div>
+              <div class="sm-row-val" id="smServiceVal">运行平稳</div>
+              <div class="sm-row-sub" id="smServiceSub">正在读取运行时长与内存占用…</div>
+            </div>
+            <span class="sm-row-right ok" id="smServiceRight">健康正常</span>
+          </div>
+          <div class="sm-stack-row adv-only" id="smPortAdvRow">
+            <div>
+              <div class="sm-row-kicker">本地服务端点（进阶详情）</div>
+              <div class="sm-row-val" id="smPortAdvVal">127.0.0.1:${port}</div>
+              <div class="sm-row-sub" id="smPortAdvSub">${escapeHtml(workspaceDir || "仅本机回环访问")}</div>
+            </div>
+            <span class="sm-row-right">v${escapeHtml(version)}</span>
+          </div>
+        </div>
+
+        <div class="sm-card">
+          <div class="sm-token-head">
+            <span class="sm-card-label" style="color:var(--text);font-weight:600">Token 计量统计</span>
+            <span class="sm-cache-pill muted" id="smCachePill">等待客户端上报</span>
+          </div>
+          <div class="sm-token-empty" id="smTokenEmpty">
+            当前尚未收到宿主上报的 Token 用量。连入反重力、DSH 等客户端并上报真实计量后，这里会自动呈现上下文体积与缓存命中率。
+          </div>
+          <div class="sm-token-grid" id="smTokenGrid" style="display:none">
+            <div class="sm-token-col">
+              <div class="sm-token-k">本轮上下文</div>
+              <div class="sm-token-v" id="tokCtx">--</div>
+            </div>
+            <div class="sm-token-col">
+              <div class="sm-token-k">本会话累计</div>
+              <div class="sm-token-v" id="tokSess">--</div>
+            </div>
+            <div class="sm-token-col">
+              <div class="sm-token-k">今日全部会话</div>
+              <div class="sm-token-v" id="tokToday">--</div>
+            </div>
+          </div>
+          <div class="sm-cache-bar" id="smCacheBar" style="display:none" aria-label="缓存命中分布">
+            <div class="sm-cache-seg-new" id="cacheSegNew"></div>
+            <div class="sm-cache-seg-hit" id="cacheSegHit"></div>
+          </div>
+          <div class="sm-token-foot" id="smTokenFoot" style="display:none">
+            <button type="button" id="tokenDetailToggle" style="font-size:11.5px;color:var(--text-sub);display:inline-flex;align-items:center;gap:4px">
+              <svg class="ic ic-xs" id="tokenDetArrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+              <span>明细</span>
+            </button>
+            <span id="tokCalls">0 次上报</span>
+          </div>
+          <div class="sm-token-detail" id="tokenDetail">
+            <div class="sm-detail-line"><span>命中缓存读取</span><b id="tokDetCache">--</b></div>
+            <div class="sm-detail-line"><span>新增提示输入</span><b id="tokDetNew">--</b></div>
+            <div class="sm-detail-line"><span>模型生成输出</span><b id="tokDetOut">--</b></div>
+          </div>
+        </div>
+
+        <div class="sm-card">
+          <div class="sm-ev-head">
+            <span class="sm-card-label" style="color:var(--text);font-weight:600">实时事件流</span>
+            <span style="font-size:11px;color:var(--text-muted)">精确时间戳</span>
+          </div>
+          <div class="sm-ev-list" id="eventList">
+            <div class="nav-empty-hint" style="padding:8px 0">正在同步最近事件…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right View 2: Deliverable Preview & Safe Undo -->
+      <div class="right-view" id="viewPreview">
+        <div class="preview-action-bar">
+          <div class="preview-action-btns">
+            <button type="button" class="btn-primary" id="previewApproveBtn" style="height:29px;padding:0 11px;font-size:12px">满意定稿</button>
+            <button type="button" class="btn-secondary" id="previewFeedbackBtn" style="height:29px;padding:0 10px;font-size:12px">提修改意见</button>
+            <button type="button" class="btn-ghost-danger" id="previewRevertBtn" style="height:29px;padding:0 8px;font-size:12px">撤销改动</button>
+          </div>
+          <button type="button" class="icon-btn" id="previewPopoutBtn" title="新窗口打开预览">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 4h6v6M10 14 20 4M18 13v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </button>
+        </div>
+
+        <div class="feedback-box" id="feedbackBox">
+          <textarea id="feedbackInput" placeholder="写下你想改的地方，发给助理继续微调"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:6px">
+            <button type="button" class="btn-mini" id="cancelFeedbackBtn">取消</button>
+            <button type="button" class="btn-primary" id="submitFeedbackBtn" style="height:26px;padding:0 10px;font-size:11.5px">发给助理修改</button>
+          </div>
+        </div>
+
+        <div class="preview-frame-card">
+          <div class="preview-frame-head">
+            <div>
+              <div class="preview-frame-title">同源成品预览画板</div>
+              <div class="preview-frame-sub">网页原型、图表与回传画面会实时呈现在这里</div>
+            </div>
+            <span class="pill-green" id="previewStatusPill">待定稿</span>
+          </div>
+          <iframe id="previewFrame" class="preview-iframe" title="成品实时预览"></iframe>
+          <div class="preview-fallback" id="previewFallback" style="display:none">
+            当前暂无正在展示的预览页面。有新成品生成时会自动同步到这里。
+          </div>
+        </div>
+
+        <div class="preview-note">
+          <div class="preview-note-title">一键后悔药（无损版本撤回）</div>
+          <div class="preview-note-text" id="undoNoteText">正在检查本地版本留档记录…</div>
+          <div class="undo-mini-list" id="undoListBox"></div>
+        </div>
+      </div>
+
+      <!-- Right View 3: Transparent Memory Glass Cabinet -->
+      <div class="right-view" id="viewMemory">
+        <label class="search-box" style="background:var(--bg);border-color:var(--border)">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="text" id="memSearch" placeholder="按人话搜我记住的事" autocomplete="off" />
+        </label>
+
+        <div class="mem-filter-row" id="memFilterRow">
+          <button type="button" class="filter-chip active" data-cat="all">全部</button>
+          <button type="button" class="filter-chip" data-cat="habit">个人习惯</button>
+          <button type="button" class="filter-chip" data-cat="work">工作规范</button>
+          <button type="button" class="filter-chip" data-cat="project">项目认知</button>
+          <button type="button" class="filter-chip" data-cat="obsolete">已过时</button>
+        </div>
+
+        <div id="cabinetList" style="display:flex;flex-direction:column;gap:9px"></div>
+      </div>
+    </div>
+
+    <div class="right-footer" id="rightFooter">
+      <span id="rightFooterLeft">本地中枢运行中</span>
+      <span id="syncTime">同步：--:--:--</span>
+    </div>
+  </aside>
+
+  <!-- Modal: Connected members & pairing -->
+  <div class="modal-backdrop" id="pairModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>已接入成员与设备配对</span>
+        <button type="button" class="icon-btn" data-close-modal="pairModal" title="关闭">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="pair-grid">
+          <div class="qr-mock" aria-hidden="true">
+            <svg class="ic" style="width:48px;height:48px;stroke-width:1.4" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="7" height="7" rx="1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/>
+              <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/>
+            </svg>
+          </div>
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text)">同局域网一键连入手机与桌面软件</div>
+            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5">反重力、DSH 启用官方薄壳插件后会自动连入；手机端打开 ShellMind 选择同局域网配对即可同步。</div>
+          </div>
+        </div>
+        <div class="setting-list" id="pairMembersList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings & collapsible advanced options -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>设置</span>
+        <button type="button" class="icon-btn" data-close-modal="settingsModal" title="关闭">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-list">
+          <div class="setting-item" id="modalThemeRow" style="cursor:pointer">
+            <span>外观主题（跟随系统 / 手动切换）</span>
+            <span style="font-size:12px;color:var(--text-sub)" id="modalThemeVal">亮色</span>
+          </div>
+          <div class="setting-item">
+            <span>独立外骨骼版本</span>
+            <span style="font-size:12px;color:var(--text-sub)">v${escapeHtml(version)}</span>
+          </div>
+        </div>
+
+        <button type="button" class="adv-btn" id="advAccordionBtn">
+          <span>进阶选项（端口详情、多兵开关、经典旧工作台）</span>
+          <svg class="ic ic-xs" id="advChevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="adv-panel" id="advPanel">
+          <div class="setting-list">
+            <div class="setting-item">
+              <span>监控仪显示端口与技术详情</span>
+              <span class="toggle-pill" id="advPortToggle" role="switch" aria-label="显示端口与技术详情"></span>
+            </div>
+            <div class="setting-item">
+              <span>输入区显示单兵 / 多兵切换</span>
+              <span class="toggle-pill" id="swarmToggle" role="switch" aria-label="显示单兵多兵切换"></span>
+            </div>
+            <div class="setting-item">
+              <span>经典旧工作台视图（全量工程面板）</span>
+              <button type="button" class="btn-mini" id="openClassicBtn">打开经典视图</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<!-- On-demand Classic Workbench overlay (preserves full DSH-compatible React host shim) -->
+<div class="classic-shell" id="classicShell" aria-label="经典旧工作台视图">
+  <header class="classic-bar">
+    <span style="font-size:13px;font-weight:600">外骨骼工作台 · 经典工程视图</span>
+    <button type="button" class="btn-mini" id="backToCockpitBtn">返回极简指挥台</button>
   </header>
-  <main class="exo-main">
+  <main class="classic-main">
     <div id="exo-input-dock-mount" data-slot="conversation.input.dock"></div>
     <div id="exo-sidebar-mount" data-slot="sidebar.right.pane.tab" data-rightbar-col="true" data-expanded="true">
-      <div class="exo-boot-state" id="exo-boot-state">正在连接外骨骼独立中枢…</div>
+      <div class="exo-boot-state" id="exo-boot-state">正在按需加载经典外骨骼工作台…</div>
     </div>
   </main>
 </div>
 <div id="exo-overlay-mount" data-slot="shell.overlay"></div>
 
-<script>
-(function () {
-  "use strict";
-  var API = window.__DSH_WORKBENCH_V2_API__ || "/api/workbench-v2";
-  var THEME_KEY = "exoskeleton.standalone.theme";
-  var loadedMod = null;
-
-  function loadScript(src) {
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement("script");
-      s.src = src;
-      s.async = false;
-      s.onload = function () { resolve(src); };
-      s.onerror = function () { reject(new Error("加载脚本失败: " + src)); };
-      document.head.appendChild(s);
-    });
-  }
-
-  function mountReactEl(container, element, existingRoot) {
-    if (!container || !window.ReactDOM) return null;
-    if (typeof window.ReactDOM.createRoot === "function") {
-      var root = existingRoot || window.ReactDOM.createRoot(container);
-      root.render(element);
-      return root;
-    }
-    window.ReactDOM.render(element, container);
-    return {
-      render: function (el) { window.ReactDOM.render(el, container); },
-      unmount: function () {
-        if (typeof window.ReactDOM.unmountComponentAtNode === "function") {
-          window.ReactDOM.unmountComponentAtNode(container);
-        }
-      }
-    };
-  }
-
-  function createStandaloneHost() {
-    var currentSessionId = "standalone";
-    var sessionSubs = [];
-    var mountedSubs = [];
-    var openTabsSubs = [];
-    var registeredTabs = [];
-    var slotEntries = {};
-    var openTabs = [];
-    var expanded = true;
-    var activeKind = null;
-    var paneRoot = null;
-    var paneMountedKind = "";
-    var dockRoot = null;
-    var overlayRoot = null;
-
-    function emit(list, arg) {
-      list.slice().forEach(function (fn) {
-        try { fn(arg); } catch (e) {}
-      });
-    }
-
-    function findTabSpec(kindOrId) {
-      for (var i = 0; i < registeredTabs.length; i += 1) {
-        var t = registeredTabs[i];
-        if (t && (t.kind === kindOrId || t.id === kindOrId)) return t;
-      }
-      return null;
-    }
-
-    function findSlotComponent(slotName, tabSpec) {
-      var list = slotEntries[slotName] || [];
-      if (tabSpec) {
-        for (var i = 0; i < list.length; i += 1) {
-          var m = list[i] && list[i].meta ? list[i].meta : {};
-          if (m.key === tabSpec.id || m.id === tabSpec.id || m.kind === tabSpec.kind) return list[i].comp;
-        }
-      }
-      return list.length ? list[0].comp : null;
-    }
-
-    function renderPane() {
-      var mountEl = document.getElementById("exo-sidebar-mount");
-      if (!mountEl || !window.React || !window.ReactDOM) return;
-      var target = null;
-      for (var i = 0; i < openTabs.length; i += 1) {
-        if (openTabs[i].kind === activeKind) { target = openTabs[i]; break; }
-      }
-      if (!target && openTabs.length > 0) target = openTabs[0];
-      if (!target && registeredTabs.length > 0) {
-        target = { id: registeredTabs[0].id, kind: registeredTabs[0].kind, spec: registeredTabs[0] };
-        openTabs.push(target);
-        activeKind = target.kind;
-      }
-      if (!target) return;
-      var Comp = findSlotComponent("sidebar.right.pane.tab", target.spec);
-      if (!Comp) return;
-      if (!paneRoot || paneMountedKind !== target.kind) {
-        paneRoot = mountReactEl(mountEl, window.React.createElement(Comp, { sessionId: currentSessionId, tab: target }), paneRoot);
-        paneMountedKind = target.kind;
-      }
-    }
-
-    function renderDock() {
-      var dockEl = document.getElementById("exo-input-dock-mount");
-      var Comp = findSlotComponent("conversation.input.dock");
-      if (!dockEl || !Comp || !window.React || !window.ReactDOM) return;
-      dockRoot = mountReactEl(dockEl, window.React.createElement(Comp, { sessionId: currentSessionId }), dockRoot);
-    }
-
-    function renderOverlay() {
-      var overlayEl = document.getElementById("exo-overlay-mount");
-      var Comp = findSlotComponent("shell.overlay");
-      if (!overlayEl || !Comp || !window.React || !window.ReactDOM) return;
-      overlayRoot = mountReactEl(overlayEl, window.React.createElement(Comp), overlayRoot);
-    }
-
-    var sidebarRightTabs = {
-      register: function (spec) {
-        if (!spec || !spec.id) return function () {};
-        registeredTabs = registeredTabs.filter(function (x) { return x.id !== spec.id; });
-        registeredTabs.push(spec);
-        renderPane();
-        return function () {
-          registeredTabs = registeredTabs.filter(function (x) { return x.id !== spec.id; });
-        };
-      }
-    };
-
-    var sidebarRight = {
-      mounted: {
-        getSnapshot: function () { return currentSessionId; },
-        subscribe: function (fn) {
-          if (typeof fn !== "function") return function () {};
-          mountedSubs.push(fn);
-          return function () { mountedSubs = mountedSubs.filter(function (x) { return x !== fn; }); };
-        }
-      },
-      openTabs: {
-        getSnapshot: function () { return openTabs.slice(); },
-        subscribe: function (fn) {
-          if (typeof fn !== "function") return function () {};
-          openTabsSubs.push(fn);
-          return function () { openTabsSubs = openTabsSubs.filter(function (x) { return x !== fn; }); };
-        }
-      },
-      isExpanded: function () { return !!expanded; },
-      active: function () {
-        if (!expanded || !activeKind) return null;
-        for (var i = 0; i < openTabs.length; i += 1) {
-          if (openTabs[i].kind === activeKind) {
-            return { id: openTabs[i].id, kind: openTabs[i].kind };
-          }
-        }
-        return null;
-      },
-      openTabIn: function (sessionId, kindOrId) {
-        if (sessionId && typeof sessionId === "string" && sessionId.trim()) currentSessionId = sessionId.trim();
-        var spec = findTabSpec(kindOrId);
-        if (!spec) return false;
-        if (!openTabs.some(function (t) { return t.kind === spec.kind; })) {
-          openTabs.push({ id: spec.id, kind: spec.kind, spec: spec });
-        }
-        expanded = true;
-        activeKind = spec.kind;
-        renderPane();
-        emit(mountedSubs, currentSessionId);
-        emit(openTabsSubs, openTabs.slice());
-        return true;
-      },
-      openTab: function (kindOrId) { return sidebarRight.openTabIn(currentSessionId, kindOrId); },
-      toggleExpanded: function () {
-        expanded = true;
-        renderPane();
-        return expanded;
-      },
-      setExpanded: function (flag) {
-        expanded = !!flag;
-        renderPane();
-        return expanded;
-      }
-    };
-
-    var slots = {
-      register: function (meta, comp) {
-        var name = meta && meta.name ? String(meta.name) : "";
-        if (!name || !comp) return function () {};
-        slotEntries[name] = (slotEntries[name] || []).filter(function (x) {
-          return !(meta.id && x.meta && x.meta.id === meta.id) && !(meta.key && x.meta && x.meta.key === meta.key);
-        });
-        slotEntries[name].push({ meta: meta, comp: comp });
-        if (name === "sidebar.right.pane.tab") renderPane();
-        if (name === "conversation.input.dock") renderDock();
-        if (name === "shell.overlay") renderOverlay();
-        return function () {
-          slotEntries[name] = (slotEntries[name] || []).filter(function (x) { return x.comp !== comp; });
-        };
-      },
-      inject: function (_slotName, fnOrComp) {
-        return typeof fnOrComp === "function" ? fnOrComp() : function () {};
-      }
-    };
-
-    var sessionsSvc = {
-      get activeSessionId() { return currentSessionId; },
-      list: {
-        getSnapshot: function () {
-          var byId = {};
-          byId[currentSessionId] = { id: currentSessionId, retainedBy: { mainView: 1 } };
-          return { activeSessionId: currentSessionId, byId: byId };
-        },
-        subscribe: function (fn) {
-          if (typeof fn !== "function") return function () {};
-          sessionSubs.push(fn);
-          return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
-        }
-      },
-      subscribe: function (fn) {
-        if (typeof fn !== "function") return function () {};
-        sessionSubs.push(fn);
-        return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
-      },
-      openSession: function (sid) {
-        if (!sid) return false;
-        currentSessionId = String(sid).trim();
-        emit(sessionSubs, { activeSessionId: currentSessionId, sessionId: currentSessionId });
-        return true;
-      }
-    };
-
-    var uiWorkspaceSvc = {
-      get activeSessionId() { return currentSessionId; },
-      navigation: {
-        getSnapshot: function () { return { sessionId: currentSessionId, activeSessionId: currentSessionId }; },
-        subscribe: function (fn) {
-          if (typeof fn !== "function") return function () {};
-          sessionSubs.push(fn);
-          return function () { sessionSubs = sessionSubs.filter(function (x) { return x !== fn; }); };
-        }
-      },
-      openSession: function (sid) { return sessionsSvc.openSession(sid); }
-    };
-
-    function hostGet(name) {
-      if (name === "slots") return slots;
-      if (name === "sidebarRight") return sidebarRight;
-      if (name === "sidebarRightTabs") return sidebarRightTabs;
-      if (name === "sessions") return sessionsSvc;
-      if (name === "uiWorkspace") return uiWorkspaceSvc;
-      return null;
-    }
-
-    var ctx = {
-      slots: slots,
-      sidebarRight: sidebarRight,
-      sidebarRightTabs: sidebarRightTabs,
-      get: hostGet,
-      inject: function (_deps, fn) {
-        if (typeof fn !== "function") return;
-        return fn({
-          slots: slots,
-          sidebarRight: sidebarRight,
-          sidebarRightTabs: sidebarRightTabs,
-          get: hostGet,
-          effect: function () {}
-        });
-      }
-    };
-
-    return {
-      ctx: ctx,
-      sidebarRight: sidebarRight,
-      sidebarRightTabs: sidebarRightTabs,
-      renderAll: function () { renderOverlay(); renderDock(); renderPane(); }
-    };
-  }
-
-  function refreshCapabilitiesBadge() {
-    var el = document.getElementById("exo-shell-text");
-    if (!el || typeof fetch !== "function") return;
-    fetch(API + "/capabilities", { cache: "no-store", headers: { "x-workbench-client": "1" } })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        if (!data || !Array.isArray(data.connectedShells)) return;
-        if (data.connectedShells.length === 0) {
-          el.textContent = "独立中枢 v" + ((window.__EXOSKELETON_STANDALONE__ && window.__EXOSKELETON_STANDALONE__.version) || "");
-          return;
-        }
-        var names = data.connectedShells.map(function (s) { return s.hostName || s.hostId; });
-        el.textContent = "已连宿主: " + names.join(" · ");
-      })
-      .catch(function () {});
-  }
-
-  var host = createStandaloneHost();
-  window.__EXOSKELETON_HOST__ = host;
-  window.__ModuleLoader__ = {
-    load: function (reg) { window.__EXOSKELETON_MOD_REG__ = reg; }
-  };
-
-  var themeBtn = document.getElementById("exo-btn-theme");
-  if (themeBtn) {
-    themeBtn.addEventListener("click", function () {
-      var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-      var next = cur === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
-      try { window.localStorage.setItem(THEME_KEY, next); } catch (e) {}
-    });
-  }
-  try {
-    var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
-    if (mq && typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", function (ev) {
-        var saved = "";
-        try { saved = window.localStorage.getItem(THEME_KEY) || ""; } catch (e) {}
-        if (saved !== "dark" && saved !== "light") {
-          document.documentElement.setAttribute("data-theme", ev.matches ? "dark" : "light");
-        }
-      });
-    }
-  } catch (e) {}
-
-  var refreshBtn = document.getElementById("exo-btn-refresh");
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", function () {
-      refreshCapabilitiesBadge();
-      if (loadedMod && loadedMod.__internals && typeof loadedMod.__internals.loadState === "function") {
-        loadedMod.__internals.loadState();
-      }
-    });
-  }
-
-  var CLIENT_BUNDLE_URL = ${safeJsonForScript(`${apiPrefix}/client-bundle.js`)};
-  loadScript("/vendor/react.production.min.js")
-    .then(function () { return loadScript("/vendor/react-dom.production.min.js"); })
-    .then(function () { return loadScript(CLIENT_BUNDLE_URL); })
-    .then(function () {
-      var reg = window.__EXOSKELETON_MOD_REG__;
-      if (!reg || typeof reg.factory !== "function") {
-        throw new Error("未找到有效的前端插件入口 (client-bundle.js)");
-      }
-      var mod = reg.factory(function (id) {
-        if (id === "react") return window.React;
-        if (id === "react-dom") return window.ReactDOM;
-        return null;
-      });
-      loadedMod = mod;
-      window.__EXOSKELETON_MOD__ = mod;
-      mod.apply(host.ctx);
-      host.sidebarRight.openTabIn("standalone", "dsh-workbench-v2");
-      host.renderAll();
-      if (mod.__internals && typeof mod.__internals.loadState === "function") {
-        mod.__internals.loadState();
-      }
-      if (mod.__internals && mod.__internals.store && typeof mod.__internals.store.subscribe === "function") {
-        mod.__internals.store.subscribe(function (st) {
-          var wsEl = document.getElementById("exo-ws-label");
-          if (wsEl && st && st.workspaceDir) {
-            wsEl.textContent = st.workspaceDir;
-            wsEl.title = st.workspaceDir;
-          }
-        });
-      }
-      refreshCapabilitiesBadge();
-      if (typeof EventSource === "function") {
-        try {
-          var shellEvents = new EventSource(API + "/events");
-          shellEvents.addEventListener("shell.updated", function () { refreshCapabilitiesBadge(); });
-          window.addEventListener("beforeunload", function () {
-            try { shellEvents.close(); } catch (e) {}
-          });
-        } catch (e) {}
-      }
-    })
-    .catch(function (err) {
-      var box = document.getElementById("exo-boot-state");
-      if (box) {
-        box.innerHTML = "";
-        var msg = document.createElement("div");
-        msg.className = "exo-boot-error";
-        msg.textContent = "外骨骼独立控制台启动失败：" + String((err && err.message) || err);
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "exo-btn";
-        btn.textContent = "重新加载";
-        btn.addEventListener("click", function () { window.location.reload(); });
-        box.appendChild(msg);
-        box.appendChild(btn);
-      }
-    });
-})();
-</script>
+<script>${renderCockpitScript(bootConfig)}</script>
 </body>
 </html>
 `;
 }
+
+/** Alias kept for callers importing `renderStandaloneConsoleHtml`. */
+export const renderStandaloneConsoleHtml = renderStandaloneHtml;

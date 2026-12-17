@@ -43,7 +43,7 @@
 {
   "ok": true,
   "pid": 12345,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "origin": "http://127.0.0.1:43120",
   "apiBase": "http://127.0.0.1:43120/api/workbench-v2",
   "uiUrl": "http://127.0.0.1:43120/",
