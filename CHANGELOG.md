@@ -4,6 +4,23 @@
 
 ---
 
+## v0.5.0（2026-12-17）
+
+> 升级提示：本次更新新增独立单实例本地外骨骼中枢、官方 Antigravity（反重力）原生插件薄壳、DSH 协同薄壳与跨宿主活体自适配教具，并轻度改动了 `loader/index.js`（默认非侵入探测本机中枢）。正在使用 DSH 的朋友升级后建议在 DSH 空闲时重启一次使其生效；已安装反重力插件的朋友可同步覆盖插件目录。
+
+- **独立单实例本地外骨骼中枢（`daemon/server.mjs` + `daemon/ensure-daemon.mjs` + `daemon/standalone-ui.mjs` + `docs/demo/vendor/`）**：
+  - 将外骨骼核心能力抽离为可独立运行的纯 Node 单实例回环服务（支持 `npm run daemon` 启动或由薄壳按原子锁静默拉起），将运行状态原子写入 `~/.exoskeleton/runtime.json`，提供健康检查、宿主薄壳注册与能力聚合、SSE 事件流和 `/adapter-spec` 实时契约接口。
+  - 内置离线零 CDN 浏览器台面与本地 React 静态资源，不依赖外网和特定 AI 软件即可直接打开完整预览台、资料库与手机联动界面。
+- **官方 Antigravity（反重力）原生插件薄壳（`shells/antigravity/`）**：
+  - 提供符合 Antigravity Plugin 与 MCP Apps 规范的零依赖原生插件薄壳（`plugin.json`、`mcp_config.json`、`server/mcp-server.mjs`、`ui/app.html`、`skills/exoskeleton/SKILL.md` 及隔离集成测试）。
+  - 在反重力右侧边栏与全局视图中实时展示中枢在线状态、手机 ShellMind 连接、本地三轨资料库、预览成品与已挂零件，无需绕道打开 DSH 即可直连本机外骨骼中枢与手机。
+- **DSH L1 原生协同薄壳（`shells/dsh/index.mjs` + `loader/index.js`）**：
+  - DSH 插件在完整保留原有原生右侧栏、输入框轻提示条和 `wb doctor` 全绿体验的前提下，挂载时自动非侵入探活本机独立中枢并登记 6 项 DSH 特权能力，切换工作区自动同步、停用退出干净注销；本机未启动独立中枢时静默降级、零报错零阻塞。
+- **跨 AI 软件活体自适配教具（`shells/ADAPTER_KIT.md`）**：
+  - 新增面向普通用户与任意 AI 软件的自适配说明书，写明 L1 满血原生壳 / L2 标准 MCP 壳 / L3 纯 CLI 兜底三级边界与能力自报协议；把这一页直接发给其他桌面 AI 软件，即可让它按步接通同一套本机中枢与手机。
+
+---
+
 ## v0.4.5（2026-12-16）
 
 > 升级提示：本次更新仅涉及前端原生侧栏视觉重塑、输入框提示条关闭机制与在线交互演示页（`parts/virtual-cursors/`、`client/index.js`、`docs/demo/index.html`），本地热刷新（`node scripts/wb.mjs reload --hot`）即可生效，无需重启 DSH。

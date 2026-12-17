@@ -25,6 +25,7 @@ import {
 import { recoverRestartHandoff } from "./restart-handoff.js";
 import { createWebServerHandlers } from "./web-handlers.js";
 import { createWorkspacePool, normalizeWorkspaceKey, resolveMainWorkspace } from "./workspace-pool.js";
+import { createDshShellBridge } from "../shells/dsh/index.mjs";
 
 export { createBootloader };
 export const name = "dsh-exoskeleton";
@@ -72,6 +73,27 @@ export function apply(ctx, config = {}) {
   if (!globalThis[STABLE_LLM_KEY]) globalThis[STABLE_LLM_KEY] = new Map();
   if (!globalThis[STABLE_TOOLS_KEY]) globalThis[STABLE_TOOLS_KEY] = new Map();
 
+  const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
+  const hasExplicitExoTarget = Boolean(
+    (typeof config.exoskeletonRuntimeFile === "string" && config.exoskeletonRuntimeFile.trim()) ||
+    (typeof config.exoskeletonHomeDir === "string" && config.exoskeletonHomeDir.trim()),
+  );
+  const enableExoskeletonBridge =
+    config.exoskeletonBridge === false || process.env.EXOSKELETON_DISABLE_BRIDGE === "1"
+      ? false
+      : config.exoskeletonBridge === true || hasExplicitExoTarget || !isTestEnv;
+
+  const shellBridge = enableExoskeletonBridge
+    ? createDshShellBridge({
+        workspaceDir: initialWorkspaceDir,
+        getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+        getCallbackUrl: () => lastKnownApiBase || "",
+        runtimeFilePath: typeof config.exoskeletonRuntimeFile === "string" ? config.exoskeletonRuntimeFile : undefined,
+        homeDir: typeof config.exoskeletonHomeDir === "string" ? config.exoskeletonHomeDir : undefined,
+        autoStartDaemon: typeof config.exoskeletonDaemon === "boolean" ? config.exoskeletonDaemon : undefined,
+      })
+    : null;
+
   const hostBridge = createHostBridge({
     ctx,
     defineToolFn,
@@ -105,6 +127,7 @@ export function apply(ctx, config = {}) {
         if (apiBase !== lastKnownApiBase) {
           lastKnownApiBase = apiBase;
           syncRuntimeEndpoint();
+          if (shellBridge) void shellBridge.sync({ callbackUrl: apiBase }).catch(() => {});
         }
         return apiBase;
       }
@@ -495,6 +518,7 @@ export function apply(ctx, config = {}) {
     primaryReady = true;
     recoverHandoffIfAny();
   });
+  if (shellBridge) void shellBridge.start().catch(() => {});
 
   const hasWorkbenchDir = (dir) => {
     if (typeof dir !== "string" || !dir.trim()) return false;
@@ -536,6 +560,7 @@ export function apply(ctx, config = {}) {
       if (mainWs && !config.workspaceDir && isWbDir && (!boundCurrent || sameAsCurrent)) {
         pool.setActiveWorkspaceDir(mainWs);
         syncRuntimeEndpoint();
+        if (shellBridge) void shellBridge.updateWorkspace(mainWs).catch(() => {});
       }
       const tracksWorkbench = isWbDir || sameAsCurrent || (!mainWs && !boundCurrent);
       if (typeof sid === "string" && sid.trim() && tracksWorkbench) {
@@ -834,6 +859,7 @@ export function apply(ctx, config = {}) {
 
     ctx.on("dispose", () => {
       disposeJobsEvents();
+      if (shellBridge) void shellBridge.dispose().catch(() => {});
       removeRuntimeEndpoint(endpointPath, process.pid);
       hostBridge.disposeHostLlmAdapters();
       const toolStore = globalThis[STABLE_TOOLS_KEY];
@@ -847,6 +873,7 @@ export function apply(ctx, config = {}) {
     });
   }
   process.once("beforeExit", () => {
+    if (shellBridge) void shellBridge.dispose().catch(() => {});
     removeRuntimeEndpoint(endpointPath, process.pid);
     hostBridge.disposeHostLlmAdapters();
     void pool.stopAll();

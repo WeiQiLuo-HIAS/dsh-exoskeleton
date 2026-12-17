@@ -1,8 +1,8 @@
 {
   "name": "dsh-exoskeleton",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "type": "module",
-  "description": "面向中文开源社区的 DSH 外骨骼工作台（dsh-exoskeleton：小模型的支撑骨架，大模型的外挂工具箱；DSH 原生底板 + 16 个零耦合零件 + 跨端大脑触手 + 手机遥控网关 + 单文件热收录 + 免海外 API 外部 CLI 路由 + 原生设置页人类开关）。",
+  "description": "面向中文开源社区的外骨骼工作台（dsh-exoskeleton）：单实例独立本地外骨骼中枢 + DSH 原生协同薄壳 + Antigravity（反重力）官方插件薄壳 + 16 个零耦合零件 + 手机遥控伴侣 + 活体自适配教具，让多款桌面 AI 软件共用同一套记忆、资料库、预览台与手机手脚。",
   "icon": "./assets/icon.svg",
   "homepage": "https://weiqiluo-hias.github.io/dsh-exoskeleton/",
   "bugs": {
@@ -39,6 +39,8 @@
   },
   "files": [
     "assets",
+    "daemon",
+    "shells",
     "locale",
     "loader",
     "core",
@@ -69,6 +71,7 @@
     "check:parts": "node scripts/check-parts.mjs",
     "test": "vitest run",
     "build": "node scripts/build.mjs",
+    "daemon": "node daemon/server.mjs",
     "doctor": "node scripts/wb.mjs doctor",
     "curate": "node scripts/curate-showcase.mjs",
     "verify": "npm run typecheck && npm run check:parts && npm run test && npm run build"

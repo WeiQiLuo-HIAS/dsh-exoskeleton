@@ -1,0 +1,390 @@
+/**
+ * Single-instance discovery & lazy launcher for the standalone Exoskeleton Core Daemon.
+ *
+ * Pure Node ESM with zero external dependencies — designed to be imported directly by
+ * DSH shell, Antigravity shell, and any third-party Harness shell.
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DEFAULT_HEALTH_TIMEOUT_MS = 350;
+const DEFAULT_START_TIMEOUT_MS = 4000;
+const DEFAULT_POLL_INTERVAL_MS = 120;
+const DEFAULT_STALE_LOCK_MS = 5000;
+const DEFAULT_SERVER_SCRIPT = fileURLToPath(new URL("./server.mjs", import.meta.url));
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
+export function resolveExoskeletonHome(explicitHome, env = process.env) {
+  if (typeof explicitHome === "string" && explicitHome.trim()) return resolve(explicitHome.trim());
+  const fromEnv = env?.EXOSKELETON_HOME?.trim();
+  if (fromEnv) return resolve(fromEnv);
+  return join(homedir(), ".exoskeleton");
+}
+
+export function resolveRuntimeFilePath(options = {}) {
+  if (typeof options === "string" && options.trim()) return resolve(options.trim());
+  if (typeof options?.runtimeFilePath === "string" && options.runtimeFilePath.trim()) {
+    return resolve(options.runtimeFilePath.trim());
+  }
+  return join(resolveExoskeletonHome(options?.homeDir), "runtime.json");
+}
+
+export function resolveLockFilePath(options = {}) {
+  if (typeof options?.lockFilePath === "string" && options.lockFilePath.trim()) {
+    return resolve(options.lockFilePath.trim());
+  }
+  return join(dirname(resolveRuntimeFilePath(options)), "daemon.lock");
+}
+
+/**
+ * Read `~/.exoskeleton/runtime.json` (or an isolated runtime file path).
+ * Returns `null` if missing, unreadable, or malformed.
+ */
+export function readRuntimeInfo(options = {}) {
+  const filePath = resolveRuntimeFilePath(options);
+  if (!existsSync(filePath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rawOrigin = typeof raw.origin === "string" ? raw.origin.trim().replace(/\/+$/, "") : "";
+    const rawApiBase = typeof raw.apiBase === "string" ? raw.apiBase.trim().replace(/\/+$/, "") : "";
+    let origin = rawOrigin;
+    if (!origin && rawApiBase) {
+      try { origin = new URL(rawApiBase).origin; } catch { origin = ""; }
+    }
+    if (!origin) return null;
+    const apiBase = rawApiBase || `${origin}/api/workbench-v2`;
+    const uiUrl = typeof raw.uiUrl === "string" && raw.uiUrl.trim() ? raw.uiUrl.trim() : `${origin}/`;
+    return {
+      ...raw,
+      origin,
+      apiBase,
+      uiUrl,
+      runtimeFilePath: filePath,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Probe `GET <origin>/health` within `timeoutMs` (default 350ms).
+ * Returns parsed health JSON when status === 200 and `ok === true`, otherwise `null`.
+ */
+export function probeDaemonHealth(origin, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
+  const cleanOrigin = typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
+  if (!cleanOrigin) return Promise.resolve(null);
+  let targetUrl;
+  try {
+    targetUrl = new URL(`${cleanOrigin}/health`);
+  } catch {
+    return Promise.resolve(null);
+  }
+  if (targetUrl.protocol !== "http:") return Promise.resolve(null);
+
+  const budget =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.floor(timeoutMs)
+      : DEFAULT_HEALTH_TIMEOUT_MS;
+
+  return new Promise((resolveProbe) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveProbe(value);
+    };
+
+    const req = http.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || 80,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          connection: "close",
+        },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          finish(null);
+          return;
+        }
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > 64 * 1024) {
+            req.destroy();
+            finish(null);
+          }
+        });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(body);
+            if (parsed && typeof parsed === "object" && parsed.ok === true) {
+              finish(parsed);
+              return;
+            }
+          } catch { /* invalid JSON */ }
+          finish(null);
+        });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, budget);
+    timer.unref?.();
+
+    req.on("error", () => finish(null));
+    req.end();
+  });
+}
+
+function tryAcquireLock(lockFilePath, staleLockMs) {
+  mkdirSync(dirname(lockFilePath), { recursive: true });
+  const token = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const openFlags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY;
+
+  const attempt = () => {
+    const fd = openSync(lockFilePath, openFlags, 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + "\n", "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    return token;
+  };
+
+  try {
+    return { acquired: true, token: attempt() };
+  } catch (err) {
+    if (!err || typeof err !== "object" || err.code !== "EEXIST") throw err;
+  }
+
+  // Lock exists: check whether it is stale (> staleLockMs or owned by a dead process).
+  let isStale = false;
+  try {
+    const st = statSync(lockFilePath);
+    const mtimeAge = Date.now() - st.mtimeMs;
+    if (mtimeAge >= staleLockMs) {
+      isStale = true;
+    } else {
+      try {
+        const raw = JSON.parse(readFileSync(lockFilePath, "utf8"));
+        const createdAt = typeof raw?.createdAt === "number" ? raw.createdAt : st.mtimeMs;
+        const ownerPid = typeof raw?.pid === "number" ? raw.pid : null;
+        if (Date.now() - createdAt >= staleLockMs) {
+          isStale = true;
+        } else if (ownerPid && ownerPid !== process.pid && !isPidAlive(ownerPid) && mtimeAge >= 250) {
+          isStale = true;
+        }
+      } catch {
+        if (mtimeAge >= staleLockMs) isStale = true;
+      }
+    }
+  } catch (err) {
+    if (err && typeof err === "object" && err.code === "ENOENT") {
+      isStale = true;
+    }
+  }
+
+  if (isStale) {
+    try { rmSync(lockFilePath, { force: true }); } catch { /* another waiter may have removed it */ }
+    try {
+      return { acquired: true, token: attempt() };
+    } catch (err) {
+      if (err && typeof err === "object" && err.code === "EEXIST") {
+        return { acquired: false, token: null };
+      }
+      throw err;
+    }
+  }
+
+  return { acquired: false, token: null };
+}
+
+function releaseLock(lockFilePath, token) {
+  if (!token || !existsSync(lockFilePath)) return;
+  try {
+    const raw = JSON.parse(readFileSync(lockFilePath, "utf8"));
+    if (raw && raw.token && raw.token !== token) return;
+  } catch { /* fall through to unlink */ }
+  try {
+    rmSync(lockFilePath, { force: true });
+  } catch { /* ignore */ }
+}
+
+function buildServerSpawnArgs(options, runtimeFilePath) {
+  const args = [];
+  if (typeof options.host === "string" && options.host.trim()) {
+    args.push("--host", options.host.trim());
+  }
+  if (typeof options.port === "number" && Number.isInteger(options.port) && options.port >= 0) {
+    args.push("--port", String(options.port));
+  }
+  if (typeof options.homeDir === "string" && options.homeDir.trim()) {
+    args.push("--home-dir", resolve(options.homeDir.trim()));
+  }
+  if (typeof options.workspaceDir === "string" && options.workspaceDir.trim()) {
+    args.push("--workspace-dir", resolve(options.workspaceDir.trim()));
+  }
+  args.push("--runtime-file", runtimeFilePath);
+
+  const isIsolated = Boolean(
+    (typeof options.homeDir === "string" && options.homeDir.trim()) ||
+      (typeof options.runtimeFilePath === "string" && options.runtimeFilePath.trim()),
+  );
+  if (options.legacyEndpointPath === null || options.legacyEndpointPath === false) {
+    args.push("--no-legacy-endpoint");
+  } else if (typeof options.legacyEndpointPath === "string" && options.legacyEndpointPath.trim()) {
+    args.push("--legacy-endpoint", resolve(options.legacyEndpointPath.trim()));
+  } else if (isIsolated) {
+    args.push("--no-legacy-endpoint");
+  }
+
+  if (typeof options.distDir === "string" && options.distDir.trim()) {
+    args.push("--dist-dir", resolve(options.distDir.trim()));
+  }
+  return args;
+}
+
+async function checkLiveDaemon(options, healthTimeoutMs) {
+  const info = readRuntimeInfo(options);
+  if (!info?.origin) return null;
+  const health = await probeDaemonHealth(info.origin, healthTimeoutMs);
+  if (!health || health.ok !== true) return null;
+  return {
+    ...info,
+    ...health,
+    runtimeFilePath: info.runtimeFilePath,
+  };
+}
+
+/**
+ * Ensure a single local Exoskeleton Core Daemon is running and healthy.
+ *
+ * 1. Fast path: reads `runtime.json` and probes `GET /health` within 350ms; returns `{ ...info, reused: true }`.
+ * 2. Cold path: acquires an atomic lockfile (`O_CREAT | O_EXCL` with 5s stale recovery), spawns a detached
+ *    background `daemon/server.mjs` (`windowsHide: true`, `stdio: "ignore"`, `.unref()`), and polls until ready.
+ */
+export async function ensureExoskeletonDaemon(options = {}) {
+  const runtimeFilePath = resolveRuntimeFilePath(options);
+  const lockFilePath = resolveLockFilePath({ ...options, runtimeFilePath });
+  const healthTimeoutMs =
+    typeof options.healthTimeoutMs === "number" && options.healthTimeoutMs > 0
+      ? options.healthTimeoutMs
+      : DEFAULT_HEALTH_TIMEOUT_MS;
+  const startTimeoutMs =
+    typeof options.startTimeoutMs === "number" && options.startTimeoutMs > 0
+      ? options.startTimeoutMs
+      : DEFAULT_START_TIMEOUT_MS;
+  const pollIntervalMs =
+    typeof options.pollIntervalMs === "number" && options.pollIntervalMs > 0
+      ? options.pollIntervalMs
+      : DEFAULT_POLL_INTERVAL_MS;
+  const staleLockMs =
+    typeof options.staleLockMs === "number" && options.staleLockMs > 0
+      ? options.staleLockMs
+      : DEFAULT_STALE_LOCK_MS;
+  const serverScript =
+    typeof options.serverScript === "string" && options.serverScript.trim()
+      ? resolve(options.serverScript.trim())
+      : DEFAULT_SERVER_SCRIPT;
+
+  // 1. Fast path: reuse an already-healthy daemon.
+  const existing = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+  if (existing) {
+    return { ...existing, reused: true };
+  }
+
+  // 2. Coordinate startup via atomic lockfile to prevent duplicate concurrent spawns.
+  const deadline = Date.now() + startTimeoutMs;
+
+  while (Date.now() < deadline) {
+    const lock = tryAcquireLock(lockFilePath, staleLockMs);
+
+    if (lock.acquired) {
+      try {
+        // Double-check after acquiring the lock in case another process just finished booting.
+        const raced = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+        if (raced) {
+          return { ...raced, reused: true };
+        }
+
+        const spawnArgs = [serverScript, ...buildServerSpawnArgs(options, runtimeFilePath)];
+        const child = spawn(process.execPath, spawnArgs, {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        });
+        child.unref();
+
+        while (Date.now() < deadline) {
+          await sleep(pollIntervalMs);
+          const ready = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+          if (ready) {
+            return { ...ready, reused: false };
+          }
+        }
+        throw new Error(`Timed out after ${startTimeoutMs}ms waiting for Exoskeleton daemon to become healthy`);
+      } finally {
+        releaseLock(lockFilePath, lock.token);
+      }
+    }
+
+    // Another shell holds the lock: wait for the daemon it is starting to pass health check.
+    while (Date.now() < deadline) {
+      await sleep(pollIntervalMs);
+      const ready = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+      if (ready) {
+        return { ...ready, reused: true };
+      }
+      // If the holder released the lock without leaving a live daemon, loop back and try acquiring.
+      if (!existsSync(lockFilePath)) break;
+      try {
+        const st = statSync(lockFilePath);
+        if (Date.now() - st.mtimeMs >= staleLockMs) break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  throw new Error(`Timed out after ${startTimeoutMs}ms ensuring Exoskeleton daemon (${runtimeFilePath})`);
+}

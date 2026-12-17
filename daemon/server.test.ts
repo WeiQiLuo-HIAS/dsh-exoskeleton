@@ -1,0 +1,513 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  ensureExoskeletonDaemon,
+  probeDaemonHealth,
+  readRuntimeInfo,
+} from "./ensure-daemon.mjs";
+import { startExoskeletonDaemon } from "./server.mjs";
+
+const tempDirs: string[] = [];
+const liveDaemons: Array<{ close: () => Promise<void> }> = [];
+const spawnedPids = new Set<number>();
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && (err as { code?: string }).code === "EPERM");
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 3000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  return !isPidAlive(pid);
+}
+
+async function killSpawnedPid(pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
+  if (!isPidAlive(pid)) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch { /* ignore */ }
+  const exited = await waitForPidExit(pid, 2000);
+  if (!exited) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch { /* ignore */ }
+    await waitForPidExit(pid, 1500);
+  }
+}
+
+afterEach(async () => {
+  while (liveDaemons.length > 0) {
+    const d = liveDaemons.pop();
+    if (d) await d.close().catch(() => {});
+  }
+  for (const pid of [...spawnedPids]) {
+    await killSpawnedPid(pid);
+    spawnedPids.delete(pid);
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch { /* ignore transient Windows file lock */ }
+    }
+  }
+});
+
+describe("Exoskeleton Core Daemon (standalone)", () => {
+  it("boots independently without DSH and serves health, standalone UI, offline vendor, state, and client bundle", async () => {
+    const root = makeTempDir("exo-daemon-core-");
+    const homeDir = join(root, "exo-home");
+    const workspaceDir = join(root, "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const runtimeFilePath = join(homeDir, "runtime.json");
+
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+    });
+    liveDaemons.push(daemon);
+
+    expect(daemon.port).toBeGreaterThan(0);
+    expect(daemon.origin).toBe(`http://127.0.0.1:${daemon.port}`);
+    expect(daemon.apiBase).toBe(`${daemon.origin}/api/workbench-v2`);
+    expect(daemon.uiUrl).toBe(`${daemon.origin}/`);
+
+    // 1. GET /health
+    const healthRes = await fetch(`${daemon.origin}/health`);
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as Record<string, unknown>;
+    expect(health.ok).toBe(true);
+    expect(health.standalone).toBe(true);
+    expect(health.pid).toBe(process.pid);
+    expect(health.port).toBe(daemon.port);
+    expect(health.origin).toBe(daemon.origin);
+    expect(health.apiBase).toBe(daemon.apiBase);
+    expect(health.uiUrl).toBe(daemon.uiUrl);
+    expect(typeof health.version).toBe("string");
+    expect(typeof health.uptimeSec).toBe("number");
+
+    // 2. GET / (standalone console HTML with native sidebar host shim & client bundle)
+    const uiRes = await fetch(`${daemon.origin}/`);
+    expect(uiRes.status).toBe(200);
+    expect(uiRes.headers.get("content-type")).toContain("text/html");
+    const html = await uiRes.text();
+    expect(html).toContain("/api/workbench-v2/client-bundle.js");
+    expect(html).toContain("/vendor/react.production.min.js");
+    expect(html).toContain("/vendor/react-dom.production.min.js");
+    expect(html).toContain("sidebarRight");
+    expect(html).toContain("sidebarRightTabs");
+    expect(html).toContain("sidebar.right.pane.tab");
+
+    // 3. GET /vendor/* offline React assets + traversal guard
+    const reactRes = await fetch(`${daemon.origin}/vendor/react.production.min.js`);
+    expect(reactRes.status).toBe(200);
+    expect(reactRes.headers.get("content-type")).toContain("javascript");
+    const reactSrc = await reactRes.text();
+    expect(reactSrc.length).toBeGreaterThan(5000);
+    expect(reactSrc).toContain("React");
+
+    const reactDomRes = await fetch(`${daemon.origin}/vendor/react-dom.production.min.js`);
+    expect(reactDomRes.status).toBe(200);
+    expect((await reactDomRes.text()).length).toBeGreaterThan(50000);
+
+    const traversalRes = await fetch(`${daemon.origin}/vendor/..%2F..%2Fpackage.json`);
+    expect(traversalRes.status).toBe(404);
+
+    // 4. GET /api/workbench-v2/state
+    const stateRes = await fetch(`${daemon.apiBase}/state`);
+    expect(stateRes.status).toBe(200);
+    const state = (await stateRes.json()) as Record<string, unknown>;
+    expect(state.workspaceDir).toBe(workspaceDir);
+    expect(Array.isArray(state.parts)).toBe(true);
+    expect((state.parts as unknown[]).length).toBeGreaterThanOrEqual(16);
+    expect(Array.isArray(state.panels)).toBe(true);
+    expect(Array.isArray(state.tools)).toBe(true);
+
+    // 5. GET /api/workbench-v2/client-bundle.js
+    const bundleRes = await fetch(`${daemon.apiBase}/client-bundle.js`);
+    expect(bundleRes.status).toBe(200);
+    expect(bundleRes.headers.get("content-type")).toContain("javascript");
+    const bundleText = await bundleRes.text();
+    expect(bundleText).toContain("__ModuleLoader__");
+
+    // 5b. Core workbench routes (/parts & POST /tool) work end-to-end without DSH
+    const partsRes = await fetch(`${daemon.apiBase}/parts`);
+    expect(partsRes.status).toBe(200);
+    const partsList = (await partsRes.json()) as unknown[];
+    expect(Array.isArray(partsList)).toBe(true);
+    expect(partsList.length).toBeGreaterThanOrEqual(16);
+
+    const toolRes = await fetch(`${daemon.apiBase}/tool`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "wb_surface", args: { action: "catalog" }, actor: "standalone-test" }),
+    });
+    expect(toolRes.status).toBe(200);
+    const toolBody = (await toolRes.json()) as { ok: boolean; data?: Record<string, unknown> };
+    expect(toolBody.ok).toBe(true);
+    expect(toolBody.data).toBeTruthy();
+
+    // 6. runtime.json persisted with full discovery metadata and cleaned up on close()
+    expect(existsSync(runtimeFilePath)).toBe(true);
+    const persisted = JSON.parse(readFileSync(runtimeFilePath, "utf8")) as Record<string, unknown>;
+    expect(persisted.version).toBe(1);
+    expect(persisted.pid).toBe(process.pid);
+    expect(persisted.port).toBe(daemon.port);
+    expect(persisted.origin).toBe(daemon.origin);
+    expect(persisted.apiBase).toBe(daemon.apiBase);
+    expect(persisted.uiUrl).toBe(daemon.uiUrl);
+    expect(persisted.activeWorkspaceDir).toBe(workspaceDir);
+    expect(Array.isArray(persisted.workspaces)).toBe(true);
+
+    await daemon.close();
+    liveDaemons.pop();
+    expect(existsSync(runtimeFilePath)).toBe(false);
+  });
+
+  it("does not remove runtime.json on close if another pid took ownership", async () => {
+    const root = makeTempDir("exo-daemon-owner-");
+    const homeDir = join(root, "exo-home");
+    const workspaceDir = join(root, "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const runtimeFilePath = join(homeDir, "runtime.json");
+
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+    });
+    liveDaemons.push(daemon);
+
+    // Simulate a newer process taking over runtime.json.
+    writeFileSync(
+      runtimeFilePath,
+      JSON.stringify({ version: 1, pid: process.pid + 99999, port: 59999, origin: "http://127.0.0.1:59999" }),
+      "utf8",
+    );
+
+    await daemon.close();
+    liveDaemons.pop();
+    expect(existsSync(runtimeFilePath)).toBe(true);
+    const after = JSON.parse(readFileSync(runtimeFilePath, "utf8")) as { pid: number };
+    expect(after.pid).toBe(process.pid + 99999);
+  });
+
+  it("negotiates capabilities across dsh and antigravity shells, updates runtime.json, broadcasts SSE, and serves adapter-spec", async () => {
+    const root = makeTempDir("exo-daemon-shells-");
+    const homeDir = join(root, "exo-home");
+    const workspaceDir = join(root, "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const runtimeFilePath = join(homeDir, "runtime.json");
+
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+    });
+    liveDaemons.push(daemon);
+
+    // Connect a real SSE client to verify `shell.updated` push.
+    const sseChunks: string[] = [];
+    const sseReq = http.get(`${daemon.apiBase}/events`);
+    await new Promise<void>((resolveConnected, rejectConnected) => {
+      sseReq.on("error", rejectConnected);
+      sseReq.on("response", (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => sseChunks.push(String(chunk)));
+        resolveConnected();
+      });
+    });
+
+    try {
+      // Initial capabilities: standalone only, no shells yet
+      const initCapRes = await fetch(`${daemon.apiBase}/capabilities`);
+      expect(initCapRes.status).toBe(200);
+      const initCap = (await initCapRes.json()) as {
+        ok: boolean;
+        standalone: boolean;
+        connectedShells: unknown[];
+        effectiveCapabilities: string[];
+      };
+      expect(initCap.ok).toBe(true);
+      expect(initCap.standalone).toBe(true);
+      expect(initCap.connectedShells).toEqual([]);
+      expect(initCap.effectiveCapabilities).toEqual([]);
+
+      // Register DSH shell
+      const dshRegRes = await fetch(`${daemon.apiBase}/shell/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          hostId: "dsh",
+          hostName: "DeepSeek Harness",
+          pid: process.pid,
+          capabilities: [
+            "ui.sidePane",
+            "ui.inputDock",
+            "host.spawnSession",
+            "host.confineTools",
+            "host.cuaGuard",
+          ],
+        }),
+      });
+      expect(dshRegRes.status).toBe(200);
+      const dshReg = (await dshRegRes.json()) as {
+        ok: boolean;
+        shell: { hostId: string; capabilities: string[] };
+        effectiveCapabilities: string[];
+      };
+      expect(dshReg.ok).toBe(true);
+      expect(dshReg.shell.hostId).toBe("dsh");
+      expect(dshReg.effectiveCapabilities).toEqual([
+        "host.confineTools",
+        "host.cuaGuard",
+        "host.spawnSession",
+        "ui.inputDock",
+        "ui.sidePane",
+      ]);
+
+      // Register Antigravity shell
+      const agyRegRes = await fetch(`${daemon.apiBase}/shell/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          hostId: "antigravity",
+          hostName: "Antigravity",
+          pid: process.pid,
+          capabilities: ["ui.sidePane", "chat.sendMessage", "chat.attachContext"],
+          callbackUrl: "http://127.0.0.1:0/callback",
+        }),
+      });
+      expect(agyRegRes.status).toBe(200);
+
+      // Combined capabilities across both shells
+      const bothCapRes = await fetch(`${daemon.apiBase}/capabilities`);
+      expect(bothCapRes.status).toBe(200);
+      const bothCap = (await bothCapRes.json()) as {
+        ok: boolean;
+        standalone: boolean;
+        connectedShells: Array<{ hostId: string }>;
+        effectiveCapabilities: string[];
+      };
+      expect(bothCap.ok).toBe(true);
+      expect(bothCap.standalone).toBe(true);
+      expect(bothCap.connectedShells.map((s) => s.hostId)).toEqual(["antigravity", "dsh"]);
+      expect(bothCap.effectiveCapabilities).toEqual([
+        "chat.attachContext",
+        "chat.sendMessage",
+        "host.confineTools",
+        "host.cuaGuard",
+        "host.spawnSession",
+        "ui.inputDock",
+        "ui.sidePane",
+      ]);
+
+      // runtime.json reflects merged shells
+      const runtimeAfterBoth = JSON.parse(readFileSync(runtimeFilePath, "utf8")) as {
+        shells: Record<string, { connected: boolean; capabilities: string[] }>;
+      };
+      expect(runtimeAfterBoth.shells.dsh?.connected).toBe(true);
+      expect(runtimeAfterBoth.shells.antigravity?.connected).toBe(true);
+
+      // Unregister DSH shell -> capabilities contract cleanly to Antigravity only
+      const unregRes = await fetch(`${daemon.apiBase}/shell/unregister`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ hostId: "dsh" }),
+      });
+      expect(unregRes.status).toBe(200);
+      const unreg = (await unregRes.json()) as { ok: boolean; removed: boolean; effectiveCapabilities: string[] };
+      expect(unreg.ok).toBe(true);
+      expect(unreg.removed).toBe(true);
+      expect(unreg.effectiveCapabilities).toEqual(["chat.attachContext", "chat.sendMessage", "ui.sidePane"]);
+
+      const afterCapRes = await fetch(`${daemon.apiBase}/capabilities`);
+      const afterCap = (await afterCapRes.json()) as {
+        connectedShells: Array<{ hostId: string }>;
+        effectiveCapabilities: string[];
+      };
+      expect(afterCap.connectedShells.map((s) => s.hostId)).toEqual(["antigravity"]);
+      expect(afterCap.effectiveCapabilities).toEqual(["chat.attachContext", "chat.sendMessage", "ui.sidePane"]);
+
+      const runtimeAfterUnreg = JSON.parse(readFileSync(runtimeFilePath, "utf8")) as {
+        shells: Record<string, unknown>;
+      };
+      expect(runtimeAfterUnreg.shells.dsh).toBeUndefined();
+      expect(runtimeAfterUnreg.shells.antigravity).toBeDefined();
+
+      // SSE stream received shell.updated broadcast
+      await new Promise((r) => setTimeout(r, 40));
+      expect(sseChunks.join("")).toContain("event: shell.updated");
+
+      // GET /api/workbench-v2/adapter-spec
+      const specRes = await fetch(`${daemon.apiBase}/adapter-spec`);
+      expect(specRes.status).toBe(200);
+      const spec = (await specRes.json()) as {
+        ok: boolean;
+        standalone: boolean;
+        seams: Array<{ id: string }>;
+        supportedCapabilities: Array<{ id: string }>;
+        endpoints: Record<string, string>;
+        referenceShells: { dsh: { path: string }; antigravity: { path: string } };
+      };
+      expect(spec.ok).toBe(true);
+      expect(spec.standalone).toBe(true);
+      expect(spec.seams).toHaveLength(4);
+      expect(spec.supportedCapabilities.map((c) => c.id)).toEqual(
+        expect.arrayContaining([
+          "ui.sidePane",
+          "ui.inputDock",
+          "chat.sendMessage",
+          "chat.attachContext",
+          "host.spawnSession",
+          "host.confineTools",
+          "host.cuaGuard",
+        ]),
+      );
+      expect(spec.endpoints.shellRegister).toContain("/api/workbench-v2/shell/register");
+      expect(spec.endpoints.capabilities).toContain("/api/workbench-v2/capabilities");
+      expect(spec.endpoints.tool).toContain("/api/workbench-v2/tool");
+      expect(spec.referenceShells.dsh.path).toBe("shells/dsh/");
+      expect(spec.referenceShells.antigravity.path).toBe("shells/antigravity/");
+    } finally {
+      sseReq.destroy();
+    }
+  });
+
+  it("ensureExoskeletonDaemon spawns once, reuses across sequential and concurrent calls, and leaves zero zombie processes", async () => {
+    const root = makeTempDir("exo-ensure-e2e-");
+    const homeDir = join(root, "exo-home");
+    const workspaceDir = join(root, "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const runtimeFilePath = join(homeDir, "runtime.json");
+
+    expect(readRuntimeInfo({ runtimeFilePath })).toBeNull();
+
+    // 1. Cold start -> spawns detached child process and returns reused: false
+    const first = await ensureExoskeletonDaemon({
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+      startTimeoutMs: 8000,
+    });
+    spawnedPids.add(first.pid);
+
+    expect(first.ok).toBe(true);
+    expect(first.reused).toBe(false);
+    expect(first.pid).toBeGreaterThan(0);
+    expect(first.pid).not.toBe(process.pid);
+    expect(first.port).toBeGreaterThan(0);
+
+    const probed = await probeDaemonHealth(first.origin, 500);
+    expect(probed?.ok).toBe(true);
+    expect(probed?.pid).toBe(first.pid);
+
+    // 2. Second sequential call -> reuses the same instance
+    const second = await ensureExoskeletonDaemon({
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+    });
+    expect(second.reused).toBe(true);
+    expect(second.pid).toBe(first.pid);
+    expect(second.port).toBe(first.port);
+
+    // 3. Concurrent Promise.all while alive -> both reuse the same pid/port
+    const [warmA, warmB] = await Promise.all([
+      ensureExoskeletonDaemon({ homeDir, workspaceDir, runtimeFilePath }),
+      ensureExoskeletonDaemon({ homeDir, workspaceDir, runtimeFilePath }),
+    ]);
+    expect(warmA.reused).toBe(true);
+    expect(warmB.reused).toBe(true);
+    expect(warmA.pid).toBe(first.pid);
+    expect(warmB.pid).toBe(first.pid);
+    expect(warmA.port).toBe(first.port);
+    expect(warmB.port).toBe(first.port);
+
+    // Terminate the first child and confirm clean exit
+    await killSpawnedPid(first.pid);
+    spawnedPids.delete(first.pid);
+    expect(isPidAlive(first.pid)).toBe(false);
+  }, 20_000);
+
+  it("atomic lock prevents duplicate spawns on cold concurrent Promise.all and recovers stale >5s locks", async () => {
+    // Part A: cold concurrent Promise.all
+    const coldRoot = makeTempDir("exo-ensure-race-");
+    const coldHome = join(coldRoot, "exo-home");
+    const coldWs = join(coldRoot, "workspace");
+    mkdirSync(coldWs, { recursive: true });
+    const coldRuntime = join(coldHome, "runtime.json");
+
+    const [r1, r2] = await Promise.all([
+      ensureExoskeletonDaemon({ homeDir: coldHome, workspaceDir: coldWs, runtimeFilePath: coldRuntime, startTimeoutMs: 8000 }),
+      ensureExoskeletonDaemon({ homeDir: coldHome, workspaceDir: coldWs, runtimeFilePath: coldRuntime, startTimeoutMs: 8000 }),
+    ]);
+    spawnedPids.add(r1.pid);
+    spawnedPids.add(r2.pid);
+
+    expect(r1.pid).toBe(r2.pid);
+    expect(r1.port).toBe(r2.port);
+    expect([r1.reused, r2.reused].sort()).toEqual([false, true]);
+
+    await killSpawnedPid(r1.pid);
+    spawnedPids.delete(r1.pid);
+    expect(isPidAlive(r1.pid)).toBe(false);
+
+    // Part B: stale lock (>5s) recovery
+    const staleRoot = makeTempDir("exo-ensure-stale-");
+    const staleHome = join(staleRoot, "exo-home");
+    const staleWs = join(staleRoot, "workspace");
+    mkdirSync(staleHome, { recursive: true });
+    mkdirSync(staleWs, { recursive: true });
+    const staleRuntime = join(staleHome, "runtime.json");
+    const staleLock = join(staleHome, "daemon.lock");
+    const oldMs = Date.now() - 10_000;
+    writeFileSync(staleLock, JSON.stringify({ pid: 999999, token: "stale", createdAt: oldMs }), "utf8");
+    const oldDate = new Date(oldMs);
+    utimesSync(staleLock, oldDate, oldDate);
+
+    const recovered = await ensureExoskeletonDaemon({
+      homeDir: staleHome,
+      workspaceDir: staleWs,
+      runtimeFilePath: staleRuntime,
+      lockFilePath: staleLock,
+      startTimeoutMs: 8000,
+    });
+    spawnedPids.add(recovered.pid);
+
+    expect(recovered.ok).toBe(true);
+    expect(recovered.reused).toBe(false);
+    expect(recovered.pid).not.toBe(process.pid);
+
+    await killSpawnedPid(recovered.pid);
+    spawnedPids.delete(recovered.pid);
+    expect(isPidAlive(recovered.pid)).toBe(false);
+  }, 25_000);
+});

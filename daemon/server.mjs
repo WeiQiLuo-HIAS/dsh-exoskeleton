@@ -1,0 +1,1135 @@
+#!/usr/bin/env node
+/**
+ * Standalone Exoskeleton Core Daemon (`daemon/server.mjs`).
+ *
+ * Pure Node ESM server (zero added external dependencies) that:
+ *  - Hosts the existing compiled workbench kernel & 16 parts via a minimal WebServer adapter
+ *  - Serves a zero-CDN standalone browser console (`GET /`) and offline React vendor assets (`GET /vendor/*`)
+ *  - Manages single-instance discovery (`~/.exoskeleton/runtime.json`) and optional legacy endpoint sync
+ *  - Provides shell registration & capability negotiation (`/api/workbench-v2/shell/*`, `/capabilities`, `/adapter-spec`)
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { homedir } from "node:os";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createBootloader } from "../loader/bootloader.js";
+import {
+  computeShellHash,
+  persistRuntimeEndpoint,
+  readUserConfig,
+  removeRuntimeEndpoint,
+  resolveWorkbenchHome,
+} from "../loader/host-config.js";
+import { createWebServerHandlers } from "../loader/web-handlers.js";
+import { createWorkspacePool } from "../loader/workspace-pool.js";
+import { renderStandaloneHtml } from "./standalone-ui.mjs";
+
+const API_PREFIX = "/api/workbench-v2";
+const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = resolve(DAEMON_DIR, "..");
+const LOADER_DIR = join(PKG_ROOT, "loader");
+const BOOT_SHELL_HASH = computeShellHash(LOADER_DIR);
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+export const CORE_CAPABILITIES = [
+  "preview.multiType",
+  "vault.threeTrack",
+  "blueprint.board",
+  "worktree.isolation",
+  "python.runtime",
+  "dropin.parts",
+  "mobile.companion",
+  "offpeak.gate",
+  "plain.guide",
+];
+
+export const SUPPORTED_SHELL_CAPABILITIES = [
+  {
+    id: "ui.sidePane",
+    description: "宿主原生右侧栏内嵌展示",
+    dsh: "sidebarRightTabs",
+    antigravity: "MCP App aux_pane + global",
+    browser: "独立浏览器整页展示",
+  },
+  {
+    id: "ui.inputDock",
+    description: "对话输入框上方 0 像素轻提示条",
+    dsh: "conversation.input.dock",
+    antigravity: "暂不申报（走侧栏面板/胶囊）",
+    browser: "页面内提示条",
+  },
+  {
+    id: "chat.sendMessage",
+    description: "从外骨骼面板向主对话发送消息",
+    dsh: "sessions.sendMessage",
+    antigravity: "app.sendMessage",
+    browser: "复制提示或独立对话",
+  },
+  {
+    id: "chat.attachContext",
+    description: "向用户下一句对话贴上下文胶囊",
+    dsh: "systemPrompt.section",
+    antigravity: "app.updateModelContext",
+    browser: "无",
+  },
+  {
+    id: "host.spawnSession",
+    description: "拉起宿主原生多代理子会话",
+    dsh: "sessions.create",
+    antigravity: "target: new 后台对话",
+    browser: "外部 ACP / 独立执行",
+  },
+  {
+    id: "host.confineTools",
+    description: "物理收口子会话工具可见面",
+    dsh: "tools.restrict",
+    antigravity: "暂不申报（优雅降级）",
+    browser: "无",
+  },
+  {
+    id: "host.cuaGuard",
+    description: "拦截宿主桌面自动操作鼠键冲突",
+    dsh: "cua/operation-submit",
+    antigravity: "暂不申报（优雅降级）",
+    browser: "无",
+  },
+];
+
+const VENDOR_MIME = {
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+};
+
+function readPackageVersion() {
+  try {
+    const raw = JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8"));
+    return typeof raw?.version === "string" && raw.version.trim() ? raw.version.trim() : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+export function resolveExoskeletonHome(explicitHome, env = process.env) {
+  if (typeof explicitHome === "string" && explicitHome.trim()) return resolve(explicitHome.trim());
+  const fromEnv = env?.EXOSKELETON_HOME?.trim();
+  if (fromEnv) return resolve(fromEnv);
+  return join(homedir(), ".exoskeleton");
+}
+
+function sendJson(res, status, body) {
+  if (res.writableEnded) return;
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.end(JSON.stringify(body));
+}
+
+function sendHtml(res, status, html) {
+  if (res.writableEnded) return;
+  res.statusCode = status;
+  res.setHeader("content-type", "text/html; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.end(html);
+}
+
+function headerValue(req, name) {
+  const headers = req?.headers ?? {};
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    const raw = headers[key];
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    return typeof val === "string" ? val.trim() : "";
+  }
+  return "";
+}
+
+function isLoopbackAddress(rawAddr) {
+  const clean = String(rawAddr || "").trim().replace(/^::ffff:/i, "").toLowerCase();
+  return clean === "127.0.0.1" || clean === "::1";
+}
+
+function isLoopbackHostHeader(hostHeader) {
+  if (!hostHeader) return true;
+  const lower = hostHeader.trim().toLowerCase();
+  if (lower.startsWith("[::1]")) {
+    const rest = lower.slice(5);
+    return rest === "" || /^:\d+$/.test(rest);
+  }
+  const hostname = lower.split(":")[0] ?? "";
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+function checkLocalDaemonAccess(req) {
+  if (req?.socket === undefined && req?.connection === undefined && req?.headers === undefined) {
+    return { ok: true, status: 200, error: "" };
+  }
+  const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+  if (!isLoopbackAddress(rawAddr)) {
+    return { ok: false, status: 403, error: "仅允许本机回环地址访问独立中枢控制接口" };
+  }
+  for (const proxy of ["x-forwarded-for", "x-real-ip", "forwarded"]) {
+    if (headerValue(req, proxy)) {
+      return { ok: false, status: 403, error: `禁止通过代理头 (${proxy}) 访问独立中枢接口` };
+    }
+  }
+  const host = headerValue(req, "host");
+  if (host && !isLoopbackHostHeader(host)) {
+    return { ok: false, status: 403, error: "非法 Host 请求头" };
+  }
+  const origin = headerValue(req, "origin");
+  if (origin) {
+    if (origin === "null") {
+      return { ok: false, status: 403, error: "禁止来自 null 来源的请求" };
+    }
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      return { ok: false, status: 403, error: "非法 Origin 请求头" };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, status: 403, error: "不支持的 Origin 协议" };
+    }
+    if (host && parsed.host.toLowerCase() !== host.toLowerCase()) {
+      return { ok: false, status: 403, error: "跨源请求已被独立中枢安全网关拦截" };
+    }
+    if (!host && !isLoopbackHostHeader(parsed.host)) {
+      return { ok: false, status: 403, error: "非本机来源请求已被拦截" };
+    }
+  }
+  return { ok: true, status: 200, error: "" };
+}
+
+async function readJsonBody(req) {
+  if (req?.body !== undefined) {
+    const parsed = typeof req.body === "string" ? (req.body.trim() ? JSON.parse(req.body) : {}) : req.body;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Request body must be a JSON object");
+    }
+    return parsed;
+  }
+  let text = "";
+  let bytes = 0;
+  for await (const chunk of req) {
+    const part = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    bytes += Buffer.byteLength(part, "utf8");
+    if (bytes > MAX_JSON_BODY_BYTES) throw new Error("Request body too large");
+    text += part;
+  }
+  let parsed = {};
+  try {
+    parsed = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    throw new Error("Invalid JSON body");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Request body must be a JSON object");
+  }
+  return parsed;
+}
+
+function normalizeCapabilities(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set();
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) out.add(item.trim());
+  }
+  return [...out].sort();
+}
+
+let atomicSeq = 0;
+function atomicWriteJson(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const payload = JSON.stringify(data, null, 2) + "\n";
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${++atomicSeq}.tmp`;
+  writeFileSync(tmp, payload, "utf8");
+  try {
+    renameSync(tmp, filePath);
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : "";
+    if (code === "EPERM" || code === "EACCES" || code === "EBUSY") {
+      try {
+        writeFileSync(filePath, payload, "utf8");
+      } finally {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      }
+      return;
+    }
+    try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function matchPrefix(pathname, routePath) {
+  if (routePath === "/") return pathname.startsWith("/");
+  if (routePath.endsWith("/")) {
+    return pathname.startsWith(routePath) || pathname === routePath.slice(0, -1);
+  }
+  return pathname === routePath || pathname.startsWith(`${routePath}/`);
+}
+
+/**
+ * Minimal WebServer adapter implementing `mountWebServerBridge`'s contract:
+ *   `register({ kind: "exact" | "prefix", path, auth, handler }) => dispose`
+ * Dispatches exact routes first, then longest matching prefix route.
+ */
+export function createHttpWebServerAdapter() {
+  const exactRoutes = [];
+  const prefixRoutes = [];
+  let origin = "";
+  let host = "127.0.0.1";
+  let port = 0;
+
+  function register(route) {
+    if (!route || typeof route.path !== "string" || typeof route.handler !== "function") {
+      throw new TypeError("WebServer.register requires { kind, path, handler }");
+    }
+    const kind = route.kind === "prefix" ? "prefix" : "exact";
+    const entry = {
+      kind,
+      path: route.path,
+      auth: route.auth ?? "anonymous",
+      handler: route.handler,
+    };
+    const bucket = kind === "prefix" ? prefixRoutes : exactRoutes;
+    bucket.push(entry);
+    let disposed = false;
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      const idx = bucket.indexOf(entry);
+      if (idx >= 0) bucket.splice(idx, 1);
+    };
+  }
+
+  function match(pathname) {
+    for (let i = exactRoutes.length - 1; i >= 0; i -= 1) {
+      if (exactRoutes[i].path === pathname) return exactRoutes[i];
+    }
+    let best = null;
+    for (let i = prefixRoutes.length - 1; i >= 0; i -= 1) {
+      const candidate = prefixRoutes[i];
+      if (!matchPrefix(pathname, candidate.path)) continue;
+      if (!best || candidate.path.length > best.path.length) best = candidate;
+    }
+    return best;
+  }
+
+  async function dispatch(req, res) {
+    let pathname = "/";
+    try {
+      pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    } catch {
+      pathname = "/";
+    }
+    const matched = match(pathname);
+    if (!matched) {
+      sendJson(res, 404, { ok: false, error: `Not found: ${pathname}` });
+      return;
+    }
+    try {
+      await matched.handler(req, res);
+    } catch (err) {
+      if (!res.headersSent && !res.writableEnded) {
+        sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  }
+
+  return {
+    register,
+    dispatch,
+    getOrigin: () => origin,
+    setAddress(nextHost, nextPort) {
+      host = nextHost;
+      port = nextPort;
+      const displayHost = nextHost === "0.0.0.0" || nextHost === "::" ? "127.0.0.1" : nextHost;
+      origin = `http://${displayHost}:${nextPort}`;
+    },
+    get host() { return host; },
+    get port() { return port; },
+  };
+}
+
+/** Build the structured self-adaptation specification returned by `GET /api/workbench-v2/adapter-spec`. */
+export function buildAdapterSpec(meta = {}) {
+  const origin = String(meta.origin || "");
+  const apiBase = String(meta.apiBase || (origin ? `${origin}${API_PREFIX}` : API_PREFIX));
+  const uiUrl = String(meta.uiUrl || (origin ? `${origin}/` : "/"));
+  const healthUrl = origin ? `${origin}/health` : "/health";
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    name: "exoskeleton-core-daemon",
+    version: String(meta.version || readPackageVersion()),
+    standalone: true,
+    runtime: {
+      origin,
+      apiBase,
+      uiUrl,
+      healthUrl,
+      runtimeFile: "~/.exoskeleton/runtime.json",
+    },
+    seams: [
+      {
+        order: 1,
+        id: "discover_or_start",
+        title: "发现或静默拉起单实例独立中枢",
+        description: "调用 daemon/ensure-daemon.mjs（或读取 ~/.exoskeleton/runtime.json 并探活 GET /health）拿到唯一 apiBase 与 uiUrl。",
+        action: "import { ensureExoskeletonDaemon } from \"./daemon/ensure-daemon.mjs\"",
+      },
+      {
+        order: 2,
+        id: "register_shell",
+        title: "申报宿主能力清单（能力协商）",
+        description: "宿主薄壳启动时调用 POST /api/workbench-v2/shell/register 申报真实支持的能力，优雅退出时调用 POST /api/workbench-v2/shell/unregister。",
+        action: "POST /api/workbench-v2/shell/register",
+      },
+      {
+        order: 3,
+        id: "bridge_tools",
+        title: "薄转发工具调用至中枢",
+        description: "将宿主原生工具注册机制（Plugin Tool / Extension Command / 轻 MCP）转发到 POST /api/workbench-v2/tool。",
+        action: "POST /api/workbench-v2/tool",
+      },
+      {
+        order: 4,
+        id: "embed_ui",
+        title: "嵌入外骨骼界面（可选）",
+        description: "若宿主支持侧边栏 Webview / Iframe / MCP App，直接接入 uiUrl 或通过 MCP 工具渲染；无侧栏宿主直接浏览器打开 uiUrl。",
+        action: "GET /",
+      },
+    ],
+    coreCapabilities: CORE_CAPABILITIES,
+    supportedCapabilities: SUPPORTED_SHELL_CAPABILITIES,
+    endpoints: {
+      health: "GET /health",
+      ui: "GET /",
+      vendor: "GET /vendor/:file",
+      state: `GET ${API_PREFIX}/state`,
+      events: `GET ${API_PREFIX}/events`,
+      parts: `GET ${API_PREFIX}/parts`,
+      config: `GET|POST ${API_PREFIX}/config`,
+      tool: `POST ${API_PREFIX}/tool`,
+      surface: `POST ${API_PREFIX}/surface`,
+      clientBundle: `GET ${API_PREFIX}/client-bundle.js`,
+      shellRegister: `POST ${API_PREFIX}/shell/register`,
+      shellUnregister: `POST ${API_PREFIX}/shell/unregister`,
+      capabilities: `GET ${API_PREFIX}/capabilities`,
+      adapterSpec: `GET ${API_PREFIX}/adapter-spec`,
+    },
+    referenceShells: {
+      dsh: {
+        hostId: "dsh",
+        path: "shells/dsh/",
+        description: "DSH 原生薄壳教具（Cordis 右侧栏、输入框 0px 提示条、子会话与工具收口、桌面 CUA 护栏）。",
+      },
+      antigravity: {
+        hostId: "antigravity",
+        path: "shells/antigravity/",
+        description: "Antigravity 原生薄壳教具（Plugin + MCP App aux_pane/global + 零绕道手机/预览/资料库工具）。",
+      },
+      adapterKit: {
+        path: "shells/ADAPTER_KIT.md",
+        description: "面向第三方 Harness Agent 的 4 焊点自适配指南。",
+      },
+    },
+  };
+}
+
+function createStandaloneHostBridge() {
+  return {
+    resolveLlmService: () => null,
+    resolveModelController: () => null,
+    resolveSessionController: () => null,
+    getLastLlmSyncErrors: () => [],
+    findLiveAgent: () => null,
+    applyConfinementOnce: () => ({ applied: false, alreadyConfined: false, denied: [], skipped: [] }),
+  };
+}
+
+function resolveVendorFile(fileName) {
+  const clean = String(fileName || "").trim();
+  if (!clean || clean === "." || clean === ".." || /[\\/\0]/.test(clean)) return null;
+  const candidates = [
+    join(PKG_ROOT, "docs", "demo", "vendor", clean),
+    join(DAEMON_DIR, "vendor", clean),
+  ];
+  for (const full of candidates) {
+    if (existsSync(full)) return full;
+  }
+  return null;
+}
+
+/**
+ * Programmatically start the standalone Exoskeleton Core Daemon.
+ * @param {{
+ *   host?: string;
+ *   port?: number;
+ *   homeDir?: string;
+ *   workspaceDir?: string;
+ *   runtimeFilePath?: string;
+ *   legacyEndpointPath?: string | null | false;
+ *   distDir?: string;
+ *   registerSignalHandlers?: boolean;
+ * }} [options]
+ */
+export async function startExoskeletonDaemon(options = {}) {
+  const host = typeof options.host === "string" && options.host.trim() ? options.host.trim() : "127.0.0.1";
+  const requestedPort =
+    typeof options.port === "number" && Number.isInteger(options.port) && options.port >= 0
+      ? options.port
+      : 0;
+
+  const explicitHome = typeof options.homeDir === "string" && options.homeDir.trim() ? resolve(options.homeDir.trim()) : "";
+  const explicitRuntime =
+    typeof options.runtimeFilePath === "string" && options.runtimeFilePath.trim()
+      ? resolve(options.runtimeFilePath.trim())
+      : "";
+  const isIsolated = Boolean(explicitHome || explicitRuntime || process.env.EXOSKELETON_HOME?.trim());
+  const exoHome = explicitHome || (explicitRuntime ? dirname(explicitRuntime) : resolveExoskeletonHome());
+  const runtimeFilePath = explicitRuntime || join(exoHome, "runtime.json");
+  const workbenchHome = isIsolated ? join(exoHome, "workbench-v2") : resolveWorkbenchHome();
+  const configPath = join(workbenchHome, "config.json");
+
+  let legacyEndpointPath = null;
+  if (options.legacyEndpointPath === null || options.legacyEndpointPath === false) {
+    legacyEndpointPath = null;
+  } else if (typeof options.legacyEndpointPath === "string" && options.legacyEndpointPath.trim()) {
+    legacyEndpointPath = resolve(options.legacyEndpointPath.trim());
+  } else if (!isIsolated) {
+    legacyEndpointPath = join(resolveWorkbenchHome(), "runtime-endpoint.json");
+  }
+
+  const distDir =
+    typeof options.distDir === "string" && options.distDir.trim()
+      ? resolve(options.distDir.trim())
+      : join(PKG_ROOT, "dist");
+
+  const userCfg = readUserConfig(configPath);
+  const initialWorkspaceDir = resolve(
+    (typeof options.workspaceDir === "string" && options.workspaceDir.trim()) ||
+      process.env.EXOSKELETON_WORKSPACE?.trim() ||
+      process.env.DSH_WORKBENCH_WORKSPACE?.trim() ||
+      userCfg.workspaceDir ||
+      process.cwd(),
+  );
+
+  const version = readPackageVersion();
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
+
+  const webServer = createHttpWebServerAdapter();
+  const daemonEventListeners = new Set();
+  const shellsMap = new Map();
+  let lastSessionId = null;
+  let actualPort = requestedPort;
+  let actualHost = host;
+  let origin = "";
+  let apiBase = "";
+  let uiUrl = "";
+  let pool = null;
+  let closed = false;
+
+  const reloadHub = { controller: null };
+  const resolveApiBase = () => apiBase || null;
+
+  function emitDaemonEvent(eventName, payload) {
+    for (const listener of daemonEventListeners) {
+      try {
+        listener(eventName, payload, "");
+      } catch { /* isolate listener failure */ }
+    }
+    try {
+      pool?.emitAll?.(eventName, payload);
+    } catch { /* ignore */ }
+  }
+
+  function snapshotShells() {
+    const connectedShells = [];
+    const shellsObj = {};
+    const capSet = new Set();
+    for (const shell of shellsMap.values()) {
+      connectedShells.push({ ...shell, capabilities: shell.capabilities.slice() });
+      shellsObj[shell.hostId] = {
+        connected: true,
+        hostName: shell.hostName,
+        ...(shell.pid !== null ? { pid: shell.pid } : {}),
+        capabilities: shell.capabilities.slice(),
+        ...(shell.callbackUrl ? { callbackUrl: shell.callbackUrl } : {}),
+        updatedAt: shell.updatedAt,
+      };
+      for (const cap of shell.capabilities) capSet.add(cap);
+    }
+    connectedShells.sort((a, b) => a.hostId.localeCompare(b.hostId));
+    return {
+      connectedShells,
+      shells: shellsObj,
+      effectiveCapabilities: [...capSet].sort(),
+    };
+  }
+
+  function getCapabilitiesPayload() {
+    const snap = snapshotShells();
+    return {
+      ok: true,
+      standalone: true,
+      coreCapabilities: CORE_CAPABILITIES.slice(),
+      connectedShells: snap.connectedShells,
+      shells: snap.shells,
+      effectiveCapabilities: snap.effectiveCapabilities,
+    };
+  }
+
+  function syncRuntimeFiles() {
+    if (!origin || !apiBase || closed) return;
+    const snap = snapshotShells();
+    const workspaces = pool?.listWorkspaces?.() ?? [initialWorkspaceDir];
+    const activeWorkspaceDir = pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir;
+    const runtimePayload = {
+      version: 1,
+      pid: process.pid,
+      host: actualHost,
+      port: actualPort,
+      origin,
+      apiBase,
+      uiUrl,
+      startedAt,
+      workspaces,
+      activeWorkspaceDir,
+      shells: snap.shells,
+    };
+    atomicWriteJson(runtimeFilePath, runtimePayload);
+    if (legacyEndpointPath) {
+      persistRuntimeEndpoint(apiBase, origin, legacyEndpointPath, {
+        workspaces,
+        activeWorkspaceDir,
+        kind: "exoskeleton-daemon",
+      });
+    }
+  }
+
+  const readHostFacts = () => ({
+    execPath: process.execPath,
+    execArgv: Array.isArray(process.execArgv) ? process.execArgv.slice() : [],
+    argv: process.argv.slice(),
+    cwd: process.cwd(),
+    pid: process.pid,
+    electron: false,
+    standalone: true,
+    origin,
+    port: actualPort,
+    profile: "standalone",
+  });
+
+  const buildBootOpts = (wsDir, cfg = readUserConfig(configPath), isPrimary = false) => ({
+    workspaceDir: wsDir,
+    homeDir: workbenchHome,
+    disabledParts: cfg.disabledParts,
+    config: {
+      roleModels: cfg.roleModels,
+      disabledParts: cfg.disabledParts,
+      ...(cfg.maxConcurrentWorkers !== undefined ? { maxConcurrentWorkers: cfg.maxConcurrentWorkers } : {}),
+      deferRepeatToHost: true,
+      ...(cfg.externalRouters ? { externalRouters: cfg.externalRouters } : {}),
+      ...(cfg.corpusDirs ? { corpusDirs: cfg.corpusDirs } : {}),
+      ...(cfg.memoryDir ? { memoryDir: cfg.memoryDir } : {}),
+      pkgRoot: PKG_ROOT,
+      getApiBase: resolveApiBase,
+      reloadKernels: () => {
+        const diskCfg = readUserConfig(configPath);
+        return pool.reloadAll((targetWs) => buildBootOpts(targetWs, diskCfg, targetWs === pool.primary.workspaceDir));
+      },
+      hostFacts: readHostFacts,
+      getShellDirty: () => false,
+      getBusySnapshot: () => ({ sessionsBusy: 0, hostBusy: 0, jobsBusy: 0 }),
+      getTicketBusy: () => ({ inProgress: 0, inReview: 0 }),
+      reloadHub,
+      emitWorkbenchEvent: (event, payload) => {
+        try {
+          pool?.emitAll?.(event, payload);
+        } catch { /* ignore */ }
+      },
+      getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
+    },
+  });
+
+  const baseHandlers = createWebServerHandlers({
+    pool: {
+      get primary() { return pool.primary; },
+      resolveEntry: (h) => pool.resolveEntry(h),
+      resolveEntryForUrl: (u) => pool.resolveEntryForUrl(u),
+      getActiveWorkspaceDir: () => pool.getActiveWorkspaceDir(),
+      setActiveWorkspaceDir: (d) => pool.setActiveWorkspaceDir(d),
+      ensureWorkspace: (d) => pool.ensureWorkspace(d),
+      bindSessionWorkspace: (s, d) => pool.bindSessionWorkspace(s, d),
+      listWorkspaces: () => pool.listWorkspaces(),
+      reloadAll: (fn) => pool.reloadAll(fn),
+      setActiveClients: (c) => pool.setActiveClients(c),
+      subscribeAllEvents: (l) => pool.subscribeAllEvents(l),
+      emitAll: (event, payload) => pool.emitAll(event, payload),
+    },
+    config: {},
+    configPath,
+    pkgRoot: PKG_ROOT,
+    loaderDir: LOADER_DIR,
+    bootShellHash: BOOT_SHELL_HASH,
+    buildBootOpts,
+    resolveApiBase,
+    syncRuntimeEndpoint: syncRuntimeFiles,
+    resolveSessionRuntime: () => null,
+    hostBridge: createStandaloneHostBridge(),
+    llmAdapterHandles: new Map(),
+    getLastHostSessionId: () => lastSessionId,
+    setLastHostSessionId: (sid) => { lastSessionId = sid; },
+    hostCtx: null,
+  });
+
+  const webServerHandlers = {
+    ...baseHandlers,
+    onEvent: (listener) => {
+      const offPool = baseHandlers.onEvent(listener);
+      daemonEventListeners.add(listener);
+      return () => {
+        daemonEventListeners.delete(listener);
+        if (typeof offPool === "function") offPool();
+      };
+    },
+  };
+
+  pool = createWorkspacePool({
+    primaryWorkspaceDir: initialWorkspaceDir,
+    createLoaderForWorkspace: (wsDir, { isPrimary, onKernelReady }) =>
+      createBootloader({
+        distDir,
+        bootOptions: buildBootOpts(wsDir, userCfg, isPrimary),
+        onKernelReady,
+        webServerHandlers: isPrimary ? webServerHandlers : {},
+      }),
+  });
+
+  // Register daemon-native endpoints before mounting the kernel bridge.
+  // Exact routes always take precedence over prefix `/api/workbench-v2/`.
+  const daemonDisposers = [];
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: "/health",
+      auth: "anonymous",
+      handler: (req, res) => {
+        if ((req.method || "GET").toUpperCase() !== "GET") {
+          res.setHeader("allow", "GET");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          pid: process.pid,
+          version,
+          uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 100) / 10),
+          host: actualHost,
+          port: actualPort,
+          origin,
+          apiBase,
+          uiUrl,
+          standalone: true,
+        });
+      },
+    }),
+  );
+
+  const renderUiHandler = (req, res) => {
+    if ((req.method || "GET").toUpperCase() !== "GET") {
+      res.setHeader("allow", "GET");
+      sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+      return;
+    }
+    const html = renderStandaloneHtml({
+      version,
+      apiPrefix: API_PREFIX,
+      workspaceDir: pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+      port: actualPort,
+    });
+    sendHtml(res, 200, html);
+  };
+  daemonDisposers.push(webServer.register({ kind: "exact", path: "/", auth: "anonymous", handler: renderUiHandler }));
+  daemonDisposers.push(webServer.register({ kind: "exact", path: "/index.html", auth: "anonymous", handler: renderUiHandler }));
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "prefix",
+      path: "/vendor/",
+      auth: "anonymous",
+      handler: (req, res) => {
+        const method = (req.method || "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          res.setHeader("allow", "GET, HEAD");
+          sendJson(res, 405, { ok: false, error: `Method ${method} not allowed` });
+          return;
+        }
+        const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+        const fileName = decodeURIComponent(pathname.slice("/vendor/".length));
+        const fullPath = resolveVendorFile(fileName);
+        if (!fullPath) {
+          sendJson(res, 404, { ok: false, error: `Vendor asset not found: ${fileName}` });
+          return;
+        }
+        const buf = readFileSync(fullPath);
+        const mime = VENDOR_MIME[extname(fullPath).toLowerCase()] || "application/octet-stream";
+        res.statusCode = 200;
+        res.setHeader("content-type", mime);
+        res.setHeader("cache-control", "public, max-age=86400");
+        res.setHeader("content-length", String(buf.byteLength));
+        res.end(method === "HEAD" ? undefined : buf);
+      },
+    }),
+  );
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/shell/register`,
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "POST") {
+          res.setHeader("allow", "POST");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        const hostId = typeof body.hostId === "string" ? body.hostId.trim() : "";
+        if (!hostId) {
+          sendJson(res, 400, { ok: false, error: "hostId is required" });
+          return;
+        }
+        const hostName = typeof body.hostName === "string" && body.hostName.trim() ? body.hostName.trim() : hostId;
+        const pid = typeof body.pid === "number" && Number.isInteger(body.pid) && body.pid > 0 ? body.pid : null;
+        const capabilities = normalizeCapabilities(body.capabilities);
+        const callbackUrl = typeof body.callbackUrl === "string" ? body.callbackUrl.trim() : "";
+        const now = new Date().toISOString();
+        const prev = shellsMap.get(hostId);
+        const shell = {
+          hostId,
+          hostName,
+          connected: true,
+          pid,
+          capabilities,
+          callbackUrl,
+          registeredAt: prev?.registeredAt || now,
+          updatedAt: now,
+        };
+        shellsMap.set(hostId, shell);
+        syncRuntimeFiles();
+        const snap = snapshotShells();
+        emitDaemonEvent("shell.updated", {
+          action: "register",
+          shell,
+          connectedShells: snap.connectedShells,
+          effectiveCapabilities: snap.effectiveCapabilities,
+          at: now,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          shell,
+          connectedShells: snap.connectedShells,
+          effectiveCapabilities: snap.effectiveCapabilities,
+        });
+      },
+    }),
+  );
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/shell/unregister`,
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "POST") {
+          res.setHeader("allow", "POST");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        const hostId = typeof body.hostId === "string" ? body.hostId.trim() : "";
+        if (!hostId) {
+          sendJson(res, 400, { ok: false, error: "hostId is required" });
+          return;
+        }
+        const removed = shellsMap.delete(hostId);
+        syncRuntimeFiles();
+        const snap = snapshotShells();
+        const now = new Date().toISOString();
+        emitDaemonEvent("shell.updated", {
+          action: "unregister",
+          hostId,
+          removed,
+          connectedShells: snap.connectedShells,
+          effectiveCapabilities: snap.effectiveCapabilities,
+          at: now,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          hostId,
+          removed,
+          connectedShells: snap.connectedShells,
+          effectiveCapabilities: snap.effectiveCapabilities,
+        });
+      },
+    }),
+  );
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/capabilities`,
+      auth: "anonymous",
+      handler: (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "GET") {
+          res.setHeader("allow", "GET");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        sendJson(res, 200, getCapabilitiesPayload());
+      },
+    }),
+  );
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/adapter-spec`,
+      auth: "anonymous",
+      handler: (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "GET") {
+          res.setHeader("allow", "GET");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        sendJson(res, 200, buildAdapterSpec({ version, origin, apiBase, uiUrl }));
+      },
+    }),
+  );
+
+  // Boot primary workspace kernel and attach the WebServer bridge.
+  pool.primary.loader.attachWebServer(webServer);
+  pool.primary.startPromise = pool.primary.loader.start();
+  const bootResult = await pool.primary.startPromise;
+  if (!bootResult?.ok && !pool.primary.loader.getKernel()) {
+    await pool.stopAll().catch(() => {});
+    throw new Error(bootResult?.error || "Failed to boot Exoskeleton workbench kernel");
+  }
+
+  const server = http.createServer((req, res) => {
+    void webServer.dispatch(req, res);
+  });
+
+  await new Promise((resolveListen, rejectListen) => {
+    const onError = (err) => {
+      server.off("listening", onListening);
+      rejectListen(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolveListen();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(requestedPort, host);
+  });
+
+  const addr = server.address();
+  actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
+  actualHost = typeof addr === "object" && addr && addr.address ? addr.address : host;
+  webServer.setAddress(actualHost, actualPort);
+  origin = webServer.getOrigin();
+  apiBase = `${origin}${API_PREFIX}`;
+  uiUrl = `${origin}/`;
+
+  syncRuntimeFiles();
+
+  let cleanupRuntimeFile = () => {
+    try {
+      if (!existsSync(runtimeFilePath)) return;
+      const current = JSON.parse(readFileSync(runtimeFilePath, "utf8"));
+      if (current && current.pid === process.pid && (current.port === undefined || current.port === actualPort)) {
+        rmSync(runtimeFilePath, { force: true });
+      }
+    } catch { /* best-effort */ }
+    if (legacyEndpointPath) {
+      removeRuntimeEndpoint(legacyEndpointPath, process.pid);
+    }
+  };
+
+  let signalHandlersInstalled = false;
+  const onSignal = () => {
+    void close().finally(() => {
+      process.exit(0);
+    });
+  };
+  const detachSignals = () => {
+    if (!signalHandlersInstalled) return;
+    signalHandlersInstalled = false;
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  };
+
+  if (options.registerSignalHandlers === true) {
+    signalHandlersInstalled = true;
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  }
+
+  let closePromise = null;
+  async function close() {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      closed = true;
+      detachSignals();
+      cleanupRuntimeFile();
+      for (const dispose of daemonDisposers) {
+        try { dispose(); } catch { /* ignore */ }
+      }
+      daemonDisposers.length = 0;
+      daemonEventListeners.clear();
+      await new Promise((resolveClose) => {
+        try {
+          if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+          if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+          server.close(() => resolveClose());
+        } catch {
+          resolveClose();
+        }
+      });
+      await pool.stopAll().catch(() => {});
+    })();
+    return closePromise;
+  }
+
+  return {
+    pid: process.pid,
+    version,
+    host: actualHost,
+    port: actualPort,
+    origin,
+    apiBase,
+    uiUrl,
+    startedAt,
+    runtimeFilePath,
+    legacyEndpointPath,
+    workspaceDir: pool.getActiveWorkspaceDir(),
+    server,
+    pool,
+    webServer,
+    getCapabilities: getCapabilitiesPayload,
+    close,
+  };
+}
+
+function parseCliArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token || !token.startsWith("--")) continue;
+    if (token === "--no-legacy-endpoint") {
+      opts.legacyEndpointPath = null;
+      continue;
+    }
+    const eq = token.indexOf("=");
+    const key = eq >= 0 ? token.slice(2, eq) : token.slice(2);
+    const val = eq >= 0 ? token.slice(eq + 1) : argv[++i];
+    if (val === undefined) continue;
+    switch (key) {
+      case "host":
+        opts.host = val;
+        break;
+      case "port": {
+        const parsed = Number(val);
+        if (Number.isInteger(parsed) && parsed >= 0) opts.port = parsed;
+        break;
+      }
+      case "home-dir":
+        opts.homeDir = val;
+        break;
+      case "workspace-dir":
+        opts.workspaceDir = val;
+        break;
+      case "runtime-file":
+        opts.runtimeFilePath = val;
+        break;
+      case "legacy-endpoint":
+        opts.legacyEndpointPath = val;
+        break;
+      case "dist-dir":
+        opts.distDir = val;
+        break;
+      default:
+        break;
+    }
+  }
+  return opts;
+}
+
+function isDirectCliRun() {
+  if (!process.argv[1]) return false;
+  const entry = resolve(process.argv[1]);
+  const self = resolve(fileURLToPath(import.meta.url));
+  return process.platform === "win32" ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+}
+
+if (isDirectCliRun()) {
+  const cliOpts = parseCliArgs(process.argv.slice(2));
+  const envPort = process.env.EXOSKELETON_PORT !== undefined ? Number(process.env.EXOSKELETON_PORT) : undefined;
+  startExoskeletonDaemon({
+    host: cliOpts.host ?? process.env.EXOSKELETON_HOST ?? "127.0.0.1",
+    port: cliOpts.port ?? (Number.isInteger(envPort) && envPort >= 0 ? envPort : 0),
+    homeDir: cliOpts.homeDir ?? process.env.EXOSKELETON_HOME,
+    workspaceDir: cliOpts.workspaceDir ?? process.env.EXOSKELETON_WORKSPACE,
+    runtimeFilePath: cliOpts.runtimeFilePath ?? process.env.EXOSKELETON_RUNTIME_FILE,
+    legacyEndpointPath:
+      cliOpts.legacyEndpointPath !== undefined
+        ? cliOpts.legacyEndpointPath
+        : process.env.EXOSKELETON_LEGACY_ENDPOINT,
+    distDir: cliOpts.distDir ?? process.env.EXOSKELETON_DIST_DIR,
+    registerSignalHandlers: true,
+  })
+    .then((daemon) => {
+      console.log(
+        `[exoskeleton-daemon] listening on ${daemon.origin} (pid=${daemon.pid}, ui=${daemon.uiUrl}, runtime=${daemon.runtimeFilePath})`,
+      );
+    })
+    .catch((err) => {
+      console.error("[exoskeleton-daemon] failed to start:", err instanceof Error ? err.stack || err.message : String(err));
+      process.exit(1);
+    });
+}

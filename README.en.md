@@ -2,7 +2,7 @@
 
 Live interactive demo (no install needed): [https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [1-Minute Setup](#1-1-minute-setup--getting-started) · [FAQ](#3-faq)
 
-DSH Exoskeleton Workbench is a free, open-source collaboration plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). It stays completely invisible (zero pixels) during normal chat; on first install it shows a one-time click-only welcome card in the right sidebar, and once a task produces a preview or needs confirmation it gently opens inside the DSH right sidebar—giving you a shared plan, local library, multi-format preview bench, and phone remote control while stronger models handle planning and verification and fast low-cost models run parallel work.
+DSH Exoskeleton Workbench is a free, open-source local AI collaboration hub that runs both as a native plugin for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) and as a standalone single-instance local hub shared across desktop AI apps. Inside DSH, it stays completely invisible (zero pixels) during normal chat and gently opens in the right sidebar whenever a preview or confirmation arrives; starting with `v0.5.0`, it also ships an official Antigravity plugin shell and a self-adapter guide so other desktop AI apps can connect straight to the same local library, preview bench, and ShellMind phone companion without going through DSH.
 
 > New to GitHub? You can install it in one minute. Copy the sentence below and send it to your desktop DeepSeek Harness (DSH) or desktop AI assistant—it will install the plugin and walk you through using it.
 
@@ -46,13 +46,19 @@ Once installed, there are no commands to memorize—just talk naturally:
    - On the same Wi-Fi or phone hotspot, either device can discover the other and finish pairing with a single **Allow** tap (symmetric 6-digit temporary codes are also available as a fallback, with automatic reconnect across network changes).
    - Check desktop progress while away, handle approval prompts, submit urgent tasks, or snap a photo on your phone and send it straight into the desktop preview bench for the AI to work on.
 
-5. Reliable handling for long-running work  
+5. One local hub, shared across desktop AI apps  
+   Starting with `v0.5.0`, the exoskeleton core runs as a standalone single-instance local hub instead of being tied to one host app:
+   - In **DSH**, you keep the native right sidebar, zero-pixel input dock, and safety guards while automatically coordinating with the local hub;
+   - In **Antigravity**, install the bundled thin plugin shell to open the side pane, search your local library, view previews, and drive ShellMind directly without launching DSH;
+   - For Cursor, Claude Code, or any other desktop AI tool, hand it the [Self-Adapter Kit](shells/ADAPTER_KIT.md) so it can connect to the same local hub and phone companion step by step.
+
+6. Reliable handling for long-running work  
    - Small-batch saving: multi-file or multi-page tasks automatically break into small batches, saving and checking each batch on disk so interrupted runs resume cleanly from the next batch.
    - Real activity monitoring: tracks live output and background job activity rather than killing slow jobs on arbitrary timers; if a worker goes quiet, a gentle notice lets you recycle the slot while preserving all edited files on disk.
    - Polite desktop handoff: when the AI helps operate desktop apps, it defaults to polite yield mode—touch your mouse or keyboard and it pauses immediately; when you step away, toggle **Unattended** mode so it can continue uninterrupted.
    - Off-peak savings & fresh-session handoff: hold heavy batch work for off-peak hours while letting urgent tasks cut in anytime, and spin up a clean new planning session whenever a long chat slows down without losing saved plans or progress.
 
-6. No manual to memorize  
+7. No manual to memorize  
    Every module can be toggled on or off independently. Whenever you want to know how a feature works, just ask the AI directly in chat.
 
 ---
@@ -72,7 +78,7 @@ Once installed, there are no commands to memorize—just talk naturally:
   **A:** Send it to desktop DeepSeek Harness (DSH) or a desktop AI tool that can access your computer (such as Claude Code, Antigravity, or Codex), not a mobile chat app.
 
 - **Q: Does this replace Claude Code, Antigravity, or Codex?**  
-  **A:** No—they work together. The workbench is a neutral collaboration layer where you can bring in your preferred reasoning models for planning and review while fast, affordable models run parallel execution, and you can drop in your own single-file tools anytime.
+  **A:** No—they work together. The exoskeleton runs as a neutral local hub: you can use it inside DSH for planning and parallel delegation, install the official Antigravity plugin shell to reach the same local library, preview bench, and ShellMind phone companion directly, or share the [Self-Adapter Kit](shells/ADAPTER_KIT.md) with other desktop AI tools to connect them too.
 
 ---
 
@@ -85,18 +91,31 @@ Once installed, there are no commands to memorize—just talk naturally:
 
 ```text
 dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
+├── daemon/                      # Standalone single-instance local hub, atomic lock launcher & offline web console
+├── shells/                      # Multi-host thin adapter shells
+│   ├── antigravity/             # Official Antigravity native plugin shell (MCP App + zero-dep bridge)
+│   ├── dsh/                     # DSH L1 native bridge (non-intrusive probe & 6 host capability grants)
+│   └── ADAPTER_KIT.md           # Self-adapter kit (L1/L2/L3 protocol) for any desktop AI host
 ├── loader/                      # Static proxy shell, workspace pool, host event bridge & hot-swap
 ├── core/                        # Thin chassis (5 contracts, timeline, stream liveness & E2E tests)
 ├── parts/                       # 16 zero-coupling standalone parts (<= 350 LOC each)
 ├── examples/parts/              # Single-file drop-ins (mobile-companion.mjs, desktop-cua-guard.mjs)
 ├── client/index.js              # Prebuilt DSH overlay & native right-sidebar client bundle
 ├── dist/                        # Prebuilt kernel releases, contracts & boot.py
-├── docs/demo/index.html         # GitHub Pages interactive demo (loads real client/index.js)
+├── docs/demo/                   # GitHub Pages interactive demo & offline React vendor assets
 ├── docs/knowledge_base/         # Open-source engineering & design philosophy notes
 ├── docs/assets/                 # Capability asset card & UI preview image
 └── scripts/                     # esbuild pipeline, check:parts, curate-showcase, wb.mjs doctor
 ```
 
+- Run the standalone local hub directly (single-instance loopback service + zero-CDN browser console):
+  ```bash
+  npm run daemon
+  ```
+- Run isolated integration tests for the Antigravity shell plugin:
+  ```bash
+  node shells/antigravity/test/mcp-server.test.mjs
+  ```
 - DSH Web / CLI install *(the `desktop` profile is managed exclusively by the Electron app—do not run `dsh plugin --profile desktop` in a terminal)*:
   ```bash
   dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
@@ -112,6 +131,7 @@ dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
   node scripts/curate-showcase.mjs --dry-run
   ```
 - Engineering documentation:
+  - Multi-host self-adapter kit: [`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md) · [`shells/antigravity/README.md`](shells/antigravity/README.md) · [`shells/dsh/README.md`](shells/dsh/README.md)
   - Engineering & design philosophy knowledge base: [`docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md)
   - Capability asset card: [`docs/assets/00_外骨骼与DSH能力资产卡.md`](docs/assets/00_外骨骼与DSH能力资产卡.md)
   - Evolution roadmap: [`docs/roadmap-v2.md`](docs/roadmap-v2.md)

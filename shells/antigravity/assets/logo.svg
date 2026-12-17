@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="外骨骼（Exoskeleton）">
+  <!-- 约 10% 四周留白，单色高对比，亮暗主题下均清晰可辨 -->
+  <rect x="13" y="13" width="102" height="102" rx="24" fill="#111318" stroke="#D4D8E0" stroke-opacity="0.35" stroke-width="2.5"/>
+  <!-- 外骨骼支撑护角（四象限线性骨架） -->
+  <path d="M40 28 H32 C29.8 28 28 29.8 28 32 V40 M88 28 H96 C98.2 28 100 29.8 100 32 V40 M40 100 H32 C29.8 100 28 98.2 28 96 V88 M88 100 H96 C98.2 100 100 98.2 100 96 V88" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 中央六边形外骨骼核心环 -->
+  <polygon points="64,33 90,48 90,80 64,95 38,80 38,48" stroke="#FFFFFF" stroke-width="4.4" stroke-linejoin="round"/>
+  <!-- 联动脊柱与三向节点 -->
+  <path d="M64 46 V82 M50 56 L64 64 L78 56" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="64" cy="46" r="4.5" fill="#FFFFFF"/>
+  <circle cx="50" cy="56" r="3.8" fill="#FFFFFF"/>
+  <circle cx="78" cy="56" r="3.8" fill="#FFFFFF"/>
+  <circle cx="64" cy="82" r="4.5" fill="#FFFFFF"/>
+</svg>

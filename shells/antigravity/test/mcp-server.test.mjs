@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+/**
+ * Isolated end-to-end stdio test for Antigravity L1 Thin Shell (`shells/antigravity/server/mcp-server.mjs`).
+ *
+ * Spawns an isolated temporary Exoskeleton Core Daemon (never touching user `~/.exoskeleton/`),
+ * communicates with `server/mcp-server.mjs` over real stdio JSON-RPC 2.0, verifies every required
+ * handshake, resource, tool, registration/unregistration lifecycle, and cleans up all temp state.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const SHELL_ROOT = resolve(TEST_DIR, "..");
+const REPO_ROOT = resolve(SHELL_ROOT, "..", "..");
+const MCP_SERVER_SCRIPT = process.env.EXOSKELETON_TEST_SERVER_SCRIPT
+  ? resolve(process.env.EXOSKELETON_TEST_SERVER_SCRIPT)
+  : join(SHELL_ROOT, "server", "mcp-server.mjs");
+const DAEMON_SERVER_SCRIPT = join(REPO_ROOT, "daemon", "server.mjs");
+
+class StdioMcpClient {
+  constructor(scriptPath, env) {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.stdoutNoise = [];
+    this.stderrLines = [];
+    this.child = spawn(process.execPath, [scriptPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: { ...process.env, ...env },
+    });
+    this.rl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
+    this.rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        this.stdoutNoise.push(line);
+        return;
+      }
+      if (msg && typeof msg.id === "number" && this.pending.has(msg.id)) {
+        const entry = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) {
+          const err = new Error(`JSON-RPC error ${msg.error.code}: ${msg.error.message}`);
+          err.rpcError = msg.error;
+          entry.reject(err);
+        } else {
+          entry.resolve(msg.result);
+        }
+      }
+    });
+    this.child.stderr.on("data", (chunk) => {
+      this.stderrLines.push(String(chunk));
+    });
+  }
+
+  request(method, params = {}, timeoutMs = 15000) {
+    const id = this.nextId++;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectReq(new Error(`Timeout waiting for ${method} (id=${id}); stderr=${this.stderrLines.join("")}`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+
+  notify(method, params = {}) {
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
+  async close() {
+    if (this.child.exitCode !== null) return;
+    await new Promise((resolveClose) => {
+      const killTimer = setTimeout(() => {
+        try { this.child.kill("SIGKILL"); } catch { /* ignore */ }
+        resolveClose();
+      }, 4000);
+      this.child.once("exit", () => {
+        clearTimeout(killTimer);
+        resolveClose();
+      });
+      try { this.child.stdin.end(); } catch { /* ignore */ }
+    });
+  }
+}
+
+async function run() {
+  const tmpRoot = mkdtempSync(join(tmpdir(), "exo-agy-mcp-test-"));
+  const tmpHome = join(tmpRoot, "exo-home");
+  const tmpWs = join(tmpRoot, "workspace");
+  mkdirSync(tmpHome, { recursive: true });
+  mkdirSync(tmpWs, { recursive: true });
+
+  const daemonMod = await import(pathToFileURL(DAEMON_SERVER_SCRIPT).href);
+  let daemon = null;
+  let client = null;
+
+  try {
+    daemon = await daemonMod.startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: tmpHome,
+      workspaceDir: tmpWs,
+      legacyEndpointPath: null,
+      registerSignalHandlers: false,
+    });
+    console.log(`[test] isolated daemon up at ${daemon.origin} (pid=${daemon.pid})`);
+
+    client = new StdioMcpClient(MCP_SERVER_SCRIPT, {
+      EXOSKELETON_HOME: tmpHome,
+      EXOSKELETON_RUNTIME_FILE: daemon.runtimeFilePath,
+      EXOSKELETON_WORKSPACE: tmpWs,
+      EXOSKELETON_REPO_ROOT: REPO_ROOT,
+    });
+
+    // 1. initialize
+    const init = await client.request("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "test-harness", version: "1.0.0" },
+    });
+    assert.equal(init.protocolVersion, "2025-03-26");
+    assert.ok(init.capabilities?.tools, "server must declare tools capability");
+    assert.ok(init.capabilities?.resources, "server must declare resources capability");
+    client.notify("notifications/initialized", {});
+    console.log("[pass] 1. initialize handshake & capabilities");
+
+    // 2. tools/list
+    const listRes = await client.request("tools/list", {});
+    const tools = listRes.tools || [];
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    for (const requiredName of ["open_exoskeleton", "exo_memory", "exo_exec", "exo_bus", "exo_organ", "exo_app_rpc"]) {
+      assert.ok(byName.has(requiredName), `missing tool: ${requiredName}`);
+    }
+    const openTool = byName.get("open_exoskeleton");
+    assert.equal(openTool._meta?.ui?.resourceUri, "ui://exoskeleton/panel.html");
+    const entrypoints = openTool._meta?.["com.google.antigravity/ui"]?.entrypoints || [];
+    assert.ok(
+      entrypoints.some((e) => e.type === "aux_pane" && e.title === "外骨骼" && e.hideFloatingComposer === true),
+      "open_exoskeleton must declare aux_pane entrypoint with hideFloatingComposer: true",
+    );
+    assert.ok(
+      entrypoints.some((e) => e.type === "global" && e.title === "外骨骼"),
+      "open_exoskeleton must declare global entrypoint",
+    );
+    const rpcTool = byName.get("exo_app_rpc");
+    assert.deepEqual(rpcTool._meta?.ui?.visibility, ["app"], "exo_app_rpc must be app-only");
+    console.log(`[pass] 2. tools/list (${tools.length} tools & exact _meta verified)`);
+
+    // 3. resources/list & resources/read
+    const resList = await client.request("resources/list", {});
+    const panelResMeta = (resList.resources || []).find((r) => r.uri === "ui://exoskeleton/panel.html");
+    assert.ok(panelResMeta, "ui://exoskeleton/panel.html must appear in resources/list");
+    assert.equal(panelResMeta.mimeType, "text/html;profile=mcp-app");
+
+    const resRead = await client.request("resources/read", { uri: "ui://exoskeleton/panel.html" });
+    const content0 = resRead.contents?.[0];
+    assert.equal(content0?.uri, "ui://exoskeleton/panel.html");
+    assert.equal(content0?.mimeType, "text/html;profile=mcp-app");
+    assert.ok(typeof content0?.text === "string" && content0.text.includes("<!doctype html>"), "HTML content invalid");
+    assert.ok(Buffer.byteLength(content0.text, "utf8") < 10 * 1024 * 1024, "HTML exceeds 10 MiB limit");
+    assert.ok(!content0.text.includes("localStorage"), "MCP App HTML must not use localStorage");
+    assert.ok(!content0.text.includes("http://127.0.0.1"), "MCP App HTML must not hardcode loopback fetch");
+    console.log(`[pass] 3. resources/read ui://exoskeleton/panel.html (${(Buffer.byteLength(content0.text, "utf8") / 1024).toFixed(1)} KB)`);
+
+    // 4. open_exoskeleton zero-arg call
+    const openRes = await client.request("tools/call", { name: "open_exoskeleton", arguments: {} });
+    assert.notEqual(openRes.isError, true, "open_exoskeleton should succeed");
+    assert.equal(openRes.structuredContent?.daemon?.online, true);
+    assert.equal(openRes.structuredContent?.daemon?.port, daemon.port);
+    assert.ok(
+      openRes.structuredContent?.shells?.some((s) => s.hostId === "antigravity"),
+      "antigravity shell must be registered",
+    );
+    console.log("[pass] 4. tools/call open_exoskeleton({})");
+
+    // 5. exo_bus(capabilities)
+    const capRes = await client.request("tools/call", { name: "exo_bus", arguments: { op: "capabilities" } });
+    assert.notEqual(capRes.isError, true);
+    const agyShell = capRes.structuredContent?.shells?.antigravity;
+    assert.equal(agyShell?.connected, true);
+    assert.deepEqual(
+      agyShell?.capabilities,
+      ["mcp.tools", "session.sendMessage", "ui.embedPane", "ui.globalApp"],
+    );
+    console.log("[pass] 5. tools/call exo_bus(capabilities) verified shell registration & capabilities");
+
+    // 6. exo_app_rpc(snapshot)
+    const snapRes = await client.request("tools/call", { name: "exo_app_rpc", arguments: { action: "snapshot" } });
+    assert.notEqual(snapRes.isError, true);
+    assert.equal(snapRes.structuredContent?.ok, true);
+    assert.equal(snapRes.structuredContent?.daemon?.origin, daemon.origin);
+    assert.ok(snapRes.structuredContent?.parts?.total > 0, "daemon should report mounted parts");
+    console.log(`[pass] 6. tools/call exo_app_rpc(snapshot) (parts=${snapRes.structuredContent.parts.total})`);
+
+    // 7. exo_memory + exo_organ + exo_exec(state/preview)
+    const saveRes = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: {
+        op: "save",
+        mountId: "builtin.memory",
+        path: "wiki/agy-shell-check.md",
+        content: "# 反重力薄壳自检\n\n确认外骨骼独立中枢资料库读写正常。",
+      },
+    });
+    assert.notEqual(saveRes.isError, true, "exo_memory(save) should succeed");
+    const searchRes = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "search", query: "反重力薄壳自检" },
+    });
+    assert.notEqual(searchRes.isError, true);
+    assert.ok((searchRes.structuredContent?.data?.count ?? 0) >= 1, "exo_memory(search) should find saved note");
+
+    const organList = await client.request("tools/call", { name: "exo_organ", arguments: { op: "list" } });
+    assert.notEqual(organList.isError, true);
+    assert.ok((organList.structuredContent?.total ?? 0) > 0);
+
+    const organSpec = await client.request("tools/call", { name: "exo_organ", arguments: { op: "adapter_spec" } });
+    assert.notEqual(organSpec.isError, true);
+    assert.equal(organSpec.structuredContent?.name, "exoskeleton-core-daemon");
+
+    const execState = await client.request("tools/call", { name: "exo_exec", arguments: { op: "state" } });
+    assert.notEqual(execState.isError, true);
+    assert.equal(execState.structuredContent?.daemon?.online, true);
+
+    const execPreview = await client.request("tools/call", { name: "exo_exec", arguments: { op: "preview", previewOp: "list" } });
+    assert.notEqual(execPreview.isError, true);
+    console.log("[pass] 7. exo_memory / exo_organ / exo_exec(state, preview) verified");
+
+    // 8. Verify zero stdout non-JSON-RPC noise
+    assert.equal(client.stdoutNoise.length, 0, `unexpected stdout noise: ${client.stdoutNoise.join(" | ")}`);
+    console.log("[pass] 8. stdout strict JSON-RPC cleanliness verified");
+
+    // 9. Graceful close unregisters antigravity shell
+    await client.close();
+    client = null;
+    const afterCaps = daemon.getCapabilities();
+    assert.equal(afterCaps.shells?.antigravity, undefined, "antigravity shell should be unregistered on clean exit");
+    console.log("[pass] 9. clean shutdown unregistered antigravity host");
+
+    // 10. Cold-start path: empty isolated home without pre-running daemon
+    const coldHome = join(tmpRoot, "cold-home");
+    const coldWs = join(tmpRoot, "cold-ws");
+    mkdirSync(coldHome, { recursive: true });
+    mkdirSync(coldWs, { recursive: true });
+    const coldEnv = {
+      EXOSKELETON_HOME: coldHome,
+      EXOSKELETON_WORKSPACE: coldWs,
+      EXOSKELETON_RUNTIME_FILE: "",
+      EXOSKELETON_REPO_ROOT: "",
+      EXOSKELETON_DAEMON_SCRIPT: "",
+    };
+    const coldClient = new StdioMcpClient(MCP_SERVER_SCRIPT, coldEnv);
+    let coldDaemonPid = null;
+    try {
+      await coldClient.request("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "cold-test", version: "1.0.0" },
+      });
+      const coldStatus = await coldClient.request("tools/call", { name: "exo_bus", arguments: { op: "status" } });
+      assert.notEqual(coldStatus.isError, true, `cold start failed: ${JSON.stringify(coldStatus)}`);
+      assert.equal(coldStatus.structuredContent?.daemon?.online, true);
+      coldDaemonPid = coldStatus.structuredContent?.daemon?.pid;
+      assert.ok(typeof coldDaemonPid === "number" && coldDaemonPid > 0, "cold-started daemon should report valid pid");
+      assert.notEqual(coldDaemonPid, daemon.pid, "cold-started daemon should be isolated from existing daemon");
+      assert.equal(coldClient.stdoutNoise.length, 0, "cold-start stdout must stay clean JSON-RPC");
+      console.log(`[pass] 10. cold-start auto-launched isolated daemon (pid=${coldDaemonPid}, port=${coldStatus.structuredContent.daemon.port})`);
+    } finally {
+      await coldClient.close().catch(() => {});
+      if (coldDaemonPid) {
+        try { process.kill(coldDaemonPid, "SIGTERM"); } catch { /* ignore */ }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+
+    console.log("\nALL TESTS PASSED.");
+  } finally {
+    if (client) await client.close().catch(() => {});
+    if (daemon) await daemon.close().catch(() => {});
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+run().catch((err) => {
+  console.error("TEST FAILED:", err);
+  process.exit(1);
+});

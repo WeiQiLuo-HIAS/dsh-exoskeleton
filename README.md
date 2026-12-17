@@ -2,7 +2,7 @@
 
 在线体验（不用安装，点开就能试）：[https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · 简体中文 · [English](README.en.md) · [1 分钟装好](#一1-分钟装好--怎么开始用) · [常见问题](#三常见问题)
 
-DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 里的免费开源协作插件。平时没任务时 0 像素隐身不挡你聊天；首次装好在右侧边栏留有一次性的轻引导卡，需要做网页、写报告、整理数据或改大型项目时，一旦产出成品预览或需要确认的事项就会自动在 DSH 右侧边栏展开，把计划、资料库、预览验收台和手机遥控摆在你手边，让强模型负责出方案和验收，便宜快速的模型分头并行把活干完。
+DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时作为 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 的原生插件与本机公用外骨骼中枢运行。在 DSH 里，平时普通聊天时 0 像素隐身不挡画面，一旦产出成品预览或需要确认的事项就会自动在右侧边栏展开，把计划、资料库、预览验收台和手机遥控摆在你手边；现在还支持通过官方反重力（Antigravity）插件薄壳与自适配指南，让电脑上装的其他桌面 AI 软件也能免绕道直连同一套本地资料库、预览台与手机 ShellMind。
 
 > 第一次用 GitHub 也能 1 分钟装好：把下面这句话直接复制发给你电脑里的 DeepSeek Harness（DSH）或桌面端 AI 助手，它会自动帮你装完并教会你用。
 
@@ -46,13 +46,19 @@ DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://git
    - 同一 Wi-Fi 或手机热点下，电脑和手机互相发现后点一下「允许」就能完成配对，也提供两边互输的 6 位临时配对码备用，换网络后自动重连。
    - 出门在外可以随时查看电脑进度、批复确认弹窗、发加急任务，或者用手机拍一张手写笔记、白板或现场照片直接传回电脑预览台，让电脑里的 AI 接着整理。
 
-5. 省心干大活  
+5. 一套本地中枢，多款桌面 AI 软件共用  
+   从 `v0.5.0` 开始，外骨骼把核心能力抽离为本机单实例运行的独立中枢，不再只绑死在一款软件里：
+   - 在 **DSH** 里照常享受原生右侧栏、输入框轻提示条和权限守卫，同时自动与本机中枢协同；
+   - 在 **Antigravity（反重力）** 里装上随仓附带的官方薄壳插件，就能直接在右侧面板查看中枢状态、搜索本地资料库、查看预览成品，并直接调用手机 ShellMind，不用绕道打开 DSH；
+   - 如果你还用 Cursor、Claude Code 或其他桌面 AI 软件，可以把仓库里的 [自适配教具](shells/ADAPTER_KIT.md) 直接发给它，让它照着一步步接通同一套本机中枢和手机。
+
+6. 省心干大活  
    - 分批边干边存：遇到要处理很多文件、很多页面或很多条目的大任务，会自动按小批次逐批落盘保存并核对，中途断网、关闭软件或改天续跑，都能从下一批接着干，不白费功夫。
    - 盯紧进度不瞎猜：实时观察后台助手是不是真的在输出和干活，长时间没动静时会温和提醒；点一下「重拉工位」会完整保住已经改好的文件，原地换一个新助手接力。
    - 操作桌面懂让路：需要 AI 帮忙操作电脑桌面软件时，默认处在「礼貌让路」模式——只要你动了鼠标或键盘，AI 就会立刻暂停把电脑还给你；准备离开座位时，点一下顶部的状态按钮切到「离桌值守」，它就会安心连续干活。
    - 夜间省钱与无失忆接力：打开夜间半价排队后，批量重活自动等到低谷时段执行，白天有急事随时点「急单」插队；对话聊太长变慢时，点一下「主控转生」即可换上干净的新窗口，计划、进度和笔记自动接过来。
 
-6. 不懂不用背教程  
+7. 不懂不用背教程  
    没有需要死记硬背的术语、快捷键或配置文件。任何功能随时可单独开关，关掉就安静不打扰；碰到任何不清楚的地方，直接在对话框里问 AI 就行。
 
 ---
@@ -72,7 +78,7 @@ DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://git
   答：发给你电脑上已经装好的 DeepSeek Harness（DSH），或者能直接帮你操作电脑的桌面端 AI 助手（例如 Claude Code、Antigravity、Codex 等），不要发给手机里的聊天软件。
 
 - 问：它和 Claude Code、Antigravity、Codex 是替代关系吗？  
-  答：不是替代，而是互相配合。外骨骼工作台是一个中立的协作工作台，你可以请自己顺手的强模型来当总控和验收员，同时把大量并行工作交给性价比高的模型去跑，也可以把自己的单文件小工具挂进来一起用。
+  答：不是替代，而是互相配合。外骨骼现在是独立运行的本机公用中枢：你可以继续在 DSH 里用它做主控与并行分工，也可以直接装上 Antigravity 官方插件薄壳在反重力里直连同一套资料库、预览台和手机 ShellMind，或者把 [自适配教具](shells/ADAPTER_KIT.md) 发给其他桌面 AI 软件一起接进来。
 
 ---
 
@@ -85,18 +91,31 @@ DSH 外骨骼工作台是装在电脑端 [DeepSeek Harness（DSH）](https://git
 
 ```text
 dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
-├── loader/                      # 静态保护壳（工具代理、工作区内核池、宿主事件桥与热换芯）
+├── daemon/                      # 独立单实例本机外骨骼中枢、原子锁拉起与离线浏览器控制台
+├── shells/                      # 多宿主薄壳适配层
+│   ├── antigravity/             # Antigravity（反重力）官方原生插件薄壳（MCP App + 零依赖桥）
+│   ├── dsh/                     # DSH L1 原生协同薄壳（非侵入探活与 6 项特权能力登记）
+│   └── ADAPTER_KIT.md           # 面向任意桌面 AI 软件的 L1/L2/L3 活体自适配教具
+├── loader/                      # DSH 静态保护壳（工具代理、工作区内核池、宿主事件桥与热换芯）
 ├── core/                        # 极薄底板（5 组契约、时间轴、流式活性追踪与全链路测试）
 ├── parts/                       # 16 个零横向耦合独立零件（非测试源码均 <= 350 行）
 ├── examples/parts/              # 官方单文件热插拔外挂（mobile-companion.mjs、desktop-cua-guard.mjs）
-├── client/index.js              # 预编译好的 DSH 前端叠层与原生右侧栏包
+├── client/index.js              # 预编译好的前端叠层与原生右侧栏包
 ├── dist/                        # 预编译内核版本、contracts 与 boot.py
-├── docs/demo/index.html         # GitHub Pages 在线交互体验页（直连真实 client/index.js）
+├── docs/demo/                   # GitHub Pages 在线交互体验页与离线 React vendor 资产
 ├── docs/knowledge_base/         # 开源脱敏工程与设计哲学知识库
 ├── docs/assets/                 # 能力资产卡与界面预览图
 └── scripts/                     # esbuild 打包、架构门禁、脱敏脚本与 doctor 体检工具
 ```
 
+- 独立启动本机外骨骼中枢（单实例本地服务 + 离线浏览器台面）：
+  ```bash
+  npm run daemon
+  ```
+- Antigravity（反重力）薄壳插件隔离验证：
+  ```bash
+  node shells/antigravity/test/mcp-server.test.mjs
+  ```
 - DSH Web / CLI 安装（注意 `desktop` profile 由桌面端独占，请勿在终端运行 `dsh plugin --profile desktop`）：
   ```bash
   dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
@@ -112,6 +131,7 @@ dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
   node scripts/curate-showcase.mjs --dry-run
   ```
 - 进阶工程文档入口：
+  - 多宿主活体自适配教具：[`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md) · [`shells/antigravity/README.md`](shells/antigravity/README.md) · [`shells/dsh/README.md`](shells/dsh/README.md)
   - 工程与设计哲学知识库总览：[`docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md)
   - 外骨骼与 DSH 能力资产卡：[`docs/assets/00_外骨骼与DSH能力资产卡.md`](docs/assets/00_外骨骼与DSH能力资产卡.md)
   - 2.0 演进设计与分期路线图：[`docs/roadmap-v2.md`](docs/roadmap-v2.md)
