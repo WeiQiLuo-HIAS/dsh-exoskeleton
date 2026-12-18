@@ -197,7 +197,7 @@ function truncateToTokenBudget(text, maxTokens) {
  */
 export function buildPrefixSafeEnvelope({
   homeDir,
-  systemCore = "遵循单真值外置皮层原则：按需检索线索卡、按行精读原文，仅用增量演进正面认知。",
+  systemCore = "遵循单真值本地记忆原则：按需检索线索卡、按行精读原文，仅用增量演进正面认知。",
   toolSummary = "核心原语：exo_memory(search|read|tree|propose|mark_stale) / exo_exec / exo_bus / exo_organ",
   invariants = [],
   maxFrozenTokens = DEFAULT_MAX_FROZEN_TOKENS,

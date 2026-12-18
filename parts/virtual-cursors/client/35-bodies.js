@@ -88,9 +88,9 @@ function renderTicketCard(state, t) {
       roleTag ? h("span", { className: "wb-ticket-role" }, roleTag) : null),
     h("span", { className: "wb-row", style: { gap: 4, flexWrap: "nowrap" } },
       typeof offpeakUrgentBtn === "function" ? offpeakUrgentBtn(state, t) : null,
-      t.held ? h("span", { className: "wb-badge-warn" }, "⏸ 待开闸") : null,
-      t.batchProgress && t.batchProgress.total > 0 ? h("span", { className: "wb-chip", title: "分批存档进度" }, "📦 " + t.batchProgress.done + "/" + t.batchProgress.total) : null,
-      Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "⏳ 等 " + t.unmetDeps.join(",")) : null,
+      t.held ? h("span", { className: "wb-badge-warn" }, "待开闸") : null,
+      t.batchProgress && t.batchProgress.total > 0 ? h("span", { className: "wb-chip", title: "分批存档进度" }, "分批 " + t.batchProgress.done + "/" + t.batchProgress.total) : null,
+      Array.isArray(t.unmetDeps) && t.unmetDeps.length ? h("span", { className: "wb-badge-warn" }, "等 " + t.unmetDeps.join(",")) : null,
       t.reworkCount ? h("span", { className: "wb-badge-warn" }, "返工×" + t.reworkCount) : null)),
   t.title && t.title !== t.ticketId ? h("span", { className: "wb-ticket-sub wb-ticket-title" }, t.title) : null,
   cur ? h("span", { className: "wb-ticket-sub", style: { color: C.ok } }, cur.action) : null);
@@ -109,7 +109,7 @@ function questionsBar(state) {
       var draft = drafts[q.questionId] || "";
       return h("div", { key: q.questionId, style: { display: "grid", gap: 4 } },
         h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-          h("strong", { style: { fontSize: 11 } }, "🔔 " + (q.topic || "待裁决") + (q.ticketId ? " · " + q.ticketId : "")),
+          h("strong", { style: { fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 } }, typeof wbIcon === "function" ? wbIcon("bell", 12) : null, (q.topic || "待裁决") + (q.ticketId ? " · " + q.ticketId : "")),
           h("span", { className: "wb-muted" }, q.questionId)),
         h("p", { className: "wb-muted", style: { color: C.text } }, q.question),
         Array.isArray(q.options) && q.options.length ? h("div", { className: "wb-row" },
@@ -158,6 +158,7 @@ function boardBody(state) {
   ((state.blueprint && state.blueprint.nodes) || []).forEach(function (n) { if (n && n.id) bpNodesById[n.id] = n; });
   tickets.forEach(function (t) { var k = t.nodeId || "quick"; if (!bpGroups[k]) bpGroups[k] = []; bpGroups[k].push(t); });
   return h("div", { className: "wb-board-body", "data-board-body": "true", "data-cursor-anchor": "board" },
+    typeof renderTaskGlassCard === "function" ? renderTaskGlassCard(state) : null,
     typeof renderPendingApprovalsBanner === "function" ? renderPendingApprovalsBanner(state) : null,
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs" },
@@ -193,7 +194,7 @@ function boardBody(state) {
 
 function eventsBody(state, panelRect) {
   if (typeof fleetStreamBody === "function") return fleetStreamBody(state, panelRect);
-  if (!state.events.length) return emptyState("⚡", "后台动作的「透明玻璃窗」", "多个角色并行施工或 QA 验收时，这里实时滚屏播报，绝不黑箱。");
+  if (!state.events.length) return emptyState("activity", "实时任务动态", "多个助手并行施工或验收时，这里实时滚屏播报，过程完全透明。");
   return h("div", { style: { display: "grid", gap: 4 }, "data-cursor-anchor": "events" }, state.events.slice(0, 40).map(function (ev, i) {
     return h("div", { key: ev.id || i, className: "wb-event" },
       h("span", { style: { flexShrink: 0, opacity: 0.7 } }, tsLabel(ev.at)),
@@ -203,7 +204,7 @@ function eventsBody(state, panelRect) {
 
 function settingsBody(state) {
   return h("div", { style: { display: "grid", gap: 10 } },
-    h("div", { className: "wb-card" }, h("h4", { className: "wb-card-title" }, "⚙ 设置与零件"),
+    h("div", { className: "wb-card" }, h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("settings", 13) : null, "设置与零件"),
       h("p", { className: "wb-muted" }, "与 DSH 原生「设置 → 外骨骼工作台」是同一套开关：停用零件会同步从原生工具表注销（0 残留）。")),
     controlsBody(state, true));
 }

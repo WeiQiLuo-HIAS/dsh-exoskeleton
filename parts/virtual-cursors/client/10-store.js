@@ -1,11 +1,11 @@
 /* Panel registry + observable store + SSE merge. */
 var FALLBACK_PANELS = [
-  { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "🏔", desc: "定稿原型与产物预览" },
-  { id: "blueprint", title: "蓝图与草稿本", group: "core", icon: "📐", desc: "定稿蓝图 / 讨论草稿" },
-  { id: "task-board", title: "任务看板", group: "core", icon: "📋", desc: "工单四列与实时干预" },
-  { id: "activity-stream", title: "实时事件流", group: "core", icon: "⚡", desc: "后台动作透明播报" },
+  { id: "prototype-preview", title: "原型沙盘", group: "core", icon: "preview", desc: "定稿原型与产物预览" },
+  { id: "blueprint", title: "蓝图与草稿本", group: "core", icon: "blueprint", desc: "定稿蓝图 / 讨论草稿" },
+  { id: "task-board", title: "任务看板", group: "core", icon: "tasks", desc: "工单四列与实时干预" },
+  { id: "activity-stream", title: "实时事件流", group: "core", icon: "activity", desc: "后台动作透明播报" },
 ];
-var SETTINGS_PANEL = { id: "workbench.settings", title: "设置与零件", group: "core", icon: "⚙", desc: "逐零件开关 / 绑定工程 / 角色模型", size: { w: 430, h: 520 } };
+var SETTINGS_PANEL = { id: "workbench.settings", title: "设置与零件", group: "core", icon: "settings", desc: "逐零件开关 / 绑定工程 / 角色模型", size: { w: 430, h: 520 } };
 var PANEL_SIZE = {
   "prototype-preview": { w: 420, h: 400 },
   blueprint: { w: 400, h: 430 },
@@ -234,7 +234,8 @@ var store = (function () {
       next.coordinatorOnline = !!(raw.coordinatorOnline || raw.coordinatorWatching);
     }
     if (type === "session.activity" && typeof applySessionActivityEvent === "function") next.sessionActivity = applySessionActivityEvent(state, raw);
-    if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed" &&
+    if (type === "surface.updated" && raw.taskGlass) next.surfaceDeck = raw;
+    if (type !== "agent.cursor" && type !== "ticket.draft.field" && type !== "surface.changed" && type !== "surface.updated" &&
         type !== "surface.cursor" && type !== "surface.draft" && type !== "coordinator.presence" && type !== "session.activity") {
       var summary = raw.summary || raw.message || raw.text || raw.line || raw.topic || type || "系统事件";
       var actor = raw.actor || raw.roleName || (type === "ticket.intervene" ? "用户" : "系统");

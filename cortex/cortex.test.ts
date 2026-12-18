@@ -574,7 +574,7 @@ describe("HTTP routes end-to-end (daemon/cortex-routes.mjs)", () => {
       const p1 = await reqJson("POST", "/api/exoskeleton/memory/propose", {
         path: "domains/http-guide.md",
         domain: "exoskeleton",
-        content: "# HTTP 路由核验\n\n外置皮层路由全部走纯本地回环接口。",
+        content: "# HTTP 路由核验\n\n本地记忆路由全部走纯本地回环接口。",
       });
       expect(p1.status).toBe(200);
       expect(p1.data.status).toBe("applied");

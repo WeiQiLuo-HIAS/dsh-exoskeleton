@@ -83,7 +83,7 @@ function buildSections(ctx: {
         "在沙盘里把终态做成可交互原型（`/preview` 为真同源沙盘：仅拦 `.env`/`.git`/`.workbench` 等敏感路径返回 `403`，不注 `CSP: sandbox` 与探针脚本，原生支持外链 CDN、ES Modules、`localStorage`、`.mp4` `206` Range 流式拖动与 iframe 内虚拟光标落点），人类直接点着拍板。",
         "拍板后 `wb_plan action=commit` 落成三面蓝图节点（form / scenario / capability），它就是防失忆的设计真值。",
         "`wb_ticket action=dispatch nodeId=<章节>` 把章节拆成施工切片（默认并发上限 `maxConcurrentWorkers: 4`）；大工程可 `dispatch --hold` 攒齐后 `wb_ticket action=release` 统一开闸；多光标聚集时按半圆扇形防叠展开并叠加 `Micro-drift` 微漂移与双向能量光束脉冲。",
-        "施工中随时双向对话：点编队星图节点、虚拟光标或工单即可开 `💬 双向对话` 气泡窗（`POST/GET /api/workbench-v2/dialogue`），或调 `wb_ticket action=intervene` 原地 steer 纠偏。",
+        "施工中随时双向对话：点任务协作图节点、虚拟光标或工单即可开 `💬 双向对话` 气泡窗（`POST/GET /api/workbench-v2/dialogue`），或调 `wb_ticket action=intervene` 原地 steer 纠偏。",
         "透明动作表盘与慢模型稳态运行：实时展示当前正在执行的动作与耗时；遇到对话卡住时可点 `🔄 重拉工位`，完整保留未提交的代码修改并换一个新会话继续接力。",
       ],
     },

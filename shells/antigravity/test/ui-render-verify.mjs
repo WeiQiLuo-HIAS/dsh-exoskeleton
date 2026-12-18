@@ -126,6 +126,42 @@ function buildMockSnapshot() {
     },
     questions: [],
     pendingApprovals: [],
+    surface: {
+      ok: true,
+      assembled: [
+        { id: "glass", pinned: true, trigger: "agent", reason: "呈现当前任务进度", assembledAt: new Date().toISOString() },
+        { id: "undo", pinned: false, trigger: "agent", reason: "提供一键撤销修改", assembledAt: new Date().toISOString() },
+      ],
+      catalog: [
+        { id: "glass", title: "任务进度", summary: "实时查看当前任务阶段进度、并行状态与产出", available: true, lockedReason: "", assembled: true, pinned: true },
+        { id: "mobile", title: "连接手机", summary: "局域网直连手机后台执行与屏幕回传", available: true, lockedReason: "", assembled: false, pinned: false },
+        { id: "memory", title: "我的记忆", summary: "跨端搜索、沉淀与确认个人记忆", available: true, lockedReason: "", assembled: false, pinned: false },
+        { id: "preview", title: "预览", summary: "网页原型、图集与表格同源预览与验收", available: true, lockedReason: "", assembled: false, pinned: false },
+        { id: "undo", title: "撤销修改", summary: "未提交改动自动备份与一键版本撤回", available: true, lockedReason: "", assembled: true, pinned: false },
+        { id: "fleet", title: "任务协作图", summary: "多助手并行进度与实时协作记录", available: true, lockedReason: "", assembled: false, pinned: false },
+      ],
+      taskGlass: {
+        attentionState: "hands_off",
+        attentionText: "正在安静干活，暂时不用你管",
+        goal: "核验全端功能面板与任务进度",
+        lastActionAt: new Date().toISOString(),
+        lastActionSummary: "正在运行全量单测校验",
+        secondsSinceLastAction: 2,
+        stalled: false,
+        steps: [
+          { title: "中枢装配态路由", status: "done", detail: "4 条路由", elapsedSec: 12 },
+          { title: "反重力与 DSH 同步落地", status: "in_progress", detail: "双态验收中" },
+          { title: "同步插件并归档", status: "pending" },
+        ],
+        lanes: [
+          { id: "l1", name: "后端单测", status: "running", step: "校验 SSE 广播", lastActionAt: new Date().toISOString() },
+        ],
+        artifacts: [
+          { kind: "file", label: "daemon/surface-routes.mjs", detail: "已落盘" },
+          { kind: "test", label: "Vitest", detail: "运行中" },
+        ],
+      },
+    },
   };
 }
 
@@ -273,6 +309,8 @@ function buildHostPageHtml() {
               content: "# 手机无线连接说明\\n\\n1. 在外骨骼面板点击生成 6 位配对码。\\n2. 在手机 ShellMind 输入配对码完成绑定。\\n3. 反重力与 DSH 自动共享同一台在线手机。"
             }
           };
+        } else if (action === "surface_state" || action === "surface_assemble" || action === "surface_pin") {
+          structuredContent = { ok: true, surface: SNAPSHOT.surface };
         }
         postToApp({
           jsonrpc: "2.0",

@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(SERVER_DIR, "..");
 const SERVER_NAME = "exoskeleton-shell-bridge";
-const SERVER_VERSION = "0.6.0";
+const SERVER_VERSION = "0.6.1";
 const PANEL_URI = "ui://exoskeleton/panel.html";
 const PANEL_MIME = "text/html;profile=mcp-app";
 const HOST_ID = "antigravity";
@@ -530,9 +530,14 @@ function summarizeTickets(state) {
   };
 }
 
-function summarizeMobile(state) {
+function summarizeMobile(state, mobilePass = null) {
   const mc = state?.mobileCompanion;
   const rc = state?.remoteCommander;
+  const precomputedPairCode = mobilePass?.precomputedPairCode || mc?.precomputedPairCode || "";
+  const precomputedExpiresAt = mobilePass?.precomputedExpiresAt || mc?.precomputedExpiresAt || "";
+  const hostName = mobilePass?.hostName || mc?.hostName || "";
+  const lanUrl = mobilePass?.lanUrl || mc?.lanUrl || "";
+  const remoteWebUrl = mobilePass?.remoteWebUrl || mc?.remoteWebUrl || rc?.remoteWebUrl || "";
   if (!mc || typeof mc !== "object") {
     return {
       mounted: false,
@@ -543,11 +548,16 @@ function summarizeMobile(state) {
       lanListening: false,
       lanPort: 0,
       candidateUrls: [],
+      hostName,
+      lanUrl,
+      remoteWebUrl,
       knownDevices: [],
       pendingPairRequests: [],
-      hasActivePairingCode: false,
-      pairingCodeExpiresAt: "",
-      summary: "尚未启用手机伴侣零件，点击「生成 6 位配对码」或调 exo_exec(op='mobile_status') 可自动启用。",
+      hasActivePairingCode: Boolean(precomputedPairCode),
+      pairingCodeExpiresAt: precomputedExpiresAt,
+      precomputedPairCode,
+      precomputedExpiresAt,
+      summary: "连接码已提前算好，打开手机 ShellMind 输入即可无线直连；首次连线后会自动同步无线地址与远程网页入口。",
       recentApps: [],
       savedRecipes: [],
     };
@@ -576,6 +586,9 @@ function summarizeMobile(state) {
     lanListening: Boolean(mc.lanListening),
     lanPort: Number(mc.lanPort || 0),
     candidateUrls: Array.isArray(mc.candidateUrls) ? mc.candidateUrls.slice(0, 6) : [],
+    hostName,
+    lanUrl,
+    remoteWebUrl,
     knownDevices: Array.isArray(mc.knownDevices)
       ? mc.knownDevices.slice(0, 8).map((d) => ({
           deviceId: d?.deviceId || "",
@@ -586,8 +599,10 @@ function summarizeMobile(state) {
         }))
       : [],
     pendingPairRequests: Array.isArray(mc.pendingPairRequests) ? mc.pendingPairRequests.slice(0, 6) : [],
-    hasActivePairingCode: Boolean(mc.hasActivePairingCode),
-    pairingCodeExpiresAt: mc.pairingCodeExpiresAt || "",
+    hasActivePairingCode: Boolean(mc.hasActivePairingCode || precomputedPairCode),
+    pairingCodeExpiresAt: mc.pairingCodeExpiresAt || precomputedExpiresAt,
+    precomputedPairCode,
+    precomputedExpiresAt,
     summary: typeof mc.companionSummary === "string" ? mc.companionSummary : "",
     recentApps: Array.isArray(manifest.recentApps) ? manifest.recentApps.map(formatEntry).filter(Boolean).slice(0, 10) : [],
     savedRecipes: Array.isArray(manifest.savedRecipes) ? manifest.savedRecipes.map(formatEntry).filter(Boolean).slice(0, 10) : [],
@@ -595,10 +610,36 @@ function summarizeMobile(state) {
   };
 }
 
-function summarizeVault(state) {
+function summarizeVault(state, cortexCards = null) {
   const mounts = Array.isArray(state?.vault?.mounts) ? state.vault.mounts : [];
+  const cards = Array.isArray(cortexCards?.cards) ? cortexCards.cards : null;
+  const activeCards = cards ? cards.filter((c) => c && !c.stale) : [];
+  const pendingProposals = Array.isArray(cortexCards?.pendingProposals) ? cortexCards.pendingProposals : [];
   return {
-    count: mounts.length,
+    backend: cards ? "cortex" : "wb_vault",
+    count: cards ? activeCards.length : mounts.length,
+    mountCount: mounts.length,
+    ...(cards ? {
+      cortex: {
+        total: cards.length,
+        activeCount: activeCards.length,
+        pendingProposalCount: pendingProposals.length,
+        canonCount: Array.isArray(cortexCards.canon) ? cortexCards.canon.length : 0,
+        domainCount: Array.isArray(cortexCards.domains) ? cortexCards.domains.length : 0,
+        playbookCount: Array.isArray(cortexCards.playbooks) ? cortexCards.playbooks.length : 0,
+        archiveCount: Array.isArray(cortexCards.archive) ? cortexCards.archive.length : 0,
+        cards: activeCards.slice(0, 20).map((c) => ({
+          id: c.id || c.path || "",
+          path: c.path || c.id || "",
+          title: c.title || c.path || "未命名记忆",
+          summary: c.summary || c.text || "",
+          category: c.category || "domain",
+          protected: Boolean(c.protected),
+          stale: Boolean(c.stale),
+          updatedAt: c.updatedAt || "",
+        })),
+      },
+    } : {}),
     mounts: mounts.slice(0, 20).map((m) => ({
       id: m?.id || "",
       name: m?.name || m?.id || "",
@@ -616,11 +657,14 @@ async function buildUiSnapshot(opts = {}) {
     ? `?workspaceDir=${encodeURIComponent(opts.workspaceDir.trim())}`
     : "";
 
-  const [health, caps, state, parts] = await Promise.all([
+  const [health, caps, state, parts, mobilePass, cortexCards, surfaceState] = await Promise.all([
     daemonFetch("/health", { method: "GET", timeoutMs: 2000 }).catch(() => ({ ok: true, pid: daemon.pid, version: daemon.version })),
     daemonFetch("/capabilities", { method: "GET", timeoutMs: 2500 }).catch(() => ({ ok: true, connectedShells: [], effectiveCapabilities: [] })),
     daemonFetch(`/state${wsParam}`, { method: "GET", timeoutMs: 4000 }).catch(() => ({})),
     daemonFetch(`/parts${wsParam}`, { method: "GET", timeoutMs: 3000 }).catch(() => ([])),
+    daemonFetch("/mobile/precomputed-pass", { method: "GET", timeoutMs: 2500 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/memory/cards", { method: "GET", timeoutMs: 3000 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/surface/state", { method: "GET", timeoutMs: 2500 }).catch(() => null),
   ]);
 
   const workspaceDir = String(state?.workspaceDir || daemon.activeWorkspaceDir || resolveDefaultWorkspaceDir() || "");
@@ -667,10 +711,11 @@ async function buildUiSnapshot(opts = {}) {
         enabled: p?.enabled !== false && p?.status !== "disabled",
       })),
     },
-    mobile: summarizeMobile(state),
+    mobile: summarizeMobile(state, mobilePass),
     previews: summarizePreviews(state, daemon.origin),
     tickets: summarizeTickets(state),
-    vault: summarizeVault(state),
+    vault: summarizeVault(state, cortexCards),
+    surface: surfaceState && typeof surfaceState === "object" ? surfaceState : null,
     questions: questions.map((q) => ({
       id: q?.id || q?.questionId || "",
       topic: q?.topic || "",
@@ -734,18 +779,32 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "exo_memory",
-    title: "外置皮层与本地资料库",
+    title: "我的记忆与本地资料库",
     description:
-      "直连本机外置皮层三轨检索脊柱（优先 /api/exoskeleton/memory/*，连旧中枢报 404 时平滑降级回 wb_vault）：支持多扩词混合检索(search)、按行精读(read)、目录树下钻(tree)、增量演进/提案(propose)、一键标旧归档(mark_stale)，并兼容旧 catalog/save 操作。",
+      "直连本机无向量三轨记忆引擎（优先 /api/exoskeleton/memory/*，连旧中枢报 404 时平滑降级回 wb_vault）：支持多扩词混合搜索(search)、按行精读(read)、目录树浏览(tree)、增量演进/提案(propose)、一键标旧归档(mark_stale)，并兼容旧 catalog/save 操作。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["search", "read", "tree", "propose", "mark_stale", "catalog", "save"],
+          enum: ["search", "read", "tree", "propose", "mark_stale", "sync", "catalog", "save"],
           description:
-            "操作类型：search（三轨检索返线索卡）| read（强制行号区间精读）| tree（浏览结构与时间目录树）| propose（增量演进正面认知或提交 canon 提案）| mark_stale（显式标过时移入 archive）| catalog/save（兼容旧资料库操作）。",
+            "操作类型：search（三轨搜索返线索卡）| read（强制行号区间精读）| tree（浏览结构与时间目录树）| propose（增量演进正面认知或提交 canon 提案）| mark_stale（显式标过时移入 archive）| sync（配置/查看/推送/换机恢复记忆同步）| catalog/save（兼容旧资料库操作）。",
         },
+        syncAction: {
+          type: "string",
+          enum: ["status", "configure", "sync", "restore"],
+          description: "op=sync 时的同步子动作：status（查看状态，默认）| configure（绑定本地同步目录或私有 Git）| sync（立即同步/推送）| restore（新机拉取复活）。",
+        },
+        syncMode: {
+          type: "string",
+          enum: ["local-dir", "git"],
+          description: "op=sync 且 syncAction=configure|restore 时的同步模式：local-dir 或 git。",
+        },
+        targetDir: { type: "string", description: "op=sync（local-dir 模式）时的目标同步目录路径。" },
+        remoteUrl: { type: "string", description: "op=sync（git 模式）时的私有 Git 远端地址。" },
+        branch: { type: "string", description: "op=sync（git 模式）时的分支名，默认 main。" },
+        message: { type: "string", description: "op=sync 推送时的可选提交备注。" },
         query: { type: "string", description: "检索关键词（op=search 或 tree 筛选时使用）。" },
         queries: {
           type: "array",
@@ -789,7 +848,7 @@ const TOOL_DEFINITIONS = [
     name: "exo_exec",
     title: "外骨骼执行与手机直连",
     description:
-      "零绕道直连本地外骨骼中枢操控手机 ShellMind（查在线手机、生成 6 位配对码、后台副屏 bg_open/bg_search/bg_snapshot/bg_act_batch/bg_close 等）、管理预览台或读取中枢实时状态。",
+      "零绕道直连本地外骨骼中枢操控手机 ShellMind（查在线手机、生成 6 位配对码、后台副屏 bg_open/bg_search/bg_snapshot/bg_act_batch/bg_close 等）、管理预览或读取中枢实时状态。",
     inputSchema: {
       type: "object",
       properties: {
@@ -802,11 +861,17 @@ const TOOL_DEFINITIONS = [
         mobileOp: {
           type: "string",
           description:
-            "op=mobile 时的手机动作：bg_open / bg_search / bg_snapshot / bg_act_batch / bg_close / bg_catalog / bg_handoff_human / bg_recipe / delegate_errand（同时兼容 mobile_* 标准名）。",
+            "op=mobile 时的手机动作：bg_open / bg_search / bg_scroll_collect / bg_snapshot / bg_act_batch / bg_close / bg_catalog / bg_handoff_human / bg_recipe / delegate_errand（同时兼容 mobile_* 标准名）。",
         },
         app: { type: "string", description: "可选：目标手机应用名称（如 小红书 / 微信 / 美团）。" },
         packageName: { type: "string", description: "可选：目标应用包名。" },
-        query: { type: "string", description: "可选：搜索词或目标任务描述（bg_search / delegate_errand）。" },
+        query: { type: "string", description: "可选：搜索词或目标任务描述（bg_search / bg_scroll_collect / delegate_errand）。" },
+        maxPages: { type: "number", description: "可选：翻页采集最大页数（bg_scroll_collect）。" },
+        stopKeywords: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选：翻页采集命中即停止的关键词列表（bg_scroll_collect）。",
+        },
         goal: { type: "string", description: "可选：外勤任务目标描述（delegate_errand）。" },
         steps: {
           type: "array",
@@ -816,7 +881,7 @@ const TOOL_DEFINITIONS = [
         recipeId: { type: "string", description: "可选：经验配方 ID（bg_recipe）。" },
         reason: { type: "string", description: "可选：交由机主接管的原因说明（bg_handoff_human）。" },
         includeScreenshot: { type: "boolean", description: "可选：要求回传手机画面截图。" },
-        registerPreview: { type: "boolean", description: "可选：把手机截图同步登记到外骨骼预览台。" },
+        registerPreview: { type: "boolean", description: "可选：把手机截图同步登记到预览。" },
         previewLabel: { type: "string", description: "可选：登记预览时的中文标签。" },
         timeoutMs: { type: "number", description: "可选：等待手机回传超时毫秒（默认 25000，上限 45000）。" },
         pairAction: {
@@ -868,17 +933,82 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "exo_organ",
-    title: "外骨骼零件与自适配契约",
+    title: "外骨骼零件、功能面板与自适配契约",
     description:
-      "查看本机外骨骼中枢当前已挂载的所有零件（器官）状态，或读取面向第三方 AI 客户端的自适配契约规范。",
+      "按需在桌面指挥面、反重力侧栏与 DSH 侧栏显示或收起功能面板及任务进度（assemble / surface_state），或查看已挂载零件（list）与第三方宿主自适配契约（adapter_spec）。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["list", "adapter_spec"],
-          description: "操作类型：list（列出已挂载零件）| adapter_spec（读取宿主自适配契约）。",
+          enum: ["list", "adapter_spec", "assemble", "surface_state"],
+          description:
+            "操作类型：assemble（显示或收起功能面板并更新任务进度）| surface_state（查询当前显示的功能面板与任务进度）| list（列出已挂载零件）| adapter_spec（读取宿主自适配契约）。",
         },
+        modules: {
+          type: "array",
+          items: { type: "string", enum: ["glass", "mobile", "memory", "preview", "undo", "fleet"] },
+          description: "op=assemble 时要显示的功能 ID 列表（glass / mobile / memory / preview / undo / fleet）。",
+        },
+        dismiss: {
+          type: "array",
+          items: { type: "string", enum: ["glass", "mobile", "memory", "preview", "undo", "fleet"] },
+          description: "op=assemble 时要收起的临时功能 ID 列表（已由用户固定的功能不会被 Agent 强制收起）。",
+        },
+        reason: { type: "string", description: "本次显示或更新原因说明（面向用户的简短中文）。" },
+        trigger: { type: "string", enum: ["agent", "auto", "human"], description: "触发来源，默认 agent。" },
+        goal: { type: "string", description: "任务进度：当前长任务标题。" },
+        attentionState: {
+          type: "string",
+          enum: ["idle", "hands_off", "need_human", "stalled", "done"],
+          description: "任务进度：当前提示状态（idle / hands_off / need_human / stalled / done）。",
+        },
+        attentionText: { type: "string", description: "任务进度：自定义简短中文状态说明。" },
+        lastActionSummary: { type: "string", description: "任务进度：几秒前刚完成的真实动作摘要。" },
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              status: { type: "string", enum: ["done", "in_progress", "pending"] },
+              detail: { type: "string" },
+              elapsedSec: { type: "number" },
+            },
+            required: ["title", "status"],
+          },
+          description: "任务进度：3–5 个大阶段进度列表。",
+        },
+        lanes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              name: { type: "string" },
+              status: { type: "string", enum: ["running", "done", "waiting", "stalled"] },
+              step: { type: "string" },
+              lastActionAt: { type: "string" },
+            },
+            required: ["name", "status"],
+          },
+          description: "任务进度：多路并行分路状态。",
+        },
+        artifacts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["file", "test", "preview"] },
+              label: { type: "string" },
+              detail: { type: "string" },
+              path: { type: "string" },
+            },
+            required: ["kind", "label"],
+          },
+          description: "任务进度：刚产出的真实半成品痕迹（文件/测试/预览）。",
+        },
+        taskGlass: { type: "object", description: "可选：嵌套形式的 taskGlass 对象。", additionalProperties: true },
         workspaceDir: { type: "string", description: "可选：指定工作区目录。" },
       },
       required: ["op"],
@@ -905,6 +1035,9 @@ const TOOL_DEFINITIONS = [
             "vault_read",
             "vault_search",
             "parts_list",
+            "surface_state",
+            "surface_assemble",
+            "surface_pin",
           ],
         },
         tab: { type: "string" },
@@ -960,7 +1093,7 @@ async function handleExoMemory(args = {}) {
       const docCount = data?.stats?.cortexDocCount ?? (Array.isArray(data?.cortex) ? data.cortex.length : 0);
       const tapeEvents = data?.stats?.tapeEventCount ?? 0;
       return okResult(
-        `外置皮层目录树：现行文档 ${docCount} 篇，原始录像带事件 ${tapeEvents} 条。\n${clipText(JSON.stringify(data, null, 2), 12000)}`,
+        `我的记忆目录：现行文档 ${docCount} 篇，事件记录 ${tapeEvents} 条。\n${clipText(JSON.stringify(data, null, 2), 12000)}`,
         { ok: true, op, backend: "cortex", data },
       );
     } catch (err) {
@@ -1016,7 +1149,7 @@ async function handleExoMemory(args = {}) {
         const label = query || queries.join(" / ");
         const header = data?.abstained
           ? `检索「${label}」无可靠命中（已诚实弃权）。`
-          : `外置皮层三轨检索「${label}」命中 ${data?.count ?? 0} 条线索卡（耗时 ${data?.elapsedMs ?? 0}ms）：`;
+          : `我的记忆搜索「${label}」命中 ${data?.count ?? 0} 条线索卡（耗时 ${data?.elapsedMs ?? 0}ms）：`;
         return okResult(`${header}\n${clipText(JSON.stringify(data, null, 2), 14000)}`, {
           ok: true,
           op,
@@ -1105,7 +1238,7 @@ async function handleExoMemory(args = {}) {
       });
       const msg = data?.status === "pending_approval"
         ? `已将对 ${cleanPath} 的修改建议提交到待人类确认队列（提案 ID：${data?.proposal?.proposalId || ""}）。`
-        : `已更新外置皮层文档：${data?.path || cleanPath}`;
+        : `已更新我的记忆文档：${data?.path || cleanPath}`;
       return okResult(msg, { ok: true, op, backend: "cortex", data });
     } catch (err) {
       if (!isNotFoundError(err)) throw err;
@@ -1143,7 +1276,48 @@ async function handleExoMemory(args = {}) {
       });
     } catch (err) {
       if (isNotFoundError(err)) {
-        return errorResult("当前连接的是旧版外骨骼中枢，暂未挂载外置皮层归档路由（/api/exoskeleton/memory/mark-stale）。");
+        return errorResult("当前连接的是旧版外骨骼中枢，暂未挂载本地记忆归档路由（/api/exoskeleton/memory/mark-stale）。");
+      }
+      throw err;
+    }
+  }
+
+  if (op === "sync") {
+    const syncAction = String(args.syncAction || args.action || "status").trim().toLowerCase();
+    try {
+      if (syncAction === "status") {
+        const data = await daemonFetch("/api/exoskeleton/memory/sync", { method: "GET", timeoutMs: 8000 });
+        const summary = data?.configured
+          ? `我的记忆同步已配置（模式：${data.mode}，最近状态：${data.lastStatus || "就绪"}）。`
+          : "我的记忆尚未配置备份同步目标（可通过 syncAction=configure 绑定本地同步目录或私有 Git 仓库）。";
+        return okResult(`${summary}\n${clipText(JSON.stringify(data, null, 2), 8000)}`, {
+          ok: true,
+          op,
+          syncAction,
+          backend: "cortex",
+          data,
+        });
+      }
+      const syncBody = {
+        action: syncAction,
+        ...(typeof args.syncMode === "string" && args.syncMode.trim() ? { mode: args.syncMode.trim() } : {}),
+        ...(typeof args.targetDir === "string" && args.targetDir.trim() ? { targetDir: args.targetDir.trim() } : {}),
+        ...(typeof args.remoteUrl === "string" && args.remoteUrl.trim() ? { remoteUrl: args.remoteUrl.trim() } : {}),
+        ...(typeof args.branch === "string" && args.branch.trim() ? { branch: args.branch.trim() } : {}),
+        ...(typeof args.message === "string" && args.message.trim() ? { message: args.message.trim() } : {}),
+      };
+      const data = await daemonFetch("/api/exoskeleton/memory/sync", {
+        method: "POST",
+        timeoutMs: 20000,
+        body: syncBody,
+      });
+      return okResult(
+        `我的记忆同步操作（${syncAction}）已完成：\n${clipText(JSON.stringify(data, null, 2), 8000)}`,
+        { ok: true, op, syncAction, backend: "cortex", data },
+      );
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return errorResult("当前连接的是旧版外骨骼中枢，暂未挂载本地记忆同步路由（/api/exoskeleton/memory/sync）。");
       }
       throw err;
     }
@@ -1201,7 +1375,7 @@ async function handleExoMemory(args = {}) {
           text: `${topic}：${summary}`,
         },
       });
-      return okResult(`已追加外置皮层事件流：${topic}`, { ok: true, op, backend: "cortex", data });
+      return okResult(`已追加记忆事件记录：${topic}`, { ok: true, op, backend: "cortex", data });
     } catch (err) {
       if (!isNotFoundError(err)) throw err;
     }
@@ -1310,6 +1484,7 @@ async function handleExoExec(args = {}) {
       "goal", "app", "preferFallbackFlash", "packageName", "steps", "recipeId",
       "reason", "ticketId", "readOnly", "includeScreenshot", "registerPreview",
       "previewLabel", "timeoutMs", "allowQueueOffline", "query", "text", "url",
+      "maxPages", "stopKeywords",
     ]) {
       if (args[key] !== undefined) passThrough[key] = args[key];
     }
@@ -1445,7 +1620,10 @@ async function handleExoBus(args = {}) {
   if (op === "timeline") {
     const wsQuery = wsDir ? `?workspaceDir=${encodeURIComponent(wsDir)}` : "";
     const state = await daemonFetch(`/state${wsQuery}`, { method: "GET", timeoutMs: 4000 });
-    const timeline = Array.isArray(state?.timeline) ? state.timeline.slice(-20).reverse() : [];
+    const rawTimeline = Array.isArray(state?.timelineTail)
+      ? state.timelineTail
+      : (Array.isArray(state?.timeline) ? state.timeline : []);
+    const timeline = rawTimeline.slice(-20).reverse();
     const questions = Array.isArray(state?.questions) ? state.questions : [];
     return okResult(
       `近期时间线 ${timeline.length} 条，待拍板问题 ${questions.length} 条。\n${clipText(JSON.stringify({ timeline, questions }, null, 2), 10000)}`,
@@ -1482,6 +1660,44 @@ async function handleExoOrgan(args = {}) {
     );
   }
 
+  if (op === "surface_state") {
+    const data = await daemonFetch("/api/exoskeleton/surface/state", { method: "GET", timeoutMs: 4000 });
+    const assembledIds = Array.isArray(data?.assembled) ? data.assembled.map((m) => m.id).join("、") : "";
+    const tg = data?.taskGlass || {};
+    return okResult(
+      `当前显示功能：${assembledIds || "无"}；任务进度状态：${tg.attentionText || tg.attentionState || "idle"}${tg.goal ? `（${tg.goal}）` : ""}。`,
+      { ok: true, op, ...data },
+    );
+  }
+
+  if (op === "assemble") {
+    const glassPatch = args.taskGlass && typeof args.taskGlass === "object"
+      ? { ...args.taskGlass }
+      : {};
+    for (const key of ["goal", "attentionState", "attentionText", "lastActionSummary", "lastActionAt", "steps", "lanes", "artifacts"]) {
+      if (args[key] !== undefined && glassPatch[key] === undefined) {
+        glassPatch[key] = args[key];
+      }
+    }
+    const payload = {
+      ...(Array.isArray(args.modules) ? { modules: args.modules } : {}),
+      ...(Array.isArray(args.dismiss) ? { dismiss: args.dismiss } : {}),
+      ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      trigger: typeof args.trigger === "string" && args.trigger.trim() ? args.trigger.trim() : "agent",
+      ...(Object.keys(glassPatch).length > 0 ? { taskGlass: glassPatch } : {}),
+    };
+    const data = await daemonFetch("/api/exoskeleton/surface/assemble", {
+      method: "POST",
+      timeoutMs: 6000,
+      body: payload,
+    });
+    const assembledIds = Array.isArray(data?.assembled) ? data.assembled.map((m) => m.id).join("、") : "";
+    return okResult(
+      `已更新功能面板状态（当前显示：${assembledIds || "无"}）${data?.taskGlass?.goal ? `，任务进度目标：${data.taskGlass.goal}` : ""}。`,
+      { ok: true, op, ...data },
+    );
+  }
+
   return errorResult(`未知的 exo_organ 操作类型：${op}`);
 }
 
@@ -1506,12 +1722,13 @@ async function handleExoAppRpc(args = {}) {
 
   if (action === "mobile_pair_code") {
     await ensureMobileCompanionReady();
-    const data = await daemonFetch("/remote/mobile/pair/code/generate", { method: "POST", body: {}, timeoutMs: 8000 });
+    const data = await daemonFetch("/mobile/precomputed-pass?refresh=1", { method: "GET", timeoutMs: 8000 })
+      .catch(() => daemonFetch("/remote/mobile/pair/code/generate", { method: "POST", body: {}, timeoutMs: 8000 }));
     const snap = await buildUiSnapshot({ tab: "mobile", workspaceDir: wsDir });
     return okResult("ok", {
       ok: true,
-      code: data?.code || data?.pairingCode || "",
-      expiresAt: data?.expiresAt || "",
+      code: data?.precomputedPairCode || data?.code || data?.pairingCode || "",
+      expiresAt: data?.precomputedExpiresAt || data?.expiresAt || "",
       pairData: data,
       snapshot: snap,
     });
@@ -1543,40 +1760,134 @@ async function handleExoAppRpc(args = {}) {
 
   if (action === "vault_list") {
     const mountId = typeof args.mountId === "string" ? args.mountId.trim() : "";
+    if (!mountId || mountId === "cortex" || mountId === "builtin.memory") {
+      try {
+        const cardsData = await daemonFetch("/api/exoskeleton/memory/cards", { method: "GET", timeoutMs: 5000 });
+        const cards = Array.isArray(cardsData?.cards) ? cardsData.cards : [];
+        return okResult("ok", {
+          ok: true,
+          backend: "cortex",
+          data: {
+            name: "我的记忆",
+            backend: "cortex",
+            count: cards.length,
+            files: cards.map((c) => ({
+              title: c.title || c.path || "未命名记忆",
+              relPath: c.path || c.id || "",
+              path: c.path || c.id || "",
+              summary: c.summary || c.text || "",
+              category: c.category || "domain",
+              stale: Boolean(c.stale),
+              protected: Boolean(c.protected),
+            })),
+            cards,
+            pendingProposals: Array.isArray(cardsData?.pendingProposals) ? cardsData.pendingProposals : [],
+          },
+        });
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
+    }
     const data = await invokeDaemonTool("wb_vault", { action: "catalog", ...(mountId ? { mountId } : {}) }, { workspaceDir: wsDir });
-    return okResult("ok", { ok: true, data });
+    return okResult("ok", { ok: true, backend: "wb_vault", data });
   }
 
   if (action === "vault_read") {
-    const mountId = typeof args.mountId === "string" && args.mountId.trim() ? args.mountId.trim() : "builtin.memory";
+    const mountId = typeof args.mountId === "string" && args.mountId.trim() ? args.mountId.trim() : "cortex";
+    const docPath = typeof args.path === "string" ? args.path.trim() : "";
+    const preferCortex = mountId === "cortex" || mountId === "builtin.memory" || docPath.startsWith("cortex/") || docPath.startsWith("tape/");
+    if (preferCortex) {
+      try {
+        const data = await daemonFetch("/api/exoskeleton/memory/read", {
+          method: "POST",
+          timeoutMs: 8000,
+          body: {
+            path: docPath || "cortex/00_INDEX.md",
+            maxChars: typeof args.maxChars === "number" ? Math.min(12000, args.maxChars) : 8000,
+          },
+        });
+        return okResult("ok", { ok: true, backend: "cortex", data });
+      } catch (err) {
+        if (!isNotFoundError(err) && !/not found/i.test(err instanceof Error ? err.message : "")) throw err;
+      }
+    }
     const data = await invokeDaemonTool(
       "wb_vault",
       {
         action: "read",
-        mountId,
-        ...(typeof args.path === "string" && args.path.trim() ? { path: args.path.trim() } : {}),
+        mountId: mountId === "cortex" ? "builtin.memory" : mountId,
+        ...(docPath ? { path: docPath } : {}),
         maxChars: typeof args.maxChars === "number" ? Math.min(12000, args.maxChars) : 8000,
       },
       { workspaceDir: wsDir },
     );
-    return okResult("ok", { ok: true, data });
+    return okResult("ok", { ok: true, backend: "wb_vault", data });
   }
 
   if (action === "vault_search") {
     const query = typeof args.query === "string" ? args.query.trim() : "";
     if (!query) return okResult("ok", { ok: true, data: { query: "", count: 0, hits: [] } });
+    try {
+      const data = await daemonFetch("/api/exoskeleton/memory/search", {
+        method: "POST",
+        timeoutMs: 8000,
+        body: { query, topK: typeof args.topK === "number" ? args.topK : 10 },
+      });
+      const rawHits = Array.isArray(data?.hits) ? data.hits : (Array.isArray(data?.results) ? data.results : []);
+      const hits = rawHits.map((h) => ({
+        ...h,
+        sourceGroup: h.sourceGroup || "cortex",
+        locator: h.path || h.locator || "",
+        title: h.title || h.path || h.locator || "记忆线索",
+        snippet: h.snippet || h.preview || h.text || "",
+      }));
+      return okResult("ok", { ok: true, backend: "cortex", data: { ...data, query, count: hits.length, hits } });
+    } catch (err) {
+      if (!isNotFoundError(err)) throw err;
+    }
     const data = await invokeDaemonTool(
       "wb_vault",
       { action: "search", query, topK: typeof args.topK === "number" ? args.topK : 10 },
       { workspaceDir: wsDir },
     );
-    return okResult("ok", { ok: true, data });
+    return okResult("ok", { ok: true, backend: "wb_vault", data });
   }
 
   if (action === "parts_list") {
     const wsQuery = wsDir ? `?workspaceDir=${encodeURIComponent(wsDir)}` : "";
     const parts = await daemonFetch(`/parts${wsQuery}`, { method: "GET", timeoutMs: 4000 });
     return okResult("ok", { ok: true, parts: Array.isArray(parts) ? parts : [] });
+  }
+
+  if (action === "surface_state") {
+    const data = await daemonFetch("/api/exoskeleton/surface/state", { method: "GET", timeoutMs: 4000 });
+    return okResult("ok", { ok: true, surface: data });
+  }
+
+  if (action === "surface_assemble") {
+    const data = await daemonFetch("/api/exoskeleton/surface/assemble", {
+      method: "POST",
+      timeoutMs: 5000,
+      body: {
+        ...(Array.isArray(args.modules) ? { modules: args.modules } : {}),
+        ...(Array.isArray(args.dismiss) ? { dismiss: args.dismiss } : {}),
+        ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+        trigger: typeof args.trigger === "string" ? args.trigger : "human",
+        ...(args.taskGlass && typeof args.taskGlass === "object" ? { taskGlass: args.taskGlass } : {}),
+      },
+    });
+    return okResult("ok", { ok: true, surface: data });
+  }
+
+  if (action === "surface_pin") {
+    const moduleId = typeof args.moduleId === "string" ? args.moduleId.trim() : "";
+    if (!moduleId) return errorResult("缺少模块标识 moduleId");
+    const data = await daemonFetch("/api/exoskeleton/surface/pin", {
+      method: "POST",
+      timeoutMs: 5000,
+      body: { moduleId, pinned: Boolean(args.pinned) },
+    });
+    return okResult("ok", { ok: true, surface: data });
   }
 
   return errorResult(`未知的面板操作：${action}`);

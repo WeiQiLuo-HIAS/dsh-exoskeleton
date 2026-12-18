@@ -36,7 +36,7 @@ function toggleAutoJumpCoordinator(force) {
   return next;
 }
 
-/** Dismiss what covers the chat surface, but never touch 📌 pinned windows the human placed. */
+/** Dismiss what covers the chat surface, but never touch pinned windows the human placed. */
 function clearTransientSurfaces() {
   if (store.get().miniTicket) closeMiniTicket();
   if (store.get().drawerOpen) store.set({ drawerOpen: false });
@@ -185,11 +185,11 @@ function handleCoordinatorReincarnated(payload) {
     selectedPreviewId: null,
     openDraftPopoverId: null,
     openNoteSectionId: null,
-    notice: "♻️ 已切入新主控会话：" + sid,
+    notice: "已切入新主控会话：" + sid,
   });
   switchHostSession(sid);
   focusCoordinatorInput();
-  flash("♻️ 主控已就位并接管台面");
+  flash("主控已就位并接管台面");
   connectEvents();
   loadState();
   loadParts();

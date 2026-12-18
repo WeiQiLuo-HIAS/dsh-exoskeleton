@@ -1,4 +1,4 @@
-/* Presence cursors: visible-target resolution, micro-drift physics, target halo, click ripple, two-line badge, inline intervention. */
+/* Presence cursors: visible-target resolution, micro-drift physics, subtle halo, click ripple, minimal badge, inline intervention. */
 var cursorDriftRaf = null;
 var cursorDriftLastTick = 0;
 var cursorPopIme = false;
@@ -22,6 +22,11 @@ function scheduleCursorDriftLoop() {
       scheduleCursorDriftLoop();
     }
   });
+}
+function cursorVisualAccent(c) {
+  var raw = String((c && c.color) || "").trim();
+  if (typeof fleetAccentColor === "function") return fleetAccentColor(raw, c && (c.roleId || c.roleName));
+  return raw || "#2563EB";
 }
 function microDriftOffset(cursor, nowMs, state) {
   if (!cursor) return { dx: 0, dy: 0 };
@@ -70,7 +75,7 @@ function cursorPresence(state) {
   }
   return { total: list.length, rendered: list.length - hidden, hidden: hidden, colors: colors };
 }
-/** Inline intervention: one click on the badge opens a minimal "✋ 插话纠偏" input. */
+/** Inline intervention: one click on the badge opens a minimal inline steering input. */
 function toggleCursorPop(c) {
   var cur = store.get().cursorPop;
   if (cur && cur.agentId === c.agentId) { closeCursorPop(); return; }
@@ -112,19 +117,19 @@ function cursorBadge(c, p) {
   var pop = store.get().cursorPop;
   var opened = pop && pop.agentId === c.agentId;
   var flip = p.x > viewport().w - 255;
+  var accent = cursorVisualAccent(c);
   var hint = c.ticketId ? "工单 " + c.ticketId : c.nodeId ? "蓝图小节 " + c.nodeId : c.roleName;
   var roleLine = c.roleName + (c.ticketId ? " · " + c.ticketId : "");
   return h("div", {
     key: "badge-" + c.agentId, className: "wb-cursor", "data-cursor-agent": c.agentId, "data-flip": flip ? "true" : "false",
-    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: c.color }
+    style: { transform: "translate3d(" + p.x + "px," + p.y + "px,0)", color: accent }
   },
-  h("span", { className: "wb-cursor-tip", style: { background: c.color, boxShadow: "0 0 10px " + c.color } }),
-  h("svg", { width: 14, height: 20, viewBox: "0 0 16 22", fill: "none", "aria-hidden": "true" },
-    h("path", { d: "M0 0 L0 17 L4.5 12.5 L8 20 L11 18.6 L7.6 11.4 L14.5 11.4 Z", fill: "currentColor", stroke: "rgba(255,255,255,.92)", strokeWidth: 1 })),
+  h("span", { className: "wb-cursor-tip", style: { background: accent } }),
+  h("svg", { width: 15, height: 19, viewBox: "0 0 16 20", fill: "none", "aria-hidden": "true" },
+    h("path", { d: "M1 1 L1 16 L5 12.2 L8.2 18.6 L10.6 17.4 L7.5 11.2 L13.6 11.2 Z", fill: "currentColor", stroke: "#FFFFFF", strokeWidth: "1.25", strokeLinejoin: "round" })),
   h("div", {
     className: "wb-cursor-badge", "data-cursor-badge": c.agentId, role: "button", tabIndex: 0,
     title: "点击开启双向对话 / 原地纠偏 · " + hint,
-    style: { borderColor: c.color + "77", boxShadow: "0 10px 26px rgba(2,6,23,.38), 0 0 16px " + c.color + "2b" },
     onClick: function (ev) {
       if (ev && ev.stopPropagation) ev.stopPropagation();
       if (!c.ticketId && !c.nodeId && typeof openRoleChatForCursor === "function") { openRoleChatForCursor(c); return; }
@@ -132,13 +137,14 @@ function cursorBadge(c, p) {
     },
   },
   h("span", { className: "wb-cursor-badge-top" },
-    h("span", { className: "wb-cursor-no", style: { background: c.color } }, c.badgeNo || "#--"),
+    h("i", { className: "wb-cursor-dot", style: { background: accent }, "aria-hidden": "true" }),
+    h("span", { className: "wb-cursor-no" }, c.badgeNo || "#--"),
     h("span", { className: "wb-cursor-role" }, roleLine),
-    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" }, h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } }), h("i", { style: { background: c.color } })),
+    h("span", { className: "wb-cursor-wave", "aria-hidden": "true" }, h("i", { style: { background: accent } }), h("i", { style: { background: accent } }), h("i", { style: { background: accent } })),
     h("button", {
-      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId, title: "打开「" + hint + "」💬 双向对话",
+      type: "button", className: "wb-cursor-chat-btn", "data-cursor-chat": c.agentId, title: "打开「" + hint + "」双向对话",
       onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); }
-    }, "💬 对话")),
+    }, "对话")),
   h("span", { className: "wb-cursor-badge-sub" }, humanizeCursorPhase(c.phase) + " · " + humanizeCursorIntent(c.action, c.intent))),
   opened ? cursorPopover(c) : null);
 }
@@ -150,11 +156,11 @@ function cursorPopover(c) {
     onClick: function (ev) { if (ev && ev.stopPropagation) ev.stopPropagation(); },
   },
   h("div", { className: "wb-cursor-pop-head", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 } },
-    h("span", null, "✋ 插话纠偏 · " + label),
+    h("span", null, "插话纠偏 · " + label),
     h("button", {
       type: "button", className: "wb-cursor-chat-btn", "data-cursor-open-chat": c.agentId,
       onClick: function () { closeCursorPop(); if (typeof openRoleChatForCursor === "function") openRoleChatForCursor(c); },
-    }, "💬 双向对话")),
+    }, "双向对话")),
   h("div", { className: "wb-cursor-pop-row" },
     h("input", {
       className: "wb-cursor-pop-input", "data-cursor-pop-input": c.agentId, type: "text",
@@ -178,20 +184,22 @@ function cursorPopover(c) {
 }
 function cursorHalo(c, p) {
   if (!p || !(p.w > 0) || !(p.h > 0)) return null;
+  var accent = cursorVisualAccent(c);
   return h("div", {
     key: "halo-" + c.agentId, className: "wb-cursor-halo", "data-cursor-halo": c.agentId, "aria-hidden": "true",
     style: {
       left: (p.left - 4) + "px", top: (p.top - 4) + "px", width: Math.max(20, p.w + 8) + "px", height: Math.max(20, p.h + 8) + "px",
-      borderColor: c.color, color: c.color, boxShadow: "0 0 0 4px " + c.color + "1f, 0 0 18px " + c.color + "26"
+      borderColor: accent, color: accent
     }
   }, h("i", { className: "wb-halo-c", "data-pos": "tl" }), h("i", { className: "wb-halo-c", "data-pos": "tr" }),
   h("i", { className: "wb-halo-c", "data-pos": "bl" }), h("i", { className: "wb-halo-c", "data-pos": "br" }));
 }
 function cursorRipple(c, p) {
   if (!c.click || !p) return null;
+  var accent = cursorVisualAccent(c);
   return h("div", {
     key: "ripple-" + c.agentId + ":" + (c.seenAt || 0), className: "wb-cursor-ripple", "data-cursor-ripple": c.agentId,
-    "aria-hidden": "true", style: { left: p.x + "px", top: p.y + "px", borderColor: c.color },
+    "aria-hidden": "true", style: { left: p.x + "px", top: p.y + "px", borderColor: accent },
   });
 }
 function cursorLayer(state) {

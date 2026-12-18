@@ -6,7 +6,7 @@
 
 > **“照这份说明，把我当前用的这个软件接进本机外骨骼，做完后顺手帮我跑一遍自检。”**
 
-接通之后，你电脑上的所有 AI 软件（DSH、Antigravity、Cursor、Claude Code、终端 CLI 或任何新出的工具）就会连到同一台本机外骨骼中枢，共用同一份记忆、工作区沙盒、预览台、手机手脚和扩展器官。
+接通之后，你电脑上的所有 AI 软件（DSH、Antigravity、Cursor、Claude Code、终端 CLI 或任何新出的工具）就会连到同一台本机外骨骼中枢，共用同一份记忆、工作区沙盒、预览、连接手机和扩展器官。
 
 ---
 
@@ -124,8 +124,8 @@ GET <apiBase>/adapter-spec
 
 | 脊柱原语 | 职责边界 | 极简参数形态 | 当前中枢实盘路由 / 底层映射 |
 | :--- | :--- | :--- | :--- |
-| **`exo_memory`** | 本地外置皮层检索、按行精读、增量演进与隔离探针 | `op: "search" \| "read" \| "propose" \| "probe"` + `query / path / range / content` | `POST /api/workbench-v2/tool`（当前内核工具：`wb_vault`；状态快照：`GET /api/workbench-v2/state`） |
-| **`exo_exec`** | 物理隔离沙盒、合并预演、手机手脚操控与可视化预览推送 | `op: "sandbox" \| "merge" \| "mobile" \| "preview"` + 目标载荷 | `POST /api/workbench-v2/tool`（当前内核工具：`wb_ticket`、`wb_python`、`wb_remote`、`wb_surface`）；面板控制：`POST /api/workbench-v2/surface` |
+| **`exo_memory`** | 我的记忆搜索、按行精读、增量演进与隔离探针 | `op: "search" \| "read" \| "propose" \| "probe"` + `query / path / range / content` | `POST /api/workbench-v2/tool`（当前内核工具：`wb_vault`；状态快照：`GET /api/workbench-v2/state`） |
+| **`exo_exec`** | 物理隔离沙盒、合并预演、连接手机操控与可视化预览推送 | `op: "sandbox" \| "merge" \| "mobile" \| "preview"` + 目标载荷 | `POST /api/workbench-v2/tool`（当前内核工具：`wb_ticket`、`wb_python`、`wb_remote`、`wb_surface`）；面板控制：`POST /api/workbench-v2/surface` |
 | **`exo_bus`** | 跨宿主公共事件流、线程发消息与实时订阅 | `op: "post" \| "read" \| "subscribe"` + `threadId / text / scope` | 实时事件流：`GET /api/workbench-v2/events`（SSE）；协同工具：`POST /api/workbench-v2/tool`（`wb_sync`） |
 | **`exo_organ`** | 发现、启停与调用热插拔扩展器官（所有新玩法总闸口） | `op: "list" \| "call"` + `organId / args` | 零件清单：`GET /api/workbench-v2/parts`；配置与开关：`GET \| POST /api/workbench-v2/config`；调用：`POST /api/workbench-v2/tool` |
 

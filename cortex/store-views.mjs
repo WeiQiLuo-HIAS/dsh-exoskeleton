@@ -34,7 +34,7 @@ export function buildWorldMapFile(cortexDir) {
   );
 
   const lines = [
-    "# 外置皮层世界地图 (L0)",
+    "# 我的记忆目录",
     "",
     "按需用 `exo_memory(search|tree|read)` 下钻，不整篇塞入上下文。",
     "",
@@ -57,7 +57,7 @@ export function buildWorldMapFile(cortexDir) {
   };
 
   appendGroup("核心铁律 (canon)", canonList);
-  appendGroup("现行域认知 (domains)", domainList);
+  appendGroup("我的记忆 (domains)", domainList);
   appendGroup("参考剧本 (playbooks)", playbookList);
   appendGroup("其他正面文档", otherList);
 
@@ -99,6 +99,36 @@ export function importLegacySnapshot({ cortexDir, legacyDir, onImported }) {
           continue;
         }
       } catch { /* overwrite snapshot */ }
+    }
+    atomicWriteFile(absPath, wrapped);
+    imported.push(`cortex/${targetRel}`);
+  }
+
+  for (const jf of listFilesRecursive(srcRoot, (rel) => /\.jsonl$/i.test(rel))) {
+    let raw = "";
+    try { raw = readFileSync(jf.absPath, "utf8"); } catch { continue; }
+    const activeByKey = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      const key = String(rec.key || rec.id || "").trim();
+      const act = String(rec.action || "save").toLowerCase();
+      if (act === "delete" || act === "forget") { if (key) activeByKey.delete(key); continue; }
+      const text = String(rec.text || rec.summary || rec.content || "").trim();
+      if (text) activeByKey.set(key || `item-${activeByKey.size + 1}`, { key, text, tags: Array.isArray(rec.tags) ? rec.tags : [] });
+    }
+    if (activeByKey.size === 0) continue;
+    const targetRel = `domains/legacy/${jf.relPath.replace(/\.jsonl$/i, ".md")}`;
+    const { absPath } = resolveWithin(cortexDir, targetRel);
+    const bodyLines = ["# DSH 历史迁移记忆", ""];
+    for (const entry of activeByKey.values()) {
+      const tagStr = entry.tags.length ? ` [${entry.tags.join(", ")}]` : "";
+      bodyLines.push(`- ${entry.key ? `**${entry.key}**：` : ""}${entry.text}${tagStr}`);
+    }
+    const wrapped = `${serializeFrontmatter({ title: "DSH 历史迁移记忆", domain: "legacy", importedFrom: jf.relPath, status: "active" })}${bodyLines.join("\n")}\n`;
+    if (existsSync(absPath)) {
+      try { if (sha256(readFileSync(absPath, "utf8")) === sha256(wrapped)) { skippedCount += 1; continue; } } catch {}
     }
     atomicWriteFile(absPath, wrapped);
     imported.push(`cortex/${targetRel}`);

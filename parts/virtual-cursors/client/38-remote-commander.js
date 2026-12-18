@@ -134,23 +134,23 @@ function remoteDshImSection(state, rc, busy) {
   if (!disc) {
     return h("div", { className: "wb-card", "data-remote-ref": "dsh-im" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("span", { style: { fontWeight: 600, fontSize: 12 } }, "🧩 内置示范教具 · dsh-im（可选）"),
+        h("span", { style: { fontWeight: 600, fontSize: 12 } }, "内置示范教具 · dsh-im（可选）"),
         h("button", { type: "button", className: "wb-btn", "data-remote-discover": "true", disabled: state.remoteLoading, onClick: remoteLoadDiscovery }, state.remoteLoading ? "检查中…" : "检查本机机器人")));
   }
   var bots = Array.isArray(disc.bots) ? disc.bots : [];
   if (!disc.available) {
     return h("div", { className: "wb-card", "data-remote-ref": "dsh-im", "data-remote-guide": "optional" },
-      h("h4", { className: "wb-card-title" }, "🧩 内置示范教具 · dsh-im（未启用，不影响使用）"),
+      h("h4", { className: "wb-card-title" }, "内置示范教具 · dsh-im（未启用，不影响使用）"),
       h("p", { className: "wb-muted" }, "你没装 dsh-im 完全没关系——点上方「告诉 AI」就能接入你自己的软件，或用下方自带手机网页。"));
   }
   if (!bots.length || !bots.some(function (b) { return Array.isArray(b.targets) && b.targets.length > 0; })) {
     return h("div", { className: "wb-card", "data-remote-ref": "dsh-im", "data-remote-guide": disc.stage || "empty" },
-      h("h4", { className: "wb-card-title" }, "🧩 内置示范教具 · dsh-im（" + (disc.headline || "可选") + "）"),
+      h("h4", { className: "wb-card-title" }, "内置示范教具 · dsh-im（" + (disc.headline || "可选") + "）"),
       (disc.steps || []).map(function (step, i) { return h("p", { key: i, className: "wb-muted", style: { margin: "2px 0" } }, step); }));
   }
   return h("div", { style: { display: "grid", gap: 6 }, "data-remote-ref": "dsh-im" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between", padding: "0 2px" } },
-      h("span", { style: { fontWeight: 600, fontSize: 12 } }, "🧩 内置示范教具 · dsh-im（本机已检出，可选直接勾选）"),
+      h("span", { style: { fontWeight: 600, fontSize: 12 } }, "内置示范教具 · dsh-im（本机已检出，可选直接勾选）"),
       h("span", { className: "wb-muted" }, "不用它也可通过上方 AI 接其他工具")),
     bots.map(function (bot) {
       var targets = Array.isArray(bot.targets) ? bot.targets : [];
@@ -182,7 +182,7 @@ function remoteCommanderBody(state, compact) {
     return h("div", { className: "wb-card", "data-remote-compact": "true" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
-          h("h4", { className: "wb-card-title" }, "📱 手机遥控与远程通知"),
+          h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("remote", 13) : null, "手机遥控与远程通知"),
           h("p", { className: "wb-muted" }, "通用一进一出遥控插座：支持 ShellMind（随身外骨骼）或微信 / QQ / 飞书 / Telegram / 手机网页接入。")),
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { store.set({ remoteCardOpen: true }); remoteLoadDiscovery(); } }, "打开配置向导")));
   }
@@ -205,12 +205,12 @@ function remoteCommanderBody(state, compact) {
   var portDraftVal = state.remoteLanPortDraft !== undefined ? state.remoteLanPortDraft : (mc && mc.lanPort != null ? String(mc.lanPort) : (rc.lanPort != null ? String(rc.lanPort) : "0"));
   return h("div", { style: { display: "grid", gap: 8 }, "data-remote-root": "true" },
     h("div", { className: "wb-card", "data-remote-wizard": "true" },
-      h("h4", { className: "wb-card-title" }, "🧙 告诉 AI 你想怎么遥控（零配置，推荐）"),
+      h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("chat", 13) : null, "告诉 AI 你想怎么遥控（零配置，推荐）"),
       h("p", { className: "wb-muted" }, "ShellMind（随身外骨骼）、微信、QQ、飞书、Telegram、钉钉群、Bark、Server酱、Siri 快捷指令、浏览器都能接——点下面复制一句发给对话里的 AI，它会帮你挑最省事的方案并配好。"),
       h("div", { className: "wb-row" },
-        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "✨ 帮我选最省事的遥控方式"),
-        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "💬 接我自己的机器人 / 推送链接"),
-        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "📱 教我用手机网页 / 快捷指令"),
+        h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { bridgeCopyText("我想用手机远程查看和指挥工作台，请先调 wb_remote(guide) 看本机环境，再问我 2 个问题帮我挑最省事的方案并配好", "已复制：发给 AI 即可开始向导"); } }, "帮我选最省事的遥控方式"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("帮我把手头现有的机器人/推送链接（如 Bark/钉钉群/Telegram/ntfy）接到工作台：请先查 wb_remote(guide)，需要写适配器就放全局目录", "已复制：接入现有工具话术"); } }, "接我自己的机器人 / 推送链接"),
+        h("button", { type: "button", className: "wb-btn", onClick: function () { bridgeCopyText("我想用手机浏览器或 iPhone 快捷指令遥控工作台，请查 wb_remote(guide) 并手把手教我连", "已复制：手机网页/快捷指令话术"); } }, "教我用手机网页 / 快捷指令"),
         typeof renderRemoteAiCardButton === "function" ? renderRemoteAiCardButton(state, rc) : null)),
     remoteCompanionCard(state, rc),
     h("div", { className: "wb-card" },
@@ -220,7 +220,7 @@ function remoteCommanderBody(state, compact) {
           h("button", { type: "button", className: "wb-btn", "data-tone": enabled ? "plain" : "link", disabled: busy, onClick: function () { remoteSaveConfig({ enabled: !enabled }, enabled ? "已暂停远程提醒" : "已开启远程提醒"); } }, enabled ? "暂停提醒" : "开启提醒"),
           h("button", { type: "button", className: "wb-btn", disabled: state.remoteLoading, onClick: remoteLoadDiscovery }, state.remoteLoading ? "刷新中…" : "刷新状态"))),
       rc.paused ? h("div", { className: "wb-row", style: { justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, background: C.bgSoft } },
-        h("span", { style: { fontSize: 12, color: C.warn } }, "⏸ 自动派单已暂停，新任务只排队不启动"),
+        h("span", { style: { fontSize: 12, color: C.warn } }, "自动派单已暂停，新任务只排队不启动"),
         h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { remoteRunLocalCmd("继续"); } }, "▶ 恢复派单")) : null,
       h("div", { style: { display: "grid", gap: 5, marginTop: 4 } },
         remoteNotifySwitch("需要我拍板做决定时提醒我", "questions", notify, busy),
@@ -229,21 +229,21 @@ function remoteCommanderBody(state, compact) {
         remoteNotifySwitch("远程重启完成后报个平安", "restart", notify, busy))),
     h("div", { className: "wb-card", "data-remote-mobile-ui": "true" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-        h("div", null, h("h4", { className: "wb-card-title" }, "🌐 自带手机网页教具（免装任何插件）"), h("p", { className: "wb-muted" }, "同一 Wi-Fi 或 Tailscale 下用手机浏览器直接点开；手机上也支持发「进度」「1」「新建：xxx」「暂停/继续」。")),
+        h("div", null, h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("globe", 13) : null, "自带手机网页教具（免装任何插件）"), h("p", { className: "wb-muted" }, "同一 Wi-Fi 或 Tailscale 下用手机浏览器直接点开；手机上也支持发「进度」「1」「新建：xxx」「暂停/继续」。")),
         h("div", { className: "wb-row" },
           h("button", { type: "button", className: "wb-btn", "data-tone": "link", onClick: function () { if (typeof window !== "undefined" && window.open) window.open(fullUiUrl, "_blank"); } }, "打开遥控网页"),
-          h("button", { type: "button", className: "wb-btn", "data-copy-mobile-ui": "true", onClick: function () { var t = lanUiUrl || fullUiUrl, w = !lanUiUrl && /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(t), m = w ? "⚠ 当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）" : "已复制手机网页地址"; bridgeCopyText(t, m); if (w) flash(m); } }, "复制地址"),
-          lanUiUrl ? h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr": "true", onClick: function () { if (typeof remoteToggleMobileUiQr === "function") remoteToggleMobileUiQr(lanUiUrl, false); else store.set({ remoteQrUrl: activeQr === lanUiUrl ? "" : lanUiUrl }); } }, "📱 手机扫码") : null)),
+          h("button", { type: "button", className: "wb-btn", "data-copy-mobile-ui": "true", onClick: function () { var t = lanUiUrl || fullUiUrl, w = !lanUiUrl && /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(t), m = w ? "当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）" : "已复制手机网页地址"; bridgeCopyText(t, m); if (w) flash(m); } }, "复制地址"),
+          lanUiUrl ? h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr": "true", onClick: function () { if (typeof remoteToggleMobileUiQr === "function") remoteToggleMobileUiQr(lanUiUrl, false); else store.set({ remoteQrUrl: activeQr === lanUiUrl ? "" : lanUiUrl }); } }, typeof wbIcon === "function" ? wbIcon("remote", 12) : null, "手机扫码") : null)),
       isMobileUiQrOpen && typeof renderQrPreviewBox === "function" ? h("div", { style: { display: "grid", gap: 4 } },
         renderQrPreviewBox(activeQr, qrTicketMeta ? "手机扫码免密进入（2 分钟一次性门票，用完即废）" : "手机扫码打开遥控网页", function () { store.set({ remoteQrUrl: "", remoteQrKind: "", remoteQrTicketMeta: null }); }),
         qrTicketMeta ? h("div", { className: "wb-row", style: { justifyContent: "flex-end" } },
-          h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr-refresh": "true", onClick: function () { remoteToggleMobileUiQr(lanUiUrl, true); } }, "🔄 刷新 2 分钟扫码门票")) : null) : null),
+          h("button", { type: "button", className: "wb-btn", "data-mobile-ui-qr-refresh": "true", onClick: function () { remoteToggleMobileUiQr(lanUiUrl, true); } }, typeof wbIcon === "function" ? wbIcon("sync", 12) : null, "刷新 2 分钟扫码门票")) : null) : null),
     remoteDshImSection(state, rc, busy),
     deliveries.length ? h("div", { className: "wb-card" },
-      h("h4", { className: "wb-card-title" }, "📨 最近发送记录"),
+      h("h4", { className: "wb-card-title" }, "最近发送记录"),
       deliveries.slice(0, 5).map(function (d, i) {
         return h("div", { key: i, style: { fontSize: 11, color: d.ok ? C.text : C.warn } },
-          (d.ok ? "✅ " : "⚠ ") + tsLabel(d.at) + " · " + d.summary + (d.hint ? "（" + d.hint + "）" : ""));
+          (d.ok ? "✓ " : "× ") + tsLabel(d.at) + " · " + d.summary + (d.hint ? "（" + d.hint + "）" : ""));
       })) : null,
     h("div", { className: "wb-card" },
       h("button", { type: "button", className: "wb-link", style: { textAlign: "left", padding: 0 }, onClick: function () { store.set({ remoteDevOpen: !devOpen }); } },

@@ -49,7 +49,7 @@ function roleRow(state, role) {
     },
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-    h("strong", { style: { fontSize: 11.5 } }, (role.icon || "🎭") + " " + (role.name || role.id) + (isCustom ? " · 自定义" : " · 内置")),
+    h("strong", { style: { fontSize: 11.5 } }, (role.name || role.id) + (isCustom ? " · 自定义" : " · 内置")),
     isCustom ? h("button", {
       type: "button", className: "wb-btn", "data-role-delete": role.id,
       disabled: state.busyId === "__role_delete__",
@@ -113,7 +113,7 @@ function roleWorkshopCard(state) {
       h("h4", {
         className: "wb-card-title", "data-role-workshop-toggle": "true", style: { cursor: "pointer" },
         onClick: toggleRoleWorkshop,
-      }, (open ? "▾ " : "▸ ") + "🎭 角色工坊（可继承角色树 · 特化子角色）"),
+      }, (open ? "▾ " : "▸ ") + "角色工坊（可继承角色树 · 特化子角色）"),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": "link", "data-role-new": "true",
         onClick: function () {

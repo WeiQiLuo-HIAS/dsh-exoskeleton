@@ -72,7 +72,7 @@ function dockTabBar(state, currentId, dockedList) {
       onClick: function (e) { if (e && e.stopPropagation) e.stopPropagation(); selectDockTab(tid); },
     },
     dot ? h("i", { className: "wb-dock-dot", style: { background: dot } }) : null,
-    h("span", { className: "wb-dock-ico" }, tspec.icon || "▦"),
+    h("span", { className: "wb-dock-ico" }, typeof wbIcon === "function" ? wbIcon(wbPanelIconName(tid), 13) : null),
     h("span", { className: "wb-dock-lbl" }, shortPanelTitle(tspec)),
     cnt ? h("span", { className: "wb-dock-cnt" }, cnt) : null);
   }));
@@ -97,7 +97,7 @@ function dockPeekRail(state) {
         "data-active": active ? "true" : "false", title: tspec.title + "（点击展开）",
         onClick: function () { selectDockTab(tid); },
       },
-      h("span", null, tspec.icon || "▦"),
+      h("span", null, typeof wbIcon === "function" ? wbIcon(wbPanelIconName(tid), 14) : null),
       dot ? h("i", { className: "wb-peek-dot", style: { background: dot } }) : null);
     }));
 }
@@ -138,7 +138,7 @@ function panelFrame(state, id, maxZ) {
     },
   },
   h("div", { className: "wb-panel-title" },
-    h("span", null, spec.icon || "▦"),
+    h("span", { style: { display: "inline-flex", alignItems: "center" } }, typeof wbIcon === "function" ? wbIcon(wbPanelIconName(id), 14) : null),
     h("span", null, spec.title),
     spec.group && spec.group !== "core" ? h("span", { className: "wb-badge" }, "插件") : null,
     panel.pinned ? null : h("span", { className: "wb-auto" }, "· 临时呈递")),
@@ -174,7 +174,7 @@ function panelFrame(state, id, maxZ) {
       "aria-pressed": panel.pinned ? "true" : "false",
       title: panel.pinned ? "取消钉住" : "钉住（不被自动收回）",
       onClick: function () { pinPanel(id); },
-    }, "📌"),
+    }, typeof wbIcon === "function" ? wbIcon("pin", 13) : null),
     h("button", { type: "button", className: "wb-icon-btn", "data-dsh-close": id, title: "收回抽屉", onClick: function () { closePanel(id); } }, "×"))),
   isDocked ? dockTabBar(state, id, dockedList) : null,
   h("div", { className: "wb-panel-body" }, panelBody(id, state, effRect)),

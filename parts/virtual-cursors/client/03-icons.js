@@ -1,5 +1,9 @@
-/* Minimal monochrome 15px linear SVG icon kit aligned with DSH native sidebar primitives (pure ES5). */
+/* Minimal monochrome 15px linear SVG icon kit aligned with Exoskeleton 1.0 design tokens (pure ES5). */
 var WB_ICON_PATHS = {
+  exo: [
+    { t: "polygon", points: "12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" },
+    { t: "path", d: "M12 7v10M8.5 10l3.5 2 3.5-2" },
+  ],
   preview: [
     { t: "rect", x: "3", y: "4", width: "18", height: "16", rx: "2.5" },
     { t: "line", x1: "3", y1: "9", x2: "21", y2: "9" },
@@ -87,6 +91,53 @@ var WB_ICON_PATHS = {
     { t: "rect", x: "4", y: "13", width: "7", height: "7", rx: "1.5" },
     { t: "rect", x: "13", y: "13", width: "7", height: "7", rx: "1.5" },
   ],
+  pin: [
+    { t: "path", d: "M9 4h6l-1 6 3 3v1H7v-1l3-3-1-6z" },
+    { t: "line", x1: "12", y1: "14", x2: "12", y2: "21" },
+  ],
+  chat: [
+    { t: "path", d: "M21 12a8 8 0 0 1-8 8H7l-4 2 1.3-3.9A8 8 0 1 1 21 12z" },
+  ],
+  folder: [
+    { t: "path", d: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" },
+  ],
+  search: [
+    { t: "circle", cx: "11", cy: "11", r: "6.5" },
+    { t: "line", x1: "16", y1: "16", x2: "20.5", y2: "20.5" },
+  ],
+  clock: [
+    { t: "circle", cx: "12", cy: "12", r: "8.5" },
+    { t: "polyline", points: "12 7.5 12 12 15 14" },
+  ],
+  copy: [
+    { t: "rect", x: "9", y: "9", width: "11", height: "11", rx: "2" },
+    { t: "path", d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" },
+  ],
+  key: [
+    { t: "circle", cx: "8.5", cy: "12", r: "4" },
+    { t: "path", d: "M12.5 12H21M18 12v3M15.5 12v2" },
+  ],
+  globe: [
+    { t: "circle", cx: "12", cy: "12", r: "8.5" },
+    { t: "line", x1: "3.5", y1: "12", x2: "20.5", y2: "12" },
+    { t: "path", d: "M12 3.5a12 12 0 0 1 0 17M12 3.5a12 12 0 0 0 0 17" },
+  ],
+  radio: [
+    { t: "circle", cx: "12", cy: "12", r: "2" },
+    { t: "path", d: "M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7" },
+    { t: "path", d: "M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13" },
+  ],
+  users: [
+    { t: "circle", cx: "9", cy: "8.5", r: "3" },
+    { t: "path", d: "M3.5 19a5.5 5.5 0 0 1 11 0" },
+    { t: "circle", cx: "16.5", cy: "9.5", r: "2.3" },
+    { t: "path", d: "M15 19a4.5 4.5 0 0 1 5.5-4.3" },
+  ],
+  alert: [
+    { t: "circle", cx: "12", cy: "12", r: "8.5" },
+    { t: "line", x1: "12", y1: "8", x2: "12", y2: "12.5" },
+    { t: "circle", cx: "12", cy: "16", r: "0.7", fill: "currentColor", stroke: "none" },
+  ],
 };
 
 function wbIcon(name, size, extraProps) {
@@ -94,7 +145,7 @@ function wbIcon(name, size, extraProps) {
   var sz = size || 15;
   var props = Object.assign({
     width: sz, height: sz, viewBox: "0 0 24 24", fill: "none",
-    stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round",
+    stroke: "currentColor", strokeWidth: "1.6", strokeLinecap: "round", strokeLinejoin: "round",
     "aria-hidden": "true",
     style: { flexShrink: 0, display: "inline-block", verticalAlign: "middle" },
   }, extraProps || {});

@@ -305,6 +305,7 @@ export function buildPublicState(deps: RouterDeps): RemotePublicState & {
     tokenHint: maskToken(cfg.token),
     ...(cfg.lanPort !== undefined ? { lanPort: cfg.lanPort } : {}),
     errandRoleId: cfg.errandRoleId || "worker.errand",
+    remoteWebUrl: cfg.remoteWebUrl || "",
     latestSeq,
     ...mobileSlice,
     recentDeliveries: deps.store.getRecentDeliveries(),

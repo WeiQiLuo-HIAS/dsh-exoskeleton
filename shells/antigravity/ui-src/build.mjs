@@ -32,6 +32,7 @@ const result = await esbuild.build({
   entryPoints: [ENTRY_JS],
   bundle: true,
   minify: true,
+  charset: "utf8",
   format: "esm",
   target: ["es2020"],
   write: false,

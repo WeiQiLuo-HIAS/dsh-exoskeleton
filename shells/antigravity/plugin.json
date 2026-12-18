@@ -1,8 +1,8 @@
 {
   "name": "exoskeleton-shell",
   "displayName": "外骨骼（Exoskeleton）",
-  "version": "0.6.0",
-  "description": "连接本机独立外骨骼中枢：在右侧面板实时查看中枢状态、外置皮层本地记忆与预览成品，并一键直连手机 ShellMind，无需绕道 DSH。",
+  "version": "0.6.1",
+  "description": "连接本机独立外骨骼中枢：在右侧面板实时查看运行状态、我的记忆与预览成品，并一键连接手机 ShellMind，无需绕道 DSH。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开外骨骼侧边栏，查看中枢和手机连接状态",

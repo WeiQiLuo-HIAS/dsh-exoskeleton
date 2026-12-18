@@ -963,7 +963,7 @@ ${t.review.prose}</div>` : ""}
 
 function renderEventsPanel() {
   if (!state.events.length) {
-    return `<div class="empty-guide"><div class="empty-icon">⚡</div><div class="empty-title">后台动作的「透明玻璃窗」</div><div class="empty-desc">多个角色并行施工或 QA 体验验收时，这里实时滚屏播报，绝不黑箱。</div></div>`;
+    return `<div class="empty-guide"><div class="empty-icon">⚡</div><div class="empty-title">实时任务动态</div><div class="empty-desc">多个助手并行施工或验收时，这里实时滚屏播报，过程完全透明。</div></div>`;
   }
   const roles = { all: "全部", coordinator: "主控", worker: "执行", qa: "QA", engine: "系统", user: "干预" };
   const badgeMap = { coordinator: "blue", worker: "purple", qa: "amber", engine: "gray", user: "red" };

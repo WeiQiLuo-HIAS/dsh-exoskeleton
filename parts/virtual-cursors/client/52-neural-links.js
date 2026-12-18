@@ -172,13 +172,14 @@ function neuralLinksSvg(state, resolvedPairs) {
         return h("path", { key: pt.key, d: pt.d, className: "wb-neural-comet", stroke: pt.color });
       }
       var isHub = pt.kind === "hub";
+      var strokeCol = typeof fleetAccentColor === "function" ? fleetAccentColor(pt.color, "") : pt.color;
       return h("g", { key: pt.key },
-        h("path", { d: pt.d, stroke: pt.color, strokeWidth: isHub ? "2.5" : "4", opacity: isHub ? "0.1" : "0.18", fill: "none" }),
-        h("path", { d: pt.d, stroke: pt.color, className: isHub ? "wb-neural-hub" : "wb-neural-tether" }),
-        pt.x1 !== undefined ? h("circle", { cx: Math.round(pt.x1), cy: Math.round(pt.y1), r: "3.2", fill: pt.color, opacity: isHub ? "0.55" : "0.9" }) : null,
-        pt.x2 !== undefined ? h("circle", { cx: Math.round(pt.x2), cy: Math.round(pt.y2), r: "3.2", fill: pt.color, opacity: isHub ? "0.55" : "0.9" }) : null,
-        h("circle", { r: isHub ? "2.6" : "3.5", fill: "#fff", stroke: pt.color, strokeWidth: "1.2" },
-          h("animateMotion", { dur: isHub ? "1.8s" : "1.25s", repeatCount: "indefinite", path: pt.d })));
+        h("path", { d: pt.d, stroke: strokeCol, strokeWidth: isHub ? "1.6" : "2.2", opacity: isHub ? "0.08" : "0.12", fill: "none" }),
+        h("path", { d: pt.d, stroke: strokeCol, className: isHub ? "wb-neural-hub" : "wb-neural-tether" }),
+        pt.x1 !== undefined ? h("circle", { cx: Math.round(pt.x1), cy: Math.round(pt.y1), r: "2.2", fill: strokeCol, opacity: isHub ? "0.45" : "0.75" }) : null,
+        pt.x2 !== undefined ? h("circle", { cx: Math.round(pt.x2), cy: Math.round(pt.y2), r: "2.2", fill: strokeCol, opacity: isHub ? "0.45" : "0.75" }) : null,
+        h("circle", { r: isHub ? "2.2" : "2.6", fill: "var(--wb-flt-pulse-core,#FFFFFF)", stroke: strokeCol, strokeWidth: "1.2" },
+          h("animateMotion", { dur: isHub ? "1.9s" : "1.35s", repeatCount: "indefinite", path: pt.d })));
     }),
     pulseEls);
 }
@@ -224,14 +225,14 @@ function buildFleetSyncArcs(state, nodes) {
     var dist = Math.max(1, Math.hypot(dx, dy));
     var cx = Math.round((fromN.x + toN.x) / 2 - (dy / dist) * arch);
     var cy = Math.round((fromN.y + toN.y) / 2 + (dx / dist) * arch);
-    var color = d.needDecision ? "#f59e0b" : (fromN.color || "#38bdf8");
+    var color = d.needDecision ? "#D97706" : (fromN.color || "#2563EB");
     arcs.push({
       id: "arc-" + i + "-" + fromN.id + "-" + toN.id,
       d: "M " + fromN.x + " " + fromN.y + " Q " + cx + " " + cy + " " + toN.x + " " + toN.y,
       mx: Math.round((fromN.x + 2 * cx + toN.x) / 4),
       my: Math.round((fromN.y + 2 * cy + toN.y) / 4),
       color: color,
-      label: d.needDecision ? "❓ 待拍板" : ("💬 " + trimLabel(ev.summary || topic || "同步", 8))
+      label: d.needDecision ? "待拍板" : trimLabel(ev.summary || topic || "同步", 8)
     });
   }
   return arcs;

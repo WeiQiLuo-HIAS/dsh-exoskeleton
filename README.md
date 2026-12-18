@@ -33,7 +33,7 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
 
 ## 二、它能帮你省下哪些心力
 
-1. 外置皮层本地记忆与毫秒级精确检索  
+1. 我的记忆与毫秒级精确搜索  
    平时交代过的个人偏好、写作规范、项目背景与经验笔记，都会以透明的纯文本保存在你自己的电脑目录里，电脑上接入的每一款 AI 软件共用同一份记忆，不用换个软件就从头再讲一遍。
    - **纯本地、零额外大模型**：内置三轨无向量精确检索，不额外下载向量模型权重、不挑显卡，本机毫秒级找到准确片段；平时只放轻巧目录不挤占聊天窗口，需要时才按行细读全文。
    - **审批可控、随时反悔**：长期核心记忆支持先提议、经你确认再正式写入；在记忆柜里可以随时用日常话搜索、点一下把旧条目「标过时」归档，或者撤销误改。
@@ -46,7 +46,7 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
 
 3. 与手机 ShellMind 4.0 记忆双向同步 + 免服务器远程回呼  
    支持与开源安卓应用 [ShellMind 4.0（随身外骨骼）](https://github.com/WeiQiLuo-HIAS/ShellMind) 双向配合，也可以免装软件直接用手机浏览器扫码打开：
-   - **在家直连双向同步**：同一 Wi-Fi、手机热点或数据线下，电脑和手机互相发现后点一下「允许」或互输 6 位临时码就能配对。除了看进度、批确认、拍照直接传进电脑预览台，还能**双向同步记忆卡片**——电脑总结的习惯自动带到手机，手机随手记的暂存和灵感回家后自动并回电脑。
+   - **在家直连双向同步**：同一 Wi-Fi、手机热点或数据线下，电脑和手机互相发现后点一下「允许」或互输 6 位临时码就能配对。除了看进度、批确认、拍照直接传进电脑预览，还能**双向同步记忆卡片**——电脑总结的习惯自动带到手机，手机随手记的暂存和灵感回家后自动并回电脑。
    - **出门 4G 免服务器回呼**：出门切流量后不想买云服务器或折腾内网穿透，可以照着 [零服务器远程回呼指南](shells/REMOTE_RELAY_KIT.md)，直接复用你常用 AI 软件的官方远程网页保持沟通；家里电脑里的 AI 还能按手机本地只读白名单回呼你口袋里的手机查询信息，涉及敏感操作一律本地拦下并交回给你本人处理。
 
 4. 在 DSH 里平时 0 像素隐身，有成品自动在右侧展开  
@@ -54,12 +54,12 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
 
 5. 我的资料库与多类型预览验收台  
    - **我的资料库**：常用的项目说明卡、经验文档、写作规范或参考模板，都可以把本地文件夹一键挂进资料库，AI 平时只记目录，遇到相关任务再整篇细读。
-   - **多类型预览验收台**：不只是网页，AI 生成的图片合集、文档逐页渲染图、长文稿件和数据表格都会直接摆进右侧预览台，支持翻页、放大看原图与版本并排对比；觉得没问题点「满意定稿」，哪处想调整点「提修改意见」写一句话回车即可。
+   - **多类型预览验收**：不只是网页，AI 生成的图片合集、文档逐页渲染图、长文稿件和数据表格都会直接摆进右侧预览，支持翻页、放大看原图与版本并排对比；觉得没问题点「满意定稿」，哪处想调整点「提修改意见」写一句话回车即可。
 
 6. 一套本机中枢，多款桌面 AI 软件共用  
    外骨骼核心作为本机独立中枢运行，不把你锁死在某一款 AI 软件里：
    - 在 **DSH** 里照常享受原生右侧栏、输入框轻提示条和权限守卫，同时自动连接本机中枢；
-   - 在 **Antigravity（反重力）** 里装上随仓附带的官方薄壳插件，就能直接在右侧面板查看中枢状态、搜索外置皮层本地记忆与资料库、查看预览成品，并直连手机 ShellMind；
+   - 在 **Antigravity（反重力）** 里装上随仓附带的官方薄壳插件，就能直接在右侧面板查看运行状态、搜索我的记忆与资料库、查看预览，并直连手机 ShellMind；
    - 如果你还用 Cursor、Claude Code 或其他桌面 AI 软件，可以把仓库里的 [自适配教具](shells/ADAPTER_KIT.md) 直接发给它，让它照着一步步接通同一套本机中枢、本地记忆和手机。
 
 7. 省心干大活  
@@ -76,7 +76,7 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
   答：GitHub 是放代码和说明的地方，不是运行界面的页面。想立刻用手机或电脑浏览器体验界面，请点开顶部的 [在线体验页](https://weiqiluo-hias.github.io/dsh-exoskeleton/)。
 
 - 问：本地记忆需要我额外下载大模型、买云盘或配置数据库吗？  
-  答：不需要。外置皮层全部以纯文本保存在你自己的电脑文件夹里，检索在本地毫秒级完成，不需要下载额外的向量模型权重，也不用注册任何云账号；备份时可以直接镜像到你自己常用的同步盘或私有仓库。
+  答：不需要。我的记忆全部以纯文本保存在你自己的电脑文件夹里，搜索在本地毫秒级完成，不需要下载额外的向量模型权重，也不用注册任何云账号；备份时可以直接镜像到你自己常用的同步盘或私有仓库。
 
 - 问：手机上装的官方 DeepSeek App 或网页版聊天能安装这个插件吗？  
   答：不能。手机 App 和网页版聊天不支持安装插件，也无法读写电脑上的文件夹。这个插件需要装在电脑端的 DeepSeek Harness（DSH）或以独立桌面指挥面运行。
@@ -88,7 +88,7 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
   答：发给你电脑上已经装好的 DeepSeek Harness（DSH），或者能直接帮你操作电脑的桌面端 AI 助手（例如 Antigravity、Claude Code、Codex 等），不要发给手机里的聊天软件。
 
 - 问：它和 Claude Code、Antigravity、Codex 是替代关系吗？  
-  答：不是替代，而是互相配合。外骨骼作为本机公用中枢，帮你把记忆、资料库、预览台和手机伴侣统一起来：你可以继续在 DSH 里做主控与并行分工，在反重力里用官方插件薄壳直连同一套记忆和手机，或者把 [自适配教具](shells/ADAPTER_KIT.md) 发给其他桌面 AI 软件一起接进来。
+  答：不是替代，而是互相配合。外骨骼作为本机公用中枢，帮你把记忆、资料库、预览和连接手机统一起来：你可以继续在 DSH 里做主控与并行分工，在反重力里用官方插件薄壳直连同一套记忆和手机，或者把 [自适配教具](shells/ADAPTER_KIT.md) 发给其他桌面 AI 软件一起接进来。
 
 ---
 
@@ -101,8 +101,8 @@ DSH 外骨骼工作台是一套免费的开源本地 AI 协作底座，同时提
 
 ```text
 dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
-├── cortex/                      # 外置皮层本地纯文本记忆、三轨无向量检索（FTS5 + 目录树 + 图 PPR）与同步备份
-├── daemon/                      # 单实例独立本机中枢、人机指挥面 v1、体征监控/撤销路由与皮层 REST 接口
+├── cortex/                      # 本地纯文本记忆、三轨无向量搜索（FTS5 + 目录树 + 图 PPR）与同步备份
+├── daemon/                      # 单实例独立本机中枢、人机指挥面 v1、运行状态/撤销路由与本地记忆 REST 接口
 ├── shells/                      # 多宿主薄壳适配层与远程教具
 │   ├── antigravity/             # Antigravity（反重力）官方原生插件薄壳（MCP App + 零依赖桥）
 │   ├── dsh/                     # DSH L1 原生协同薄壳（非侵入探活与 6 项特权能力登记）
@@ -153,10 +153,10 @@ dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
 </details>
 
 <details>
-<summary>2. 核心架构原则、外置皮层三轨检索与 16 个零耦合零件表</summary>
+<summary>2. 核心架构原则、本地记忆三轨搜索与 16 个零耦合零件表</summary>
 
-1. 外置皮层与三轨无向量检索：`cortex/` 将纯文本 Markdown（`canon/`、`domains/`、`playbooks/`、`archive/`）与追加事实流 `tape/` 存于 `~/.exoskeleton/`，结合 Node 24 内置 SQLite FTS5 词汇召回、层次目录树下钻与概念图 PPR 融合排序，支持行号范围精读、`canon/` 人类审批提案门控、显式 `mark_stale` 归档，以及本地同步目录/私有 Git 备份与还原。
-2. 桌面独立人机指挥面 v1：`daemon/standalone-ui.mjs` + `cockpit-*.mjs` + `vitals-routes.mjs` 提供零外部 CDN、亮暗自适应的独立控制台，包含首次自动探测引导、`/api/exoskeleton/vitals` 真实延迟/心跳/Token 体征监控、同源预览验收、无损 `git revert` 撤销列表与按需加载的经典工程工作台视图。
+1. 本地记忆与三轨无向量搜索：`cortex/` 将纯文本 Markdown（`canon/`、`domains/`、`playbooks/`、`archive/`）与追加事实流 `tape/` 存于 `~/.exoskeleton/`，结合 Node 24 内置 SQLite FTS5 词汇召回、层次目录树下钻与概念图 PPR 融合排序，支持行号范围精读、`canon/` 人类审批提案门控、显式 `mark_stale` 归档，以及本地同步目录/私有 Git 备份与还原。
+2. 桌面独立人机指挥面 v1：`daemon/standalone-ui.mjs` + `cockpit-*.mjs` + `vitals-routes.mjs` 提供零外部 CDN、亮暗自适应的独立控制台，包含首次自动探测引导、`/api/exoskeleton/vitals` 真实延迟/心跳/Token 运行状态监控、同源预览验收、无损 `git revert` 撤销列表与按需加载的经典工程工作台视图。
 3. 状态落盘优先与三层分离：计划、提问、四列工单、分批进度与事件日志全部以纯文本保存在 `.workbench/` 中；同源 `/preview` 支持网页、图片集、文档逐页图、Markdown 与表格展示及版本对比。
 4. 决策、施工与验收职责隔离：通过 `tools.restrict` 与 `tools.deny` 限制越权工具（总控不直接改业务源码、黑盒验收不走源码捷径、后台执行不擅自弹窗打断人）。
 5. 真实活性观测与分批韧性：通过宿主 `agent/assistant-stream` 与 `ctx.jobs.events` 做零轮询真实活性观测，不靠粗暴超时误杀慢任务；多对象工单支持分批存档与断点续跑。
@@ -180,7 +180,7 @@ dsh-exoskeleton/                 # 包名 / DSH 插件 ID：dsh-exoskeleton
 <details>
 <summary>3. 外部协议、热插拔外挂与 RoleToolGrant 扩展</summary>
 
-- 外置皮层与指挥面 REST 接口（仅回环直连）：提供 `/api/exoskeleton/memory/{search,read,tree,propose,mark-stale,cards,sync}`、`/api/exoskeleton/tape/*`、`/api/exoskeleton/vitals`、`/api/exoskeleton/onboarding/detect` 与 `/api/exoskeleton/undo/{list,revert}`。
+- 本地记忆与指挥面 REST 接口（仅回环直连）：提供 `/api/exoskeleton/memory/{search,read,tree,propose,mark-stale,cards,sync}`、`/api/exoskeleton/tape/*`、`/api/exoskeleton/vitals`、`/api/exoskeleton/onboarding/detect` 与 `/api/exoskeleton/undo/{list,revert}`。
 - 外部模型与客户端接入：API Key 及兼容网关模型直接使用 DSH 原生「设置 → 模型」；`external-router` 聚焦免 API Key 的本机订阅制 `acp --stdio` 客户端；也可用 `wb_bridge` 或 `node scripts/wb.mjs` 从外部客户端联动。
 - 自描述远程接口与 MCP：提供 `GET /remote/state?sinceSeq=<n>`、`POST /remote/command`、`POST /remote/ui-ticket`（2 分钟一次性扫码门票换 `HttpOnly` Cookie 与 CSRF 校验）、`GET /remote/skill.md`、`POST /remote/mcp`（Streamable HTTP JSON-RPC 2.0）及 `GET /api/workbench-v2/remote/ui`。
 - 单文件热插拔无线伴侣（[`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)）：提供共享 `:8952` 网关（冲突自动顺延）、独立伴侣账本 `~/.dsh/workbench-v2/mobile-companion.json`（多实例防互抢）、双向 1 步弹窗确认配对与对称 6 位限时码、局域网/热点/mDNS/UDP 自适应发现与反向中继，以及 `wb_mobile` 工具与 `worker.errand` 角色。

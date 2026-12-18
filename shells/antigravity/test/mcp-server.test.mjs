@@ -171,6 +171,12 @@ async function run() {
     assert.ok(Buffer.byteLength(content0.text, "utf8") < 10 * 1024 * 1024, "HTML exceeds 10 MiB limit");
     assert.ok(!content0.text.includes("localStorage"), "MCP App HTML must not use localStorage");
     assert.ok(!content0.text.includes("http://127.0.0.1"), "MCP App HTML must not hardcode loopback fetch");
+    const coloredEmojiRe = /[\u{1F300}-\u{1FAFF}\u{1F1E6}-\u{1F1FF}]/u;
+    assert.equal(content0.text.match(coloredEmojiRe), null, "MCP App HTML must contain zero colored emoji");
+    assert.ok(content0.text.includes("手机连上同一 Wi-Fi 后自动亮起"), "MCP App HTML must display offline Wi-Fi hint");
+    assert.ok(content0.text.includes("复制连接码"), "MCP App HTML must include copy-pair-code button");
+    assert.ok(content0.text.includes("data-requires-mobile"), "MCP App HTML must mark online-dependent mobile controls");
+    assert.ok(content0.text.includes("precomputedPairCode"), "MCP App HTML must render precomputedPairCode directly");
     console.log(`[pass] 3. resources/read ui://exoskeleton/panel.html (${(Buffer.byteLength(content0.text, "utf8") / 1024).toFixed(1)} KB)`);
 
     // 4. open_exoskeleton zero-arg call
@@ -201,7 +207,13 @@ async function run() {
     assert.equal(snapRes.structuredContent?.ok, true);
     assert.equal(snapRes.structuredContent?.daemon?.origin, daemon.origin);
     assert.ok(snapRes.structuredContent?.parts?.total > 0, "daemon should report mounted parts");
-    console.log(`[pass] 6. tools/call exo_app_rpc(snapshot) (parts=${snapRes.structuredContent.parts.total})`);
+    assert.equal(snapRes.structuredContent?.mobile?.online, false, "isolated daemon starts with mobile offline/unpaired");
+    assert.match(
+      String(snapRes.structuredContent?.mobile?.precomputedPairCode || ""),
+      /^\d{6}$/,
+      "snapshot must expose a ready 6-digit precomputedPairCode even while mobile is offline/unpaired",
+    );
+    console.log(`[pass] 6. tools/call exo_app_rpc(snapshot) (parts=${snapRes.structuredContent.parts.total}, pairCode=${snapRes.structuredContent.mobile.precomputedPairCode})`);
 
     // 7. exo_memory + exo_organ + exo_exec(state/preview)
     const saveRes = await client.request("tools/call", {
@@ -229,13 +241,110 @@ async function run() {
     assert.notEqual(organSpec.isError, true);
     assert.equal(organSpec.structuredContent?.name, "exoskeleton-core-daemon");
 
+    // 7a. Verify exo_organ(op="assemble" | "surface_state") & exo_app_rpc(surface_*) end-to-end
+    const organAssemble = await client.request("tools/call", {
+      name: "exo_organ",
+      arguments: {
+        op: "assemble",
+        modules: ["glass", "undo", "mobile"],
+        reason: "端到端显示任务进度与撤销修改",
+        goal: "核验全端功能面板闭环",
+        attentionState: "hands_off",
+        lastActionSummary: "正在跑 MCP 端到端断言",
+        steps: [
+          { title: "挂载中枢装配态", status: "done", elapsedSec: 8 },
+          { title: "核验 MCP 装配闭环", status: "in_progress" },
+          { title: "双态实拍验收", status: "pending" },
+        ],
+        lanes: [
+          { id: "lane-a", name: "后端校验", status: "running", step: "校验 surface/state" },
+          { id: "lane-b", name: "决策核对", status: "waiting", step: "等待确认发布" },
+        ],
+        artifacts: [
+          { kind: "file", label: "daemon/surface-routes.mjs", detail: "已落盘" },
+        ],
+      },
+    });
+    assert.notEqual(organAssemble.isError, true, `exo_organ(assemble) failed: ${JSON.stringify(organAssemble)}`);
+    assert.equal(organAssemble.structuredContent?.ok, true);
+    assert.ok(organAssemble.structuredContent?.assembled?.some((m) => m.id === "glass"));
+    assert.ok(organAssemble.structuredContent?.assembled?.some((m) => m.id === "undo"));
+    assert.equal(organAssemble.structuredContent?.taskGlass?.goal, "核验全端功能面板闭环");
+    assert.equal(organAssemble.structuredContent?.taskGlass?.lanes?.[0]?.id, "lane-b");
+
+    const organSurface = await client.request("tools/call", { name: "exo_organ", arguments: { op: "surface_state" } });
+    assert.notEqual(organSurface.isError, true);
+    assert.equal(organSurface.structuredContent?.taskGlass?.attentionState, "hands_off");
+    assert.equal(organSurface.structuredContent?.catalog?.length, 6);
+
+    const rpcPin = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "surface_pin", moduleId: "glass", pinned: true },
+    });
+    assert.notEqual(rpcPin.isError, true);
+    assert.ok(rpcPin.structuredContent?.surface?.assembled?.some((m) => m.id === "glass" && m.pinned === true));
+
+    const rpcSurfaceState = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "surface_state" },
+    });
+    assert.notEqual(rpcSurfaceState.isError, true);
+    assert.equal(rpcSurfaceState.structuredContent?.surface?.taskGlass?.goal, "核验全端功能面板闭环");
+
     const execState = await client.request("tools/call", { name: "exo_exec", arguments: { op: "state" } });
     assert.notEqual(execState.isError, true);
     assert.equal(execState.structuredContent?.daemon?.online, true);
 
     const execPreview = await client.request("tools/call", { name: "exo_exec", arguments: { op: "preview", previewOp: "list" } });
     assert.notEqual(execPreview.isError, true);
-    console.log("[pass] 7. exo_memory / exo_organ / exo_exec(state, preview) verified");
+
+    // 7b. Verify exo_exec schema exposes bg_scroll_collect + maxPages + stopKeywords
+    const execTool = byName.get("exo_exec");
+    assert.ok(String(execTool?.inputSchema?.properties?.mobileOp?.description || "").includes("bg_scroll_collect"));
+    assert.ok(execTool?.inputSchema?.properties?.maxPages, "exo_exec must accept maxPages");
+    assert.ok(execTool?.inputSchema?.properties?.stopKeywords, "exo_exec must accept stopKeywords");
+
+    // 7c. Verify exo_memory(op="sync") + exo_app_rpc cortex-first vault_list/search/read + exo_bus(timeline)
+    const syncStatusRes = await client.request("tools/call", { name: "exo_memory", arguments: { op: "sync", syncAction: "status" } });
+    assert.notEqual(syncStatusRes.isError, true, "exo_memory(sync status) should succeed");
+    assert.equal(syncStatusRes.structuredContent?.backend, "cortex");
+
+    const syncTargetDir = join(tmpRoot, "cortex-sync-mirror");
+    const syncCfgRes = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "sync", syncAction: "configure", syncMode: "local-dir", targetDir: syncTargetDir },
+    });
+    assert.notEqual(syncCfgRes.isError, true, "exo_memory(sync configure) should succeed");
+    const syncRunRes = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "sync", syncAction: "sync" },
+    });
+    assert.notEqual(syncRunRes.isError, true, "exo_memory(sync run) should succeed");
+    assert.equal(syncRunRes.structuredContent?.data?.ok, true);
+
+    const rpcVaultList = await client.request("tools/call", { name: "exo_app_rpc", arguments: { action: "vault_list" } });
+    assert.notEqual(rpcVaultList.isError, true);
+    assert.equal(rpcVaultList.structuredContent?.backend, "cortex");
+
+    const rpcVaultSearch = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "vault_search", query: "反重力薄壳自检" },
+    });
+    assert.notEqual(rpcVaultSearch.isError, true);
+    assert.equal(rpcVaultSearch.structuredContent?.backend, "cortex");
+
+    const rpcVaultRead = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "vault_read", path: "cortex/00_INDEX.md" },
+    });
+    assert.notEqual(rpcVaultRead.isError, true);
+    assert.equal(rpcVaultRead.structuredContent?.backend, "cortex");
+
+    const busTimeline = await client.request("tools/call", { name: "exo_bus", arguments: { op: "timeline" } });
+    assert.notEqual(busTimeline.isError, true);
+    assert.ok(Array.isArray(busTimeline.structuredContent?.timeline));
+
+    console.log("[pass] 7. exo_memory(save/search/sync) / exo_app_rpc(cortex) / exo_organ / exo_exec / exo_bus(timeline) verified");
 
     // 8. Verify zero stdout non-JSON-RPC noise
     assert.equal(client.stdoutNoise.length, 0, `unexpected stdout noise: ${client.stdoutNoise.join(" | ")}`);

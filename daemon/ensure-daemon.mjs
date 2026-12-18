@@ -42,11 +42,46 @@ function isPidAlive(pid) {
   }
 }
 
+export function isSameFsPath(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a.trim() || !b.trim()) return false;
+  const na = resolve(a.trim()).replace(/[\\/]+$/, "");
+  const nb = resolve(b.trim()).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+export function resolveDefaultExoskeletonHome() {
+  return resolve(join(homedir(), ".exoskeleton"));
+}
+
+export function resolveDefaultRuntimeFilePath() {
+  return resolve(join(resolveDefaultExoskeletonHome(), "runtime.json"));
+}
+
 export function resolveExoskeletonHome(explicitHome, env = process.env) {
   if (typeof explicitHome === "string" && explicitHome.trim()) return resolve(explicitHome.trim());
   const fromEnv = env?.EXOSKELETON_HOME?.trim();
   if (fromEnv) return resolve(fromEnv);
-  return join(homedir(), ".exoskeleton");
+  return resolveDefaultExoskeletonHome();
+}
+
+export function computeDaemonIsolation(options = {}, env = process.env) {
+  const defaultHome = resolveDefaultExoskeletonHome();
+  const defaultRuntime = resolveDefaultRuntimeFilePath();
+  const explicitHome = typeof options?.homeDir === "string" && options.homeDir.trim() ? resolve(options.homeDir.trim()) : "";
+  const explicitRuntime =
+    typeof options?.runtimeFilePath === "string" && options.runtimeFilePath.trim()
+      ? resolve(options.runtimeFilePath.trim())
+      : "";
+  const envHome = typeof env?.EXOSKELETON_HOME === "string" && env.EXOSKELETON_HOME.trim() ? resolve(env.EXOSKELETON_HOME.trim()) : "";
+  const hasNonDefaultHome = Boolean(explicitHome && !isSameFsPath(explicitHome, defaultHome));
+  const hasNonDefaultRuntime = Boolean(explicitRuntime && !isSameFsPath(explicitRuntime, defaultRuntime));
+  const hasNonDefaultEnvHome = Boolean(envHome && !isSameFsPath(envHome, defaultHome));
+  return {
+    isIsolated: Boolean(options?.isolated === true || hasNonDefaultHome || hasNonDefaultRuntime || hasNonDefaultEnvHome),
+    hasNonDefaultHome,
+    hasNonDefaultRuntime,
+    hasNonDefaultEnvHome,
+  };
 }
 
 export function resolveRuntimeFilePath(options = {}) {
@@ -251,29 +286,31 @@ function releaseLock(lockFilePath, token) {
 
 function buildServerSpawnArgs(options, runtimeFilePath) {
   const args = [];
+  const isolation = computeDaemonIsolation(options, process.env);
   if (typeof options.host === "string" && options.host.trim()) {
     args.push("--host", options.host.trim());
   }
   if (typeof options.port === "number" && Number.isInteger(options.port) && options.port >= 0) {
     args.push("--port", String(options.port));
   }
-  if (typeof options.homeDir === "string" && options.homeDir.trim()) {
+  if (isolation.hasNonDefaultHome && typeof options.homeDir === "string" && options.homeDir.trim()) {
     args.push("--home-dir", resolve(options.homeDir.trim()));
   }
   if (typeof options.workspaceDir === "string" && options.workspaceDir.trim()) {
     args.push("--workspace-dir", resolve(options.workspaceDir.trim()));
   }
-  args.push("--runtime-file", runtimeFilePath);
+  if (isolation.hasNonDefaultRuntime) {
+    args.push("--runtime-file", runtimeFilePath);
+  }
+  if (options.isolated === true) {
+    args.push("--isolated");
+  }
 
-  const isIsolated = Boolean(
-    (typeof options.homeDir === "string" && options.homeDir.trim()) ||
-      (typeof options.runtimeFilePath === "string" && options.runtimeFilePath.trim()),
-  );
   if (options.legacyEndpointPath === null || options.legacyEndpointPath === false) {
     args.push("--no-legacy-endpoint");
   } else if (typeof options.legacyEndpointPath === "string" && options.legacyEndpointPath.trim()) {
     args.push("--legacy-endpoint", resolve(options.legacyEndpointPath.trim()));
-  } else if (isIsolated) {
+  } else if (isolation.isIsolated) {
     args.push("--no-legacy-endpoint");
   }
 

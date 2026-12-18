@@ -98,12 +98,12 @@ function renderTicketBatches(meta) {
     style: { margin: "0 10px 6px", padding: "7px 9px", gap: 4 },
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-    h("strong", { style: { fontSize: 11 } }, "📦 分批存档进度：已完成 " + done + " / " + list.length + " 批"),
+    h("strong", { style: { fontSize: 11 } }, "分批存档进度：已完成 " + done + " / " + list.length + " 批"),
     done === list.length ? h("span", { className: "wb-chip" }, "✓ 全部存盘") : null),
   h("div", { style: { display: "grid", gap: 3 } }, list.map(function (b, idx) {
     if (!b) return null;
     var st = String(b.status || "pending");
-    var mark = st === "done" ? "✅" : (st === "failed" ? "⚠️" : "⏳");
+    var mark = st === "done" ? "✓" : (st === "failed" ? "×" : "·");
     var fileName = batchArtifactName(b.artifactPath);
     var tone = st === "done" ? C.ok : (st === "failed" ? C.danger : C.muted);
     return h("div", {
@@ -112,7 +112,7 @@ function renderTicketBatches(meta) {
     },
     h("span", { style: { color: tone, fontWeight: st === "done" ? 600 : 400 } }, mark + " " + String(b.label || b.id || ("第 " + (idx + 1) + " 批"))),
     h("span", { className: "wb-muted", title: String(b.artifactPath || b.note || ""), style: { fontSize: 10.5 } },
-      fileName ? ("📄 " + fileName + (b.note ? " · " + b.note : "")) : (b.note || (st === "done" ? "已保存" : (st === "failed" ? "待重做" : "排队中")))));
+      fileName ? (fileName + (b.note ? " · " + b.note : "")) : (b.note || (st === "done" ? "已保存" : (st === "failed" ? "待重做" : "排队中")))));
   })));
 }
 
@@ -228,8 +228,8 @@ function ticketMiniWindow(state) {
   typeof renderTelemetryPill === "function" ? renderTelemetryPill(state, tkRole, mt.ticketId, tkSid) : null,
   renderTicketBatches(meta),
   h("div", { className: "wb-mini-tabs" },
-    tabBtn("💬 双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
-    tabBtn("📋 实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),
+    tabBtn("双向对话", mt.tab === "chat", function () { setMt({ tab: "chat" }); }),
+    tabBtn("实时动态", mt.tab === "feed" || !mt.tab, function () { setMt({ tab: "feed" }); }),
     tabBtn("工单正文", mt.tab === "ticket", function () { setMt({ tab: "ticket" }); }),
     tabBtn("使用说明", mt.tab === "guide", function () { setMt({ tab: "guide" }); }),
     tabBtn("验收报告", mt.tab === "review", function () { setMt({ tab: "review" }); })),

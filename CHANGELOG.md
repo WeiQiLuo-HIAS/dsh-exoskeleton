@@ -4,14 +4,28 @@
 
 ---
 
+## [0.6.1] - 2026-12-18
+
+> 升级提示：本次更新落地手机连接码启动即预计算、临近过期自动续期与一次配对/插线整包预灌（`bootstrapBundle`），并同步更新独立人机指挥面与反重力原生薄壳插件。升级后建议重启本地中枢并同步更新反重力插件目录；DSH 用户空闲时重启一次即可生效。
+
+- **连接码启动即就绪与自动平滑续期（`parts/remote-commander/mobile-pass.ts` + `examples/parts/mobile-companion.mjs`）**：
+  - 本地外骨骼服务就绪时自动预先算好一枚 6 位连接码，临近过期前原地无缝续期，打开桌面人机指挥面或反重力侧边栏即可直接看到，不再要求手动点击生成按钮。
+  - 新增 `GET /api/workbench-v2/mobile/status`、`GET /api/workbench-v2/mobile/precomputed-pass` 与 `POST /api/workbench-v2/mobile/remote-web-url`（仅本机回环可写，严格校验 `https://` 地址或留空清除）。
+- **一次握手 / USB 插线预灌整包（`GET /api/workbench-v2/mobile/bootstrap-bundle` + 配对确认统一附带）**：
+  - 在手机完成 6 位码交换、配对确认或通过本机回环/已鉴权通道拉取预灌整包时，统一附带包含主机名、局域网地址、长期通信凭据、远程网页地址与最新 6 位预计算码的 `bootstrapBundle`，一次连接或插线即可同时配好无线与远程入口。
+- **桌面人机指挥面与反重力薄壳同步刷新（`daemon/standalone-ui.mjs` + `daemon/cockpit-script.mjs` + `shells/antigravity/` + `docs/demo/index.html`）**：
+  - 手机连接卡片默认直接呈现已就绪的 6 位连接码（支持一键复制与换码）和可选的远程网页地址输入栏，连上手机时自动同步过去。
+
+---
+
 ## [0.6.0] - 2026-12-17
 
-> 升级提示：本次更新新增外置皮层本地记忆引擎（`cortex/`）、桌面独立人机指挥面 v1（`daemon/`）与零服务器远程回呼教具（`shells/REMOTE_RELAY_KIT.md`），并升级了反重力官方薄壳插件。使用独立中枢或反重力插件的朋友建议重启中枢并同步覆盖反重力插件目录；正在使用 DSH 的朋友升级后在空闲时重启一次 DSH 即可生效。
+> 升级提示：本次更新新增本地纯文本记忆引擎（`cortex/`）、桌面独立人机指挥面 v1（`daemon/`）与零服务器远程回呼教具（`shells/REMOTE_RELAY_KIT.md`），并升级了反重力官方薄壳插件。使用独立中枢或反重力插件的朋友建议重启中枢并同步覆盖反重力插件目录；正在使用 DSH 的朋友升级后在空闲时重启一次 DSH 即可生效。
 
-- **外置皮层本地记忆与三轨无向量检索（`cortex/` + `daemon/cortex-routes.mjs` + `shells/antigravity/server/mcp-server.mjs`）**：
+- **我的记忆与三轨无向量搜索（`cortex/` + `daemon/cortex-routes.mjs` + `shells/antigravity/server/mcp-server.mjs`）**：
   - 所有个人习惯、领域知识与可复用剧本统一以纯文本 Markdown 存于 `~/.exoskeleton/cortex/`，配以追加式事实流 `tape/`，电脑上接入的每款桌面 AI 软件共用同一份本地记忆，并支持本地同步目录与私有 Git 备份及新机还原。
-  - 内置纯本地三轨无向量检索（Node 24 SQLite FTS5 精确词汇召回 + 分层目录树下钻 + 概念图 PPR 融合排序），不额外下载向量模型权重即可毫秒级命中，支持行号范围精读、核心记忆人工审批提案、以及显式标过时归档（`mark_stale`）。
-  - 反重力插件 `exo_memory` 优先直连外置皮层三轨接口，连接旧版中枢时平滑回退到原有资料库接口。
+  - 内置纯本地三轨无向量搜索（Node 24 SQLite FTS5 精确词汇召回 + 分层目录树下钻 + 概念图 PPR 融合排序），不额外下载向量模型权重即可毫秒级命中，支持行号范围精读、核心记忆人工审批提案、以及显式标过时归档（`mark_stale`）。
+  - 反重力插件 `exo_memory` 优先直连本地记忆三轨接口，连接旧版中枢时平滑回退到原有资料库接口。
 - **桌面独立人机指挥面 v1（`daemon/standalone-ui.mjs` + `daemon/cockpit-styles.mjs` + `daemon/cockpit-script.mjs` + `daemon/vitals-routes.mjs`）**：
   - 独立中枢网页台面升级为极简清爽的人机指挥面（零外部 CDN、零彩色 Emoji、亮暗主题自适应），首次打开提供 3 步自动发现引导，直接识别本机常用 AI 软件与局域网设备。
   - 右侧画板按需展开，集成「实时监控」（实测本地延迟趋势、动作心跳、接入成员、Token 计量与精确时间戳事件流）、「成品预览」（同源预览、满意定稿、提修改意见与基于无损 `git revert` 的一键后悔药撤销列表）和「记忆柜」（日常话搜索、按分类筛选与一键标过时）；进阶选项中保留按需打开经典工程工作台视图。
@@ -26,7 +40,7 @@
 
 - **独立单实例本地外骨骼中枢（`daemon/server.mjs` + `daemon/ensure-daemon.mjs` + `daemon/standalone-ui.mjs` + `docs/demo/vendor/`）**：
   - 将外骨骼核心能力抽离为可独立运行的纯 Node 单实例回环服务（支持 `npm run daemon` 启动或由薄壳按原子锁静默拉起），将运行状态原子写入 `~/.exoskeleton/runtime.json`，提供健康检查、宿主薄壳注册与能力聚合、SSE 事件流和 `/adapter-spec` 实时契约接口。
-  - 内置离线零 CDN 浏览器台面与本地 React 静态资源，不依赖外网和特定 AI 软件即可直接打开完整预览台、资料库与手机联动界面。
+  - 内置离线零 CDN 浏览器台面与本地 React 静态资源，不依赖外网和特定 AI 软件即可直接打开完整预览、资料库与手机联动界面。
 - **官方 Antigravity（反重力）原生插件薄壳（`shells/antigravity/`）**：
   - 提供符合 Antigravity Plugin 与 MCP Apps 规范的零依赖原生插件薄壳（`plugin.json`、`mcp_config.json`、`server/mcp-server.mjs`、`ui/app.html`、`skills/exoskeleton/SKILL.md` 及隔离集成测试）。
   - 在反重力右侧边栏与全局视图中实时展示中枢在线状态、手机 ShellMind 连接、本地三轨资料库、预览成品与已挂零件，无需绕道打开 DSH 即可直连本机外骨骼中枢与手机。
@@ -44,10 +58,10 @@
 - **原生右侧栏全面对齐 DSH 极简视觉规范（`03-icons.js` + `08-style-native.js` + `27-native-sidebar.js` + `35-bodies.js` + `39-fleet-graph.js`）**：
   - 顶部导航收成单行 38px 扁平标签栏（左侧「预览 / 任务 / 蓝图 / 资料库」四项主视图，右侧统一 15px 单色线性 SVG 图标承接「动态 / 手机联动 / 设置 / 更多面板」），彻底去掉彩色 Emoji 与多余的重复收起按钮；桌面自动操作状态点移至 30px 底部状态条，一点即可切换模式。
   - 任务视图按宽度自适应：无任务时不画任何空列，仅保留居中留白空态；有任务时在窄侧栏中自动以纵向分组列表展示并隐藏空分组，拉宽至 680px 以上才展开横向四列。
-  - 编队状态条、预览台按钮与动态星图全部清掉深蓝发光渐变和粗蓝边框，全面复用 DSH 原生 `--dsw-*` 明暗层级、0.5px 细边与反色主按钮。
+  - 编队状态条、预览按钮与任务协作图全部清掉深蓝发光渐变和粗蓝边框，全面复用 DSH 原生 `--dsw-*` 明暗层级、0.5px 细边与反色主按钮。
 - **修复输入框上方预览提示条常驻关不掉（`28-input-dock.js` + `15-api.js` + `16-ticket-api.js` + `60-overlay.js`）**：
   - 提示条右端新增独立的 `✕` 关闭按钮，点击立刻归回 0 像素并将已忽略版本持久化至本地存储。
-  - 已定稿的预览、在右侧预览台看过后收起的预览，以及打开窗口前工作区硬盘里遗留的历史旧截图不再跨对话反复弹出；仅在新产出预览且右侧栏未展开时轻提示。
+  - 已定稿的预览、在右侧预览看过后收起的预览，以及打开窗口前工作区硬盘里遗留的历史旧截图不再跨对话反复弹出；仅在新产出预览且右侧栏未展开时轻提示。
 - **原生右侧栏展开时自动隐藏旧悬浮胶囊（`60-overlay.js`）**：避免旧版右下角「外骨骼」浮标盖住预览画面或任务空态。
 - **在线交互演示页同步升级（`docs/demo/index.html`）**：完整模拟 DSH `0.3.0-rc.2` 原生右侧边栏、空栏导览名片与输入框上方 0 像素把手，并新增「模拟空态→出预览自动展开」交互演练。
 
@@ -68,7 +82,7 @@
 
 > 升级提示：本次更新仅涉及前端原生右侧栏与输入框轻把手（`parts/virtual-cursors/`、`client/index.js`）以及文档与开源知识库，本地运行热刷新（`node scripts/wb.mjs reload --hot`）即可生效，无需重启 DSH。
 
-- **空右侧栏导览页名片入口（`parts/virtual-cursors/client/27-native-sidebar.js`）**：向 DSH `sidebarRightTabs.guide` 注册「外骨骼工作台」名片与图标，右侧栏为空时直接可点击进入预览台、我的资料库与手机联动。
+- **空右侧栏导览页名片入口（`parts/virtual-cursors/client/27-native-sidebar.js`）**：向 DSH `sidebarRightTabs.guide` 注册「外骨骼工作台」名片与图标，右侧栏为空时直接可点击进入预览、我的资料库与手机联动。
 - **输入框上方单行轻把手，平时 0 像素不占版面（`parts/virtual-cursors/client/28-input-dock.js` + `client-overlay.js` + `06-style-dock.js`）**：挂载 `conversation.input.dock`（`id: "dsh-exoskeleton-dock"`）；平时没有预览、没有待确认项且没有进行中任务时严格返回 `null`（0 像素隐身）；有待确认事项、新预览就绪或任务进行中时浮出单行提示条，点击即可展开或收起右侧对应面板，老版本宿主缺失该槽位时自动静默忽略。
 - **首次产出预览或待确认时上升沿自动展开（`parts/virtual-cursors/client/27-native-sidebar.js`）**：监听当前会话状态，仅当预览或待确认信号从无到有（`false -> true` 上升沿）、窗口宽度大于 768px 且右侧栏未打开时，调用 `sidebarRight.openTabIn` 温和展开对应标签页；切换历史会话不会重复弹屏。
 - **仅出现一次的纯点击新用户轻欢迎卡（`parts/virtual-cursors/client/28-input-dock.js`）**：新用户首次打开右侧工作台时显示包含「试试右侧预览」「打开我的资料库」「连手机随身看」三个按钮的轻欢迎卡，无需敲任何命令；点击任意按钮或右上角收起后记录在本地存储中，此后不再打扰。
@@ -155,7 +169,7 @@
 - **P0 永不卡死的 Web 目录选择器（`loader/web-handlers.js` + `parts/virtual-cursors/client/19-dir-picker.js`）**：浏览器打开时不再触发卡死的桌面原生目录弹窗，新增 `GET/POST /fs-dirs` 服务端目录列举接口并注入纯前端可视目录选择弹窗，零阻塞切换工作区。
 - **P1 全功能手机遥控网页 `/remote/ui` 与无线网关 `302` 跳转（`parts/remote-commander/mobile-ui.ts` + `mobile-ui-script.ts` + `dialogue-proxy.ts` + `examples/parts/mobile-companion.mjs`）**：补齐 `♻️ 主控转生`、`急单`、`草稿`、`多角色对话` 与 `ShellMind` 随身切换等完整功能，`:8952` 无线网关根路径 `/` 与 `/remote/ui` 统一返回 `302` 跳转至 `/api/workbench-v2/remote/ui` 并完整保留查询参数。
 - **P1 `♻️ 主控转生` 工作区附着与自动切页（`parts/session-orchestrator/` + `parts/virtual-cursors/client/`）**：主控转生完整继承当前工作区上下文与蓝图摘要，并在前端自动刷新并切换至新生成的主控会话窗口与输入框焦点。
-- **P1 无效模型 `⚠` 警示、非 Git 目录平滑退化、`runtime-endpoint.json` 与星图命名统一（`loader/` + `parts/worktree-isolation/` + `parts/virtual-cursors/client/39-a-fleet-model.js`）**：配置或当前会话命中不可用模型时输出 `unavailableModels` 并显示明确 `⚠` 警告；非 Git 目录使用 `wb_worktree` 平滑退化为 `shadow-dir` 影子目录而非报错中断；多实例运行态写入 `runtime-endpoint.json` 供伴侣与 CLI 精准定位；编队星图统一显示 `📱 随身主脑` 与 `ShellMind` 命名。
+- **P1 无效模型 `⚠` 警示、非 Git 目录平滑退化、`runtime-endpoint.json` 与任务协作图命名统一（`loader/` + `parts/worktree-isolation/` + `parts/virtual-cursors/client/39-a-fleet-model.js`）**：配置或当前会话命中不可用模型时输出 `unavailableModels` 并显示明确 `⚠` 警告；非 Git 目录使用 `wb_worktree` 平滑退化为 `shadow-dir` 影子目录而非报错中断；多实例运行态写入 `runtime-endpoint.json` 供伴侣与 CLI 精准定位；任务协作图统一显示 `📱 随身主脑` 与 `ShellMind` 命名。
 - **P2 非遮挡右侧停靠栏推挤宿主界面、右轨弹窗、全端去黑话与 7 项窄面板修复（`parts/virtual-cursors/client/`）**：展开右侧工作台停靠栏时自动通过 `26-a-host-push.js` 推挤宿主主布局不再遮挡内容，气泡弹窗统一对齐右侧安全轨道；全面清理界面工程黑话并完成 7 处窄屏/窄面板排版与溢出修复。
 - **P3 `wb.mjs` 命令帮助/状态打磨与零 404 在线演示伴生页（`scripts/wb.mjs` + `docs/demo/{index,sandbox-v1,remote-ui,remote-guide}.html`）**：完善 `wb.mjs --help`（覆盖全部 16 条子命令与 `16 零件清单`）和精简可读的 `wb.mjs status`；补全在线演示沙盘、手机页与指南伴生页面及真实模型列表，全站零 404。
 
@@ -210,9 +224,9 @@
 
 ### 🧭 非监工式透明动作表盘 + 确定性终态回执 + 单槽位保留 Worktree 重拉
 
-- **透明动作表盘（`SessionLiveActivity` + `session.activity` SSE）**：`core/session-activity.ts` 结合宿主 `getHostSessionTurnState` 与工具起止遥测实时投影 `/state.sessionActivity`，编队星图与角色气泡顶部直显 **`🛠️ activeTool · elapsed`** 与 **`⏸️ 已停轮次·未交单`**（`idle_unsubmitted`），并在 [`docs/demo/index.html`](docs/demo/index.html) 同步上线演练；绝不设任意超时断头台误杀慢任务。
+- **透明动作表盘（`SessionLiveActivity` + `session.activity` SSE）**：`core/session-activity.ts` 结合宿主 `getHostSessionTurnState` 与工具起止遥测实时投影 `/state.sessionActivity`，任务协作图与角色气泡顶部直显 **`🛠️ activeTool · elapsed`** 与 **`⏸️ 已停轮次·未交单`**（`idle_unsubmitted`），并在 [`docs/demo/index.html`](docs/demo/index.html) 同步上线演练；绝不设任意超时断头台误杀慢任务。
 - **确定性终态回执（`wakeCoordinatorOnSessionFailure` + `checkWorkerUnsubmittedIdle`）**：Worker/QA 会话失败时通过 `wakeCoordinatorOnSessionFailure` 发射 `session.failed` 并真实队列唤醒主控；回合结束后 `turn-receipt.ts` 核对 4 项确定性事实（无活跃工具/运行中轮次、仍在 `in-progress`、无待裁决提问、非谷价暂停）后自动唤醒主控接管。
-- **单槽位保留 Worktree 重拉（`POST /sessions/recycle` + `wb_orchestrator(recycle)` + `🔄 重拉工位`）**：支持从星图、气泡窗、工单浮窗点 **「🔄 重拉工位」** 或调用 `wb_orchestrator(action="recycle")`，中止卡住会话同时完整保留隔离工作树与未提交代码，把 `git status`/`diff --stat` 摘要注入新会话续跑（禁止用于主控）。
+- **单槽位保留 Worktree 重拉（`POST /sessions/recycle` + `wb_orchestrator(recycle)` + `🔄 重拉工位`）**：支持从任务协作图、气泡窗、工单浮窗点 **「🔄 重拉工位」** 或调用 `wb_orchestrator(action="recycle")`，中止卡住会话同时完整保留隔离工作树与未提交代码，把 `git status`/`diff --stat` 摘要注入新会话续跑（禁止用于主控）。
 
 ### 📡 无线伴侣 `:8953` + UDP `:8954` 免防火墙主动发现与双向中继 + `:8952` 热重载端口平滑移交
 
@@ -237,7 +251,7 @@
 
 ### 💬 人类↔任意角色 & 跨角色双向主动对话
 
-- **星图 / 光标 / 工单点击即聊**：点击编队星图角色节点（`🧭 主控编排`、`🛠️ Worker`、`🔍 黑盒 QA`）、在场战术光标或任务看板工单，即可打开 **`💬 双向对话`** 气泡窗，由新增端点 `POST/GET /api/workbench-v2/dialogue` 驱动，并在在线交互演示页 [`docs/demo/index.html`](docs/demo/index.html) 同步上线气泡对话预演。
+- **任务协作图 / 光标 / 工单点击即聊**：点击任务协作图角色节点（`🧭 主控编排`、`🛠️ Worker`、`🔍 黑盒 QA`）、在场战术光标或任务看板工单，即可打开 **`💬 双向对话`** 气泡窗，由新增端点 `POST/GET /api/workbench-v2/dialogue` 驱动，并在在线交互演示页 [`docs/demo/index.html`](docs/demo/index.html) 同步上线气泡对话预演。
 - **`wb_sync` 跨角色主动唤醒与回复捕获**：支持 `@coordinator`、`@qa`、`@worker.<role>`、`@T-xxxx`、`@human`、`@all` 及 `ticketId`、`urgent`、`needDecision`、`options` 参数；空闲目标通过 `driver.send` 自动唤醒并回传 `dialogue.reply` 气泡，忙碌目标默认温和退避至 `<sync-pulse>`（`urgent: true` 立即 `steer` 插话）。
 - **4 轮防乒乓熔断 + `needDecision` 裁决直推**：`DialogueRouter` 限制同对话对连续自动互醒 `≤ 4` 轮（超限自动交由主控/人类接管）；`wb_sync(needDecision: true)` 自动写入 `questions.json` 待裁决队列，`resolve_question` 拍板后自动将结论推回等待中的原工单 Worker。
 
@@ -251,10 +265,10 @@
 - **修复 `wb_reload(hot)` 自等待死锁**：`loader/bootloader.js` 对 `wb_reload` 免计入 `inFlight` 并发计数，彻底消除 `wb_reload(hot)` 调用 `swapTo() -> drainInFlight()` 时等自己退出的死锁。
 - **修复 `scripts/silent-restart.ps1` 关闭顺序**：桌面端静默重启时先关闭外层 Electron 根壳再结束子进程，防止 Electron 误弹 `utility process` 崩溃报错框。
 
-### 🌌 右侧不遮挡灵动停靠坞与 3 层多代理协作星图
+### 🌌 右侧不遮挡灵动停靠坞与 3 层多代理任务协作图
 
 - **右侧不遮挡灵动停靠坞（Right-Side Studio Dock）**：多个工作台面板打开时自动合流进右侧边栏标签页（`🏔 沙盘` / `📐 蓝图` / `📋 看板` / `⚡ 动态`），切换标签保持后台 iframe 与输入草稿不丢失，且绝不遮挡左侧主对话流；支持 `⊟` 上下双栏同屏、`⇥` 贴边收起为 `38px` 指示窄条、`⧉` 或拖拽标题栏拆出独立浮窗与一键归位；窄栏看板自动折叠空列并全宽展示在场工单，修复蓝图章节长标题折行重叠问题。
-- **3 层多代理协作可视化（1:1 编队星图 + 跨面板神经光束 + 全息战术光标 2.0）**：「实时事件流」内置 1:1 像素级自适应 **「🕸️ 编队星图」**（实时映射人类/远控、主控编排、开发执行、研究分析、黑盒 QA 与沙盘合入流向，支持 `✨ 演练流转` 零 Token 走位预演与看板迷你星图条）；跨蓝图节点与看板工单绘制动态贝塞尔神经关联光束与脉冲粒子；在场光标升级为四角战术锁定框、卡片右下角避让锚点（不挡标题）与律动铭牌。
+- **3 层多代理协作可视化（1:1 任务协作图 + 跨面板神经光束 + 全息战术光标 2.0）**：「实时事件流」内置 1:1 像素级自适应 **「🕸️ 任务协作图」**（实时映射人类/远控、主控编排、开发执行、研究分析、黑盒 QA 与沙盘合入流向，支持 `✨ 演练流转` 零 Token 走位预演与看板迷你协作条）；跨蓝图节点与看板工单绘制动态贝塞尔神经关联光束与脉冲粒子；在场光标升级为四角战术锁定框、卡片右下角避让锚点（不挡标题）与律动铭牌。
 - **Electron CSP 安全 `0.1s` 免重启热换芯**：前端热更器在宿主启用严格 CSP（禁用 `eval`）时自动回退至同源 `<script src>` 加载，确保纯前端/内核热更新无需重启 DSH。
 
 ### ♻️ 主控转生与无人值守远程自动开局

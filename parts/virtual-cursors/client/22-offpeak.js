@@ -26,21 +26,21 @@ function offpeakBadgeMeta(op) {
   var st = op && op.status ? String(op.status) : "off";
   var sw = op && typeof op.msUntilSwitch === "number" ? " · 剩 " + formatOffpeakMs(op.msUntilSwitch) : "";
   if (st === "offpeak") {
-    return { text: "🌙 谷价 5 折 · 自动开闸" + sw, bg: "rgba(22,163,74,.12)", fg: C.ok, bd: "rgba(22,163,74,.3)" };
+    return { text: "谷价 5 折 · 自动开闸" + sw, bg: "rgba(22,163,74,.1)", fg: C.ok, bd: "rgba(22,163,74,.28)" };
   }
   if (st === "peak") {
-    return { text: "☀️ 峰时待机" + sw + "后开闸", bg: "rgba(217,119,6,.12)", fg: C.warn, bd: "rgba(217,119,6,.32)" };
+    return { text: "峰时待机" + sw + "后开闸", bg: "rgba(217,119,6,.1)", fg: C.warn, bd: "rgba(217,119,6,.3)" };
   }
   if (st === "buffer") {
-    return { text: "⏳ 谷时防漂移缓冲中", bg: "rgba(51,112,255,.12)", fg: C.link, bd: "rgba(51,112,255,.28)" };
+    return { text: "谷时防漂移缓冲中", bg: "rgba(37,99,235,.1)", fg: "#2563EB", bd: "rgba(37,99,235,.26)" };
   }
   if (st === "flat") {
-    return { text: "✓ 当前 Worker 非分时计价 · 不受限", bg: "rgba(100,116,139,.1)", fg: C.muted, bd: "rgba(100,116,139,.25)" };
+    return { text: "✓ 当前 Worker 非分时计价 · 不受限", bg: "rgba(100,116,139,.1)", fg: C.muted, bd: "rgba(100,116,139,.22)" };
   }
   if (st === "unavailable") {
-    return { text: "⚠ 实时峰谷未拉取 · 已安全暂缓", bg: "rgba(220,38,38,.1)", fg: C.danger, bd: "rgba(220,38,38,.3)" };
+    return { text: "实时峰谷未拉取 · 已安全暂缓", bg: "rgba(220,38,38,.09)", fg: C.danger, bd: "rgba(220,38,38,.28)" };
   }
-  return { text: "⏸ 峰谷闸门：已关闭", bg: C.bgSoft, fg: C.muted, bd: C.border };
+  return { text: "峰谷闸门：已关闭", bg: C.bgSoft, fg: C.muted, bd: C.border };
 }
 
 function offpeakStatusPill(op) {
@@ -63,7 +63,7 @@ function offpeakSettingsCard(state) {
   var fetchTime = op.fetchedAt ? String(op.fetchedAt).replace("T", " ").slice(0, 19) : "未拉取";
   return h("div", { className: "wb-card", "data-offpeak-settings": "true" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center" } },
-      h("h4", { className: "wb-card-title", style: { margin: 0 } }, "🌙 角色级实时峰谷工单闸门（仅拦峰谷模型，ACP/订阅模型不停）"),
+      h("h4", { className: "wb-card-title", style: { margin: 0 } }, typeof wbIcon === "function" ? wbIcon("clock", 13) : null, "角色级实时峰谷工单闸门（仅拦峰谷模型，ACP/订阅模型不停）"),
       offpeakStatusPill(op)),
     h("label", { className: "wb-field", style: { marginTop: 6 } }, "峰时防护策略",
       h("select", {
@@ -80,12 +80,12 @@ function offpeakSettingsCard(state) {
       h("button", {
         type: "button", className: "wb-btn", "data-offpeak-refresh": "true", disabled: busy,
         onClick: function () { postOffpeak({ action: "refresh" }, "已刷新实时峰谷定价与法定节假日。"); },
-      }, busy ? "抓取中…" : "🔄 立即刷新实时数据")),
+      }, typeof wbIcon === "function" ? wbIcon("sync", 12) : null, busy ? "抓取中…" : "立即刷新实时数据")),
     Array.isArray(op.errors) && op.errors.length && mode !== "off"
-      ? h("p", { className: "wb-muted", style: { color: C.danger, margin: "4px 0 0", fontSize: 11 } }, "⚠ " + op.errors.join("；"))
+      ? h("p", { className: "wb-muted", style: { color: C.danger, margin: "4px 0 0", fontSize: 11 } }, "提示：" + op.errors.join("；"))
       : null,
     h("p", { className: "wb-muted", style: { margin: "4px 0 0", fontSize: 11 } },
-      "峰谷时段与当年法定节假日完全实时抓取，不在源码写死日期；看板待派单可随时点「⚡ 急单」单单豁免。"));
+      "峰谷时段与当年法定节假日完全实时抓取，不在源码写死日期；看板待派单可随时点「急单」单单豁免。"));
 }
 
 function offpeakBoardChip(state) {
@@ -106,7 +106,7 @@ function offpeakBoardChip(state) {
 function offpeakUrgentBtn(state, ticket) {
   if (!ticket || !ticket.ticketId) return null;
   if (ticket.urgent) {
-    return h("span", { className: "wb-pill", style: { padding: "1px 6px", fontSize: 10, color: C.warn, borderColor: "rgba(217,119,6,.35)" } }, "⚡ 急单");
+    return h("span", { className: "wb-pill", style: { padding: "1px 6px", fontSize: 10, color: C.warn, borderColor: "rgba(217,119,6,.35)" } }, "急单");
   }
   var op = state.offpeak;
   if (!op || !op.mode || op.mode === "off" || columnOf(ticket) !== "backlog") return null;
@@ -125,7 +125,7 @@ function offpeakUrgentBtn(state, ticket) {
         postOffpeak({ action: "exempt", ticketId: ticket.ticketId, urgent: true }, "已豁免急单 " + ticket.ticketId + " 并触发派单。");
       }
     },
-  }, "⚡ 急单");
+  }, "急单");
 }
 
 function offpeakFleetBadge(state) {

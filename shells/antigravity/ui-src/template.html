@@ -174,8 +174,12 @@
   }
 
   .btn:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: not-allowed;
+  }
+
+  .btn.primary:disabled {
+    opacity: 0.45;
   }
 
   .btn.primary {
@@ -371,6 +375,10 @@
     word-break: break-word;
   }
 
+  .row-sub.offline-hint {
+    color: var(--text-muted);
+  }
+
   .tags {
     display: flex;
     flex-wrap: wrap;
@@ -521,6 +529,139 @@
     flex-shrink: 0;
   }
 
+  /* Precision Magnetic Snap-In & 4-Element Task Glass */
+  @keyframes exo-mag-snap {
+    0% { opacity: 0; transform: translateY(-6px) scale(0.975); border-style: dashed; }
+    65% { opacity: 1; transform: translateY(0) scale(1); border-style: dashed; }
+    100% { opacity: 1; transform: translateY(0) scale(1); border-style: solid; }
+  }
+  @keyframes exo-mag-sheen {
+    0% { transform: translateX(-120%); opacity: 0; }
+    35% { opacity: 1; }
+    100% { transform: translateX(120%); opacity: 0; }
+  }
+  .deck-drawer {
+    background: var(--bg-surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .deck-sec-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .deck-row {
+    background: var(--bg-canvas);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .deck-row.available { border-style: dashed; border-color: var(--line-strong); }
+  .deck-row.locked { border-style: dashed; opacity: 0.65; }
+  .deck-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+  .deck-row-title { font-size: 12px; font-weight: 600; color: var(--text-main); }
+  .deck-row-sub { font-size: 11px; color: var(--text-sub); word-break: break-word; }
+
+  .mag-card {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mag-card.snap-in {
+    animation: exo-mag-snap 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .mag-card.snap-in::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(17, 19, 24, 0.06), transparent);
+    animation: exo-mag-sheen 0.22s ease-out 0.1s both;
+  }
+  [data-theme="dark"] .mag-card.snap-in::after,
+  html.dark .mag-card.snap-in::after {
+    background: linear-gradient(90deg, transparent, rgba(238, 241, 247, 0.08), transparent);
+  }
+  .mag-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .glass-card { background: var(--bg-canvas); border-color: var(--line-strong); }
+  .glass-card.warn-border { border-color: var(--warn); }
+  .glass-goal { font-size: 13px; font-weight: 600; color: var(--text-main); word-break: break-word; }
+  .glass-pulse { font-size: 11px; color: var(--text-sub); font-family: var(--font-mono); }
+  .glass-pulse.stalled { color: var(--warn); font-weight: 600; }
+  .glass-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+  }
+  .glass-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+  .glass-step.in_progress { color: var(--text-main); font-weight: 600; }
+  .glass-step.pending { color: var(--text-muted); }
+  .glass-step-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1px solid var(--line-strong);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .glass-step.done .glass-step-dot { background: var(--text-main); border-color: var(--text-main); }
+  .glass-step.in_progress .glass-step-dot { background: var(--ok); border-color: var(--ok); }
+  .glass-step.pending .glass-step-dot { border-style: dashed; }
+  .glass-lane {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--line-strong);
+    font-size: 11.5px;
+  }
+  .glass-lane.running { border-left-color: var(--ok); }
+  .glass-lane.waiting,
+  .glass-lane.stalled { border-left-color: var(--warn); background: var(--warn-bg); }
+  .glass-arts { display: flex; flex-wrap: wrap; gap: 5px; }
+  .glass-art {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--text-main);
+  }
+
   .hidden { display: none !important; }
 </style>
 </head>
@@ -541,6 +682,13 @@
         </span>
       </div>
       <div class="topbar-actions">
+        <button id="btn-deck" type="button" class="btn sm ghost" aria-expanded="false">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke-dasharray="2.5 2"/>
+          </svg>
+          <span>功能面板</span>
+          <span id="deck-count" class="tab-count"></span>
+        </button>
         <button id="btn-refresh" type="button" class="btn sm ghost">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
@@ -555,6 +703,8 @@
         </button>
       </div>
     </header>
+
+    <section id="deck-drawer" class="deck-drawer hidden" aria-label="功能面板"></section>
 
     <div id="error-banner" class="banner danger hidden">
       <span id="error-text"></span>

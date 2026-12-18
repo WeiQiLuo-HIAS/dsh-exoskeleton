@@ -8,7 +8,8 @@
  *  - Manages single-instance discovery (`~/.exoskeleton/runtime.json`) and optional legacy endpoint sync
  *  - Provides shell registration & capability negotiation (`/api/workbench-v2/shell/*`, `/capabilities`, `/adapter-spec`)
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
@@ -26,6 +27,7 @@ import { createWorkspacePool } from "../loader/workspace-pool.js";
 import { createExocortex } from "../cortex/store.mjs";
 import { mountCortexRoutes } from "./cortex-routes.mjs";
 import { renderStandaloneHtml } from "./standalone-ui.mjs";
+import { mountSurfaceRoutes } from "./surface-routes.mjs";
 import { mountVitalsRoutes } from "./vitals-routes.mjs";
 
 const API_PREFIX = "/api/workbench-v2";
@@ -120,11 +122,46 @@ function readPackageVersion() {
   }
 }
 
+function isSameFsPath(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a.trim() || !b.trim()) return false;
+  const na = resolve(a.trim()).replace(/[\\/]+$/, "");
+  const nb = resolve(b.trim()).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
 export function resolveExoskeletonHome(explicitHome, env = process.env) {
   if (typeof explicitHome === "string" && explicitHome.trim()) return resolve(explicitHome.trim());
   const fromEnv = env?.EXOSKELETON_HOME?.trim();
   if (fromEnv) return resolve(fromEnv);
-  return join(homedir(), ".exoskeleton");
+  return resolve(join(homedir(), ".exoskeleton"));
+}
+
+export function resolveDaemonIsolation(options = {}, env = process.env) {
+  const defaultExoHome = resolve(join(homedir(), ".exoskeleton"));
+  const defaultRuntimeFile = resolve(join(defaultExoHome, "runtime.json"));
+  const explicitHome =
+    typeof options?.homeDir === "string" && options.homeDir.trim() ? resolve(options.homeDir.trim()) : "";
+  const explicitRuntime =
+    typeof options?.runtimeFilePath === "string" && options.runtimeFilePath.trim()
+      ? resolve(options.runtimeFilePath.trim())
+      : "";
+  const envHome = typeof env?.EXOSKELETON_HOME === "string" && env.EXOSKELETON_HOME.trim()
+    ? resolve(env.EXOSKELETON_HOME.trim())
+    : "";
+  const hasNonDefaultHome = Boolean(explicitHome && !isSameFsPath(explicitHome, defaultExoHome));
+  const hasNonDefaultRuntime = Boolean(explicitRuntime && !isSameFsPath(explicitRuntime, defaultRuntimeFile));
+  const hasNonDefaultEnvHome = Boolean(envHome && !isSameFsPath(envHome, defaultExoHome));
+  const isIsolated = Boolean(
+    options?.isolated === true || hasNonDefaultHome || hasNonDefaultRuntime || hasNonDefaultEnvHome,
+  );
+  const exoHome = isIsolated
+    ? (explicitHome || (explicitRuntime ? dirname(explicitRuntime) : (envHome || defaultExoHome)))
+    : defaultExoHome;
+  const runtimeFilePath = isIsolated
+    ? (explicitRuntime || join(exoHome, "runtime.json"))
+    : defaultRuntimeFile;
+  const workbenchHome = isIsolated ? join(exoHome, "workbench-v2") : resolveWorkbenchHome(undefined, env);
+  return { isIsolated, exoHome, runtimeFilePath, workbenchHome };
 }
 
 function sendJson(res, status, body) {
@@ -158,6 +195,130 @@ function headerValue(req, name) {
 function isLoopbackAddress(rawAddr) {
   const clean = String(rawAddr || "").trim().replace(/^::ffff:/i, "").toLowerCase();
   return clean === "127.0.0.1" || clean === "::1";
+}
+
+function isPrivateLanOrLoopbackAddress(rawAddr) {
+  const clean = String(rawAddr || "").trim().replace(/%\S+$/, "").replace(/^::ffff:/i, "").toLowerCase();
+  if (!clean) return false;
+  if (clean === "127.0.0.1" || clean === "::1" || clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd")) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 127 || a === 10 || (a === 192 && b === 168)) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return a === 169 && b === 254;
+}
+
+function createRemoteTokenReader(workbenchHome) {
+  const filePath = join(workbenchHome, "remote-commander.json");
+  let cachedMtime = -1;
+  let cachedToken = "";
+  const readToken = () => {
+    if (!existsSync(filePath)) return "";
+    try {
+      const mtime = statSync(filePath).mtimeMs;
+      if (mtime !== cachedMtime) {
+        cachedMtime = mtime;
+        const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+        cachedToken = typeof parsed?.token === "string" ? parsed.token.trim() : "";
+      }
+    } catch { /* keep last known token */ }
+    return cachedToken;
+  };
+  return {
+    getToken: readToken,
+    verifyToken(candidate) {
+      const expected = readToken();
+      const clean = String(candidate || "").trim();
+      if (!clean || !expected) return false;
+      const a = Buffer.from(clean, "utf8");
+      const b = Buffer.from(expected, "utf8");
+      return a.length === b.length && timingSafeEqual(a, b);
+    },
+  };
+}
+
+function resolveLoopbackCommandUrl(rawCallbackUrl) {
+  const clean = typeof rawCallbackUrl === "string" ? rawCallbackUrl.trim().replace(/\/+$/, "") : "";
+  if (!clean) return "";
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:") return "";
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") return "";
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname.endsWith("/remote/command")) return `${parsed.origin}${pathname}`;
+  if (pathname.endsWith(API_PREFIX)) return `${parsed.origin}${pathname}/remote/command`;
+  if (!pathname || pathname === "/") return `${parsed.origin}${API_PREFIX}/remote/command`;
+  return `${parsed.origin}${pathname}/remote/command`;
+}
+
+function postLocalCommand(targetUrl, payload, token = "", timeoutMs = 20000) {
+  return new Promise((resolvePost, rejectPost) => {
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (err) {
+      rejectPost(err);
+      return;
+    }
+    const bodyBuf = Buffer.from(JSON.stringify(payload ?? {}), "utf8");
+    const headers = {
+      accept: "application/json",
+      "content-type": "application/json; charset=utf-8",
+      "content-length": String(bodyBuf.byteLength),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    };
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectPost(err);
+      else resolvePost(val);
+    };
+    const req = http.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 80,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "POST",
+        headers,
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+          if (text.length > MAX_JSON_BODY_BYTES) {
+            req.destroy();
+            done(new Error("宿主返回体过大"));
+          }
+        });
+        res.on("end", () => {
+          let data = {};
+          try { data = text.trim() ? JSON.parse(text) : {}; } catch { data = { rawText: text }; }
+          done(null, { status: res.statusCode || 0, data });
+        });
+      },
+    );
+    const timer = setTimeout(() => {
+      req.destroy();
+      done(new Error("转发指令给宿主超时"));
+    }, timeoutMs);
+    timer.unref?.();
+    req.on("error", (err) => done(err));
+    req.end(bodyBuf);
+  });
 }
 
 function isLoopbackHostHeader(hostHeader) {
@@ -427,6 +588,10 @@ export function buildAdapterSpec(meta = {}) {
       config: `GET|POST ${API_PREFIX}/config`,
       tool: `POST ${API_PREFIX}/tool`,
       surface: `POST ${API_PREFIX}/surface`,
+      surfaceState: "GET /api/exoskeleton/surface/state",
+      surfaceAssemble: "POST /api/exoskeleton/surface/assemble",
+      surfacePin: "POST /api/exoskeleton/surface/pin",
+      surfacePulse: "POST /api/exoskeleton/surface/pulse",
       clientBundle: `GET ${API_PREFIX}/client-bundle.js`,
       shellRegister: `POST ${API_PREFIX}/shell/register`,
       shellUnregister: `POST ${API_PREFIX}/shell/unregister`,
@@ -496,16 +661,30 @@ export async function startExoskeletonDaemon(options = {}) {
       ? options.port
       : 0;
 
-  const explicitHome = typeof options.homeDir === "string" && options.homeDir.trim() ? resolve(options.homeDir.trim()) : "";
-  const explicitRuntime =
-    typeof options.runtimeFilePath === "string" && options.runtimeFilePath.trim()
-      ? resolve(options.runtimeFilePath.trim())
-      : "";
-  const isIsolated = Boolean(explicitHome || explicitRuntime || process.env.EXOSKELETON_HOME?.trim());
-  const exoHome = explicitHome || (explicitRuntime ? dirname(explicitRuntime) : resolveExoskeletonHome());
-  const runtimeFilePath = explicitRuntime || join(exoHome, "runtime.json");
-  const workbenchHome = isIsolated ? join(exoHome, "workbench-v2") : resolveWorkbenchHome();
+  const { isIsolated, exoHome, runtimeFilePath, workbenchHome } = resolveDaemonIsolation(options, process.env);
   const configPath = join(workbenchHome, "config.json");
+  const remoteTokenReader = createRemoteTokenReader(workbenchHome);
+
+  const checkCortexAccess = (req) => {
+    for (const proxy of ["x-forwarded-for", "x-real-ip", "forwarded"]) {
+      if (headerValue(req, proxy)) {
+        return { ok: false, status: 403, error: `禁止通过代理头 (${proxy}) 访问本地记忆接口` };
+      }
+    }
+    const auth = headerValue(req, "authorization");
+    if (/^Bearer\s+/i.test(auth)) {
+      const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+      if (rawAddr && !isPrivateLanOrLoopbackAddress(rawAddr)) {
+        return { ok: false, status: 403, error: "仅允许本机或局域网私有网段访问本地记忆接口" };
+      }
+      const token = auth.replace(/^Bearer\s+/i, "").trim();
+      if (remoteTokenReader.verifyToken(token)) {
+        return { ok: true, status: 200, error: "" };
+      }
+      return { ok: false, status: 401, error: "访问密钥无效，请重新配对后再同步记忆" };
+    }
+    return checkLocalDaemonAccess(req);
+  };
 
   let legacyEndpointPath = null;
   if (options.legacyEndpointPath === null || options.legacyEndpointPath === false) {
@@ -665,6 +844,7 @@ export async function startExoskeletonDaemon(options = {}) {
           pool?.emitAll?.(event, payload);
         } catch { /* ignore */ }
       },
+      exocortexDispatch: (req, res) => webServer.dispatch(req, res),
       getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
     },
   });
@@ -946,11 +1126,131 @@ export async function startExoskeletonDaemon(options = {}) {
     }),
   );
 
+  const surface = mountSurfaceRoutes(webServer, {
+    exoHome,
+    emitEvent: emitDaemonEvent,
+    getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+    getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+    checkAccess: checkLocalDaemonAccess,
+  });
+  daemonDisposers.push(() => surface.dispose());
+
   const cortex = createExocortex({
     homeDir: exoHome,
     legacyMemoryDir: isIsolated ? undefined : join(homedir(), ".dsh", "memory"),
   });
-  daemonDisposers.push(mountCortexRoutes(webServer, { cortex, ensureAuth: checkLocalDaemonAccess }));
+  daemonDisposers.push(
+    mountCortexRoutes(webServer, {
+      cortex,
+      ensureAuth: checkCortexAccess,
+      verifyBearerToken: (tok) => remoteTokenReader.verifyToken(tok),
+      onCortexActivity: ({ action, path: docPath, status }) => {
+        if (action === "propose" && status === "pending_approval") {
+          surface.recordAutoPulse({
+            autoModule: "memory",
+            actionSummary: `有新记忆提案等待确认：${docPath || "核心原则"}`,
+            attentionState: "need_human",
+            attentionText: "有新记忆提案等你拍板",
+            reason: "收到待确认记忆提案",
+          });
+        } else if (action === "propose") {
+          surface.recordAutoPulse({
+            autoModule: "memory",
+            actionSummary: `已更新我的记忆：${docPath || "新记录"}`,
+            reason: "我的记忆已更新",
+          });
+        } else if (action === "decide") {
+          surface.recordAutoPulse({
+            autoModule: "memory",
+            actionSummary: status === "approved" ? "已确认并写入我的记忆" : "已忽略该记忆提案",
+            reason: "已完成记忆提案确认",
+          });
+        }
+      },
+    }),
+  );
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: "/api/exoskeleton/cockpit/dispatch",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "POST") {
+          res.setHeader("allow", "POST");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        if (!text) {
+          sendJson(res, 400, { ok: false, error: "请输入需要发送的内容" });
+          return;
+        }
+        const candidates = snapshotShells().connectedShells.filter(
+          (s) => s.connected !== false && Boolean(resolveLoopbackCommandUrl(s.callbackUrl)),
+        );
+        const preferred = candidates.find((s) => s.hostId === "dsh") || candidates[0] || null;
+        if (!preferred) {
+          sendJson(res, 200, {
+            ok: false,
+            forwarded: false,
+            reason: "no_host",
+            mode: "monitor_only",
+            message: "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销。",
+          });
+          return;
+        }
+        const targetUrl = resolveLoopbackCommandUrl(preferred.callbackUrl);
+        try {
+          const forwarded = await postLocalCommand(
+            targetUrl,
+            {
+              channel: "cockpit",
+              senderId: "cockpit-ui",
+              text,
+              waitMs: 15000,
+            },
+            remoteTokenReader.getToken(),
+            20000,
+          );
+          const payload = forwarded.data && typeof forwarded.data === "object" ? forwarded.data : {};
+          const reply =
+            typeof payload.reply === "string" && payload.reply.trim()
+              ? payload.reply.trim()
+              : typeof payload.message === "string" && payload.message.trim()
+                ? payload.message.trim()
+                : "";
+          const ok = forwarded.status >= 200 && forwarded.status < 300 && payload.ok !== false;
+          sendJson(res, 200, {
+            ok,
+            forwarded: true,
+            hostId: preferred.hostId,
+            hostName: preferred.hostName,
+            reply: reply || (ok ? `已转发给 ${preferred.hostName} 处理。` : String(payload.error || `宿主返回 HTTP ${forwarded.status}`)),
+            data: payload,
+            ...(ok ? {} : { error: String(payload.error || reply || `HTTP ${forwarded.status}`) }),
+          });
+        } catch (err) {
+          sendJson(res, 200, {
+            ok: false,
+            forwarded: false,
+            reason: "host_unreachable",
+            hostId: preferred.hostId,
+            hostName: preferred.hostName,
+            error: `未能连上 ${preferred.hostName}：${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      },
+    }),
+  );
   daemonDisposers.push(
     mountVitalsRoutes(webServer, {
       startedAtMs,
@@ -959,8 +1259,74 @@ export async function startExoskeletonDaemon(options = {}) {
       getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
       workspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       checkAccess: checkLocalDaemonAccess,
+      onTelemetry: ({ source, hookEvent, terminationReason, hasError, event }) => {
+        const evTitle = typeof event?.title === "string" && event.title.trim() ? event.title.trim() : "";
+        const evDetail = typeof event?.detail === "string" && event.detail.trim() ? event.detail.trim() : "";
+        const actionSummary = evTitle || (evDetail ? `${source} · ${evDetail}` : `${source} 正在执行`);
+        if (hookEvent === "Stop") {
+          const curGlass = surface.getState().taskGlass;
+          const nextState = hasError
+            ? "need_human"
+            : (curGlass.attentionState === "hands_off" && !curGlass.steps.some((s) => s.status === "in_progress") ? "done" : undefined);
+          surface.recordAutoPulse({
+            actionSummary: terminationReason ? `${actionSummary}` : actionSummary,
+            ...(nextState ? { attentionState: nextState } : {}),
+            ...(hasError ? { attentionText: "本轮执行遇到异常，需要你看一下" } : {}),
+          });
+          return;
+        }
+        surface.recordAutoPulse({
+          actionSummary,
+          ...(hookEvent === "PreInvocation" ? { attentionState: "hands_off" } : {}),
+        });
+      },
+      onUndoSuccess: (body) => {
+        surface.recordAutoPulse({
+          autoModule: "undo",
+          actionSummary: body?.undoKind === "worktree_dirty"
+            ? `已安全备份 ${body.dirtyCount || 0} 处改动并还原工作区`
+            : `已无损撤回改动 ${body?.revertedShortHash || ""}`,
+          reason: "触发工作区安全撤回",
+        });
+      },
     }),
   );
+
+  // Auto-sense kernel events (mobile / preview / fleet / approval) into surface pulse (never loops on surface.updated).
+  const offSurfaceSense = pool.subscribeAllEvents((eventName, payload) => {
+    if (!eventName || eventName === "surface.updated") return;
+    if (eventName === "mobile.updated" || eventName === "mobile.pair_request") {
+      surface.recordAutoPulse({
+        autoModule: "mobile",
+        actionSummary: eventName === "mobile.pair_request" ? "收到新的手机配对请求" : "手机伴侣状态已同步",
+        ...(eventName === "mobile.pair_request" ? { attentionState: "need_human", attentionText: "有新手机请求配对，等你确认" } : {}),
+        reason: "手机通道活动",
+      });
+    } else if (eventName === "preview.updated" || eventName === "preview.approved") {
+      const label = typeof payload?.label === "string" && payload.label.trim() ? payload.label.trim() : "最新成品预览";
+      surface.recordAutoPulse({
+        autoModule: "preview",
+        actionSummary: eventName === "preview.approved" ? `预览已验收通过：${label}` : `已生成新预览成品：${label}`,
+        artifact: { kind: "preview", label, detail: eventName === "preview.approved" ? "已验收" : "待查看" },
+        reason: "成品预览更新",
+      });
+    } else if (eventName === "question.opened" || eventName === "remote.approval") {
+      surface.recordAutoPulse({
+        autoModule: "fleet",
+        actionSummary: typeof payload?.topic === "string" && payload.topic.trim() ? `待拍板：${payload.topic.trim()}` : "有协作事项等待你确认",
+        attentionState: "need_human",
+        attentionText: "停下来等你拍板",
+        reason: "协作待拍板",
+      });
+    } else if (eventName === "ticket.started" || eventName === "ticket.submitted") {
+      surface.recordAutoPulse({
+        autoModule: "fleet",
+        actionSummary: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : "协作工单状态更新",
+        reason: "多代理协作活跃",
+      });
+    }
+  });
+  daemonDisposers.push(() => { if (typeof offSurfaceSense === "function") offSurfaceSense(); });
 
   // Boot primary workspace kernel and attach the WebServer bridge.
   pool.primary.loader.attachWebServer(webServer);
@@ -1069,6 +1435,8 @@ export async function startExoskeletonDaemon(options = {}) {
     startedAt,
     runtimeFilePath,
     legacyEndpointPath,
+    isIsolated,
+    workbenchHome,
     workspaceDir: pool.getActiveWorkspaceDir(),
     server,
     pool,
@@ -1088,6 +1456,10 @@ function parseCliArgs(argv) {
       opts.legacyEndpointPath = null;
       continue;
     }
+    if (token === "--isolated") {
+      opts.isolated = true;
+      continue;
+    }
     const eq = token.indexOf("=");
     const key = eq >= 0 ? token.slice(2, eq) : token.slice(2);
     const val = eq >= 0 ? token.slice(eq + 1) : argv[++i];
@@ -1101,6 +1473,7 @@ function parseCliArgs(argv) {
         if (Number.isInteger(parsed) && parsed >= 0) opts.port = parsed;
         break;
       }
+      case "home":
       case "home-dir":
         opts.homeDir = val;
         break;
@@ -1144,6 +1517,7 @@ if (isDirectCliRun()) {
         ? cliOpts.legacyEndpointPath
         : process.env.EXOSKELETON_LEGACY_ENDPOINT,
     distDir: cliOpts.distDir ?? process.env.EXOSKELETON_DIST_DIR,
+    isolated: cliOpts.isolated === true,
     registerSignalHandlers: true,
   })
     .then((daemon) => {

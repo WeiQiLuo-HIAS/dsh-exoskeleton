@@ -31,7 +31,7 @@ function safeJsonForScript(value) {
  * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number }} [meta]
  */
 export function renderStandaloneHtml(meta = {}) {
-  const version = String(meta.version || "0.6.0");
+  const version = String(meta.version || "0.6.1");
   const apiPrefix = String(meta.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
   const workspaceDir = String(meta.workspaceDir || "");
   const port = Number.isInteger(meta.port) ? meta.port : 0;
@@ -166,10 +166,14 @@ export function renderStandaloneHtml(meta = {}) {
       </div>
 
       <div class="topbar-right">
-        <button type="button" class="btn-stop-top" id="topStopBtn" title="暂停当前后台任务">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          <span>停下</span>
-        </button>
+        <div class="deck-anchor">
+          <button type="button" class="deck-trigger-btn" id="topDeckBtn" aria-expanded="false" aria-controls="deckPopover" title="需要时自动显示，也可以手动固定或收起">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke-dasharray="2.5 2"/></svg>
+            <span>功能面板</span>
+            <span class="deck-count" id="deckBadge">0</span>
+          </button>
+          <div class="deck-popover" id="deckPopover" role="dialog" aria-label="功能面板"></div>
+        </div>
 
         <button type="button" class="icon-btn" id="topMonitorBtn" title="实时状态监控">
           <svg class="ic" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
@@ -192,16 +196,11 @@ export function renderStandaloneHtml(meta = {}) {
             <span class="live-bar-title" id="liveTitle">正在协同处理任务</span>
           </div>
           <div class="live-bar-actions">
-            <button type="button" class="inline-action" id="liveNudgeBtn">轻拍改方向</button>
-            <button type="button" class="inline-action danger" id="liveStopBtn">停下</button>
+            <button type="button" class="inline-action" id="liveOpenMonitorBtn">查看监控</button>
           </div>
         </div>
 
-        <div class="nudge-box" id="nudgeBox">
-          <svg class="ic ic-sm" style="color:var(--text-sub)" viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
-          <input type="text" id="nudgeInput" placeholder="直接说一句微调要求，不必从头重跑" />
-          <button type="button" class="btn-primary" id="applyNudgeBtn" style="height:28px;padding:0 11px;font-size:12px">顺手调整</button>
-        </div>
+        <div class="magnetic-deck" id="magneticDeck" aria-live="polite"></div>
 
         <div id="streamMessages" style="display:flex;flex-direction:column;gap:16px"></div>
       </div>
@@ -225,8 +224,8 @@ export function renderStandaloneHtml(meta = {}) {
           <div class="discovery-list" id="discoveryList"></div>
 
           <div class="deliverable-actions">
-            <button type="button" class="btn-primary" id="connectDiscoveredBtn">进入指挥面并查看连接</button>
-            <button type="button" class="btn-secondary" id="skipOnboardingBtn">先直接体验工作台</button>
+            <button type="button" class="btn-primary" id="openMonitorOnbBtn">打开实时监控</button>
+            <button type="button" class="btn-secondary" id="skipOnboardingBtn">进入监控与记忆台</button>
           </div>
         </div>
 
@@ -239,10 +238,11 @@ export function renderStandaloneHtml(meta = {}) {
               <div class="starter-card-desc">丢进来几份文件，自动按项目归档并生成可读摘要。</div>
             </button>
 
-            <button type="button" class="starter-card" data-starter-prompt="让手机在后台帮我查一下最近关注商品的实盘价格并汇总回来">
+            <button type="button" class="starter-card" id="starterMobileCard" data-requires-mobile="1" data-starter-prompt="让手机在后台帮我查一下最近关注商品的实盘价格并汇总回来" disabled aria-disabled="true" title="手机连上同一 Wi-Fi 后自动亮起">
               <svg class="ic" style="color:var(--text-sub)" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>
               <div class="starter-card-title">让手机后台查软件比价</div>
               <div class="starter-card-desc">电脑开口下令，手机安静查完把结构化结果回传。</div>
+              <div class="starter-card-status" id="starterMobileStatus">手机连上同一 Wi-Fi 后自动亮起</div>
             </button>
 
             <button type="button" class="starter-card" data-starter-prompt="记住我的长期工作习惯：汇报直说结论与下一步，修改文件前先留快照备份">
@@ -270,14 +270,8 @@ export function renderStandaloneHtml(meta = {}) {
           </button>
         </div>
         <div class="composer-meta">
-          <div style="display:flex;align-items:center;gap:10px">
-            <span>支持 Ctrl+V 直接粘贴截图或拖放文件</span>
-            <div class="swarm-pill" id="swarmPill">
-              <button type="button" class="swarm-opt active" data-swarm="single">单兵</button>
-              <button type="button" class="swarm-opt" data-swarm="multi">多兵协作</button>
-            </div>
-          </div>
-          <span>回车发送</span>
+          <span id="composerHostHint">当前为外骨骼监控与记忆台，接入 DSH 宿主后可直接在此转发指令</span>
+          <span id="composerSendHint" style="white-space:nowrap;flex-shrink:0;">回车发送</span>
         </div>
       </div>
     </footer>
@@ -438,21 +432,11 @@ export function renderStandaloneHtml(meta = {}) {
       <div class="right-view" id="viewPreview">
         <div class="preview-action-bar">
           <div class="preview-action-btns">
-            <button type="button" class="btn-primary" id="previewApproveBtn" style="height:29px;padding:0 11px;font-size:12px">满意定稿</button>
-            <button type="button" class="btn-secondary" id="previewFeedbackBtn" style="height:29px;padding:0 10px;font-size:12px">提修改意见</button>
-            <button type="button" class="btn-ghost-danger" id="previewRevertBtn" style="height:29px;padding:0 8px;font-size:12px">撤销改动</button>
+            <button type="button" class="btn-ghost-danger" id="previewRevertBtn" style="height:29px;padding:0 10px;font-size:12px" disabled aria-disabled="true" title="正在检查本地改动快照…">撤销改动</button>
           </div>
           <button type="button" class="icon-btn" id="previewPopoutBtn" title="新窗口打开预览">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 4h6v6M10 14 20 4M18 13v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
           </button>
-        </div>
-
-        <div class="feedback-box" id="feedbackBox">
-          <textarea id="feedbackInput" placeholder="写下你想改的地方，发给助理继续微调"></textarea>
-          <div style="display:flex;justify-content:flex-end;gap:6px">
-            <button type="button" class="btn-mini" id="cancelFeedbackBtn">取消</button>
-            <button type="button" class="btn-primary" id="submitFeedbackBtn" style="height:26px;padding:0 10px;font-size:11.5px">发给助理修改</button>
-          </div>
         </div>
 
         <div class="preview-frame-card">
@@ -461,7 +445,7 @@ export function renderStandaloneHtml(meta = {}) {
               <div class="preview-frame-title">同源成品预览画板</div>
               <div class="preview-frame-sub">网页原型、图表与回传画面会实时呈现在这里</div>
             </div>
-            <span class="pill-green" id="previewStatusPill">待定稿</span>
+            <span class="pill-green" id="previewStatusPill">实时预览</span>
           </div>
           <iframe id="previewFrame" class="preview-iframe" title="成品实时预览"></iframe>
           <div class="preview-fallback" id="previewFallback" style="display:none">
@@ -511,18 +495,51 @@ export function renderStandaloneHtml(meta = {}) {
         </button>
       </div>
       <div class="modal-body">
+        <div class="pair-pass-card" id="mobilePassCard">
+          <div class="pair-pass-head">
+            <div>
+              <div class="pair-card-title">手机 6 位连接码（已就绪）</div>
+              <div class="pair-card-desc">在手机 ShellMind 输入这组 6 位码，或插数据线连一次电脑，无线地址与长期通道会自动同步过去，拔线后免再输码。</div>
+            </div>
+          </div>
+          <div class="pair-code-row">
+            <span class="pair-code-digits" id="pairCodeVal">------</span>
+            <div class="pair-code-actions">
+              <button type="button" class="btn-mini" id="copyPairCodeBtn">复制连接码</button>
+              <button type="button" class="btn-mini" id="refreshPairCodeBtn">换一个</button>
+            </div>
+          </div>
+          <div class="pair-pass-meta" id="pairPassMeta">正在读取本机连接信息…</div>
+          <div class="pair-mobile-controls" id="pairMobileControls">
+            <div class="pair-mobile-sub" id="pairMobileSub">手机连上同一 Wi-Fi 后自动亮起</div>
+            <div class="pair-mobile-btns">
+              <button type="button" class="btn-mini" data-mobile-action="snapshot" disabled aria-disabled="true" title="手机连上同一 Wi-Fi 后自动亮起">查看手机屏幕</button>
+              <button type="button" class="btn-mini" data-mobile-action="search" disabled aria-disabled="true" title="手机连上同一 Wi-Fi 后自动亮起">后台执行</button>
+              <button type="button" class="btn-mini" data-mobile-action="push" disabled aria-disabled="true" title="手机连上同一 Wi-Fi 后自动亮起">推送文件</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pair-url-card" id="remoteWebUrlCard">
+          <div class="pair-card-title">保存我的远程网页地址（连上手机时自动同步过去）</div>
+          <div class="pair-card-desc">可选填写你常用 AI 软件的官方远程网页（须为 https:// 开头），出门切换移动网络时手机可直接打开继续联系。</div>
+          <div class="pair-url-row">
+            <input type="url" class="pair-url-input" id="remoteWebUrlInput" placeholder="https://..." autocomplete="off">
+            <button type="button" class="btn-mini primary" id="saveRemoteWebUrlBtn">保存</button>
+          </div>
+          <div class="pair-url-hint" id="remoteWebUrlHint">留空保存可清除已存地址。</div>
+        </div>
+
         <div class="pair-grid">
           <div class="qr-mock" aria-hidden="true">
-            <svg class="ic" style="width:48px;height:48px;stroke-width:1.4" viewBox="0 0 24 24">
-              <rect x="3" y="3" width="7" height="7" rx="1"/>
-              <rect x="14" y="3" width="7" height="7" rx="1"/>
-              <rect x="3" y="14" width="7" height="7" rx="1"/>
-              <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/>
+            <svg class="ic" style="width:40px;height:40px;stroke-width:1.4" viewBox="0 0 24 24">
+              <rect x="6" y="3" width="12" height="18" rx="2"/>
+              <path d="M10 17h4"/>
             </svg>
           </div>
           <div>
-            <div style="font-size:13px;font-weight:600;color:var(--text)">同局域网一键连入手机与桌面软件</div>
-            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5">反重力、DSH 启用官方薄壳插件后会自动连入；手机端打开 ShellMind 选择同局域网配对即可同步。</div>
+            <div style="font-size:13px;font-weight:600;color:var(--text)">桌面软件与手机同局域网自动协同</div>
+            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5">反重力、DSH 启用官方薄壳插件后会自动连入本机外骨骼，与手机共用同一份记忆和预览。</div>
           </div>
         </div>
         <div class="setting-list" id="pairMembersList"></div>
@@ -552,7 +569,7 @@ export function renderStandaloneHtml(meta = {}) {
         </div>
 
         <button type="button" class="adv-btn" id="advAccordionBtn">
-          <span>进阶选项（端口详情、多兵开关、经典旧工作台）</span>
+          <span>进阶选项（端口详情、经典旧工作台）</span>
           <svg class="ic ic-xs" id="advChevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <div class="adv-panel" id="advPanel">
@@ -560,10 +577,6 @@ export function renderStandaloneHtml(meta = {}) {
             <div class="setting-item">
               <span>监控仪显示端口与技术详情</span>
               <span class="toggle-pill" id="advPortToggle" role="switch" aria-label="显示端口与技术详情"></span>
-            </div>
-            <div class="setting-item">
-              <span>输入区显示单兵 / 多兵切换</span>
-              <span class="toggle-pill" id="swarmToggle" role="switch" aria-label="显示单兵多兵切换"></span>
             </div>
             <div class="setting-item">
               <span>经典旧工作台视图（全量工程面板）</span>

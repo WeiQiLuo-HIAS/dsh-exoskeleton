@@ -10,16 +10,16 @@ function chatIsHuman(actor) {
   return a === "human" || a === "user" || a === "ui" || a === "人类" || a === "用户";
 }
 function chatRoleMeta(actor, data) {
-  if (chatIsHuman(actor)) return { label: "👤 人类", short: "人类", color: "#2563eb", side: "right" };
+  if (chatIsHuman(actor)) return { label: "人类", short: "人类", color: "#2563EB", side: "right" };
   var raw = String((data && data.roleId) || actor || "").toLowerCase();
   var tid = data && data.ticketId ? String(data.ticketId) : "";
-  if (/coordinator|lead|main|主控/.test(raw)) return { label: "🧭 主控", short: "主控", color: "#3370ff", side: "left" };
-  if (/qa|review|验收|黑盒/.test(raw)) return { label: "🔍 黑盒 QA", short: "QA", color: "#ff7d00", side: "left" };
-  if (/research|科研/.test(raw)) return { label: "🔬 科研" + (tid ? " · " + tid : ""), short: tid || "科研", color: "#14c9c9", side: "left" };
-  if (/companion\.brain|随身主脑/.test(raw)) return { label: "📱 随身主脑", short: "随身", color: "#0ea5e9", side: "left" };
-  if (/errand|外勤/.test(raw)) return { label: "🏃 外勤" + (tid ? " · " + tid : ""), short: tid || "外勤", color: "#0ea5e9", side: "left" };
-  if (/dialogue-router|system|系统/.test(raw)) return { label: "⚡ 调度", short: "调度", color: "#64748b", side: "left" };
-  return { label: "🛠️ 施工" + (tid ? " · " + tid : ""), short: tid || "Worker", color: "#7b61ff", side: "left" };
+  if (/coordinator|lead|main|主控/.test(raw)) return { label: "主控", short: "主控", color: "#2563EB", side: "left" };
+  if (/qa|review|验收|黑盒/.test(raw)) return { label: "黑盒 QA", short: "QA", color: "#D97706", side: "left" };
+  if (/research|科研/.test(raw)) return { label: "科研" + (tid ? " · " + tid : ""), short: tid || "科研", color: "#0D9488", side: "left" };
+  if (/companion\.brain|随身主脑/.test(raw)) return { label: "随身主脑", short: "随身", color: "#0D9488", side: "left" };
+  if (/errand|外勤/.test(raw)) return { label: "外勤" + (tid ? " · " + tid : ""), short: tid || "外勤", color: "#0D9488", side: "left" };
+  if (/dialogue-router|system|系统/.test(raw)) return { label: "调度", short: "调度", color: "#64748B", side: "left" };
+  return { label: "施工" + (tid ? " · " + tid : ""), short: tid || "Worker", color: "#7C3AED", side: "left" };
 }
 function chatTargetMatches(ev, targetNorm, ticketNorm) {
   var kind = String(ev.kind || ev.event || "");
@@ -196,7 +196,7 @@ function roleChatView(state, opts) {
         var optsList = d.needDecision === true && Array.isArray(d.options) ? d.options : [];
         return h("div", { key: ev.id || ("cm-" + idx), className: "wb-chat-row", "data-side": meta.side, "data-chat-msg": "true" },
           h("div", { className: "wb-chat-meta" },
-            h("span", { className: "wb-chat-role-badge", style: { background: meta.color } }, meta.label),
+            h("span", { className: "wb-chat-role-badge" }, h("i", { className: "wb-chat-role-dot", style: { background: meta.color } }), meta.label),
             showFlow ? h("span", { className: "wb-chat-flow-tag" }, meta.short + " → " + ev.to) : null,
             h("span", { style: { opacity: 0.7 } }, tsLabel(ev.recordedAt || ev.at))),
           h("div", { className: "wb-chat-bubble" },
@@ -264,8 +264,8 @@ function roleChatWindow(state) {
   },
   h("div", { className: "wb-mini-head", onPointerDown: function (e) { startDragRoleChat(pos, e); } },
     h("div", { className: "wb-row", style: { minWidth: 0 } },
-      h("span", { style: { width: 8, height: 8, borderRadius: 999, background: rc.accent || "#3370ff", flexShrink: 0 } }),
-      h("strong", { style: { fontSize: 12.5 } }, "💬 " + rc.label),
+      h("span", { style: { width: 7, height: 7, borderRadius: 999, background: (typeof fleetAccentColor === "function" ? fleetAccentColor(rc.accent, rc.roleKey) : rc.accent) || "#2563EB", flexShrink: 0 } }),
+      h("strong", { style: { fontSize: 12.5 } }, rc.label),
       h("span", { className: "wb-chip" }, rc.target)),
     h("div", { className: "wb-panel-actions" },
       typeof renderRecycleButton === "function" ? renderRecycleButton({ roleKey: rc.roleKey, ticketId: rc.ticketId, sessionId: rc.sessionId, target: rc.target }) : null,

@@ -14,7 +14,7 @@ function bridgeTargets(state) {
 function bridgeStatusOf(target) {
   var status = String((target && target.status) || "unlinked");
   if (status === "linked") return { tone: "ok", label: "✓ 已接入" + (target.version ? " v" + target.version : "") };
-  if (status === "modified") return { tone: "warn", label: "⚠ 含手动修改" };
+  if (status === "modified") return { tone: "warn", label: "含手动修改" };
   if (target && target.detected) return { tone: "det", label: "本机已检出" };
   return { tone: "idle", label: "未安装" };
 }
@@ -105,7 +105,7 @@ function bridgeTargetCard(state, target) {
     h("span", { className: "wb-bridge-badge", "data-tone": meta.tone, "data-bridge-status": target.id }, meta.label)),
   h("div", { className: "wb-bridge-path", "data-bridge-dir": target.id }, "目录：" + String(target.skillDir || "（未配置）")),
   modified ? h("p", { className: "wb-bridge-warn", "data-bridge-warn": target.id },
-    "⚠ 这个目录里有非托管内容，已温柔停手、绝不误删你的心血；确认可覆盖再点「强制覆盖」。") : null,
+    "这个目录里有非托管内容，已温柔停手、绝不误删你的心血；确认可覆盖再点「强制覆盖」。") : null,
   extras.length ? h("div", { className: "wb-bridge-path" }, "目录内非托管条目：" + extras.join("、")) : null,
   h("div", { className: "wb-bridge-row wb-bridge-actions" },
     h("button", {
@@ -153,7 +153,7 @@ function bridgeManualDrawer(state) {
   var plain = data && data.plainGuide && Array.isArray(data.plainGuide.topics) ? data.plainGuide : null;
   return h("div", { className: "wb-manual-drawer", "data-bridge-manual": "true" },
     h("div", { className: "wb-bridge-row", style: { justifyContent: "space-between" } },
-      h("span", { className: "wb-manual-title" }, "📖 内置活说明书（不会用？直接问对话框里的 AI 就行）"),
+      h("span", { className: "wb-manual-title" }, typeof wbIcon === "function" ? wbIcon("vault", 13) : null, "内置活说明书（不会用？直接问对话框里的 AI 就行）"),
       h("button", {
         type: "button", className: "wb-btn", "data-tone": state.manualOpen ? "plain" : "link",
         "data-bridge-manual-toggle": "true",
@@ -168,7 +168,7 @@ function bridgeManualDrawer(state) {
             plain ? h("div", { className: "wb-manual-cards", "data-plain-guide-cards": "true" }, plain.topics.map(function (t, i) {
               var tSteps = Array.isArray(t.steps) ? t.steps : [];
               return h("div", { key: t.id || ("pg-" + i), className: "wb-manual-card" },
-                h("strong", null, "💬 " + String(t.question || "")),
+                h("strong", null, String(t.question || "")),
                 h("p", { className: "wb-muted" }, String(t.answer || "")),
                 h("ul", { className: "wb-manual-steps" }, tSteps.map(function (st, j) { return h("li", { key: j }, String(st)); })));
             })) : null,
@@ -192,7 +192,7 @@ function clientBridgeBody(state, compact) {
     return h("div", { className: "wb-card wb-bridge-root", "data-bridge-root": "true", "data-bridge-compact": "true" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
         h("div", null,
-          h("h4", { className: "wb-card-title" }, "🔌 跨端大脑触手"),
+          h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("bridge", 13) : null, "跨端大脑触手"),
           h("p", { className: "wb-muted" }, "让 Antigravity / Claude Code / Codex / OpenCode 免 MCP 直接遥控本外骨骼工作台；平时 0 上下文，仅写受管 15 行门铃。")),
         h("button", {
           type: "button", className: "wb-btn", "data-tone": "link", "data-bridge-expand": "true",
@@ -205,7 +205,7 @@ function clientBridgeBody(state, compact) {
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
     h("div", null,
-      h("h4", { className: "wb-card-title" }, "🔌 跨端大脑触手"),
+      h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("bridge", 13) : null, "跨端大脑触手"),
       h("p", { className: "wb-muted" }, "探测本机外部 AI 客户端的官方 skills/ 目录；一键发放或按托管指纹安全拔除约 15 行门铃（平时休眠 0 上下文）。")),
     isCompact ? h("button", {
       type: "button", className: "wb-btn", "data-bridge-collapse": "true",
@@ -215,7 +215,7 @@ function clientBridgeBody(state, compact) {
     targets.length
       ? targets.map(function (target) { return bridgeTargetCard(state, target); })
       : h("div", { className: "wb-empty" },
-        h("span", { style: { fontSize: 20, lineHeight: 1 } }, "🔌"),
+        h("span", { className: "wb-empty-icon" }, typeof wbIcon === "function" ? wbIcon("bridge", 18) : null),
         h("span", { style: { fontWeight: 600, fontSize: 12 } }, "还没探测到外部客户端"),
         h("span", { className: "wb-muted" }, "先在本机打开一次 Antigravity / Claude Code / Codex，再回来点表格里任意按钮即可接入。"))),
   bridgeCustomRow(state),

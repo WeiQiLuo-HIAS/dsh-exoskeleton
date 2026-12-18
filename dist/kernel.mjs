@@ -12259,8 +12259,8 @@ var isLoopbackHostHeader = (hostHeader) => {
     const rest = lower.slice(5);
     return rest === "" || /^:\d+$/.test(rest);
   }
-  const hostname = lower.split(":")[0] ?? "";
-  return hostname === "127.0.0.1" || hostname === "localhost";
+  const hostname2 = lower.split(":")[0] ?? "";
+  return hostname2 === "127.0.0.1" || hostname2 === "localhost";
 };
 function isLoopbackAddress(rawAddr) {
   const clean2 = rawAddr.trim().replace(/^::ffff:/i, "").toLowerCase();
@@ -15252,7 +15252,7 @@ function buildSections(ctx) {
         "\u5728\u6C99\u76D8\u91CC\u628A\u7EC8\u6001\u505A\u6210\u53EF\u4EA4\u4E92\u539F\u578B\uFF08`/preview` \u4E3A\u771F\u540C\u6E90\u6C99\u76D8\uFF1A\u4EC5\u62E6 `.env`/`.git`/`.workbench` \u7B49\u654F\u611F\u8DEF\u5F84\u8FD4\u56DE `403`\uFF0C\u4E0D\u6CE8 `CSP: sandbox` \u4E0E\u63A2\u9488\u811A\u672C\uFF0C\u539F\u751F\u652F\u6301\u5916\u94FE CDN\u3001ES Modules\u3001`localStorage`\u3001`.mp4` `206` Range \u6D41\u5F0F\u62D6\u52A8\u4E0E iframe \u5185\u865A\u62DF\u5149\u6807\u843D\u70B9\uFF09\uFF0C\u4EBA\u7C7B\u76F4\u63A5\u70B9\u7740\u62CD\u677F\u3002",
         "\u62CD\u677F\u540E `wb_plan action=commit` \u843D\u6210\u4E09\u9762\u84DD\u56FE\u8282\u70B9\uFF08form / scenario / capability\uFF09\uFF0C\u5B83\u5C31\u662F\u9632\u5931\u5FC6\u7684\u8BBE\u8BA1\u771F\u503C\u3002",
         "`wb_ticket action=dispatch nodeId=<\u7AE0\u8282>` \u628A\u7AE0\u8282\u62C6\u6210\u65BD\u5DE5\u5207\u7247\uFF08\u9ED8\u8BA4\u5E76\u53D1\u4E0A\u9650 `maxConcurrentWorkers: 4`\uFF09\uFF1B\u5927\u5DE5\u7A0B\u53EF `dispatch --hold` \u6512\u9F50\u540E `wb_ticket action=release` \u7EDF\u4E00\u5F00\u95F8\uFF1B\u591A\u5149\u6807\u805A\u96C6\u65F6\u6309\u534A\u5706\u6247\u5F62\u9632\u53E0\u5C55\u5F00\u5E76\u53E0\u52A0 `Micro-drift` \u5FAE\u6F02\u79FB\u4E0E\u53CC\u5411\u80FD\u91CF\u5149\u675F\u8109\u51B2\u3002",
-        "\u65BD\u5DE5\u4E2D\u968F\u65F6\u53CC\u5411\u5BF9\u8BDD\uFF1A\u70B9\u7F16\u961F\u661F\u56FE\u8282\u70B9\u3001\u865A\u62DF\u5149\u6807\u6216\u5DE5\u5355\u5373\u53EF\u5F00 `\u{1F4AC} \u53CC\u5411\u5BF9\u8BDD` \u6C14\u6CE1\u7A97\uFF08`POST/GET /api/workbench-v2/dialogue`\uFF09\uFF0C\u6216\u8C03 `wb_ticket action=intervene` \u539F\u5730 steer \u7EA0\u504F\u3002",
+        "\u65BD\u5DE5\u4E2D\u968F\u65F6\u53CC\u5411\u5BF9\u8BDD\uFF1A\u70B9\u4EFB\u52A1\u534F\u4F5C\u56FE\u8282\u70B9\u3001\u865A\u62DF\u5149\u6807\u6216\u5DE5\u5355\u5373\u53EF\u5F00 `\u{1F4AC} \u53CC\u5411\u5BF9\u8BDD` \u6C14\u6CE1\u7A97\uFF08`POST/GET /api/workbench-v2/dialogue`\uFF09\uFF0C\u6216\u8C03 `wb_ticket action=intervene` \u539F\u5730 steer \u7EA0\u504F\u3002",
         "\u900F\u660E\u52A8\u4F5C\u8868\u76D8\u4E0E\u6162\u6A21\u578B\u7A33\u6001\u8FD0\u884C\uFF1A\u5B9E\u65F6\u5C55\u793A\u5F53\u524D\u6B63\u5728\u6267\u884C\u7684\u52A8\u4F5C\u4E0E\u8017\u65F6\uFF1B\u9047\u5230\u5BF9\u8BDD\u5361\u4F4F\u65F6\u53EF\u70B9 `\u{1F504} \u91CD\u62C9\u5DE5\u4F4D`\uFF0C\u5B8C\u6574\u4FDD\u7559\u672A\u63D0\u4EA4\u7684\u4EE3\u7801\u4FEE\u6539\u5E76\u6362\u4E00\u4E2A\u65B0\u4F1A\u8BDD\u7EE7\u7EED\u63A5\u529B\u3002"
       ]
     },
@@ -16538,8 +16538,8 @@ var hostReloaderPart = {
 };
 
 // parts/remote-commander/index.ts
-import { existsSync as existsSync54, readFileSync as readFileSync34 } from "node:fs";
-import { basename as basename13, join as join60 } from "node:path";
+import { existsSync as existsSync55, readFileSync as readFileSync35 } from "node:fs";
+import { basename as basename13, join as join61 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
@@ -16863,6 +16863,27 @@ function normalizeLanPort(raw2) {
   }
   return raw2;
 }
+function validateRemoteWebUrl(raw2) {
+  if (raw2 === void 0 || raw2 === null) return "";
+  if (typeof raw2 !== "string") {
+    throw new Error("\u8FDC\u7A0B\u7F51\u9875\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u586B\u5199\u4EE5 https:// \u5F00\u5934\u7684\u5B8C\u6574\u7F51\u5740\uFF08\u6216\u7559\u7A7A\u6E05\u9664\uFF09\u3002");
+  }
+  const clean2 = raw2.trim();
+  if (!clean2) return "";
+  if (clean2.length > 2048 || /[\r\n\0]/.test(clean2)) {
+    throw new Error("\u8FDC\u7A0B\u7F51\u9875\u5730\u5740\u5305\u542B\u975E\u6CD5\u5B57\u7B26\u6216\u8D85\u8FC7\u957F\u5EA6\u9650\u5236\u3002");
+  }
+  let parsed;
+  try {
+    parsed = new URL(clean2);
+  } catch {
+    throw new Error("\u8FDC\u7A0B\u7F51\u9875\u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u586B\u5199\u4EE5 https:// \u5F00\u5934\u7684\u5B8C\u6574\u7F51\u5740\uFF08\u6216\u7559\u7A7A\u6E05\u9664\uFF09\u3002");
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname) {
+    throw new Error("\u51FA\u4E8E\u5B89\u5168\u8981\u6C42\uFF0C\u8FDC\u7A0B\u7F51\u9875\u5730\u5740\u4EC5\u652F\u6301 https:// \u7F51\u5740\uFF08\u6216\u7559\u7A7A\u6E05\u9664\uFF09\u3002");
+  }
+  return parsed.toString();
+}
 
 // parts/remote-commander/store.ts
 var MAX_DELIVERIES = 20;
@@ -16954,6 +16975,14 @@ var RemoteConfigStore = class {
       lanPort = void 0;
     }
     const errandRoleId = typeof parsed.errandRoleId === "string" && parsed.errandRoleId.trim() ? parsed.errandRoleId.trim() : void 0;
+    let remoteWebUrl = "";
+    if (typeof parsed.remoteWebUrl === "string" && parsed.remoteWebUrl.trim()) {
+      try {
+        remoteWebUrl = validateRemoteWebUrl(parsed.remoteWebUrl);
+      } catch {
+        remoteWebUrl = "";
+      }
+    }
     const lifeSessions = normalizeLifeSessions(parsed.lifeSessions);
     const lastLifeMobileSessionId = typeof parsed.lastLifeMobileSessionId === "string" && parsed.lastLifeMobileSessionId.trim() ? parsed.lastLifeMobileSessionId.trim() : void 0;
     const hadLegacyLifeKeys = Boolean(
@@ -16970,6 +16999,7 @@ var RemoteConfigStore = class {
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
+      ...remoteWebUrl ? { remoteWebUrl } : {},
       ...lifeSessions ? { lifeSessions } : {},
       ...lastLifeMobileSessionId ? { lastLifeMobileSessionId } : {},
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
@@ -17010,6 +17040,7 @@ var RemoteConfigStore = class {
     const feishuAllowedSenders = patch.feishuAllowedSenders !== void 0 ? Array.isArray(patch.feishuAllowedSenders) ? patch.feishuAllowedSenders.filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.trim()) : void 0 : cur.feishuAllowedSenders;
     const lanPort = patch.lanPort !== void 0 ? normalizeLanPort(patch.lanPort) : cur.lanPort;
     const errandRoleId = patch.errandRoleId !== void 0 ? typeof patch.errandRoleId === "string" && patch.errandRoleId.trim() ? patch.errandRoleId.trim() : void 0 : cur.errandRoleId;
+    const remoteWebUrl = patch.remoteWebUrl !== void 0 ? validateRemoteWebUrl(patch.remoteWebUrl) : cur.remoteWebUrl || "";
     const next = {
       version: 1,
       enabled: typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled,
@@ -17021,6 +17052,7 @@ var RemoteConfigStore = class {
       ...feishuAllowedSenders?.length ? { feishuAllowedSenders } : {},
       ...lanPort !== void 0 ? { lanPort } : {},
       ...errandRoleId ? { errandRoleId } : {},
+      ...remoteWebUrl ? { remoteWebUrl } : {},
       ...cur.lifeSessions ? { lifeSessions: { ...cur.lifeSessions } } : {},
       ...cur.lastLifeMobileSessionId ? { lastLifeMobileSessionId: cur.lastLifeMobileSessionId } : {},
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -17360,6 +17392,7 @@ function buildPublicState(deps) {
     tokenHint: maskToken(cfg.token),
     ...cfg.lanPort !== void 0 ? { lanPort: cfg.lanPort } : {},
     errandRoleId: cfg.errandRoleId || "worker.errand",
+    remoteWebUrl: cfg.remoteWebUrl || "",
     latestSeq,
     ...mobileSlice,
     recentDeliveries: deps.store.getRecentDeliveries(),
@@ -20462,30 +20495,373 @@ function registerRemoteRoutes(deps) {
   return registered;
 }
 
+// parts/remote-commander/mobile-pass.ts
+import { randomInt } from "node:crypto";
+import { hostname, networkInterfaces as networkInterfaces2 } from "node:os";
+import { dirname as dirname20, join as join59 } from "node:path";
+
+// parts/remote-commander/pair-code-file.ts
+import { existsSync as existsSync53, mkdirSync as mkdirSync27, readFileSync as readFileSync33, renameSync as renameSync16, rmSync as rmSync11, writeFileSync as writeFileSync23 } from "node:fs";
+import { dirname as dirname19 } from "node:path";
+function sanitizeSession(raw2) {
+  if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) return null;
+  const r = raw2;
+  const code = typeof r.code === "string" ? r.code.trim() : "";
+  const expiresAt = typeof r.expiresAt === "number" && Number.isFinite(r.expiresAt) ? r.expiresAt : 0;
+  if (!/^\d{6}$/.test(code) || expiresAt <= 0) return null;
+  const failedAttempts = typeof r.failedAttempts === "number" && Number.isInteger(r.failedAttempts) && r.failedAttempts >= 0 ? r.failedAttempts : 0;
+  const maxAttempts = typeof r.maxAttempts === "number" && Number.isInteger(r.maxAttempts) && r.maxAttempts > 0 ? r.maxAttempts : 5;
+  return {
+    code,
+    createdAt: typeof r.createdAt === "string" && r.createdAt ? r.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+    expiresAt,
+    failedAttempts,
+    maxAttempts,
+    precomputed: r.precomputed !== false
+  };
+}
+function readPairCodeStateFile(filePath) {
+  if (!filePath || !existsSync53(filePath)) return null;
+  try {
+    const raw2 = JSON.parse(readFileSync33(filePath, "utf8"));
+    if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) return null;
+    return {
+      session: sanitizeSession(raw2.session),
+      lastInvalidatedCode: typeof raw2.lastInvalidatedCode === "string" ? raw2.lastInvalidatedCode.trim() : "",
+      updatedAt: typeof raw2.updatedAt === "number" && Number.isFinite(raw2.updatedAt) ? raw2.updatedAt : 0
+    };
+  } catch {
+    return null;
+  }
+}
+function writePairCodeStateFile(filePath, state) {
+  if (!filePath) return;
+  try {
+    mkdirSync27(dirname19(filePath), { recursive: true });
+    const payload = `${JSON.stringify(state, null, 2)}
+`;
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync23(tmp, payload, "utf8");
+    try {
+      renameSync16(tmp, filePath);
+    } catch (err) {
+      const code = err && typeof err === "object" ? err.code : "";
+      if (code === "EPERM" || code === "EACCES" || code === "EBUSY") {
+        try {
+          writeFileSync23(filePath, payload, "utf8");
+        } finally {
+          try {
+            rmSync11(tmp, { force: true });
+          } catch {
+          }
+        }
+        return;
+      }
+      try {
+        rmSync11(tmp, { force: true });
+      } catch {
+      }
+    }
+  } catch {
+  }
+}
+
+// parts/remote-commander/mobile-pass.ts
+var PAIR_CODE_TTL_MS = 5 * 6e4;
+var PAIR_CODE_RENEW_THRESHOLD_MS = 9e4;
+var PAIR_CODE_MAX_ATTEMPTS = 5;
+var PAIR_CODE_STORE_KEY = Symbol.for("dsh-workbench-v2.mobile-pair-code-store");
+var MOBILE_HUB_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
+var VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tun|tap|wintun|zerotier|tailscale|wireguard|clash|mihomo|sing-box|meta|radmin|hamachi|vpn|nekobox|v2ray|shadowsocks|openvpn|nordlynx|proton/i;
+function getPairCodeStore() {
+  const g = globalThis;
+  const existing = g[PAIR_CODE_STORE_KEY];
+  if (existing && typeof existing === "object") return existing;
+  const created = { session: null, lastInvalidatedCode: "" };
+  g[PAIR_CODE_STORE_KEY] = created;
+  return created;
+}
+function syncHubPairingSession(session) {
+  const hub = globalThis[MOBILE_HUB_KEY];
+  if (hub && typeof hub === "object") {
+    hub.pairingCodeSession = session;
+  }
+}
+function readHubPairingSession() {
+  const hub = globalThis[MOBILE_HUB_KEY];
+  if (hub && typeof hub === "object") {
+    const sess = hub.pairingCodeSession;
+    if (sess && typeof sess === "object" && typeof sess.code === "string") return sess;
+  }
+  return null;
+}
+function generateFreshSixDigitCode(avoid) {
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = String(randomInt(0, 1e6)).padStart(6, "0");
+    if (!avoid.has(candidate)) return candidate;
+  }
+  return String(randomInt(0, 1e6)).padStart(6, "0");
+}
+function resolvePairCodeStateFile(deps) {
+  const storePath = deps?.store?.filePath;
+  return typeof storePath === "string" && storePath.trim() ? join59(dirname20(storePath), "pair-code-session.json") : "";
+}
+function ensurePrecomputedPairCode(opts) {
+  const now = typeof opts?.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const stateFilePath = typeof opts?.stateFilePath === "string" ? opts.stateFilePath.trim() : "";
+  const store = getPairCodeStore();
+  const disk = stateFilePath ? readPairCodeStateFile(stateFilePath) : null;
+  if (disk) {
+    if (disk.lastInvalidatedCode) store.lastInvalidatedCode = disk.lastInvalidatedCode;
+    store.session = disk.session;
+    syncHubPairingSession(disk.session);
+  }
+  let sess = disk ? disk.session : store.session ?? readHubPairingSession();
+  const exclude = typeof opts?.excludeCode === "string" ? opts.excludeCode.trim() : "";
+  if (!opts?.forceNew && sess && sess.failedAttempts < sess.maxAttempts && now <= sess.expiresAt && (!exclude || sess.code !== exclude)) {
+    let renewed = false;
+    if (sess.expiresAt - now <= PAIR_CODE_RENEW_THRESHOLD_MS && sess.failedAttempts === 0) {
+      sess.expiresAt = now + PAIR_CODE_TTL_MS;
+      renewed = true;
+    }
+    store.session = sess;
+    syncHubPairingSession(sess);
+    if (stateFilePath && (renewed || !disk?.session)) {
+      writePairCodeStateFile(stateFilePath, { session: sess, lastInvalidatedCode: store.lastInvalidatedCode, updatedAt: now });
+    }
+    return {
+      code: sess.code,
+      expiresAt: new Date(sess.expiresAt).toISOString(),
+      expiresInSec: Math.max(1, Math.round((sess.expiresAt - now) / 1e3)),
+      renewed
+    };
+  }
+  const avoid = /* @__PURE__ */ new Set();
+  if (exclude) avoid.add(exclude);
+  if (store.lastInvalidatedCode) avoid.add(store.lastInvalidatedCode);
+  if (opts?.forceNew && sess?.code) avoid.add(sess.code);
+  sess = {
+    code: generateFreshSixDigitCode(avoid),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + PAIR_CODE_TTL_MS,
+    failedAttempts: 0,
+    maxAttempts: PAIR_CODE_MAX_ATTEMPTS,
+    precomputed: true
+  };
+  store.session = sess;
+  syncHubPairingSession(sess);
+  if (stateFilePath) {
+    writePairCodeStateFile(stateFilePath, { session: sess, lastInvalidatedCode: store.lastInvalidatedCode, updatedAt: now });
+  }
+  return {
+    code: sess.code,
+    expiresAt: new Date(sess.expiresAt).toISOString(),
+    expiresInSec: Math.round(PAIR_CODE_TTL_MS / 1e3),
+    renewed: true
+  };
+}
+function resolveDesktopHostName() {
+  try {
+    const raw2 = hostname().trim();
+    return raw2 ? raw2.slice(0, 64) : "Exoskeleton-PC";
+  } catch {
+    return "Exoskeleton-PC";
+  }
+}
+function isPrivateLanIpv4(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false;
+  return a === 192 && b === 168 || a === 10 || a === 172 && b >= 16 && b <= 31;
+}
+function findBestPrivateIpv4() {
+  try {
+    const ranked = [];
+    for (const [name, entries] of Object.entries(networkInterfaces2())) {
+      if (!Array.isArray(entries)) continue;
+      const isVirtual = VIRTUAL_NIC_RE.test(name);
+      const isWifi = /wi-?fi|wlan|wireless|无线/i.test(name);
+      const isEth = /ethernet|eth|en\d|以太网/i.test(name);
+      for (const item of entries) {
+        if (!item || item.internal || item.family !== "IPv4" || !isPrivateLanIpv4(item.address)) continue;
+        let score = isVirtual ? -100 : 100;
+        if (isWifi) score += 40;
+        else if (isEth) score += 25;
+        if (item.address.startsWith("192.168.")) score += 10;
+        ranked.push({ score, ip: item.address });
+      }
+    }
+    ranked.sort((a, b) => b.score - a.score || a.ip.localeCompare(b.ip));
+    return ranked[0]?.ip || "";
+  } catch {
+    return "";
+  }
+}
+function readMobileSlice(deps) {
+  try {
+    const contrib = deps.chassis.getStateContributions?.()?.mobileCompanion;
+    const raw2 = typeof contrib === "function" ? contrib() : void 0;
+    if (raw2 && typeof raw2 === "object" && !Array.isArray(raw2)) return raw2;
+  } catch {
+  }
+  return {};
+}
+function extractPortFromUrl(raw2) {
+  try {
+    const u = new URL(raw2);
+    const p = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+    return Number.isInteger(p) && p > 0 && p <= 65535 ? p : 0;
+  } catch {
+    return 0;
+  }
+}
+function resolvePreferredLanUrl(deps, mobileSlice) {
+  const slice = mobileSlice ?? readMobileSlice(deps);
+  const listening = slice.lanListening === true;
+  const candidateUrls = Array.isArray(slice.candidateUrls) ? slice.candidateUrls : [];
+  if (listening && typeof candidateUrls[0] === "string" && candidateUrls[0].trim()) {
+    try {
+      return new URL(candidateUrls[0].trim()).origin;
+    } catch {
+    }
+  }
+  const activePort = listening && typeof slice.lanPort === "number" && slice.lanPort > 0 ? slice.lanPort : 0;
+  const cfgPort = deps.store.getConfig().lanPort;
+  const apiPort = extractPortFromUrl(deps.getApiBase() || "");
+  const port = activePort || (typeof cfgPort === "number" && cfgPort > 0 ? cfgPort : 0) || apiPort || 8952;
+  const ip = findBestPrivateIpv4();
+  return ip ? `http://${ip}:${port}` : `http://127.0.0.1:${port}`;
+}
+function buildPrecomputedMobilePass(deps, opts) {
+  const pass = ensurePrecomputedPairCode({ ...opts, stateFilePath: resolvePairCodeStateFile(deps) });
+  const cfg = deps.store.getConfig();
+  return {
+    precomputedPairCode: pass.code,
+    precomputedExpiresAt: pass.expiresAt,
+    expiresInSec: pass.expiresInSec,
+    hostName: resolveDesktopHostName(),
+    lanUrl: resolvePreferredLanUrl(deps),
+    remoteWebUrl: cfg.remoteWebUrl || ""
+  };
+}
+function buildMobileBootstrapBundle(deps, opts) {
+  const pass = buildPrecomputedMobilePass(deps, opts);
+  return {
+    bootstrapBundle: {
+      hostName: pass.hostName,
+      lanUrl: pass.lanUrl,
+      apiToken: deps.store.revealToken(),
+      remoteWebUrl: pass.remoteWebUrl,
+      precomputedPairCode: pass.precomputedPairCode
+    },
+    expiresAt: pass.precomputedExpiresAt
+  };
+}
+function buildMobileStatusPayload(deps) {
+  const slice = readMobileSlice(deps);
+  const pass = buildPrecomputedMobilePass(deps);
+  const link = slice.companionLinkState && typeof slice.companionLinkState === "object" ? slice.companionLinkState : {};
+  const dev = slice.mobileDevice && typeof slice.mobileDevice === "object" ? slice.mobileDevice : {};
+  const mounted = Object.keys(slice).length > 0;
+  const status = mounted ? String(link.status || (dev.online ? "connected" : "unpaired")) : "unpaired";
+  return {
+    ok: true,
+    mounted,
+    status,
+    online: status === "connected" || Boolean(dev.online),
+    lanListening: slice.lanListening === true,
+    lanPort: typeof slice.lanPort === "number" ? slice.lanPort : 0,
+    candidateUrls: Array.isArray(slice.candidateUrls) ? slice.candidateUrls : [],
+    hostName: pass.hostName,
+    lanUrl: pass.lanUrl,
+    remoteWebUrl: pass.remoteWebUrl,
+    precomputedPairCode: pass.precomputedPairCode,
+    precomputedExpiresAt: pass.precomputedExpiresAt,
+    precomputedExpiresInSec: pass.expiresInSec,
+    knownDevices: Array.isArray(slice.knownDevices) ? slice.knownDevices : [],
+    pendingPairRequests: Array.isArray(slice.pendingPairRequests) ? slice.pendingPairRequests : [],
+    ...mounted ? { companionLinkState: link, mobileDevice: dev } : {}
+  };
+}
+function registerMobilePassRoutes(deps) {
+  const { chassis, store } = deps;
+  const guard = (method, opts, fn) => async (ctx) => {
+    const req = ctx.req;
+    const res = ctx.res;
+    if (String(req?.method ?? "GET").toUpperCase() !== method) {
+      res.setHeader?.("allow", method);
+      sendJson9(res, 405, { ok: false, error: `\u8BF7\u6C42\u65B9\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F7F\u7528 ${method}\u3002` });
+      return;
+    }
+    const gate = checkRemoteAccess(req, store, opts);
+    if (!gate.ok) {
+      sendJson9(res, gate.status, { ok: false, error: gate.message });
+      return;
+    }
+    await fn(ctx, req, res);
+  };
+  ensurePrecomputedPairCode({ stateFilePath: resolvePairCodeStateFile(deps) });
+  chassis.registerRoute?.("/mobile/status", guard("GET", {}, (_ctx, _req, res) => {
+    sendJson9(res, 200, buildMobileStatusPayload(deps));
+  }));
+  chassis.registerRoute?.("/mobile/precomputed-pass", guard("GET", {}, (ctx, _req, res) => {
+    const refreshParam = ctx.url?.searchParams?.get("refresh")?.trim().toLowerCase() || "";
+    const forceNew = refreshParam === "1" || refreshParam === "true";
+    sendJson9(res, 200, { ok: true, ...buildPrecomputedMobilePass(deps, { forceNew }) });
+  }));
+  chassis.registerRoute?.("/mobile/remote-web-url", guard("POST", { loopbackOnly: true }, async (_ctx, req, res) => {
+    let body = {};
+    try {
+      body = await readJsonBody5(req, 64 * 1024);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON";
+      sendJson9(res, msg.includes("\u4E0A\u9650") ? 413 : 400, { ok: false, error: msg });
+      return;
+    }
+    const rawUrl = body.remoteWebUrl !== void 0 ? body.remoteWebUrl : body.url !== void 0 ? body.url : "";
+    let validated = "";
+    try {
+      validated = validateRemoteWebUrl(rawUrl);
+    } catch (err) {
+      sendJson9(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    const next = store.updateConfig({ remoteWebUrl: validated });
+    chassis.emit("remote.updated", { remoteWebUrl: next.remoteWebUrl || "", at: next.updatedAt });
+    sendJson9(res, 200, { ok: true, ...buildPrecomputedMobilePass(deps) });
+  }));
+  chassis.registerRoute?.("/mobile/bootstrap-bundle", guard("GET", {}, (_ctx, _req, res) => {
+    const built = buildMobileBootstrapBundle(deps);
+    sendJson9(res, 200, { ok: true, bootstrapBundle: built.bootstrapBundle, expiresAt: built.expiresAt });
+  }));
+}
+
 // parts/remote-commander/self-describe.ts
-import { existsSync as existsSync53, readFileSync as readFileSync33 } from "node:fs";
-import { dirname as dirname19, join as join59, resolve as resolve26 } from "node:path";
+import { existsSync as existsSync54, readFileSync as readFileSync34 } from "node:fs";
+import { dirname as dirname21, join as join60, resolve as resolve26 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var cachedPkgVersion;
 function readWorkbenchPackageVersion(pkgRoot) {
   if (cachedPkgVersion) return cachedPkgVersion;
   const candidates = [];
-  if (pkgRoot && pkgRoot.trim()) candidates.push(join59(pkgRoot.trim(), "package.json"));
+  if (pkgRoot && pkgRoot.trim()) candidates.push(join60(pkgRoot.trim(), "package.json"));
   try {
-    let dir = dirname19(fileURLToPath4(import.meta.url));
+    let dir = dirname21(fileURLToPath4(import.meta.url));
     for (let i = 0; i < 5; i += 1) {
-      candidates.push(join59(dir, "package.json"));
-      const parent = dirname19(dir);
+      candidates.push(join60(dir, "package.json"));
+      const parent = dirname21(dir);
       if (parent === dir) break;
       dir = parent;
     }
   } catch {
   }
-  candidates.push(join59(resolve26(process.cwd()), "package.json"));
+  candidates.push(join60(resolve26(process.cwd()), "package.json"));
   for (const file of candidates) {
     try {
-      if (!existsSync53(file)) continue;
-      const parsed = JSON.parse(readFileSync33(file, "utf8"));
+      if (!existsSync54(file)) continue;
+      const parsed = JSON.parse(readFileSync34(file, "utf8"));
       if (typeof parsed?.version === "string" && parsed.version.trim()) {
         cachedPkgVersion = parsed.version.trim();
         return cachedPkgVersion;
@@ -20800,7 +21176,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync34(join60(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync35(join61(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -20833,6 +21209,10 @@ var remoteCommanderPart = {
     "route:/remote/mcp",
     "route:/remote/mobile",
     "route:/remote/companion/install",
+    "route:/mobile/status",
+    "route:/mobile/precomputed-pass",
+    "route:/mobile/remote-web-url",
+    "route:/mobile/bootstrap-bundle",
     "event:remote.notify",
     "event:remote.reply",
     "event:remote.progress",
@@ -20923,6 +21303,7 @@ var remoteCommanderPart = {
       getApiBase
     };
     registerRemoteRoutes(routerDeps);
+    registerMobilePassRoutes(routerDeps);
     registerLazyMobilePrefix(routerDeps);
     registerSelfDescribeRoutes(routerDeps);
     chassis.contributeState?.("remoteCommander", () => buildPublicState(routerDeps));
@@ -20979,7 +21360,7 @@ var remoteCommanderPart = {
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-          const targetDir = args.scope === "workspace" ? join60(env.workspaceDir, ".workbench", "parts") : join60(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join61(env.workspaceDir, ".workbench", "parts") : join61(env.homeDir, "parts");
           if (template === "companion") {
             return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
           }
@@ -21035,7 +21416,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync54(join60(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync55(join61(env.workspaceDir, ".workbench"))
         };
       }
     });

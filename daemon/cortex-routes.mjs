@@ -33,6 +33,22 @@ function isLoopbackAddress(rawAddr) {
   return clean === "127.0.0.1" || clean === "::1";
 }
 
+function isPrivateOrLoopbackAddress(rawAddr) {
+  const clean = String(rawAddr || "").trim().replace(/%\S+$/, "").replace(/^::ffff:/i, "").toLowerCase();
+  if (!clean) return false;
+  if (clean === "127.0.0.1" || clean === "::1" || clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd")) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 127 || a === 10 || (a === 192 && b === 168)) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return a === 169 && b === 254;
+}
+
 function isLoopbackHostHeader(hostHeader) {
   if (!hostHeader) return true;
   const lower = hostHeader.trim().toLowerCase();
@@ -44,18 +60,29 @@ function isLoopbackHostHeader(hostHeader) {
   return hostname === "127.0.0.1" || hostname === "localhost";
 }
 
-function defaultCheckLocalAccess(req) {
+function defaultCheckLocalAccess(req, verifyBearerToken) {
   if (req?.socket === undefined && req?.connection === undefined && req?.headers === undefined) {
     return { ok: true, status: 200, error: "" };
   }
-  const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
-  if (rawAddr && !isLoopbackAddress(rawAddr)) {
-    return { ok: false, status: 403, error: "仅允许本机回环地址访问外置皮层接口" };
-  }
   for (const proxy of ["x-forwarded-for", "x-real-ip", "forwarded"]) {
     if (headerValue(req, proxy)) {
-      return { ok: false, status: 403, error: `禁止通过代理头 (${proxy}) 访问外置皮层接口` };
+      return { ok: false, status: 403, error: `禁止通过代理头 (${proxy}) 访问本地记忆接口` };
     }
+  }
+  const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+  const auth = headerValue(req, "authorization");
+  if (/^Bearer\s+/i.test(auth) && typeof verifyBearerToken === "function") {
+    if (rawAddr && !isPrivateOrLoopbackAddress(rawAddr)) {
+      return { ok: false, status: 403, error: "仅允许本机或局域网私有网段访问本地记忆接口" };
+    }
+    const token = auth.replace(/^Bearer\s+/i, "").trim();
+    if (verifyBearerToken(token)) {
+      return { ok: true, status: 200, error: "" };
+    }
+    return { ok: false, status: 401, error: "访问密钥无效，请重新配对后再同步记忆" };
+  }
+  if (rawAddr && !isLoopbackAddress(rawAddr)) {
+    return { ok: false, status: 403, error: "仅允许本机回环地址访问本地记忆接口" };
   }
   const host = headerValue(req, "host");
   if (host && !isLoopbackHostHeader(host)) {
@@ -70,7 +97,7 @@ function defaultCheckLocalAccess(req) {
       return { ok: false, status: 403, error: "不支持的 Origin 协议" };
     }
     if (host && parsed.host.toLowerCase() !== host.toLowerCase()) {
-      return { ok: false, status: 403, error: "跨源请求已被外置皮层安全网关拦截" };
+      return { ok: false, status: 403, error: "跨源请求已被本地记忆安全网关拦截" };
     }
     if (!host && !isLoopbackHostHeader(parsed.host)) {
       return { ok: false, status: 403, error: "非本机来源请求已被拦截" };
@@ -143,7 +170,7 @@ function resolveMarkStaleCardPath(body) {
  * @param {{ cortex: any; ensureAuth?: (req: any, res: any) => boolean | Promise<boolean> | { ok: boolean; status?: number; error?: string } }} deps
  * @returns {() => void} composite disposer
  */
-export function mountCortexRoutes(webServer, { cortex, ensureAuth } = {}) {
+export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerToken, onCortexActivity } = {}) {
   if (!webServer || typeof webServer.register !== "function") {
     throw new TypeError("mountCortexRoutes requires a WebServer with register()");
   }
@@ -165,7 +192,7 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth } = {}) {
       }
       return true;
     }
-    const gate = defaultCheckLocalAccess(req);
+    const gate = defaultCheckLocalAccess(req, verifyBearerToken);
     if (!gate.ok) {
       sendJson(res, gate.status, { ok: false, error: gate.error });
       return false;
@@ -257,6 +284,9 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth } = {}) {
     registerEndpoint("/api/exoskeleton/memory/propose", ["POST"], async (req, res) => {
       const body = await readJsonBody(req);
       const result = cortex.propose(body);
+      if (typeof onCortexActivity === "function" && !result.blocked) {
+        try { onCortexActivity({ action: "propose", path: result.path || body.path || "", status: result.status || "updated", result }); } catch { /* ignore */ }
+      }
       sendJson(res, result.blocked ? 403 : 200, result);
     }),
   );
@@ -275,6 +305,9 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth } = {}) {
         actor: body.actor || "human",
         confirmed: body.confirmed === true,
       });
+      if (typeof onCortexActivity === "function" && result?.ok !== false) {
+        try { onCortexActivity({ action: "decide", path: result.path || "", status: body.decision === "reject" ? "rejected" : "approved", result }); } catch { /* ignore */ }
+      }
       sendJson(res, 200, result);
     }),
   );

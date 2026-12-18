@@ -124,19 +124,19 @@ function pulseSummary(act) {
 function fleetNodeTelemetrySub(state, roleKey, ticketId, fallbackSub) {
   var act = resolveSessionActivity(state, roleKey, ticketId, "");
   if (act && act.turnState === "awaiting_approval") {
-    return "⏳ 等待人工确认";
+    return "等待人工确认";
   }
   var pulse = pulseSummary(act);
-  if (pulse && pulse.warn) return "💤 " + pulse.text;
+  if (pulse && pulse.warn) return pulse.text;
   if (act && act.activeTool && act.activeTool.name) {
-    return "🛠️ " + humanizeToolName(act.activeTool.name) + " · " + formatElapsedShort(act.activeTool.startedAt);
+    return humanizeToolName(act.activeTool.name) + " · " + formatElapsedShort(act.activeTool.startedAt);
   }
-  if (pulse) return "💓 " + pulse.text;
+  if (pulse) return pulse.text;
   if (act && act.turnState === "idle_unsubmitted") {
-    return "⏸️ 已停轮次·未交单";
+    return "已停轮次·未交单";
   }
   if (act && act.lastTool && act.lastTool.name) {
-    return (act.lastTool.ok === false ? "⚠️ 失败 " : "✓ ") + humanizeToolName(act.lastTool.name) + " · " + fallbackSub;
+    return (act.lastTool.ok === false ? "失败 · " : "✓ ") + humanizeToolName(act.lastTool.name) + " · " + fallbackSub;
   }
   return fallbackSub;
 }
@@ -158,15 +158,15 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
   if (act.turnState === "awaiting_approval") {
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "awaiting_approval",
-      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.14)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.32)" },
-    }, "⏳ 等待人工确认（请在安全确认条允许或拒绝后再继续）");
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.12)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.3)" },
+    }, "等待人工确认（请在安全确认条允许或拒绝后再继续）");
   }
   var pulse = pulseSummary(act);
   if (pulse && pulse.warn) {
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "silent",
-      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.12)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.28)" },
-    }, "💤 " + pulse.text);
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.11)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.26)" },
+    }, pulse.text);
   }
   if (act.activeTool && act.activeTool.name) {
     var activeLbl = humanizeToolName(act.activeTool.name);
@@ -174,20 +174,20 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
     var sum = activeRawSum && activeRawSum !== act.activeTool.name && activeRawSum !== activeLbl ? (" · " + activeRawSum) : "";
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "active",
-      style: { padding: "4px 10px", fontSize: 11, background: "rgba(51,112,255,.08)", color: C.link, borderBottom: "1px solid " + C.border },
-    }, "🛠️ " + activeLbl + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
+      style: { padding: "4px 10px", fontSize: 11, background: "rgba(37,99,235,.08)", color: "#2563EB", borderBottom: "1px solid " + C.border },
+    }, activeLbl + " · " + formatElapsedShort(act.activeTool.startedAt) + sum);
   }
   if (pulse) {
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "pulse",
       style: { padding: "4px 10px", fontSize: 11, background: "rgba(22,163,74,.08)", color: C.ok, borderBottom: "1px solid " + C.border },
-    }, "💓 " + pulse.text);
+    }, pulse.text);
   }
   if (act.turnState === "idle_unsubmitted") {
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "idle_unsubmitted",
-      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.12)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.28)" },
-    }, "⏸️ 已停轮次·未交单（可点右上角「🔄 重拉工位」保留代码换新会话续接）");
+      style: { padding: "4px 10px", fontSize: 11, fontWeight: 600, background: "rgba(217,119,6,.11)", color: C.warn, borderBottom: "1px solid rgba(217,119,6,.26)" },
+    }, "已停轮次·未交单（可点右上角「重拉工位」保留代码换新会话续接）");
   }
   if (act.lastTool && act.lastTool.name) {
     var rawName = String(act.lastTool.name || "").trim();
@@ -199,7 +199,7 @@ function renderTelemetryPill(state, roleKey, ticketId, sessionId) {
     return h("div", {
       className: "wb-row", "data-telemetry-pill": "last",
       style: { padding: "4px 10px", fontSize: 11, background: fail ? "rgba(220,38,38,.08)" : C.bgSoft, color: fail ? C.danger : C.muted, borderBottom: "1px solid " + C.border },
-    }, (fail ? "⚠️ 失败 " : "✓ ") + tLbl + lastSum);
+    }, (fail ? "失败 · " : "✓ ") + tLbl + lastSum);
   }
   return null;
 }
@@ -263,7 +263,7 @@ function renderRecycleButton(opts) {
       if (e && typeof e.stopPropagation === "function") e.stopPropagation();
       triggerSlotRecycle(opts);
     },
-  }, busy ? "重拉中…" : "🔄 重拉工位");
+  }, typeof wbIcon === "function" ? wbIcon("sync", 11) : null, busy ? "重拉中…" : "重拉工位");
 }
 
 function renderStarMapRecycleBar(state) {
@@ -290,20 +290,19 @@ function renderStarMapRecycleBar(state) {
       var isLong = hasTool && !isNaN(startedMs) && (Date.now() - startedMs > 120000);
       var warn = isIdle || isAppr || isLong || !!(pulse && pulse.warn);
       var statusText = isAppr
-        ? "⏳ 等待人工确认"
+        ? "等待人工确认"
         : (pulse && pulse.warn
-          ? "💤 " + pulse.text
+          ? pulse.text
           : (isIdle
-            ? "⏸️ 已停轮次·未交单"
+            ? "已停轮次·未交单"
             : (hasTool
-              ? ("🛠️ " + humanizeToolName(act.activeTool.name) + (isLong ? (" · ⏱️ " + formatElapsedShort(act.activeTool.startedAt)) : ""))
-              : ("💓 " + (pulse ? pulse.text : "正在推进")))));
+              ? (humanizeToolName(act.activeTool.name) + (isLong ? (" · 耗时 " + formatElapsedShort(act.activeTool.startedAt)) : ""))
+              : (pulse ? pulse.text : "正在推进"))));
       var lbl = (act.ticketId || act.roleId || act.sessionId) + " · " + statusText;
       return h("div", {
-        key: act.sessionId, className: "wb-row",
-        style: { padding: "2px 6px", borderRadius: 999, background: warn ? "rgba(217,119,6,.16)" : "rgba(56,189,248,.12)", border: "1px solid " + (warn ? "rgba(217,119,6,.45)" : "rgba(56,189,248,.3)"), gap: 6 },
+        key: act.sessionId, className: "wb-row wb-fleet-recycle-pill", "data-warn": warn ? "true" : "false",
       },
-      h("span", { style: { fontSize: 10.5, color: warn ? "#fbbf24" : "#bae6fd" } }, lbl),
+      h("span", { style: { fontSize: 10.5 } }, lbl),
       renderRecycleButton({ ticketId: act.ticketId, roleKey: act.roleId, sessionId: act.sessionId }));
     }));
 }

@@ -83,3 +83,25 @@ export function normalizeLanPort(raw: unknown): number | undefined {
   }
   return raw;
 }
+
+export function validateRemoteWebUrl(raw: unknown): string {
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw !== "string") {
+    throw new Error("远程网页地址格式不对，请填写以 https:// 开头的完整网址（或留空清除）。");
+  }
+  const clean = raw.trim();
+  if (!clean) return "";
+  if (clean.length > 2048 || /[\r\n\0]/.test(clean)) {
+    throw new Error("远程网页地址包含非法字符或超过长度限制。");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error("远程网页地址格式不对，请填写以 https:// 开头的完整网址（或留空清除）。");
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname) {
+    throw new Error("出于安全要求，远程网页地址仅支持 https:// 网址（或留空清除）。");
+  }
+  return parsed.toString();
+}

@@ -89,13 +89,13 @@ function renderApprovalButtons(item, compact) {
       disabled: busy ? true : undefined,
       style: Object.assign({ borderColor: "rgba(22,163,74,0.5)", color: C.ok }, pad || {}),
       onClick: function () { submitApprovalDecision(aid, "approved"); },
-    }, "✅ 允许本次执行"),
+    }, "允许本次执行"),
     h("button", {
       type: "button", className: "wb-btn", "data-approval-deny": aid,
       disabled: busy ? true : undefined,
       style: Object.assign({ borderColor: "rgba(220,38,38,0.45)", color: C.danger }, pad || {}),
       onClick: function () { submitApprovalDecision(aid, "rejected"); },
-    }, "❌ 拒绝并拦截"));
+    }, "拒绝并拦截"));
 }
 
 function renderPendingApprovalsBanner(state) {
@@ -106,7 +106,7 @@ function renderPendingApprovalsBanner(state) {
     style: { borderColor: "rgba(217,119,6,0.48)", background: "rgba(245,158,11,0.1)" },
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-    h("strong", { style: { fontSize: 11.5, color: C.warn } }, "⏳ 等待你确认安全操作 (" + list.length + ")")),
+    h("strong", { style: { fontSize: 11.5, color: C.warn } }, "等待你确认安全操作 (" + list.length + ")")),
   list.map(function (item, idx) {
     var aid = String((item && (item.approvalId || item.id)) || idx);
     var role = item.roleName || item.roleId || item.role || "执行代理";
@@ -144,7 +144,7 @@ function renderPendingApprovalsStrip(state) {
     },
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between", fontSize: 11.5 } },
-    h("strong", { style: { color: C.warn } }, "⏳ 等待你确认安全操作" + (list.length > 1 ? (" (" + list.length + ")") : "")),
+    h("strong", { style: { color: C.warn } }, "等待你确认安全操作" + (list.length > 1 ? (" (" + list.length + ")") : "")),
     h("span", { style: { fontSize: 10.5, color: "#646a73" } }, role + (ticket ? (" · " + ticket) : ""))),
   h("div", { style: { fontSize: 11, color: "#1f2329", lineHeight: 1.45 } }, detail),
   renderApprovalButtons(first, true));
@@ -174,7 +174,7 @@ function submitMobilePairDecision(requestId, decision) {
       });
     }
     store.set(patch);
-    flash(decision === "approved" ? "✅ 已允许该手机连接工作台" : "❌ 已拒绝该手机连接请求");
+    flash(decision === "approved" ? "已允许该手机连接工作台" : "已拒绝该手机连接请求");
     if (typeof loadState === "function") loadState();
     return res;
   }).catch(function (err) {
@@ -195,13 +195,13 @@ function renderMobilePairButtons(item, compact) {
       disabled: busy ? true : undefined,
       style: Object.assign({ borderColor: "rgba(22,163,74,0.5)", color: C.ok }, pad || {}),
       onClick: function () { submitMobilePairDecision(rid, "approved"); },
-    }, "✅ 允许"),
+    }, "允许"),
     h("button", {
       type: "button", className: "wb-btn", "data-mobile-pair-deny": rid,
       disabled: busy ? true : undefined,
       style: Object.assign({ borderColor: "rgba(220,38,38,0.45)", color: C.danger }, pad || {}),
       onClick: function () { submitMobilePairDecision(rid, "rejected"); },
-    }, "❌ 拒绝"));
+    }, "拒绝"));
 }
 
 function renderPendingPairRequestsBanner(state) {
@@ -211,17 +211,17 @@ function renderPendingPairRequestsBanner(state) {
     className: "wb-question-bar", "data-pending-pair-banner": "true",
     style: { borderColor: "rgba(51,112,255,0.45)", background: "rgba(51,112,255,0.08)", display: "grid", gap: 6 },
   },
-  h("strong", { style: { fontSize: 12, color: C.link } }, "📱 收到手机连接确认请求 (" + list.length + ")"),
+  h("strong", { style: { fontSize: 12, color: C.text } }, "收到手机连接确认请求 (" + list.length + ")"),
   list.map(function (item) {
     var rid = String(item.requestId || "");
     var name = String(item.deviceName || item.deviceId || "新手机");
     var code = String(item.verifyCode || "----");
     return h("div", {
       key: rid, "data-pair-request-item": rid,
-      style: { display: "grid", gap: 5, padding: "7px 9px", borderRadius: 7, background: "rgba(255,255,255,0.72)", border: "1px solid rgba(51,112,255,0.28)" },
+      style: { display: "grid", gap: 5, padding: "7px 9px", borderRadius: 7, background: C.bg, border: "1px solid " + C.border },
     },
-    h("div", { style: { fontSize: 12, color: "#1f2329", lineHeight: 1.45 } },
-      "📱 手机「" + name + "」请求连接（核对码 " + code + "），是否允许？"),
+    h("div", { style: { fontSize: 12, color: C.text, lineHeight: 1.45 } },
+      "手机「" + name + "」请求连接（核对码 " + code + "），是否允许？"),
     renderMobilePairButtons(item, false));
   }));
 }
@@ -245,9 +245,9 @@ function renderPendingPairRequestsStrip(state) {
     },
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between", fontSize: 11.5 } },
-    h("strong", { style: { color: C.link } }, "📱 手机连接确认" + (list.length > 1 ? (" (" + list.length + ")") : "")),
-    h("span", { style: { fontSize: 11, fontWeight: 700, color: "#1e40af", letterSpacing: "1px" } }, "核对码 " + code)),
-  h("div", { style: { fontSize: 11.5, color: "#1f2329", lineHeight: 1.45 } },
-    "📱 手机「" + name + "」请求连接（核对码 " + code + "），是否允许？"),
+    h("strong", { style: { color: "#111214" } }, "手机连接确认" + (list.length > 1 ? (" (" + list.length + ")") : "")),
+    h("span", { style: { fontSize: 11, fontWeight: 700, color: "#2563EB", letterSpacing: "1px" } }, "核对码 " + code)),
+  h("div", { style: { fontSize: 11.5, color: "#111214", lineHeight: 1.45 } },
+    "手机「" + name + "」请求连接（核对码 " + code + "），是否允许？"),
   renderMobilePairButtons(first, true));
 }

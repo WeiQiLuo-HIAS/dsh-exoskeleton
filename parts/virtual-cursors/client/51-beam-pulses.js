@@ -1,4 +1,4 @@
-/* Bidirectional neural beam energy projectile pulses (Star-Map & screen-space SVG, pure ES5, zero setInterval). */
+/* Bidirectional neural beam pulses (Star-Map & screen-space SVG, crisp 1.25px curves, pure ES5, zero setInterval). */
 var BEAM_PULSE_TTL_MS = 1800, BEAM_PULSE_MAX = 14;
 var beamPulses = [], beamPulseSeq = 0, beamPulseRaf = null, beamPulseLastTick = 0, beamPulseTimer = null;
 
@@ -48,20 +48,20 @@ function recordBeamPulse(raw) {
   var d = raw.data && typeof raw.data === "object" ? raw.data : {};
   var dir = String(raw.direction || d.direction || "").trim().toLowerCase(), tid = String(raw.ticketId || d.ticketId || "").trim();
   var actor = String(raw.fromRole || d.fromRole || raw.actor || raw.roleId || d.roleId || "").trim(), to = String(raw.to || d.to || "").trim();
-  var from = "", target = "", color = "#38bdf8", pDir = "peer";
+  var from = "", target = "", color = "#2563EB", pDir = "peer";
   if (ev === "remote.updated" || (ev === "mobile.updated" && dir === "inbound")) {
-    from = "human"; target = "coordinator"; color = "#38bdf8"; pDir = "inbound";
+    from = "human"; target = "coordinator"; color = "#2563EB"; pDir = "inbound";
   } else if ((ev === "mobile.updated" && dir === "outbound") || ev === "remote.notify") {
-    from = actor || "coordinator"; target = "human"; color = "#10b981"; pDir = "outbound";
+    from = actor || "coordinator"; target = "human"; color = "#16A34A"; pDir = "outbound";
   } else if (ev === "ticket.dispatched") {
-    from = "coordinator"; target = tid || actor || "worker.dev"; color = "#3370ff";
+    from = "coordinator"; target = tid || actor || "worker.dev"; color = "#2563EB";
   } else if (ev === "qa.reviewed") {
-    from = "qa.blackbox"; target = tid || to || "coordinator"; color = "#ff7d00";
+    from = "qa.blackbox"; target = tid || to || "coordinator"; color = "#D97706";
   } else if (ev === "agent.sync" || ev === "sync" || ev === "dialogue.chat" || ev === "dialogue.reply" || topic === "dialogue.chat" || topic === "dialogue.reply") {
     from = actor || "coordinator"; target = to || (tid ? "@" + tid : "coordinator");
-    if (ev === "dialogue.reply" || topic === "dialogue.reply") { color = "#34d399"; pDir = /human|user/i.test(target) ? "outbound" : "peer"; }
-    else if (ev === "dialogue.chat" || topic === "dialogue.chat" || /human|user/i.test(from)) { from = /human|user/i.test(from) ? "human" : from; color = "#38bdf8"; pDir = "inbound"; }
-    else color = roleThemeColor(from, from) || "#a78bfa";
+    if (ev === "dialogue.reply" || topic === "dialogue.reply") { color = "#16A34A"; pDir = /human|user/i.test(target) ? "outbound" : "peer"; }
+    else if (ev === "dialogue.chat" || topic === "dialogue.chat" || /human|user/i.test(from)) { from = /human|user/i.test(from) ? "human" : from; color = "#2563EB"; pDir = "inbound"; }
+    else color = (typeof fleetAccentColor === "function" ? fleetAccentColor(roleThemeColor(from, from), from) : roleThemeColor(from, from)) || "#7C3AED";
   } else return null;
   var now = Date.now();
   beamPulseSeq += 1;
@@ -82,8 +82,8 @@ function pulseSvgNode(key, attr, p, x1, y1, cx, cy, x2, y2, now) {
   var pt = quadPointAt(x1, y1, cx, cy, x2, y2, clamp((now - p.createdAt) / BEAM_PULSE_TTL_MS, 0, 1));
   return h("g", Object.assign({ key: key, "data-pulse-direction": p.direction }, attr),
     h("path", { d: "M " + Math.round(x1) + " " + Math.round(y1) + " Q " + Math.round(cx) + " " + Math.round(cy) + " " + Math.round(x2) + " " + Math.round(y2), className: "wb-beam-pulse-arc", stroke: p.color }),
-    h("circle", { cx: pt.x, cy: pt.y, r: "6.5", fill: p.color, opacity: "0.28", className: "wb-beam-pulse-glow" }),
-    h("circle", { cx: pt.x, cy: pt.y, r: "3.6", fill: "#fff", stroke: p.color, strokeWidth: "1.8", className: "wb-beam-pulse-dot" }));
+    h("circle", { cx: pt.x, cy: pt.y, r: "4.2", fill: p.color, opacity: "0.16", className: "wb-beam-pulse-glow" }),
+    h("circle", { cx: pt.x, cy: pt.y, r: "2.6", fill: "var(--wb-flt-pulse-core,#FFFFFF)", stroke: p.color, strokeWidth: "1.4", className: "wb-beam-pulse-dot" }));
 }
 function renderFleetBeamPulses(model) {
   var list = activeBeamPulses(Date.now());

@@ -7,7 +7,7 @@ function setHostContext(ctx) {
   if (typeof installWebDirPicker === "function") installWebDirPicker(hostCtx);
 }
 var SSE_EVENT_NAMES = [
-  "agent.cursor", "surface.changed", "surface.cursor", "surface.draft",
+  "agent.cursor", "surface.changed", "surface.updated", "surface.cursor", "surface.draft",
   "agent.sync", "plan.drafted", "blueprint.updated", "preview.updated", "preview.approved",
   "ticket.dispatched", "ticket.started", "ticket.released", "ticket.submitted", "ticket.completed", "ticket.reworked", "ticket.intervene",
   "question.opened", "question.resolved", "worktree.merged", "worktree.conflict", "qa.reviewed",

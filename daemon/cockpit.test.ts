@@ -353,22 +353,60 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
       });
       expect(badHashRes.status).toBe(400);
 
-      // 3. Dirty worktree protection: refuse to overwrite uncommitted edits
+      // 3. Dirty worktree safe undo (git stash push -u) + explicit commit revert protection
       writeFileSync(noteFile, "v2 dirty unsaved work\n", "utf8");
-      const dirtyRes = await fetch(`${srvGit.origin}/api/exoskeleton/undo/revert`, {
+      const untrackedFile = join(repoDir, "scratch.tmp.txt");
+      writeFileSync(untrackedFile, "ai temp draft\n", "utf8");
+
+      const dirtyListRes = await fetch(`${srvGit.origin}/api/exoskeleton/undo/list`);
+      expect(dirtyListRes.status).toBe(200);
+      const dirtyList = (await dirtyListRes.json()) as {
+        clean: boolean;
+        canUndo: boolean;
+        undoKind: string;
+        dirtyCount: number;
+        dirtyFiles: string[];
+      };
+      expect(dirtyList.clean).toBe(false);
+      expect(dirtyList.canUndo).toBe(true);
+      expect(dirtyList.undoKind).toBe("worktree_dirty");
+      expect(dirtyList.dirtyCount).toBe(2);
+      expect(dirtyList.dirtyFiles).toEqual(expect.arrayContaining(["plan.txt", "scratch.tmp.txt"]));
+
+      // Explicit hash revert while dirty still refuses to silently overwrite
+      const dirtyHashRes = await fetch(`${srvGit.origin}/api/exoskeleton/undo/revert`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ hash: targetHash }),
       });
-      expect(dirtyRes.status).toBe(409);
-      const dirtyBody = (await dirtyRes.json()) as { ok: boolean; code: string; error: string };
-      expect(dirtyBody.ok).toBe(false);
-      expect(dirtyBody.code).toBe("DIRTY_WORKTREE");
-      expect(dirtyBody.error).toContain("未保存");
-      expect(readFileSync(noteFile, "utf8")).toBe("v2 dirty unsaved work\n");
+      expect(dirtyHashRes.status).toBe(409);
+      const dirtyHashBody = (await dirtyHashRes.json()) as { ok: boolean; code: string; error: string };
+      expect(dirtyHashBody.ok).toBe(false);
+      expect(dirtyHashBody.code).toBe("DIRTY_WORKTREE");
 
-      // 4. Clean worktree: lossless git revert succeeds and creates a new commit
-      writeFileSync(noteFile, "v2 updated pricing\n", "utf8");
+      // One-click dirty worktree undo safely stashes both tracked and untracked edits & restores clean tree
+      const stashUndoRes = await fetch(`${srvGit.origin}/api/exoskeleton/undo/revert`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "worktree_dirty" }),
+      });
+      expect(stashUndoRes.status).toBe(200);
+      const stashUndoBody = (await stashUndoRes.json()) as {
+        ok: boolean;
+        undoKind: string;
+        stashRef: string;
+        stashMessage: string;
+        dirtyCount: number;
+      };
+      expect(stashUndoBody.ok).toBe(true);
+      expect(stashUndoBody.undoKind).toBe("worktree_dirty");
+      expect(stashUndoBody.stashMessage).toContain("exoskeleton-auto-backup-");
+      expect(stashUndoBody.dirtyCount).toBe(2);
+      expect(readFileSync(noteFile, "utf8").replace(/\r\n/g, "\n")).toBe("v2 updated pricing\n");
+      const stashListOut = runGitSync(repoDir, ["stash", "list"]);
+      expect(stashListOut).toContain("exoskeleton-auto-backup-");
+
+      // 4. Clean worktree: lossless git revert succeeds even without repo user.name/email configured
       const revertRes = await fetch(`${srvGit.origin}/api/exoskeleton/undo/revert`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -407,7 +445,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(renderStandaloneConsoleHtml).toBe(renderStandaloneHtml);
 
     const html = renderStandaloneConsoleHtml({
-      version: "0.6.0",
+      version: "0.6.1",
       apiPrefix: "/api/workbench-v2",
       workspaceDir: "C:\\demo\\workspace",
       port: 49152,
@@ -434,6 +472,10 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("/api/exoskeleton/undo/revert");
     expect(html).toContain("/api/exoskeleton/memory/cards");
     expect(html).toContain("/api/exoskeleton/memory/mark-stale");
+    expect(html).toContain('id="pairCodeVal"');
+    expect(html).toContain('id="remoteWebUrlInput"');
+    expect(html).toContain("/mobile/precomputed-pass");
+    expect(html).toContain("/mobile/remote-web-url");
 
     // Backward compatibility with existing daemon/server.test.ts assertions
     expect(html).toContain("/api/workbench-v2/client-bundle.js");
@@ -442,5 +484,139 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("sidebarRight");
     expect(html).toContain("sidebarRightTabs");
     expect(html).toContain("sidebar.right.pane.tab");
+  });
+
+  it("enforces Poka-Yoke disabled gates for undo safety net, remote URL validation, cortex proposals, and offline mobile controls", () => {
+    const html = renderStandaloneConsoleHtml({
+      version: "0.6.1",
+      apiPrefix: "/api/workbench-v2",
+      workspaceDir: "C:\\demo\\workspace",
+      port: 49152,
+    });
+
+    // Extract inline controller script and ensure it parses cleanly with zero syntax errors
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(scripts.length).toBeGreaterThanOrEqual(2);
+    for (const code of scripts) {
+      expect(() => new Function(code)).not.toThrow();
+    }
+
+    // 1. Undo card stays visible with disabled button & plain-language labels when non-Git or clean/no-changes
+    expect(html).toContain('id="previewRevertBtn"');
+    expect(html).toMatch(/id="previewRevertBtn"[^>]*disabled/);
+    expect(html).toContain("当前目录未启用 Git");
+    expect(html).toContain("工作区干净，暂无可撤回改动");
+    expect(html).toContain("function getUndoAvailability()");
+    expect(html).toContain("state.reverting");
+    expect(html).toContain('id="streamRevertBtn"');
+
+    // 2. Real-time remoteWebUrl https:// validation gate + cortex proposal decision anti-double-submit gate
+    expect(html).toContain("function validateRemoteWebUrlInput(");
+    expect(html).toContain("function syncRemoteWebUrlGate(");
+    expect(html).toContain("仅支持 https:// 安全网址");
+    expect(html).toContain("/api/exoskeleton/memory/proposals/decide");
+    expect(html).toContain("data-decide-proposal=");
+    expect(html).toContain("decidingProposalIds");
+
+    // 3. Offline/unpaired mobile controls stay visible but disabled + precomputed 6-digit pair code visible inline
+    expect(html).toMatch(/id="starterMobileCard"[^>]*disabled/);
+    expect(html).toContain("手机连上同一 Wi-Fi 后自动亮起");
+    expect(html).toContain("function buildMobileDeckCardHtml()");
+    expect(html).toContain("复制连接码");
+    expect(html).toContain("precomputedPairCode");
+    expect(html).toContain('id="pairMobileControls"');
+
+    // 4. Built Antigravity MCP App panel HTML & source also enforce offline mobile disabled gate & zero colored emoji
+    const agyAppSrc = readFileSync(join(process.cwd(), "shells", "antigravity", "ui-src", "app.js"), "utf8");
+    const agyTplSrc = readFileSync(join(process.cwd(), "shells", "antigravity", "ui-src", "template.html"), "utf8");
+    const agyAppHtml = readFileSync(join(process.cwd(), "shells", "antigravity", "ui", "app.html"), "utf8");
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}\u231A-\u231B\u23E9-\u23FA\u25AA-\u25FE\u2934-\u2935\u2B05-\u2B55]/u;
+    const coloredEmojiRe = /[\u{1F300}-\u{1FAFF}\u{1F1E6}-\u{1F1FF}]/u;
+    expect(agyAppSrc.match(emojiRe)).toBeNull();
+    expect(agyTplSrc.match(emojiRe)).toBeNull();
+    expect(agyAppHtml.match(coloredEmojiRe)).toBeNull();
+    expect(agyAppHtml).toContain("手机连上同一 Wi-Fi 后自动亮起");
+    expect(agyAppHtml).toContain("复制连接码");
+    expect(agyAppHtml).toContain("data-requires-mobile");
+    expect(agyAppHtml).toContain("copy-pair-code");
+    expect(agyAppHtml).toContain("ask-phone-push");
+
+    // 5. Cockpit de-faking & real bug fixes: zero fake buttons, POST /memory/search, canon/playbook mapping & confirm gate
+    expect(html).not.toContain('id="topStopBtn"');
+    expect(html).not.toContain('id="liveStopBtn"');
+    expect(html).not.toContain('id="previewApproveBtn"');
+    expect(html).not.toContain("approve-deliverable");
+    expect(html).not.toContain('id="swarmPill"');
+    expect(html).not.toContain('id="swarmToggle"');
+    expect(html).not.toContain("findRelevantMemories");
+    expect(html).not.toContain("参考了 ");
+    expect(html).toContain("/api/exoskeleton/cockpit/dispatch");
+    expect(html).not.toContain("/api/exoskeleton/memory/search?q=");
+    expect(html).toContain('"/api/exoskeleton/memory/search"');
+    expect(html).toContain('rawCat === "canon"');
+    expect(html).toContain('rawCat === "playbook"');
+    expect(html).toContain("window.confirm");
+    expect(html).toContain("pSlice.versions");
+    expect(html).toContain("worktree_dirty");
+  });
+
+  it("aligns vitals & onboarding fields with real kernel snapshot shapes (tickets.columns, timelineTail, mobileCompanion)", async () => {
+    const webServer = createHttpWebServerAdapter();
+    const dispose = mountVitalsRoutes(webServer, {
+      startedAtMs: Date.now() - 2000,
+      getPort: () => 49152,
+      getConnectedShells: () => [],
+      getStateSnapshot: () => ({
+        tickets: {
+          columns: {
+            inProgress: [{ ticketId: "T-101", title: "真内核工单" }, { ticketId: "T-102", title: "第二项" }],
+          },
+          counts: { inProgress: 2 },
+        },
+        timelineTail: [
+          {
+            eventId: "ev-tail-1",
+            kind: "system",
+            topic: "mobile",
+            actor: "mobile-companion",
+            summary: "手机伴侣已上线",
+            at: new Date().toISOString(),
+          },
+        ],
+        mobileCompanion: {
+          companionLinkState: { status: "connected", deviceName: "Test-Phone" },
+          mobileDevice: { online: true, deviceName: "Test-Phone" },
+          knownDevices: [{ deviceId: "dev-1", deviceName: "Test-Phone", online: true, paired: true }],
+        },
+      }),
+      detectEnv: {
+        homeDir: "/isolated/fields-check",
+        env: {},
+        pathExists: () => false,
+        which: () => false,
+      },
+    });
+    const { origin } = await startTestHttpServer(webServer);
+    try {
+      const vRes = await fetch(`${origin}/api/exoskeleton/vitals`);
+      expect(vRes.status).toBe(200);
+      const vBody = (await vRes.json()) as {
+        status: string;
+        activeTasksCount: number;
+        recentEvents: Array<{ title: string }>;
+      };
+      expect(vBody.status).toBe("active");
+      expect(vBody.activeTasksCount).toBe(2);
+      expect(vBody.recentEvents.some((e) => e.title.includes("手机伴侣已上线"))).toBe(true);
+
+      const dRes = await fetch(`${origin}/api/exoskeleton/onboarding/detect`);
+      expect(dRes.status).toBe(200);
+      const dBody = (await dRes.json()) as { items: Array<{ id: string; detected: boolean; connected: boolean }> };
+      const mobileItem = dBody.items.find((x) => x.id === "shellmind");
+      expect(mobileItem?.detected).toBe(true);
+      expect(mobileItem?.connected).toBe(true);
+    } finally {
+      dispose();
+    }
   });
 });

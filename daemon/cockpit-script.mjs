@@ -55,8 +55,6 @@ export function renderCockpitScript(bootConfig = {}) {
     rightPanel: "closed",   // closed | monitor | preview | memory
     sidebarOpen: true,
     advancedPorts: false,
-    showSwarm: false,
-    swarmMode: "single",
     vitals: null,
     capabilities: null,
     wbState: null,
@@ -74,12 +72,25 @@ export function renderCockpitScript(bootConfig = {}) {
     localTaskSummary: "",
     classicLoaded: false,
     classicLoading: false,
-    previewLoadedOnce: false
+    previewLoadedOnce: false,
+    mobilePass: null,
+    mobilePassLoading: false,
+    mobileStatus: null,
+    reverting: false,
+    savingRemoteUrl: false,
+    pendingProposals: [],
+    decidingProposalIds: {},
+    markingStaleIds: {},
+    surface: null,
+    deckOpen: false,
+    seenAssembledIds: {},
+    surfaceBusy: false
   };
 
   var searchTimer = null;
   var toastTimer = null;
   var pollTimer = null;
+  var pulseTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -199,10 +210,6 @@ export function renderCockpitScript(bootConfig = {}) {
     if (row) row.classList.toggle("visible", !!state.advancedPorts);
     var toggle = $("advPortToggle");
     if (toggle) toggle.classList.toggle("on", !!state.advancedPorts);
-    var swarmPill = $("swarmPill");
-    if (swarmPill) swarmPill.classList.toggle("visible", !!state.showSwarm);
-    var swarmToggle = $("swarmToggle");
-    if (swarmToggle) swarmToggle.classList.toggle("on", !!state.showSwarm);
   }
 
   function loadPrefs() {
@@ -212,7 +219,6 @@ export function renderCockpitScript(bootConfig = {}) {
         var obj = JSON.parse(raw);
         if (obj && typeof obj === "object") {
           state.advancedPorts = Boolean(obj.advancedPorts);
-          state.showSwarm = Boolean(obj.showSwarm);
         }
       }
     } catch (e) {}
@@ -221,8 +227,7 @@ export function renderCockpitScript(bootConfig = {}) {
   function savePrefs() {
     try {
       window.localStorage.setItem(ADV_KEY, JSON.stringify({
-        advancedPorts: state.advancedPorts,
-        showSwarm: state.showSwarm
+        advancedPorts: state.advancedPorts
       }));
     } catch (e) {}
   }
@@ -326,6 +331,17 @@ export function renderCockpitScript(bootConfig = {}) {
         kind: "approval"
       });
     }
+    var proposals = Array.isArray(state.pendingProposals) ? state.pendingProposals : [];
+    for (var p = 0; p < proposals.length; p += 1) {
+      var prop = proposals[p];
+      if (!prop || (prop.status && prop.status !== "pending")) continue;
+      items.push({
+        id: prop.proposalId || ("prop-" + p),
+        title: "待确认核心记忆提案",
+        sub: prop.reason || prop.targetPath || "点击在记忆柜审批生效或驳回",
+        kind: "proposal"
+      });
+    }
 
     if (items.length === 0) {
       group.classList.add("hidden");
@@ -337,7 +353,7 @@ export function renderCockpitScript(bootConfig = {}) {
     group.classList.remove("hidden");
     badge.textContent = String(items.length);
     listEl.innerHTML = items.map(function (item) {
-      return '<div class="pending-card" data-pending-id="' + escapeHtml(item.id) + '">' +
+      return '<div class="pending-card" data-pending-kind="' + escapeHtml(item.kind) + '" data-pending-id="' + escapeHtml(item.id) + '">' +
         '<span class="pending-dot"></span>' +
         '<div class="pending-body">' +
           '<div class="pending-title">' + escapeHtml(item.title) + '</div>' +
@@ -455,6 +471,754 @@ export function renderCockpitScript(bootConfig = {}) {
         '</div>';
       }
     }
+    renderMobilePassCard();
+    syncComposerHostStatus();
+  }
+
+  function getDispatchableHost() {
+    var shells = (state.capabilities && Array.isArray(state.capabilities.connectedShells))
+      ? state.capabilities.connectedShells
+      : ((state.vitals && Array.isArray(state.vitals.connectedShells)) ? state.vitals.connectedShells : []);
+    var dsh = null;
+    var fallback = null;
+    for (var i = 0; i < shells.length; i += 1) {
+      var s = shells[i];
+      if (!s || s.connected === false) continue;
+      if (typeof s.callbackUrl === "string" && /^http:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?/i.test(s.callbackUrl.trim())) {
+        if (s.hostId === "dsh") { dsh = s; break; }
+        if (!fallback) fallback = s;
+      }
+    }
+    return dsh || fallback;
+  }
+
+  function syncComposerHostStatus() {
+    var host = getDispatchableHost();
+    var hintEl = $("composerHostHint");
+    var inputEl = $("desktopInput");
+    if (hintEl) {
+      hintEl.textContent = host
+        ? ("已直连 " + (host.hostName || host.hostId) + "，发送指令将实时转发执行")
+        : "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销";
+    }
+    if (inputEl) {
+      inputEl.placeholder = host
+        ? ("直接向 " + (host.hostName || host.hostId) + " 下达指令，或拖入图片、PDF、表格...")
+        : "接入 DSH 宿主后可直接在此发指令；当前请在反重力或 DSH 中与 AI 对话";
+    }
+  }
+
+  function getMobileUiState() {
+    var ms = state.mobileStatus || {};
+    var mc = (state.wbState && state.wbState.mobileCompanion) || {};
+    var link = (mc.companionLinkState && typeof mc.companionLinkState === "object")
+      ? mc.companionLinkState
+      : ((ms.companionLinkState && typeof ms.companionLinkState === "object") ? ms.companionLinkState : {});
+    var dev = (mc.mobileDevice && typeof mc.mobileDevice === "object")
+      ? mc.mobileDevice
+      : ((ms.mobileDevice && typeof ms.mobileDevice === "object") ? ms.mobileDevice : {});
+    var pass = state.mobilePass || {};
+    var status = String(ms.status || link.status || (ms.online || dev.online ? "connected" : "unpaired"));
+    var online = Boolean(ms.online || status === "connected" || dev.online);
+    var deviceName = String(link.deviceName || dev.deviceName || "");
+    var precomputedPairCode = String(pass.precomputedPairCode || ms.precomputedPairCode || mc.precomputedPairCode || "").trim();
+    var statusLabel = online
+      ? "已连接在线"
+      : (status === "reconnecting" ? "重连中" : (status === "offline" ? "当前离线" : "尚未配对"));
+    return {
+      online: online,
+      status: status,
+      statusLabel: statusLabel,
+      deviceName: deviceName,
+      precomputedPairCode: precomputedPairCode,
+      hostName: String(pass.hostName || ms.hostName || ""),
+      lanUrl: String(pass.lanUrl || ms.lanUrl || "")
+    };
+  }
+
+  function validateRemoteWebUrlInput(raw) {
+    var clean = String(raw == null ? "" : raw).trim();
+    if (!clean) {
+      return { valid: true, isEmpty: true, normalized: "", message: "" };
+    }
+    if (clean.length > 2048 || /[\\r\\n\\0]/.test(clean)) {
+      return { valid: false, isEmpty: false, normalized: "", message: "远程网址包含非法字符或超过长度限制。" };
+    }
+    if (/^http:\\/\\//i.test(clean)) {
+      return { valid: false, isEmpty: false, normalized: "", message: "仅支持 https:// 安全网址，请将 http:// 改为 https://。" };
+    }
+    if (!/^https:\\/\\//i.test(clean)) {
+      return { valid: false, isEmpty: false, normalized: "", message: "请填写以 https:// 开头的完整网址（如 https://example.com），或留空清除。" };
+    }
+    try {
+      var parsed = new URL(clean);
+      if (parsed.protocol !== "https:" || !parsed.hostname) {
+        return { valid: false, isEmpty: false, normalized: "", message: "请填写以 https:// 开头的完整网址（如 https://example.com）。" };
+      }
+      return { valid: true, isEmpty: false, normalized: parsed.toString(), message: "格式正确，点击保存后将在手机连线时自动同步。" };
+    } catch (e) {
+      return { valid: false, isEmpty: false, normalized: "", message: "网址格式不完整，请填写以 https:// 开头的完整网址。" };
+    }
+  }
+
+  function syncRemoteWebUrlGate(showDirtyFeedback) {
+    var input = $("remoteWebUrlInput");
+    var hint = $("remoteWebUrlHint");
+    var btn = $("saveRemoteWebUrlBtn");
+    if (!input) return { valid: true, isEmpty: true, normalized: "", message: "" };
+    var check = validateRemoteWebUrlInput(input.value);
+    if (btn) {
+      var shouldDisable = !check.valid || Boolean(state.savingRemoteUrl);
+      btn.disabled = shouldDisable;
+      btn.setAttribute("aria-disabled", shouldDisable ? "true" : "false");
+    }
+    input.classList.toggle("invalid", !check.valid);
+    if (hint && (showDirtyFeedback || !check.valid)) {
+      if (!check.valid) {
+        hint.setAttribute("data-dirty", "1");
+        hint.className = "pair-url-hint error";
+        hint.textContent = check.message;
+      } else if (check.isEmpty) {
+        hint.removeAttribute("data-dirty");
+        hint.className = "pair-url-hint";
+        var savedUrl = state.mobilePass && state.mobilePass.remoteWebUrl ? state.mobilePass.remoteWebUrl : "";
+        hint.textContent = savedUrl
+          ? "当前已清空输入，点击保存将清除已存远程网址。"
+          : "留空保存可清除已存地址。";
+      } else {
+        hint.setAttribute("data-dirty", "1");
+        hint.className = "pair-url-hint ok";
+        hint.textContent = check.message;
+      }
+    }
+    return check;
+  }
+
+  function syncMobileActionControls() {
+    var mobile = getMobileUiState();
+    var offlineHint = "手机连上同一 Wi-Fi 后自动亮起";
+    var pairSub = $("pairMobileSub");
+    if (pairSub) {
+      pairSub.textContent = mobile.online
+        ? (mobile.deviceName ? ("当前在线：" + mobile.deviceName + " · 可直接远程操控") : "手机已在线就绪，可直接发起操控")
+        : offlineHint;
+    }
+    var modalBtns = document.querySelectorAll("#pairMobileControls [data-mobile-action]");
+    for (var i = 0; i < modalBtns.length; i += 1) {
+      modalBtns[i].disabled = !mobile.online;
+      modalBtns[i].setAttribute("aria-disabled", mobile.online ? "false" : "true");
+      modalBtns[i].title = mobile.online ? "" : offlineHint;
+    }
+    var starterCard = $("starterMobileCard");
+    var starterStatus = $("starterMobileStatus");
+    if (starterCard) {
+      starterCard.disabled = !mobile.online;
+      starterCard.setAttribute("aria-disabled", mobile.online ? "false" : "true");
+      starterCard.title = mobile.online ? "" : offlineHint;
+    }
+    if (starterStatus) {
+      starterStatus.textContent = mobile.online ? "手机已在线 · 点击立刻下令" : offlineHint;
+    }
+  }
+
+  function renderMobilePassCard() {
+    var codeEl = $("pairCodeVal");
+    var metaEl = $("pairPassMeta");
+    var urlInput = $("remoteWebUrlInput");
+    var urlHint = $("remoteWebUrlHint");
+    var pass = state.mobilePass;
+    var mobile = getMobileUiState();
+    var rawCode = mobile.precomputedPairCode;
+    if (codeEl) {
+      if (!rawCode) {
+        codeEl.textContent = state.mobilePassLoading ? "加载中" : "------";
+      } else {
+        codeEl.textContent = rawCode.length === 6 ? (rawCode.slice(0, 3) + " " + rawCode.slice(3)) : rawCode;
+      }
+    }
+    if (metaEl) {
+      if (!pass && !rawCode) {
+        metaEl.textContent = "连接码已自动准备，打开弹窗即自动读取。";
+      } else {
+        var parts = [];
+        if (mobile.hostName) parts.push("本机名称：" + mobile.hostName);
+        if (state.advancedPorts && mobile.lanUrl) parts.push("局域网入口：" + mobile.lanUrl);
+        parts.push("已提前算好，临近过期会自动续期");
+        metaEl.textContent = parts.join(" · ");
+      }
+    }
+    if (pass && urlInput && document.activeElement !== urlInput) {
+      urlInput.value = pass.remoteWebUrl || "";
+    }
+    if (pass && urlHint && !urlHint.getAttribute("data-dirty")) {
+      urlHint.className = "pair-url-hint" + (pass.remoteWebUrl ? " ok" : "");
+      urlHint.textContent = pass.remoteWebUrl
+        ? "已保存远程网页地址，手机连上电脑后会自动同步过去。"
+        : "留空保存可清除已存地址。";
+    }
+    syncRemoteWebUrlGate(false);
+    syncMobileActionControls();
+  }
+
+  function refreshMobilePass(forceRefresh) {
+    state.mobilePassLoading = true;
+    var url = API + "/mobile/precomputed-pass" + (forceRefresh ? "?refresh=1" : "");
+    return fetchJson(url).then(function (res) {
+      state.mobilePassLoading = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.mobilePass = res.data;
+        if (forceRefresh) showToast("已更换新的 6 位连接码");
+      }
+      renderMobilePassCard();
+      renderCockpitStream();
+    });
+  }
+
+  function refreshMobileStatus() {
+    return fetchJson(API + "/mobile/status").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.mobileStatus = res.data;
+        if (!state.mobilePass && res.data.precomputedPairCode) {
+          state.mobilePass = {
+            ok: true,
+            precomputedPairCode: res.data.precomputedPairCode,
+            precomputedExpiresAt: res.data.precomputedExpiresAt || "",
+            hostName: res.data.hostName || "",
+            lanUrl: res.data.lanUrl || "",
+            remoteWebUrl: res.data.remoteWebUrl || ""
+          };
+        }
+        renderMobilePassCard();
+        renderCockpitStream();
+      }
+    });
+  }
+
+  function copyPrecomputedPairCode() {
+    var code = getMobileUiState().precomputedPairCode;
+    if (!code) {
+      showToast("连接码正在加载，请稍候");
+      return;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(code).then(function () {
+        showToast("已复制连接码 " + code);
+      }).catch(function () {
+        fallbackCopyText(code);
+      });
+    } else {
+      fallbackCopyText(code);
+    }
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var copied = document.execCommand && document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(copied ? ("已复制连接码 " + text) : ("连接码：" + text));
+    } catch (e) {
+      showToast("连接码：" + text);
+    }
+  }
+
+  function triggerMobileAction(action) {
+    var mobile = getMobileUiState();
+    if (!mobile.online) {
+      showToast("手机尚未在线，手机连上同一 Wi-Fi 后自动亮起");
+      return;
+    }
+    if ($("pairModal") && $("pairModal").classList.contains("open")) {
+      closeModal("pairModal");
+    }
+    if (action === "snapshot") {
+      sendPrompt("请截取一张手机当前后台副屏画面发给我看");
+    } else if (action === "search") {
+      sendPrompt("请让手机在后台帮我查一下指定应用里的最新信息并汇总回来");
+    } else if (action === "push") {
+      sendPrompt("请把当前工作区最近生成的成果文件推送到在线手机");
+    }
+  }
+
+  function saveRemoteWebUrl() {
+    var input = $("remoteWebUrlInput");
+    var hint = $("remoteWebUrlHint");
+    var btn = $("saveRemoteWebUrlBtn");
+    if (!input || state.savingRemoteUrl) return;
+    var check = syncRemoteWebUrlGate(true);
+    if (!check.valid) {
+      showToast(check.message);
+      return;
+    }
+    var val = check.normalized;
+    state.savingRemoteUrl = true;
+    if (btn) btn.disabled = true;
+    if (hint) {
+      hint.setAttribute("data-dirty", "1");
+      hint.className = "pair-url-hint";
+      hint.textContent = "正在校验并保存…";
+    }
+    fetchJson(API + "/mobile/remote-web-url", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ remoteWebUrl: val })
+    }).then(function (res) {
+      state.savingRemoteUrl = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.mobilePass = res.data;
+        if (hint) {
+          hint.removeAttribute("data-dirty");
+          hint.className = "pair-url-hint ok";
+          hint.textContent = res.data.remoteWebUrl
+            ? "已保存远程网页地址，手机连上电脑后会自动同步过去。"
+            : "已清除远程网页地址。";
+        }
+        renderMobilePassCard();
+        showToast(res.data.remoteWebUrl ? "远程网页地址已保存" : "远程网页地址已清除");
+      } else {
+        var errMsg = (res.data && res.data.error) || "保存失败，请检查地址是否以 https:// 开头。";
+        if (hint) {
+          hint.className = "pair-url-hint error";
+          hint.textContent = errMsg;
+        }
+        syncRemoteWebUrlGate(false);
+        showToast(errMsg);
+      }
+    });
+  }
+
+  /* ===== Magnetic Snap-In Deck & 4-Element Transparent Task Glass ===== */
+  var DECK_META = {
+    glass: { title: "任务进度", desc: "实时查看当前任务阶段进度、并行状态与产出" },
+    mobile: { title: "连接手机", desc: "局域网直连手机后台执行与屏幕回传" },
+    memory: { title: "我的记忆", desc: "跨端搜索、沉淀与确认个人记忆" },
+    preview: { title: "预览", desc: "网页原型、图集与表格同源预览与验收" },
+    undo: { title: "撤销修改", desc: "未提交改动自动备份与一键版本撤回" },
+    fleet: { title: "任务协作图", desc: "多助手并行进度与实时协作记录" }
+  };
+
+  var TRIGGER_LABEL = { agent: "当前需要", auto: "自动显示", human: "手动打开" };
+  var LANE_STATUS_LABEL = { running: "进行中", done: "已完成", waiting: "等你拍板", stalled: "已停顿" };
+  var ART_KIND_LABEL = { file: "文件", test: "测试", preview: "预览" };
+
+  function hasAssembledModule(id) {
+    var list = (state.surface && Array.isArray(state.surface.assembled)) ? state.surface.assembled : [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].id === id) return true;
+    }
+    return false;
+  }
+
+  function isTaskGlassActive(tg) {
+    if (!tg || typeof tg !== "object") return false;
+    if (tg.attentionState && tg.attentionState !== "idle") return true;
+    if (tg.goal) return true;
+    if (Array.isArray(tg.steps) && tg.steps.length > 0) return true;
+    if (Array.isArray(tg.lanes) && tg.lanes.length > 0) return true;
+    if (Array.isArray(tg.artifacts) && tg.artifacts.length > 0) return true;
+    return false;
+  }
+
+  function formatAgoSeconds(isoStr) {
+    if (!isoStr) return { sec: null, text: "等待首个动作" };
+    var t = Date.parse(isoStr);
+    if (!isFinite(t)) return { sec: null, text: "刚刚" };
+    var sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (sec < 60) return { sec: sec, text: sec + " 秒前" };
+    var min = Math.floor(sec / 60);
+    if (min < 60) return { sec: sec, text: min + " 分 " + (sec % 60) + " 秒前" };
+    return { sec: sec, text: Math.floor(min / 60) + " 小时前" };
+  }
+
+  function setDeckOpen(open) {
+    state.deckOpen = Boolean(open);
+    var pop = $("deckPopover");
+    var btn = $("topDeckBtn");
+    if (pop) pop.classList.toggle("open", state.deckOpen);
+    if (btn) {
+      btn.classList.toggle("active", state.deckOpen);
+      btn.setAttribute("aria-expanded", state.deckOpen ? "true" : "false");
+    }
+    if (state.deckOpen) renderDeckPopover();
+  }
+
+  function applySurfaceSnapshot(snap, fromSse) {
+    if (!snap || typeof snap !== "object") return;
+    state.surface = snap;
+    renderDeckBadge();
+    if (state.deckOpen) renderDeckPopover();
+    renderMagneticDeck();
+    renderCockpitStream();
+    if (fromSse && state.mode === "onboarding") {
+      var hasAsm = Array.isArray(snap.assembled) && snap.assembled.length > 0;
+      if (hasAsm || isTaskGlassActive(snap.taskGlass)) {
+        setMode("cockpit");
+        if (!isNarrowViewport()) setSidebarOpen(true);
+      }
+    }
+  }
+
+  function refreshSurfaceState() {
+    return fetchJson("/api/exoskeleton/surface/state").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        applySurfaceSnapshot(res.data, false);
+      }
+      return res;
+    });
+  }
+
+  function assembleSurface(payload, toastText) {
+    if (state.surfaceBusy) return;
+    state.surfaceBusy = true;
+    fetchJson("/api/exoskeleton/surface/assemble", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload || {})
+    }).then(function (res) {
+      state.surfaceBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        applySurfaceSnapshot(res.data, true);
+        if (toastText) showToast(toastText);
+      } else {
+        showToast((res.data && res.data.error) || "更新面板状态失败");
+      }
+    });
+  }
+
+  function pinSurfaceModule(moduleId, pinned) {
+    if (state.surfaceBusy || !moduleId) return;
+    state.surfaceBusy = true;
+    fetchJson("/api/exoskeleton/surface/pin", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ moduleId: moduleId, pinned: Boolean(pinned) })
+    }).then(function (res) {
+      state.surfaceBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        applySurfaceSnapshot(res.data, false);
+        showToast(pinned ? "已固定到桌面，刷新后保留" : "已取消固定");
+      } else {
+        showToast((res.data && res.data.error) || "设置固定状态失败");
+      }
+    });
+  }
+
+  function renderDeckBadge() {
+    var badge = $("deckBadge");
+    if (!badge) return;
+    var count = (state.surface && Array.isArray(state.surface.assembled)) ? state.surface.assembled.length : 0;
+    badge.textContent = String(count);
+  }
+
+  function renderDeckPopover() {
+    var pop = $("deckPopover");
+    if (!pop) return;
+    var catalog = (state.surface && Array.isArray(state.surface.catalog)) ? state.surface.catalog : [];
+    if (!catalog.length) {
+      var keys = Object.keys(DECK_META);
+      catalog = keys.map(function (k) {
+        return { id: k, title: DECK_META[k].title, summary: DECK_META[k].desc, available: true, lockedReason: "", assembled: false, pinned: false };
+      });
+    }
+    var assembledRows = [];
+    var availRows = [];
+    for (var i = 0; i < catalog.length; i += 1) {
+      var item = catalog[i];
+      if (item.assembled) assembledRows.push(item);
+      else availRows.push(item);
+    }
+
+    var html = '<div class="deck-pop-head">' +
+      '<div><div class="deck-pop-title">功能面板</div><div class="deck-pop-sub">需要时自动显示，也可以手动固定或收起</div></div>' +
+      '<button type="button" class="icon-btn" id="closeDeckPopBtn" title="收起功能面板">' + SVG.close + '</button>' +
+    '</div>';
+
+    html += '<div><div class="deck-sec-label">当前显示（' + assembledRows.length + '）</div><div class="deck-list">';
+    if (assembledRows.length === 0) {
+      html += '<div class="deck-row available"><div class="deck-row-main"><div class="deck-row-name">当前未展开面板</div><div class="deck-row-desc">需要时自动显示，也可以手动固定或收起</div></div></div>';
+    } else {
+      for (var a = 0; a < assembledRows.length; a += 1) {
+        var am = assembledRows[a];
+        html += '<div class="deck-row assembled">' +
+          '<div class="deck-row-main">' +
+            '<div class="deck-row-name">' + escapeHtml(am.title) + '</div>' +
+            '<div class="deck-row-desc">' + escapeHtml(am.lockedReason || am.summary) + '</div>' +
+          '</div>' +
+          '<div class="deck-row-btns">' +
+            '<button type="button" class="deck-chip-btn' + (am.pinned ? ' active' : '') + '" data-deck-pin="' + escapeHtml(am.id) + '" data-pinned="' + (am.pinned ? '1' : '0') + '">' + (am.pinned ? '已固定' : '固定') + '</button>' +
+            '<button type="button" class="deck-chip-btn" data-deck-toggle="dismiss" data-module-id="' + escapeHtml(am.id) + '">收起</button>' +
+          '</div>' +
+        '</div>';
+      }
+    }
+    html += '</div></div>';
+
+    html += '<div><div class="deck-sec-label">可按需显示</div><div class="deck-list">';
+    if (availRows.length === 0) {
+      html += '<div class="deck-row"><div class="deck-row-main"><div class="deck-row-desc">全部 6 项功能均已显示</div></div></div>';
+    } else {
+      for (var v = 0; v < availRows.length; v += 1) {
+        var vm = availRows[v];
+        var locked = vm.available === false;
+        html += '<div class="deck-row ' + (locked ? 'locked' : 'available') + '">' +
+          '<div class="deck-row-main">' +
+            '<div class="deck-row-name">' + escapeHtml(vm.title) + '</div>' +
+            '<div class="deck-row-desc">' + escapeHtml(locked && vm.lockedReason ? vm.lockedReason : vm.summary) + '</div>' +
+          '</div>' +
+          '<div class="deck-row-btns">' +
+            '<button type="button" class="deck-chip-btn" data-deck-toggle="assemble" data-module-id="' + escapeHtml(vm.id) + '">' + (locked ? '查看' : '显示') + '</button>' +
+          '</div>' +
+        '</div>';
+      }
+    }
+    html += '</div></div>';
+    pop.innerHTML = html;
+  }
+
+  function buildMagControlsHtml(modId, pinned, trigger) {
+    var trigTxt = TRIGGER_LABEL[trigger] || "";
+    return '<div class="mag-card-controls">' +
+      (trigTxt ? '<span class="mag-trigger-tag">' + escapeHtml(trigTxt) + '</span>' : '') +
+      '<button type="button" class="mag-ctrl-btn' + (pinned ? ' pinned' : '') + '" data-mag-pin="' + escapeHtml(modId) + '" data-pinned="' + (pinned ? '1' : '0') + '" title="' + (pinned ? '取消固定' : '固定在桌面') + '">' + (pinned ? '已固定' : '固定') + '</button>' +
+      '<button type="button" class="mag-ctrl-btn" data-mag-dismiss="' + escapeHtml(modId) + '" title="收起此卡">收起</button>' +
+    '</div>';
+  }
+
+  function buildTaskGlassCardHtml(tg, asmEntry, snapCls) {
+    var ago = formatAgoSeconds(tg.lastActionAt);
+    var liveStalled = (tg.attentionState === "stalled") || (tg.attentionState === "hands_off" && ago.sec !== null && ago.sec > 60);
+    var effState = liveStalled ? "stalled" : (tg.attentionState || "idle");
+    var effText = liveStalled ? "已停顿，可能在等待响应" : (tg.attentionText || "当前空闲待命");
+    var dotCls = effState === "hands_off" ? "status-dot pulse"
+      : (effState === "need_human" || effState === "stalled" ? "status-dot amber" : (effState === "done" ? "status-dot" : "status-dot muted"));
+    var cardExtra = effState === "stalled" ? " is-stalled" : (effState === "need_human" ? " is-need-human" : "");
+    var pulseTxt = tg.lastActionSummary
+      ? (ago.text + " · " + tg.lastActionSummary)
+      : (ago.sec !== null ? ago.text : "等待首个真实动作");
+
+    var stepsHtml = "";
+    var steps = Array.isArray(tg.steps) ? tg.steps : [];
+    if (steps.length > 0) {
+      stepsHtml = '<div><div class="glass-section-kicker">阶段进度</div><div class="glass-steps">' +
+        steps.map(function (st) {
+          var sCls = st.status === "done" ? "done" : (st.status === "in_progress" ? "in_progress" : "pending");
+          var mark = st.status === "done" ? SVG.check : "";
+          var metaParts = [];
+          if (st.detail) metaParts.push(st.detail);
+          if (typeof st.elapsedSec === "number") metaParts.push(st.elapsedSec + "s");
+          return '<div class="glass-step ' + sCls + '">' +
+            '<span class="glass-step-left"><span class="glass-step-mark">' + mark + '</span><span>' + escapeHtml(st.title) + '</span></span>' +
+            (metaParts.length ? '<span class="glass-step-meta">' + escapeHtml(metaParts.join(" · ")) + '</span>' : '') +
+          '</div>';
+        }).join("") +
+      '</div></div>';
+    }
+
+    var lanesHtml = "";
+    var lanes = Array.isArray(tg.lanes) ? tg.lanes : [];
+    if (lanes.length > 0) {
+      lanesHtml = '<div><div class="glass-section-kicker">并行分路（' + lanes.length + '）</div><div class="glass-lanes">' +
+        lanes.map(function (ln) {
+          var lAgo = formatAgoSeconds(ln.lastActionAt);
+          var lStall = ln.status === "stalled" || (ln.status === "running" && lAgo.sec !== null && lAgo.sec > 60);
+          var lCls = lStall ? "stalled" : (ln.status || "running");
+          var lLbl = LANE_STATUS_LABEL[lCls] || lCls;
+          return '<div class="glass-lane ' + escapeHtml(lCls) + '">' +
+            '<div class="glass-lane-left">' +
+              '<span class="glass-lane-tag">' + escapeHtml(lLbl) + '</span>' +
+              '<span class="glass-lane-name">' + escapeHtml(ln.name) + '</span>' +
+              '<span class="glass-lane-step">' + escapeHtml(ln.step || "") + '</span>' +
+            '</div>' +
+            '<span class="glass-step-meta" data-glass-ago="' + escapeHtml(ln.lastActionAt || "") + '" data-glass-summary="">' + escapeHtml(lAgo.text) + '</span>' +
+          '</div>';
+        }).join("") +
+      '</div></div>';
+    }
+
+    var artsHtml = "";
+    var arts = Array.isArray(tg.artifacts) ? tg.artifacts : [];
+    if (arts.length > 0) {
+      artsHtml = '<div><div class="glass-section-kicker">真实产出与痕迹</div><div class="glass-artifacts">' +
+        arts.map(function (ar) {
+          var kLbl = ART_KIND_LABEL[ar.kind] || "产物";
+          return '<span class="glass-artifact" title="' + escapeHtml(ar.path || ar.detail || ar.label) + '">' +
+            '<span class="glass-art-kind">' + escapeHtml(kLbl) + '</span>' +
+            '<span>' + escapeHtml(ar.label) + '</span>' +
+            (ar.detail ? '<span class="glass-art-detail">' + escapeHtml(ar.detail) + '</span>' : '') +
+          '</span>';
+        }).join("") +
+      '</div></div>';
+    }
+
+    return '<section class="mag-card glass-card' + cardExtra + snapCls + '" data-mag-module="glass" data-glass-state="' + escapeHtml(effState) + '">' +
+      '<div class="mag-card-head">' +
+        '<span class="glass-flag ' + escapeHtml(effState) + '" data-glass-flag="true"><span class="' + dotCls + '"></span><span data-glass-flag-text="true">' + escapeHtml(effText) + '</span></span>' +
+        buildMagControlsHtml("glass", Boolean(asmEntry && asmEntry.pinned), asmEntry ? asmEntry.trigger : "agent") +
+      '</div>' +
+      '<div class="glass-header-row">' +
+        '<div class="glass-goal">' + escapeHtml(tg.goal || (asmEntry && asmEntry.reason) || "任务进度") + '</div>' +
+        '<div class="glass-pulse' + (liveStalled ? ' stalled' : '') + '" data-glass-ago="' + escapeHtml(tg.lastActionAt || "") + '" data-glass-summary="' + escapeHtml(tg.lastActionSummary || "") + '" data-glass-raw-state="' + escapeHtml(tg.attentionState || "idle") + '">' + escapeHtml(pulseTxt) + '</div>' +
+      '</div>' +
+      stepsHtml +
+      lanesHtml +
+      artsHtml +
+    '</section>';
+  }
+
+  function buildModuleSnapCardHtml(entry, snapCls) {
+    var id = entry.id;
+    var pinned = Boolean(entry.pinned);
+    var ctrl = buildMagControlsHtml(id, pinned, entry.trigger);
+
+    if (id === "undo") {
+      var u = getUndoAvailability();
+      var disabledAttr = u.canRevert && !state.reverting ? "" : ' disabled aria-disabled="true"';
+      var revertMode = u.undoKind === "worktree_dirty" ? "worktree_dirty" : "";
+      var revHash = u.latest ? u.latest.hash : "";
+      return '<section class="mag-card' + snapCls + '" data-mag-module="undo">' +
+        '<div class="mag-card-head"><span class="mag-card-title">' + SVG.file + '<span>撤销修改</span></span>' + ctrl + '</div>' +
+        '<div class="mag-card-body">' + escapeHtml(u.descText) + '</div>' +
+        '<div class="mag-card-foot">' +
+          '<span class="deliverable-status-pill">' + escapeHtml(u.statusText) + '</span>' +
+          '<button type="button" class="btn-secondary" data-revert-hash="' + escapeHtml(revHash) + '" data-revert-mode="' + escapeHtml(revertMode) + '"' + disabledAttr + '>' + escapeHtml(state.reverting ? "正在撤回…" : u.buttonLabel) + '</button>' +
+        '</div>' +
+      '</section>';
+    }
+
+    if (id === "mobile") {
+      var m = getMobileUiState();
+      var pass = state.mobilePass || {};
+      var code = String(pass.precomputedPairCode || "").trim();
+      var dis = m.online ? "" : ' disabled aria-disabled="true" title="手机连同一 Wi-Fi 自动亮起"';
+      return '<section class="mag-card' + snapCls + '" data-mag-module="mobile">' +
+        '<div class="mag-card-head"><span class="mag-card-title">' + SVG.phone + '<span>连接手机</span></span>' + ctrl + '</div>' +
+        '<div class="mag-card-body">' + escapeHtml(m.online ? ((m.deviceName || "已配对手机") + "在线就绪，可直接查看屏幕或后台执行。") : "手机连同一 Wi-Fi 自动亮起。6 位直连码：" + (code || "准备中")) + '</div>' +
+        '<div class="mag-card-foot">' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="btn-mini" data-mobile-action="snapshot"' + dis + '>查看屏幕</button>' +
+            '<button type="button" class="btn-mini" data-mobile-action="search"' + dis + '>后台执行</button>' +
+            (code ? '<button type="button" class="btn-mini" data-copy-pair-code="1">复制 ' + escapeHtml(code) + '</button>' : '') +
+          '</div>' +
+          '<button type="button" class="btn-mini" data-open-pair="1">配对管理</button>' +
+        '</div>' +
+      '</section>';
+    }
+
+    if (id === "memory") {
+      var activeMem = state.memories.filter(function (x) { return x && !x.stale; }).length;
+      var propCnt = Array.isArray(state.pendingProposals) ? state.pendingProposals.length : 0;
+      return '<section class="mag-card' + snapCls + '" data-mag-module="memory">' +
+        '<div class="mag-card-head"><span class="mag-card-title">' + SVG.bookmark + '<span>我的记忆</span></span>' + ctrl + '</div>' +
+        '<div class="mag-card-body">现行生效记忆 ' + activeMem + ' 篇' + (propCnt > 0 ? ('，其中 ' + propCnt + ' 条待你拍板确认。') : '，所有已接入客户端共享同一份长期认知。') + '</div>' +
+        '<div class="mag-card-foot">' +
+          '<span class="deliverable-status-pill">' + (propCnt > 0 ? (propCnt + ' 条待确认') : '三轨已同步') + '</span>' +
+          '<button type="button" class="btn-secondary" data-open-cabinet="all">打开记忆柜</button>' +
+        '</div>' +
+      '</section>';
+    }
+
+    if (id === "preview") {
+      var pvs = (state.wbState && state.wbState.previews && Array.isArray(state.wbState.previews.versions)) ? state.wbState.previews.versions : [];
+      var latestPv = pvs.length ? pvs[pvs.length - 1] : null;
+      return '<section class="mag-card' + snapCls + '" data-mag-module="preview">' +
+        '<div class="mag-card-head"><span class="mag-card-title">' + SVG.grid + '<span>预览</span></span>' + ctrl + '</div>' +
+        '<div class="mag-card-body">' + (latestPv ? ('最新成品：' + escapeHtml(latestPv.label || latestPv.filePath || "预览页") + '（共 ' + pvs.length + ' 项）') : '当前暂无已登记成品，生成网页原型、图集或表格后将自动同步到这里。') + '</div>' +
+        '<div class="mag-card-foot">' +
+          '<span class="deliverable-status-pill">' + pvs.length + ' 项成品</span>' +
+          '<button type="button" class="btn-secondary" data-action="open-preview">打开预览画板</button>' +
+        '</div>' +
+      '</section>';
+    }
+
+    if (id === "fleet") {
+      var shells = (state.capabilities && Array.isArray(state.capabilities.connectedShells)) ? state.capabilities.connectedShells : [];
+      var activeN = (state.vitals && typeof state.vitals.activeTasksCount === "number") ? state.vitals.activeTasksCount : 0;
+      var names = shells.map(friendlyShellName).join(" · ") || "独立中枢待命";
+      return '<section class="mag-card' + snapCls + '" data-mag-module="fleet">' +
+        '<div class="mag-card-head"><span class="mag-card-title">' + SVG.terminal + '<span>任务协作图</span></span>' + ctrl + '</div>' +
+        '<div class="mag-card-body">在线入口：' + escapeHtml(names) + '；当前活跃任务 ' + activeN + ' 项。</div>' +
+        '<div class="mag-card-foot">' +
+          '<span class="deliverable-status-pill">' + shells.length + ' 个客户端在线</span>' +
+          '<button type="button" class="btn-secondary" data-action="open-monitor">查看运行状态</button>' +
+        '</div>' +
+      '</section>';
+    }
+
+    return "";
+  }
+
+  function renderMagneticDeck() {
+    var root = $("magneticDeck");
+    if (!root) return;
+    var snap = state.surface;
+    if (!snap) { root.innerHTML = ""; return; }
+    var assembled = Array.isArray(snap.assembled) ? snap.assembled : [];
+    var tg = snap.taskGlass || {};
+    var glassEntry = null;
+    var subEntries = [];
+    for (var i = 0; i < assembled.length; i += 1) {
+      if (assembled[i].id === "glass") glassEntry = assembled[i];
+      else subEntries.push(assembled[i]);
+    }
+
+    var showGlass = Boolean(glassEntry || isTaskGlassActive(tg));
+    if (!showGlass && subEntries.length === 0) {
+      root.innerHTML = "";
+      state.seenAssembledIds = {};
+      return;
+    }
+
+    var nextSeen = {};
+    var parts = [];
+    if (showGlass) {
+      var gSnap = state.seenAssembledIds.glass ? "" : " snap-in";
+      nextSeen.glass = true;
+      parts.push(buildTaskGlassCardHtml(tg, glassEntry, gSnap));
+    }
+    if (subEntries.length > 0) {
+      var cards = [];
+      for (var k = 0; k < subEntries.length; k += 1) {
+        var entry = subEntries[k];
+        var cls = state.seenAssembledIds[entry.id] ? "" : " snap-in";
+        nextSeen[entry.id] = true;
+        var cardHtml = buildModuleSnapCardHtml(entry, cls);
+        if (cardHtml) cards.push(cardHtml);
+      }
+      if (cards.length > 0) parts.push('<div class="mag-grid">' + cards.join("") + '</div>');
+    }
+    state.seenAssembledIds = nextSeen;
+    root.innerHTML = parts.join("");
+  }
+
+  function tickGlassPulses() {
+    var nodes = document.querySelectorAll("[data-glass-ago]");
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      var iso = el.getAttribute("data-glass-ago") || "";
+      if (!iso) continue;
+      var summary = el.getAttribute("data-glass-summary") || "";
+      var ago = formatAgoSeconds(iso);
+      el.textContent = summary ? (ago.text + " · " + summary) : ago.text;
+      var rawState = el.getAttribute("data-glass-raw-state") || "";
+      if (rawState === "hands_off" && ago.sec !== null && ago.sec > 60) {
+        el.classList.add("stalled");
+        var card = el.closest(".glass-card");
+        if (card && card.getAttribute("data-glass-state") !== "stalled") {
+          card.setAttribute("data-glass-state", "stalled");
+          card.classList.add("is-stalled");
+          var flag = card.querySelector("[data-glass-flag]");
+          var flagTxt = card.querySelector("[data-glass-flag-text]");
+          if (flag) flag.className = "glass-flag stalled";
+          if (flagTxt) flagTxt.textContent = "已停顿，可能在等待响应";
+        }
+      }
+    }
   }
 
   /* ===== Center Stream, Live Bar & Undo Deliverable Card ===== */
@@ -462,8 +1226,6 @@ export function renderCockpitScript(bootConfig = {}) {
     var activeCount = (state.vitals && typeof state.vitals.activeTasksCount === "number") ? state.vitals.activeTasksCount : 0;
     var isRunning = activeCount > 0 || state.localRunning;
     var bar = $("liveBar");
-    var topStop = $("topStopBtn");
-    if (topStop) topStop.classList.toggle("visible", state.mode === "cockpit" && isRunning);
     if (!bar) return;
     bar.classList.toggle("visible", isRunning);
     if (!isRunning) return;
@@ -473,29 +1235,55 @@ export function renderCockpitScript(bootConfig = {}) {
         titleEl.innerHTML = "正在协同处理 " + activeCount + " 项任务" +
           (state.localTaskSummary ? ' <span class="live-bar-sub">· ' + escapeHtml(state.localTaskSummary) + '</span>' : '');
       } else {
-        titleEl.innerHTML = "正在处理你的请求" +
+        titleEl.innerHTML = "正在转发指令至已连接宿主" +
           (state.localTaskSummary ? ' <span class="live-bar-sub">· ' + escapeHtml(state.localTaskSummary) + '</span>' : '');
       }
     }
   }
 
+  function buildHostStatusBannerHtml() {
+    var host = getDispatchableHost();
+    if (host) return "";
+    return '<div class="deliverable-card" id="monitorModeBanner">' +
+      '<div class="deliverable-top">' +
+        '<div class="deliverable-title">' + SVG.check + '<span>外骨骼监控与记忆台</span></div>' +
+        '<span class="deliverable-status-pill">只读协同中</span>' +
+      '</div>' +
+      '<div class="deliverable-desc">当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销。</div>' +
+      '<div class="deliverable-actions">' +
+        '<button type="button" class="btn-secondary" data-action="open-monitor">实时监控</button>' +
+        '<button type="button" class="btn-secondary" data-open-cabinet="all">记忆柜</button>' +
+        '<button type="button" class="btn-secondary" data-action="open-preview">成品预览</button>' +
+      '</div>' +
+    '</div>';
+  }
+
   function renderCockpitStream() {
+    renderMagneticDeck();
     var container = $("streamMessages");
     if (!container) return;
     var topic = getActiveTopic();
-    var undoCardHtml = buildLatestUndoCardHtml();
+    var hostBannerHtml = buildHostStatusBannerHtml();
+    var undoCardHtml = hasAssembledModule("undo") ? "" : buildLatestUndoCardHtml();
+    var mobileCardHtml = hasAssembledModule("mobile") ? "" : buildMobileDeckCardHtml();
 
     if (!topic || !topic.messages || topic.messages.length === 0) {
+      var host = getDispatchableHost();
       container.innerHTML =
+        (hostBannerHtml || "") +
         (undoCardHtml || "") +
-        '<div class="stream-empty">' +
-          '<div class="stream-empty-title">准备就绪，直接说你想办的事</div>' +
-          '<div class="stream-empty-sub">支持直接输入、拖放文件或按 Ctrl+V 粘贴截图；完成后结果会直接送到这里，随时可预览或一键撤回改动。</div>' +
-        '</div>';
+        (mobileCardHtml || "") +
+        (host
+          ? '<div class="stream-empty">' +
+              '<div class="stream-empty-title">已连上 ' + escapeHtml(host.hostName || host.hostId) + '，直接说你想办的事</div>' +
+              '<div class="stream-empty-sub">发送后将直接转发至本地宿主执行，完成后结果与改动快照会同步呈现在这里。</div>' +
+            '</div>'
+          : "");
       return;
     }
 
     var parts = [];
+    if (hostBannerHtml) parts.push(hostBannerHtml);
     for (var i = 0; i < topic.messages.length; i += 1) {
       var msg = topic.messages[i];
       if (msg.role === "user") {
@@ -512,80 +1300,203 @@ export function renderCockpitScript(bootConfig = {}) {
           '</div></div>'
         );
       } else {
-        var refs = Array.isArray(msg.memoryRefs) ? msg.memoryRefs : [];
-        var activeRefs = refs.filter(function (r) {
-          var live = findMemoryById(r.id);
-          return live ? !live.stale : !r.stale;
-        });
-        var refHtml = "";
-        if (refs.length > 0) {
-          var boxOpen = msg.refsOpen ? " open" : "";
-          refHtml =
-            '<div class="ai-foot">' +
-              '<button type="button" class="mem-footprint" data-toggle-refs="' + escapeHtml(msg.id) + '">' +
-                SVG.bookmark +
-                '<span>参考了 ' + activeRefs.length + ' 条记忆</span>' +
-                SVG.chevDown +
-              '</button>' +
-            '</div>' +
-            '<div class="mem-inline-box' + boxOpen + '" id="refs_' + escapeHtml(msg.id) + '">' +
-              '<div class="mem-inline-head">' +
-                '<span>本次回答引用了以下外置记忆，不准可当场标为过时</span>' +
-                '<button type="button" class="inline-action" data-open-cabinet="all">打开记忆柜</button>' +
-              '</div>' +
-              refs.map(function (r) {
-                var live = findMemoryById(r.id);
-                var isStale = live ? Boolean(live.stale) : Boolean(r.stale);
-                return '<div class="mem-inline-item' + (isStale ? ' obsolete' : '') + '">' +
-                  '<div class="mem-inline-text">' + escapeHtml(r.text || r.title) +
-                    '<span class="mem-tag-pill">' + escapeHtml(r.label || "记忆") + '</span>' +
-                  '</div>' +
-                  '<button type="button" class="btn-mini" data-mark-stale="' + escapeHtml(r.id) + '"' + (isStale ? ' disabled' : '') + '>' +
-                    (isStale ? '已过时' : '标过时') +
-                  '</button>' +
-                '</div>';
-              }).join("") +
-            '</div>';
-        }
         parts.push(
           '<div class="ai-block">' +
             '<div class="ai-prose">' + escapeHtml(msg.text) + '</div>' +
-            refHtml +
           '</div>'
         );
       }
     }
 
     if (undoCardHtml) parts.push(undoCardHtml);
+    if (mobileCardHtml) parts.push(mobileCardHtml);
     container.innerHTML = parts.join("");
   }
 
-  function buildLatestUndoCardHtml() {
-    if (!state.undo || !state.undo.isGitRepo || !Array.isArray(state.undo.commits) || state.undo.commits.length === 0) {
-      return "";
+  function isCommitRevertable(commit) {
+    if (!commit || !commit.canRevert) return false;
+    if (typeof commit.filesChanged === "number" && commit.filesChanged <= 0) return false;
+    return Boolean(commit.hash);
+  }
+
+  function getUndoAvailability() {
+    var u = state.undo;
+    if (!u) {
+      return {
+        stateKind: "loading",
+        undoKind: "none",
+        canRevert: false,
+        latest: null,
+        dirtyCount: 0,
+        dirtyFiles: [],
+        buttonLabel: "撤销改动",
+        statusText: "正在检查本地改动快照…",
+        descText: "正在读取当前工作区版本记录，确认有可撤回改动后按钮会自动亮起。"
+      };
     }
+    if (!u.isGitRepo) {
+      return {
+        stateKind: "no-git",
+        undoKind: "none",
+        canRevert: false,
+        latest: null,
+        dirtyCount: 0,
+        dirtyFiles: [],
+        buttonLabel: "撤销改动",
+        statusText: "当前目录未启用 Git",
+        descText: "当前工作区尚未启用 Git 版本留档，启用后每次文件改动都会自动留存快照，不满意可随时一键撤回。"
+      };
+    }
+    var dirtyCount = typeof u.dirtyCount === "number" && u.dirtyCount > 0 ? u.dirtyCount : 0;
+    var dirtyFiles = Array.isArray(u.dirtyFiles) ? u.dirtyFiles : [];
+    var commits = Array.isArray(u.commits) ? u.commits : [];
     var latest = null;
-    for (var i = 0; i < state.undo.commits.length; i += 1) {
-      if (state.undo.commits[i].canRevert) { latest = state.undo.commits[i]; break; }
+    for (var i = 0; i < commits.length; i += 1) {
+      if (isCommitRevertable(commits[i])) {
+        latest = commits[i];
+        break;
+      }
     }
-    if (!latest) return "";
-    var dirtyNote = state.undo.clean
-      ? "工作区干净 · 已留存改前快照"
-      : ("有 " + state.undo.dirtyCount + " 处未保存改动 · 撤回前请先保存");
-    return '<div class="deliverable-card" id="latestDeliverableCard">' +
+    if (dirtyCount > 0 && u.canUndo !== false && u.undoKind === "worktree_dirty") {
+      var previewNames = dirtyFiles.slice(0, 4).join("、") + (dirtyFiles.length > 4 ? " 等" : "");
+      return {
+        stateKind: "dirty_ready",
+        undoKind: "worktree_dirty",
+        canRevert: !state.reverting,
+        latest: latest,
+        dirtyCount: dirtyCount,
+        dirtyFiles: dirtyFiles,
+        buttonLabel: state.reverting ? "备份撤回中…" : "撤销这次未提交改动",
+        statusText: state.reverting ? "正在备份并恢复工作区…" : ("检测到 " + dirtyCount + " 处未提交改动 · 可无损一键撤回"),
+        descText: (previewNames ? ("涉及文件：" + previewNames + "。") : "") + "点击后将先自动把当前改动收进本地暂存备份（git stash），工作区瞬间回到修改前的干净状态，随时可找回。"
+      };
+    }
+    if (u.clean === false && dirtyCount > 0) {
+      return {
+        stateKind: "dirty",
+        undoKind: "none",
+        canRevert: false,
+        latest: latest,
+        dirtyCount: dirtyCount,
+        dirtyFiles: dirtyFiles,
+        buttonLabel: "撤销改动",
+        statusText: "有 " + dirtyCount + " 处未提交改动 · 尚未建立初始提交",
+        descText: "当前仓库还没有初始建档记录，暂无法自动暂存备份未提交改动。"
+      };
+    }
+    if (!latest) {
+      return {
+        stateKind: "clean-empty",
+        undoKind: "none",
+        canRevert: false,
+        latest: null,
+        dirtyCount: 0,
+        dirtyFiles: [],
+        buttonLabel: "撤销改动",
+        statusText: "工作区干净，暂无可撤回改动",
+        descText: "当前工作区没有可撤回的变更文件，有新改动留档后「撤销改动」按钮会自动亮起。"
+      };
+    }
+    return {
+      stateKind: "ready",
+      undoKind: "commit_revert",
+      canRevert: !state.reverting,
+      latest: latest,
+      dirtyCount: 0,
+      dirtyFiles: [],
+      buttonLabel: state.reverting ? "撤回中…" : "撤销改动",
+      statusText: state.reverting ? "正在安全撤回改动…" : "工作区干净 · 已留存改前快照",
+      descText: "本次涉及 " + (latest.filesChanged || 1) + " 个文件变动（记录 " + latest.shortHash + "）。不满意可随时一键无损撤回。"
+    };
+  }
+
+  function buildLatestUndoCardHtml() {
+    var avail = getUndoAvailability();
+    var latest = avail.latest;
+    var revertDisabledAttr = avail.canRevert
+      ? ""
+      : ' disabled aria-disabled="true" title="' + escapeHtml(avail.statusText) + '"';
+    var revertLabel = avail.buttonLabel || (state.reverting ? "撤回中…" : "撤销改动");
+
+    if (avail.undoKind === "worktree_dirty") {
+      return '<div class="deliverable-card" id="latestDeliverableCard" data-undo-state="dirty_ready">' +
+        '<div class="deliverable-top">' +
+          '<div class="deliverable-title">' + SVG.file + '<span>未提交工作区改动（' + avail.dirtyCount + ' 项）</span></div>' +
+          '<span class="deliverable-status-pill warn" id="undoCardStatus">' + escapeHtml(avail.statusText) + '</span>' +
+        '</div>' +
+        '<div class="deliverable-desc">' + escapeHtml(avail.descText) + '</div>' +
+        '<div class="deliverable-actions">' +
+          '<button type="button" class="btn-secondary" data-action="open-preview">右侧预览</button>' +
+          '<button type="button" class="btn-ghost-danger" id="streamRevertBtn" data-revert-mode="worktree_dirty" data-revert-hash=""' + revertDisabledAttr + '>' + escapeHtml(revertLabel) + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    if (!latest) {
+      return '<div class="deliverable-card undo-idle" id="latestDeliverableCard" data-undo-state="' + escapeHtml(avail.stateKind) + '">' +
+        '<div class="deliverable-top">' +
+          '<div class="deliverable-title">' + SVG.file + '<span>撤销修改 · 一键撤回</span></div>' +
+          '<span class="deliverable-status-pill" id="undoCardStatus">' + escapeHtml(avail.statusText) + '</span>' +
+        '</div>' +
+        '<div class="deliverable-desc">' + escapeHtml(avail.descText) + '</div>' +
+        '<div class="deliverable-actions">' +
+          '<button type="button" class="btn-secondary" data-action="open-preview">右侧预览</button>' +
+          '<button type="button" class="btn-ghost-danger" id="streamRevertBtn" data-revert-hash=""' + revertDisabledAttr + '>' + escapeHtml(revertLabel) + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    var pillCls = avail.stateKind === "ready" ? "deliverable-status-pill ok" : "deliverable-status-pill warn";
+    return '<div class="deliverable-card" id="latestDeliverableCard" data-undo-state="' + escapeHtml(avail.stateKind) + '">' +
       '<div class="deliverable-top">' +
         '<div class="deliverable-title">' + SVG.file + '<span>最近改动：' + escapeHtml(latest.title) + '</span></div>' +
-        '<span class="deliverable-meta">' + escapeHtml(formatTime(latest.at)) + ' · ' + escapeHtml(dirtyNote) + '</span>' +
+        '<span class="' + pillCls + '" id="undoCardStatus">' + escapeHtml(formatTime(latest.at)) + ' · ' + escapeHtml(avail.statusText) + '</span>' +
       '</div>' +
-      '<div class="deliverable-desc">' +
-        '本次涉及 ' + (latest.filesChanged || 1) + ' 个文件变动（记录 ' + escapeHtml(latest.shortHash) + '）。满意可直接定稿，不满意可随时一键无损撤回。' +
-      '</div>' +
+      '<div class="deliverable-desc">' + escapeHtml(avail.descText) + '</div>' +
       '<div class="deliverable-actions">' +
-        '<button type="button" class="btn-primary" data-action="approve-deliverable">满意定稿</button>' +
-        '<button type="button" class="btn-secondary" data-action="feedback-deliverable">提修改意见</button>' +
         '<button type="button" class="btn-secondary" data-action="open-preview">右侧预览</button>' +
-        '<button type="button" class="btn-ghost-danger" data-revert-hash="' + escapeHtml(latest.hash) + '">撤销改动</button>' +
+        '<button type="button" class="btn-ghost-danger" id="streamRevertBtn" data-revert-hash="' + escapeHtml(latest.hash) + '"' + revertDisabledAttr + '>' + escapeHtml(revertLabel) + '</button>' +
       '</div>' +
+    '</div>';
+  }
+
+  function buildMobileDeckCardHtml() {
+    var mobile = getMobileUiState();
+    var isOnline = mobile.online;
+    var offlineHint = "手机连上同一 Wi-Fi 后自动亮起";
+    var subText = isOnline
+      ? (mobile.deviceName ? ("当前在线设备：" + mobile.deviceName + " · 可直接查看屏幕、后台查询或推送文件。") : "手机伴侣已在线就绪，可直接发起远程操控。")
+      : ((mobile.deviceName ? ("上次设备：" + mobile.deviceName + " · ") : "") + offlineHint);
+    var disabledAttr = isOnline ? "" : ' disabled aria-disabled="true" title="' + escapeHtml(offlineHint) + '"';
+    var rawCode = mobile.precomputedPairCode;
+    var displayCode = rawCode
+      ? (rawCode.length === 6 ? (rawCode.slice(0, 3) + " " + rawCode.slice(3)) : rawCode)
+      : (state.mobilePassLoading ? "加载中" : "------");
+    var pairBlockHtml = !isOnline
+      ? '<div class="mobile-deck-pair" id="cockpitMobilePairBox">' +
+          '<div>' +
+            '<div class="mobile-deck-pair-label">已提前算好的 6 位连接码（在手机 ShellMind 输入即可直连）</div>' +
+            '<div class="mobile-deck-pair-code" id="cockpitPairCode" data-pair-code="' + escapeHtml(rawCode) + '">' + escapeHtml(displayCode) + '</div>' +
+          '</div>' +
+          '<div class="pair-code-actions">' +
+            '<button type="button" class="btn-mini primary" data-copy-pair-code="1"' + (rawCode ? "" : ' disabled aria-disabled="true"') + '>复制连接码</button>' +
+            '<button type="button" class="btn-mini" data-refresh-pair-code="1"' + (state.mobilePassLoading ? ' disabled aria-disabled="true"' : "") + '>换一个</button>' +
+          '</div>' +
+        '</div>'
+      : "";
+
+    return '<div class="mobile-deck-card" id="cockpitMobileCard" data-mobile-online="' + (isOnline ? "true" : "false") + '">' +
+      '<div class="mobile-deck-top">' +
+        '<div class="mobile-deck-title">' + SVG.phone + '<span>手机伴侣（ShellMind）</span></div>' +
+        '<span class="deliverable-status-pill' + (isOnline ? ' ok' : '') + '" id="cockpitMobilePill">' + escapeHtml(mobile.statusLabel) + '</span>' +
+      '</div>' +
+      '<div class="mobile-deck-sub" id="cockpitMobileSub">' + escapeHtml(subText) + '</div>' +
+      '<div class="mobile-deck-actions">' +
+        '<button type="button" class="btn-secondary" data-mobile-action="snapshot"' + disabledAttr + '>查看手机屏幕</button>' +
+        '<button type="button" class="btn-secondary" data-mobile-action="search"' + disabledAttr + '>后台执行</button>' +
+        '<button type="button" class="btn-secondary" data-mobile-action="push"' + disabledAttr + '>推送文件</button>' +
+      '</div>' +
+      pairBlockHtml +
     '</div>';
   }
 
@@ -634,9 +1545,8 @@ export function renderCockpitScript(bootConfig = {}) {
     var hiddenCount = data.items.length - visibleItems.length;
 
     listEl.innerHTML = visibleItems.map(function (item) {
-      var checked = item.detected || item.connected;
       var statusCls = (item.connected || item.detected) ? "discovery-status" : "discovery-status muted";
-      return '<div class="discovery-row' + (checked ? ' checked' : '') + '" data-tool-id="' + escapeHtml(item.id) + '">' +
+      return '<div class="discovery-row" data-tool-id="' + escapeHtml(item.id) + '" style="cursor:default">' +
         '<div class="discovery-row-left">' +
           '<div class="tool-badge">' + toolIconSvg(item.id) + '</div>' +
           '<div>' +
@@ -645,10 +1555,9 @@ export function renderCockpitScript(bootConfig = {}) {
               '<span class="discovery-tier">' + escapeHtml(item.tierLabel || item.tier) + '</span>' +
               '<span class="' + statusCls + '">' + escapeHtml(item.statusLabel) + '</span>' +
             '</div>' +
-            '<div class="discovery-desc">' + escapeHtml(item.description) + '</div>' +
+            '<div class="discovery-desc">' + escapeHtml(item.actionHint || item.description) + '</div>' +
           '</div>' +
         '</div>' +
-        '<span class="check-box">' + SVG.check + '</span>' +
       '</div>';
     }).join("") + (hiddenCount > 0
       ? '<div class="discovery-row" style="padding:7px 13px;cursor:default;background:var(--surface)"><span class="discovery-desc" style="margin:0">另有 ' + hiddenCount + ' 款常用工具暂未在本机安装，后续安装后自动发现</span></div>'
@@ -889,54 +1798,94 @@ export function renderCockpitScript(bootConfig = {}) {
   function renderUndoPanel() {
     var box = $("undoListBox");
     var summary = $("undoNoteText");
+    var previewRevertBtn = $("previewRevertBtn");
+    var avail = getUndoAvailability();
+    if (previewRevertBtn) {
+      previewRevertBtn.disabled = !avail.canRevert;
+      previewRevertBtn.setAttribute("aria-disabled", avail.canRevert ? "false" : "true");
+      previewRevertBtn.textContent = avail.buttonLabel || (state.reverting ? "撤回中…" : "撤销改动");
+      previewRevertBtn.title = avail.statusText;
+    }
     if (!box) return;
     var u = state.undo;
     if (!u) {
-      if (summary) summary.textContent = "正在读取本地版本留档记录…";
+      if (summary) summary.textContent = avail.statusText;
       box.innerHTML = "";
       return;
     }
-    if (summary) summary.textContent = u.message || "每一步改动都留有本地快照，随时可安全撤回。";
-    if (!u.isGitRepo || !Array.isArray(u.commits) || u.commits.length === 0) {
+    if (summary) {
+      summary.textContent = (avail.stateKind === "ready" || avail.stateKind === "dirty_ready")
+        ? (u.message || avail.descText)
+        : (avail.statusText + " · " + avail.descText);
+    }
+    if (!u.isGitRepo) {
       box.innerHTML = "";
       return;
     }
-    box.innerHTML = u.commits.slice(0, 5).map(function (c) {
-      return '<div class="undo-row">' +
+    var dirtyHtml = "";
+    if (avail.undoKind === "worktree_dirty") {
+      var fileSummary = avail.dirtyFiles.slice(0, 4).join("、") + (avail.dirtyFiles.length > 4 ? " 等" : "");
+      dirtyHtml = '<div class="undo-row">' +
         '<div class="undo-row-info">' +
-          '<div class="undo-row-title">' + escapeHtml(c.title) + '</div>' +
-          '<div class="undo-row-meta">' + escapeHtml(c.shortHash) + ' · ' + escapeHtml(formatTime(c.at)) + ' · ' + (c.filesChanged || 0) + ' 个文件</div>' +
+          '<div class="undo-row-title">未提交工作区改动（' + avail.dirtyCount + ' 项）</div>' +
+          '<div class="undo-row-meta">' + escapeHtml(fileSummary || "自动备份至本地暂存并恢复干净") + '</div>' +
         '</div>' +
-        '<button type="button" class="btn-mini" data-revert-hash="' + escapeHtml(c.hash) + '"' + (c.canRevert ? '' : ' disabled') + '>撤回</button>' +
+        '<button type="button" class="btn-mini" data-revert-mode="worktree_dirty" data-revert-hash=""' + (avail.canRevert ? '' : ' disabled aria-disabled="true"') + '>' + (state.reverting ? '撤回中…' : '撤回未提交') + '</button>' +
       '</div>';
-    }).join("");
+    }
+    var commitsHtml = (Array.isArray(u.commits) && u.commits.length > 0)
+      ? u.commits.slice(0, 5).map(function (c) {
+          var rowCanRevert = isCommitRevertable(c) && u.clean !== false && !state.reverting;
+          return '<div class="undo-row">' +
+            '<div class="undo-row-info">' +
+              '<div class="undo-row-title">' + escapeHtml(c.title) + '</div>' +
+              '<div class="undo-row-meta">' + escapeHtml(c.shortHash) + ' · ' + escapeHtml(formatTime(c.at)) + ' · ' + (c.filesChanged || 0) + ' 个文件</div>' +
+            '</div>' +
+            '<button type="button" class="btn-mini" data-revert-hash="' + escapeHtml(c.hash) + '"' + (rowCanRevert ? '' : ' disabled aria-disabled="true"') + '>' + (state.reverting ? '撤回中…' : '撤回') + '</button>' +
+          '</div>';
+        }).join("")
+      : "";
+    box.innerHTML = dirtyHtml + commitsHtml;
   }
 
-  function executeRevert(hash) {
-    if (!hash) {
-      if (state.undo && Array.isArray(state.undo.commits)) {
-        for (var i = 0; i < state.undo.commits.length; i += 1) {
-          if (state.undo.commits[i].canRevert) { hash = state.undo.commits[i].hash; break; }
-        }
-      }
-    }
-    if (!hash) {
-      showToast("当前没有可撤回的改动记录");
+  function executeRevert(hash, mode) {
+    if (state.reverting) return;
+    var avail = getUndoAvailability();
+    if (!avail.canRevert) {
+      showToast(avail.statusText || "当前没有可撤回的改动记录");
       return;
     }
-    showToast("正在校验工作区并安全撤回…");
+    var effectiveMode = mode || (hash ? "commit_revert" : avail.undoKind);
+    var reqBody = {};
+    if (effectiveMode === "worktree_dirty") {
+      reqBody = { mode: "worktree_dirty" };
+    } else {
+      var targetHash = hash || (avail.latest ? avail.latest.hash : "");
+      if (!targetHash) {
+        showToast("当前没有可撤回的改动记录");
+        return;
+      }
+      reqBody = { hash: targetHash };
+    }
+    state.reverting = true;
+    renderUndoPanel();
+    renderCockpitStream();
+    showToast(effectiveMode === "worktree_dirty" ? "正在自动备份未提交改动并恢复工作区…" : "正在校验工作区并安全撤回…");
     fetchJson("/api/exoskeleton/undo/revert", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ hash: hash })
+      body: JSON.stringify(reqBody)
     }).then(function (res) {
+      state.reverting = false;
       if (res.ok && res.data && res.data.ok) {
         showToast(res.data.message || "已无损撤回该次改动");
         refreshUndoList();
         refreshVitals(false);
       } else {
-        var msg = (res.data && res.data.error) || "撤回未完成，请先保存未提交的改动。";
+        var msg = (res.data && res.data.error) || "撤回未完成，请刷新后重试。";
         showToast(msg);
+        renderUndoPanel();
+        renderCockpitStream();
       }
     });
   }
@@ -952,22 +1901,32 @@ export function renderCockpitScript(bootConfig = {}) {
   function normalizeMemoryCards(rawList, sourceMode) {
     if (!Array.isArray(rawList)) return [];
     return rawList.map(function (item, idx) {
+      var idStr = String(item.id || item.path || item.locator || ("mem-" + idx));
       var text = String(item.text || item.summary || item.content || item.title || "").trim();
       var rawCat = String(item.category || item.kind || item.scope || "").toLowerCase();
-      var category = rawCat.indexOf("habit") >= 0 || rawCat.indexOf("personal") >= 0 || rawCat.indexOf("user") >= 0
-        ? "habit"
-        : (rawCat.indexOf("work") >= 0 || rawCat.indexOf("rule") >= 0 || rawCat.indexOf("norm") >= 0 || rawCat.indexOf("lesson") >= 0
-          ? "work"
-          : "project");
-      var label = item.label || (category === "habit" ? "个人习惯" : (category === "work" ? "工作规范" : "项目认知"));
+      var rawPath = String(item.path || item.originalPath || idStr).toLowerCase();
+      var isProtected = Boolean(item.protected || rawCat === "canon" || rawPath.indexOf("cortex/canon/") === 0 || rawPath.indexOf("canon/") === 0);
+      var isArchived = Boolean(item.stale || item.obsolete || item.status === "stale" || item.status === "archived" || rawCat === "archive" || rawPath.indexOf("cortex/archive/") === 0);
+      var category = "project";
+      if (rawCat === "canon" || isProtected || rawCat.indexOf("habit") >= 0 || rawCat.indexOf("personal") >= 0 || rawCat.indexOf("user") >= 0) {
+        category = "habit";
+      } else if (rawCat === "playbook" || rawPath.indexOf("playbooks/") >= 0 || rawCat.indexOf("work") >= 0 || rawCat.indexOf("rule") >= 0 || rawCat.indexOf("norm") >= 0 || rawCat.indexOf("lesson") >= 0) {
+        category = "work";
+      } else if (rawCat === "domain" || rawPath.indexOf("domains/") >= 0) {
+        category = "project";
+      }
+      var defaultLabel = isProtected ? "核心原则" : (category === "habit" ? "个人习惯" : (category === "work" ? "工作规范" : "项目认知"));
+      var label = item.label || defaultLabel;
       return {
-        id: String(item.id || item.locator || ("mem-" + idx)),
+        id: idStr,
         title: String(item.title || label),
         text: text || String(item.title || "未命名记忆"),
         category: category,
+        rawCategory: rawCat || "domain",
         label: label,
-        source: String(item.source || item.locator || (sourceMode === "vault" ? "本地三轨资料库" : "外置记忆库")),
-        stale: Boolean(item.stale || item.obsolete || item.status === "stale")
+        protected: isProtected,
+        source: String(item.source || item.path || item.locator || (sourceMode === "vault" ? "本地三轨资料库" : "我的记忆")),
+        stale: isArchived
       };
     });
   }
@@ -978,6 +1937,10 @@ export function renderCockpitScript(bootConfig = {}) {
         var raw = Array.isArray(res.data) ? res.data : (Array.isArray(res.data.cards) ? res.data.cards : (Array.isArray(res.data.items) ? res.data.items : []));
         state.memorySourceMode = "cortex";
         state.memories = normalizeMemoryCards(raw, "cortex");
+        state.pendingProposals = Array.isArray(res.data.pendingProposals)
+          ? res.data.pendingProposals.filter(function (p) { return p && (!p.status || p.status === "pending"); })
+          : [];
+        renderPendingGroup();
         renderSidebarMemories();
         renderCabinet();
         renderCockpitStream();
@@ -987,6 +1950,7 @@ export function renderCockpitScript(bootConfig = {}) {
       return fetchJson(API + "/vault").then(function (vRes) {
         if (!vRes.ok || !vRes.data) return;
         state.memorySourceMode = "vault";
+        state.pendingProposals = [];
         var mounts = Array.isArray(vRes.data.mounts) ? vRes.data.mounts : [];
         var cards = [];
         for (var i = 0; i < mounts.length; i += 1) {
@@ -1002,6 +1966,7 @@ export function renderCockpitScript(bootConfig = {}) {
           });
         }
         state.memories = cards;
+        renderPendingGroup();
         renderSidebarMemories();
         renderCabinet();
       });
@@ -1012,6 +1977,24 @@ export function renderCockpitScript(bootConfig = {}) {
     var listEl = $("cabinetList");
     if (!listEl) return;
     var q = ($("memSearch") ? $("memSearch").value : "").trim().toLowerCase();
+    var proposals = Array.isArray(state.pendingProposals) ? state.pendingProposals : [];
+    var proposalsHtml = proposals.map(function (p) {
+      var pid = String(p.proposalId || "").trim();
+      var busy = Boolean(pid && state.decidingProposalIds[pid]);
+      var disabledAttr = (!pid || busy) ? ' disabled aria-disabled="true"' : '';
+      return '<div class="proposal-card" data-proposal-id="' + escapeHtml(pid) + '">' +
+        '<div class="proposal-head">' +
+          '<span>待确认核心记忆提案</span>' +
+          '<span>' + escapeHtml(p.targetPath || "核心原则") + '</span>' +
+        '</div>' +
+        '<div class="proposal-body">' + escapeHtml(p.reason || "提议更新核心记忆内容，请确认是否生效。") + '</div>' +
+        '<div class="proposal-actions">' +
+          '<button type="button" class="btn-mini" data-decide-proposal="reject" data-proposal-id="' + escapeHtml(pid) + '"' + disabledAttr + '>' + (busy ? '处理中…' : '驳回') + '</button>' +
+          '<button type="button" class="btn-mini primary" data-decide-proposal="approve" data-proposal-id="' + escapeHtml(pid) + '"' + disabledAttr + '>' + (busy ? '处理中…' : '同意生效') + '</button>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+
     var filtered = state.memories.filter(function (m) {
       if (state.memFilter === "obsolete") {
         if (!m.stale) return false;
@@ -1026,13 +2009,15 @@ export function renderCockpitScript(bootConfig = {}) {
     });
 
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="sm-card" style="text-align:center;color:var(--text-muted);font-size:12.5px">' +
+      listEl.innerHTML = proposalsHtml + '<div class="sm-card" style="text-align:center;color:var(--text-muted);font-size:12.5px">' +
         (state.memories.length === 0 ? "还没有沉淀下来的记忆卡片，聊几句后这里会自动透明展示。" : "没有找到匹配的记忆条目。") +
       '</div>';
       return;
     }
 
-    listEl.innerHTML = filtered.map(function (m) {
+    listEl.innerHTML = proposalsHtml + filtered.map(function (m) {
+      var busyStale = Boolean(state.markingStaleIds[m.id]);
+      var staleDisabled = m.stale || busyStale;
       return '<div class="cabinet-card' + (m.stale ? ' obsolete' : '') + '">' +
         '<div class="cabinet-top">' +
           '<span>' + escapeHtml(m.label) + '</span>' +
@@ -1041,30 +2026,65 @@ export function renderCockpitScript(bootConfig = {}) {
         '<div class="cabinet-text">' + escapeHtml(m.text) + '</div>' +
         '<div class="cabinet-foot">' +
           '<span class="cabinet-source" title="' + escapeHtml(m.source) + '">' + escapeHtml(m.source) + '</span>' +
-          '<button type="button" class="btn-mini" data-mark-stale="' + escapeHtml(m.id) + '"' + (m.stale ? ' disabled' : '') + '>' +
-            (m.stale ? '已过时' : '标过时') +
+          '<button type="button" class="btn-mini" data-mark-stale="' + escapeHtml(m.id) + '"' + (staleDisabled ? ' disabled aria-disabled="true"' : '') + '>' +
+            (m.stale ? '已过时' : (busyStale ? '处理中…' : '标过时')) +
           '</button>' +
         '</div>' +
       '</div>';
     }).join("");
   }
 
+  function decideMemoryProposal(proposalId, decision) {
+    var pid = String(proposalId || "").trim();
+    if (!pid || state.decidingProposalIds[pid]) return;
+    state.decidingProposalIds[pid] = true;
+    renderCabinet();
+    fetchJson("/api/exoskeleton/memory/proposals/decide", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        proposalId: pid,
+        decision: decision === "reject" ? "reject" : "approve",
+        actor: "human",
+        confirmed: true
+      })
+    }).then(function (res) {
+      delete state.decidingProposalIds[pid];
+      if (res.ok && res.data && res.data.ok) {
+        showToast(decision === "reject" ? "已驳回该核心记忆提案" : "已同意生效并更新核心记忆");
+        refreshMemoryCards();
+      } else {
+        showToast((res.data && res.data.error) || "提案处理失败，请稍后再试");
+        renderCabinet();
+      }
+    });
+  }
+
   function markMemoryStale(id) {
     var mem = findMemoryById(id);
-    if (!mem || mem.stale) return;
+    if (!mem || mem.stale || state.markingStaleIds[id]) return;
+    if (mem.protected || String(id).indexOf("cortex/canon/") === 0) {
+      var okConfirm = typeof window.confirm === "function"
+        ? window.confirm("这是受保护的核心原则记忆（canon），标为过时后将移入归档，确认继续吗？")
+        : true;
+      if (!okConfirm) return;
+    }
     if (state.memorySourceMode === "vault") {
       mem.stale = true;
       renderSidebarMemories();
       renderCabinet();
       renderCockpitStream();
-      showToast("已在当前视图标为过时（待记忆皮层路由挂载后自动持久化）");
+      showToast("已在当前视图标为过时（待记忆路由挂载后自动持久化）");
       return;
     }
+    state.markingStaleIds[id] = true;
+    renderCabinet();
     fetchJson("/api/exoskeleton/memory/mark-stale", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: id })
+      body: JSON.stringify({ id: id, path: id, actor: "human", confirmed: true })
     }).then(function (res) {
+      delete state.markingStaleIds[id];
       if (res.ok) {
         mem.stale = true;
         renderSidebarMemories();
@@ -1078,6 +2098,7 @@ export function renderCockpitScript(bootConfig = {}) {
         renderCockpitStream();
         showToast("已标为过时");
       } else {
+        renderCabinet();
         showToast((res.data && res.data.error) || "标记过时失败，请稍后再试");
       }
     });
@@ -1106,15 +2127,19 @@ export function renderCockpitScript(bootConfig = {}) {
       }
     }
 
-    fetchJson("/api/exoskeleton/memory/search?q=" + encodeURIComponent(q)).then(function (res) {
+    fetchJson("/api/exoskeleton/memory/search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: q, topK: 8 })
+    }).then(function (res) {
       if (state.searchQuery !== q) return;
       if (res.ok && res.data) {
         var raw = Array.isArray(res.data) ? res.data : (Array.isArray(res.data.hits) ? res.data.hits : (Array.isArray(res.data.results) ? res.data.results : []));
         var remoteHits = raw.map(function (h, idx) {
           return {
             kind: "memory",
-            id: String(h.id || h.locator || ("hit-" + idx)),
-            title: String(h.title || h.label || "记忆线索"),
+            id: String(h.id || h.path || h.locator || ("hit-" + idx)),
+            title: String(h.title || h.label || h.path || "记忆线索"),
             snippet: String(h.snippet || h.text || h.summary || "")
           };
         });
@@ -1170,20 +2195,26 @@ export function renderCockpitScript(bootConfig = {}) {
     });
   }
 
+  function updatePreviewBadge() {
+    var badge = $("previewBadge");
+    if (!badge) return;
+    var pSlice = state.wbState && state.wbState.previews;
+    var prevCount = (pSlice && Array.isArray(pSlice.versions))
+      ? pSlice.versions.length
+      : (Array.isArray(pSlice) ? pSlice.length : 0);
+    var hasUndo = Boolean(state.undo && state.undo.isGitRepo && (state.undo.canUndo || (Array.isArray(state.undo.commits) && state.undo.commits.length > 0)));
+    var count = prevCount || (hasUndo ? 1 : 0);
+    badge.textContent = String(count);
+    badge.classList.toggle("visible", count > 0);
+  }
+
   function refreshUndoList() {
     return fetchJson("/api/exoskeleton/undo/list").then(function (res) {
       if (res.ok && res.data && res.data.ok) {
         state.undo = res.data;
         renderUndoPanel();
         renderCockpitStream();
-        var badge = $("previewBadge");
-        if (badge) {
-          var hasUndo = res.data.isGitRepo && Array.isArray(res.data.commits) && res.data.commits.length > 0;
-          var prevCount = (state.wbState && Array.isArray(state.wbState.previews)) ? state.wbState.previews.length : 0;
-          var count = prevCount || (hasUndo ? 1 : 0);
-          badge.textContent = String(count);
-          badge.classList.toggle("visible", count > 0);
-        }
+        updatePreviewBadge();
       }
     });
   }
@@ -1198,10 +2229,14 @@ export function renderCockpitScript(bootConfig = {}) {
       if (stRes.ok && stRes.data) {
         state.wbState = stRes.data;
         renderPendingGroup();
+        syncMobileActionControls();
+        updatePreviewBadge();
+        renderCockpitStream();
       }
       if (capRes.ok && capRes.data) {
         state.capabilities = capRes.data;
         renderMembersFooter();
+        renderCockpitStream();
       }
     });
   }
@@ -1244,14 +2279,22 @@ export function renderCockpitScript(bootConfig = {}) {
     if (!text && atts.length > 0) {
       text = "请帮我处理刚投喂的 " + atts.map(function (a) { return a.name; }).join("、");
     }
-    if (input && typeof rawText !== "string") input.value = "";
-    state.attachments = [];
-    renderAttachments();
 
     if (state.mode !== "cockpit") {
       setMode("cockpit");
       if (!isNarrowViewport()) setSidebarOpen(true);
     }
+
+    var liveHost = getDispatchableHost();
+    if (!liveHost) {
+      showToast("当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话。");
+      renderCockpitStream();
+      return;
+    }
+
+    if (input && typeof rawText !== "string") input.value = "";
+    state.attachments = [];
+    renderAttachments();
 
     var topic = getActiveTopic();
     if (!topic) {
@@ -1284,59 +2327,31 @@ export function renderCockpitScript(bootConfig = {}) {
     renderCockpitStream();
     scrollStageToBottom();
 
-    // Dispatch to central daemon tool/remote command seam if available
-    var matchedRefs = findRelevantMemories(text);
-    fetchJson(API + "/tool", {
+    fetchJson("/api/exoskeleton/cockpit/dispatch", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: "wb_remote",
-        args: { action: "command", text: text },
-        actor: "cockpit-ui"
-      })
+      body: JSON.stringify({ text: text })
     }).then(function (res) {
       state.localRunning = false;
       state.localTaskSummary = "";
-      var replyText = "";
-      if (res.ok && res.data && res.data.ok && res.data.data) {
-        var d = res.data.data;
-        replyText = typeof d === "string"
-          ? d
-          : (d.reply || d.message || d.summary || "已将指令送达本地外骨骼中枢处理，稍后成果会自动同步到主幕与右侧预览画板。");
+      if (res.ok && res.data && res.data.forwarded && res.data.ok) {
+        topic.messages.push({
+          id: "a-" + Date.now(),
+          role: "assistant",
+          text: String(res.data.reply || "已送达宿主处理。"),
+          at: new Date().toISOString()
+        });
+        topic.updatedAt = new Date().toISOString();
+        saveLocalTopics();
       } else {
-        replyText = "已收到你的指令并记录在本话题中。当前为独立指挥面模式，连入反重力或 DSH 宿主后将直接驱动智能体执行并实时回传成品。";
+        var notice = (res.data && (res.data.message || res.data.error)) || "未能将指令送达宿主，请确认 DSH 宿主在线。";
+        showToast(notice);
       }
-      topic.messages.push({
-        id: "a-" + Date.now(),
-        role: "assistant",
-        text: replyText,
-        memoryRefs: matchedRefs,
-        refsOpen: false,
-        at: new Date().toISOString()
-      });
-      topic.updatedAt = new Date().toISOString();
-      saveLocalTopics();
       renderLiveBar();
       renderCockpitStream();
       scrollStageToBottom();
       refreshVitals(false);
       refreshUndoList();
-    });
-  }
-
-  function findRelevantMemories(text) {
-    var active = state.memories.filter(function (m) { return !m.stale; });
-    if (!active.length) return [];
-    var lower = String(text || "").toLowerCase();
-    var hits = active.filter(function (m) {
-      var words = m.text.toLowerCase().split(/[\\s,，。、：:；;]+/).filter(function (w) { return w.length >= 2; });
-      for (var i = 0; i < words.length; i += 1) {
-        if (lower.indexOf(words[i]) >= 0) return true;
-      }
-      return false;
-    });
-    return hits.slice(0, 3).map(function (m) {
-      return { id: m.id, title: m.title, text: m.text, label: m.label, stale: m.stale };
     });
   }
 
@@ -1651,9 +2666,33 @@ export function renderCockpitScript(bootConfig = {}) {
     }
 
     if ($("sidebarThemeBtn")) $("sidebarThemeBtn").addEventListener("click", toggleTheme);
-    if ($("membersBtn")) $("membersBtn").addEventListener("click", function () { openModal("pairModal"); });
+    if ($("membersBtn")) $("membersBtn").addEventListener("click", function () {
+      openModal("pairModal");
+      refreshMobilePass(false);
+      refreshMobileStatus();
+    });
+    if ($("copyPairCodeBtn")) $("copyPairCodeBtn").addEventListener("click", copyPrecomputedPairCode);
+    if ($("refreshPairCodeBtn")) $("refreshPairCodeBtn").addEventListener("click", function () { refreshMobilePass(true); });
+    if ($("saveRemoteWebUrlBtn")) $("saveRemoteWebUrlBtn").addEventListener("click", saveRemoteWebUrl);
+    if ($("remoteWebUrlInput")) {
+      $("remoteWebUrlInput").addEventListener("input", function () { syncRemoteWebUrlGate(true); });
+      $("remoteWebUrlInput").addEventListener("blur", function () { syncRemoteWebUrlGate(true); });
+      $("remoteWebUrlInput").addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          var check = syncRemoteWebUrlGate(true);
+          if (check.valid) saveRemoteWebUrl();
+        }
+      });
+    }
     if ($("settingsBtn")) $("settingsBtn").addEventListener("click", function () { openModal("settingsModal"); });
 
+    if ($("topDeckBtn")) {
+      $("topDeckBtn").addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        setDeckOpen(!state.deckOpen);
+      });
+    }
     if ($("topMonitorBtn")) $("topMonitorBtn").addEventListener("click", function () { toggleRightPanel("monitor"); });
     if ($("topPreviewBtn")) $("topPreviewBtn").addEventListener("click", function () { toggleRightPanel("preview"); });
     if ($("closeRightBtn")) $("closeRightBtn").addEventListener("click", function () { setRightPanel("closed"); });
@@ -1688,69 +2727,11 @@ export function renderCockpitScript(bootConfig = {}) {
       });
     }
 
-    // Top stop & live bar nudge/stop
-    function stopTasks() {
-      state.localRunning = false;
-      state.localTaskSummary = "";
-      renderLiveBar();
-      showToast("已请求暂停当前任务");
-    }
-    if ($("topStopBtn")) $("topStopBtn").addEventListener("click", stopTasks);
-    if ($("liveStopBtn")) $("liveStopBtn").addEventListener("click", stopTasks);
-    if ($("liveNudgeBtn")) {
-      $("liveNudgeBtn").addEventListener("click", function () {
-        var box = $("nudgeBox");
-        if (!box) return;
-        var open = box.classList.toggle("open");
-        if (open && $("nudgeInput")) $("nudgeInput").focus();
-      });
-    }
-    if ($("applyNudgeBtn")) {
-      $("applyNudgeBtn").addEventListener("click", function () {
-        var inp = $("nudgeInput");
-        var val = inp ? inp.value.trim() : "";
-        if (!val) return;
-        inp.value = "";
-        if ($("nudgeBox")) $("nudgeBox").classList.remove("open");
-        sendPrompt("轻拍调整：" + val);
-      });
-    }
-    if ($("nudgeInput")) {
-      $("nudgeInput").addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter") $("applyNudgeBtn").click();
-      });
+    if ($("liveOpenMonitorBtn")) {
+      $("liveOpenMonitorBtn").addEventListener("click", function () { setRightPanel("monitor"); });
     }
 
     // Preview toolbar
-    if ($("previewApproveBtn")) {
-      $("previewApproveBtn").addEventListener("click", function () {
-        if ($("previewStatusPill")) $("previewStatusPill").textContent = "已定稿";
-        showToast("已确认定稿");
-      });
-    }
-    if ($("previewFeedbackBtn")) {
-      $("previewFeedbackBtn").addEventListener("click", function () {
-        var box = $("feedbackBox");
-        if (!box) return;
-        var open = box.classList.toggle("open");
-        if (open && $("feedbackInput")) $("feedbackInput").focus();
-      });
-    }
-    if ($("cancelFeedbackBtn")) {
-      $("cancelFeedbackBtn").addEventListener("click", function () {
-        if ($("feedbackBox")) $("feedbackBox").classList.remove("open");
-      });
-    }
-    if ($("submitFeedbackBtn")) {
-      $("submitFeedbackBtn").addEventListener("click", function () {
-        var inp = $("feedbackInput");
-        var val = inp ? inp.value.trim() : "";
-        if (!val) return;
-        inp.value = "";
-        if ($("feedbackBox")) $("feedbackBox").classList.remove("open");
-        sendPrompt("修改意见：" + val);
-      });
-    }
     if ($("previewRevertBtn")) {
       $("previewRevertBtn").addEventListener("click", function () { executeRevert(""); });
     }
@@ -1761,12 +2742,11 @@ export function renderCockpitScript(bootConfig = {}) {
     }
 
     // Onboarding actions
-    if ($("connectDiscoveredBtn")) {
-      $("connectDiscoveredBtn").addEventListener("click", function () {
+    if ($("openMonitorOnbBtn")) {
+      $("openMonitorOnbBtn").addEventListener("click", function () {
         setMode("cockpit");
         if (!isNarrowViewport()) setSidebarOpen(true);
         setRightPanel("monitor");
-        showToast("已切换到指挥面并打开实时监控");
       });
     }
     if ($("skipOnboardingBtn")) {
@@ -1852,13 +2832,6 @@ export function renderCockpitScript(bootConfig = {}) {
         applyAdvancedPrefs();
       });
     }
-    if ($("swarmToggle")) {
-      $("swarmToggle").addEventListener("click", function () {
-        state.showSwarm = !state.showSwarm;
-        savePrefs();
-        applyAdvancedPrefs();
-      });
-    }
     if ($("openClassicBtn")) $("openClassicBtn").addEventListener("click", openClassicWorkbench);
     if ($("backToCockpitBtn")) $("backToCockpitBtn").addEventListener("click", closeClassicWorkbench);
 
@@ -1866,6 +2839,56 @@ export function renderCockpitScript(bootConfig = {}) {
     document.addEventListener("click", function (ev) {
       var target = ev.target;
       if (!target || !target.closest) return;
+
+      if (target.closest && target.closest("#closeDeckPopBtn")) {
+        setDeckOpen(false);
+        return;
+      }
+      if (state.deckOpen && (!target.closest || (!target.closest("#deckPopover") && !target.closest("#topDeckBtn")))) {
+        setDeckOpen(false);
+      }
+
+      var deckTog = target.closest("[data-deck-toggle]");
+      if (deckTog) {
+        var modeAct = deckTog.getAttribute("data-deck-toggle");
+        var mid = deckTog.getAttribute("data-module-id");
+        if (mid) {
+          if (modeAct === "assemble") assembleSurface({ modules: [mid], trigger: "human", reason: "手动打开" }, "已显示该功能");
+          else assembleSurface({ dismiss: [mid], trigger: "human" }, "已收起该功能");
+        }
+        return;
+      }
+
+      var deckPin = target.closest("[data-deck-pin]");
+      if (deckPin) {
+        var pid = deckPin.getAttribute("data-deck-pin");
+        var curPinned = deckPin.getAttribute("data-pinned") === "1";
+        pinSurfaceModule(pid, !curPinned);
+        return;
+      }
+
+      var magPin = target.closest("[data-mag-pin]");
+      if (magPin) {
+        var mpid = magPin.getAttribute("data-mag-pin");
+        var mPinned = magPin.getAttribute("data-pinned") === "1";
+        pinSurfaceModule(mpid, !mPinned);
+        return;
+      }
+
+      var magDis = target.closest("[data-mag-dismiss]");
+      if (magDis) {
+        var mdid = magDis.getAttribute("data-mag-dismiss");
+        if (mdid) assembleSurface({ dismiss: [mdid], trigger: "human" }, "已收起卡片");
+        return;
+      }
+
+      var openPairBtn = target.closest("[data-open-pair]");
+      if (openPairBtn) {
+        openModal("pairModal");
+        refreshMobilePass(false);
+        refreshMobileStatus();
+        return;
+      }
 
       var closeM = target.closest("[data-close-modal]");
       if (closeM) {
@@ -1922,59 +2945,81 @@ export function renderCockpitScript(bootConfig = {}) {
         return;
       }
 
-      var dRow = target.closest(".discovery-row");
-      if (dRow) {
-        dRow.classList.toggle("checked");
+      var pendingCard = target.closest("[data-pending-kind]");
+      if (pendingCard) {
+        var pKind = pendingCard.getAttribute("data-pending-kind");
+        if (pKind === "proposal") {
+          setRightPanel("memory");
+        } else {
+          setRightPanel("monitor");
+        }
+        return;
+      }
+
+      var decidePropBtn = target.closest("[data-decide-proposal]");
+      if (decidePropBtn) {
+        if (decidePropBtn.disabled) return;
+        decideMemoryProposal(
+          decidePropBtn.getAttribute("data-proposal-id"),
+          decidePropBtn.getAttribute("data-decide-proposal")
+        );
+        return;
+      }
+
+      var copyCodeBtn = target.closest("[data-copy-pair-code]");
+      if (copyCodeBtn) {
+        if (copyCodeBtn.disabled) return;
+        copyPrecomputedPairCode();
+        return;
+      }
+
+      var refreshCodeBtn = target.closest("[data-refresh-pair-code]");
+      if (refreshCodeBtn) {
+        if (refreshCodeBtn.disabled) return;
+        refreshMobilePass(true);
+        return;
+      }
+
+      var mobileActBtn = target.closest("[data-mobile-action]");
+      if (mobileActBtn) {
+        if (mobileActBtn.disabled) return;
+        triggerMobileAction(mobileActBtn.getAttribute("data-mobile-action"));
         return;
       }
 
       var starter = target.closest("[data-starter-prompt]");
       if (starter) {
+        if (starter.disabled || (starter.getAttribute("data-requires-mobile") === "1" && !getMobileUiState().online)) {
+          showToast("手机连上同一 Wi-Fi 后自动亮起");
+          return;
+        }
         sendPrompt(starter.getAttribute("data-starter-prompt") || "");
-        return;
-      }
-
-      var refToggle = target.closest("[data-toggle-refs]");
-      if (refToggle) {
-        var mid = refToggle.getAttribute("data-toggle-refs");
-        var box = $("refs_" + mid);
-        if (box) box.classList.toggle("open");
         return;
       }
 
       var staleBtn = target.closest("[data-mark-stale]");
       if (staleBtn) {
+        if (staleBtn.disabled) return;
         markMemoryStale(staleBtn.getAttribute("data-mark-stale"));
         return;
       }
 
       var revBtn = target.closest("[data-revert-hash]");
       if (revBtn) {
-        executeRevert(revBtn.getAttribute("data-revert-hash"));
+        if (revBtn.disabled) return;
+        executeRevert(revBtn.getAttribute("data-revert-hash"), revBtn.getAttribute("data-revert-mode") || "");
         return;
       }
 
       var actBtn = target.closest("[data-action]");
       if (actBtn) {
         var act = actBtn.getAttribute("data-action");
-        if (act === "approve-deliverable") {
-          showToast("已确认定稿");
-        } else if (act === "feedback-deliverable") {
+        if (act === "open-preview") {
           setRightPanel("preview");
-          if ($("feedbackBox")) $("feedbackBox").classList.add("open");
-          if ($("feedbackInput")) $("feedbackInput").focus();
-        } else if (act === "open-preview") {
-          setRightPanel("preview");
+        } else if (act === "open-monitor") {
+          setRightPanel("monitor");
         }
         return;
-      }
-
-      var swarmOpt = target.closest(".swarm-opt");
-      if (swarmOpt) {
-        state.swarmMode = swarmOpt.getAttribute("data-swarm") || "single";
-        var allS = document.querySelectorAll(".swarm-opt");
-        for (var s = 0; s < allS.length; s += 1) allS[s].classList.toggle("active", allS[s] === swarmOpt);
-        showToast(state.swarmMode === "multi" ? "已切换为多兵协作" : "已切换为单兵直办");
       }
     });
 
@@ -2006,6 +3051,17 @@ export function renderCockpitScript(bootConfig = {}) {
       es.addEventListener("state.changed", function () {
         refreshWorkbenchState();
         refreshVitals(false);
+        refreshMobileStatus();
+      });
+      es.addEventListener("surface.updated", function (ev) {
+        try {
+          var parsed = ev && ev.data ? JSON.parse(ev.data) : null;
+          if (parsed && parsed.ok) {
+            applySurfaceSnapshot(parsed, true);
+            return;
+          }
+        } catch (e) {}
+        refreshSurfaceState();
       });
       window.addEventListener("beforeunload", function () {
         try { es.close(); } catch (e) {}
@@ -2032,7 +3088,10 @@ export function renderCockpitScript(bootConfig = {}) {
     renderSidebarMemories();
     renderSidebarTopics();
     renderMembersFooter();
+    renderUndoPanel();
     renderCockpitStream();
+    syncRemoteWebUrlGate(false);
+    syncMobileActionControls();
 
     if (params.get("view") === "classic") {
       openClassicWorkbench();
@@ -2047,15 +3106,19 @@ export function renderCockpitScript(bootConfig = {}) {
       refreshWorkbenchState(),
       refreshOnboarding(),
       refreshMemoryCards(),
-      refreshUndoList()
+      refreshUndoList(),
+      refreshMobilePass(false),
+      refreshMobileStatus(),
+      refreshSurfaceState()
     ]).then(function () {
       var hasShells = Boolean(
         (state.vitals && state.vitals.connectedShells && state.vitals.connectedShells.length > 0) ||
         (state.capabilities && state.capabilities.connectedShells && state.capabilities.connectedShells.length > 0)
       );
       var hasActiveTasks = Boolean(state.vitals && state.vitals.activeTasksCount > 0);
+      var hasAssembled = Boolean(state.surface && ((state.surface.assembled && state.surface.assembled.length > 0) || isTaskGlassActive(state.surface.taskGlass)));
       var hasTopics = state.topics.length > 0;
-      var autoOnboarding = !hasShells && !hasActiveTasks && !hasTopics;
+      var autoOnboarding = !hasShells && !hasActiveTasks && !hasTopics && !hasAssembled;
 
       if (qMode === "onboarding" || (!qMode && autoOnboarding)) {
         setMode("onboarding", { autoCollapseSidebar: qSidebar !== "open" });
@@ -2075,8 +3138,12 @@ export function renderCockpitScript(bootConfig = {}) {
     pollTimer = setInterval(function () {
       if (!document.hidden) refreshVitals(false);
     }, 15000);
+    pulseTimer = setInterval(function () {
+      if (!document.hidden) tickGlassPulses();
+    }, 1000);
     window.addEventListener("beforeunload", function () {
       if (pollTimer) clearInterval(pollTimer);
+      if (pulseTimer) clearInterval(pulseTimer);
     });
   }
 

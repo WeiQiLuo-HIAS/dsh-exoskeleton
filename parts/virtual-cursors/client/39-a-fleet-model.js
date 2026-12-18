@@ -16,6 +16,16 @@ function fleetRoleSubFallback(roleId, roleName) {
   if (id === "companion.brain") return "移动主脑待命";
   return roleName ? "专职待命" : "协作成员";
 }
+function fleetAccentColor(rawColor, roleKey) {
+  var rk = String(roleKey || "").toLowerCase();
+  var c = String(rawColor || "").trim().toLowerCase();
+  if (c === "#ff7d00" || c === "#f59e0b" || /qa|review/.test(rk)) return "#D97706";
+  if (c === "#3370ff" || c === "#3b66f5" || c === "#38bdf8" || /coordinator/.test(rk)) return "#2563EB";
+  if (c === "#7b61ff" || /worker\.dev/.test(rk)) return "#7C3AED";
+  if (c === "#14c9c9" || c === "#0ea5e9" || /research|errand|companion\.brain/.test(rk)) return "#0D9488";
+  if (c === "#10b981" || c === "#22c55e" || c === "#34d399") return "#16A34A";
+  return rawColor || "#7C3AED";
+}
 function cursorActiveForRole(cursors, matchFn) {
   var keys = Object.keys(cursors || {});
   for (var i = 0; i < keys.length; i += 1) { if (matchFn(cursors[keys[i]])) return cursors[keys[i]]; }
@@ -74,12 +84,13 @@ function buildFleetModel(state, panelRect) {
   var midSpecs = [];
   if (ordered.length > 0) {
     ordered.slice(0, 5).forEach(function (t) {
-      var col = columnOf(t), role = rolesById[t.roleId], fb = trimLabel(t.title || t.roleId || "工位", wide ? 16 : 11);
+      var col = columnOf(t), role = rolesById[t.roleId], fb = trimLabel(t.title || t.roleId || "工位", wide ? 13 : 10);
+      var rawCol = (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#D97706" : "#7C3AED");
       midSpecs.push({
         id: "tk-" + t.ticketId, ticketId: t.ticketId, roleKey: t.roleId || "worker.dev",
-        icon: (role && role.icon) || (col === "done" ? "✅" : col === "inReview" ? "🔎" : "⚒️"), label: t.ticketId,
+        label: t.ticketId,
         sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, t.roleId || "worker.dev", t.ticketId, fb) : fb,
-        color: (role && role.color) || roleThemeColor(t.roleId, role && role.name) || (/qa/i.test(String(t.roleId || "")) ? "#ff7d00" : "#7b61ff"),
+        color: fleetAccentColor(rawCol, t.roleId),
         active: col === "inProgress" || !!liveCursorForTicket(state, t.ticketId) || !!state.fleetRehearsing,
         rework: Number(t.reworkCount || 0) > 0, skipQa: Boolean(t.skipQa || (role && role.skipQa === true)),
         tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, t.roleId || "worker.dev", t.ticketId) : ""
@@ -88,14 +99,15 @@ function buildFleetModel(state, panelRect) {
   } else {
     var workerRoles = roles.filter(function (r) { return r && r.category === "worker"; });
     if (!workerRoles.length) {
-      workerRoles = [{ id: "worker.dev", name: "开发执行", icon: "⚒️", color: "#7b61ff" }, { id: "worker.research", name: "研究分析", icon: "🔬", color: "#14c9c9" }];
-      if (state.mobileCompanion) workerRoles.push({ id: "worker.errand", name: "外勤轻骑", icon: "🏃", color: "#0ea5e9", skipQa: true });
+      workerRoles = [{ id: "worker.dev", name: "开发执行", color: "#7C3AED" }, { id: "worker.research", name: "研究分析", color: "#0D9488" }];
+      if (state.mobileCompanion) workerRoles.push({ id: "worker.errand", name: "外勤轻骑", color: "#0D9488", skipQa: true });
     }
     workerRoles.slice(0, 5).forEach(function (r) {
       midSpecs.push({
         id: "role-" + r.id, roleKey: r.id, chatTarget: "@" + r.id, chatLabel: r.name || r.id,
-        icon: r.icon || "⚒️", label: r.name || r.id, sub: modelTag(roleModels[r.id], subCap) || fleetRoleSubFallback(r.id, r.name),
-        color: r.color || roleThemeColor(r.id, r.name) || "#7b61ff", active: !!workerCur || !!state.fleetRehearsing, rework: false, skipQa: r.skipQa === true
+        label: r.name || r.id, sub: modelTag(roleModels[r.id], subCap) || fleetRoleSubFallback(r.id, r.name),
+        color: fleetAccentColor(r.color || roleThemeColor(r.id, r.name) || "#7C3AED", r.id),
+        active: !!workerCur || !!state.fleetRehearsing, rework: false, skipQa: r.skipQa === true
       });
     });
   }
@@ -113,12 +125,12 @@ function buildFleetModel(state, panelRect) {
   var rc = state.remoteCommander || {};
   var mc = state.mobileCompanion && typeof state.mobileCompanion === "object" ? state.mobileCompanion : null;
   var mob = mc && mc.mobileDevice && typeof mc.mobileDevice === "object" ? mc.mobileDevice : null;
-  var humanSub = mob && mob.online ? trimLabel("📱 " + (mob.deviceName || mob.deviceId || "移动伴侣在线"), subCap) : (mc ? (mc.lanListening ? "伴侣网关就绪" : "伴侣零件待连") : (rc.enabled ? "桥接在线" : "桌面指令"));
-  var human = { id: "human", x: lx, y: wide ? (hasCb ? Math.max(38, cy - 48) : cy) : (hasCb ? 28 : 32), w: nw, h: nh, icon: "📱", label: "人类/远控", sub: humanSub, color: "#38bdf8", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online)) };
-  var coord = { id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : (hasCb ? 28 : 32), w: nw, h: nh, icon: "🧭", label: "主控编排", sub: modelTag(roleModels.coordinator, subCap) || "总控调度", color: "#3370ff", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing) };
+  var humanSub = mob && mob.online ? trimLabel(mob.deviceName || mob.deviceId || "移动伴侣在线", subCap) : (mc ? (mc.lanListening ? "伴侣网关就绪" : "伴侣零件待连") : (rc.enabled ? "桥接在线" : "桌面指令"));
+  var human = { id: "human", x: lx, y: wide ? (hasCb ? Math.max(38, cy - 48) : cy) : (hasCb ? 28 : 32), w: nw, h: nh, label: "人类/远控", sub: humanSub, color: "#2563EB", active: !!(state.fleetRehearsing || events.length > 0 || (mob && mob.online)) };
+  var coord = { id: "coord", chatTarget: "@coordinator", chatLabel: "主控编排", roleKey: "coordinator", x: wide ? Math.round(cw * 0.335) : rx, y: wide ? cy : (hasCb ? 28 : 32), w: nw, h: nh, label: "主控编排", sub: modelTag(roleModels.coordinator, subCap) || "总控调度", color: "#2563EB", active: !!(coordCur || state.coordinatorOnline || bpNodes.length > 0 || state.fleetRehearsing) };
   var qaFb = modelTag(roleModels["qa.blackbox"], subCap) || (inRev.length ? inRev.length + " 待验" : "独立验票");
-  var qa = { id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, icon: "🔍", label: "黑盒 QA", sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", qaFb) : qaFb, color: "#ff7d00", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : "" };
-  var ship = { id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, icon: "🏔", label: "沙盘/合入", sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"), color: "#10b981", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing) };
+  var qa = { id: "qa", chatTarget: "@qa.blackbox", chatLabel: "黑盒 QA", roleKey: "qa.blackbox", x: rx, y: wide ? Math.max(38, cy - 48) : 102, w: nw, h: nh, label: "黑盒 QA", sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "qa.blackbox", "", qaFb) : qaFb, color: "#D97706", active: !!(qaCur || inRev.length > 0 || state.fleetRehearsing), tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "qa.blackbox", "") : "" };
+  var ship = { id: "ship", x: rx, y: wide ? Math.min(ch - 38, cy + 48) : 166, w: nw, h: nh, label: "沙盘/合入", sub: previews.length ? previews.length + " 版产物" : (doneList.length + " 已交付"), color: "#16A34A", active: !!(doneList.length > 0 || previews.length > 0 || state.fleetRehearsing) };
 
   var nodes = [human], companionBrain = null;
   if (hasCb) {
@@ -126,9 +138,9 @@ function buildFleetModel(state, panelRect) {
     var cbFb = modelTag(roleModels["companion.brain"], subCap) || (mob && mob.online ? "随身协同在线" : "移动主脑待命");
     companionBrain = {
       id: "companion.brain", chatTarget: "@companion.brain", chatLabel: (cbRole && cbRole.name) || "随身主脑", roleKey: "companion.brain",
-      x: lx, y: wide ? Math.min(ch - 38, cy + 48) : 78, w: nw, h: nh, icon: (cbRole && cbRole.icon) || "📱", label: (cbRole && cbRole.name) || "随身主脑",
+      x: lx, y: wide ? Math.min(ch - 38, cy + 48) : 78, w: nw, h: nh, label: (cbRole && cbRole.name) || "随身主脑",
       sub: typeof fleetNodeTelemetrySub === "function" ? fleetNodeTelemetrySub(state, "companion.brain", "", cbFb) : cbFb,
-      color: (cbRole && cbRole.color) || "#0ea5e9", active: !!(cbCur || (mob && mob.online) || state.fleetRehearsing),
+      color: fleetAccentColor((cbRole && cbRole.color) || "#0D9488", "companion.brain"), active: !!(cbCur || (mob && mob.online) || state.fleetRehearsing),
       tone: typeof fleetNodeTelemetryTone === "function" ? fleetNodeTelemetryTone(state, "companion.brain", "") : ""
     };
     nodes.push(companionBrain);
@@ -138,25 +150,25 @@ function buildFleetModel(state, panelRect) {
   var workerNodes = [], count = midSpecs.length, maxSpan = Math.max(0, ch - 68), span = count > 1 ? Math.min(maxSpan, (count - 1) * 68) : 0, y0 = Math.round(cy - span / 2), stepY = count > 1 ? span / (count - 1) : 0;
   for (var i = 0; i < count; i += 1) {
     var ms = midSpecs[i];
-    var wn = { id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa, x: wide ? Math.round(cw * 0.635) : lx, y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : ((hasCb ? 132 : 102) + i * (hasCb ? 52 : 62)), w: nw, h: nh, icon: ms.icon, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone };
+    var wn = { id: ms.id, ticketId: ms.ticketId, roleKey: ms.roleKey, chatTarget: ms.chatTarget, chatLabel: ms.chatLabel, skipQa: ms.skipQa, x: wide ? Math.round(cw * 0.635) : lx, y: wide ? (count === 1 ? cy : Math.round(y0 + i * stepY)) : ((hasCb ? 132 : 102) + i * (hasCb ? 52 : 62)), w: nw, h: nh, label: ms.label, sub: ms.sub, color: ms.color, active: ms.active, rework: ms.rework, tone: ms.tone };
     nodes.push(wn); workerNodes.push(wn);
   }
 
-  var edges = [{ id: "e-hc", from: human, to: coord, color: "#38bdf8", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }];
+  var edges = [{ id: "e-hc", from: human, to: coord, color: "#2563EB", active: !!(coordCur || state.fleetRehearsing || tickets.length > 0), tag: wide ? "指令" : "" }];
   if (companionBrain) {
-    edges.push({ id: "e-h-cb", from: human, to: companionBrain, color: "#0ea5e9", active: !!companionBrain.active, tag: "" });
-    edges.push({ id: "e-cb-c", from: companionBrain, to: coord, color: "#0ea5e9", active: !!(companionBrain.active || coordCur), tag: wide ? "随身协同" : "" });
+    edges.push({ id: "e-h-cb", from: human, to: companionBrain, color: "#0D9488", active: !!companionBrain.active, tag: "" });
+    edges.push({ id: "e-cb-c", from: companionBrain, to: coord, color: "#0D9488", active: !!(companionBrain.active || coordCur), tag: wide ? "随身协同" : "" });
   }
   for (var j = 0; j < workerNodes.length; j += 1) {
     var wnode = workerNodes[j];
-    edges.push({ id: "e-cw-" + wnode.id, from: coord, to: wnode, kind: "coord-worker", color: "#3370ff", active: !!(wnode.active || coordCur), tag: wide && j === 0 ? "拆单派发" : "" });
+    edges.push({ id: "e-cw-" + wnode.id, from: coord, to: wnode, kind: "coord-worker", color: "#2563EB", active: !!(wnode.active || coordCur), tag: wide && j === 0 ? "拆单派发" : "" });
     if (wnode.skipQa) edges.push({ id: "e-ws-" + wnode.id, from: wnode, to: ship, kind: "worker-ship", color: wnode.color, active: !!(wnode.active || ship.active), tag: wide ? "免QA直结" : "" });
     else {
       edges.push({ id: "e-wq-" + wnode.id, from: wnode, to: qa, kind: "worker-qa", color: wnode.color, active: !!(wnode.active || qaCur), tag: wide && j === 0 ? "提请黑盒" : "" });
-      if (wnode.rework) edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#f59e0b", active: true, rework: true, tag: "返工" });
+      if (wnode.rework) edges.push({ id: "e-rw-" + wnode.id, from: qa, to: wnode, color: "#D97706", active: true, rework: true, tag: "返工" });
     }
   }
-  edges.push({ id: "e-qs", from: qa, to: ship, kind: "qa-ship", color: "#10b981", active: !!(ship.active || qaCur), tag: wide ? "合入" : "" });
+  edges.push({ id: "e-qs", from: qa, to: ship, kind: "qa-ship", color: "#16A34A", active: !!(ship.active || qaCur), tag: wide ? "合入" : "" });
 
   return {
     cw: cw, ch: ch, wide: wide, nodes: nodes, edges: edges,
@@ -168,10 +180,10 @@ function buildFleetModel(state, panelRect) {
       { label: "④ 合入", active: doneList.length > 0 || previews.length > 0 },
     ],
     kpis: [
-      { val: String(Math.max(roles.length, 3)), lbl: "在岗角色", color: "#38bdf8" },
-      { val: String(inProg.length + (workerCur ? 1 : 0)), lbl: "并行工位", color: "#a78bfa" },
-      { val: doneList.length + "/" + tickets.length, lbl: "已完成", color: "#34d399" },
-      { val: String(events.length), lbl: "通信脉冲", color: "#fbbf24" },
+      { val: String(Math.max(roles.length, 3)), lbl: "在岗角色", color: "#2563EB" },
+      { val: String(inProg.length + (workerCur ? 1 : 0)), lbl: "并行工位", color: "#7C3AED" },
+      { val: doneList.length + "/" + tickets.length, lbl: "已完成", color: "#16A34A" },
+      { val: String(events.length), lbl: "通信脉冲", color: "#D97706" },
     ],
   };
 }

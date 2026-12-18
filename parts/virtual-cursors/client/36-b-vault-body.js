@@ -1,8 +1,8 @@
 /* Three-track local knowledge & asset vault panel body (pure ES5 classic script). */
 var VAULT_KIND_META = {
-  "asset-card": { label: "能力资产卡", icon: "🧩", hint: "动工前核对已有能力与组件" },
-  knowledge: { label: "思维知识库", icon: "📖", hint: "设计哲学、坑位与方法论" },
-  exemplar: { label: "原典样板库", icon: "🗂️", hint: "可参照的完整原典与范例" }
+  "asset-card": { label: "能力资产卡", hint: "动工前核对已有能力与组件" },
+  knowledge: { label: "思维知识库", hint: "设计哲学、坑位与方法论" },
+  exemplar: { label: "原典样板库", hint: "可参照的完整原典与范例" }
 };
 var VAULT_KIND_ORDER = ["asset-card", "knowledge", "exemplar"];
 
@@ -118,7 +118,7 @@ function renderVaultForm(state) {
   var busy = vaultUi.busyId === "__mount__";
   return h("div", { className: "wb-card", "data-vault-form": "true" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-      h("h4", { className: "wb-card-title" }, "📂 添加本地资料文件夹"),
+      h("h4", { className: "wb-card-title" }, typeof wbIcon === "function" ? wbIcon("folder", 13) : null, "添加本地资料文件夹"),
       h("span", { className: "wb-muted" }, "平时只记目录名片，用到时 AI 再整篇细读")),
     h("div", { className: "wb-field" },
       h("span", null, "文件夹路径"),
@@ -141,7 +141,7 @@ function renderVaultForm(state) {
           "data-active": vaultUi.formKind === kid ? "true" : "false",
           "data-vault-kind-opt": kid,
           onClick: function () { vaultPatch({ formKind: kid }); }
-        }, meta.icon + " " + meta.label);
+        }, meta.label);
       }))),
     h("div", { className: "wb-field" },
       h("span", null, "名称"),
@@ -201,7 +201,7 @@ function renderVaultCard(m) {
   },
   h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
     h("div", { className: "wb-row", style: { gap: 5 } },
-      h("span", { className: "wb-bridge-badge", "data-tone": m.kind === "asset-card" ? "det" : (m.kind === "exemplar" ? "warn" : "ok") }, meta.icon + " " + meta.label),
+      h("span", { className: "wb-bridge-badge", "data-tone": m.kind === "asset-card" ? "det" : (m.kind === "exemplar" ? "warn" : "ok") }, meta.label),
       h("strong", { style: { fontSize: 12 } }, m.name || m.id),
       m.source === "auto" ? h("span", { className: "wb-bridge-pill" }, "自动发现") : null),
     h("span", { className: "wb-state", "data-on": m.enabled && !missing ? "true" : "false" },
@@ -238,7 +238,7 @@ function vaultBody(state) {
   var shown = vaultUi.filter === "all" ? allMounts : allMounts.filter(function (m) { return m.kind === vaultUi.filter; });
   return h("div", { style: { display: "grid", gap: 9 }, "data-vault-body": "true" },
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
-      h("strong", { style: { fontSize: 12.5 } }, "📚 我的资料库"),
+      h("strong", { style: { fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 6 } }, typeof wbIcon === "function" ? wbIcon("vault", 14) : null, "我的资料库"),
       h("span", { className: "wb-muted", style: { fontSize: 10.5 } }, "不知道怎么用？直接在对话框里问 AI 就行")),
     h("div", { className: "wb-row", style: { justifyContent: "space-between" } },
       h("div", { className: "wb-tabs", style: { flexWrap: "wrap" } },
@@ -249,7 +249,7 @@ function vaultBody(state) {
             key: kid, type: "button", className: "wb-tab",
             "data-active": vaultUi.filter === kid ? "true" : "false",
             onClick: function () { vaultPatch({ filter: kid }); }
-          }, meta.icon + " " + meta.label);
+          }, meta.label);
         })),
       h("div", { className: "wb-row" },
         h("button", { type: "button", className: "wb-btn", onClick: function () { loadVaultPanelData(false); } }, "刷新"),
@@ -261,7 +261,7 @@ function vaultBody(state) {
     vaultUi.error ? h("p", { className: "wb-muted", style: { color: C.danger } }, "加载失败：" + vaultUi.error) : null,
     shown.length > 0
       ? h("div", { style: { display: "grid", gap: 8 } }, shown.map(renderVaultCard))
-      : emptyState("📚",
+      : emptyState("vault",
         allMounts.length ? "这个分类下还没有资料文件夹" : "还没有添加本地资料文件夹",
         "点右上角「＋ 添加资料文件夹」，把常用的参考资料、写作经验和范例模板加进来，AI 会在相关任务里主动细读。不知道怎么用？直接在对话框里问 AI 就行。"));
 }

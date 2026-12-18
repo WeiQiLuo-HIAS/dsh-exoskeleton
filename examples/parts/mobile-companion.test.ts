@@ -2380,4 +2380,141 @@ describe("mobile-companion · zero-firewall outbound (:8953) & reverse relay", (
     expect(ledger.devices["phone-nohijack"]?.hubLanPort).toBe(st.lanPort);
     expect(ledger.devices["phone-nohijack"]?.hubOrigin).toContain(`:${st.lanPort}`);
   });
+
+  it("pairs directly using startup precomputed 6-digit code and returns full bootstrapBundle across code exchange, pair/status, and /mobile/bootstrap-bundle", async () => {
+    const sharedHub = (globalThis as Record<symbol, { pairRateLimits?: Map<string, unknown>; inboundPairRequests?: Map<string, unknown> } | undefined>)[
+      Symbol.for("dsh-workbench-v2.mobile-companion.hub")
+    ];
+    sharedHub?.pairRateLimits?.clear();
+    sharedHub?.inboundPairRequests?.clear();
+
+    const ws = makeTemp("wb-precomp-ws-");
+    const homeDir = makeTemp("wb-precomp-home-");
+    const token = "tok_precomputed_bundle_061";
+    writeFileSync(
+      join(homeDir, "remote-commander.json"),
+      JSON.stringify({ version: 1, enabled: true, token, lanPort: 0 }),
+      "utf8",
+    );
+
+    const kernel = await createKernel({
+      workspaceDir: ws,
+      homeDir,
+      parts: [remoteCommanderPart, mobileCompanionPart],
+      config: { lanPort: 0, disableLanDiscovery: true, disableUdpResponder: true },
+    });
+    cleanups.push(() => kernel.dispose());
+
+    const st = kernel.getChassis().getStateContributions?.().mobileCompanion?.() as {
+      lanPort: number;
+      precomputedPairCode: string;
+    };
+    expect(st.lanPort).toBeGreaterThan(0);
+    expect(st.precomputedPairCode).toMatch(/^\d{6}$/);
+
+    const gatewayBase = `http://127.0.0.1:${st.lanPort}/api/workbench-v2`;
+
+    // 1. Save optional remoteWebUrl via loopback endpoint
+    const saveRemote = await fetch(`${gatewayBase}/mobile/remote-web-url`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ remoteWebUrl: "https://remote.example.test/desktop" }),
+    });
+    expect(saveRemote.status).toBe(200);
+    const passRes = await fetch(`${gatewayBase}/mobile/precomputed-pass`);
+    expect(passRes.status).toBe(200);
+    const passJson = (await passRes.json()) as {
+      ok: boolean;
+      precomputedPairCode: string;
+      precomputedExpiresAt: string;
+      hostName: string;
+      lanUrl: string;
+      remoteWebUrl: string;
+    };
+    expect(passJson.ok).toBe(true);
+    expect(passJson.precomputedPairCode).toBe(st.precomputedPairCode);
+    expect(passJson.remoteWebUrl).toBe("https://remote.example.test/desktop");
+    expect(passJson.lanUrl).toContain(`:${st.lanPort}`);
+
+    // 2. Pair immediately with precomputed 6-digit code without clicking generate -> returns full bootstrapBundle
+    const pairCodeRes = await fetch(`${gatewayBase}/remote/mobile/pair/code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: passJson.precomputedPairCode,
+        deviceId: "phone-precomp-1",
+        deviceName: "Precomp Phone",
+      }),
+    });
+    expect(pairCodeRes.status).toBe(200);
+    const pairCodeJson = (await pairCodeRes.json()) as {
+      ok: boolean;
+      hubToken: string;
+      bootstrapBundle: {
+        hostName: string;
+        lanUrl: string;
+        apiToken: string;
+        remoteWebUrl: string;
+        precomputedPairCode: string;
+      };
+    };
+    expect(pairCodeJson.ok).toBe(true);
+    expect(pairCodeJson.hubToken).toBe(token);
+    expect(pairCodeJson.bootstrapBundle).toMatchObject({
+      hostName: passJson.hostName,
+      lanUrl: passJson.lanUrl,
+      apiToken: token,
+      remoteWebUrl: "https://remote.example.test/desktop",
+    });
+    expect(pairCodeJson.bootstrapBundle.precomputedPairCode).toMatch(/^\d{6}$/);
+    expect(pairCodeJson.bootstrapBundle.precomputedPairCode).not.toBe(passJson.precomputedPairCode);
+
+    // 3. Approval handshake (/pair/request -> /pair/decide -> /pair/status) also delivers bootstrapBundle
+    const reqId = "req-bundle-approve-1";
+    const reqRes = await fetch(`${gatewayBase}/remote/mobile/pair/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: reqId, deviceId: "phone-precomp-2", deviceName: "Second Phone" }),
+    });
+    expect(reqRes.status).toBe(200);
+
+    const decRes = await fetch(`${gatewayBase}/remote/mobile/pair/decide`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: reqId, decision: "approved" }),
+    });
+    expect(decRes.status).toBe(200);
+    const decJson = (await decRes.json()) as { ok: boolean; bootstrapBundle?: { apiToken: string; remoteWebUrl: string } };
+    expect(decJson.bootstrapBundle?.apiToken).toBe(token);
+    expect(decJson.bootstrapBundle?.remoteWebUrl).toBe("https://remote.example.test/desktop");
+
+    const stRes = await fetch(`${gatewayBase}/remote/mobile/pair/status?requestId=${reqId}`);
+    expect(stRes.status).toBe(200);
+    const stJson = (await stRes.json()) as {
+      ok: boolean;
+      status: string;
+      bootstrapBundle?: { hostName: string; lanUrl: string; apiToken: string; remoteWebUrl: string; precomputedPairCode: string };
+    };
+    expect(stJson.status).toBe("approved");
+    expect(stJson.bootstrapBundle).toMatchObject({
+      hostName: passJson.hostName,
+      lanUrl: passJson.lanUrl,
+      apiToken: token,
+      remoteWebUrl: "https://remote.example.test/desktop",
+    });
+
+    // 4. Direct /mobile/bootstrap-bundle over gateway succeeds with Bearer token
+    const bundleRes = await fetch(`${gatewayBase}/mobile/bootstrap-bundle`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(bundleRes.status).toBe(200);
+    const bundleJson = (await bundleRes.json()) as {
+      ok: boolean;
+      bootstrapBundle: { apiToken: string; remoteWebUrl: string; precomputedPairCode: string };
+    };
+    expect(bundleJson.ok).toBe(true);
+    expect(bundleJson.bootstrapBundle.apiToken).toBe(token);
+    expect(bundleJson.bootstrapBundle.remoteWebUrl).toBe("https://remote.example.test/desktop");
+    expect(bundleJson.bootstrapBundle.precomputedPairCode).toMatch(/^\d{6}$/);
+  });
 });

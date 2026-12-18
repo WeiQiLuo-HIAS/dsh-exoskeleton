@@ -122,7 +122,7 @@ function openWorkbenchDirPickerModal(opts) {
       resolve(val || null);
     };
     var head = dpEl("div", { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
-    head.appendChild(dpEl("strong", { fontSize: "14px" }, "📁 选择工作区文件夹"));
+    head.appendChild(dpEl("strong", { fontSize: "14px" }, "选择工作区文件夹"));
     head.appendChild(dpBtn("×", { border: "none", background: "transparent", cursor: "pointer", fontSize: "16px", color: "#646a73", padding: "2px 6px" }, function () { finish(null); }));
     var jumpsRow = dpEl("div", { display: "flex", flexWrap: "wrap", gap: "6px" });
     var pathRow = dpEl("div", { display: "flex", alignItems: "center", gap: "6px" });
@@ -151,11 +151,11 @@ function openWorkbenchDirPickerModal(opts) {
       });
     };
     mkdirRow.appendChild(mkdirInput);
-    mkdirRow.appendChild(dpBtn("创建", { padding: "5px 11px", borderRadius: "7px", border: "1px solid #3370ff", background: "#3370ff", color: "#fff", cursor: "pointer", fontSize: "12px" }, doMkdir));
+    mkdirRow.appendChild(dpBtn("创建", { padding: "5px 11px", borderRadius: "7px", border: "1px solid #111214", background: "#111214", color: "#fff", cursor: "pointer", fontSize: "12px" }, doMkdir));
     var foot = dpEl("div", { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", paddingTop: "4px" });
     var footRight = dpEl("div", { display: "flex", alignItems: "center", gap: "8px" });
     footRight.appendChild(dpBtn("取消", pillBtn, function () { finish(null); }, { "data-dir-picker-cancel": "true" }));
-    footRight.appendChild(dpBtn("选择此文件夹", Object.assign({}, pillBtn, { border: "1px solid #3370ff", background: "#3370ff", color: "#ffffff", fontWeight: "600" }), function () { finish(String(st.currentPath || pathInput.value || "").trim() || null); }, { "data-dir-picker-confirm": "true" }));
+    footRight.appendChild(dpBtn("选择此文件夹", Object.assign({}, pillBtn, { border: "1px solid #111214", background: "#111214", color: "#ffffff", fontWeight: "600" }), function () { finish(String(st.currentPath || pathInput.value || "").trim() || null); }, { "data-dir-picker-confirm": "true" }));
     foot.appendChild(dpBtn("+ 新建文件夹", pillBtn, function () {
       st.mkdirOpen = !st.mkdirOpen; renderModal();
       if (st.mkdirOpen && typeof mkdirInput.focus === "function") mkdirInput.focus();
@@ -168,17 +168,17 @@ function openWorkbenchDirPickerModal(opts) {
       pathInput.value = st.currentPath || "";
       upBtn.disabled = !st.parentPath || st.loading;
       mkdirRow.style.display = st.mkdirOpen ? "flex" : "none";
-      statusEl.textContent = st.error ? ("⚠️ " + st.error) : (st.loading ? "正在读取目录…" : (st.currentPath || "请选择目录"));
-      statusEl.style.color = st.error ? "#dc2626" : "#646a73";
+      statusEl.textContent = st.error ? ("错误：" + st.error) : (st.loading ? "正在读取目录…" : (st.currentPath || "请选择目录"));
+      statusEl.style.color = st.error ? "#dc2626" : "#5B616E";
       jumpsRow.innerHTML = "";
       st.jumps.forEach(function (j) {
-        jumpsRow.appendChild(dpBtn(j.label, { padding: "3px 9px", borderRadius: "999px", border: "1px solid rgba(51,112,255,0.28)", background: "rgba(51,112,255,0.07)", color: "#2563eb", cursor: "pointer", fontSize: "11.5px" }, function () { loadDir(j.path); }));
+        jumpsRow.appendChild(dpBtn(j.label, { padding: "3px 9px", borderRadius: "999px", border: "1px solid rgba(17,18,20,0.14)", background: "#F7F7F8", color: "#111214", cursor: "pointer", fontSize: "11.5px" }, function () { loadDir(j.path); }));
       });
       listEl.innerHTML = "";
-      if (st.loading && !st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#646a73" }, "正在加载子文件夹…"));
-      else if (!st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#646a73" }, "此目录下暂无子文件夹，可直接点右下角「选择此文件夹」"));
+      if (st.loading && !st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#5B616E" }, "正在加载子文件夹…"));
+      else if (!st.dirs.length) listEl.appendChild(dpEl("div", { padding: "18px", textAlign: "center", color: "#5B616E" }, "此目录下暂无子文件夹，可直接点右下角「选择此文件夹」"));
       else st.dirs.forEach(function (d) {
-        listEl.appendChild(dpBtn("📁 " + d.name, { display: "flex", alignItems: "center", gap: "8px", width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: "7px", border: "1px solid rgba(15,23,42,0.08)", background: "#ffffff", cursor: "pointer", fontSize: "12px", color: "#1f2329" }, function () { loadDir(d.path); }));
+        listEl.appendChild(dpBtn("▸ " + d.name, { display: "flex", alignItems: "center", gap: "8px", width: "100%", textAlign: "left", padding: "6px 9px", borderRadius: "7px", border: "1px solid rgba(17,18,20,0.09)", background: "#ffffff", cursor: "pointer", fontSize: "12px", color: "#111214" }, function () { loadDir(d.path); }));
       });
     }
     function loadDir(targetPath) {

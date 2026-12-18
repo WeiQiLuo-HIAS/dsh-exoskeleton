@@ -22,7 +22,7 @@ function roleModelSpecs(state) {
     seen[r.id] = true;
     out.push({
       id: r.id,
-      label: (r.icon || "🎭") + " " + (r.name || r.id) + "（自定义 · " + r.id + "）",
+      label: (r.name || r.id) + "（自定义 · " + r.id + "）",
       isChild: !!r.extends,
       defaultModel: r.model,
     });
@@ -181,7 +181,7 @@ function controlsBody(state, expandedByDefault) {
         disabled: state.busyId === "__reincarnate__",
         title: "拉起全新干净的主控对话，自动从磁盘继承蓝图、草稿与工单状态",
         onClick: reincarnateCoordinator,
-      }, state.busyId === "__reincarnate__" ? "转生中…" : "♻️ 主控转生"),
+      }, typeof wbIcon === "function" ? wbIcon("sync", 12) : null, state.busyId === "__reincarnate__" ? "转生中…" : "主控转生"),
       h("button", { type: "button", className: "wb-btn", disabled: state.busyId === "__seed__", onClick: seedExamples }, "生成单文件零件样板"),
       h("button", { type: "button", className: "wb-btn", "data-refresh-models": "true", disabled: state.busyId === "__refresh_models__", onClick: refreshExternalModels }, "刷新外部模型列表")),
     state.workspaceDir ? h("p", { className: "wb-muted" }, "当前工作区：" + state.workspaceDir) : null,
@@ -200,7 +200,7 @@ function controlsBody(state, expandedByDefault) {
     h("div", { className: "wb-card" },
       h("div", { className: "wb-row", style: { justifyContent: "space-between", alignItems: "center" } },
         h("h4", { className: "wb-card-title", style: { margin: 0 } }, "角色模型分工（全下拉勾选，失效自动回退默认模型）"),
-        h("button", { type: "button", className: "wb-btn", "data-copy-model-guide": "true", onClick: copyModelGuidePrompt }, "📋 复制 AI 检索引导词")),
+        h("button", { type: "button", className: "wb-btn", "data-copy-model-guide": "true", onClick: copyModelGuidePrompt }, typeof wbIcon === "function" ? wbIcon("copy", 12) : null, "复制 AI 检索引导词")),
       h("p", { className: "wb-muted", style: { margin: "2px 0 6px" } }, "选项自动同步 DSH 原生「设置 → 模型」渠道（API Key / 兼容网关请直接在原生模型页配置）以及本机免 API Key 的订阅制 ACP CLI；想接新 ACP CLI 时点右上角引导词发给 AI 自动扫出即可。"),
       h("div", { className: "wb-form-grid" }, roleModelSpecs(state).map(function (r) {
         var groups = Array.isArray(state.availableModelGroups) ? state.availableModelGroups : [];
@@ -215,7 +215,7 @@ function controlsBody(state, expandedByDefault) {
           },
           h("option", { key: "__default__", value: "" }, r.isChild ? "默认（沿用父角色或当前主控模型）" : "默认（沿用当前主控会话模型）"),
           missingOrUnavail && !hasEncodedModelOption(groups, curVal)
-            ? h("option", { key: "__stale__", value: curVal }, "⚠ " + curLabel + "（未检出/已失效）")
+            ? h("option", { key: "__stale__", value: curVal }, "[失效] " + curLabel + "（未检出/已失效）")
             : null,
           groups.map(function (g) {
             var models = Array.isArray(g && g.models) ? g.models : [];
@@ -224,7 +224,7 @@ function controlsBody(state, expandedByDefault) {
               models.map(function (m) {
                 var optVal = g.provider + "::" + m.id;
                 var label = (m.name || m.id) + (m.name && m.id && m.name !== m.id ? " (" + m.id + ")" : "") + (m.badge ? " · " + m.badge : "");
-                if (isModelUnavailable(state, r.id, optVal)) label = "⚠ " + label + "（未检出/已失效）";
+                if (isModelUnavailable(state, r.id, optVal)) label = "[失效] " + label + "（未检出/已失效）";
                 return h("option", { key: optVal, value: optVal }, label);
               }));
           })));

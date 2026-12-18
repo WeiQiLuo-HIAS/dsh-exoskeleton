@@ -14,6 +14,7 @@ import { formatTestCard } from "./formatter.ts";
 import { buildRemoteGuide, seedRemoteAdapterExample } from "./guide.ts";
 import { RemoteReplyTracker } from "./reply-tracker.ts";
 import { buildPublicState, executeRemoteCommand, readBoardSnapshot, registerRemoteRoutes, type RouterDeps } from "./router.ts";
+import { registerMobilePassRoutes } from "./mobile-pass.ts";
 import { registerSelfDescribeRoutes } from "./self-describe.ts";
 import { RemoteConfigStore, setWorkspacePaused } from "./store.ts";
 import type { DshImLike } from "./types.ts";
@@ -33,6 +34,7 @@ export * from "./events.ts";
 export * from "./guide.ts";
 export * from "./router.ts";
 export * from "./mobile-ui.ts";
+export * from "./mobile-pass.ts";
 export * from "./pair-ticket.ts";
 export * from "./companion-lazy.ts";
 export * from "./self-describe.ts";
@@ -101,6 +103,10 @@ export const remoteCommanderPart: PartDefinition = {
     "route:/remote/mcp",
     "route:/remote/mobile",
     "route:/remote/companion/install",
+    "route:/mobile/status",
+    "route:/mobile/precomputed-pass",
+    "route:/mobile/remote-web-url",
+    "route:/mobile/bootstrap-bundle",
     "event:remote.notify",
     "event:remote.reply",
     "event:remote.progress",
@@ -197,6 +203,7 @@ export const remoteCommanderPart: PartDefinition = {
     };
 
     registerRemoteRoutes(routerDeps);
+    registerMobilePassRoutes(routerDeps);
     registerLazyMobilePrefix(routerDeps);
     registerSelfDescribeRoutes(routerDeps);
     chassis.contributeState?.("remoteCommander", () => buildPublicState(routerDeps));

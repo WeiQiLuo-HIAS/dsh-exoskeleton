@@ -575,7 +575,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(source).toContain("var(--dsw-alias-label-link, #3370ff)");
     for (const label of [
       "原型沙盘", "蓝图与草稿本", "任务看板", "实时事件流", "实时干预",
-      "⚙ 设置与零件", "存布局", "还原", "全收起", "📌", "🦾 外骨骼",
+      "设置与零件", "存布局", "还原", "全收起", "data-dsh-pin", "外骨骼",
     ]) expect(source).toContain(label);
 
     // The 300px drawer + independent panels replaced the 780px four-grid modal.
@@ -655,7 +655,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     const capsule = find(tree, (node) => node.props?.["data-dsh-workbench-capsule"] === "true");
     expect(capsule).toBeDefined();
     expect(capsule?.props?.style).toMatchObject({ pointerEvents: "auto", opacity: 0.82 });
-    expect(textOf(capsule)).toContain("🦾 外骨骼");
+    expect(textOf(capsule)).toContain("外骨骼");
     // Closed by default: no drawer, no panel — a clean chat surface.
     expect(find(tree, (node) => node.props?.["data-dsh-workbench-drawer"] === "true")).toBeUndefined();
     expect(find(tree, (node) => node.props?.["data-dsh-workbench-panel"] === "true")).toBeUndefined();
@@ -925,7 +925,7 @@ describe("client/index.js bundle (real DSH module protocol + floating-panel UX)"
     expect(stageBText).toContain("工单正文");
     expect(stageBText).toContain("紧急纠偏");
     expect(stageBText).toContain("全部开闸 (1)");
-    expect(stageBText).toContain("⏳ 等 T-0001");
+    expect(stageBText).toContain("等 T-0001");
     expect(stageBText).toContain("Cookie or JWT?");
   });
 });
@@ -1475,7 +1475,7 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
 
     const bpChip = find(tree(), (n) => n.props?.["data-bp-preview"] === "client-bridge-v1");
     expect(bpChip).toBeDefined();
-    expect(textOf(bpChip)).toContain("🏔 展开沙盘：client-bridge-v1");
+    expect(textOf(bpChip)).toContain("展开沙盘：client-bridge-v1");
 
     // Clicking the section chip expands the sandbox in place first; ↗ is what opens the big window
     (bpChip!.props!.onClick as () => void)();
@@ -1591,7 +1591,7 @@ describe("viewport polish: flex fill, one-click maximize, capsule edge anchoring
 
     const secPill = () => find(tree(), (n) => n.props?.["data-bp-preview"] === "sandbox-v2");
     expect(secPill()?.props?.["data-active"]).toBe("false");
-    expect(textOf(secPill())).toContain("🏔 展开沙盘：sandbox-v2");
+    expect(textOf(secPill())).toContain("展开沙盘：sandbox-v2");
     // collapsed by default: no embedded surface until the pill is clicked
     expect(find(tree(), (n) => n.props?.["data-bp-inline-preview"] === "sec-main")).toBeUndefined();
 
@@ -1761,7 +1761,7 @@ describe("role workshop in the settings section (T-0006)", () => {
 
     const tree = loaded.settings();
     const text = textOf(tree);
-    expect(text).toContain("🎭 角色工坊（可继承角色树 · 特化子角色）");
+    expect(text).toContain("角色工坊（可继承角色树 · 特化子角色）");
     expect(text).toContain("主控编排");
     expect(text).toContain("论文文献速读员");
     expect(text).toContain("继承自 worker.dev");
@@ -1969,11 +1969,11 @@ describe("client bridge dual entry: drawer floating window + settings card (T-00
     expect(idsOf(panel)).toEqual(["antigravity", "claude-code", "codex-cli", "opencode", "workspace-agents"]);
 
     const text = textOf(panel);
-    expect(text).toContain("🔌 跨端大脑触手");
+    expect(text).toContain("跨端大脑触手");
     expect(text).toContain("✓ 已接入 v1");
     expect(text).toContain("本机已检出");
     expect(text).toContain("未安装");
-    expect(text).toContain("⚠ 含手动修改");
+    expect(text).toContain("含手动修改");
     expect(text).toContain("C:/Users/demo/.claude/skills/dsh-workbench");
     expect(text).toContain("用 dsh-workbench 接管当前项目并开启后台监听");
     expect(text).toContain("✓ 绝不静默偷写");
@@ -2316,7 +2316,7 @@ describe("presence cursors: ghost-free targets, halo/ripple/badge, inline interv
 
     const pop = find(loaded.tree(), (node) => node.props?.["data-cursor-pop"] === "w-3");
     expect(pop).toBeDefined();
-    expect(textOf(pop)).toContain("✋ 插话纠偏");
+    expect(textOf(pop)).toContain("插话纠偏");
     expect(textOf(pop)).toContain("T-0010");
 
     const input = find(loaded.tree(), (node) => node.props?.["data-cursor-pop-input"] === "w-3");
@@ -2728,7 +2728,7 @@ describe("multi-plugin ecosystem & desktop host compatibility", () => {
     // Unlisted legacy/offline selection is preserved with a warning option instead of being silently dropped
     const qaSel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === "qa.blackbox")!;
     expect(qaSel.props?.value).toBe("retired::old-qa");
-    expect(textOf(qaSel)).toContain("⚠");
+    expect(textOf(qaSel)).toContain("[失效]");
 
     // Selecting a grouped option stores both provider and model in store.roleModels
     const coordSel = find(tree, (n) => n.type === "select" && n.props?.["data-role-model"] === "coordinator")!;
@@ -3222,7 +3222,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     t = tree();
     expect(find(t, (n) => n.props?.["data-dsh-ticket-mini"] === "true")).toBeDefined();
     expect(find(t, (n) => n.props?.["data-role-chat-view"] === "@T-0001")).toBeDefined();
-    expect(textOf(t)).toContain("💬 双向对话");
+    expect(textOf(t)).toContain("双向对话");
 
     // 2. Virtual Cursors: coordinator badge click opens @coordinator chat; worker 💬 pill opens @T-0001 chat
     FakeEventSource.last?.onmessage?.({
@@ -3372,8 +3372,8 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     let t = tree();
     const tk1Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
     const tk2Node = find(t, (n) => n.props?.["data-fleet-node"] === "tk-T-0002");
-    expect(textOf(tk1Node)).toContain("🛠️ 运行命令");
-    expect(textOf(tk2Node)).toContain("⏸️ 已停轮次·未交单");
+    expect(textOf(tk1Node)).toContain("运行命令");
+    expect(textOf(tk2Node)).toContain("已停轮次·未交单");
     expect(tk2Node?.props?.["data-telemetry-tone"]).toBe("warn");
 
     // SSE session.activity updates QA node telemetry live without polluting events list
@@ -3389,7 +3389,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
       }),
     });
     expect((internals.store.get().events as unknown[]).length).toBe(evCountBefore);
-    expect(textOf(find(tree(), (n) => n.props?.["data-fleet-node"] === "qa"))).toContain("🛠️ 黑盒验收");
+    expect(textOf(find(tree(), (n) => n.props?.["data-fleet-node"] === "qa"))).toContain("黑盒验收");
 
     // 2. Single-slot recycle wrench in Star-Map, Ticket Mini-Window, and Role Chat (and absent on coordinator)
     const starRecycleBtn = find(tree(), (n) => n.props?.["data-slot-recycle"] === "true" && n.props?.["data-recycle-target"] === "T-0002");
@@ -3403,7 +3403,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     (tk2Node!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     const miniWin = find(tree(), (n) => n.props?.["data-dsh-ticket-mini"] === "true");
-    expect(textOf(miniWin)).toContain("⏸️ 已停轮次·未交单");
+    expect(textOf(miniWin)).toContain("已停轮次·未交单");
     const miniRecycleBtn = find(miniWin!, (n) => n.props?.["data-slot-recycle"] === "true");
     expect(miniRecycleBtn).toBeDefined();
     calls.length = 0;
@@ -3428,7 +3428,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     internals.openPanel("remote-commander", { pinned: true });
     const discoverBtn = find(tree(), (n) => n.props?.["data-companion-discover"] === "true");
     expect(discoverBtn).toBeDefined();
-    expect(textOf(tree())).toContain("📡 自动探测局域网手机 (UDP / 子网 / 本地隧道)");
+    expect(textOf(tree())).toContain("自动探测局域网手机 (UDP / 子网 / 本地隧道)");
     (discoverBtn!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.some((c) => c.url.includes("/remote/mobile/discover") && c.method === "POST")).toBe(true);
@@ -3444,7 +3444,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     const pairCall = calls.find((c) => c.url.includes("/remote/mobile/pair") && c.method === "POST");
     expect(pairCall).toBeDefined();
     expect(JSON.parse(String(pairCall!.body))).toEqual({ phoneHost: "192.168.1.88:8953", pairingCode: "654321" });
-    expect(textOf(tree())).toContain("🟢 免防火墙直连在线");
+    expect(textOf(tree())).toContain("免防火墙直连在线");
   });
 
   it("enforces same-origin sandbox + safeFrameUrl + video preview, split dock tabs, layout pin/focus preservation, micro-drift, bidirectional beam pulses, mini-ticket drag cleanup, webhook clear, and session unsubscribe", async () => {
@@ -3697,7 +3697,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     (copyLocalBtn!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
     expect(copied.at(-1)).toBe("http://127.0.0.1:8080/api/workbench-v2/remote/ui");
-    expect(internals.store.get().toast?.text).toBe("⚠ 当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）");
+    expect(internals.store.get().toast?.text).toBe("当前未监听局域网网关，仅复制了本机回环地址（手机无法直接打开）");
 
     // (a) Real /remote/mobile/discover contract: overwrites stale draft, surfaces pairError, renders candidate pills, clears on pair
     mockRc = {
@@ -3932,7 +3932,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     // Clicking "📋 复制 AI 接入引导卡" reveals token and copies clean Markdown card
     const aiCardBtn = find(tree(), (n) => n.props?.["data-remote-ai-card"] === "true");
     expect(aiCardBtn).toBeDefined();
-    expect(textOf(aiCardBtn)).toContain("📋 复制 AI 接入引导卡");
+    expect(textOf(aiCardBtn)).toContain("复制 AI 接入引导卡");
     (aiCardBtn!.props!.onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));
 
@@ -4088,7 +4088,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     });
     const strip = find(tree(), (n) => n.props?.["data-pending-approvals-strip"] === "true");
     expect(strip).toBeDefined();
-    expect(textOf(strip)).toContain("⏳ 等待你确认安全操作");
+    expect(textOf(strip)).toContain("等待你确认安全操作");
     expect(textOf(strip)).toContain("清理临时构建缓存");
 
     internals.toggleDockCollapse(false);
@@ -4129,10 +4129,10 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     internals.openPanel("activity-stream", { pinned: true });
     const starTree = tree();
     const tkApr = find(starTree, (n) => n.props?.["data-fleet-node"] === "tk-T-0001");
-    expect(textOf(tkApr)).toContain("⏳ 等待人工确认");
+    expect(textOf(tkApr)).toContain("等待人工确认");
     expect(textOf(tkApr)).not.toContain("✓ 运行分析");
-    expect(textOf(find(starTree, (n) => n.props?.["data-starmap-recycle-bar"] === "true"))).toContain("⏱️");
-    expect(textOf(starTree)).toContain("多角色协作星图");
+    expect(textOf(find(starTree, (n) => n.props?.["data-starmap-recycle-bar"] === "true"))).toContain("耗时");
+    expect(textOf(starTree)).toContain("任务协作图");
 
     // Deduplicated lastTool pill on Role Chat
     internals.openRoleChat({ target: "@worker.research", roleKey: "worker.research" });
@@ -4190,9 +4190,9 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     });
     internals.openPanel("workbench.settings", { pinned: true });
     const devSel = find(tree(), (n) => n.type === "select" && n.props?.["data-role-model"] === "worker.dev")!;
-    expect(textOf(devSel)).toContain("⚠ openai / gpt-old（未检出/已失效）");
+    expect(textOf(devSel)).toContain("[失效] openai / gpt-old（未检出/已失效）");
     const resSel = find(tree(), (n) => n.type === "select" && n.props?.["data-role-model"] === "worker.research")!;
-    expect(textOf(resSel)).toContain("⚠ Bad M (bad-m)（未检出/已失效）");
+    expect(textOf(resSel)).toContain("[失效] Bad M (bad-m)（未检出/已失效）");
 
     // 8. switchHostSession backoff retry: throws initially -> refreshes sessions -> succeeds on tick -> focuses composer
     let refreshCount = 0;
@@ -4388,7 +4388,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
 
     const strip = find(tree(), (n) => n.props?.["data-pending-pair-strip"] === "true");
     expect(strip).toBeDefined();
-    expect(textOf(strip)).toContain("📱 手机「Pocket Exo」请求连接（核对码 4829），是否允许？");
+    expect(textOf(strip)).toContain("手机「Pocket Exo」请求连接（核对码 4829），是否允许？");
     const allowBtn = find(strip!, (n) => n.props?.["data-mobile-pair-allow"] === "in-req-9")!;
     expect(allowBtn).toBeDefined();
     (allowBtn.props!.onClick as () => void)();
@@ -4854,7 +4854,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     });
     internals.openPanel("knowledge-vault", { pinned: true });
     const vaultText = textOf(internals.Overlay());
-    expect(vaultText).toContain("📚 我的资料库");
+    expect(vaultText).toContain("我的资料库");
     expect(vaultText).toContain("问 AI");
     expect(vaultText).not.toMatch(/\b(CUA|MCP|mountId|vault|streamBytes|jobId)\b/i);
   });
@@ -4867,7 +4867,8 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(controlsSrc).not.toMatch(/\b(const|let)\s+|=>/);
 
     const bundled = bundleClientSource();
-    expect(bundled).toContain("💬 让 AI 帮我连手机");
+    expect(bundled).toContain("让 AI 帮我连手机");
+    expect(bundled).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2300}-\u{23FF}\u{FE0F}]/u);
     expect(bundled).toContain("data-companion-ask-ai");
     expect(bundled).toContain("URLS.dialogue");
     expect(() => new Script(bundled)).not.toThrow();
@@ -4925,7 +4926,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     let overlay = internals.Overlay();
     const askBtn = find(overlay, (n) => n.props?.["data-companion-ask-ai"] === "true");
     expect(askBtn).toBeDefined();
-    expect(textOf(askBtn)).toContain("💬 让 AI 帮我连手机");
+    expect(textOf(askBtn)).toContain("让 AI 帮我连手机");
 
     await (askBtn!.props!.onClick as () => Promise<unknown>)();
     expect(dialogueCalls).toHaveLength(1);
@@ -4958,7 +4959,7 @@ describe("right-side Studio Dock, vertical split, edge peek rail & cursor polish
     expect(missingCard).toBeDefined();
     const missingAskBtn = find(missingCard, (n) => n.props?.["data-companion-ask-ai"] === "true");
     expect(missingAskBtn).toBeDefined();
-    expect(textOf(missingAskBtn)).toContain("💬 让 AI 帮我连手机");
+    expect(textOf(missingAskBtn)).toContain("让 AI 帮我连手机");
   });
 });
 

@@ -23,6 +23,7 @@ const MDNS_META_QUERY = "_services._dns-sd._udp.local.";
 const MDNS_PEER_TTL_MS = 60_000;
 const PAIR_REQUEST_TTL_MS = 60_000;
 const PAIR_CODE_TTL_MS = 5 * 60_000;
+const PAIR_CODE_RENEW_THRESHOLD_MS = 90_000;
 const PAIR_CODE_MAX_ATTEMPTS = 5;
 const PAIR_REQ_MAX_PENDING = 3;
 const PAIR_REQ_RATE_LIMIT_PER_MIN = 5;
@@ -30,6 +31,7 @@ const PAIR_CODE_RATE_LIMIT_PER_MIN = 10;
 const FALLBACK_LAN_PORTS = [8955, 8956, 8957, 8958, 8959, 8960, 8961, 8962, 0];
 const OUTBOX_MAX_PROCESSED = 256;
 const HUB_KEY = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
+const PAIR_CODE_STORE_KEY = Symbol.for("dsh-workbench-v2.mobile-pair-code-store");
 const APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 const SHARED_IDEMPOTENCY_KEY = Symbol.for("dsh-workbench-v2.remote-idempotency");
 const HTTP_STATUS_SYM = Symbol("companionHttpStatus");
@@ -41,6 +43,8 @@ const FALLBACK_FLASH_MODEL = { provider: "deepseek-account", model: "deepseek-fl
 const OP_TO_MCP_TOOL = {
   bg_search: "mobile_search",
   mobile_search: "mobile_search",
+  bg_scroll_collect: "mobile_scroll_collect",
+  mobile_scroll_collect: "mobile_scroll_collect",
   bg_open: "mobile_open",
   mobile_open: "mobile_open",
   bg_action: "mobile_act",
@@ -198,8 +202,105 @@ function getOrCreateHub() {
   if (!(hub.mdnsDiscoveredPeers instanceof Map)) hub.mdnsDiscoveredPeers = new Map();
   if (!(hub.inboundPairRequests instanceof Map)) hub.inboundPairRequests = new Map();
   if (!(hub.pairRateLimits instanceof Map)) hub.pairRateLimits = new Map();
+  if (!(hub.workspaces instanceof Map)) hub.workspaces = new Map();
+  if (!hub.chain || typeof hub.chain.then !== "function") hub.chain = Promise.resolve();
   if (hub.pairingCodeSession === undefined) hub.pairingCodeSession = null;
+  const shared = getSharedPairCodeStore();
+  if (!hub.pairingCodeSession && shared.session) {
+    hub.pairingCodeSession = shared.session;
+  } else if (hub.pairingCodeSession && !shared.session) {
+    shared.session = hub.pairingCodeSession;
+  }
   return hub;
+}
+
+function getSharedPairCodeStore() {
+  const existing = globalThis[PAIR_CODE_STORE_KEY];
+  if (existing && typeof existing === "object") return existing;
+  const created = { session: null, lastInvalidatedCode: "" };
+  globalThis[PAIR_CODE_STORE_KEY] = created;
+  return created;
+}
+
+function sanitizePersistedPairSession(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const code = typeof raw.code === "string" ? raw.code.trim() : "";
+  const expiresAt = typeof raw.expiresAt === "number" && Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0;
+  if (!/^\d{6}$/.test(code) || expiresAt <= 0) return null;
+  const failedAttempts = Number.isInteger(raw.failedAttempts) && raw.failedAttempts >= 0 ? raw.failedAttempts : 0;
+  const maxAttempts = Number.isInteger(raw.maxAttempts) && raw.maxAttempts > 0 ? raw.maxAttempts : PAIR_CODE_MAX_ATTEMPTS;
+  return {
+    code,
+    createdAt: typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+    expiresAt,
+    failedAttempts,
+    maxAttempts,
+    precomputed: raw.precomputed !== false,
+  };
+}
+
+function readPairCodeStateFile(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    return {
+      session: sanitizePersistedPairSession(raw.session),
+      lastInvalidatedCode: typeof raw.lastInvalidatedCode === "string" ? raw.lastInvalidatedCode.trim() : "",
+      updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePairCodeStateFile(filePath, state) {
+  if (!filePath) return;
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const payload = `${JSON.stringify(state, null, 2)}\n`;
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, payload, "utf8");
+    try {
+      renameSync(tmp, filePath);
+    } catch (err) {
+      const code = err && typeof err === "object" ? err.code : "";
+      if (code === "EPERM" || code === "EACCES" || code === "EBUSY") {
+        try { writeFileSync(filePath, payload, "utf8"); } finally {
+          try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        }
+        return;
+      }
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    }
+  } catch { /* best-effort cross-process sync */ }
+}
+
+function setSharedPairCodeSession(hub, session, stateFilePath = "") {
+  hub.pairingCodeSession = session;
+  const shared = getSharedPairCodeStore();
+  shared.session = session;
+  if (stateFilePath) {
+    writePairCodeStateFile(stateFilePath, {
+      session,
+      lastInvalidatedCode: shared.lastInvalidatedCode || "",
+      updatedAt: Date.now(),
+    });
+  }
+}
+
+function clearSharedPairCodeSession(hub, invalidatedCode = "", stateFilePath = "") {
+  const shared = getSharedPairCodeStore();
+  if (invalidatedCode) shared.lastInvalidatedCode = invalidatedCode;
+  shared.session = null;
+  hub.pairingCodeSession = null;
+  if (stateFilePath) {
+    writePairCodeStateFile(stateFilePath, {
+      session: null,
+      lastInvalidatedCode: shared.lastInvalidatedCode || "",
+      updatedAt: Date.now(),
+    });
+  }
 }
 
 function resolveHubWorkspace(hub, url) {
@@ -727,18 +828,177 @@ async function closeHubServer(hub) {
   });
 }
 
-const GATEWAY_ALLOWLIST_ERROR = "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/dialogue 与 /api/workbench-v2/preview/* 路由。";
+const GATEWAY_ALLOWLIST_ERROR = "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/mobile/*、/api/workbench-v2/dialogue、/api/workbench-v2/preview/* 与 /api/exoskeleton/memory/* 路由。";
+
+const EXOCORTEX_GATEWAY_METHODS = {
+  "/api/exoskeleton/memory/cards": "GET",
+  "/api/exoskeleton/memory/mark-stale": "POST",
+  "/api/exoskeleton/memory/propose": "POST",
+  "/api/exoskeleton/memory/search": "POST",
+};
 
 function classifyGatewayPath(pathname) {
+  const exocortexMethod = EXOCORTEX_GATEWAY_METHODS[pathname];
+  if (exocortexMethod) {
+    return {
+      isPreview: false,
+      isCompatDialogue: false,
+      isExocortex: true,
+      allowedMethod: exocortexMethod,
+      pathname,
+      suffix: pathname,
+    };
+  }
   const isPreview = pathname === "/api/workbench-v2/preview" || pathname.startsWith("/api/workbench-v2/preview/");
   const isCompatDialogue = pathname === "/api/workbench-v2/dialogue";
   const isRemote = pathname === "/api/workbench-v2/remote" || pathname.startsWith("/api/workbench-v2/remote/");
-  if (!isPreview && !isCompatDialogue && !isRemote) return null;
+  const isMobilePass =
+    pathname === "/api/workbench-v2/mobile/status" ||
+    pathname === "/api/workbench-v2/mobile/precomputed-pass" ||
+    pathname === "/api/workbench-v2/mobile/remote-web-url" ||
+    pathname === "/api/workbench-v2/mobile/bootstrap-bundle";
+  if (!isPreview && !isCompatDialogue && !isRemote && !isMobilePass) return null;
   return {
     isPreview,
     isCompatDialogue,
+    isExocortex: false,
     suffix: isCompatDialogue ? "/remote/dialogue" : pathname.slice("/api/workbench-v2".length),
   };
+}
+
+function resolveLocalDaemonOriginForProxy(opts = {}) {
+  const tryParseLoopback = (raw) => {
+    const s = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+    if (!s) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "http:") return "";
+      const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (h !== "127.0.0.1" && h !== "localhost" && h !== "::1") return "";
+      return u.origin;
+    } catch {
+      return "";
+    }
+  };
+  const explicit = tryParseLoopback(opts.exocortexOrigin);
+  if (explicit) return explicit;
+  const runtimeCandidates = [];
+  if (typeof opts.runtimeFilePath === "string" && opts.runtimeFilePath.trim()) {
+    runtimeCandidates.push(resolve(opts.runtimeFilePath.trim()));
+  }
+  if (process.env.EXOSKELETON_RUNTIME_FILE?.trim()) {
+    runtimeCandidates.push(resolve(process.env.EXOSKELETON_RUNTIME_FILE.trim()));
+  }
+  const exoHome = process.env.EXOSKELETON_HOME?.trim()
+    ? resolve(process.env.EXOSKELETON_HOME.trim())
+    : join(homedir(), ".exoskeleton");
+  runtimeCandidates.push(join(exoHome, "runtime.json"));
+  for (const fp of runtimeCandidates) {
+    if (!existsSync(fp)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(fp, "utf8"));
+      const origin = tryParseLoopback(parsed?.origin || parsed?.apiBase);
+      if (origin) return origin;
+    } catch { /* try next candidate */ }
+  }
+  return "";
+}
+
+async function readRawBodyBytes(req, maxBytes = 2 * 1024 * 1024) {
+  if (req?.body !== undefined) {
+    const text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    const buf = Buffer.from(text, "utf8");
+    if (buf.byteLength > maxBytes) throw new Error(`请求体超过上限（${maxBytes} bytes）`);
+    return buf;
+  }
+  const chunks = [];
+  let total = 0;
+  if (typeof req?.[Symbol.asyncIterator] === "function") {
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(typeof chunk === "string" ? chunk : chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) throw new Error(`请求体超过上限（${maxBytes} bytes）`);
+      chunks.push(buf);
+    }
+  }
+  return Buffer.concat(chunks);
+}
+
+async function proxyExocortexToDaemon(req, res, url, opts = {}) {
+  const origin = resolveLocalDaemonOriginForProxy(opts);
+  if (!origin) {
+    sendJson(res, 503, { ok: false, error: "本机记忆中枢尚未启动，请在电脑端启动外骨骼中枢后重试。" });
+    return;
+  }
+  const target = new URL(`${url.pathname}${url.search || ""}`, origin);
+  const method = String(req?.method || "GET").toUpperCase();
+  let bodyBuf = Buffer.alloc(0);
+  if (method !== "GET" && method !== "HEAD") {
+    try {
+      bodyBuf = await readRawBodyBytes(req, 2 * 1024 * 1024);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "读取请求体失败";
+      sendJson(res, msg.includes("上限") ? 413 : 400, { ok: false, error: msg });
+      return;
+    }
+  }
+  const headers = {
+    accept: headerValue(req, "accept") || "application/json",
+    ...(headerValue(req, "authorization") ? { authorization: headerValue(req, "authorization") } : {}),
+    ...(bodyBuf.byteLength > 0 ? {
+      "content-type": headerValue(req, "content-type") || "application/json; charset=utf-8",
+      "content-length": String(bodyBuf.byteLength),
+    } : {}),
+  };
+  await new Promise((resolveProxy) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveProxy();
+    };
+    const proxyReq = http.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || 80,
+        path: `${target.pathname}${target.search}`,
+        method,
+        headers,
+      },
+      (proxyRes) => {
+        const chunks = [];
+        proxyRes.on("data", (c) => chunks.push(c));
+        proxyRes.on("end", () => {
+          if (!res.writableEnded) {
+            const raw = Buffer.concat(chunks);
+            res.statusCode = proxyRes.statusCode || 502;
+            res.setHeader?.("content-type", proxyRes.headers["content-type"] || "application/json; charset=utf-8");
+            res.setHeader?.("cache-control", "no-store");
+            res.end?.(raw);
+          }
+          finish();
+        });
+      },
+    );
+    const timer = setTimeout(() => {
+      proxyReq.destroy();
+      if (!res.writableEnded) {
+        sendJson(res, 504, { ok: false, error: "转发至本机记忆中枢超时。" });
+      }
+      finish();
+    }, 10_000);
+    timer.unref?.();
+    proxyReq.on("error", () => {
+      if (!res.writableEnded) {
+        sendJson(res, 503, { ok: false, error: "本机记忆中枢暂不可达，请稍后重试。" });
+      }
+      finish();
+    });
+    if (bodyBuf.byteLength > 0) proxyReq.write(bodyBuf);
+    proxyReq.end();
+  });
 }
 
 function handleRemotePing(req, res, { lanPort, lanListening, workspaceCount, checkPrivatePeer = false }) {
@@ -1379,6 +1639,16 @@ function createConfigReader(homeDir, envConfig) {
       const legacyCompanionHost = normalizeCompanionHost(rawHost, companionPort);
       const legacyDeviceId = typeof disk.companionDeviceId === "string" ? disk.companionDeviceId.trim() : "";
       const legacyDeviceName = typeof disk.companionDeviceName === "string" ? disk.companionDeviceName.trim() : "";
+      const rawRemoteWebUrl = typeof disk.remoteWebUrl === "string" ? disk.remoteWebUrl.trim() : "";
+      let remoteWebUrl = "";
+      if (rawRemoteWebUrl) {
+        try {
+          const parsedRemote = new URL(rawRemoteWebUrl);
+          if (parsedRemote.protocol === "https:" && parsedRemote.hostname) {
+            remoteWebUrl = parsedRemote.toString();
+          }
+        } catch { /* ignore invalid stored remoteWebUrl */ }
+      }
       return {
         enabled,
         token,
@@ -1389,6 +1659,7 @@ function createConfigReader(homeDir, envConfig) {
         legacyCompanionHost,
         legacyDeviceId,
         legacyDeviceName,
+        remoteWebUrl,
       };
     },
     verifyToken(candidate) {
@@ -1752,14 +2023,86 @@ function pruneInboundPairRequests(hub) {
   }
 }
 
-function getActivePairingCodeSession(hub) {
-  const sess = hub.pairingCodeSession;
-  if (!sess) return null;
-  if (Date.now() > sess.expiresAt || sess.failedAttempts >= sess.maxAttempts) {
+function getActivePairingCodeSession(hub, stateFilePath = "") {
+  const shared = getSharedPairCodeStore();
+  if (stateFilePath) {
+    const disk = readPairCodeStateFile(stateFilePath);
+    if (disk) {
+      if (disk.lastInvalidatedCode) shared.lastInvalidatedCode = disk.lastInvalidatedCode;
+      shared.session = disk.session;
+      hub.pairingCodeSession = disk.session;
+    }
+  }
+  const sess = shared.session || hub.pairingCodeSession;
+  if (!sess) {
     hub.pairingCodeSession = null;
     return null;
   }
+  if (Date.now() > sess.expiresAt || sess.failedAttempts >= sess.maxAttempts) {
+    clearSharedPairCodeSession(hub, sess.code, stateFilePath);
+    return null;
+  }
+  hub.pairingCodeSession = sess;
+  shared.session = sess;
   return sess;
+}
+
+function ensurePrecomputedPairCode(hub, opts = {}) {
+  const now = typeof opts.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const stateFilePath = typeof opts.stateFilePath === "string" ? opts.stateFilePath.trim() : "";
+  const shared = getSharedPairCodeStore();
+  const disk = stateFilePath ? readPairCodeStateFile(stateFilePath) : null;
+  if (disk) {
+    if (disk.lastInvalidatedCode) shared.lastInvalidatedCode = disk.lastInvalidatedCode;
+    shared.session = disk.session;
+    hub.pairingCodeSession = disk.session;
+  }
+  let sess = disk ? disk.session : (shared.session || hub.pairingCodeSession);
+  const exclude = typeof opts.excludeCode === "string" ? opts.excludeCode.trim() : "";
+
+  if (
+    !opts.forceNew &&
+    sess &&
+    sess.failedAttempts < sess.maxAttempts &&
+    now <= sess.expiresAt &&
+    (!exclude || sess.code !== exclude)
+  ) {
+    let renewed = false;
+    if (sess.expiresAt - now <= PAIR_CODE_RENEW_THRESHOLD_MS && sess.failedAttempts === 0) {
+      sess.expiresAt = now + PAIR_CODE_TTL_MS;
+      renewed = true;
+    }
+    setSharedPairCodeSession(hub, sess, (renewed || !disk?.session) ? stateFilePath : "");
+    return {
+      code: sess.code,
+      expiresAt: new Date(sess.expiresAt).toISOString(),
+      expiresInSec: Math.max(1, Math.round((sess.expiresAt - now) / 1000)),
+    };
+  }
+
+  const avoid = new Set();
+  if (exclude) avoid.add(exclude);
+  if (shared.lastInvalidatedCode) avoid.add(shared.lastInvalidatedCode);
+  if (opts.forceNew && sess?.code) avoid.add(sess.code);
+
+  let code = String(randomInt(0, 1000000)).padStart(6, "0");
+  for (let i = 0; i < 8 && avoid.has(code); i += 1) {
+    code = String(randomInt(0, 1000000)).padStart(6, "0");
+  }
+  sess = {
+    code,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: now + PAIR_CODE_TTL_MS,
+    failedAttempts: 0,
+    maxAttempts: PAIR_CODE_MAX_ATTEMPTS,
+    precomputed: true,
+  };
+  setSharedPairCodeSession(hub, sess, stateFilePath);
+  return {
+    code: sess.code,
+    expiresAt: new Date(sess.expiresAt).toISOString(),
+    expiresInSec: Math.round(PAIR_CODE_TTL_MS / 1000),
+  };
 }
 
 /** Direct HTTP JSON client over Node `http.request` (bypasses HTTP_PROXY/HTTPS_PROXY). */
@@ -1973,6 +2316,7 @@ export default {
   summary: "热插拔无线移动伴侣生态桥：动态注册外勤轻骑与随身主脑、开放式手机操控工具，支持任意兼容移动伴侣客户端（如 ShellMind 随身外骨骼等）免防火墙直连、双向确认配对、局域网/热点自动发现与多工作区手机网页控制台。",
   async mount(chassis, env) {
     const config = env?.config ?? {};
+    const pairCodeFilePath = env?.homeDir ? join(env.homeDir, "pair-code-session.json") : "";
     const cfgReader = createConfigReader(env.homeDir, config);
     const companionStore = createCompanionStore(env.homeDir, cfgReader);
     const disableLan = config.disableLanServer === true || config.companionGatewayEnabled === false;
@@ -2160,6 +2504,31 @@ export default {
 
     const isEntryActiveInHub = () => !disposed && !disableLan && hub.workspaces.get(wsKey) === hubEntry;
     const activeLanPort = () => (isEntryActiveInHub() && hub.listening && hub.port > 0 ? hub.port : 0);
+
+    // Precompute a ready 6-digit pairing code immediately when mobile-companion mounts.
+    ensurePrecomputedPairCode(hub, { stateFilePath: pairCodeFilePath });
+
+    const resolveCompanionLanUrl = (snap) => {
+      const lanPort = activeLanPort();
+      const hubUrls = computeCandidateUrls(lanPort);
+      const firstOrigin = hubUrls[0] ? parseHubUrlInfo(hubUrls[0]).origin : "";
+      if (firstOrigin) return firstOrigin;
+      const fallbackPort = lanPort > 0 ? lanPort : (snap.lanPort > 0 ? snap.lanPort : 8952);
+      const ranked = listRankedLanIpv4();
+      return ranked[0]?.ip ? `http://${ranked[0].ip}:${fallbackPort}` : `http://127.0.0.1:${fallbackPort}`;
+    };
+
+    const buildCompanionBootstrapBundle = (opts = {}) => {
+      const snap = cfgReader.snapshot();
+      const pass = ensurePrecomputedPairCode(hub, { ...opts, stateFilePath: pairCodeFilePath });
+      return {
+        hostName: hostname(),
+        lanUrl: resolveCompanionLanUrl(snap),
+        apiToken: snap.token,
+        remoteWebUrl: snap.remoteWebUrl || "",
+        precomputedPairCode: pass.code,
+      };
+    };
 
     /** Single source of truth for PC-side companion link status (eliminates 90s TTL vs live state conflicts). */
     const computeCompanionLinkState = () => {
@@ -2361,6 +2730,28 @@ export default {
     const handleHttpRequest = async (req, res, url) => {
       const gwPath = classifyGatewayPath(url.pathname);
       if (!gwPath) { sendJson(res, 404, { ok: false, error: GATEWAY_ALLOWLIST_ERROR }); return; }
+      if (gwPath.isExocortex) {
+        const methodUpper = String(req?.method || "GET").toUpperCase();
+        if (gwPath.allowedMethod && methodUpper !== gwPath.allowedMethod) {
+          res.setHeader?.("allow", gwPath.allowedMethod);
+          sendJson(res, 405, { ok: false, error: `请求方式不对，请使用 ${gwPath.allowedMethod}。` });
+          return;
+        }
+        const gate = checkAuth(req);
+        if (!gate.ok) {
+          sendJson(res, gate.status, { ok: false, error: gate.message });
+          return;
+        }
+        if (typeof config.exocortexDispatch === "function") {
+          await config.exocortexDispatch(req, res);
+          return;
+        }
+        await proxyExocortexToDaemon(req, res, url, {
+          exocortexOrigin: config.exocortexOrigin,
+          runtimeFilePath: config.exoskeletonRuntimeFile,
+        });
+        return;
+      }
       if (gwPath.isPreview) {
         const pGate = checkPreviewAuth(req, url);
         if (!pGate.ok) {
@@ -2954,6 +3345,7 @@ export default {
         }
       }
       try {
+        const bootstrapBundle = buildCompanionBootstrapBundle();
         const res = await requestCompanionJson(normalizedHost, "POST", "/companion/pair", {
           token: snap.token,
           body: {
@@ -2965,6 +3357,8 @@ export default {
             hubToken: snap.token,
             desktopName: hostname(),
             pcDeviceId: companionStore.getPcDeviceId(),
+            remoteWebUrl: bootstrapBundle.remoteWebUrl,
+            bootstrapBundle,
           },
           timeoutMs: 2200,
         });
@@ -3008,6 +3402,7 @@ export default {
         try {
           const lanPort = activeLanPort();
           const hubUrls = computeCandidateUrls(lanPort);
+          const bootstrapBundle = buildCompanionBootstrapBundle();
           pairRes = await requestCompanionJson(normalizedHost, "POST", "/companion/pair", {
             token: snap.token,
             body: {
@@ -3019,6 +3414,8 @@ export default {
               hubToken: snap.token,
               desktopName: hostname(),
               pcDeviceId: companionStore.getPcDeviceId(),
+              remoteWebUrl: bootstrapBundle.remoteWebUrl,
+              bootstrapBundle,
             },
             timeoutMs: 3000,
           });
@@ -3077,6 +3474,7 @@ export default {
 
       let reqRes;
       try {
+        const bootstrapBundle = buildCompanionBootstrapBundle();
         reqRes = await requestCompanionJson(normalizedHost, "POST", "/companion/pair/request", {
           body: {
             requestId,
@@ -3087,6 +3485,8 @@ export default {
             hubUrls,
             lanPort,
             hubToken: snap.token,
+            remoteWebUrl: bootstrapBundle.remoteWebUrl,
+            bootstrapBundle,
           },
           timeoutMs: 3000,
         });
@@ -4025,6 +4425,7 @@ export default {
         device: pairRes.device,
         outbound: pairRes.outbound,
         companionLinkState: pairRes.companionLinkState,
+        bootstrapBundle: buildCompanionBootstrapBundle(),
       });
     });
 
@@ -4207,6 +4608,7 @@ export default {
         deviceId: item.deviceId,
         deviceName: item.deviceName,
         companionLinkState: computeCompanionLinkState(),
+        ...(decision === "approved" ? { bootstrapBundle: buildCompanionBootstrapBundle() } : {}),
       });
     });
 
@@ -4247,6 +4649,7 @@ export default {
       const snap = cfgReader.snapshot();
       const lanPort = activeLanPort();
       const hubUrls = computeCandidateUrls(lanPort);
+      const bootstrapBundle = buildCompanionBootstrapBundle();
       sendJson(res, 200, {
         ok: true,
         status: "approved",
@@ -4255,30 +4658,26 @@ export default {
         hubUrls,
         lanPort,
         desktopName: hostname(),
+        remoteWebUrl: bootstrapBundle.remoteWebUrl,
+        bootstrapBundle,
       });
     });
 
     // Symmetric 6-digit timed pairing code (PC generates, phone submits within 5 min / max 5 failures)
     registerMobileRoute("/remote/mobile/pair/code/generate", { auth: "loopback", parseBody: false }, ({ res }) => {
-      const code = String(randomInt(0, 1000000)).padStart(6, "0");
-      const now = Date.now();
-      hub.pairingCodeSession = {
-        code,
-        createdAt: new Date(now).toISOString(),
-        expiresAt: now + PAIR_CODE_TTL_MS,
-        failedAttempts: 0,
-        maxAttempts: PAIR_CODE_MAX_ATTEMPTS,
-      };
+      const pass = ensurePrecomputedPairCode(hub, { forceNew: true, stateFilePath: pairCodeFilePath });
       broadcastHubEvent("mobile.updated", {
         hasActivePairingCode: true,
-        pairingCodeExpiresAt: new Date(hub.pairingCodeSession.expiresAt).toISOString(),
-        at: hub.pairingCodeSession.createdAt,
+        pairingCodeExpiresAt: pass.expiresAt,
+        at: new Date().toISOString(),
       });
       sendJson(res, 200, {
         ok: true,
-        pairingCode: code,
+        pairingCode: pass.code,
+        precomputedPairCode: pass.code,
         expiresInSec: Math.round(PAIR_CODE_TTL_MS / 1000),
-        expiresAt: new Date(hub.pairingCodeSession.expiresAt).toISOString(),
+        expiresAt: pass.expiresAt,
+        precomputedExpiresAt: pass.expiresAt,
         maxAttempts: PAIR_CODE_MAX_ATTEMPTS,
       });
     });
@@ -4294,7 +4693,7 @@ export default {
         sendJson(res, 400, { ok: false, error: "缺少必填字段 pairingCode 或 deviceId。" });
         return;
       }
-      const sess = getActivePairingCodeSession(hub);
+      const sess = getActivePairingCodeSession(hub, pairCodeFilePath);
       if (!sess) {
         sendJson(res, 403, { ok: false, error: "电脑端未生成 6 位配对码或配对码已过期，请在电脑端「📱 手机遥控」重新生成。" });
         return;
@@ -4305,7 +4704,7 @@ export default {
       if (!matched) {
         sess.failedAttempts += 1;
         if (sess.failedAttempts >= sess.maxAttempts) {
-          hub.pairingCodeSession = null;
+          clearSharedPairCodeSession(hub, sess.code, pairCodeFilePath);
           broadcastHubEvent("mobile.updated", { hasActivePairingCode: false, at: new Date().toISOString() });
           sendJson(res, 403, {
             ok: false,
@@ -4315,6 +4714,7 @@ export default {
           });
           return;
         }
+        setSharedPairCodeSession(hub, sess, pairCodeFilePath);
         const rem = sess.maxAttempts - sess.failedAttempts;
         sendJson(res, 403, {
           ok: false,
@@ -4324,8 +4724,9 @@ export default {
         return;
       }
 
-      // Success: consume code immediately so it cannot be reused
-      hub.pairingCodeSession = null;
+      // Success: consume matched code immediately so it cannot be reused, then precompute next fresh code for bundle
+      const consumedCode = sess.code;
+      clearSharedPairCodeSession(hub, consumedCode, pairCodeFilePath);
       const deviceName = typeof body.deviceName === "string" && body.deviceName.trim()
         ? body.deviceName.trim().slice(0, 64)
         : deviceId;
@@ -4357,9 +4758,10 @@ export default {
         paired: true,
         lastSeenAt: nowIso,
       };
+      const bootstrapBundle = buildCompanionBootstrapBundle({ excludeCode: consumedCode });
       emitProgress(`手机「${deviceName}」通过 6 位限时配对码配对成功`, { deviceId, method: "pair_code" });
       broadcastHubEvent("mobile.updated", {
-        hasActivePairingCode: false,
+        hasActivePairingCode: true,
         companionLinkState: computeCompanionLinkState(),
         at: nowIso,
       });
@@ -4375,6 +4777,8 @@ export default {
         hubUrls,
         lanPort,
         desktopName: hostname(),
+        remoteWebUrl: bootstrapBundle.remoteWebUrl,
+        bootstrapBundle,
       });
     });
 
@@ -4478,6 +4882,10 @@ export default {
         const q = String(args.query || args.keyword || args.goal || "").trim().slice(0, 24);
         return `🔍 正在${appLabel ? `在 ${appLabel} 中` : ""}检索${q ? `「${q}」` : ""}…`;
       }
+      if (canonical === "mobile_scroll_collect") {
+        const q = String(args.query || args.keyword || args.goal || "").trim().slice(0, 24);
+        return `📜 正在${appLabel ? `在 ${appLabel} 中` : ""}翻页采集${q ? `「${q}」` : ""}…`;
+      }
       if (canonical === "mobile_act") return `👆 正在操作${appLabel || "手机副屏"}界面…`;
       if (canonical === "mobile_snapshot") return `📸 正在读取${appLabel || "手机副屏"}当前画面…`;
       if (canonical === "mobile_handoff") return "⏸️ 需要机主接管完成登录或验证码验证…";
@@ -4509,7 +4917,7 @@ export default {
       const explicitPkg = String(args.packageName || "").trim();
       const nextActive = canonicalTool === "mobile_close"
         ? false
-        : /^(?:mobile_open|mobile_search|mobile_act|mobile_snapshot|mobile_handoff|mobile_recipe)$/i.test(canonicalTool)
+        : /^(?:mobile_open|mobile_search|mobile_scroll_collect|mobile_act|mobile_snapshot|mobile_handoff|mobile_recipe)$/i.test(canonicalTool)
           ? true
           : undefined;
       if (canonicalTool === "mobile_handoff") {
@@ -4999,9 +5407,12 @@ export default {
       description: "ShellMind（随身外骨骼）开放式无线移动伴侣工具（优先走标准 POST /mcp 直连手机副屏，支持 delegate_errand 双层外勤调度、真机 QA 验收与截图直入原型沙盘）。",
       roles: ["coordinator", "worker", "qa", "chat", "companion.brain"],
       parameters: {
-        op: { type: "string", description: "手机副屏标准动作名（delegate_errand / mobile_catalog / mobile_open / mobile_search / mobile_snapshot / mobile_act / mobile_recipe / mobile_handoff / mobile_close，兼容旧别名 bg_* 或自定义扩展 op）", required: true },
+        op: { type: "string", description: "手机副屏标准动作名（delegate_errand / mobile_catalog / mobile_open / mobile_search / mobile_scroll_collect / mobile_snapshot / mobile_act / mobile_recipe / mobile_handoff / mobile_close，兼容旧别名 bg_* / bg_scroll_collect 或自定义扩展 op）", required: true },
         goal: { type: "string", description: "可选：委派外勤轻骑执行的任务目标（delegate_errand 时使用）" },
         app: { type: "string", description: "可选：目标手机应用名称（如 小红书 / 美团 / 淘宝）" },
+        query: { type: "string", description: "可选：搜索词或采集目标关键词（mobile_search / mobile_scroll_collect 时使用）" },
+        maxPages: { type: "number", description: "可选：翻页采集最大页数（mobile_scroll_collect / bg_scroll_collect 时使用）" },
+        stopKeywords: { type: "array", description: "可选：翻页采集命中即停止的关键词列表（mobile_scroll_collect / bg_scroll_collect 时使用）", items: { type: "string" } },
         preferFallbackFlash: { type: "boolean", description: "可选：delegate_errand 时优先使用极速备选模型 deepseek-flash" },
         packageName: { type: "string", description: "可选：目标应用包名" },
         steps: { type: "array", description: "可选：批量 UI 操作步骤数组", items: { type: "object", additionalProperties: true } },
@@ -5061,7 +5472,7 @@ export default {
       const port = activeLanPort();
       const snap = cfgReader.snapshot();
       const linkState = computeCompanionLinkState();
-      const activeCodeSess = getActivePairingCodeSession(hub);
+      const pass = ensurePrecomputedPairCode(hub, { stateFilePath: pairCodeFilePath });
       return {
         contractVersion: 2,
         lanPort: port,
@@ -5071,12 +5482,17 @@ export default {
         workspaceCount: hub.workspaces.size,
         ...(hub.error && !listening ? { lanError: hub.error } : {}),
         candidateUrls: computeCandidateUrls(port),
+        hostName: hostname(),
+        lanUrl: resolveCompanionLanUrl(snap),
+        remoteWebUrl: snap.remoteWebUrl || "",
         mobileDevice: getPresence(),
         companionLinkState: linkState,
         pendingPairRequests: listPendingPairRequestsPublic(),
         ...(getOutboundPairRequestPublic() ? { outboundPairRequest: getOutboundPairRequestPublic() } : {}),
-        hasActivePairingCode: Boolean(activeCodeSess),
-        ...(activeCodeSess ? { pairingCodeExpiresAt: new Date(activeCodeSess.expiresAt).toISOString() } : {}),
+        hasActivePairingCode: true,
+        pairingCodeExpiresAt: pass.expiresAt,
+        precomputedPairCode: pass.code,
+        precomputedExpiresAt: pass.expiresAt,
         knownDevices: companionStore.listDevices(),
         companionSummary: buildCompanionSummary(),
         pendingMobileActions: queue.map((a) => ({ actionId: a.actionId, op: a.op, createdAt: a.createdAt, ...(a.ticketId ? { ticketId: a.ticketId } : {}) })),

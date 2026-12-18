@@ -79,11 +79,11 @@ function rectList(panels) {
 }
 /* ---- Presence cursors: role theme, human intent, and dual-mode visible-anchor resolution ---- */
 var ROLE_THEME = {
-  coordinator: "#3370ff",
-  "worker.dev": "#7b61ff",
-  "worker.research": "#14c9c9",
-  "worker.errand": "#0ea5e9",
-  "companion.brain": "#0ea5e9",
+  coordinator: "#2563EB",
+  "worker.dev": "#7C3AED",
+  "worker.research": "#0D9488",
+  "worker.errand": "#0D9488",
+  "companion.brain": "#0D9488",
   qa: "#ff7d00",
   "qa.blackbox": "#ff7d00"
 };

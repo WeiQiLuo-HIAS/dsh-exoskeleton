@@ -97,7 +97,7 @@ function companionPair(phoneHost, pairingCode) {
   var host = String(phoneHost || "").trim();
   var code = String(pairingCode || "").trim();
   if (!host) {
-    flash("请输入手机 IP:端口（或先点击「🔍 扫描局域网手机」）");
+    flash("请输入手机 IP:端口（或先点击「扫描局域网手机」）");
     return Promise.resolve(null);
   }
   if (typeof fetch !== "function") return Promise.resolve(null);
@@ -286,5 +286,5 @@ function renderRemoteAiCardButton(state, rc) {
     "data-remote-ai-card": "true",
     disabled: busy,
     onClick: function () { copyRemoteAiBootstrapCard(state, rc); },
-  }, busy ? "生成引导卡…" : "📋 复制 AI 接入引导卡");
+  }, typeof wbIcon === "function" ? wbIcon("copy", 12) : null, busy ? "生成引导卡…" : "复制 AI 接入引导卡");
 }

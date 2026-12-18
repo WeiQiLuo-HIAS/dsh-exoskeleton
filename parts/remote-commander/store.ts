@@ -11,6 +11,7 @@ import {
   normalizeLifeSessions,
   normalizeNotify,
   normalizeTargets,
+  validateRemoteWebUrl,
 } from "./store-helpers.ts";
 import type { DeliveryLogItem, RemoteCommandResult, RemoteConfig } from "./types.ts";
 
@@ -111,6 +112,10 @@ export class RemoteConfigStore {
     let lanPort: number | undefined;
     try { lanPort = normalizeLanPort(parsed.lanPort); } catch { lanPort = undefined; }
     const errandRoleId = typeof parsed.errandRoleId === "string" && parsed.errandRoleId.trim() ? parsed.errandRoleId.trim() : undefined;
+    let remoteWebUrl = "";
+    if (typeof parsed.remoteWebUrl === "string" && parsed.remoteWebUrl.trim()) {
+      try { remoteWebUrl = validateRemoteWebUrl(parsed.remoteWebUrl); } catch { remoteWebUrl = ""; }
+    }
     const lifeSessions = normalizeLifeSessions(parsed.lifeSessions);
     const lastLifeMobileSessionId =
       typeof parsed.lastLifeMobileSessionId === "string" && parsed.lastLifeMobileSessionId.trim()
@@ -133,6 +138,7 @@ export class RemoteConfigStore {
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
+      ...(remoteWebUrl ? { remoteWebUrl } : {}),
       ...(lifeSessions ? { lifeSessions } : {}),
       ...(lastLifeMobileSessionId ? { lastLifeMobileSessionId } : {}),
       updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : new Date().toISOString(),
@@ -171,6 +177,7 @@ export class RemoteConfigStore {
     feishuAllowedSenders?: unknown;
     lanPort?: unknown;
     errandRoleId?: unknown;
+    remoteWebUrl?: unknown;
   }): RemoteConfig {
     this.syncFromDisk();
     const cur = this.config;
@@ -187,6 +194,9 @@ export class RemoteConfigStore {
     const errandRoleId = patch.errandRoleId !== undefined
       ? (typeof patch.errandRoleId === "string" && patch.errandRoleId.trim() ? patch.errandRoleId.trim() : undefined)
       : cur.errandRoleId;
+    const remoteWebUrl = patch.remoteWebUrl !== undefined
+      ? validateRemoteWebUrl(patch.remoteWebUrl)
+      : (cur.remoteWebUrl || "");
     const next: RemoteConfig = {
       version: 1,
       enabled: typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled,
@@ -198,6 +208,7 @@ export class RemoteConfigStore {
       ...(feishuAllowedSenders?.length ? { feishuAllowedSenders } : {}),
       ...(lanPort !== undefined ? { lanPort } : {}),
       ...(errandRoleId ? { errandRoleId } : {}),
+      ...(remoteWebUrl ? { remoteWebUrl } : {}),
       ...(cur.lifeSessions ? { lifeSessions: { ...cur.lifeSessions } } : {}),
       ...(cur.lastLifeMobileSessionId ? { lastLifeMobileSessionId: cur.lastLifeMobileSessionId } : {}),
       updatedAt: new Date().toISOString(),

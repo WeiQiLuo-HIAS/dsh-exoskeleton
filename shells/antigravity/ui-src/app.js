@@ -31,6 +31,10 @@ const KIND_LABELS = {
   knowledge: "思维知识库",
   exemplars: "原典样板库",
   memory: "个人记忆",
+  canon: "核心原则",
+  domain: "领域认知",
+  playbook: "参考剧本",
+  archive: "已归档",
 };
 
 const state = {
@@ -52,6 +56,9 @@ const state = {
   canOpenLinks: false,
   canCallTools: true,
   toastTimer: null,
+  deckOpen: false,
+  surface: null,
+  seenAssembled: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -152,6 +159,7 @@ async function refreshSnapshot(force = false) {
     const snap = await callAppRpc(force ? "ensure_daemon" : "snapshot", { tab: state.tab });
     if (snap && snap.daemon) {
       state.snapshot = snap;
+      if (snap.surface && typeof snap.surface === "object") state.surface = snap.surface;
       state.error = "";
     }
   } catch (err) {
@@ -274,15 +282,232 @@ function renderTopStatus() {
   const mCount = $("count-mobile");
   const pCount = $("count-previews");
   const vCount = $("count-vault");
+  const dCount = $("deck-count");
+  const dBtn = $("btn-deck");
+  const surf = state.surface || snap?.surface || null;
+  const asmLen = Array.isArray(surf?.assembled) ? surf.assembled.length : 0;
   if (mCount) mCount.textContent = snap?.mobile?.online ? "1" : "";
   if (pCount) pCount.textContent = snap?.previews?.count ? String(snap.previews.count) : "";
   if (vCount) vCount.textContent = snap?.vault?.count ? String(snap.vault.count) : "";
+  if (dCount) dCount.textContent = asmLen > 0 ? String(asmLen) : "";
+  if (dBtn) dBtn.setAttribute("aria-expanded", state.deckOpen ? "true" : "false");
+
+  renderDeckDrawer();
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === state.tab;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
+}
+
+const FALLBACK_CATALOG = [
+  { id: "glass", title: "任务进度", summary: "实时查看当前任务阶段进度、并行状态与产出", available: true, lockedReason: "" },
+  { id: "mobile", title: "连接手机", summary: "局域网直连手机后台执行与屏幕回传", available: true, lockedReason: "" },
+  { id: "memory", title: "我的记忆", summary: "跨端搜索、沉淀与确认个人记忆", available: true, lockedReason: "" },
+  { id: "preview", title: "预览", summary: "网页原型、图集与表格同源预览与验收", available: true, lockedReason: "" },
+  { id: "undo", title: "撤销修改", summary: "未提交改动自动备份与一键版本撤回", available: true, lockedReason: "" },
+  { id: "fleet", title: "任务协作图", summary: "多助手并行进度与实时协作记录", available: true, lockedReason: "" },
+];
+
+function getActiveSurface() {
+  return state.surface || state.snapshot?.surface || null;
+}
+
+function isGlassActive(tg) {
+  if (!tg || typeof tg !== "object") return false;
+  return Boolean(
+    (tg.attentionState && tg.attentionState !== "idle") ||
+    tg.goal ||
+    (Array.isArray(tg.steps) && tg.steps.length > 0) ||
+    (Array.isArray(tg.lanes) && tg.lanes.length > 0) ||
+    (Array.isArray(tg.artifacts) && tg.artifacts.length > 0)
+  );
+}
+
+function formatAgoText(iso, secHint) {
+  let sec = typeof secHint === "number" && Number.isFinite(secHint) ? Math.max(0, Math.floor(secHint)) : null;
+  if (iso) {
+    const t = Date.parse(iso);
+    if (Number.isFinite(t)) sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  }
+  if (sec === null) return { sec: null, text: "等待首个动作" };
+  if (sec < 60) return { sec, text: `${sec} 秒前` };
+  const m = Math.floor(sec / 60);
+  return { sec, text: m < 60 ? `${m} 分 ${sec % 60} 秒前` : `${Math.floor(m / 60)} 小时前` };
+}
+
+function renderDeckDrawer() {
+  const box = $("deck-drawer");
+  if (!box) return;
+  if (!state.deckOpen) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  const surf = getActiveSurface();
+  const catalog = Array.isArray(surf?.catalog) && surf.catalog.length > 0 ? surf.catalog : FALLBACK_CATALOG;
+  const assembled = catalog.filter((c) => c.assembled);
+  const available = catalog.filter((c) => !c.assembled);
+  box.innerHTML = `
+    <div class="card-head">
+      <span class="card-title">功能面板</span>
+      <button type="button" class="btn sm ghost" data-action="close-deck">关闭</button>
+    </div>
+    <div class="row-sub">需要时自动显示，也可以手动固定或收起</div>
+    <div>
+      <div class="deck-sec-label">当前显示（${assembled.length}）</div>
+      <div class="list">
+        ${assembled.length > 0
+          ? assembled.map((m) => `
+            <div class="deck-row">
+              <div class="deck-row-main">
+                <div class="deck-row-title">${escapeHtml(m.title)}</div>
+                <div class="deck-row-sub">${escapeHtml(m.lockedReason || m.summary)}</div>
+              </div>
+              <div class="mag-controls">
+                <button type="button" class="btn sm ${m.pinned ? "primary" : "ghost"}" data-action="surface-pin" data-id="${escapeHtml(m.id)}" data-pinned="${m.pinned ? "1" : "0"}">${m.pinned ? "已固定" : "固定"}</button>
+                <button type="button" class="btn sm ghost" data-action="surface-dismiss" data-id="${escapeHtml(m.id)}">收起</button>
+              </div>
+            </div>`).join("")
+          : '<div class="empty">当前未展开面板，需要时自动显示，也可以手动点击下方功能显示。</div>'}
+      </div>
+    </div>
+    <div>
+      <div class="deck-sec-label">可按需显示</div>
+      <div class="list">
+        ${available.map((m) => {
+          const locked = m.available === false;
+          return `
+            <div class="deck-row ${locked ? "locked" : "available"}">
+              <div class="deck-row-main">
+                <div class="deck-row-title">${escapeHtml(m.title)}</div>
+                <div class="deck-row-sub">${escapeHtml(locked && m.lockedReason ? m.lockedReason : m.summary)}</div>
+              </div>
+              <button type="button" class="btn sm" data-action="surface-assemble" data-id="${escapeHtml(m.id)}">${locked ? "查看" : "显示"}</button>
+            </div>`;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderAssembledSection(snap) {
+  const surf = getActiveSurface();
+  if (!surf) return "";
+  const assembled = Array.isArray(surf.assembled) ? surf.assembled : [];
+  const tg = surf.taskGlass || {};
+  const glassEntry = assembled.find((m) => m.id === "glass") || null;
+  const subEntries = assembled.filter((m) => m.id !== "glass");
+  const showGlass = Boolean(glassEntry || isGlassActive(tg));
+  if (!showGlass && subEntries.length === 0) {
+    state.seenAssembled = {};
+    return "";
+  }
+
+  const nextSeen = {};
+  const blocks = [];
+
+  if (showGlass) {
+    const snapCls = state.seenAssembled.glass ? "" : " snap-in";
+    nextSeen.glass = true;
+    const ago = formatAgoText(tg.lastActionAt, tg.secondsSinceLastAction);
+    const stalled = tg.attentionState === "stalled" || (tg.attentionState === "hands_off" && ago.sec !== null && ago.sec > 60);
+    const effState = stalled ? "stalled" : (tg.attentionState || "idle");
+    const effText = stalled ? "已停顿，可能在等待响应" : (tg.attentionText || "当前空闲待命");
+    const pillCls = effState === "hands_off" ? "ok" : (effState === "need_human" || effState === "stalled" ? "warn" : "");
+    const steps = Array.isArray(tg.steps) ? tg.steps : [];
+    const lanes = Array.isArray(tg.lanes) ? tg.lanes : [];
+    const arts = Array.isArray(tg.artifacts) ? tg.artifacts : [];
+    const pulseTxt = tg.lastActionSummary ? `${ago.text} · ${tg.lastActionSummary}` : ago.text;
+    const pinned = Boolean(glassEntry?.pinned);
+
+    blocks.push(`
+      <section class="mag-card glass-card${effState === "stalled" || effState === "need_human" ? " warn-border" : ""}${snapCls}" data-mag-module="glass">
+        <div class="card-head">
+          <span class="pill ${pillCls}"><span class="dot"></span>${escapeHtml(effText)}</span>
+          <div class="mag-controls">
+            <button type="button" class="btn sm ${pinned ? "primary" : "ghost"}" data-action="surface-pin" data-id="glass" data-pinned="${pinned ? "1" : "0"}">${pinned ? "已固定" : "固定"}</button>
+            <button type="button" class="btn sm ghost" data-action="surface-dismiss" data-id="glass">收起</button>
+          </div>
+        </div>
+        <div class="glass-goal">${escapeHtml(tg.goal || glassEntry?.reason || "任务进度")}</div>
+        <div class="glass-pulse${stalled ? " stalled" : ""}">${escapeHtml(pulseTxt)}</div>
+        ${steps.length > 0 ? `
+          <div class="glass-steps">
+            ${steps.map((s) => `
+              <div class="glass-step ${escapeHtml(s.status || "pending")}">
+                <span style="display:inline-flex;align-items:center;gap:6px;min-width:0"><i class="glass-step-dot"></i><span>${escapeHtml(s.title)}</span></span>
+                <span class="tab-count">${escapeHtml([s.detail, typeof s.elapsedSec === "number" ? `${s.elapsedSec}s` : ""].filter(Boolean).join(" · "))}</span>
+              </div>`).join("")}
+          </div>` : ""}
+        ${lanes.length > 0 ? `
+          <div class="list">
+            ${lanes.map((l) => {
+              const lAgo = formatAgoText(l.lastActionAt, l.secondsSinceLastAction);
+              const lStall = l.status === "stalled" || (l.status === "running" && lAgo.sec !== null && lAgo.sec > 60);
+              const lCls = lStall ? "stalled" : (l.status || "running");
+              const lbl = lCls === "waiting" ? "等拍板" : (lCls === "stalled" ? "已停顿" : (lCls === "done" ? "已完成" : "进行中"));
+              return `
+                <div class="glass-lane ${escapeHtml(lCls)}">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${escapeHtml(l.name)}</b> · ${escapeHtml(l.step || "")}</span>
+                  <span class="tag">${escapeHtml(lbl)} · ${escapeHtml(lAgo.text)}</span>
+                </div>`;
+            }).join("")}
+          </div>` : ""}
+        ${arts.length > 0 ? `
+          <div class="glass-arts">
+            ${arts.map((a) => `
+              <span class="glass-art">
+                <span class="tag">${escapeHtml(a.kind === "test" ? "测试" : (a.kind === "preview" ? "预览" : "文件"))}</span>
+                <span>${escapeHtml(a.label)}</span>
+                ${a.detail ? `<span class="tab-count">${escapeHtml(a.detail)}</span>` : ""}
+              </span>`).join("")}
+          </div>` : ""}
+      </section>
+    `);
+  }
+
+  const labelMap = { mobile: "连接手机", memory: "我的记忆", preview: "预览", undo: "撤销修改", fleet: "任务协作图" };
+  for (const entry of subEntries) {
+    const snapCls = state.seenAssembled[entry.id] ? "" : " snap-in";
+    nextSeen[entry.id] = true;
+    const pinned = Boolean(entry.pinned);
+    let desc = entry.reason || "";
+    let goBtn = "";
+    if (entry.id === "mobile") {
+      desc = snap.mobile?.online ? `${snap.mobile.deviceName || "已配对手机"}在线就绪` : "手机连同一 Wi-Fi 自动亮起";
+      goBtn = `<button type="button" class="btn sm" data-action="goto-mobile">前往手机</button>`;
+    } else if (entry.id === "memory") {
+      desc = `生效记忆 ${snap.vault?.count ?? 0} 条，可随时检索与审阅`;
+      goBtn = `<button type="button" class="btn sm" data-action="goto-vault">查看记忆</button>`;
+    } else if (entry.id === "preview") {
+      desc = `已登记预览成品 ${snap.previews?.count ?? 0} 项`;
+      goBtn = `<button type="button" class="btn sm" data-action="goto-previews">查看预览</button>`;
+    } else if (entry.id === "undo") {
+      desc = "支持安全备份未提交改动或无损撤回历史提交";
+      goBtn = `<button type="button" class="btn sm" data-action="open-web-undo">去独立台撤回</button>`;
+    } else if (entry.id === "fleet") {
+      desc = `进行中 ${snap.tickets?.inProgress ?? 0} · 待审 ${snap.tickets?.inReview ?? 0}`;
+    }
+    blocks.push(`
+      <section class="mag-card${snapCls}" data-mag-module="${escapeHtml(entry.id)}">
+        <div class="card-head">
+          <span class="card-title">${escapeHtml(labelMap[entry.id] || entry.id)}</span>
+          <div class="mag-controls">
+            <button type="button" class="btn sm ${pinned ? "primary" : "ghost"}" data-action="surface-pin" data-id="${escapeHtml(entry.id)}" data-pinned="${pinned ? "1" : "0"}">${pinned ? "已固定" : "固定"}</button>
+            <button type="button" class="btn sm ghost" data-action="surface-dismiss" data-id="${escapeHtml(entry.id)}">收起</button>
+          </div>
+        </div>
+        <div class="row-sub">${escapeHtml(desc)}</div>
+        ${goBtn ? `<div class="actions-row">${goBtn}</div>` : ""}
+      </section>
+    `);
+  }
+
+  state.seenAssembled = nextSeen;
+  return blocks.join("");
 }
 
 function renderOverview(snap) {
@@ -329,6 +554,8 @@ function renderOverview(snap) {
   quickActions.push(`<button type="button" class="btn sm ghost" data-action="goto-mobile">前往手机连接</button>`);
 
   return `
+    ${renderAssembledSection(snap)}
+
     <section class="card">
       <div class="card-head">
         <span class="card-title">
@@ -384,23 +611,65 @@ function renderOverview(snap) {
   `;
 }
 
+async function copyTextToClipboard(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(clean);
+      return true;
+    } catch { /* fall back to execCommand */ }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = clean;
+    ta.setAttribute("readonly", "readonly");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = Boolean(document.execCommand && document.execCommand("copy"));
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function renderMobile(snap) {
   const m = snap.mobile || {};
-  const pillClass = m.online ? "ok" : (m.status === "reconnecting" ? "warn" : "");
+  const isOnline = Boolean(m.online);
+  const offlineHint = "手机连上同一 Wi-Fi 后自动亮起";
+  const pillClass = isOnline ? "ok" : (m.status === "reconnecting" ? "warn" : "");
   const devices = Array.isArray(m.knownDevices) ? m.knownDevices : [];
   const pending = Array.isArray(m.pendingPairRequests) ? m.pendingPairRequests : [];
 
-  const pairCodeHtml = state.pairCode
+  const activePairCode = String(state.pairCode || m.precomputedPairCode || "").trim();
+  const pairCodeHtml = activePairCode
     ? `
-      <div class="pair-box">
+      <div class="pair-box" id="mobile-pair-box">
         <div>
-          <div class="row-sub">在手机 ShellMind 输入下方 6 位配对码</div>
-          <div class="pair-code">${escapeHtml(state.pairCode)}</div>
+          <div class="row-sub">已提前算好的 6 位连接码（在手机 ShellMind 输入即可直连）</div>
+          <div class="pair-code" id="mobile-pair-code">${escapeHtml(activePairCode)}</div>
         </div>
-        <button type="button" class="btn sm" data-action="mobile-pair-code">换一个码</button>
+        <div class="actions-row">
+          <button type="button" class="btn sm primary" data-action="copy-pair-code" data-code="${escapeHtml(activePairCode)}">复制连接码</button>
+          <button type="button" class="btn sm" data-action="mobile-pair-code" ${state.busyAction === "pair" ? "disabled aria-disabled=\"true\"" : ""}>${state.busyAction === "pair" ? "更换中..." : "换一个码"}</button>
+        </div>
       </div>
     `
-    : "";
+    : `
+      <div class="pair-box" id="mobile-pair-box">
+        <div>
+          <div class="row-sub">桌面端 6 位连接码正在准备（在手机 ShellMind 输入即可直连）</div>
+          <div class="pair-code" id="mobile-pair-code">------</div>
+        </div>
+        <div class="actions-row">
+          <button type="button" class="btn sm" data-action="copy-pair-code" data-code="" disabled aria-disabled="true">复制连接码</button>
+          <button type="button" class="btn sm primary" data-action="mobile-pair-code" ${state.busyAction === "pair" ? "disabled aria-disabled=\"true\"" : ""}>${state.busyAction === "pair" ? "读取中..." : "刷新 6 位连接码"}</button>
+        </div>
+      </div>
+    `;
 
   const pendingHtml = pending.length > 0
     ? `
@@ -437,22 +706,23 @@ function renderMobile(snap) {
           <span class="pill ${d.online ? "ok" : ""}">${d.online ? "在线" : "离线"}</span>
         </div>
       `).join("")
-    : '<div class="empty">还没有已配对的手机。点上方「生成 6 位配对码」，在手机 ShellMind 里输入即可无线直连，无需数据线。</div>';
+    : '<div class="empty">还没有已配对的手机。在手机 ShellMind 里输入上方 6 位连接码或插数据线连一次电脑即可自动同步无线与远程通道。</div>';
 
+  const disabledAttr = isOnline ? "" : `disabled aria-disabled="true" title="${escapeHtml(offlineHint)}"`;
   const mobileActions = [];
-  mobileActions.push(
-    `<button type="button" class="btn sm primary" data-action="mobile-pair-code" ${state.busyAction === "pair" ? "disabled" : ""}>${state.busyAction === "pair" ? "生成中..." : "生成 6 位配对码"}</button>`,
-  );
   if (!m.mounted) {
     mobileActions.push(`<button type="button" class="btn sm" data-action="mobile-install">立即启用手机模块</button>`);
   }
-  if (state.canSend) {
-    mobileActions.push(`<button type="button" class="btn sm" data-action="ask-phone-search">让 AI 用手机后台查信息</button>`);
-    mobileActions.push(`<button type="button" class="btn sm" data-action="ask-phone-shot">截一张手机副屏画面</button>`);
-  }
+  mobileActions.push(`<button type="button" class="btn sm" data-action="ask-phone-shot" data-requires-mobile="1" ${disabledAttr}>查看手机屏幕</button>`);
+  mobileActions.push(`<button type="button" class="btn sm" data-action="ask-phone-search" data-requires-mobile="1" ${disabledAttr}>后台执行</button>`);
+  mobileActions.push(`<button type="button" class="btn sm" data-action="ask-phone-push" data-requires-mobile="1" ${disabledAttr}>推送文件</button>`);
+
+  const statusSubText = isOnline
+    ? (m.deviceName ? `当前设备：${m.deviceName} · 已在线就绪，可直接远程操控。` : "手机已在线就绪，可直接查看屏幕、后台执行或推送文件。")
+    : `${m.deviceName ? `上次设备：${m.deviceName} · ` : ""}${offlineHint}`;
 
   return `
-    <section class="card">
+    <section class="card" id="mobile-control-card" data-mobile-online="${isOnline ? "true" : "false"}">
       <div class="card-head">
         <span class="card-title">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
@@ -460,7 +730,7 @@ function renderMobile(snap) {
         </span>
         <span class="pill ${pillClass}"><span class="dot"></span>${escapeHtml(m.statusLabel || "待连接")}</span>
       </div>
-      <div class="row-sub">${escapeHtml(m.deviceName ? `当前设备：${m.deviceName}` : "反重力与本机其他客户端共用同一台手机，无需重复配对或插线映射。")}</div>
+      <div class="row-sub${isOnline ? "" : " offline-hint"}" id="mobile-status-sub">${escapeHtml(statusSubText)}</div>
       <div class="actions-row">${mobileActions.join("")}</div>
       ${pairCodeHtml}
     </section>
@@ -495,6 +765,8 @@ function renderPreviews(snap) {
     : `<div class="empty">当前工作区还没有预览成品。让 AI 生成网页、图片集或表格并登记后，会直接出现在这里。</div>`;
 
   return `
+    ${renderAssembledSection(snap)}
+
     <section class="card">
       <div class="card-head">
         <span class="card-title">
@@ -509,7 +781,32 @@ function renderPreviews(snap) {
 }
 
 function renderVault(snap) {
+  const cortex = snap.vault?.cortex || null;
+  const cortexCards = Array.isArray(cortex?.cards) ? cortex.cards : [];
   const mounts = Array.isArray(snap.vault?.mounts) ? snap.vault.mounts : [];
+  const cortexHtml = cortex
+    ? `
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">我的记忆</span>
+          <span class="pill ok">${cortex.activeCount ?? cortexCards.length} 篇生效${cortex.pendingProposalCount ? ` · ${cortex.pendingProposalCount} 待确认` : ""}</span>
+        </div>
+        <div class="list">
+          ${cortexCards.length > 0
+            ? cortexCards.slice(0, 10).map((c) => `
+                <div class="row-item">
+                  <div class="row-main">
+                    <div class="row-title">${escapeHtml(c.title || c.path)}</div>
+                    <div class="row-sub">${escapeHtml(KIND_LABELS[c.category] || c.category || "记忆")}${c.summary ? ` · ${escapeHtml(c.summary)}` : ""}</div>
+                  </div>
+                  <button type="button" class="btn sm" data-action="vault-read" data-mount="cortex" data-path="${escapeHtml(c.path || c.id || "")}">阅读</button>
+                </div>
+              `).join("")
+            : '<div class="empty">我的记忆已就绪，聊几句沉淀经验后会自动呈现。</div>'}
+        </div>
+      </section>
+    `
+    : "";
   const mountsHtml = mounts.length > 0
     ? mounts.map((m) => `
         <div class="row-item">
@@ -523,7 +820,7 @@ function renderVault(snap) {
           </div>
         </div>
       `).join("")
-    : '<div class="empty">当前尚未挂载额外的本地资料文件夹，仍可直接检索内置个人记忆。</div>';
+    : '<div class="empty">当前尚未挂载额外的本地资料文件夹，仍可直接搜索我的记忆。</div>';
 
   const hitsHtml = Array.isArray(state.vaultHits)
     ? `
@@ -540,7 +837,7 @@ function renderVault(snap) {
                     <div class="row-title">${escapeHtml(h.title || h.locator || "命中片段")}</div>
                     <div class="row-sub">${escapeHtml(h.snippet || h.preview || h.locator || "")}</div>
                   </div>
-                  <button type="button" class="btn sm" data-action="vault-read" data-mount="${escapeHtml(h.sourceGroup || "builtin.memory")}" data-path="${escapeHtml(h.locator || "")}">打开</button>
+                  <button type="button" class="btn sm" data-action="vault-read" data-mount="${escapeHtml(h.sourceGroup || "cortex")}" data-path="${escapeHtml(h.path || h.locator || "")}">打开</button>
                 </div>
               `).join("")
             : '<div class="empty">没有找到相关内容，可以换个关键词试试。</div>'}
@@ -587,16 +884,18 @@ function renderVault(snap) {
     : "";
 
   return `
+    ${renderAssembledSection(snap)}
+
     <section class="card">
       <div class="card-head">
         <span class="card-title">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          本地资料库
+          我的记忆与资料库
         </span>
-        <button type="button" class="btn sm ghost" data-action="vault-browse" data-mount="builtin.memory">个人记忆</button>
+        <button type="button" class="btn sm ghost" data-action="vault-browse" data-mount="cortex">全部记忆</button>
       </div>
       <form id="vault-search-form" class="search-bar">
-        <input id="vault-search-input" class="input" type="search" value="${escapeHtml(state.vaultQuery)}" placeholder="搜索经验笔记、资产卡或样板文档..." />
+        <input id="vault-search-input" class="input" type="search" value="${escapeHtml(state.vaultQuery)}" placeholder="搜索我的记忆、经验笔记或资料..." />
         <button type="submit" class="btn sm primary">搜索</button>
       </form>
     </section>
@@ -604,6 +903,7 @@ function renderVault(snap) {
     ${docHtml}
     ${hitsHtml}
     ${filesHtml}
+    ${cortexHtml}
 
     <section class="card">
       <div class="card-head">
@@ -635,7 +935,7 @@ function render() {
 
 async function handleActionClick(target) {
   const btn = target.closest("[data-action]");
-  if (!btn) return;
+  if (!btn || btn.disabled) return;
   const action = btn.dataset.action;
 
   try {
@@ -644,12 +944,60 @@ async function handleActionClick(target) {
       render();
       return;
     }
+    if (action === "goto-previews") {
+      state.tab = "previews";
+      render();
+      return;
+    }
+    if (action === "goto-vault") {
+      state.tab = "vault";
+      render();
+      return;
+    }
+    if (action === "open-web-undo") {
+      await openExternalOrPane(state.snapshot?.daemon?.uiUrl || "", "browserView");
+      return;
+    }
+    if (action === "close-deck") {
+      state.deckOpen = false;
+      renderDeckDrawer();
+      renderTopStatus();
+      return;
+    }
+    if (action === "surface-assemble") {
+      const id = btn.dataset.id || "";
+      if (!id) return;
+      const res = await callAppRpc("surface_assemble", { modules: [id], trigger: "human", reason: "从反重力侧栏打开" });
+      if (res?.surface) state.surface = res.surface;
+      showToast("已显示该功能");
+      render();
+      return;
+    }
+    if (action === "surface-dismiss") {
+      const id = btn.dataset.id || "";
+      if (!id) return;
+      const res = await callAppRpc("surface_assemble", { dismiss: [id], trigger: "human" });
+      if (res?.surface) state.surface = res.surface;
+      showToast("已收起该功能");
+      render();
+      return;
+    }
+    if (action === "surface-pin") {
+      const id = btn.dataset.id || "";
+      const nextPin = btn.dataset.pinned !== "1";
+      if (!id) return;
+      const res = await callAppRpc("surface_pin", { moduleId: id, pinned: nextPin });
+      if (res?.surface) state.surface = res.surface;
+      showToast(nextPin ? "已固定模块" : "已取消固定");
+      render();
+      return;
+    }
     if (action === "ask-mobile") {
       await sendToConversation("请调用 exo_exec(op='mobile_status') 检查当前手机 ShellMind 连接状态并告诉我下一步。");
       return;
     }
     if (action === "ask-vault") {
-      await sendToConversation("请调用 exo_memory(op='catalog') 列出本地外骨骼资料库，帮我看看有哪些可用资料。");
+      await sendToConversation("请调用 exo_memory(op='tree') 列出我的记忆目录树，帮我看看有哪些现行记忆与资料。");
       return;
     }
     if (action === "attach-status") {
@@ -694,12 +1042,38 @@ async function handleActionClick(target) {
       render();
       return;
     }
+    if (action === "copy-pair-code") {
+      const code = String(btn.dataset.code || state.pairCode || state.snapshot?.mobile?.precomputedPairCode || "").trim();
+      if (!code) {
+        showToast("连接码正在准备，请稍候");
+        return;
+      }
+      const copied = await copyTextToClipboard(code);
+      showToast(copied ? `已复制连接码 ${code}` : `连接码：${code}`);
+      return;
+    }
     if (action === "ask-phone-search") {
+      if (!state.snapshot?.mobile?.online) {
+        showToast("手机尚未在线，手机连上同一 Wi-Fi 后自动亮起");
+        return;
+      }
       await sendToConversation("请直接通过 exo_exec(op='mobile') 在手机 ShellMind 后台副屏帮我查一下应用信息，不要绕道 DSH 或执行 adb reverse。");
       return;
     }
     if (action === "ask-phone-shot") {
+      if (!state.snapshot?.mobile?.online) {
+        showToast("手机尚未在线，手机连上同一 Wi-Fi 后自动亮起");
+        return;
+      }
       await sendToConversation("请通过 exo_exec(op='mobile', mobileOp='bg_snapshot', includeScreenshot=true) 截取一张手机后台副屏画面发给我看。");
+      return;
+    }
+    if (action === "ask-phone-push") {
+      if (!state.snapshot?.mobile?.online) {
+        showToast("手机尚未在线，手机连上同一 Wi-Fi 后自动亮起");
+        return;
+      }
+      await sendToConversation("请通过外骨骼把当前工作区最近生成的成果文件推送到在线手机 ShellMind。");
       return;
     }
     if (action === "open-preview") {
@@ -708,7 +1082,7 @@ async function handleActionClick(target) {
     }
     if (action === "ask-preview") {
       const label = btn.dataset.label || "当前预览成品";
-      await sendToConversation(`我刚看了外骨骼预览台里的「${label}」，请帮我继续优化这部分内容：`);
+      await sendToConversation(`我刚看了外骨骼预览里的「${label}」，请帮我继续优化这部分内容：`);
       return;
     }
     if (action === "vault-browse") {
@@ -767,6 +1141,17 @@ document.addEventListener("click", (ev) => {
     render();
     return;
   }
+  if (ev.target.closest?.("#btn-deck")) {
+    state.deckOpen = !state.deckOpen;
+    renderTopStatus();
+    if (state.deckOpen && !getActiveSurface()) {
+      void callAppRpc("surface_state").then((res) => {
+        if (res?.surface) state.surface = res.surface;
+        render();
+      }).catch(() => {});
+    }
+    return;
+  }
   if (ev.target.closest?.("#btn-refresh")) {
     void refreshSnapshot(false);
     return;
@@ -817,6 +1202,7 @@ app.ontoolresult = (result) => {
   const payload = parseToolResultPayload(result);
   if (payload && payload.daemon) {
     state.snapshot = payload;
+    if (payload.surface && typeof payload.surface === "object") state.surface = payload.surface;
     if (typeof payload.tab === "string" && ["overview", "mobile", "previews", "vault"].includes(payload.tab)) {
       state.tab = payload.tab;
     }

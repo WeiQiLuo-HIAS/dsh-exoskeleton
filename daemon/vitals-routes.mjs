@@ -18,6 +18,7 @@ const MAX_LATENCY_SAMPLES = 20;
 const MAX_INTERNAL_EVENTS = 24;
 const MAX_RECENT_EVENTS = 12;
 const GIT_COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
+const GIT_IDENTITY_ARGS = ["-c", "user.name=Exoskeleton", "-c", "user.email=local@exoskeleton.invalid"];
 
 function sendJson(res, status, body) {
   if (!res || res.writableEnded) return;
@@ -61,7 +62,7 @@ function defaultCheckLocalAccess(req) {
   }
   const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
   if (rawAddr && !isLoopbackAddress(rawAddr)) {
-    return { ok: false, status: 403, error: "仅允许本机回环地址访问外骨骼生命体征接口" };
+    return { ok: false, status: 403, error: "仅允许本机回环地址访问外骨骼运行状态接口" };
   }
   for (const proxy of ["x-forwarded-for", "x-real-ip", "forwarded"]) {
     if (headerValue(req, proxy)) {
@@ -166,7 +167,24 @@ function countActiveTasks(snap) {
   if (Array.isArray(snap.tickets)) {
     for (const t of snap.tickets) {
       const st = String(t?.status || "").toLowerCase();
-      if (st === "in_progress" || st === "running" || st === "working" || st === "active") count += 1;
+      if (st === "in_progress" || st === "inprogress" || st === "running" || st === "working" || st === "active") {
+        count += 1;
+      }
+    }
+  } else if (snap.tickets && typeof snap.tickets === "object") {
+    const cols = snap.tickets.columns && typeof snap.tickets.columns === "object" ? snap.tickets.columns : null;
+    if (cols) {
+      if (Array.isArray(cols.inProgress)) count = Math.max(count, cols.inProgress.length);
+      if (Array.isArray(cols.in_progress)) count = Math.max(count, cols.in_progress.length);
+    }
+    const counts = snap.tickets.counts && typeof snap.tickets.counts === "object" ? snap.tickets.counts : null;
+    if (counts) {
+      if (typeof counts.inProgress === "number" && Number.isFinite(counts.inProgress) && counts.inProgress >= 0) {
+        count = Math.max(count, Math.floor(counts.inProgress));
+      }
+      if (typeof counts.in_progress === "number" && Number.isFinite(counts.in_progress) && counts.in_progress >= 0) {
+        count = Math.max(count, Math.floor(counts.in_progress));
+      }
     }
   }
   if (Array.isArray(snap.activeTasks)) {
@@ -187,26 +205,28 @@ function countActiveTasks(snap) {
 
 function extractEventsFromState(snap) {
   if (!snap || typeof snap !== "object") return [];
-  const rawList = Array.isArray(snap.timeline)
-    ? snap.timeline
-    : Array.isArray(snap.events)
-      ? snap.events
-      : Array.isArray(snap.activity)
-        ? snap.activity
-        : Array.isArray(snap.recentEvents)
-          ? snap.recentEvents
-          : [];
+  const rawList = Array.isArray(snap.timelineTail)
+    ? snap.timelineTail
+    : Array.isArray(snap.timeline)
+      ? snap.timeline
+      : Array.isArray(snap.events)
+        ? snap.events
+        : Array.isArray(snap.activity)
+          ? snap.activity
+          : Array.isArray(snap.recentEvents)
+            ? snap.recentEvents
+            : [];
   const out = [];
   for (let i = 0; i < rawList.length; i += 1) {
     const ev = rawList[i];
     if (!ev || typeof ev !== "object") continue;
-    const title = String(ev.title || ev.summary || ev.event || ev.type || ev.kind || "").trim();
+    const title = String(ev.title || ev.summary || ev.event || ev.topic || ev.type || ev.kind || "").trim();
     if (!title) continue;
-    const detail = String(ev.detail || ev.message || ev.description || ev.text || "").trim();
+    const detail = String(ev.detail || ev.message || ev.description || ev.text || (ev.actor && ev.topic && ev.summary ? `${ev.actor} · ${ev.topic}` : "") || "").trim();
     const at = toIsoDate(ev.at || ev.timestamp || ev.time || ev.createdAt) || "";
     const kind = String(ev.kind || ev.level || ev.type || "info").trim();
     out.push({
-      id: String(ev.id || `state-${i}-${at || title}`),
+      id: String(ev.id || ev.eventId || `state-${i}-${at || title}`),
       title,
       detail,
       at,
@@ -428,7 +448,18 @@ export function detectOnboardingEnvironment({
   const codexConnected = hasShell((id, name) => id.includes("codex") || name.includes("codex"));
   const codexInstalled = codexConnected || whichFn("codex");
 
-  // 5. ShellMind LAN mobile companion
+  // 5. ShellMind LAN mobile companion (reads real kernel slices `mobileCompanion` / `remoteCommander`, with legacy `remote` fallback)
+  const mcSlice = stateSnapshot?.mobileCompanion && typeof stateSnapshot.mobileCompanion === "object"
+    ? stateSnapshot.mobileCompanion
+    : null;
+  const rcSlice = stateSnapshot?.remoteCommander && typeof stateSnapshot.remoteCommander === "object"
+    ? stateSnapshot.remoteCommander
+    : null;
+  const knownMobileDevices = Array.isArray(mcSlice?.knownDevices)
+    ? mcSlice.knownDevices
+    : Array.isArray(rcSlice?.knownDevices)
+      ? rcSlice.knownDevices
+      : [];
   const mobilePeers = Array.isArray(detectEnv?.mobilePeers)
     ? detectEnv.mobilePeers
     : Array.isArray(stateSnapshot?.remote?.mobilePeers)
@@ -436,9 +467,12 @@ export function detectOnboardingEnvironment({
       : [];
   const mobileConnected =
     hasShell((id, name) => id.includes("shellmind") || id.includes("mobile") || name.includes("shellmind") || name.includes("手机")) ||
+    Boolean(mcSlice?.companionLinkState?.status === "connected" || mcSlice?.mobileDevice?.online) ||
+    Boolean(rcSlice?.companionLinkState?.status === "connected" || rcSlice?.mobileDevice?.online) ||
+    knownMobileDevices.some((d) => d && d.online === true) ||
     Boolean(stateSnapshot?.remote?.mobileConnected) ||
     mobilePeers.some((p) => p && p.online !== false);
-  const mobileDiscovered = mobileConnected || mobilePeers.length > 0;
+  const mobileDiscovered = mobileConnected || knownMobileDevices.length > 0 || mobilePeers.length > 0;
 
   const items = [
     {
@@ -485,7 +519,7 @@ export function detectOnboardingEnvironment({
       tier: "L2",
       tierLabel: "L2 标准 MCP 接入",
       statusLabel: claudeConnected ? "已在线协同" : claudeInstalled ? "已发现命令行工具" : "未探测到",
-      description: "终端代码协作主力，通过轻量 MCP 共享外置记忆与文件预览",
+      description: "终端代码协作主力，通过轻量 MCP 共享我的记忆与文件预览",
       actionHint: "使用标准 MCP 桥接指向本地外骨骼中枢即可接入",
     },
     {
@@ -560,28 +594,42 @@ async function runGit(cwd, args, extraEnv = {}) {
 
 async function inspectGitWorkspace(workspaceDir) {
   const dir = typeof workspaceDir === "string" && workspaceDir.trim() ? resolve(workspaceDir.trim()) : "";
-  if (!dir) return { isGitRepo: false, dir: "", clean: false, dirtyCount: 0 };
+  if (!dir) return { isGitRepo: false, dir: "", clean: false, dirtyCount: 0, dirtyFiles: [], hasHead: false };
   try {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) {
-      return { isGitRepo: false, dir, clean: false, dirtyCount: 0 };
+      return { isGitRepo: false, dir, clean: false, dirtyCount: 0, dirtyFiles: [], hasHead: false };
     }
     const check = await runGit(dir, ["rev-parse", "--is-inside-work-tree"]);
     if (check.stdout.trim() !== "true") {
-      return { isGitRepo: false, dir, clean: false, dirtyCount: 0 };
+      return { isGitRepo: false, dir, clean: false, dirtyCount: 0, dirtyFiles: [], hasHead: false };
+    }
+    let hasHead = false;
+    try {
+      await runGit(dir, ["rev-parse", "--verify", "HEAD"]);
+      hasHead = true;
+    } catch {
+      hasHead = false;
     }
     const status = await runGit(dir, ["status", "--porcelain"]);
-    const dirtyLines = status.stdout
+    const rawLines = status.stdout
       .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+      .map((line) => line.replace(/\r$/, ""))
+      .filter((line) => line.trim().length > 0);
+    const dirtyFiles = rawLines.slice(0, 12).map((line) => {
+      const payload = line.length > 3 ? line.slice(3).trim() : line.trim();
+      const arrow = payload.lastIndexOf(" -> ");
+      return arrow >= 0 ? payload.slice(arrow + 4).trim() : payload;
+    });
     return {
       isGitRepo: true,
       dir,
-      clean: dirtyLines.length === 0,
-      dirtyCount: dirtyLines.length,
+      clean: rawLines.length === 0,
+      dirtyCount: rawLines.length,
+      dirtyFiles,
+      hasHead,
     };
   } catch {
-    return { isGitRepo: false, dir, clean: false, dirtyCount: 0 };
+    return { isGitRepo: false, dir, clean: false, dirtyCount: 0, dirtyFiles: [], hasHead: false };
   }
 }
 
@@ -599,6 +647,9 @@ async function listUndoCommits(workspaceDir) {
       workspaceDir: info.dir,
       clean: false,
       dirtyCount: 0,
+      dirtyFiles: [],
+      canUndo: false,
+      undoKind: "none",
       commits: [],
       message: "当前工作目录不是 Git 仓库，暂不支持一键撤回改动。",
     };
@@ -621,6 +672,9 @@ async function listUndoCommits(workspaceDir) {
       workspaceDir: info.dir,
       clean: info.clean,
       dirtyCount: info.dirtyCount,
+      dirtyFiles: info.dirtyFiles,
+      canUndo: false,
+      undoKind: "none",
       commits: [],
       message: "当前仓库还没有可撤回的历史改动记录。",
     };
@@ -654,32 +708,93 @@ async function listUndoCommits(workspaceDir) {
   }
   if (current) commits.push(current);
 
+  const hasDirty = info.dirtyCount > 0;
+  const hasRevertableCommit = commits.some((c) => c.canRevert);
+  const canUndo = hasDirty ? info.hasHead : hasRevertableCommit;
+  const undoKind = hasDirty ? (info.hasHead ? "worktree_dirty" : "none") : (hasRevertableCommit ? "commit_revert" : "none");
+
   return {
     ok: true,
     isGitRepo: true,
     workspaceDir: info.dir,
     clean: info.clean,
     dirtyCount: info.dirtyCount,
+    dirtyFiles: info.dirtyFiles,
+    canUndo,
+    undoKind,
     commits,
-    message: info.clean
-      ? commits.length > 0
+    message: hasDirty
+      ? info.hasHead
+        ? `当前有 ${info.dirtyCount} 处未提交改动，可一键将改动安全收进本地暂存备份（git stash）并还原工作区，随时可找回。`
+        : `当前有 ${info.dirtyCount} 处未提交改动，但仓库尚未建立初始提交，暂不支持自动暂存撤回。`
+      : hasRevertableCommit
         ? `已就绪，可安全撤回最近 ${commits.length} 条记录中的任意改动。`
-        : "当前仓库还没有可撤回的历史改动记录。"
-      : `当前有 ${info.dirtyCount} 处未保存改动，撤回前请先保存或提交，避免覆盖你的工作。`,
+        : "当前仓库还没有可撤回的历史改动记录。",
   };
 }
 
-async function performGitRevert(workspaceDir, hash) {
+async function performGitRevert(workspaceDir, hash, opts = {}) {
   const cleanHash = typeof hash === "string" ? hash.trim() : "";
-  if (!GIT_COMMIT_HASH_RE.test(cleanHash)) {
-    return { status: 400, body: { ok: false, code: "INVALID_HASH", error: "请提供有效的改动记录编号（commit hash）。" } };
-  }
+  const mode = typeof opts?.mode === "string" ? opts.mode.trim().toLowerCase() : "";
   const info = await inspectGitWorkspace(workspaceDir);
   if (!info.isGitRepo) {
     return {
       status: 400,
       body: { ok: false, code: "NOT_GIT_REPO", error: "当前工作目录不是 Git 仓库，无法执行一键撤回。" },
     };
+  }
+
+  // Safe worktree_dirty undo: stash all uncommitted changes (including untracked files) with zero data loss.
+  if (mode === "worktree_dirty" || (!cleanHash && info.dirtyCount > 0)) {
+    if (info.dirtyCount === 0) {
+      return {
+        status: 400,
+        body: { ok: false, code: "WORKTREE_CLEAN", error: "当前工作区已是干净状态，没有需要撤销的未提交改动。" },
+      };
+    }
+    if (!info.hasHead) {
+      return {
+        status: 400,
+        body: { ok: false, code: "NO_INITIAL_COMMIT", error: "当前仓库尚未建立初始提交，暂无法通过本地暂存撤回改动。" },
+      };
+    }
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const stashMessage = `exoskeleton-auto-backup-${ts}`;
+    try {
+      await runGit(info.dir, [...GIT_IDENTITY_ARGS, "stash", "push", "-u", "-m", stashMessage]);
+      let stashRef = "stash@{0}";
+      try {
+        const listRes = await runGit(info.dir, ["stash", "list", "-n", "1", "--format=%gd"]);
+        if (listRes.stdout.trim()) stashRef = listRes.stdout.trim();
+      } catch { /* keep default stash@{0} */ }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          undoKind: "worktree_dirty",
+          stashRef,
+          stashMessage,
+          dirtyCount: info.dirtyCount,
+          dirtyFiles: info.dirtyFiles,
+          message: `已将 ${info.dirtyCount} 处未提交改动安全备份到本地暂存（${stashMessage}），工作区已恢复干净，随时可用 git stash pop 找回。`,
+        },
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        status: 500,
+        body: {
+          ok: false,
+          code: "STASH_FAILED",
+          error: "自动备份并撤回未提交改动失败，工作区文件保持原样。",
+          detail,
+        },
+      };
+    }
+  }
+
+  if (!GIT_COMMIT_HASH_RE.test(cleanHash)) {
+    return { status: 400, body: { ok: false, code: "INVALID_HASH", error: "请提供有效的改动记录编号（commit hash）。" } };
   }
   if (!info.clean) {
     return {
@@ -688,7 +803,8 @@ async function performGitRevert(workspaceDir, hash) {
         ok: false,
         code: "DIRTY_WORKTREE",
         dirtyCount: info.dirtyCount,
-        error: `当前工作区有 ${info.dirtyCount} 处未保存的改动。为避免覆盖你的工作，请先保存或提交后再执行一键撤回。`,
+        dirtyFiles: info.dirtyFiles,
+        error: `当前工作区有 ${info.dirtyCount} 处未保存的改动。请先一键撤销未提交改动（安全备份至本地暂存）或提交后再撤回历史记录。`,
       },
     };
   }
@@ -725,13 +841,14 @@ async function performGitRevert(workspaceDir, hash) {
   }
 
   try {
-    await runGit(info.dir, ["revert", "--no-edit", fullHash]);
+    await runGit(info.dir, [...GIT_IDENTITY_ARGS, "revert", "--no-edit", fullHash]);
     const head = await runGit(info.dir, ["rev-parse", "--short", "HEAD"]);
     const newCommitHash = head.stdout.trim();
     return {
       status: 200,
       body: {
         ok: true,
+        undoKind: "commit_revert",
         revertedHash: fullHash,
         revertedShortHash: fullHash.slice(0, 7),
         revertedTitle: title,
@@ -1120,6 +1237,20 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           );
         }
 
+        if (typeof opts.onTelemetry === "function") {
+          try {
+            opts.onTelemetry({
+              source,
+              step: step !== null ? Math.floor(step) : telemetry.stepCount,
+              hookEvent: typeof body.hookEvent === "string" ? body.hookEvent.trim() : "",
+              terminationReason: typeof body.terminationReason === "string" ? body.terminationReason.trim() : "",
+              hasError: body.hasError === true,
+              event: body.event && typeof body.event === "object" ? body.event : null,
+              acceptedMetric,
+            });
+          } catch { /* isolate surface hook error */ }
+        }
+
         const { snap } = await readStateSnapshot();
         sendJson(res, 200, {
           ok: true,
@@ -1195,13 +1326,18 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
           return;
         }
-        const outcome = await performGitRevert(resolveWorkspaceDir(), body.hash);
+        const outcome = await performGitRevert(resolveWorkspaceDir(), body.hash, { mode: body.mode });
         if (outcome.body?.ok) {
           pushInternalEvent(
             "已执行一键撤回",
-            `撤回 ${outcome.body.revertedShortHash} · 新记录 ${outcome.body.newCommitHash}`,
+            outcome.body.undoKind === "worktree_dirty"
+              ? `已将 ${outcome.body.dirtyCount} 处未提交改动备份至 ${outcome.body.stashRef || "本地暂存"}`
+              : `撤回 ${outcome.body.revertedShortHash} · 新记录 ${outcome.body.newCommitHash}`,
             "ok",
           );
+          if (typeof opts.onUndoSuccess === "function") {
+            try { opts.onUndoSuccess(outcome.body); } catch { /* isolate */ }
+          }
         }
         sendJson(res, outcome.status, outcome.body);
       },

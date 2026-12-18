@@ -100,6 +100,7 @@ export interface RemoteConfig {
   feishuAllowedSenders?: string[];
   lanPort?: number;
   errandRoleId?: string;
+  remoteWebUrl?: string;
   lifeSessions?: Record<string, string>;
   lastLifeMobileSessionId?: string;
   updatedAt: string;
@@ -228,6 +229,9 @@ export interface RemotePublicState {
   lanListening?: boolean;
   lanError?: string;
   errandRoleId: string;
+  remoteWebUrl?: string;
+  precomputedPairCode?: string;
+  precomputedExpiresAt?: string;
   candidateUrls?: string[];
   latestSeq: number;
   mobileDevice?: Record<string, unknown>;
@@ -261,4 +265,21 @@ export interface BoardStatusSnapshot {
   busyWorkers: number;
   questions: OpenQuestionSummary[];
   workspaceName: string;
+}
+
+export interface MobileBootstrapBundle {
+  hostName: string;
+  lanUrl: string;
+  apiToken: string;
+  remoteWebUrl: string;
+  precomputedPairCode: string;
+}
+
+export interface PrecomputedMobilePass {
+  precomputedPairCode: string;
+  precomputedExpiresAt: string;
+  expiresInSec: number;
+  hostName: string;
+  lanUrl: string;
+  remoteWebUrl: string;
 }

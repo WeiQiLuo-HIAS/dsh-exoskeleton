@@ -81,7 +81,7 @@ function pinPanel(id) {
   var next = Object.assign({}, store.get().panels);
   next[id] = Object.assign({}, panel, { pinned: nextPinned, auto: !nextPinned, manualPin: true });
   store.set({ panels: next });
-  flash(nextPinned ? "已钉住 📌（不会被自动呈递收回）" : "已取消钉住");
+  flash(nextPinned ? "已钉住（不会被自动呈递收回）" : "已取消钉住");
   if (id !== SETTINGS_PANEL.id) api.postSurface({ action: "pin", panelId: id, pinned: nextPinned }).catch(function () {});
 }
 

@@ -33,7 +33,7 @@ Once installed, there are no commands or jargon to memorize—just talk naturall
 
 ## 2. What It Helps You Do
 
-1. Local plain-text memory & millisecond exact search (Exocortex)  
+1. Local plain-text memory & millisecond exact search  
    Your personal preferences, writing guidelines, project knowledge, and reference notes live in one clean plain-text folder on your own computer, shared across every connected AI app so you never have to re-explain your background when switching tools.
    - **Pure local, no heavy model downloads**: three-track non-vector local search finds exact lines in milliseconds without downloading embedding model weights or needing a GPU. Only lightweight directory cards stay in context until full lines are needed.
    - **Approval-first & reversible**: important long-term memories can require your confirmation before being written; open the Memory Cabinet anytime to search in everyday words, mark outdated notes as stale/archived, or roll back unwanted changes.
@@ -59,7 +59,7 @@ Once installed, there are no commands or jargon to memorize—just talk naturall
 6. One local hub, shared across desktop AI apps  
    The exoskeleton core runs as a neutral single-instance local hub instead of being tied to one host app:
    - In **DSH**, you keep the native right sidebar, zero-pixel input dock, and safety guards while automatically coordinating with the local hub;
-   - In **Antigravity**, install the bundled thin plugin shell to open the side pane, search your local Exocortex memory & library, view previews, and drive ShellMind directly without launching DSH;
+   - In **Antigravity**, install the bundled thin plugin shell to open the side pane, search your local memory & library, view previews, and drive ShellMind directly without launching DSH;
    - For Cursor, Claude Code, or any other desktop AI tool, hand it the [Self-Adapter Kit](shells/ADAPTER_KIT.md) so it can connect to the same local hub, memory, and phone companion step by step.
 
 7. Reliable handling for long-running work  
@@ -101,8 +101,8 @@ Once installed, there are no commands or jargon to memorize—just talk naturall
 
 ```text
 dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
-├── cortex/                      # Plain-text Exocortex memory, 3-track non-vector search (FTS5 + tree + graph PPR) & sync
-├── daemon/                      # Single-instance local hub, Human Cockpit v1, vitals/undo routes & Exocortex REST API
+├── cortex/                      # Plain-text local memory, 3-track non-vector search (FTS5 + tree + graph PPR) & sync
+├── daemon/                      # Single-instance local hub, Human Cockpit v1, status/undo routes & local memory REST API
 ├── shells/                      # Multi-host thin adapter shells & remote guides
 │   ├── antigravity/             # Official Antigravity native plugin shell (MCP App + zero-dep bridge)
 │   ├── dsh/                     # DSH L1 native bridge (non-intrusive probe & 6 host capability grants)
@@ -153,9 +153,9 @@ dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
 </details>
 
 <details>
-<summary>2. Architecture Principles, Exocortex 3-Track Retrieval & 16 Zero-Coupling Parts</summary>
+<summary>2. Architecture Principles, Local Memory 3-Track Retrieval & 16 Zero-Coupling Parts</summary>
 
-1. Exocortex & three-track non-vector retrieval: `cortex/` stores plain-text Markdown (`canon/`, `domains/`, `playbooks/`, `archive/`) and append-only `tape/` logs under `~/.exoskeleton/`, fusing Node 24 built-in SQLite FTS5 lexical recall, hierarchical tree drill-down, and concept-graph PPR ranking—with exact line-range reads, human-confirmed `canon/` proposal gates, explicit `mark_stale` archiving, and local-dir/private-Git backup & restore.
+1. Local memory & three-track non-vector retrieval: `cortex/` stores plain-text Markdown (`canon/`, `domains/`, `playbooks/`, `archive/`) and append-only `tape/` logs under `~/.exoskeleton/`, fusing Node 24 built-in SQLite FTS5 lexical recall, hierarchical tree drill-down, and concept-graph PPR ranking—with exact line-range reads, human-confirmed `canon/` proposal gates, explicit `mark_stale` archiving, and local-dir/private-Git backup & restore.
 2. Standalone Human Cockpit v1: `daemon/standalone-ui.mjs` + `cockpit-*.mjs` + `vitals-routes.mjs` serves a zero-CDN, light/dark standalone console featuring 3-step auto-discovery onboarding, `/api/exoskeleton/vitals` latency/heartbeat/token telemetry, same-origin preview review, lossless `git revert` undo history, and an on-demand classic workbench view.
 3. Disk-backed state & three-layer separation: plans, pending decisions, 4-column tickets, batch checkpoints, and timelines persist as plain files under `.workbench/`; same-origin `/preview` renders web pages, image galleries, rendered document pages, markdown, and tables with side-by-side comparison.
 4. Role isolation: `tools.restrict` and unbypassable `tools.deny` red lines separate planning, editing, and independent verification.
@@ -180,7 +180,7 @@ Full part metadata lives in [`parts-manifest.json`](parts-manifest.json).
 <details>
 <summary>3. External Protocols, Drop-In Extensions & RoleToolGrant</summary>
 
-- Exocortex & Cockpit REST API (loopback-only): exposes `/api/exoskeleton/memory/{search,read,tree,propose,mark-stale,cards,sync}`, `/api/exoskeleton/tape/*`, `/api/exoskeleton/vitals`, `/api/exoskeleton/onboarding/detect`, and `/api/exoskeleton/undo/{list,revert}`.
+- Local Memory & Cockpit REST API (loopback-only): exposes `/api/exoskeleton/memory/{search,read,tree,propose,mark-stale,cards,sync}`, `/api/exoskeleton/tape/*`, `/api/exoskeleton/vitals`, `/api/exoskeleton/onboarding/detect`, and `/api/exoskeleton/undo/{list,revert}`.
 - External models & clients: configure API-key or compatible gateway models directly in DSH **Settings → Models**; `external-router` focuses on local subscription `acp --stdio` CLIs; external clients can also connect via `wb_bridge` or `node scripts/wb.mjs`.
 - Self-describing remote HTTP & MCP: exposes `GET /remote/state?sinceSeq=<n>`, `POST /remote/command`, `POST /remote/ui-ticket` (2-minute one-time QR ticket exchanged for a same-origin `HttpOnly` cookie with CSRF protection), `GET /remote/skill.md`, `POST /remote/mcp` (Streamable HTTP JSON-RPC 2.0), and `GET /api/workbench-v2/remote/ui`.
 - Wireless companion drop-in ([`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)): shared `:8952` LAN hub (auto-fallback on port conflict), dedicated ledger `~/.dsh/workbench-v2/mobile-companion.json` with multi-instance anti-hijack ownership, symmetric 1-tap approval pairing and 6-digit timed codes, LAN/hotspot/mDNS/UDP discovery & reverse relay, `wb_mobile`, and `worker.errand`.

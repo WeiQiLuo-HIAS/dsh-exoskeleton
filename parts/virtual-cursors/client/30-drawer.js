@@ -18,7 +18,9 @@ function drawerTile(state, spec) {
     },
   },
   h("span", { className: "wb-tile-top" },
-    h("span", null, (spec.icon || "▦") + " " + spec.title),
+    h("span", { style: { display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0, overflow: "hidden" } },
+      typeof wbIcon === "function" ? wbIcon(wbPanelIconName(spec.id), 13) : null,
+      h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, spec.title)),
     h("span", { className: "wb-tile-mark" }, open ? "●" : "+")),
   h("span", { className: "wb-tile-sub" }, spec.desc || ""));
 }
@@ -72,7 +74,7 @@ function drawer(state) {
           else { openPanel(SETTINGS_PANEL.id, { pinned: true }); loadParts(); }
           store.set({ drawerOpen: false });
         },
-      }, "⚙ 设置与零件"),
+      }, typeof wbIcon === "function" ? wbIcon("settings", 13) : null, "设置与零件"),
       h("div", { style: { display: "flex", gap: 2 } },
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "save", title: "记住每块浮窗的位置与大小", onClick: saveLayout }, "存布局"),
         h("button", { type: "button", className: "wb-link", "data-dsh-drawer-action": "restore", title: "一键还原上次保存的布局", onClick: restoreLayout }, "还原"))));
@@ -141,5 +143,5 @@ function capsule(state) {
       if (next) { connectEvents(); loadState(); loadParts(); }
     },
     style: { pointerEvents: "auto", opacity: state.drawerOpen ? 1 : 0.82 },
-  }, "🦾 外骨骼", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
+  }, typeof wbIcon === "function" ? wbIcon("exo", 14) : null, "外骨骼", count ? h("span", { className: "wb-count" }, String(count)) : null, capsulePresence(state));
 }

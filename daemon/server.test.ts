@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  computeDaemonIsolation,
   ensureExoskeletonDaemon,
   probeDaemonHealth,
   readRuntimeInfo,
 } from "./ensure-daemon.mjs";
-import { startExoskeletonDaemon } from "./server.mjs";
+import { resolveDaemonIsolation, startExoskeletonDaemon } from "./server.mjs";
+import { resolveWorkbenchHome } from "../loader/host-config.js";
+import { homedir } from "node:os";
 
 const tempDirs: string[] = [];
 const liveDaemons: Array<{ close: () => Promise<void> }> = [];
@@ -510,4 +513,101 @@ describe("Exoskeleton Core Daemon (standalone)", () => {
     spawnedPids.delete(recovered.pid);
     expect(isPidAlive(recovered.pid)).toBe(false);
   }, 25_000);
+
+  it("never misclassifies default ~/.exoskeleton/runtime.json as isolated and forwards cockpit/dispatch to online DSH host", async () => {
+    const defaultExoHome = join(homedir(), ".exoskeleton");
+    const defaultRuntimeFile = join(defaultExoHome, "runtime.json");
+
+    // 1. Default runtime path must NOT trigger isolation (shares ~/.dsh/workbench-v2 with DSH)
+    const defIso = resolveDaemonIsolation({ runtimeFilePath: defaultRuntimeFile }, {});
+    expect(defIso.isIsolated).toBe(false);
+    expect(defIso.workbenchHome).toBe(resolveWorkbenchHome(undefined, {}));
+
+    const defEnsureIso = computeDaemonIsolation({ runtimeFilePath: defaultRuntimeFile }, {});
+    expect(defEnsureIso.isIsolated).toBe(false);
+
+    // 2. Non-default homeDir / runtimeFile / isolated flag / env MUST isolate
+    const customRoot = makeTempDir("exo-iso-check-");
+    expect(resolveDaemonIsolation({ homeDir: customRoot }, {}).isIsolated).toBe(true);
+    expect(resolveDaemonIsolation({ runtimeFilePath: join(customRoot, "runtime.json") }, {}).isIsolated).toBe(true);
+    expect(resolveDaemonIsolation({ isolated: true }, {}).isIsolated).toBe(true);
+    expect(resolveDaemonIsolation({}, { EXOSKELETON_HOME: customRoot }).isIsolated).toBe(true);
+    expect(computeDaemonIsolation({ homeDir: customRoot }, {}).isIsolated).toBe(true);
+
+    // 3. Cockpit dispatch: honest monitor_only when no host callbackUrl, real forwarding when DSH callbackUrl registered
+    const homeDir = join(customRoot, "exo-home");
+    const wsDir = join(customRoot, "workspace");
+    mkdirSync(wsDir, { recursive: true });
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir: wsDir,
+      runtimeFilePath: join(homeDir, "runtime.json"),
+    });
+    liveDaemons.push(daemon);
+    expect(daemon.isIsolated).toBe(true);
+
+    const noHostRes = await fetch(`${daemon.origin}/api/exoskeleton/cockpit/dispatch`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "查一下当前状态" }),
+    });
+    expect(noHostRes.status).toBe(200);
+    const noHostBody = (await noHostRes.json()) as { ok: boolean; forwarded: boolean; reason: string; mode: string; message: string };
+    expect(noHostBody.ok).toBe(false);
+    expect(noHostBody.forwarded).toBe(false);
+    expect(noHostBody.reason).toBe("no_host");
+    expect(noHostBody.mode).toBe("monitor_only");
+    expect(noHostBody.message).toContain("监控与记忆台");
+
+    // Spin up a mock local DSH host endpoint and register its callbackUrl
+    let capturedAuth = "";
+    let capturedBody: Record<string, unknown> = {};
+    const mockDsh = http.createServer((req, res) => {
+      capturedAuth = String(req.headers.authorization || "");
+      let raw = "";
+      req.setEncoding("utf8");
+      req.on("data", (c) => { raw += c; });
+      req.on("end", () => {
+        capturedBody = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ ok: true, reply: "DSH 真实回复：已收到并处理。" }));
+      });
+    });
+    await new Promise<void>((resolveListen) => mockDsh.listen(0, "127.0.0.1", () => resolveListen()));
+    const dshAddr = mockDsh.address();
+    const dshPort = typeof dshAddr === "object" && dshAddr ? dshAddr.port : 0;
+
+    try {
+      const regRes = await fetch(`${daemon.apiBase}/shell/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          hostId: "dsh",
+          hostName: "DeepSeek Harness",
+          capabilities: ["ui.sidePane"],
+          callbackUrl: `http://127.0.0.1:${dshPort}/api/workbench-v2`,
+        }),
+      });
+      expect(regRes.status).toBe(200);
+
+      const fwdRes = await fetch(`${daemon.origin}/api/exoskeleton/cockpit/dispatch`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "进度" }),
+      });
+      expect(fwdRes.status).toBe(200);
+      const fwdBody = (await fwdRes.json()) as { ok: boolean; forwarded: boolean; hostId: string; reply: string };
+      expect(fwdBody.ok).toBe(true);
+      expect(fwdBody.forwarded).toBe(true);
+      expect(fwdBody.hostId).toBe("dsh");
+      expect(fwdBody.reply).toBe("DSH 真实回复：已收到并处理。");
+      expect(capturedBody.text).toBe("进度");
+      expect(capturedAuth).toMatch(/^Bearer\s+[a-f0-9]{16,}$/i);
+    } finally {
+      await new Promise<void>((resolveClose) => mockDsh.close(() => resolveClose()));
+    }
+  });
 });
