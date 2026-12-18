@@ -39,9 +39,13 @@ const STABLE_TOOLS_KEY = Symbol.for("dsh-workbench-v2.dynamic-tools");
 const STABLE_LLM_KEY = Symbol.for("dsh-workbench-v2.dynamic-llm");
 const HOST_DEFINE_TOOL = await loadDefineTool();
 
+const ACADEMIC_KIT_GUIDE_PATH = join(PKG_ROOT, "shells", "ACADEMIC_WRITING_KIT.md");
+const ACADEMIC_KIT_CHECKER_PATH = join(PKG_ROOT, "shells", "examples", "academic-writing-kit", "scripts", "check-ai-slop.mjs");
+
 const CAPABILITY_SIGNPOST =
   "[外骨骼工作台能力路标] " +
   "当用户问外骨骼怎么用或遇到问题→直接调 wb_bridge(action=\"guide\") 读内置大白话活说明书，用日常大白话一步步引导或直接代劳，绝不甩技术黑话、绝不让普通人改配置文件；" +
+  `论文/报告/答辩讲稿去AI味→本插件原生自带通用科研写作教具（指南：${ACADEMIC_KIT_GUIDE_PATH}，文字检查脚本：${ACADEMIC_KIT_CHECKER_PATH}），直接按文章类型读指南、跑脚本查毛病并结合用户自己的参考论文改稿复查，不自造词、不串味；` +
   "加新功能→往 .workbench/parts/ 扔 1 个 .mjs/.ts 或带 # @wb-part 头的 .py（零编译热生效，槽内有 15 行样板）；" +
   "手机遥控/微信QQ飞书通知→wb_remote 或右下角「📱 手机遥控」面板；" +
   "接外部模型/配角色分工→API Key 与兼容网关模型请走 DSH 原生「设置 → 模型」，免 API Key 本地订阅制 ACP CLI（如 agy / claude-agent-acp）见 wb_bridge(manual)《装机模型引导》写入 externalRouters 后刷出下拉选项；" +

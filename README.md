@@ -22,6 +22,11 @@
 帮我打开本机外骨骼的连接手机页面，生成一个配对链接，告诉我手机打开 ShellMind 粘贴后怎么连上电脑。
 ```
 
+**4. 给论文、开题/中期报告或答辩讲稿「去 AI 味」（不绑定课题、不串味，自带检查脚本和每轮备份）：**
+```text
+读一下 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 里的 AGENTS.md 和 shells/ACADEMIC_WRITING_KIT.md，用里面自带的科研写作教具和检查脚本帮我改这份草稿：先跑脚本找出长句、翻译腔、自造词和排版毛病，再按对应的文章类型改写并开启「屏蔽旧思路」从头复查一遍，每轮自动留备份，改完发我确认。
+```
+
 ![外骨骼工作台界面预览](docs/assets/preview.png)
 
 ---
@@ -35,7 +40,7 @@
    平时交代过的个人习惯、写作口味、房间声学数据、项目背景，全部存成透明可读的纯文本文件放在你自己电脑里。今天用 Gemini、明天用 DeepSeek 或 Claude，它们看到的都是同一份记忆，不用每次换软件都从头再讲一遍。不用额外下载大模型、不挑显卡，搜以前的记录瞬间出结果；不想要哪条记忆，打开页面点一下「标过时」就行。换新电脑时，点一下就能通过你自己的网盘同步文件夹（如 OneDrive、坚果云）或私人代码库把全部记忆带走。
 
 3. **把需要反复折腾的活，做成一轮轮带备份的流程**  
-   像房间音场调节、反复改方案、批量调参数这类需要“试一下 → 看结果 → 再微调”的活，直接让 AI 帮你做成循环流程：每轮改动前自动备份当前文件，跑完把前后对比推到电脑或手机上问你满不满意。这一轮调歪了，点一下就能精确退回前面最好听或最好用的那一版；满意结束时，只把最终确认的好结果记进长期记忆，中间几十轮试错废料不会把对话越聊越乱。仓库里已经附带了一份可直接分享给朋友的 [房间音场调校流程模板](shells/examples/workflows/acoustic-tuning-loop.json)。
+   像房间音场调节、论文和答辩讲稿去 AI 味精修、批量调参数这类需要“试一下 → 看结果 → 再微调”的活，直接让 AI 帮你做成循环流程：每轮改动前自动备份当前文件，跑完把前后对比推到电脑或手机上问你满不满意。这一轮调歪了，点一下就能精确退回前面最好听或最好用的那一版；满意结束时，只把最终确认的好结果记进长期记忆，中间几十轮试错废料不会把对话越聊越乱。仓库里已经附带了两份可直接分享给朋友或同门的公开示范模板：[房间音场调校流程模板](shells/examples/workflows/acoustic-tuning-loop.json) 与 [科研去 AI 味写作教具包](shells/ACADEMIC_WRITING_KIT.md)（不绑定具体课题、不会串味，自带检查脚本和个人参考论文文件夹，不装外骨骼也能单独使用）。
 
 4. **对话聊很久也不变慢，随时能叫停、随时能反悔**  
    长对话跑久了，大段日志和测量数据会自动存到后台不挤占聊天窗口，需要翻很久以前的记录时再按需查原文。想让 AI 客观挑刺、不受之前思路影响时，打开「屏蔽旧思路」就能让它重新审视。界面顶部常驻「一键全停」开关，觉得 AI 跑偏随时 1 秒刹住；改完代码或文件不满意，点一下「撤销修改」就能无损恢复，不用懂 Git 命令。
@@ -74,7 +79,8 @@
 *普通用户看到这里就够了。以下折叠区与 `AGENTS.md` 专为 AI 助手和开发者准备，包含精准的目录、接口、命令与扩展规范。*
 
 - **AI 助手总入口**：[`AGENTS.md`](AGENTS.md)
-- **定制循环工作流指南与示范模板**：[`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json)
+- **定制循环工作流指南与示范模板**：[`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json) · [`shells/examples/workflows/academic-polishing-loop.json`](shells/examples/workflows/academic-polishing-loop.json)
+- **科研论文与答辩讲稿去 AI 味教具包（不绑定课题、不串味）**：[`shells/ACADEMIC_WRITING_KIT.md`](shells/ACADEMIC_WRITING_KIT.md) · [`shells/examples/academic-writing-kit/`](shells/examples/academic-writing-kit/README.md)
 - **接入任意新 AI 软件指南**：[`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md)
 - **复用生态插件与本机命令行薄桥指南**：[`shells/ECOSYSTEM_REUSE_KIT.md`](shells/ECOSYSTEM_REUSE_KIT.md) · [`shells/examples/borrow-bridge-template.mjs`](shells/examples/borrow-bridge-template.mjs)
 - **一页式源码架构定位地图**：[`docs/ARCHITECTURE_MAP.md`](docs/ARCHITECTURE_MAP.md)
@@ -92,7 +98,8 @@ dsh-exoskeleton/
 ├── shells/                      # 各宿主薄壳样板、工具薄桥模板与面向 AI 的实操指南
 │   ├── antigravity/             # Antigravity 原生薄壳插件（白名单通用透传 + 4 原语 MCP）
 │   ├── dsh/                     # DSH L1 协同薄壳
-│   ├── examples/                # borrow-bridge-template.mjs 与 workflows/ 示范模板
+│   ├── examples/                # borrow-bridge-template.mjs、workflows/ 示范模板与 academic-writing-kit/ 科研写作教具包
+│   ├── ACADEMIC_WRITING_KIT.md  # 科研与长文去 AI 味写作审校教具指南
 │   ├── ADAPTER_KIT.md           # 新宿主接入协议指南
 │   ├── ECOSYSTEM_REUSE_KIT.md   # 生态插件复用、跨宿主借力与一体化指南
 │   └── WORKFLOW_KIT.md          # 定制循环工作流指南

@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "academic-polishing-loop",
+  "title": "科研论文、报告与答辩讲稿去 AI 味改稿流程",
+  "description": "不绑定具体课题的公开示范模板：用本地检查脚本找出长句、翻译腔、自造词和排版毛病 -> 按对应的文章类型与自己的参考论文改写 -> 开启屏蔽旧思路换审稿人眼光复查 -> 重跑脚本并自动留快照，推到电脑或手机确认 -> 满意后只记下正面写作习惯。",
+  "domain": "academic-writing",
+  "maxRounds": 6,
+  "stagnationLimit": 2,
+  "targetFiles": [
+    "draft.md"
+  ],
+  "steps": [
+    {
+      "id": "measure_slop",
+      "kind": "borrow",
+      "title": "运行本地文字检查脚本，按行标出长句、生硬翻译词、扎堆连接词和排版毛病",
+      "capability": "writing.check_ai_slop",
+      "action": "check",
+      "idempotent": true
+    },
+    {
+      "id": "polish_draft",
+      "kind": "analyze",
+      "title": "按对应写作指南和个人方向参考文风改写草稿，去掉翻译腔、自造词和多余套话"
+    },
+    {
+      "id": "blind_review",
+      "kind": "analyze",
+      "title": "开启屏蔽旧思路，换没看过草稿的导师或审稿人眼光重读挑刺并做第二遍润色"
+    },
+    {
+      "id": "verify_slop",
+      "kind": "borrow",
+      "title": "再跑一遍文字检查脚本，确认问题数明显下降且没有冒出新的生硬套路",
+      "capability": "writing.check_ai_slop",
+      "action": "check",
+      "idempotent": true
+    },
+    {
+      "id": "review_gate",
+      "kind": "human_gate",
+      "title": "作者在电脑面板或手机 ShellMind 对照修改前后结果拍板",
+      "options": [
+        "满意结束",
+        "继续微调下一轮",
+        "回退上一轮"
+      ]
+    }
+  ],
+  "stopRule": {
+    "metricKey": "issueCount",
+    "direction": "min",
+    "target": 0,
+    "description": "脚本查出的字面与排版问题数降到 0（或收敛到作者满意的水平），且复查和作者通读都满意后结束并记下写作偏好。"
+  }
+}

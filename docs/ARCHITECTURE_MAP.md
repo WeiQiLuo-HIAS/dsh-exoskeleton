@@ -25,7 +25,7 @@
 | 全局一键急停、预算熔断与模糊扩词 | `GET /api/exoskeleton/safety/status` · `POST /api/exoskeleton/safety/{stop,resume,budget}` · `POST /api/exoskeleton/memory/smart-search` | `daemon/safety-and-assist-routes.mjs` · `daemon/borrow-routes.mjs` · `daemon/server.mjs` | `npx vitest run daemon/safety-and-organs.test.ts` |
 | 器官 A：免 `@` 跨宿主协作作战室 | `exo_organ(op="call", organId="war-room")` · `POST /api/exoskeleton/organ/call` | `organs/war-room.mjs` · `daemon/server.mjs`（热插拔注册与急停联动） | `npx vitest run daemon/safety-and-organs.test.ts` |
 | 器官 B：弹性蜂群并发防撞与预演合并 | `exo_organ(op="call", organId="adaptive-swarm")` · `POST /api/exoskeleton/organ/call` | `organs/adaptive-swarm.mjs` · `daemon/server.mjs`（热插拔注册、水位与急停联动） | `npx vitest run daemon/safety-and-organs.test.ts` |
-| 器官 C：通用循环工作流与快照回滚 | `exo_organ(op="call", organId="workflow-loop")` · `POST /api/exoskeleton/organ/call` | `organs/workflow-loop.mjs` · `shells/WORKFLOW_KIT.md` · `shells/examples/workflows/acoustic-tuning-loop.json` | `npx vitest run organs/workflow-loop.test.ts` |
+| 器官 C：通用循环工作流与示范教具 | `exo_organ(op="call", organId="workflow-loop")` · `POST /api/exoskeleton/organ/call` | `organs/workflow-loop.mjs` · `shells/WORKFLOW_KIT.md` · `shells/ACADEMIC_WRITING_KIT.md` · `shells/examples/workflows/{acoustic-tuning-loop,academic-polishing-loop}.json` · `shells/examples/academic-writing-kit/` | `npx vitest run organs/workflow-loop.test.ts shells/examples/academic-writing-kit/scripts/check-ai-slop.test.ts` |
 | 16 个零耦合内核零件与蓝图看板 | `wb_plan` · `wb_ticket` · `wb_submit` · `wb_sync` · `wb_vault` · `wb_mobile` | `core/entry.ts` · `parts/<part-id>/*` · `examples/parts/mobile-companion.mjs` | `npm run check:parts` · `npx vitest run parts/` |
 
 ## 二、分层目录约束

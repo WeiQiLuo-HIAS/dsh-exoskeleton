@@ -73,8 +73,12 @@
 
 ## 4. 公开示范模板说明
 
-随仓附带的首份公开示范模板位于 [`shells/examples/workflows/acoustic-tuning-loop.json`](examples/workflows/acoustic-tuning-loop.json)，以「房间或耳机音场与 EQ 循环调校」演示完整闭环：
+随仓附带两份开箱即用的公开示范模板：
 
-- 支持自动调用本机测频工具（`audio.measure_room`）与 EQ 配置工具（`audio.apply_eq`），也可在 `run_round` 时传 `skipBorrow: true` 切换为半自动/手动模式，不绑定任何商业软件或设备品牌；
-- 自动给工作区里的 `eq-profile.txt` 保留第 0 轮原版和每一轮完整原样备份，哪轮听着不对随时秒退回上一版或任意历史轮；
-- 试听满意后一键把最终频响指标和参量均衡设置存入 `cortex/domains/acoustics.md`。
+1. **房间或耳机音场与 EQ 循环调校**：[`shells/examples/workflows/acoustic-tuning-loop.json`](examples/workflows/acoustic-tuning-loop.json)
+   - 支持自动调用本机测频工具（`audio.measure_room`）与 EQ 配置工具（`audio.apply_eq`），也可在 `run_round` 时传 `skipBorrow: true` 切换为半自动/手动模式，不绑定任何商业软件或设备品牌；
+   - 自动给工作区里的 `eq-profile.txt` 保留第 0 轮原版和每一轮完整原样备份，哪轮听着不对随时秒退回上一版或任意历史轮；
+   - 试听满意后一键把最终频响指标和参量均衡设置存入 `cortex/domains/acoustics.md`。
+2. **科研论文、报告与答辩讲稿去 AI 味改稿流程**：[`shells/examples/workflows/academic-polishing-loop.json`](examples/workflows/academic-polishing-loop.json)（完整指南见 [`shells/ACADEMIC_WRITING_KIT.md`](ACADEMIC_WRITING_KIT.md)）
+   - 不绑定具体课题，不夹带任何方向的专有例子；自带 `my-corpus/` 放你自己方向的公开参考论文，并附带纯 Node.js 文字检查脚本 `check-ai-slop.mjs`；
+   - 按“跑脚本查毛病 → 按文章类型和个人参考文风改写 → 屏蔽旧思路复查 → 重跑脚本并留快照推送拍板”的顺序推进，满意后只把正面写作习惯记入 `cortex/domains/academic-writing.md`。

@@ -34,7 +34,8 @@ description: 在任意反重力对话中直连本机独立外骨骼服务：打�
 ## 常用协作习惯
 
 1. **帮用户把重复流程做成工作流**：先读 `shells/WORKFLOW_KIT.md` 和示范模板 `shells/examples/workflows/acoustic-tuning-loop.json`，用 `exo_organ(op="call", organId="workflow-loop")` 定义流程并按需把本地脚本挂成薄桥，让每轮改动自动备份、推送到手机拍板、不满意一键回退。
-2. **查经验先搜记忆，挑刺用盲审**：先用 `exo_memory(op="search")` 找线索再按行 `read`；审稿或客观挑错时传 `blindReview: true` 临时屏蔽旧套路剧本。
-3. **缺工具先查能力地图**：遇到浏览器操控、桌面操作或本机命令行需求，先 `exo_bus(op="directory")` 查看现成插件或在线宿主，优先直接复用或借力。
-4. **操控手机先看状态、优先文字采集**：先 `exo_exec(op="mobile_status")`，多页信息收集优先 `bg_scroll_collect` 省流量。
-5. **长任务及时在界面呈现进展**：适时调 `exo_organ(op="assemble")` 显示任务进度与撤销入口，让用户随时看得见进展、随时可叫停。
+2. **用自带科研去 AI 味教具改论文、报告或答辩讲稿**：先读 `shells/ACADEMIC_WRITING_KIT.md` 并选用对应文章类型的指南和模板 `shells/examples/workflows/academic-polishing-loop.json`，先跑 `shells/examples/academic-writing-kit/scripts/check-ai-slop.mjs` 标出文字和排版毛病，再结合用户 `my-corpus/` 里的公开参考论文改写（不自造词、说人话），最后开启 `blindReview: true` 复查一遍，全程由 `workflow-loop` 自动留底备份。
+3. **查经验先搜记忆，挑刺用盲审**：先用 `exo_memory(op="search")` 找线索再按行 `read`；审稿或客观挑错时传 `blindReview: true` 临时屏蔽旧套路剧本。
+4. **缺工具先查能力地图**：遇到浏览器操控、桌面操作或本机命令行需求，先 `exo_bus(op="directory")` 查看现成插件或在线宿主，优先直接复用或借力。
+5. **操控手机先看状态、优先文字采集**：先 `exo_exec(op="mobile_status")`，多页信息收集优先 `bg_scroll_collect` 省流量。
+6. **长任务及时在界面呈现进展**：适时调 `exo_organ(op="assemble")` 显示任务进度与撤销入口，让用户随时看得见进展、随时可叫停。
