@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -526,20 +526,28 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("precomputedPairCode");
     expect(html).toContain('id="pairMobileControls"');
 
-    // 4. Built Antigravity MCP App panel HTML & source also enforce offline mobile disabled gate & zero colored emoji
-    const agyAppSrc = readFileSync(join(process.cwd(), "shells", "antigravity", "ui-src", "app.js"), "utf8");
-    const agyTplSrc = readFileSync(join(process.cwd(), "shells", "antigravity", "ui-src", "template.html"), "utf8");
+    // 4. Unified single-source Antigravity MCP App panel HTML & thin SEP-1865 bridge enforce zero second UI & zero colored emoji
+    const agyUiSrcDir = join(process.cwd(), "shells", "antigravity", "ui-src");
+    expect(existsSync(join(agyUiSrcDir, "app.js"))).toBe(false);
+    expect(existsSync(join(agyUiSrcDir, "template.html"))).toBe(false);
+    const agyBridgeSrc = readFileSync(join(agyUiSrcDir, "bridge.js"), "utf8");
     const agyAppHtml = readFileSync(join(process.cwd(), "shells", "antigravity", "ui", "app.html"), "utf8");
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}\u231A-\u231B\u23E9-\u23FA\u25AA-\u25FE\u2934-\u2935\u2B05-\u2B55]/u;
     const coloredEmojiRe = /[\u{1F300}-\u{1FAFF}\u{1F1E6}-\u{1F1FF}]/u;
-    expect(agyAppSrc.match(emojiRe)).toBeNull();
-    expect(agyTplSrc.match(emojiRe)).toBeNull();
+    expect(agyBridgeSrc.split(/\r?\n/).length).toBeLessThanOrEqual(220);
+    expect(agyBridgeSrc.match(emojiRe)).toBeNull();
     expect(agyAppHtml.match(coloredEmojiRe)).toBeNull();
+    expect(agyAppHtml).toContain('data-exoskeleton-standalone="true"');
+    expect(agyAppHtml).toContain('data-embedded-host="antigravity"');
+    expect(agyAppHtml).toContain('id="openStandaloneBtn"');
+    expect(agyAppHtml).toContain("daemon_http");
     expect(agyAppHtml).toContain("手机连上同一 Wi-Fi 后自动亮起");
     expect(agyAppHtml).toContain("复制连接码");
     expect(agyAppHtml).toContain("data-requires-mobile");
-    expect(agyAppHtml).toContain("copy-pair-code");
-    expect(agyAppHtml).toContain("ask-phone-push");
+    expect(agyAppHtml).toContain("precomputedPairCode");
+    expect(agyAppHtml).not.toContain("localStorage");
+    expect(agyAppHtml).not.toContain("去独立台撤回");
+    expect(agyAppHtml).not.toContain("让 AI 查一下手机状态");
 
     // 5. Cockpit de-faking & real bug fixes: zero fake buttons, POST /memory/search, canon/playbook mapping & confirm gate
     expect(html).not.toContain('id="topStopBtn"');
@@ -573,22 +581,21 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("在本机 ShellMind 中打开并导入");
     expect(html).toContain("data-open-shellmind");
 
-    expect(agyAppHtml).toContain("@media (max-width: 560px)");
-    expect(agyAppHtml).toContain("给其他 AI 发指令");
+    expect(agyAppHtml).toContain("@media (max-width: 600px)");
+    expect(agyAppHtml).toContain("给在线 AI 软件发指令");
     expect(agyAppHtml).toContain("屏蔽旧思路");
     expect(agyAppHtml).toContain("整理最近记录");
     expect(agyAppHtml).not.toContain("洁净盲审");
     expect(html).toContain("屏蔽旧思路");
     expect(html).toContain("整理最近记录");
     expect(html).not.toContain("洁净盲审");
-    expect(agyAppHtml).toContain("唤起本机 ShellMind");
     expect(agyAppHtml).toContain("在本机 ShellMind 中打开并导入");
-    expect(agyAppHtml).toContain("mobile_hosts");
-    expect(agyAppHtml).toContain("mobile_chat");
-    expect(agyAppHtml).toContain("mobile_approve");
+    expect(agyAppHtml).toContain("/api/exoskeleton/mobile/hosts");
+    expect(agyAppHtml).toContain("/api/exoskeleton/mobile/chat");
+    expect(agyAppHtml).toContain("/api/exoskeleton/mobile/approve");
     expect(agyAppHtml).toContain("换机与备份同步");
-    expect(agyAppHtml).toContain("memory_sync");
-    expect(agyAppHtml).toContain("memory_mark_stale");
+    expect(agyAppHtml).toContain("/api/exoskeleton/memory/sync");
+    expect(agyAppHtml).toContain("/api/exoskeleton/memory/mark-stale");
   });
 
   it("aligns vitals & onboarding fields with real kernel snapshot shapes (tickets.columns, timelineTail, mobileCompanion)", async () => {

@@ -423,16 +423,21 @@ async function daemonFetch(path, opts = {}, retryOnce = true) {
 }
 
 const DAEMON_HTTP_ALLOWED_PREFIXES = ["/api/exoskeleton/", "/api/workbench-v2/"];
-const DAEMON_HTTP_ALLOWED_METHODS = new Set(["GET", "POST"]);
+const DAEMON_HTTP_ALLOWED_EXACT = new Set(["/health"]);
+const DAEMON_HTTP_ALLOWED_METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
+
+function isAllowedDaemonHttpPath(pathname) {
+  return DAEMON_HTTP_ALLOWED_EXACT.has(pathname) || DAEMON_HTTP_ALLOWED_PREFIXES.some((p) => pathname.startsWith(p));
+}
 
 function validateDaemonHttpPath(rawPath) {
   if (typeof rawPath !== "string") return { ok: false, error: "缺少核心接口路径 path" };
   const clean = rawPath.trim();
-  if (!clean || /[\r\n\0\\@]/.test(clean) || clean.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
+  if (!clean || !clean.startsWith("/") || /[\r\n\0\\@]/.test(clean) || clean.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
     return { ok: false, error: "拒绝访问非本机或包含非法字符的接口路径" };
   }
-  if (!DAEMON_HTTP_ALLOWED_PREFIXES.some((p) => clean.startsWith(p))) {
-    return { ok: false, error: "仅允许访问白名单核心路径（/api/exoskeleton/* 或 /api/workbench-v2/*）" };
+  if (/%2e/i.test(clean) || clean.includes("..")) {
+    return { ok: false, error: "拒绝路径穿越或编码绕过路径" };
   }
   let parsed;
   try {
@@ -450,16 +455,16 @@ function validateDaemonHttpPath(rawPath) {
     return { ok: false, error: "核心接口路径编码无效" };
   }
   if (
-    clean.includes("..") ||
     parsed.pathname.includes("..") ||
     decodedPath.includes("..") ||
     decodedPath.includes("\\") ||
     decodedPath.includes("\0") ||
-    !DAEMON_HTTP_ALLOWED_PREFIXES.some((p) => decodedPath.startsWith(p))
+    !isAllowedDaemonHttpPath(parsed.pathname) ||
+    !isAllowedDaemonHttpPath(decodedPath)
   ) {
-    return { ok: false, error: "拒绝路径穿越或非白名单核心接口路径" };
+    return { ok: false, error: "仅允许访问白名单核心路径（/health、/api/exoskeleton/* 或 /api/workbench-v2/*）" };
   }
-  return { ok: true, path: `${parsed.pathname}${parsed.search}` };
+  return { ok: true, pathname: parsed.pathname, path: `${parsed.pathname}${parsed.search}` };
 }
 
 let coreMcpSeq = 0;
@@ -1171,7 +1176,7 @@ const TOOL_DEFINITIONS = [
             "surface_pin",
           ],
         },
-        method: { type: "string", enum: ["GET", "POST"] },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE"] },
         path: { type: "string" },
         body: { type: "object", additionalProperties: true },
         tab: { type: "string" },
@@ -1540,7 +1545,7 @@ async function handleExoAppRpc(args = {}) {
   if (action === "daemon_http") {
     const method = String(args.method || "GET").trim().toUpperCase();
     if (!DAEMON_HTTP_ALLOWED_METHODS.has(method)) {
-      return errorResult(`daemon_http 仅支持 GET 或 POST 方法，不支持：${method}`, { blocked: true });
+      return errorResult(`daemon_http 仅支持 GET/POST/PUT/DELETE 方法，不支持：${method}`, { blocked: true });
     }
     const check = validateDaemonHttpPath(args.path);
     if (!check.ok) {
@@ -1549,15 +1554,45 @@ async function handleExoAppRpc(args = {}) {
     const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
       ? Math.min(50000, Math.max(500, Math.floor(args.timeoutMs)))
       : 15000;
-    const data = await daemonFetch(check.path, {
-      method,
-      timeoutMs,
-      ...(method === "POST" ? { body: args.body !== undefined ? args.body : {} } : {}),
-    });
-    if (Array.isArray(data)) {
-      return okResult("ok", { ok: true, items: data, data });
+    const daemon = await ensureDaemonAndRegister(false);
+    const hasBody = (method === "POST" || method === "PUT" || method === "DELETE") && args.body !== undefined;
+    let status = 200;
+    let data;
+    try {
+      data = await daemonFetch(check.path, {
+        method,
+        timeoutMs,
+        ...(hasBody ? { body: args.body } : (method === "POST" || method === "PUT" ? { body: {} } : {})),
+      });
+    } catch (err) {
+      if (err && typeof err === "object" && typeof err.status === "number" && err.status >= 100) {
+        status = err.status;
+        data = err.data !== undefined ? err.data : { ok: false, error: err.message || `HTTP ${status}` };
+      } else {
+        throw err;
+      }
     }
-    return okResult("ok", data && typeof data === "object" ? data : { ok: true, data });
+    if (check.pathname === "/health" && data && typeof data === "object" && !Array.isArray(data)) {
+      data = {
+        ...data,
+        origin: typeof data.origin === "string" && data.origin ? data.origin : daemon.origin,
+        uiUrl: typeof data.uiUrl === "string" && data.uiUrl ? data.uiUrl : daemon.uiUrl,
+      };
+    }
+    const httpOk = status >= 200 && status < 300;
+    if (Array.isArray(data)) {
+      return okResult("ok", { ok: httpOk, items: data, data, __httpStatus: status, __httpOk: httpOk, __httpData: data });
+    }
+    if (data && typeof data === "object") {
+      return okResult("ok", {
+        ...data,
+        ...(data.status === undefined ? { status } : {}),
+        __httpStatus: status,
+        __httpOk: httpOk,
+        __httpData: data,
+      });
+    }
+    return okResult("ok", { ok: httpOk, status, data, __httpStatus: status, __httpOk: httpOk, __httpData: data });
   }
 
   // Backward-compatible named RPC routes (no new branches needed; new features use `daemon_http`).

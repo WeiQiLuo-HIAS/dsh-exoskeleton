@@ -476,6 +476,31 @@ async function run() {
     console.log("[pass] 7f. Stage-1 >12KB blob externalize, exo_organ(call), and exo_app_rpc(memory_sync/mark_stale) verified");
 
     // 7g. Verify exo_app_rpc(action="daemon_http") allowlisted pass-through & strict path/method blocking
+    const dhHealth = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "GET", path: "/health" },
+    });
+    assert.notEqual(dhHealth.isError, true, `daemon_http /health failed: ${JSON.stringify(dhHealth)}`);
+    assert.equal(dhHealth.structuredContent?.ok, true);
+    assert.equal(dhHealth.structuredContent?.__httpStatus, 200);
+    assert.equal(dhHealth.structuredContent?.origin, daemon.origin);
+    assert.equal(dhHealth.structuredContent?.uiUrl, daemon.uiUrl);
+
+    const dhNotFound = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "GET", path: "/api/exoskeleton/__nonexistent_probe__" },
+    });
+    assert.notEqual(dhNotFound.isError, true, "daemon_http must pass through non-2xx HTTP status and JSON body instead of flattening to error");
+    assert.equal(dhNotFound.structuredContent?.__httpStatus, 404);
+    assert.equal(dhNotFound.structuredContent?.__httpOk, false);
+
+    const dhDelete = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "DELETE", path: "/api/exoskeleton/__nonexistent_delete__" },
+    });
+    assert.notEqual(dhDelete.isError, true, "daemon_http must allow DELETE to pass through to daemon");
+    assert.equal(typeof dhDelete.structuredContent?.__httpStatus, "number");
+
     const dhSafety = await client.request("tools/call", {
       name: "exo_app_rpc",
       arguments: { action: "daemon_http", method: "GET", path: "/api/exoskeleton/safety/status" },
@@ -508,11 +533,14 @@ async function run() {
 
     for (const badReq of [
       { action: "daemon_http", method: "GET", path: "/etc/passwd" },
+      { action: "daemon_http", method: "GET", path: "/health/extra" },
+      { action: "daemon_http", method: "GET", path: "api/exoskeleton/safety/status" },
       { action: "daemon_http", method: "GET", path: "http://evil.com/api/exoskeleton/safety/status" },
       { action: "daemon_http", method: "GET", path: "//evil.com/api/exoskeleton/safety/status" },
       { action: "daemon_http", method: "GET", path: "/api/exoskeleton/../health" },
       { action: "daemon_http", method: "GET", path: "/api/exoskeleton/%2e%2e/secret" },
-      { action: "daemon_http", method: "DELETE", path: "/api/exoskeleton/safety/status" },
+      { action: "daemon_http", method: "PATCH", path: "/api/exoskeleton/safety/status" },
+      { action: "daemon_http", method: "TRACE", path: "/api/exoskeleton/safety/status" },
     ]) {
       const blockedRes = await client.request("tools/call", { name: "exo_app_rpc", arguments: badReq });
       assert.equal(blockedRes.isError, true, `daemon_http must block ${JSON.stringify(badReq)}`);

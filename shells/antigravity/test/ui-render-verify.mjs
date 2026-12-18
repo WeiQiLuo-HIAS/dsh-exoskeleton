@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Real headless Chrome (CDP over Node 24 WebSocket) verification for `shells/antigravity/ui/app.html`.
+ * Real headless Chrome (CDP over Node 24 WebSocket) verification for unified single-source UI:
+ * `shells/antigravity/ui/app.html` (Antigravity SEP-1865 sandbox) + standalone core daemon console.
  *
- * Mounts `ui/app.html` inside an isolated iframe with a real SEP-1865 postMessage mock host bridge,
- * verifies light & dark theme switching via `ui/notifications/host-context-changed`,
- * checks 0 pageerrors, 0 console errors, 0 clipped/overflowing buttons, and saves PNG screenshots.
+ * Starts an isolated `daemon/server.mjs` (never touching `~/.exoskeleton/`), wires the mock
+ * SEP-1865 host's `exo_app_rpc(action="daemon_http")` directly to the live isolated daemon,
+ * verifies stale-bridge banner regression, light/dark host theme sync, sidebar drawer,
+ * dynamic openLink, zero pageerrors/console errors, zero clipped buttons/horizontal overflow,
+ * and saves 4 real PNG screenshots.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -22,9 +25,6 @@ const DAEMON_SERVER_SCRIPT = join(REPO_ROOT, "daemon", "server.mjs");
 const SHOTS_DIR = process.env.EXO_SHOTS_DIR
   ? resolve(process.env.EXO_SHOTS_DIR)
   : join(TEST_DIR, ".shots");
-const MOBILE_SHOTS_DIR = process.env.EXO_MOBILE_SHOTS_DIR
-  ? resolve(process.env.EXO_MOBILE_SHOTS_DIR)
-  : SHOTS_DIR;
 
 function findBrowserExecutable() {
   const candidates = [
@@ -40,151 +40,17 @@ function findBrowserExecutable() {
   throw new Error("未找到本机 Chrome 或 Edge 浏览器可执行文件");
 }
 
-function buildMockSnapshot() {
-  return {
-    ok: true,
-    generatedAt: new Date().toISOString(),
-    tab: "overview",
-    daemon: {
-      online: true,
-      pid: 24680,
-      version: "0.7.0",
-      uptimeSec: 1842,
-      origin: "http://127.0.0.1:49152",
-      apiBase: "http://127.0.0.1:49152/api/workbench-v2",
-      uiUrl: "http://127.0.0.1:49152/",
-      port: 49152,
-      reused: true,
-    },
-    workspace: {
-      dir: "C:\\workspace\\demo-project",
-      name: "demo-project",
-    },
-    shells: [
-      {
-        hostId: "antigravity",
-        hostName: "Antigravity",
-        connected: true,
-        capabilities: ["ui.embedPane", "ui.globalApp", "mcp.tools", "session.sendMessage"],
-      },
-      {
-        hostId: "dsh",
-        hostName: "DeepSeek Harness",
-        connected: true,
-        capabilities: ["ui.sidePane", "ui.inputDock", "host.spawnSession", "host.cuaGuard"],
-      },
-    ],
-    effectiveCapabilities: ["ui.embedPane", "ui.globalApp", "mcp.tools", "session.sendMessage", "ui.sidePane"],
-    parts: { total: 16, enabled: 16, items: [] },
-    mobile: {
-      mounted: true,
-      status: "connected",
-      statusLabel: "已连接在线",
-      online: true,
-      deviceName: "ShellMind · 随身手机",
-      lanListening: true,
-      lanPort: 8952,
-      precomputedPairCode: "482916",
-      pairUri: "exo://pair?v=1&demo=1&code=482916",
-      knownDevices: [
-        { deviceId: "dev-1", deviceName: "ShellMind · 随身手机", paired: true, online: true },
-      ],
-      pendingPairRequests: [
-        { requestId: "req-demo-1", deviceName: "备用平板 ShellMind", peerIp: "203.0.113.48" },
-      ],
-      summary: "ShellMind（在线）",
-    },
-    mobileHosts: [
-      { hostId: "dsh", hostName: "DeepSeek Harness", callable: true, mode: "command", provides: [{ id: "host.delegate", mode: "command" }] },
-      { hostId: "antigravity", hostName: "Antigravity", callable: true, mode: "conversation_service", provides: [] },
-    ],
-    previews: {
-      activeVersionId: "v-1",
-      count: 2,
-      items: [
-        {
-          id: "v-1",
-          label: "实验数据汇总表（终稿）",
-          kind: "table",
-          approved: true,
-          url: "http://127.0.0.1:49152/api/workbench-v2/preview/v-1/",
-        },
-        {
-          id: "v-2",
-          label: "交互式结构示意页",
-          kind: "web",
-          approved: false,
-          url: "http://127.0.0.1:49152/api/workbench-v2/preview/v-2/",
-        },
-      ],
-    },
-    tickets: {
-      total: 3,
-      inProgress: 1,
-      inReview: 1,
-      done: 1,
-      items: [
-        { id: "T-0012", title: "同步反重力与 DSH 共享手机连接", column: "进行中" },
-        { id: "T-0011", title: "整理三轨资料库检索样板", column: "待验收" },
-      ],
-    },
-    vault: {
-      count: 2,
-      mounts: [
-        { id: "builtin.memory", name: "个人记忆与经验沉淀", kind: "memory", summary: "跨项目偏好、避坑经验与常用笔记", enabled: true },
-        { id: "kb-chemistry", name: "科研写作与配图样板库", kind: "exemplars", summary: "规范模板与常用参考文档", enabled: true },
-      ],
-    },
-    questions: [
-      {
-        id: "q-demo-1",
-        topic: "导出实验汇总表",
-        summary: "是否将整理好的实验汇总表写入共享预览目录？",
-        options: ["同意", "拒绝"],
-      },
-    ],
-    pendingApprovals: [],
-    surface: {
-      ok: true,
-      assembled: [
-        { id: "glass", pinned: true, trigger: "agent", reason: "呈现当前任务进度", assembledAt: new Date().toISOString() },
-        { id: "undo", pinned: false, trigger: "agent", reason: "提供一键撤销修改", assembledAt: new Date().toISOString() },
-      ],
-      catalog: [
-        { id: "glass", title: "任务进度", summary: "实时查看当前任务阶段进度、并行状态与产出", available: true, lockedReason: "", assembled: true, pinned: true },
-        { id: "mobile", title: "连接手机", summary: "局域网直连手机后台执行与屏幕回传", available: true, lockedReason: "", assembled: false, pinned: false },
-        { id: "memory", title: "我的记忆", summary: "跨端搜索、沉淀与确认个人记忆", available: true, lockedReason: "", assembled: false, pinned: false },
-        { id: "preview", title: "预览", summary: "网页原型、图集与表格同源预览与验收", available: true, lockedReason: "", assembled: false, pinned: false },
-        { id: "undo", title: "撤销修改", summary: "未提交改动自动备份与一键版本撤回", available: true, lockedReason: "", assembled: true, pinned: false },
-        { id: "fleet", title: "任务协作图", summary: "多助手并行进度与实时协作记录", available: true, lockedReason: "", assembled: false, pinned: false },
-      ],
-      taskGlass: {
-        attentionState: "hands_off",
-        attentionText: "正在安静干活，暂时不用你管",
-        goal: "核验全端功能面板与任务进度",
-        lastActionAt: new Date().toISOString(),
-        lastActionSummary: "正在运行全量单测校验",
-        secondsSinceLastAction: 2,
-        stalled: false,
-        steps: [
-          { title: "中枢装配态路由", status: "done", detail: "4 条路由", elapsedSec: 12 },
-          { title: "反重力与 DSH 同步落地", status: "in_progress", detail: "双态验收中" },
-          { title: "同步插件并归档", status: "pending" },
-        ],
-        lanes: [
-          { id: "l1", name: "后端单测", status: "running", step: "校验 SSE 广播", lastActionAt: new Date().toISOString() },
-        ],
-        artifacts: [
-          { kind: "file", label: "daemon/surface-routes.mjs", detail: "已落盘" },
-          { kind: "test", label: "Vitest", detail: "运行中" },
-        ],
-      },
-    },
-  };
+function runGitSync(cwd, args) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" },
+  });
 }
 
-function buildHostPageHtml() {
-  const snapshotJson = JSON.stringify(buildMockSnapshot());
+function buildHostPageHtml(daemonOrigin, daemonUiUrl) {
+  const metaJson = JSON.stringify({ origin: daemonOrigin, uiUrl: daemonUiUrl });
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -198,21 +64,20 @@ function buildHostPageHtml() {
 <body>
   <iframe id="panel-frame" src="/panel.html"></iframe>
   <script>
-    const SNAPSHOT = ${snapshotJson};
+    const DAEMON_META = ${metaJson};
     const THEMES = {
       light: {
         theme: "light",
         styles: {
           variables: {
             "--color-background-primary": "#ffffff",
-            "--color-background-secondary": "#f6f7f9",
-            "--color-background-tertiary": "#eceef2",
-            "--color-text-primary": "#111318",
-            "--color-text-secondary": "#4f5766",
-            "--color-text-tertiary": "#768092",
-            "--color-border-primary": "rgba(17,19,24,0.11)",
-            "--color-border-secondary": "rgba(17,19,24,0.20)",
-            "--color-ring-primary": "#2563eb"
+            "--color-background-secondary": "#f7f7f8",
+            "--color-background-tertiary": "#eceef1",
+            "--color-text-primary": "#111214",
+            "--color-text-secondary": "#666a73",
+            "--color-text-tertiary": "#9398a2",
+            "--color-border-primary": "#e6e8ec",
+            "--color-border-secondary": "#d5d9e0"
           }
         }
       },
@@ -220,15 +85,14 @@ function buildHostPageHtml() {
         theme: "dark",
         styles: {
           variables: {
-            "--color-background-primary": "#12141a",
-            "--color-background-secondary": "#181b23",
-            "--color-background-tertiary": "#222632",
-            "--color-text-primary": "#eef1f7",
-            "--color-text-secondary": "#a3acbe",
-            "--color-text-tertiary": "#7a8499",
-            "--color-border-primary": "rgba(238,241,247,0.11)",
-            "--color-border-secondary": "rgba(238,241,247,0.22)",
-            "--color-ring-primary": "#60a5fa"
+            "--color-background-primary": "#111215",
+            "--color-background-secondary": "#181a1f",
+            "--color-background-tertiary": "#262a32",
+            "--color-text-primary": "#f2f3f5",
+            "--color-text-secondary": "#8d93a0",
+            "--color-text-tertiary": "#646a76",
+            "--color-border-primary": "#272b33",
+            "--color-border-secondary": "#363c47"
           }
         }
       }
@@ -236,14 +100,16 @@ function buildHostPageHtml() {
 
     const frame = document.getElementById("panel-frame");
     window.__hostLog = [];
+    window.__openedLinks = [];
     window.__initialized = false;
+    window.__simulateStaleShell = false;
 
     function postToApp(msg) {
       frame.contentWindow.postMessage(msg, "*");
     }
 
     window.__switchTheme = (mode) => {
-      document.body.style.background = mode === "dark" ? "#12141a" : "#ffffff";
+      document.body.style.background = mode === "dark" ? "#111215" : "#ffffff";
       postToApp({
         jsonrpc: "2.0",
         method: "ui/notifications/host-context-changed",
@@ -251,7 +117,7 @@ function buildHostPageHtml() {
       });
     };
 
-    window.addEventListener("message", (ev) => {
+    window.addEventListener("message", async (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
       window.__hostLog.push(msg.method || "reply");
@@ -292,7 +158,7 @@ function buildHostPageHtml() {
           method: "ui/notifications/tool-result",
           params: {
             content: [{ type: "text", text: "ok" }],
-            structuredContent: SNAPSHOT
+            structuredContent: { ok: true, daemon: DAEMON_META }
           }
         });
         return;
@@ -300,102 +166,47 @@ function buildHostPageHtml() {
 
       if (msg.method === "tools/call") {
         const args = msg.params?.arguments || {};
-        const action = args.action;
-        if (window.__simulateStaleShell && action !== "snapshot" && action !== "ensure_daemon") {
+        if (window.__simulateStaleShell && args.action === "daemon_http") {
           postToApp({
             jsonrpc: "2.0",
             id: msg.id,
             result: {
               isError: true,
-              content: [{ type: "text", text: "操作未完成：未知的面板操作：" + action }],
-              structuredContent: { ok: false, error: "未知的面板操作：" + action }
+              content: [{ type: "text", text: "操作未完成：未知的面板操作：daemon_http" }],
+              structuredContent: { ok: false, error: "未知的面板操作：daemon_http" }
             }
           });
           return;
         }
-        let structuredContent = SNAPSHOT;
-        if (action === "daemon_http") {
-          const p = String(args.path || "");
-          const body = args.body || {};
-          if (p.startsWith("/api/workbench-v2/mobile/precomputed-pass")) {
-            structuredContent = { ok: true, precomputedPairCode: "482916", precomputedExpiresAt: "2026-12-17T13:00:00Z" };
-          } else if (p === "/api/workbench-v2/mobile/pair-uri") {
-            structuredContent = { ok: true, pairUri: "exo://pair?v=1&demo=1&code=482916", pairCode: "482916", keyId: "demo" };
-          } else if (p === "/api/exoskeleton/mobile/status" || p === "/api/exoskeleton/mobile/hosts") {
-            structuredContent = { ok: true, hosts: SNAPSHOT.mobileHosts, questions: SNAPSHOT.questions };
-          } else if (p === "/api/exoskeleton/mobile/chat") {
-            const targetHost = body.targetHostId || "auto";
-            const txt = body.text || "";
-            structuredContent = { ok: true, hostId: targetHost === "auto" ? "dsh" : targetHost, hostName: targetHost === "antigravity" ? "Antigravity" : "DSH", reply: "已收到并执行：" + txt };
-          } else if (p === "/api/exoskeleton/mobile/approve") {
-            const qid = body.questionId || "";
-            const choice = body.choice || "同意";
-            SNAPSHOT.questions = SNAPSHOT.questions.filter((q) => q.id !== qid);
-            structuredContent = { ok: true, matched: true, recorded: true, message: "已提交拍板（" + choice + "）" };
-          } else if (p === "/api/exoskeleton/memory/search") {
-            structuredContent = { ok: true, query: body.query || "", count: 1, hits: [{ path: "wiki/mobile-guide.md", title: "手机无线连接说明", snippet: "直接通过外骨骼 6 位配对码完成局域网配对，拔线切 4G 后不污染原地址。" }] };
-          } else if (p === "/api/exoskeleton/memory/read") {
-            structuredContent = { ok: true, path: "wiki/mobile-guide.md", title: "手机无线连接说明", content: "# 手机无线连接说明\\n\\n1. 在外骨骼面板点击生成 6 位配对码。\\n2. 在手机 ShellMind 输入配对码完成绑定。\\n3. 反重力与 DSH 自动共享同一台在线手机。" };
-          } else if (p.startsWith("/api/exoskeleton/surface/")) {
-            structuredContent = SNAPSHOT.surface;
-          } else if (p.startsWith("/api/exoskeleton/safety/")) {
-            structuredContent = { ok: true, halted: p.endsWith("/stop"), budgetTripped: false };
-          }
-        } else if (action === "mobile_pair_code") {
-          structuredContent = { ok: true, code: "482916", expiresAt: "2026-12-17T13:00:00Z", snapshot: SNAPSHOT };
-        } else if (action === "mobile_pair_uri") {
-          structuredContent = { ok: true, pairUri: "exo://pair?v=1&demo=1&code=482916", pairCode: "482916", keyId: "demo" };
-        } else if (action === "mobile_hosts") {
-          structuredContent = { ok: true, hosts: SNAPSHOT.mobileHosts, questions: SNAPSHOT.questions };
-        } else if (action === "mobile_chat") {
-          const targetHost = msg.params?.arguments?.targetHostId || "auto";
-          const txt = msg.params?.arguments?.text || "";
-          structuredContent = { ok: true, hostId: targetHost === "auto" ? "dsh" : targetHost, hostName: targetHost === "antigravity" ? "Antigravity" : "DSH", reply: "已收到并执行：" + txt };
-        } else if (action === "mobile_approve") {
-          const qid = msg.params?.arguments?.questionId || "";
-          const choice = msg.params?.arguments?.choice || "同意";
-          SNAPSHOT.questions = SNAPSHOT.questions.filter((q) => q.id !== qid);
-          structuredContent = { ok: true, matched: true, recorded: true, message: "已提交拍板（" + choice + "）", snapshot: SNAPSHOT };
-        } else if (action === "vault_search") {
-          structuredContent = {
-            ok: true,
-            data: {
-              query: msg.params?.arguments?.query || "",
-              count: 1,
-              hits: [
-                {
-                  sourceGroup: "builtin.memory",
-                  locator: "wiki/mobile-guide.md",
-                  title: "手机无线连接说明",
-                  snippet: "直接通过外骨骼 6 位配对码完成局域网配对，拔线切 4G 后不污染原地址。"
-                }
-              ]
+        try {
+          const resp = await fetch("/__host_rpc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(args)
+          });
+          const rpcResult = await resp.json();
+          postToApp({ jsonrpc: "2.0", id: msg.id, result: rpcResult });
+        } catch (err) {
+          postToApp({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: String(err?.message || err) }],
+              structuredContent: { ok: false, error: String(err?.message || err) }
             }
-          };
-        } else if (action === "vault_read") {
-          structuredContent = {
-            ok: true,
-            data: {
-              path: "wiki/mobile-guide.md",
-              title: "手机无线连接说明",
-              content: "# 手机无线连接说明\\n\\n1. 在外骨骼面板点击生成 6 位配对码。\\n2. 在手机 ShellMind 输入配对码完成绑定。\\n3. 反重力与 DSH 自动共享同一台在线手机。"
-            }
-          };
-        } else if (action === "surface_state" || action === "surface_assemble" || action === "surface_pin") {
-          structuredContent = { ok: true, surface: SNAPSHOT.surface };
+          });
         }
-        postToApp({
-          jsonrpc: "2.0",
-          id: msg.id,
-          result: {
-            content: [{ type: "text", text: "ok" }],
-            structuredContent
-          }
-        });
         return;
       }
 
-      if (msg.method === "ui/message" || msg.method === "ui/update-model-context" || msg.method === "ui/open-link" || msg.method === "com.google.antigravity/toggle-aux-pane") {
+      if (msg.method === "ui/open-link") {
+        window.__openedLinks.push(String(msg.params?.url || ""));
+        postToApp({ jsonrpc: "2.0", id: msg.id, result: {} });
+        return;
+      }
+
+      if (msg.method === "ui/message" || msg.method === "ui/update-model-context") {
         postToApp({ jsonrpc: "2.0", id: msg.id, result: {} });
       }
     });
@@ -409,7 +220,6 @@ class CdpSession {
     this.wsUrl = wsUrl;
     this.nextId = 1;
     this.pending = new Map();
-    this.events = [];
     this.exceptions = [];
     this.consoleErrors = [];
   }
@@ -473,50 +283,209 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function readReqBody(req) {
+  return new Promise((resolveBody, rejectBody) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => resolveBody(raw));
+    req.on("error", rejectBody);
+  });
+}
+
+async function forwardDaemonHttp(isolatedDaemon, rpcArgs) {
+  const method = String(rpcArgs?.method || "GET").trim().toUpperCase();
+  const path = String(rpcArgs?.path || "").trim();
+  const allowed = path === "/health" || path.startsWith("/api/exoskeleton/") || path.startsWith("/api/workbench-v2/");
+  if (!allowed || path.includes("..") || /%2e/i.test(path)) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: "blocked path" }],
+      structuredContent: { ok: false, blocked: true, error: "blocked path" },
+    };
+  }
+  const hasBody = (method === "POST" || method === "PUT" || method === "DELETE") && rpcArgs?.body !== undefined;
+  const resp = await fetch(`${isolatedDaemon.origin}${path}`, {
+    method,
+    headers: {
+      accept: "application/json",
+      "x-workbench-client": "1",
+      ...(hasBody ? { "content-type": "application/json; charset=utf-8" } : {}),
+    },
+    ...(hasBody ? { body: JSON.stringify(rpcArgs.body) } : {}),
+  });
+  const text = await resp.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { rawText: text }; }
+  if (path === "/health" && data && typeof data === "object" && !Array.isArray(data)) {
+    data = { ...data, origin: isolatedDaemon.origin, uiUrl: isolatedDaemon.uiUrl };
+  }
+  const httpOk = resp.status >= 200 && resp.status < 300;
+  const sc = Array.isArray(data)
+    ? { ok: httpOk, items: data, data, __httpStatus: resp.status, __httpOk: httpOk, __httpData: data }
+    : { ...(data && typeof data === "object" ? data : { data }), __httpStatus: resp.status, __httpOk: httpOk, __httpData: data };
+  return {
+    content: [{ type: "text", text: "ok" }],
+    structuredContent: sc,
+  };
+}
+
 async function run() {
   assert.ok(existsSync(APP_HTML_PATH), `Missing built HTML: ${APP_HTML_PATH}`);
+  assert.ok(existsSync(DAEMON_SERVER_SCRIPT), `Missing daemon server script: ${DAEMON_SERVER_SCRIPT}`);
   const appHtml = readFileSync(APP_HTML_PATH, "utf8");
   mkdirSync(SHOTS_DIR, { recursive: true });
-  mkdirSync(MOBILE_SHOTS_DIR, { recursive: true });
 
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url || "/", "http://127.0.0.1");
-    if (url.pathname === "/panel.html") {
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        // Enforce Antigravity default CSP (`default-src 'none'`, inline script/style only)
-        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;",
-      });
-      res.end(appHtml);
-      return;
-    }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(buildHostPageHtml());
-  });
+  // 1. Start a live isolated Exoskeleton Core Daemon + real temp Git workspace
+  const daemonTmpRoot = mkdtempSync(join(tmpdir(), "exo-unified-ui-verify-"));
+  const daemonHome = join(daemonTmpRoot, "exo-home");
+  const daemonWs = join(daemonTmpRoot, "workspace");
+  mkdirSync(daemonHome, { recursive: true });
+  mkdirSync(daemonWs, { recursive: true });
+  runGitSync(daemonWs, ["init"]);
+  runGitSync(daemonWs, ["config", "user.name", "Exo Verifier"]);
+  runGitSync(daemonWs, ["config", "user.email", "verify@local.invalid"]);
+  writeFileSync(join(daemonWs, "README.md"), "# Demo Project\n", "utf8");
+  runGitSync(daemonWs, ["add", "README.md"]);
+  runGitSync(daemonWs, ["commit", "-m", "初始建档"]);
+  writeFileSync(join(daemonWs, "summary.md"), "实验数据汇总表 v1\n", "utf8");
+  runGitSync(daemonWs, ["add", "summary.md"]);
+  runGitSync(daemonWs, ["commit", "-m", "更新实验数据汇总表"]);
 
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}/`;
-
-  const profileDir = mkdtempSync(join(tmpdir(), "exo-agy-chrome-"));
-  const chromeExe = findBrowserExecutable();
-  const chrome = spawn(
-    chromeExe,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${profileDir}`,
-      "--window-size=480,860",
-      "about:blank",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-  );
-
+  const daemonMod = await import(pathToFileURL(DAEMON_SERVER_SCRIPT).href);
+  let isolatedDaemon = null;
+  let server = null;
+  let chrome = null;
   let cdp = null;
+  const profileDir = mkdtempSync(join(tmpdir(), "exo-agy-chrome-"));
+
   try {
+    isolatedDaemon = await daemonMod.startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: daemonHome,
+      workspaceDir: daemonWs,
+      legacyEndpointPath: null,
+      registerSignalHandlers: false,
+    });
+
+    // Seed realistic hosts, pending decision, and assembled cards (glass + undo + mobile)
+    await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        hostId: "dsh",
+        hostName: "DeepSeek Harness",
+        capabilities: ["ui.sidePane", "host.spawnSession"],
+        callbackUrl: "http://127.0.0.1:18999/api/workbench-v2",
+        provides: [{ id: "host.delegate", label: "DSH 委派", mode: "command", endpoint: "http://127.0.0.1:18999/api/workbench-v2" }],
+      }),
+    });
+    await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        hostId: "antigravity",
+        hostName: "Antigravity",
+        capabilities: ["ui.embedPane", "ui.globalApp", "mcp.tools", "session.sendMessage"],
+      }),
+    });
+    await fetch(`${isolatedDaemon.apiBase}/tool`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "wb_sync",
+        args: {
+          to: "@human",
+          topic: "导出汇总报告",
+          message: "是否允许将最新实验数据整理表导出到共享目录？",
+          needDecision: true,
+          options: ["同意", "拒绝"],
+        },
+        actor: "coordinator",
+        role: "coordinator",
+      }),
+    });
+    await fetch(`${isolatedDaemon.origin}/api/exoskeleton/surface/assemble`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        modules: ["glass", "undo", "memory"],
+        trigger: "agent",
+        reason: "展示当前协同进度、一键撤销与记忆同步",
+        taskGlass: {
+          goal: "统一全端外骨骼指挥台前端",
+          attentionState: "hands_off",
+          attentionText: "正在安静干活，暂时不用你管",
+          lastActionSummary: "已直连本机外骨骼独立中枢",
+          steps: [
+            { title: "挂载单真值核心页面", status: "done", elapsedSec: 4 },
+            { title: "核验全视口无溢出无裁剪", status: "in_progress" },
+            { title: "产出实拍验收图", status: "pending" },
+          ],
+          lanes: [
+            { id: "lane-1", name: "前端单真值", status: "running", step: "校验亮暗双色与窄栏抽屉" },
+          ],
+          artifacts: [
+            { kind: "file", label: "daemon/standalone-ui.mjs", detail: "单真值源" },
+            { kind: "file", label: "shells/antigravity/ui-src/bridge.js", detail: "极薄传输桥" },
+          ],
+        },
+      }),
+    });
+
+    // 2. Host server wrapping `app.html` with Antigravity CSP + live daemon_http forwarding
+    server = http.createServer(async (req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (url.pathname === "/panel.html") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;",
+        });
+        res.end(appHtml);
+        return;
+      }
+      if (url.pathname === "/__host_rpc" && req.method === "POST") {
+        try {
+          const raw = await readReqBody(req);
+          const rpcArgs = raw ? JSON.parse(raw) : {};
+          const rpcResult = await forwardDaemonHttp(isolatedDaemon, rpcArgs);
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(rpcResult));
+        } catch (err) {
+          res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({
+            isError: true,
+            content: [{ type: "text", text: String(err?.message || err) }],
+            structuredContent: { ok: false, error: String(err?.message || err) },
+          }));
+        }
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(buildHostPageHtml(isolatedDaemon.origin, isolatedDaemon.uiUrl));
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}/`;
+
+    const chromeExe = findBrowserExecutable();
+    chrome = spawn(
+      chromeExe,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profileDir}`,
+        "--window-size=480,860",
+        "about:blank",
+      ],
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    );
+
     const wsBase = await new Promise((resolveWs, rejectWs) => {
       let buf = "";
       const timer = setTimeout(() => rejectWs(new Error(`Chrome DevTools timeout; stderr=${buf}`)), 12000);
@@ -546,364 +515,224 @@ async function run() {
     await cdp.connect();
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: 480,
-      height: 860,
-      deviceScaleFactor: 2,
-      mobile: false,
-    });
 
-    await cdp.send("Page.navigate", { url: baseUrl });
-    for (let i = 0; i < 40; i += 1) {
-      await sleep(120);
-      const ready = await cdp.evalInPage(`
-        Boolean(window.__initialized && document.getElementById("panel-frame")?.contentDocument?.getElementById("status-text")?.textContent?.includes("在线"))
-      `);
-      if (ready) break;
-    }
-
-    const inspectFrame = (checkMobileMin = false) => cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      const win = document.getElementById("panel-frame").contentWindow;
+    const inspectDoc = (inIframe, checkMobileMin = false) => cdp.evalInPage(`(() => {
+      const doc = ${inIframe ? 'document.getElementById("panel-frame").contentDocument' : "document"};
+      const win = ${inIframe ? 'document.getElementById("panel-frame").contentWindow' : "window"};
       const theme = doc.documentElement.getAttribute("data-theme");
+      const embeddedHost = doc.documentElement.getAttribute("data-embedded-host") || "";
       const bg = win.getComputedStyle(doc.body).backgroundColor;
-      const fg = win.getComputedStyle(doc.body).color;
       const bodyFontSize = parseFloat(win.getComputedStyle(doc.body).fontSize || "0");
-      const statusText = doc.getElementById("status-text")?.textContent || "";
-      const controls = [...doc.querySelectorAll("button, a.btn")].filter((b) => b.offsetParent !== null);
+      const sidebar = doc.getElementById("sidebar");
+      const sidebarCollapsed = Boolean(sidebar && sidebar.classList.contains("collapsed"));
+      const expandVisible = Boolean(doc.getElementById("expandSidebarBtn") && doc.getElementById("expandSidebarBtn").offsetParent !== null);
+      const openStandaloneVisible = Boolean(doc.getElementById("openStandaloneBtn") && doc.getElementById("openStandaloneBtn").offsetParent !== null);
+      const controls = [...doc.querySelectorAll("button, a.shellmind-link-btn")].filter((b) => {
+        if (b.offsetParent === null) return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.left >= -2 && r.left < win.innerWidth;
+      });
       const clipped = [];
       const tooSmall = [];
       for (const b of controls) {
         const r = b.getBoundingClientRect();
         if (b.scrollWidth > b.clientWidth + 2 || r.right > win.innerWidth + 1 || r.width < 12 || r.height < 18) {
-          clipped.push({ text: b.textContent.trim(), sw: b.scrollWidth, cw: b.clientWidth, right: Math.round(r.right), vw: win.innerWidth });
+          clipped.push({ id: b.id || "", text: b.textContent.trim(), sw: b.scrollWidth, cw: b.clientWidth, right: Math.round(r.right), vw: win.innerWidth });
         }
         if (${checkMobileMin ? "true" : "false"} && r.height < 43.5) {
-          tooSmall.push({ text: b.textContent.trim(), h: Math.round(r.height) });
+          tooSmall.push({ id: b.id || "", text: b.textContent.trim(), h: Math.round(r.height) });
         }
       }
       const horizOverflow = doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1;
-      const hasLaunchLink = Boolean(doc.querySelector('a[data-action="launch-shellmind"]')?.getAttribute("href")?.startsWith("exo://pair"));
+      const bodyText = doc.body.innerText || "";
+      const hasLegacyCopy = bodyText.includes("去独立台撤回") || bodyText.includes("让 AI 查一下手机状态") || bodyText.includes("洁净盲审");
+      const hostOpts = [...(doc.getElementById("hostTargetSelect")?.options || [])].map((o) => o.value);
+      const approvalCount = doc.querySelectorAll('[data-mobile-approve="1"]').length;
+      const magCards = [...doc.querySelectorAll(".mag-grid > .mag-card")].map((c) => {
+        const r = c.getBoundingClientRect();
+        return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width) };
+      });
+      const hasShellMindLink = [...doc.querySelectorAll("a[data-open-shellmind]")].some(
+        (a) => (a.getAttribute("href") || "").startsWith("exo://pair")
+      );
       return {
         theme,
+        embeddedHost,
         bg,
-        fg,
         bodyFontSize,
-        statusText,
+        sidebarCollapsed,
+        expandVisible,
+        openStandaloneVisible,
         buttonCount: controls.length,
         clipped,
         tooSmall,
         horizOverflow,
         scrollWidth: doc.documentElement.scrollWidth,
         clientWidth: doc.documentElement.clientWidth,
-        hasLaunchLink,
+        hasLegacyCopy,
+        hostOpts,
+        approvalCount,
+        magCards,
+        hasShellMindLink,
       };
     })()`);
 
-    // 1. Desktop (480x860) Light overview
-    const lightOverview = await inspectFrame(false);
-    assert.equal(lightOverview.theme, "light");
-    assert.ok(lightOverview.statusText.includes("在线"), `unexpected status: ${lightOverview.statusText}`);
-    assert.deepEqual(lightOverview.clipped, [], `clipped buttons in light overview: ${JSON.stringify(lightOverview.clipped)}`);
-    assert.equal(lightOverview.horizOverflow, false, "horizontal overflow in light overview");
-    assert.equal(lightOverview.hasLaunchLink, true, "overview must expose exo://pair ShellMind handoff link");
-    await cdp.screenshot(join(SHOTS_DIR, "01-light-overview.png"));
-    console.log("[pass] 1. Desktop 480x860 Light overview:", JSON.stringify(lightOverview));
+    // ===== Shot 1: 480x860 Light (Antigravity Side Pane) =====
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 480,
+      height: 860,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await cdp.send("Page.navigate", { url: baseUrl });
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(140);
+      const ready = await cdp.evalInPage(`(() => {
+        const doc = document.getElementById("panel-frame")?.contentDocument;
+        return Boolean(
+          window.__initialized &&
+          doc &&
+          doc.getElementById("cockpitStream")?.classList.contains("active") &&
+          (doc.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
+          doc.querySelectorAll('[data-mobile-approve="1"]').length >= 2 &&
+          doc.querySelector('[data-mag-module="glass"]')
+        );
+      })()`);
+      if (ready) break;
+    }
+    await sleep(280);
 
-    // 2. Desktop (480x860) Dark overview via real host-context-changed notification
-    await cdp.evalInPage(`window.__switchTheme("dark")`);
+    const shot1 = await inspectDoc(true, false);
+    assert.equal(shot1.theme, "light");
+    assert.equal(shot1.embeddedHost, "antigravity");
+    assert.equal(shot1.sidebarCollapsed, true, "Antigravity 480px side pane must collapse sidebar by default");
+    assert.equal(shot1.expandVisible, true, "Sidebar drawer menu button must be visible in 480px side pane");
+    assert.equal(shot1.openStandaloneVisible, true, "Topbar must display '独立网页' button in embedded host");
+    assert.ok(shot1.hostOpts.includes("dsh") && shot1.hostOpts.includes("antigravity"), `Expected live daemon hosts, got ${JSON.stringify(shot1.hostOpts)}`);
+    assert.ok(shot1.approvalCount >= 2, `Expected live pending approval buttons, got ${shot1.approvalCount}`);
+    assert.equal(shot1.hasShellMindLink, true, "Live exo://pair ShellMind handoff link must be populated");
+    assert.equal(shot1.hasLegacyCopy, false, "Legacy split-UI copy must not appear");
+    assert.deepEqual(shot1.clipped, [], `Clipped controls in 480 light: ${JSON.stringify(shot1.clipped)}`);
+    assert.equal(shot1.horizOverflow, false, `Horizontal overflow in 480 light (${shot1.scrollWidth} > ${shot1.clientWidth})`);
+    if (shot1.magCards.length >= 2) {
+      assert.equal(shot1.magCards[0].left, shot1.magCards[1].left, "Cards in 480px side pane must stack in single column");
+    }
+    await cdp.screenshot(join(SHOTS_DIR, "01_agy_pane_480_light.png"));
+    console.log("[pass] 1. 01_agy_pane_480_light.png:", JSON.stringify(shot1));
+
+    // Verify dynamic '独立网页' openLink & sidebar drawer slide-out/close without touching screenshot state
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("openStandaloneBtn").click()`);
+    await sleep(180);
+    const openedLinks = await cdp.evalInPage(`window.__openedLinks.slice()`);
+    assert.ok(openedLinks.includes(isolatedDaemon.uiUrl), `Expected openLink(${isolatedDaemon.uiUrl}), got ${JSON.stringify(openedLinks)}`);
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("expandSidebarBtn").click()`);
     await sleep(220);
-    const darkOverview = await inspectFrame(false);
-    assert.equal(darkOverview.theme, "dark");
-    assert.notEqual(darkOverview.bg, lightOverview.bg, "dark theme must update body background");
-    assert.deepEqual(darkOverview.clipped, [], `clipped buttons in dark overview: ${JSON.stringify(darkOverview.clipped)}`);
-    assert.equal(darkOverview.horizOverflow, false, "horizontal overflow in dark overview");
-    await cdp.screenshot(join(SHOTS_DIR, "02-dark-overview.png"));
-    console.log("[pass] 2. Desktop 480x860 Dark overview:", JSON.stringify(darkOverview));
+    const drawerOpen = await cdp.evalInPage(`!document.getElementById("panel-frame").contentDocument.getElementById("sidebar").classList.contains("collapsed")`);
+    assert.equal(drawerOpen, true, "Clicking top-left sidebar button must open drawer");
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("drawerScrim").click()`);
+    await sleep(220);
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("toast")?.classList.remove("show")`);
 
-    // 3. Desktop Dark mobile tab + generate 6-digit pairing code
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-tab="mobile"]').click();
-    })()`);
-    await sleep(160);
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-action="mobile-pair-code"]').click();
-    })()`);
+    // ===== Shot 2: 480x860 Dark (Antigravity Side Pane via real host-context-changed) =====
+    await cdp.evalInPage(`window.__switchTheme("dark")`);
     await sleep(260);
-    const darkMobile = await inspectFrame(false);
-    const hasCode = await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.body.textContent.includes("482916")`);
-    assert.equal(hasCode, true, "6-digit pairing code should render");
-    assert.deepEqual(darkMobile.clipped, [], `clipped buttons in dark mobile: ${JSON.stringify(darkMobile.clipped)}`);
-    assert.equal(darkMobile.horizOverflow, false, "horizontal overflow in dark mobile");
-    await cdp.screenshot(join(SHOTS_DIR, "03-dark-mobile.png"));
-    console.log("[pass] 3. Desktop 480x860 Dark mobile + pairing code:", JSON.stringify(darkMobile));
+    const shot2 = await inspectDoc(true, false);
+    assert.equal(shot2.theme, "dark");
+    assert.notEqual(shot2.bg, shot1.bg, "Dark theme must switch background color");
+    assert.equal(shot2.hasLegacyCopy, false);
+    assert.deepEqual(shot2.clipped, [], `Clipped controls in 480 dark: ${JSON.stringify(shot2.clipped)}`);
+    assert.equal(shot2.horizOverflow, false, `Horizontal overflow in 480 dark (${shot2.scrollWidth} > ${shot2.clientWidth})`);
+    await cdp.screenshot(join(SHOTS_DIR, "02_agy_pane_480_dark.png"));
+    console.log("[pass] 2. 02_agy_pane_480_dark.png:", JSON.stringify(shot2));
 
-    // 4. Desktop Light vault tab + read doc + verify attach button
+    // ===== Regression Check: Old mcp-server returning "未知的面板操作：daemon_http" =====
     await cdp.evalInPage(`window.__switchTheme("light")`);
     await sleep(160);
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-tab="vault"]').click();
-    })()`);
-    await sleep(160);
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-action="vault-read"]').click();
-    })()`);
+    await cdp.evalInPage(`window.__simulateStaleShell = true; document.getElementById("panel-frame").contentDocument.getElementById("refreshHostsBtn").click();`);
     await sleep(260);
-    const lightVault = await inspectFrame(false);
-    const hasDoc = await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.body.textContent.includes("贴到下条消息")`);
-    assert.equal(hasDoc, true, "vault reader should show attach-to-next-message button");
-    assert.deepEqual(lightVault.clipped, [], `clipped buttons in light vault: ${JSON.stringify(lightVault.clipped)}`);
-    assert.equal(lightVault.horizOverflow, false, "horizontal overflow in light vault");
-    await cdp.screenshot(join(SHOTS_DIR, "04-light-vault.png"));
-    console.log("[pass] 4. Desktop 480x860 Light vault + doc reader:", JSON.stringify(lightVault));
-
-    // 4b. Verify graceful stale-shell fallback banner (never exposes raw "未知的面板操作")
-    await cdp.evalInPage(`(() => {
-      window.__simulateStaleShell = true;
+    const staleRes = await cdp.evalInPage(`(() => {
       const doc = document.getElementById("panel-frame").contentDocument;
-      doc.getElementById("btn-deck")?.click();
-    })()`);
-    await sleep(140);
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-action="surface-assemble"]')?.click();
-    })()`);
-    await sleep(220);
-    const staleCheck = await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      const banner = doc.getElementById("stale-shell-banner");
-      const text = doc.getElementById("stale-shell-text")?.textContent || "";
-      const openBtn = doc.getElementById("btn-stale-open-web");
+      const banner = doc.getElementById("exoStaleBridgeBanner");
+      const text = banner ? banner.textContent || "" : "";
       const toastText = doc.getElementById("toast")?.textContent || "";
       return {
-        visible: Boolean(banner && !banner.classList.contains("hidden")),
+        visible: Boolean(banner && banner.offsetParent !== null),
         text,
-        hasOpenWebBtn: Boolean(openBtn && openBtn.offsetParent !== null),
-        leakedRawError: text.includes("未知的面板操作") || toastText.includes("未知的面板操作"),
+        leakedRaw: text.includes("未知的面板操作") || toastText.includes("未知的面板操作"),
       };
     })()`);
-    assert.equal(staleCheck.visible, true, "stale-shell warning banner must appear when old shell rejects daemon_http & fallback");
-    assert.ok(staleCheck.text.includes("外骨骼后台插件还是旧进程") && staleCheck.text.includes("独立网页"), `unexpected stale banner text: ${staleCheck.text}`);
-    assert.equal(staleCheck.hasOpenWebBtn, true, "stale-shell banner must expose one-click open-web button");
-    assert.equal(staleCheck.leakedRawError, false, "must never expose raw '未知的面板操作' to user");
+    assert.equal(staleRes.visible, true, "Stale bridge banner must appear when old mcp-server rejects daemon_http");
+    assert.ok(staleRes.text.includes("Plugins") && staleRes.text.includes("热更新"), `Unexpected stale banner text: ${staleRes.text}`);
+    assert.equal(staleRes.leakedRaw, false, "Must never expose raw '未知的面板操作' error");
     await cdp.evalInPage(`(() => {
       window.__simulateStaleShell = false;
       const doc = document.getElementById("panel-frame").contentDocument;
-      doc.getElementById("btn-stale-dismiss")?.click();
-      doc.getElementById("btn-deck")?.click();
+      doc.getElementById("exoStaleBridgeBanner")?.remove();
+      doc.getElementById("toast")?.classList.remove("show");
     })()`);
-    await sleep(140);
-    console.log("[pass] 4b. Stale-shell graceful banner verified (zero raw RPC error leak)");
+    console.log("[pass] 2b. Stale mcp-server daemon_http regression banner verified");
 
-    // 5. Real Mobile Portrait (390x844) Antigravity Shell: Dark & Light
+    // ===== Shot 3: 390x844 Light (Mobile Narrow Portrait inside Antigravity Sandbox) =====
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 390,
       height: 844,
       deviceScaleFactor: 2,
       mobile: true,
     });
-    await cdp.evalInPage(`(() => {
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.querySelector('[data-tab="overview"]').click();
-      const input = doc.getElementById("remote-chat-input");
-      if (input) {
-        input.value = "查看当前构建进度并汇总";
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      doc.getElementById("remote-chat-form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    })()`);
-    await sleep(240);
+    await sleep(280);
+    const shot3 = await inspectDoc(true, true);
+    assert.equal(shot3.theme, "light");
+    assert.ok(shot3.bodyFontSize >= 14, `Mobile font size too small: ${shot3.bodyFontSize}`);
+    assert.equal(shot3.sidebarCollapsed, true);
+    assert.equal(shot3.hasLegacyCopy, false);
+    assert.deepEqual(shot3.clipped, [], `Clipped controls in 390 light: ${JSON.stringify(shot3.clipped)}`);
+    assert.deepEqual(shot3.tooSmall, [], `Tap targets < 44px in 390 light: ${JSON.stringify(shot3.tooSmall)}`);
+    assert.equal(shot3.horizOverflow, false, `Horizontal overflow in 390 light (${shot3.scrollWidth} > ${shot3.clientWidth})`);
+    await cdp.screenshot(join(SHOTS_DIR, "03_agy_mobile_390_light.png"));
+    console.log("[pass] 3. 03_agy_mobile_390_light.png:", JSON.stringify(shot3));
 
-    await cdp.evalInPage(`window.__switchTheme("dark")`);
-    await cdp.evalInPage(`document.getElementById("panel-frame")?.contentDocument?.getElementById("toast")?.classList.remove("show")`);
-    await sleep(220);
-    const agyMobDark = await inspectFrame(true);
-    assert.equal(agyMobDark.theme, "dark");
-    assert.ok(agyMobDark.bodyFontSize >= 14, `mobile font size too small: ${agyMobDark.bodyFontSize}`);
-    assert.deepEqual(agyMobDark.clipped, [], `clipped buttons in 390x844 agy dark: ${JSON.stringify(agyMobDark.clipped)}`);
-    assert.deepEqual(agyMobDark.tooSmall, [], `tap targets < 44px in 390x844 agy dark: ${JSON.stringify(agyMobDark.tooSmall)}`);
-    assert.equal(agyMobDark.horizOverflow, false, `horizontal overflow in 390x844 agy dark (${agyMobDark.scrollWidth} > ${agyMobDark.clientWidth})`);
-    await cdp.screenshot(join(MOBILE_SHOTS_DIR, "03_agy_shell_mobile_dark.png"));
-    console.log("[pass] 5a. Mobile 390x844 Agy Shell Dark:", JSON.stringify(agyMobDark));
-
-    await cdp.evalInPage(`window.__switchTheme("light")`);
-    await sleep(220);
-    const agyMobLight = await inspectFrame(true);
-    assert.equal(agyMobLight.theme, "light");
-    assert.ok(agyMobLight.bodyFontSize >= 14, `mobile font size too small: ${agyMobLight.bodyFontSize}`);
-    assert.deepEqual(agyMobLight.clipped, [], `clipped buttons in 390x844 agy light: ${JSON.stringify(agyMobLight.clipped)}`);
-    assert.deepEqual(agyMobLight.tooSmall, [], `tap targets < 44px in 390x844 agy light: ${JSON.stringify(agyMobLight.tooSmall)}`);
-    assert.equal(agyMobLight.horizOverflow, false, `horizontal overflow in 390x844 agy light (${agyMobLight.scrollWidth} > ${agyMobLight.clientWidth})`);
-    await cdp.screenshot(join(MOBILE_SHOTS_DIR, "04_agy_shell_mobile_light.png"));
-    console.log("[pass] 5b. Mobile 390x844 Agy Shell Light:", JSON.stringify(agyMobLight));
-
-    // 6. Real Mobile Portrait (390x844) Standalone Core Daemon Console: Dark & Light
-    if (existsSync(DAEMON_SERVER_SCRIPT)) {
-      const daemonTmpRoot = mkdtempSync(join(tmpdir(), "exo-standalone-mobile-"));
-      const daemonHome = join(daemonTmpRoot, "exo-home");
-      const daemonWs = join(daemonTmpRoot, "workspace");
-      mkdirSync(daemonHome, { recursive: true });
-      mkdirSync(daemonWs, { recursive: true });
-      const daemonMod = await import(pathToFileURL(DAEMON_SERVER_SCRIPT).href);
-      let isolatedDaemon = null;
-      try {
-        isolatedDaemon = await daemonMod.startExoskeletonDaemon({
-          host: "127.0.0.1",
-          port: 0,
-          homeDir: daemonHome,
-          workspaceDir: daemonWs,
-          legacyEndpointPath: null,
-          registerSignalHandlers: false,
-        });
-
-        // Register realistic online hosts and 1 pending decision so mobile view exercises full unified controls
-        await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            hostId: "dsh",
-            hostName: "DeepSeek Harness",
-            capabilities: ["ui.sidePane", "host.spawnSession"],
-            callbackUrl: "http://127.0.0.1:18999/api/workbench-v2",
-            provides: [{ id: "host.delegate", label: "DSH 委派", mode: "command", endpoint: "http://127.0.0.1:18999/api/workbench-v2" }],
-          }),
-        });
-        await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            hostId: "antigravity",
-            hostName: "Antigravity",
-            capabilities: ["ui.embedPane", "mcp.tools"],
-          }),
-        });
-        await fetch(`${isolatedDaemon.apiBase}/tool`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            name: "wb_sync",
-            args: {
-              to: "@human",
-              topic: "导出汇总报告",
-              message: "是否允许将最新实验数据整理表导出到共享目录？",
-              needDecision: true,
-              options: ["同意", "拒绝"],
-            },
-            actor: "coordinator",
-            role: "coordinator",
-          }),
-        });
-
-        const inspectStandalone = () => cdp.evalInPage(`(() => {
-          const doc = document;
-          const win = window;
-          const theme = doc.documentElement.getAttribute("data-theme");
-          const bodyFontSize = parseFloat(win.getComputedStyle(doc.body).fontSize || "0");
-          const controls = [...doc.querySelectorAll("button, a.shellmind-link-btn")].filter((b) => {
-            if (b.offsetParent === null) return false;
-            const r = b.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 && r.left >= -2 && r.left < win.innerWidth;
-          });
-          const clipped = [];
-          const tooSmall = [];
-          for (const b of controls) {
-            const r = b.getBoundingClientRect();
-            if (b.scrollWidth > b.clientWidth + 2 || r.right > win.innerWidth + 1 || r.width < 12 || r.height < 18) {
-              clipped.push({ id: b.id || "", text: b.textContent.trim(), sw: b.scrollWidth, cw: b.clientWidth, right: Math.round(r.right), vw: win.innerWidth });
-            }
-            if (r.height < 43.5) {
-              tooSmall.push({ id: b.id || "", text: b.textContent.trim(), h: Math.round(r.height) });
-            }
-          }
-          const horizOverflow = doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1;
-          const hostOpts = [...(doc.getElementById("hostTargetSelect")?.options || [])].map((o) => o.value);
-          const hasShellMindLink = [...doc.querySelectorAll('a[data-open-shellmind]')].some(
-            (a) => (a.getAttribute("href") || "").startsWith("exo://pair") && a.textContent.includes("在本机 ShellMind 中打开并导入")
-          );
-          const approvalCount = doc.querySelectorAll('[data-mobile-approve="1"]').length;
-          return {
-            theme,
-            bodyFontSize,
-            buttonCount: controls.length,
-            clipped,
-            tooSmall,
-            horizOverflow,
-            scrollWidth: doc.documentElement.scrollWidth,
-            clientWidth: doc.documentElement.clientWidth,
-            hostOpts,
-            hasShellMindLink,
-            approvalCount,
-          };
-        })()`);
-
-        // 6a. Standalone Mobile Portrait Dark (390x844)
-        await cdp.send("Page.navigate", { url: `${isolatedDaemon.origin}/?mode=cockpit&theme=dark&sidebar=closed` });
-        for (let i = 0; i < 40; i += 1) {
-          await sleep(150);
-          const ready = await cdp.evalInPage(`
-            Boolean(
-              document.getElementById("cockpitStream")?.classList.contains("active") &&
-              (document.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
-              document.getElementById("cockpitOpenShellMindLink")?.getAttribute("href")?.startsWith("exo://pair?")
-            )
-          `);
-          if (ready) break;
-        }
-        await sleep(220);
-        const stDark = await inspectStandalone();
-        assert.equal(stDark.theme, "dark");
-        assert.ok(stDark.bodyFontSize >= 14, `standalone mobile font size too small: ${stDark.bodyFontSize}`);
-        assert.ok(stDark.hostOpts.includes("auto") && stDark.hostOpts.includes("dsh"), `unexpected host options: ${JSON.stringify(stDark.hostOpts)}`);
-        assert.equal(stDark.hasShellMindLink, true, "standalone mobile view must render exo://pair ShellMind handoff link");
-        assert.ok(stDark.approvalCount >= 2, `expected approval buttons, got ${stDark.approvalCount}`);
-        assert.deepEqual(stDark.clipped, [], `clipped buttons in 390x844 standalone dark: ${JSON.stringify(stDark.clipped)}`);
-        assert.deepEqual(stDark.tooSmall, [], `tap targets < 44px in 390x844 standalone dark: ${JSON.stringify(stDark.tooSmall)}`);
-        assert.equal(stDark.horizOverflow, false, `horizontal overflow in 390x844 standalone dark (${stDark.scrollWidth} > ${stDark.clientWidth})`);
-        await cdp.screenshot(join(MOBILE_SHOTS_DIR, "01_standalone_mobile_dark.png"));
-        console.log("[pass] 6a. Mobile 390x844 Standalone Dark:", JSON.stringify(stDark));
-
-        // 6b. Standalone Mobile Portrait Light (390x844)
-        await cdp.send("Page.navigate", { url: `${isolatedDaemon.origin}/?mode=cockpit&theme=light&sidebar=closed` });
-        for (let i = 0; i < 40; i += 1) {
-          await sleep(150);
-          const ready = await cdp.evalInPage(`
-            Boolean(
-              document.getElementById("cockpitStream")?.classList.contains("active") &&
-              (document.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
-              document.getElementById("cockpitOpenShellMindLink")?.getAttribute("href")?.startsWith("exo://pair?")
-            )
-          `);
-          if (ready) break;
-        }
-        await sleep(220);
-        const stLight = await inspectStandalone();
-        assert.equal(stLight.theme, "light");
-        assert.ok(stLight.bodyFontSize >= 14, `standalone mobile font size too small: ${stLight.bodyFontSize}`);
-        assert.equal(stLight.hasShellMindLink, true, "standalone mobile light view must render exo://pair ShellMind handoff link");
-        assert.deepEqual(stLight.clipped, [], `clipped buttons in 390x844 standalone light: ${JSON.stringify(stLight.clipped)}`);
-        assert.deepEqual(stLight.tooSmall, [], `tap targets < 44px in 390x844 standalone light: ${JSON.stringify(stLight.tooSmall)}`);
-        assert.equal(stLight.horizOverflow, false, `horizontal overflow in 390x844 standalone light (${stLight.scrollWidth} > ${stLight.clientWidth})`);
-        await cdp.screenshot(join(MOBILE_SHOTS_DIR, "02_standalone_mobile_light.png"));
-        console.log("[pass] 6b. Mobile 390x844 Standalone Light:", JSON.stringify(stLight));
-      } finally {
-        if (isolatedDaemon) await isolatedDaemon.close().catch(() => {});
-        try { rmSync(daemonTmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
-      }
+    // ===== Shot 4: 1280x860 Light (Standalone Core Console Desktop) =====
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 860,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await cdp.send("Page.navigate", { url: `${isolatedDaemon.origin}/?mode=cockpit&theme=light` });
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(140);
+      const ready = await cdp.evalInPage(`Boolean(
+        document.getElementById("cockpitStream")?.classList.contains("active") &&
+        (document.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
+        document.querySelectorAll(".mag-grid > .mag-card").length >= 2
+      )`);
+      if (ready) break;
     }
+    await sleep(280);
+
+    const shot4 = await inspectDoc(false, false);
+    assert.equal(shot4.theme, "light");
+    assert.equal(shot4.sidebarCollapsed, false, "Standalone 1280px console must expand sidebar by default");
+    assert.equal(shot4.openStandaloneVisible, false, "Standalone console must not show redundant '独立网页' button");
+    assert.equal(shot4.hasLegacyCopy, false);
+    assert.deepEqual(shot4.clipped, [], `Clipped controls in 1280 standalone: ${JSON.stringify(shot4.clipped)}`);
+    assert.equal(shot4.horizOverflow, false, `Horizontal overflow in 1280 standalone (${shot4.scrollWidth} > ${shot4.clientWidth})`);
+    assert.ok(shot4.magCards.length >= 2, `Expected >=2 grid cards in 1280 standalone, got ${shot4.magCards.length}`);
+    assert.equal(shot4.magCards[0].top, shot4.magCards[1].top, "Cards in 1280px desktop view must align side-by-side in 2 columns");
+    await cdp.screenshot(join(SHOTS_DIR, "04_standalone_1280_light.png"));
+    console.log("[pass] 4. 04_standalone_1280_light.png:", JSON.stringify(shot4));
 
     assert.deepEqual(cdp.exceptions, [], `Uncaught pageerrors: ${JSON.stringify(cdp.exceptions)}`);
     assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${JSON.stringify(cdp.consoleErrors)}`);
-    console.log(`[pass] 7. Zero pageerrors, zero console errors. Mobile shots saved to: ${MOBILE_SHOTS_DIR}`);
+    console.log(`[pass] 5. Zero pageerrors, zero console errors. 4 shots saved to: ${SHOTS_DIR}`);
   } finally {
     cdp?.close();
-    try { chrome.kill(); } catch { /* ignore */ }
-    await new Promise((r) => server.close(r));
+    try { chrome?.kill(); } catch { /* ignore */ }
+    if (server) await new Promise((r) => server.close(r));
+    if (isolatedDaemon) await isolatedDaemon.close().catch(() => {});
     await sleep(250);
     try { rmSync(profileDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { rmSync(daemonTmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 

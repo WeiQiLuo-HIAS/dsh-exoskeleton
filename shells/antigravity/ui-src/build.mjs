@@ -1,14 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SHELL_ROOT = path.resolve(SRC_DIR, "..");
 const REPO_ROOT = path.resolve(SHELL_ROOT, "..", "..");
-const ENTRY_JS = path.join(SRC_DIR, "app.js");
-const TEMPLATE_HTML = path.join(SRC_DIR, "template.html");
+const ENTRY_JS = path.join(SRC_DIR, "bridge.js");
 const OUT_HTML = path.join(SHELL_ROOT, "ui", "app.html");
+const STANDALONE_UI_PATH = path.join(REPO_ROOT, "daemon", "standalone-ui.mjs");
+const PKG_PATH = path.join(REPO_ROOT, "package.json");
 
 const nodeModuleDirs = [
   path.join(SRC_DIR, "node_modules"),
@@ -27,25 +28,28 @@ function loadEsbuild() {
 }
 
 const esbuild = loadEsbuild();
+const pkg = JSON.parse(fs.readFileSync(PKG_PATH, "utf8"));
+const { renderStandaloneHtml } = await import(pathToFileURL(STANDALONE_UI_PATH).href);
 
 const result = await esbuild.build({
   entryPoints: [ENTRY_JS],
   bundle: true,
   minify: true,
   charset: "utf8",
-  format: "esm",
+  format: "iife",
   target: ["es2020"],
   write: false,
   nodePaths: nodeModuleDirs,
 });
 
-const bundleCode = result.outputFiles[0].text.replaceAll("</script>", "<\\/script>");
-const template = fs.readFileSync(TEMPLATE_HTML, "utf8");
-const placeholder = "/*__EXOSKELETON_APP_BUNDLE__*/";
-if (!template.includes(placeholder)) {
-  throw new Error(`template.html 缺少占位符 ${placeholder}`);
-}
-const finalHtml = template.replace(placeholder, () => bundleCode);
+const bridgeScriptCode = result.outputFiles[0].text;
+const finalHtml = renderStandaloneHtml({
+  version: String(pkg.version || "0.7.0"),
+  apiPrefix: "/api/workbench-v2",
+  embeddedHost: "antigravity",
+  bridgeScriptCode,
+});
+
 const bytes = Buffer.byteLength(finalHtml, "utf8");
 if (bytes >= 10 * 1024 * 1024) {
   throw new Error(`产物超过 10 MiB 限制（${bytes} bytes）`);
@@ -53,4 +57,4 @@ if (bytes >= 10 * 1024 * 1024) {
 
 fs.mkdirSync(path.dirname(OUT_HTML), { recursive: true });
 fs.writeFileSync(OUT_HTML, finalHtml, "utf8");
-console.log(`Built ${OUT_HTML} (${(bytes / 1024).toFixed(1)} KB)`);
+console.log(`Built ${OUT_HTML} (${(bytes / 1024).toFixed(1)} KB) from single-source daemon/standalone-ui.mjs + bridge.js`);

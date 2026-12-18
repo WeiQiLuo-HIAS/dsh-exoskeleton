@@ -28,22 +28,36 @@ function safeJsonForScript(value) {
 
 /**
  * Render the standalone Exoskeleton Human Cockpit v1 console page.
- * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number }} [meta]
+ * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number; embeddedHost?: string; bridgeScriptHtml?: string; bridgeScriptCode?: string }} [meta]
  */
 export function renderStandaloneHtml(meta = {}) {
   const version = String(meta.version || "0.7.0");
   const apiPrefix = String(meta.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
   const workspaceDir = String(meta.workspaceDir || "");
   const port = Number.isInteger(meta.port) ? meta.port : 0;
+  const embeddedHost = typeof meta.embeddedHost === "string" ? meta.embeddedHost.trim() : "";
+  const isEmbedded = Boolean(embeddedHost);
+  const bridgeScriptTag = typeof meta.bridgeScriptHtml === "string" && meta.bridgeScriptHtml.trim()
+    ? meta.bridgeScriptHtml.trim()
+    : (typeof meta.bridgeScriptCode === "string" && meta.bridgeScriptCode.trim()
+      ? `<script>${meta.bridgeScriptCode.replaceAll("</script>", "<\\/script>")}</script>`
+      : "");
   const bootConfig = {
     version,
     apiPrefix,
     workspaceDir,
     port,
+    ...(isEmbedded ? { embeddedHost } : {}),
   };
+  const savedThemeInit = isEmbedded
+    ? `  var saved = "";`
+    : `  var saved = "";\n  try { saved = window.localStorage.getItem("exoskeleton.standalone.theme") || ""; } catch (e) {}`;
+  const openStandaloneBtnHtml = isEmbedded
+    ? `\n        <button type="button" class="open-standalone-btn" id="openStandaloneBtn" title="在浏览器打开独立网页控制台">\n          <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M14 4h6v6M10 14 20 4M18 13v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>\n          <span>独立网页</span>\n        </button>`
+    : "";
 
   return `<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light"${isEmbedded ? ` data-embedded-host="${escapeHtml(embeddedHost)}"` : ""}>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -54,8 +68,7 @@ export function renderStandaloneHtml(meta = {}) {
   window.__EXOSKELETON_STANDALONE__ = ${safeJsonForScript(bootConfig)};
   var qTheme = "";
   try { qTheme = new URLSearchParams(window.location.search || "").get("theme") || ""; } catch (e) {}
-  var saved = "";
-  try { saved = window.localStorage.getItem("exoskeleton.standalone.theme") || ""; } catch (e) {}
+${savedThemeInit}
   var prefersDark = false;
   try { prefersDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); } catch (e) {}
   var theme = (qTheme === "dark" || qTheme === "light")
@@ -64,14 +77,14 @@ export function renderStandaloneHtml(meta = {}) {
   document.documentElement.setAttribute("data-theme", theme);
 })();
 </script>
-<style>${renderCockpitStyles()}</style>
+${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}</style>
 </head>
 <body>
 <div class="cockpit-shell" data-exoskeleton-standalone="true" data-cockpit-version="v1">
   <div class="drawer-scrim" id="drawerScrim"></div>
 
   <!-- 1. Left narrow sidebar (240px, collapsible) -->
-  <aside class="sidebar" id="sidebar" aria-label="导航与记忆侧栏">
+  <aside class="sidebar${isEmbedded ? " collapsed" : ""}" id="sidebar" aria-label="导航与记忆侧栏">
     <div class="sidebar-top">
       <div class="sidebar-brand-row">
         <button type="button" class="btn-new-topic" id="btnNewTopic">
@@ -159,7 +172,7 @@ export function renderStandaloneHtml(meta = {}) {
   <section class="center-pane" id="centerPane">
     <header class="center-topbar">
       <div class="topbar-left">
-        <button type="button" class="icon-btn" id="expandSidebarBtn" style="display:none" title="展开侧栏">
+        <button type="button" class="icon-btn" id="expandSidebarBtn" style="display:${isEmbedded ? "inline-flex" : "none"}" title="展开侧栏">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
         <span class="topic-title" id="topTopicTitle">桌面外骨骼</span>
@@ -178,7 +191,7 @@ export function renderStandaloneHtml(meta = {}) {
             <span class="deck-count" id="deckBadge">0</span>
           </button>
           <div class="deck-popover" id="deckPopover" role="dialog" aria-label="功能面板"></div>
-        </div>
+        </div>${openStandaloneBtnHtml}
 
         <button type="button" class="icon-btn" id="topMonitorBtn" title="实时状态监控">
           <svg class="ic" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>

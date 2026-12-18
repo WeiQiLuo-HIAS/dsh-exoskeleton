@@ -10,6 +10,7 @@ export function renderCockpitStyles() {
   :root {
     --bg: #FFFFFF;
     --surface: #F7F7F8;
+    --bg-soft: #F7F7F8;
     --input-bg: #F2F3F5;
     --hover-bg: #ECEEF1;
     --text: #111214;
@@ -60,6 +61,7 @@ export function renderCockpitStyles() {
   html[data-theme="dark"] {
     --bg: #111215;
     --surface: #181A1F;
+    --bg-soft: #181A1F;
     --input-bg: #1F2228;
     --hover-bg: #262A32;
     --text: #F2F3F5;
@@ -2220,6 +2222,51 @@ export function renderCockpitStyles() {
     border-color: var(--border-strong);
     color: var(--text);
   }
+  .open-standalone-btn {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .open-standalone-btn:hover {
+    background: var(--surface);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .exo-bridge-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-strong);
+    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.45;
+    flex-shrink: 0;
+    z-index: 50;
+  }
+  .exo-bridge-banner-text {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+  }
+  .exo-bridge-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
   .deck-count {
     min-width: 17px;
     height: 17px;
@@ -2790,8 +2837,8 @@ export function renderCockpitStyles() {
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-  /* ===== Responsive degradation (< 640px embedded side-pane / narrow window) ===== */
-  @media (max-width: 640px) {
+  /* ===== Responsive drawer & single-column layout (< 960px side-pane / narrow window) ===== */
+  @media (max-width: 959px) {
     .sidebar {
       position: absolute;
       top: 0;
@@ -2810,20 +2857,34 @@ export function renderCockpitStyles() {
       top: 0;
       right: 0;
       bottom: 0;
-      width: 100%;
+      width: min(400px, 100%);
       max-width: 100%;
+      box-shadow: var(--modal-shadow);
+    }
+    .right-panel.closed {
+      width: min(400px, 100%);
+      transform: translateX(104%);
+      opacity: 0;
+    }
+    .mag-grid,
+    .starter-grid {
+      grid-template-columns: 1fr;
+    }
+    .deck-popover { right: 0; }
+  }
+
+  /* ===== Responsive degradation (< 640px embedded side-pane / narrow window) ===== */
+  @media (max-width: 640px) {
+    .right-panel {
+      width: 100%;
       border-left: none;
     }
     .right-panel.closed {
       width: 100%;
-      transform: translateX(104%);
-      opacity: 0;
     }
     .stage-scroll { padding: 14px 14px 18px; }
     .composer-outer { padding: 8px 12px 12px; }
-    .starter-grid { grid-template-columns: 1fr; }
     .deliverable-top { flex-direction: column; align-items: flex-start; gap: 4px; }
-    .deck-popover { right: 0; }
   }
 
   /* ===== Mobile Portrait Self-Adaptive Layout (<= 600px) ===== */
@@ -2872,7 +2933,8 @@ export function renderCockpitStyles() {
       min-width: 44px;
       min-height: 44px;
     }
-    .deck-trigger-btn {
+    .deck-trigger-btn,
+    .open-standalone-btn {
       min-height: 44px;
       height: 44px;
       padding: 0 10px;
@@ -3104,6 +3166,185 @@ export function renderCockpitStyles() {
       white-space: normal;
       text-align: center;
       border-radius: 12px;
+    }
+  }
+
+  /* ===== Embedded desktop side-pane refinement (440px - 600px, e.g. Antigravity 480px aux pane) ===== */
+  @media (max-width: 600px) and (min-width: 440px) {
+    html[data-embedded-host],
+    html[data-embedded-host] body {
+      font-size: 13.5px;
+    }
+    html[data-embedded-host] .center-topbar {
+      height: auto;
+      min-height: 44px;
+      padding: 6px 10px;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+    html[data-embedded-host] .topbar-left {
+      min-width: 0;
+      gap: 6px;
+    }
+    html[data-embedded-host] .topic-title {
+      font-size: 13px;
+    }
+    html[data-embedded-host] .topbar-right {
+      gap: 4px;
+      flex-wrap: nowrap;
+    }
+    html[data-embedded-host] .icon-btn {
+      width: 30px;
+      height: 30px;
+      min-width: 30px;
+      min-height: 30px;
+    }
+    html[data-embedded-host] .safety-stop-btn,
+    html[data-embedded-host] .deck-trigger-btn,
+    html[data-embedded-host] .open-standalone-btn {
+      min-height: 30px;
+      height: 30px;
+      padding: 0 8px;
+      font-size: 11.5px;
+    }
+    html[data-embedded-host] .btn-primary,
+    html[data-embedded-host] .btn-secondary,
+    html[data-embedded-host] .btn-ghost-danger,
+    html[data-embedded-host] .btn-new-topic,
+    html[data-embedded-host] a.shellmind-link-btn {
+      min-height: 32px;
+      height: 32px;
+      padding: 0 11px;
+      font-size: 12.5px;
+    }
+    html[data-embedded-host] .btn-mini,
+    html[data-embedded-host] .filter-chip,
+    html[data-embedded-host] .deck-chip-btn,
+    html[data-embedded-host] .mag-ctrl-btn {
+      min-height: 26px;
+      height: 26px;
+      padding: 0 8px;
+      font-size: 11.5px;
+    }
+    html[data-embedded-host] .right-header {
+      height: 44px;
+      min-height: 44px;
+      padding: 0 8px 0 10px;
+    }
+    html[data-embedded-host] .right-tab {
+      min-height: 28px;
+      height: 28px;
+      padding: 0 8px;
+      font-size: 12px;
+    }
+    html[data-embedded-host] .btn-send {
+      width: 32px;
+      height: 32px;
+      min-width: 32px;
+      min-height: 32px;
+    }
+    html[data-embedded-host] .host-select,
+    html[data-embedded-host] .host-cmd-input,
+    html[data-embedded-host] .pair-url-input,
+    html[data-embedded-host] .search-box {
+      min-height: 34px;
+      height: 34px;
+      font-size: 12.5px;
+    }
+    html[data-embedded-host] .search-box input,
+    html[data-embedded-host] .composer-input {
+      min-height: 32px;
+      font-size: 13px;
+    }
+    html[data-embedded-host] .deliverable-top,
+    html[data-embedded-host] .mobile-deck-top,
+    html[data-embedded-host] .remote-host-head,
+    html[data-embedded-host] .mag-card-head {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    html[data-embedded-host] .remote-host-select-row,
+    html[data-embedded-host] .remote-host-input-row,
+    html[data-embedded-host] .pair-url-row {
+      flex-direction: row;
+      align-items: center;
+    }
+    html[data-embedded-host] .deliverable-actions,
+    html[data-embedded-host] .mobile-deck-actions,
+    html[data-embedded-host] .pair-code-actions,
+    html[data-embedded-host] .pair-mobile-btns,
+    html[data-embedded-host] .remote-approval-actions,
+    html[data-embedded-host] .mem-sync-actions,
+    html[data-embedded-host] .mag-card-foot {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      width: auto;
+    }
+    html[data-embedded-host] .deliverable-actions > button,
+    html[data-embedded-host] .deliverable-actions > a,
+    html[data-embedded-host] .mobile-deck-actions > button,
+    html[data-embedded-host] .mobile-deck-actions > a,
+    html[data-embedded-host] .pair-code-actions > button,
+    html[data-embedded-host] .pair-code-actions > a,
+    html[data-embedded-host] .pair-mobile-btns > button,
+    html[data-embedded-host] .remote-approval-actions > button,
+    html[data-embedded-host] .mem-sync-actions > button,
+    html[data-embedded-host] .remote-host-select-row > button,
+    html[data-embedded-host] .remote-host-input-row > button,
+    html[data-embedded-host] .mag-card-foot > button,
+    html[data-embedded-host] .mag-card-foot > div > button {
+      width: auto;
+    }
+    html[data-embedded-host] .mag-card-foot > div {
+      width: auto;
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+    html[data-embedded-host] .deliverable-title,
+    html[data-embedded-host] .mobile-deck-title,
+    html[data-embedded-host] .remote-host-title,
+    html[data-embedded-host] .pair-card-title,
+    html[data-embedded-host] .discovery-title,
+    html[data-embedded-host] .mag-card-title,
+    html[data-embedded-host] .starter-card-title {
+      font-size: 13.5px;
+    }
+    html[data-embedded-host] .deliverable-desc,
+    html[data-embedded-host] .mobile-deck-sub,
+    html[data-embedded-host] .remote-host-desc,
+    html[data-embedded-host] .pair-card-desc,
+    html[data-embedded-host] .discovery-desc,
+    html[data-embedded-host] .starter-card-desc,
+    html[data-embedded-host] .mag-card-body,
+    html[data-embedded-host] .remote-reply-text,
+    html[data-embedded-host] .remote-approval-q,
+    html[data-embedded-host] .cabinet-text,
+    html[data-embedded-host] .ai-prose,
+    html[data-embedded-host] .msg-user-bubble,
+    html[data-embedded-host] .onb-sub {
+      font-size: 12.5px;
+    }
+    html[data-embedded-host] .remote-host-label,
+    html[data-embedded-host] .mobile-deck-pair-label,
+    html[data-embedded-host] .pair-pass-meta,
+    html[data-embedded-host] .pair-url-hint,
+    html[data-embedded-host] .composer-meta,
+    html[data-embedded-host] .deliverable-status-pill,
+    html[data-embedded-host] .remote-reply-head,
+    html[data-embedded-host] .remote-reply-prompt,
+    html[data-embedded-host] .remote-approvals-kicker {
+      font-size: 11.5px;
+    }
+    html[data-embedded-host] .deliverable-status-pill {
+      min-height: 22px;
+      padding: 0 9px;
+    }
+    html[data-embedded-host] .mem-footprint {
+      min-height: 28px;
+      padding: 4px 10px;
     }
   }
 `;

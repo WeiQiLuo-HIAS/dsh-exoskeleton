@@ -22,6 +22,21 @@ function safeJsonForScript(value) {
 export function renderCockpitScript(bootConfig = {}) {
   const apiPrefix = String(bootConfig.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
   const clientBundleUrl = `${apiPrefix}/client-bundle.js`;
+  const isEmbedded = Boolean(bootConfig && bootConfig.embeddedHost);
+  const storageHelpers = isEmbedded
+    ? `  var MEM_STORE = {};
+  function readPref(key) {
+    return Object.prototype.hasOwnProperty.call(MEM_STORE, key) ? String(MEM_STORE[key]) : "";
+  }
+  function writePref(key, val) {
+    MEM_STORE[key] = String(val == null ? "" : val);
+  }`
+    : `  function readPref(key) {
+    try { return window.localStorage.getItem(key) || ""; } catch (e) { return ""; }
+  }
+  function writePref(key, val) {
+    try { window.localStorage.setItem(key, String(val == null ? "" : val)); } catch (e) {}
+  }`;
 
   return `(function () {
   "use strict";
@@ -32,6 +47,8 @@ export function renderCockpitScript(bootConfig = {}) {
   var THEME_KEY = "exoskeleton.standalone.theme";
   var ADV_KEY = "exoskeleton.cockpit.advanced";
   var TOPICS_KEY = "exoskeleton.cockpit.topics.v1";
+
+${storageHelpers}
 
   var SVG = {
     check: '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></svg>',
@@ -53,7 +70,9 @@ export function renderCockpitScript(bootConfig = {}) {
     theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
     mode: "cockpit",        // cockpit | onboarding
     rightPanel: "closed",   // closed | monitor | preview | memory
-    sidebarOpen: true,
+    sidebarOpen: !(BOOT && BOOT.embeddedHost) && !(typeof window.innerWidth === "number" && window.innerWidth < 960),
+    daemonOrigin: "",
+    daemonUiUrl: "",
     advancedPorts: false,
     vitals: null,
     capabilities: null,
@@ -183,7 +202,7 @@ export function renderCockpitScript(bootConfig = {}) {
   /* ===== Persistence for lightweight local conversation history ===== */
   function loadLocalTopics() {
     try {
-      var raw = window.localStorage.getItem(TOPICS_KEY);
+      var raw = readPref(TOPICS_KEY);
       if (!raw) return [];
       var parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -194,7 +213,7 @@ export function renderCockpitScript(bootConfig = {}) {
 
   function saveLocalTopics() {
     try {
-      window.localStorage.setItem(TOPICS_KEY, JSON.stringify(state.topics.slice(0, 30)));
+      writePref(TOPICS_KEY, JSON.stringify(state.topics.slice(0, 30)));
     } catch (e) {}
   }
 
@@ -211,7 +230,7 @@ export function renderCockpitScript(bootConfig = {}) {
     state.theme = theme;
     document.documentElement.setAttribute("data-theme", theme);
     if (persist) {
-      try { window.localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+      writePref(THEME_KEY, theme);
     }
     var valEl = $("modalThemeVal");
     if (valEl) valEl.textContent = theme === "dark" ? "暗色" : "亮色";
@@ -232,7 +251,7 @@ export function renderCockpitScript(bootConfig = {}) {
 
   function loadPrefs() {
     try {
-      var raw = window.localStorage.getItem(ADV_KEY);
+      var raw = readPref(ADV_KEY);
       if (raw) {
         var obj = JSON.parse(raw);
         if (obj && typeof obj === "object") {
@@ -244,15 +263,73 @@ export function renderCockpitScript(bootConfig = {}) {
 
   function savePrefs() {
     try {
-      window.localStorage.setItem(ADV_KEY, JSON.stringify({
+      writePref(ADV_KEY, JSON.stringify({
         advancedPorts: state.advancedPorts
       }));
     } catch (e) {}
   }
 
+  function recordDaemonUrls(data) {
+    if (!data || typeof data !== "object") return;
+    var orig = typeof data.origin === "string" ? data.origin.trim().replace(/\\/+$/, "") : "";
+    var ui = typeof data.uiUrl === "string" ? data.uiUrl.trim() : "";
+    if (/^https?:\\/\\//i.test(orig)) state.daemonOrigin = orig;
+    if (/^https?:\\/\\//i.test(ui)) state.daemonUiUrl = ui;
+  }
+
+  function openExternalUrl(url) {
+    var target = String(url || "").trim();
+    if (!target) return Promise.resolve(false);
+    if (typeof window.__EXO_HOST_OPEN_LINK__ === "function") {
+      try {
+        return Promise.resolve(window.__EXO_HOST_OPEN_LINK__(target)).then(
+          function () { return true; },
+          function () { return false; }
+        );
+      } catch (e) {}
+    }
+    try {
+      if (target.indexOf("exo://") === 0) {
+        window.location.href = target;
+      } else {
+        window.open(target, "_blank", "noopener");
+      }
+      return Promise.resolve(true);
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function refreshHealthMeta() {
+    return fetchJson("/health").then(function (res) {
+      if (res.ok && res.data && typeof res.data === "object") {
+        recordDaemonUrls(res.data);
+      }
+      return res;
+    });
+  }
+
+  function openStandaloneWebConsole() {
+    var direct = state.daemonUiUrl || (state.daemonOrigin ? (state.daemonOrigin + "/") : "");
+    var ensure = direct
+      ? Promise.resolve(direct)
+      : refreshHealthMeta().then(function () {
+          return state.daemonUiUrl || (state.daemonOrigin ? (state.daemonOrigin + "/") : "");
+        });
+    ensure.then(function (url) {
+      if (!url) {
+        showToast("尚未获取到本机独立控制台地址，请稍后再试");
+        return;
+      }
+      openExternalUrl(url).then(function (ok) {
+        showToast(ok ? "正在浏览器打开独立网页控制台" : ("独立网页地址：" + url));
+      });
+    });
+  }
+
   /* ===== Layout: Sidebar, Mode, Right Panel ===== */
   function isNarrowViewport() {
-    return typeof window.innerWidth === "number" && window.innerWidth <= 640;
+    return typeof window.innerWidth === "number" && window.innerWidth < 960;
   }
 
   function setSidebarOpen(open) {
@@ -696,6 +773,7 @@ export function renderCockpitScript(bootConfig = {}) {
   function refreshMobileStatus() {
     return fetchJson(API + "/mobile/status").then(function (res) {
       if (res.ok && res.data && res.data.ok) {
+        recordDaemonUrls(res.data);
         state.mobileStatus = res.data;
         if (!state.mobilePass && res.data.precomputedPairCode) {
           state.mobilePass = {
@@ -804,6 +882,10 @@ export function renderCockpitScript(bootConfig = {}) {
       var readyUri = state.pairUri.trim();
       if (linkEl) linkEl.setAttribute("href", readyUri);
       copyTextSilent(readyUri, "配对链接");
+      if (typeof window.__EXO_HOST_OPEN_LINK__ === "function") {
+        if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+        openExternalUrl(readyUri);
+      }
       showToast("正在唤起本机 ShellMind，已同时复制配对链接备用");
       return;
     }
@@ -816,9 +898,7 @@ export function renderCockpitScript(bootConfig = {}) {
       if (linkEl) linkEl.setAttribute("href", uri);
       copyTextSilent(uri, "配对链接");
       showToast("正在唤起本机 ShellMind，已同时复制配对链接备用");
-      try {
-        window.location.href = uri;
-      } catch (e) {}
+      openExternalUrl(uri);
     });
   }
 
@@ -1011,6 +1091,9 @@ export function renderCockpitScript(bootConfig = {}) {
         state.mobileHosts = hRes.data.hosts;
       } else if (sRes.ok && sRes.data && Array.isArray(sRes.data.hosts)) {
         state.mobileHosts = sRes.data.hosts;
+      }
+      if (sRes.ok && sRes.data) {
+        recordDaemonUrls(sRes.data);
       }
       if (sRes.ok && sRes.data && Array.isArray(sRes.data.questions)) {
         state.mobileQuestions = sRes.data.questions;
@@ -2248,7 +2331,15 @@ export function renderCockpitScript(bootConfig = {}) {
     if (!frame) return;
     if (!state.previewLoadedOnce) {
       state.previewLoadedOnce = true;
-      frame.src = API + "/preview";
+      var src = (BOOT && BOOT.embeddedHost && state.daemonOrigin)
+        ? (state.daemonOrigin + API + "/preview")
+        : (API + "/preview");
+      if (BOOT && BOOT.embeddedHost && !state.daemonOrigin) {
+        if (fallback) fallback.style.display = "block";
+        frame.style.display = "none";
+        return;
+      }
+      frame.src = src;
       frame.onload = function () {
         if (fallback) fallback.style.display = "none";
         frame.style.display = "block";
@@ -3485,6 +3576,9 @@ export function renderCockpitScript(bootConfig = {}) {
         setDeckOpen(!state.deckOpen);
       });
     }
+    if ($("openStandaloneBtn")) {
+      $("openStandaloneBtn").addEventListener("click", function () { openStandaloneWebConsole(); });
+    }
     if ($("topMonitorBtn")) $("topMonitorBtn").addEventListener("click", function () { toggleRightPanel("monitor"); });
     if ($("topPreviewBtn")) $("topPreviewBtn").addEventListener("click", function () { toggleRightPanel("preview"); });
     if ($("closeRightBtn")) $("closeRightBtn").addEventListener("click", function () { setRightPanel("closed"); });
@@ -3529,7 +3623,10 @@ export function renderCockpitScript(bootConfig = {}) {
     }
     if ($("previewPopoutBtn")) {
       $("previewPopoutBtn").addEventListener("click", function () {
-        window.open(API + "/preview", "_blank", "noopener");
+        var previewUrl = (BOOT && BOOT.embeddedHost && state.daemonOrigin)
+          ? (state.daemonOrigin + API + "/preview")
+          : (API + "/preview");
+        openExternalUrl(previewUrl);
       });
     }
 
@@ -3868,13 +3965,28 @@ export function renderCockpitScript(bootConfig = {}) {
       $("memSyncMode").addEventListener("change", function () { renderMemorySyncCard(); });
     }
 
+    // Listen for real-time theme sync dispatched by embedded host bridge
+    window.addEventListener("exo-host-theme", function (ev) {
+      var detail = ev && ev.detail;
+      var nextTheme = typeof detail === "string"
+        ? detail
+        : (detail && typeof detail === "object" ? detail.theme : "");
+      if (nextTheme === "dark" || nextTheme === "light") {
+        applyTheme(nextTheme, false);
+      }
+    });
+
+    window.addEventListener("resize", function () {
+      var scrim = $("drawerScrim");
+      if (scrim) scrim.classList.toggle("open", state.sidebarOpen && isNarrowViewport());
+    });
+
     // Follow OS theme changes when user has not explicitly overridden
     try {
       var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
       if (mq && typeof mq.addEventListener === "function") {
         mq.addEventListener("change", function (ev) {
-          var saved = "";
-          try { saved = window.localStorage.getItem(THEME_KEY) || ""; } catch (e) {}
+          var saved = readPref(THEME_KEY);
           if (saved !== "dark" && saved !== "light") {
             applyTheme(ev.matches ? "dark" : "light", false);
           }
@@ -3919,6 +4031,28 @@ export function renderCockpitScript(bootConfig = {}) {
   }
 
   /* ===== Bootstrap ===== */
+  var refreshTriggerInFlight = null;
+  function triggerFullRefresh() {
+    if (refreshTriggerInFlight) return refreshTriggerInFlight;
+    refreshTriggerInFlight = Promise.all([
+      refreshHealthMeta(),
+      refreshVitals(false),
+      refreshWorkbenchState(),
+      refreshMemoryCards(),
+      refreshUndoList(),
+      refreshMobileStatus(),
+      refreshMobileHosts(),
+      refreshSurfaceState(),
+      refreshSafetyStatus(),
+      refreshBlindReview()
+    ]).then(function () {
+      refreshTriggerInFlight = null;
+    }, function () {
+      refreshTriggerInFlight = null;
+    });
+    return refreshTriggerInFlight;
+  }
+
   function init() {
     loadPrefs();
     state.topics = loadLocalTopics();
@@ -3926,13 +4060,23 @@ export function renderCockpitScript(bootConfig = {}) {
 
     var params = new URLSearchParams(window.location.search || "");
     var qTheme = params.get("theme");
+    var docTheme = document.documentElement.getAttribute("data-theme");
     if (qTheme === "dark" || qTheme === "light") applyTheme(qTheme, false);
-    else applyTheme(state.theme, false);
+    else applyTheme(docTheme === "dark" ? "dark" : "light", false);
 
     if (params.get("advanced") === "1") state.advancedPorts = true;
     applyAdvancedPrefs();
 
+    var qMode = params.get("mode");
+    var qPanel = params.get("panel");
+    var qSidebar = params.get("sidebar");
+    var initialSidebarOpen = qSidebar === "open"
+      ? true
+      : (qSidebar === "closed" ? false : (BOOT && BOOT.embeddedHost ? window.innerWidth >= 960 : !isNarrowViewport()));
+    setSidebarOpen(initialSidebarOpen);
+
     bindEvents();
+    window.__EXO_TRIGGER_REFRESH__ = triggerFullRefresh;
     renderPendingGroup();
     renderSidebarMemories();
     renderSidebarTopics();
@@ -3948,11 +4092,8 @@ export function renderCockpitScript(bootConfig = {}) {
       openClassicWorkbench();
     }
 
-    var qMode = params.get("mode");
-    var qPanel = params.get("panel");
-    var qSidebar = params.get("sidebar");
-
     Promise.all([
+      refreshHealthMeta(),
       refreshVitals(true),
       refreshWorkbenchState(),
       refreshOnboarding(),
@@ -3973,13 +4114,16 @@ export function renderCockpitScript(bootConfig = {}) {
       var hasActiveTasks = Boolean(state.vitals && state.vitals.activeTasksCount > 0);
       var hasAssembled = Boolean(state.surface && ((state.surface.assembled && state.surface.assembled.length > 0) || isTaskGlassActive(state.surface.taskGlass)));
       var hasTopics = state.topics.length > 0;
-      var autoOnboarding = !hasShells && !hasActiveTasks && !hasTopics && !hasAssembled;
+      var autoOnboarding = !(BOOT && BOOT.embeddedHost) && !hasShells && !hasActiveTasks && !hasTopics && !hasAssembled;
 
       if (qMode === "onboarding" || (!qMode && autoOnboarding)) {
         setMode("onboarding", { autoCollapseSidebar: qSidebar !== "open" });
       } else {
         setMode("cockpit");
-        setSidebarOpen(qSidebar === "closed" ? false : !isNarrowViewport());
+        var shouldOpen = qSidebar === "open"
+          ? true
+          : (qSidebar === "closed" ? false : (BOOT && BOOT.embeddedHost ? window.innerWidth >= 960 : !isNarrowViewport()));
+        setSidebarOpen(shouldOpen);
       }
 
       if (qPanel === "monitor" || qPanel === "preview" || qPanel === "memory" || qPanel === "closed") {
@@ -4002,6 +4146,28 @@ export function renderCockpitScript(bootConfig = {}) {
     });
   }
 
-  init();
+  function boot() {
+    var hostReady = window.__EXO_HOST_READY__;
+    if (hostReady && typeof hostReady.then === "function") {
+      var started = false;
+      var startOnce = function () {
+        if (started) return;
+        started = true;
+        init();
+      };
+      var fallbackTimer = setTimeout(startOnce, 3000);
+      hostReady.then(function () {
+        clearTimeout(fallbackTimer);
+        startOnce();
+      }, function () {
+        clearTimeout(fallbackTimer);
+        startOnce();
+      });
+    } else {
+      init();
+    }
+  }
+
+  boot();
 })();`;
 }
