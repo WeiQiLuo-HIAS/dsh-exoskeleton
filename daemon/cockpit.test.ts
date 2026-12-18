@@ -501,14 +501,15 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
       expect(() => new Function(code)).not.toThrow();
     }
 
-    // 1. Undo card stays visible with disabled button & plain-language labels when non-Git or clean/no-changes
+    // 1. Undo safety net & AI handoff for non-Git directories
     expect(html).toContain('id="previewRevertBtn"');
     expect(html).toMatch(/id="previewRevertBtn"[^>]*disabled/);
     expect(html).toContain("当前目录未启用 Git");
     expect(html).toContain("工作区干净，暂无可撤回改动");
     expect(html).toContain("function getUndoAvailability()");
     expect(html).toContain("state.reverting");
-    expect(html).toContain('id="streamRevertBtn"');
+    expect(html).toContain("让 AI 帮我开启备份");
+    expect(html).toContain('data-ask-ai="enable-git-backup"');
 
     // 2. Real-time remoteWebUrl https:// validation gate + cortex proposal decision anti-double-submit gate
     expect(html).toContain("function validateRemoteWebUrlInput(");
@@ -518,10 +519,11 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("data-decide-proposal=");
     expect(html).toContain("decidingProposalIds");
 
-    // 3. Offline/unpaired mobile controls stay visible but disabled + precomputed 6-digit pair code visible inline
+    // 3. Mobile pairing card & desktop hiding of ShellMind deep link
     expect(html).toMatch(/id="starterMobileCard"[^>]*disabled/);
     expect(html).toContain("手机连上同一 Wi-Fi 后自动亮起");
-    expect(html).toContain("function buildMobileDeckCardHtml()");
+    expect(html).toContain("function isMobileBrowser()");
+    expect(html).toContain("复制配对链接");
     expect(html).toContain("复制连接码");
     expect(html).toContain("precomputedPairCode");
     expect(html).toContain('id="pairMobileControls"');
@@ -534,22 +536,28 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     const agyAppHtml = readFileSync(join(process.cwd(), "shells", "antigravity", "ui", "app.html"), "utf8");
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}\u231A-\u231B\u23E9-\u23FA\u25AA-\u25FE\u2934-\u2935\u2B05-\u2B55]/u;
     const coloredEmojiRe = /[\u{1F300}-\u{1FAFF}\u{1F1E6}-\u{1F1FF}]/u;
-    expect(agyBridgeSrc.split(/\r?\n/).length).toBeLessThanOrEqual(220);
+    expect(agyBridgeSrc.split(/\r?\n/).length).toBeLessThanOrEqual(240);
+    expect(agyBridgeSrc).toContain("__EXO_HOST_SEND_MESSAGE__");
+    expect(agyBridgeSrc).toContain("app.sendMessage");
     expect(agyBridgeSrc.match(emojiRe)).toBeNull();
     expect(agyAppHtml.match(coloredEmojiRe)).toBeNull();
     expect(agyAppHtml).toContain('data-exoskeleton-standalone="true"');
     expect(agyAppHtml).toContain('data-embedded-host="antigravity"');
     expect(agyAppHtml).toContain('id="openStandaloneBtn"');
+    expect(agyAppHtml).toContain('id="composerDock"');
+    expect(agyAppHtml).toContain('id="pendingDecisionsCard"');
+    expect(agyAppHtml).toContain('class="remote-host-card hidden"');
     expect(agyAppHtml).toContain("daemon_http");
-    expect(agyAppHtml).toContain("手机连上同一 Wi-Fi 后自动亮起");
-    expect(agyAppHtml).toContain("复制连接码");
-    expect(agyAppHtml).toContain("data-requires-mobile");
-    expect(agyAppHtml).toContain("precomputedPairCode");
+    expect(agyAppHtml).toContain("__EXO_HOST_SEND_MESSAGE__");
+    expect(agyAppHtml).toContain("让左边的 AI 带我试一次");
+    expect(agyAppHtml).toContain("外骨骼安静待命中 · 有进度、待拍板或改动时会自动亮出");
+    expect(agyAppHtml).toContain("让 AI 帮我开启备份");
+    expect(agyAppHtml).not.toContain('id="monitorModeBanner"');
     expect(agyAppHtml).not.toContain("localStorage");
     expect(agyAppHtml).not.toContain("去独立台撤回");
     expect(agyAppHtml).not.toContain("让 AI 查一下手机状态");
 
-    // 5. Cockpit de-faking & real bug fixes: zero fake buttons, POST /memory/search, canon/playbook mapping & confirm gate
+    // 5. Cockpit de-faking, zero static cold-water cards, POST /memory/search, canon/playbook mapping & confirm gate
     expect(html).not.toContain('id="topStopBtn"');
     expect(html).not.toContain('id="liveStopBtn"');
     expect(html).not.toContain('id="previewApproveBtn"');
@@ -557,6 +565,13 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).not.toContain('id="swarmPill"');
     expect(html).not.toContain('id="swarmToggle"');
     expect(html).not.toContain("findRelevantMemories");
+    expect(html).not.toContain('id="monitorModeBanner"');
+    expect(html).toContain('id="composerDock"');
+    expect(html).toContain('id="pendingDecisionsCard"');
+    expect(html).toContain('id="firstRunPlateau"');
+    expect(html).toContain('id="veteranIdleState"');
+    expect(html).toContain("让左边的 AI 带我试一次");
+    expect(html).toContain("熟手可随时点右上角「功能面板」按需自选");
     expect(html).toContain("buildMemoryRefsHtml");
     expect(html).toContain("data-mark-ref-stale");
     expect(html).toContain('id="memSyncCard"');
@@ -570,7 +585,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("pSlice.versions");
     expect(html).toContain("worktree_dirty");
 
-    // 6. Mobile portrait self-adaptive layout, host-neutral command/approval card & exo:// ShellMind handoff
+    // 6. Mobile portrait self-adaptive layout, host-neutral command/approval card & conditional exo:// ShellMind handoff
     expect(html).toContain("@media (max-width: 600px)");
     expect(html).toContain("min-height: 44px");
     expect(html).toContain('id="remoteHostCard"');
@@ -589,7 +604,6 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("屏蔽旧思路");
     expect(html).toContain("整理最近记录");
     expect(html).not.toContain("洁净盲审");
-    expect(agyAppHtml).toContain("在本机 ShellMind 中打开并导入");
     expect(agyAppHtml).toContain("/api/exoskeleton/mobile/hosts");
     expect(agyAppHtml).toContain("/api/exoskeleton/mobile/chat");
     expect(agyAppHtml).toContain("/api/exoskeleton/mobile/approve");

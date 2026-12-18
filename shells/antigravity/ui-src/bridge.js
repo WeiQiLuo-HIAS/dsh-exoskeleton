@@ -12,6 +12,7 @@ const ALLOWED_PREFIXES = ["/api/exoskeleton/", "/api/workbench-v2/"];
 const app = new App({ name: "外骨骼", version: "0.7.0" }, {});
 let canOpenLinks = false;
 let canCallTools = true;
+let canSendMessage = false;
 let cachedUiUrl = "";
 
 function syncHostContext(ctx) {
@@ -128,6 +129,7 @@ const hostReadyPromise = (async () => {
     const caps = app.getHostCapabilities?.() || {};
     canOpenLinks = Boolean(caps.openLinks);
     canCallTools = caps.serverTools !== undefined ? Boolean(caps.serverTools) : true;
+    canSendMessage = Boolean(caps.message);
     syncHostContext(app.getHostContext?.());
     return true;
   } catch {
@@ -153,6 +155,25 @@ window.__EXO_HOST_OPEN_LINK__ = async (url) => {
     return true;
   } catch {
     return false;
+  }
+};
+
+window.__EXO_HOST_SEND_MESSAGE__ = async (text) => {
+  const clean = String(text || "").trim();
+  if (!clean) return { ok: false, reason: "empty" };
+  await hostReadyPromise;
+  if (!canSendMessage || typeof app.sendMessage !== "function") {
+    return { ok: false, reason: "unsupported" };
+  }
+  try {
+    const res = await app.sendMessage({
+      role: "user",
+      content: [{ type: "text", text: clean }],
+    });
+    if (res?.isError) return { ok: false, reason: "rejected" };
+    return { ok: true, mode: "sent" };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err || "error") };
   }
 };
 

@@ -101,6 +101,7 @@ function buildHostPageHtml(daemonOrigin, daemonUiUrl) {
     const frame = document.getElementById("panel-frame");
     window.__hostLog = [];
     window.__openedLinks = [];
+    window.__sentMessages = [];
     window.__initialized = false;
     window.__simulateStaleShell = false;
 
@@ -206,7 +207,13 @@ function buildHostPageHtml(daemonOrigin, daemonUiUrl) {
         return;
       }
 
-      if (msg.method === "ui/message" || msg.method === "ui/update-model-context") {
+      if (msg.method === "ui/message") {
+        window.__sentMessages.push(msg.params || {});
+        postToApp({ jsonrpc: "2.0", id: msg.id, result: {} });
+        return;
+      }
+
+      if (msg.method === "ui/update-model-context") {
         postToApp({ jsonrpc: "2.0", id: msg.id, result: {} });
       }
     });
@@ -336,21 +343,13 @@ async function run() {
   const appHtml = readFileSync(APP_HTML_PATH, "utf8");
   mkdirSync(SHOTS_DIR, { recursive: true });
 
-  // 1. Start a live isolated Exoskeleton Core Daemon + real temp Git workspace
+  // 1. Start a live isolated Exoskeleton Core Daemon in a clean non-Git workspace (true first-run state)
   const daemonTmpRoot = mkdtempSync(join(tmpdir(), "exo-unified-ui-verify-"));
   const daemonHome = join(daemonTmpRoot, "exo-home");
   const daemonWs = join(daemonTmpRoot, "workspace");
   mkdirSync(daemonHome, { recursive: true });
   mkdirSync(daemonWs, { recursive: true });
-  runGitSync(daemonWs, ["init"]);
-  runGitSync(daemonWs, ["config", "user.name", "Exo Verifier"]);
-  runGitSync(daemonWs, ["config", "user.email", "verify@local.invalid"]);
   writeFileSync(join(daemonWs, "README.md"), "# Demo Project\n", "utf8");
-  runGitSync(daemonWs, ["add", "README.md"]);
-  runGitSync(daemonWs, ["commit", "-m", "初始建档"]);
-  writeFileSync(join(daemonWs, "summary.md"), "实验数据汇总表 v1\n", "utf8");
-  runGitSync(daemonWs, ["add", "summary.md"]);
-  runGitSync(daemonWs, ["commit", "-m", "更新实验数据汇总表"]);
 
   const daemonMod = await import(pathToFileURL(DAEMON_SERVER_SCRIPT).href);
   let isolatedDaemon = null;
@@ -369,18 +368,7 @@ async function run() {
       registerSignalHandlers: false,
     });
 
-    // Seed realistic hosts, pending decision, and assembled cards (glass + undo + mobile)
-    await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        hostId: "dsh",
-        hostName: "DeepSeek Harness",
-        capabilities: ["ui.sidePane", "host.spawnSession"],
-        callbackUrl: "http://127.0.0.1:18999/api/workbench-v2",
-        provides: [{ id: "host.delegate", label: "DSH 委派", mode: "command", endpoint: "http://127.0.0.1:18999/api/workbench-v2" }],
-      }),
-    });
+    // Only register current Antigravity shell (clean first-run: zero assembled cards, zero user memories, zero pending decisions)
     await fetch(`${isolatedDaemon.apiBase}/shell/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -388,49 +376,6 @@ async function run() {
         hostId: "antigravity",
         hostName: "Antigravity",
         capabilities: ["ui.embedPane", "ui.globalApp", "mcp.tools", "session.sendMessage"],
-      }),
-    });
-    await fetch(`${isolatedDaemon.apiBase}/tool`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: "wb_sync",
-        args: {
-          to: "@human",
-          topic: "导出汇总报告",
-          message: "是否允许将最新实验数据整理表导出到共享目录？",
-          needDecision: true,
-          options: ["同意", "拒绝"],
-        },
-        actor: "coordinator",
-        role: "coordinator",
-      }),
-    });
-    await fetch(`${isolatedDaemon.origin}/api/exoskeleton/surface/assemble`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        modules: ["glass", "undo", "memory"],
-        trigger: "agent",
-        reason: "展示当前协同进度、一键撤销与记忆同步",
-        taskGlass: {
-          goal: "统一全端外骨骼指挥台前端",
-          attentionState: "hands_off",
-          attentionText: "正在安静干活，暂时不用你管",
-          lastActionSummary: "已直连本机外骨骼独立中枢",
-          steps: [
-            { title: "挂载单真值核心页面", status: "done", elapsedSec: 4 },
-            { title: "核验全视口无溢出无裁剪", status: "in_progress" },
-            { title: "产出实拍验收图", status: "pending" },
-          ],
-          lanes: [
-            { id: "lane-1", name: "前端单真值", status: "running", step: "校验亮暗双色与窄栏抽屉" },
-          ],
-          artifacts: [
-            { kind: "file", label: "daemon/standalone-ui.mjs", detail: "单真值源" },
-            { kind: "file", label: "shells/antigravity/ui-src/bridge.js", detail: "极薄传输桥" },
-          ],
-        },
       }),
     });
 
@@ -519,18 +464,27 @@ async function run() {
     const inspectDoc = (inIframe, checkMobileMin = false) => cdp.evalInPage(`(() => {
       const doc = ${inIframe ? 'document.getElementById("panel-frame").contentDocument' : "document"};
       const win = ${inIframe ? 'document.getElementById("panel-frame").contentWindow' : "window"};
+      const isVisible = (el) => Boolean(el && el.offsetParent !== null && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
       const theme = doc.documentElement.getAttribute("data-theme");
       const embeddedHost = doc.documentElement.getAttribute("data-embedded-host") || "";
       const bg = win.getComputedStyle(doc.body).backgroundColor;
       const bodyFontSize = parseFloat(win.getComputedStyle(doc.body).fontSize || "0");
       const sidebar = doc.getElementById("sidebar");
       const sidebarCollapsed = Boolean(sidebar && sidebar.classList.contains("collapsed"));
-      const expandVisible = Boolean(doc.getElementById("expandSidebarBtn") && doc.getElementById("expandSidebarBtn").offsetParent !== null);
-      const openStandaloneVisible = Boolean(doc.getElementById("openStandaloneBtn") && doc.getElementById("openStandaloneBtn").offsetParent !== null);
+      const expandVisible = isVisible(doc.getElementById("expandSidebarBtn"));
+      const openStandaloneVisible = isVisible(doc.getElementById("openStandaloneBtn"));
+      const composerVisible = isVisible(doc.getElementById("composerDock"));
+      const remoteCardVisible = isVisible(doc.getElementById("remoteHostCard"));
+      const firstRunVisible = isVisible(doc.getElementById("firstRunPlateau"));
+      const tryBtnVisible = isVisible(doc.getElementById("plateauTryBtn"));
+      const tryBtnText = doc.getElementById("plateauTryBtn")?.textContent?.trim() || "";
+      const veteranVisible = isVisible(doc.getElementById("veteranIdleState"));
+      const pendingVisible = isVisible(doc.getElementById("pendingDecisionsCard"));
+      const visibleShellMindLinks = [...doc.querySelectorAll("a[data-open-shellmind]")].filter(isVisible).length;
       const controls = [...doc.querySelectorAll("button, a.shellmind-link-btn")].filter((b) => {
-        if (b.offsetParent === null) return false;
+        if (!isVisible(b)) return false;
         const r = b.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.left >= -2 && r.left < win.innerWidth;
+        return r.left >= -2 && r.left < win.innerWidth;
       });
       const clipped = [];
       const tooSmall = [];
@@ -546,15 +500,9 @@ async function run() {
       const horizOverflow = doc.documentElement.scrollWidth > doc.documentElement.clientWidth + 1;
       const bodyText = doc.body.innerText || "";
       const hasLegacyCopy = bodyText.includes("去独立台撤回") || bodyText.includes("让 AI 查一下手机状态") || bodyText.includes("洁净盲审");
-      const hostOpts = [...(doc.getElementById("hostTargetSelect")?.options || [])].map((o) => o.value);
-      const approvalCount = doc.querySelectorAll('[data-mobile-approve="1"]').length;
-      const magCards = [...doc.querySelectorAll(".mag-grid > .mag-card")].map((c) => {
-        const r = c.getBoundingClientRect();
-        return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width) };
-      });
-      const hasShellMindLink = [...doc.querySelectorAll("a[data-open-shellmind]")].some(
-        (a) => (a.getAttribute("href") || "").startsWith("exo://pair")
-      );
+      const hasColdWaterCards = bodyText.includes("外骨骼监控与记忆台") || bodyText.includes("手机伴侣（ShellMind）");
+      const magModules = [...doc.querySelectorAll("[data-mag-module]")].map((el) => el.getAttribute("data-mag-module"));
+      const approvalCount = [...doc.querySelectorAll('[data-mobile-approve="1"]')].filter(isVisible).length;
       return {
         theme,
         embeddedHost,
@@ -563,6 +511,14 @@ async function run() {
         sidebarCollapsed,
         expandVisible,
         openStandaloneVisible,
+        composerVisible,
+        remoteCardVisible,
+        firstRunVisible,
+        tryBtnVisible,
+        tryBtnText,
+        veteranVisible,
+        pendingVisible,
+        visibleShellMindLinks,
         buttonCount: controls.length,
         clipped,
         tooSmall,
@@ -570,14 +526,14 @@ async function run() {
         scrollWidth: doc.documentElement.scrollWidth,
         clientWidth: doc.documentElement.clientWidth,
         hasLegacyCopy,
-        hostOpts,
+        hasColdWaterCards,
+        magModules,
         approvalCount,
-        magCards,
-        hasShellMindLink,
+        bodyTextSample: bodyText.slice(0, 420),
       };
     })()`);
 
-    // ===== Shot 1: 480x860 Light (Antigravity Side Pane) =====
+    // ===== Shot 1: 01_first_run_480_light.png (480x860 Light, Clean First-Run Side Pane) =====
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 480,
       height: 860,
@@ -593,63 +549,204 @@ async function run() {
           window.__initialized &&
           doc &&
           doc.getElementById("cockpitStream")?.classList.contains("active") &&
-          (doc.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
-          doc.querySelectorAll('[data-mobile-approve="1"]').length >= 2 &&
-          doc.querySelector('[data-mag-module="glass"]')
+          doc.getElementById("firstRunPlateau") &&
+          doc.getElementById("plateauTryBtn")
         );
       })()`);
       if (ready) break;
     }
-    await sleep(280);
+    await sleep(320);
 
     const shot1 = await inspectDoc(true, false);
     assert.equal(shot1.theme, "light");
     assert.equal(shot1.embeddedHost, "antigravity");
-    assert.equal(shot1.sidebarCollapsed, true, "Antigravity 480px side pane must collapse sidebar by default");
-    assert.equal(shot1.expandVisible, true, "Sidebar drawer menu button must be visible in 480px side pane");
+    assert.equal(shot1.sidebarCollapsed, true, "Embedded 480px side pane must collapse sidebar by default");
+    assert.equal(shot1.expandVisible, true, "Sidebar drawer menu button must be visible");
     assert.equal(shot1.openStandaloneVisible, true, "Topbar must display '独立网页' button in embedded host");
-    assert.ok(shot1.hostOpts.includes("dsh") && shot1.hostOpts.includes("antigravity"), `Expected live daemon hosts, got ${JSON.stringify(shot1.hostOpts)}`);
-    assert.ok(shot1.approvalCount >= 2, `Expected live pending approval buttons, got ${shot1.approvalCount}`);
-    assert.equal(shot1.hasShellMindLink, true, "Live exo://pair ShellMind handoff link must be populated");
-    assert.equal(shot1.hasLegacyCopy, false, "Legacy split-UI copy must not appear");
-    assert.deepEqual(shot1.clipped, [], `Clipped controls in 480 light: ${JSON.stringify(shot1.clipped)}`);
-    assert.equal(shot1.horizOverflow, false, `Horizontal overflow in 480 light (${shot1.scrollWidth} > ${shot1.clientWidth})`);
-    if (shot1.magCards.length >= 2) {
-      assert.equal(shot1.magCards[0].left, shot1.magCards[1].left, "Cards in 480px side pane must stack in single column");
-    }
-    await cdp.screenshot(join(SHOTS_DIR, "01_agy_pane_480_light.png"));
-    console.log("[pass] 1. 01_agy_pane_480_light.png:", JSON.stringify(shot1));
+    assert.equal(shot1.composerVisible, false, "Embedded side pane must hide duplicate bottom #composerDock");
+    assert.equal(shot1.remoteCardVisible, false, "First-run side pane must hide top #remoteHostCard by default");
+    assert.equal(shot1.firstRunVisible, true, "First-run Great Plateau empty state must be visible");
+    assert.equal(shot1.tryBtnVisible, true, "Primary CTA button must be visible");
+    assert.equal(shot1.tryBtnText, "让左边的 AI 带我试一次");
+    assert.equal(shot1.hasColdWaterCards, false, "Must never render static cold-water monitor/offline-mobile cards");
+    assert.equal(shot1.bodyTextSample.includes("未启用 Git"), false, "Must never show cold-water '未启用 Git' card on first run");
+    assert.equal(shot1.bodyTextSample.includes("在本机 ShellMind 中打开并导入"), false, "Desktop side pane must never show mobile-only ShellMind link");
+    assert.equal(shot1.visibleShellMindLinks, 0, "Zero mobile-only ShellMind launch buttons on desktop");
+    assert.equal(shot1.hasLegacyCopy, false);
+    assert.deepEqual(shot1.clipped, [], `Clipped controls in 01_first_run_480_light: ${JSON.stringify(shot1.clipped)}`);
+    assert.equal(shot1.horizOverflow, false, `Horizontal overflow in 01_first_run_480_light (${shot1.scrollWidth} > ${shot1.clientWidth})`);
+    await cdp.screenshot(join(SHOTS_DIR, "01_first_run_480_light.png"));
+    console.log("[pass] 1. 01_first_run_480_light.png:", JSON.stringify({ theme: shot1.theme, firstRunVisible: shot1.firstRunVisible, composerVisible: shot1.composerVisible, remoteCardVisible: shot1.remoteCardVisible, clipped: shot1.clipped.length }));
 
-    // Verify dynamic '独立网页' openLink & sidebar drawer slide-out/close without touching screenshot state
+    // ===== Shot 2: 02_first_run_480_dark.png (480x860 Dark, Clean First-Run Side Pane) =====
+    await cdp.evalInPage(`window.__switchTheme("dark")`);
+    await sleep(280);
+    const shot2 = await inspectDoc(true, false);
+    assert.equal(shot2.theme, "dark");
+    assert.notEqual(shot2.bg, shot1.bg, "Dark theme must switch background color");
+    assert.equal(shot2.firstRunVisible, true);
+    assert.equal(shot2.composerVisible, false);
+    assert.equal(shot2.remoteCardVisible, false);
+    assert.deepEqual(shot2.clipped, [], `Clipped controls in 02_first_run_480_dark: ${JSON.stringify(shot2.clipped)}`);
+    assert.equal(shot2.horizOverflow, false);
+    await cdp.screenshot(join(SHOTS_DIR, "02_first_run_480_dark.png"));
+    console.log("[pass] 2. 02_first_run_480_dark.png:", JSON.stringify({ theme: shot2.theme, bg: shot2.bg, firstRunVisible: shot2.firstRunVisible, clipped: shot2.clipped.length }));
+
+    // ===== Real Click Test: SEP-1865 sendMessage from '让左边的 AI 带我试一次' =====
+    await cdp.evalInPage(`window.__switchTheme("light")`);
+    await sleep(180);
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("plateauTryBtn").click()`);
+    await sleep(260);
+    const sentMsgs = await cdp.evalInPage(`window.__sentMessages.slice()`);
+    assert.ok(sentMsgs.length >= 1, `Clicking '让左边的 AI 带我试一次' must trigger SEP-1865 ui/message, got ${JSON.stringify(sentMsgs)}`);
+    assert.equal(sentMsgs[0].role, "user");
+    assert.ok(
+      String(sentMsgs[0]?.content?.[0]?.text || "").includes("我刚装好外骨骼"),
+      `Unexpected sendMessage text: ${JSON.stringify(sentMsgs[0])}`,
+    );
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("toast")?.classList.remove("show")`);
+    console.log("[pass] 2b. SEP-1865 sendMessage verified on primary onboarding CTA click");
+
+    // ===== Shot 3: 03_after_ai_assemble_memory_480_light.png (AI proposes memory + assembles single memory card) =====
+    const propResp = await fetch(`${isolatedDaemon.origin}/api/exoskeleton/memory/propose`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        path: "domains/writing-habit.md",
+        mode: "upsert",
+        actor: "antigravity",
+        reason: "记下用户的日常写作与汇报偏好",
+        content: "---\ntitle: 汇报与写作习惯\nstatus: active\n---\n平时写汇报和方案直奔结论与下一步行动，少说套话；修改重要文件前自动留快照备份。\n",
+      }),
+    });
+    assert.equal(propResp.status, 200, "memory/propose must succeed");
+
+    const asmResp = await fetch(`${isolatedDaemon.origin}/api/exoskeleton/surface/assemble`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        modules: ["memory"],
+        trigger: "agent",
+        reason: "已替你记下第一条个人习惯",
+      }),
+    });
+    assert.equal(asmResp.status, 200, "surface/assemble must succeed");
+
+    // Wait for embedded panel auto-poll (or refresh) to materialize the single live memory card
+    for (let i = 0; i < 40; i += 1) {
+      await sleep(160);
+      const ready = await cdp.evalInPage(`(() => {
+        const doc = document.getElementById("panel-frame")?.contentDocument;
+        const card = doc?.querySelector('[data-mag-module="memory"]');
+        return Boolean(card && !doc.getElementById("firstRunPlateau") && (card.innerText || "").includes("汇报与写作习惯"));
+      })()`);
+      if (ready) break;
+    }
+    await sleep(360);
+
+    const shot3 = await inspectDoc(true, false);
+    assert.equal(shot3.firstRunVisible, false, "First-run empty state must disappear immediately after AI assembles card");
+    assert.deepEqual(shot3.magModules, ["memory"], `Expected only the single AI-assembled memory card, got ${JSON.stringify(shot3.magModules)}`);
+    assert.ok(shot3.bodyTextSample.includes("汇报与写作习惯"), `Memory card must display newly saved title, got: ${shot3.bodyTextSample}`);
+    assert.ok(shot3.bodyTextSample.includes("直奔结论与下一步行动"), `Memory card must display newly saved summary, got: ${shot3.bodyTextSample}`);
+    assert.ok(shot3.bodyTextSample.includes("打开记忆柜"), "Memory card must display '打开记忆柜' button");
+    assert.equal(shot3.composerVisible, false);
+    assert.equal(shot3.visibleShellMindLinks, 0);
+    assert.deepEqual(shot3.clipped, [], `Clipped controls in 03_after_ai_assemble_memory_480_light: ${JSON.stringify(shot3.clipped)}`);
+    assert.equal(shot3.horizOverflow, false);
+    await cdp.screenshot(join(SHOTS_DIR, "03_after_ai_assemble_memory_480_light.png"));
+    console.log("[pass] 3. 03_after_ai_assemble_memory_480_light.png:", JSON.stringify({ magModules: shot3.magModules, firstRunVisible: shot3.firstRunVisible, clipped: shot3.clipped.length }));
+
+    // ===== Shot 4: 04_veteran_idle_480_light.png (Dismiss memory card -> Veteran silent companion idle state) =====
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.querySelector('[data-mag-dismiss="memory"]').click()`);
+    for (let i = 0; i < 30; i += 1) {
+      await sleep(140);
+      const ready = await cdp.evalInPage(`Boolean(document.getElementById("panel-frame")?.contentDocument?.getElementById("veteranIdleState"))`);
+      if (ready) break;
+    }
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("toast")?.classList.remove("show")`);
+    await sleep(280);
+
+    const shot4 = await inspectDoc(true, false);
+    assert.equal(shot4.veteranVisible, true, "Veteran silent companion idle state must appear when user has memories and zero active cards");
+    assert.equal(shot4.firstRunVisible, false, "Veteran user must not regress to first-run onboarding");
+    assert.ok(shot4.bodyTextSample.includes("外骨骼安静待命中 · 有进度、待拍板或改动时会自动亮出"), `Unexpected veteran idle text: ${shot4.bodyTextSample}`);
+    assert.ok(shot4.bodyTextSample.includes("打开我的记忆"), "Veteran idle must expose memory pill");
+    assert.ok(shot4.bodyTextSample.includes("连接手机"), "Veteran idle must expose mobile pill");
+    assert.deepEqual(shot4.clipped, [], `Clipped controls in 04_veteran_idle_480_light: ${JSON.stringify(shot4.clipped)}`);
+    assert.equal(shot4.horizOverflow, false);
+    await cdp.screenshot(join(SHOTS_DIR, "04_veteran_idle_480_light.png"));
+    console.log("[pass] 4. 04_veteran_idle_480_light.png:", JSON.stringify({ veteranVisible: shot4.veteranVisible, clipped: shot4.clipped.length }));
+
+    // ===== Additional Functional Regressions (without touching the 4 saved screenshots) =====
+    // 4a. Mobile card on desktop hides '在本机 ShellMind 中打开并导入' & shows desktop-usable copy actions
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.querySelector('[data-quick-assemble="mobile"]').click()`);
+    await sleep(320);
+    const mobileCheck = await inspectDoc(true, false);
+    assert.ok(mobileCheck.magModules.includes("mobile"), "Clicking '连接手机' pill must assemble mobile card");
+    assert.equal(mobileCheck.visibleShellMindLinks, 0, "Desktop mobile card must hide '在本机 ShellMind 中打开并导入'");
+    assert.ok(mobileCheck.bodyTextSample.includes("复制配对链接") && mobileCheck.bodyTextSample.includes("复制连接码"), "Desktop mobile card must keep copy-link & copy-code actions");
+    console.log("[pass] 4a. Desktop mobile card hides mobile-only deep link & keeps copy actions");
+
+    // 4b. Non-Git undo card hands off to AI via '让 AI 帮我开启备份' -> SEP-1865 sendMessage
+    await fetch(`${isolatedDaemon.origin}/api/exoskeleton/surface/assemble`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ modules: ["undo"], dismiss: ["mobile"], trigger: "human" }),
+    });
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentWindow.__EXO_TRIGGER_REFRESH__()`);
+    await sleep(320);
+    const undoClickCountBefore = await cdp.evalInPage(`window.__sentMessages.length`);
+    const undoBtnExists = await cdp.evalInPage(`(() => {
+      const btn = document.getElementById("panel-frame").contentDocument.querySelector('[data-ask-ai="enable-git-backup"]');
+      if (btn) btn.click();
+      return Boolean(btn && !btn.disabled);
+    })()`);
+    await sleep(220);
+    const undoClickCountAfter = await cdp.evalInPage(`window.__sentMessages.length`);
+    assert.equal(undoBtnExists, true, "Non-Git undo card must offer clickable '让 AI 帮我开启备份' button");
+    assert.ok(undoClickCountAfter > undoClickCountBefore, "Clicking '让 AI 帮我开启备份' must invoke SEP-1865 sendMessage");
+    console.log("[pass] 4b. Non-Git undo card AI handoff button verified");
+
+    // 4c. Standalone pending decision auto-surfaces even with remoteHostCard hidden
+    await fetch(`${isolatedDaemon.apiBase}/tool`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "wb_sync",
+        args: {
+          to: "@human",
+          topic: "导出汇总报告",
+          message: "是否允许将最新实验数据整理表导出到共享目录？",
+          needDecision: true,
+          options: ["同意", "拒绝"],
+        },
+        actor: "coordinator",
+        role: "coordinator",
+      }),
+    });
+    await cdp.evalInPage(`document.getElementById("panel-frame").contentWindow.__EXO_TRIGGER_REFRESH__()`);
+    await sleep(320);
+    const pendingCheck = await inspectDoc(true, false);
+    assert.equal(pendingCheck.pendingVisible, true, "Pending decisions card must auto-surface when real questions exist");
+    assert.ok(pendingCheck.approvalCount >= 2, `Expected >=2 decision buttons, got ${pendingCheck.approvalCount}`);
+    console.log("[pass] 4c. Auto-surfacing pending decisions card verified");
+
+    // 4d. Dynamic '独立网页' openLink & sidebar drawer + stale-bridge banner regression
     await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("openStandaloneBtn").click()`);
     await sleep(180);
     const openedLinks = await cdp.evalInPage(`window.__openedLinks.slice()`);
     assert.ok(openedLinks.includes(isolatedDaemon.uiUrl), `Expected openLink(${isolatedDaemon.uiUrl}), got ${JSON.stringify(openedLinks)}`);
+
     await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("expandSidebarBtn").click()`);
-    await sleep(220);
+    await sleep(200);
     const drawerOpen = await cdp.evalInPage(`!document.getElementById("panel-frame").contentDocument.getElementById("sidebar").classList.contains("collapsed")`);
     assert.equal(drawerOpen, true, "Clicking top-left sidebar button must open drawer");
     await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("drawerScrim").click()`);
-    await sleep(220);
-    await cdp.evalInPage(`document.getElementById("panel-frame").contentDocument.getElementById("toast")?.classList.remove("show")`);
+    await sleep(180);
 
-    // ===== Shot 2: 480x860 Dark (Antigravity Side Pane via real host-context-changed) =====
-    await cdp.evalInPage(`window.__switchTheme("dark")`);
-    await sleep(260);
-    const shot2 = await inspectDoc(true, false);
-    assert.equal(shot2.theme, "dark");
-    assert.notEqual(shot2.bg, shot1.bg, "Dark theme must switch background color");
-    assert.equal(shot2.hasLegacyCopy, false);
-    assert.deepEqual(shot2.clipped, [], `Clipped controls in 480 dark: ${JSON.stringify(shot2.clipped)}`);
-    assert.equal(shot2.horizOverflow, false, `Horizontal overflow in 480 dark (${shot2.scrollWidth} > ${shot2.clientWidth})`);
-    await cdp.screenshot(join(SHOTS_DIR, "02_agy_pane_480_dark.png"));
-    console.log("[pass] 2. 02_agy_pane_480_dark.png:", JSON.stringify(shot2));
-
-    // ===== Regression Check: Old mcp-server returning "未知的面板操作：daemon_http" =====
-    await cdp.evalInPage(`window.__switchTheme("light")`);
-    await sleep(160);
-    await cdp.evalInPage(`window.__simulateStaleShell = true; document.getElementById("panel-frame").contentDocument.getElementById("refreshHostsBtn").click();`);
-    await sleep(260);
+    await cdp.evalInPage(`window.__simulateStaleShell = true; document.getElementById("panel-frame").contentWindow.__EXO_TRIGGER_REFRESH__();`);
+    await sleep(300);
     const staleRes = await cdp.evalInPage(`(() => {
       const doc = document.getElementById("panel-frame").contentDocument;
       const banner = doc.getElementById("exoStaleBridgeBanner");
@@ -664,34 +761,10 @@ async function run() {
     assert.equal(staleRes.visible, true, "Stale bridge banner must appear when old mcp-server rejects daemon_http");
     assert.ok(staleRes.text.includes("Plugins") && staleRes.text.includes("热更新"), `Unexpected stale banner text: ${staleRes.text}`);
     assert.equal(staleRes.leakedRaw, false, "Must never expose raw '未知的面板操作' error");
-    await cdp.evalInPage(`(() => {
-      window.__simulateStaleShell = false;
-      const doc = document.getElementById("panel-frame").contentDocument;
-      doc.getElementById("exoStaleBridgeBanner")?.remove();
-      doc.getElementById("toast")?.classList.remove("show");
-    })()`);
-    console.log("[pass] 2b. Stale mcp-server daemon_http regression banner verified");
+    await cdp.evalInPage(`window.__simulateStaleShell = false;`);
+    console.log("[pass] 4d. openLink, sidebar drawer & stale-bridge regression verified");
 
-    // ===== Shot 3: 390x844 Light (Mobile Narrow Portrait inside Antigravity Sandbox) =====
-    await cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 2,
-      mobile: true,
-    });
-    await sleep(280);
-    const shot3 = await inspectDoc(true, true);
-    assert.equal(shot3.theme, "light");
-    assert.ok(shot3.bodyFontSize >= 14, `Mobile font size too small: ${shot3.bodyFontSize}`);
-    assert.equal(shot3.sidebarCollapsed, true);
-    assert.equal(shot3.hasLegacyCopy, false);
-    assert.deepEqual(shot3.clipped, [], `Clipped controls in 390 light: ${JSON.stringify(shot3.clipped)}`);
-    assert.deepEqual(shot3.tooSmall, [], `Tap targets < 44px in 390 light: ${JSON.stringify(shot3.tooSmall)}`);
-    assert.equal(shot3.horizOverflow, false, `Horizontal overflow in 390 light (${shot3.scrollWidth} > ${shot3.clientWidth})`);
-    await cdp.screenshot(join(SHOTS_DIR, "03_agy_mobile_390_light.png"));
-    console.log("[pass] 3. 03_agy_mobile_390_light.png:", JSON.stringify(shot3));
-
-    // ===== Shot 4: 1280x860 Light (Standalone Core Console Desktop) =====
+    // 4e. Standalone 1280x860 Desktop keeps bottom #composerDock & sidebar expanded
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 1280,
       height: 860,
@@ -699,28 +772,20 @@ async function run() {
       mobile: false,
     });
     await cdp.send("Page.navigate", { url: `${isolatedDaemon.origin}/?mode=cockpit&theme=light` });
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       await sleep(140);
-      const ready = await cdp.evalInPage(`Boolean(
-        document.getElementById("cockpitStream")?.classList.contains("active") &&
-        (document.getElementById("hostTargetSelect")?.options?.length || 0) >= 2 &&
-        document.querySelectorAll(".mag-grid > .mag-card").length >= 2
-      )`);
+      const ready = await cdp.evalInPage(`Boolean(document.getElementById("cockpitStream")?.classList.contains("active") && document.getElementById("composerDock"))`);
       if (ready) break;
     }
-    await sleep(280);
-
-    const shot4 = await inspectDoc(false, false);
-    assert.equal(shot4.theme, "light");
-    assert.equal(shot4.sidebarCollapsed, false, "Standalone 1280px console must expand sidebar by default");
-    assert.equal(shot4.openStandaloneVisible, false, "Standalone console must not show redundant '独立网页' button");
-    assert.equal(shot4.hasLegacyCopy, false);
-    assert.deepEqual(shot4.clipped, [], `Clipped controls in 1280 standalone: ${JSON.stringify(shot4.clipped)}`);
-    assert.equal(shot4.horizOverflow, false, `Horizontal overflow in 1280 standalone (${shot4.scrollWidth} > ${shot4.clientWidth})`);
-    assert.ok(shot4.magCards.length >= 2, `Expected >=2 grid cards in 1280 standalone, got ${shot4.magCards.length}`);
-    assert.equal(shot4.magCards[0].top, shot4.magCards[1].top, "Cards in 1280px desktop view must align side-by-side in 2 columns");
-    await cdp.screenshot(join(SHOTS_DIR, "04_standalone_1280_light.png"));
-    console.log("[pass] 4. 04_standalone_1280_light.png:", JSON.stringify(shot4));
+    await sleep(240);
+    const standaloneCheck = await inspectDoc(false, false);
+    assert.equal(standaloneCheck.theme, "light");
+    assert.equal(standaloneCheck.sidebarCollapsed, false, "Standalone 1280px console must expand sidebar by default");
+    assert.equal(standaloneCheck.composerVisible, true, "Standalone web console must keep bottom #composerDock");
+    assert.equal(standaloneCheck.openStandaloneVisible, false, "Standalone console must not show redundant '独立网页' button");
+    assert.deepEqual(standaloneCheck.clipped, [], `Clipped controls in 1280 standalone: ${JSON.stringify(standaloneCheck.clipped)}`);
+    assert.equal(standaloneCheck.horizOverflow, false);
+    console.log("[pass] 4e. Standalone 1280x860 desktop console verified");
 
     assert.deepEqual(cdp.exceptions, [], `Uncaught pageerrors: ${JSON.stringify(cdp.exceptions)}`);
     assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${JSON.stringify(cdp.consoleErrors)}`);

@@ -27,24 +27,27 @@ Open my local Exoskeleton phone pairing page, generate an all-in-one pairing lin
 
 ## 1. What It Helps You Do
 
-1. **Keep your own plain-text memory across every AI app**  
+1. **Calm, uncluttered side pane with hands-on AI onboarding**  
+   Open **Exoskeleton** beside your desktop AI and the pane stays clean and quiet—no cluttered toolbars or inactive buttons. On your first visit, click **Let the AI on the left walk me through once** (or just ask in chat): your current AI asks what you use AI for most, completes one real first task on the spot, and lights up that exact live card in the side pane. After that, keep chatting normally—cards appear only when there is memory to sync, a phone to pair, changes to undo, or a decision waiting, and fade back into quiet standby when idle. Power users can also pick any card anytime from the top-right **Panel** menu.
+
+2. **Keep your own plain-text memory across every AI app**  
    Your personal habits, writing style, room acoustic measurements, and project context live as transparent plain-text Markdown files on your own computer. Switch freely between Gemini, DeepSeek, Antigravity, Claude, or Cursor without re-explaining your background. Local search runs in milliseconds with zero extra embedding-model downloads or GPU requirements. Mark outdated notes as stale in one click, and back up or migrate everything via your own sync folder or private Git repository.
 
-2. **Turn repetitive trial-and-error into repeatable, rollback-safe loops**  
+3. **Turn repetitive trial-and-error into repeatable, rollback-safe loops**  
    For tasks that follow a *"try → check → adjust"* cycle—such as room acoustic calibration, multi-round drafting, or experimental parameter tuning—the built-in iterative workflow engine backs up target files before every round, sends clear before/after summaries to your desktop or phone for sign-off, lets you roll back to any previous round cleanly, and stores only the final approved parameters in long-term memory so failed drafts never clutter future chats. A ready-to-share [Room Acoustic Tuning Loop Template](shells/examples/workflows/acoustic-tuning-loop.json) is included.
 
-3. **Stay fast in long sessions, stop instantly, and undo safely**  
+4. **Stay fast in long sessions, stop instantly, and undo safely**  
    Oversized logs and command outputs are automatically offloaded to disk instead of bloating your chat window, and every cross-app reply shows which memory entries it referenced so you can inspect or archive stale notes on the spot. Toggle **Shield Old Context** (`blindReview`) whenever you want an AI to audit a problem objectively without old drafts biasing it, use **Organize Recent Notes** for read-only distillation, hit the top-bar **Emergency Stop** to freeze automated actions within a second, or click **Undo Changes** to restore files without knowing Git commands.
 
-4. **Encrypted native phone control and seamless multi-app switching**  
+5. **Encrypted native phone control and seamless multi-app switching**  
    Pair with the open-source Android companion [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) or open the responsive mobile portrait console:
    - **At home or on a phone hotspot**: connect via USB, same Wi-Fi, or personal hotspot with zero manual IP setup—an all-in-one pairing link or ready-to-use 6-digit code syncs everything in one step.
    - **Away on 4G/5G**: encrypted remote channels (Tailscale, IPv6, or a one-click free encrypted tunnel) keep traffic end-to-end encrypted without storing your conversations on third-party servers. You can switch between online desktop AI apps, send commands, approve pending decisions, and launch ShellMind directly from the panel.
 
-5. **Borrow tools across desktop AI apps and local scripts**  
+6. **Borrow tools across desktop AI apps and local scripts**  
    Already have local scripts, measurement tools, or browser/desktop capabilities inside another AI app? Connect them through the local tool-borrowing bus or the zero-dependency bridge template so every AI app on your computer—and your phone—can reuse them immediately.
 
-6. **Parallel isolated execution & multi-format preview bench**  
+7. **Parallel isolated execution & multi-format preview bench**  
    For larger edits, Exoskeleton isolates work in separate copies before verifying and merging, and displays web prototypes, image galleries, markdown documents, and structured tables side by side for quick approval or revision.
 
 ---

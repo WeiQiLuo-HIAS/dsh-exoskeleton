@@ -199,6 +199,13 @@ export function renderCockpitStyles() {
     flex-shrink: 0;
   }
   .status-dot.pulse { box-shadow: 0 0 0 3px var(--green-soft); }
+  .status-dot.breathe {
+    animation: exo-dot-breathe 2.6s ease-in-out infinite;
+  }
+  @keyframes exo-dot-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 var(--green-ring); opacity: 0.92; }
+    50% { box-shadow: 0 0 0 6px rgba(34, 160, 107, 0); opacity: 1; }
+  }
   .status-dot.amber { background: var(--amber); }
   .status-dot.red { background: var(--red); }
   .status-dot.muted { background: var(--text-muted); }
@@ -639,6 +646,222 @@ export function renderCockpitStyles() {
     gap: 16px;
   }
   .cockpit-stream.active { display: flex; }
+  .cockpit-stream.is-empty {
+    flex: 1 0 auto;
+    justify-content: center;
+    gap: 0;
+  }
+  .cockpit-stream.is-empty #streamMessages {
+    flex: 1;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+  }
+
+  /* ===== Zelda Great Plateau First-Run & Veteran Silent Companion Empty States ===== */
+  .plateau-card {
+    width: 100%;
+    max-width: 424px;
+    margin: 0 auto;
+    padding: 28px 16px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 14px;
+  }
+  .plateau-head {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .plateau-head .status-dot {
+    width: 8px;
+    height: 8px;
+  }
+  .plateau-title {
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    line-height: 1.3;
+  }
+  .plateau-desc {
+    font-size: 13.5px;
+    color: var(--text-sub);
+    line-height: 1.68;
+    max-width: 382px;
+    text-wrap: balance;
+  }
+  .plateau-cta {
+    margin-top: 6px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0 24px;
+    border-radius: 999px;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-text);
+    font-size: 14px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 6px 20px rgba(17, 18, 20, 0.12);
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+  .plateau-cta:hover:not(:disabled) {
+    background: var(--btn-primary-hover);
+    transform: translateY(-1px);
+  }
+  html[data-theme="dark"] .plateau-cta {
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.36);
+  }
+  .plateau-hint-btn {
+    margin-top: 4px;
+    min-height: 28px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: normal;
+    line-height: 1.45;
+    max-width: 100%;
+  }
+  .plateau-hint-btn:hover {
+    color: var(--text-sub);
+    background: var(--surface);
+  }
+
+  .veteran-idle-card {
+    width: 100%;
+    max-width: 420px;
+    margin: 0 auto;
+    padding: 24px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 16px;
+  }
+  .veteran-idle-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-sub);
+    line-height: 1.55;
+    flex-wrap: wrap;
+  }
+  .veteran-pills {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .veteran-pill {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text-sub);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+  .veteran-pill:hover {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--text-muted);
+  }
+
+  /* Live assembled memory card highlight & mobile pair snippet */
+  .mag-mem-highlight {
+    background: var(--bg);
+    border: 0.5px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mag-mem-kicker {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--green-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .mag-mem-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .mag-mem-summary {
+    font-size: 12.5px;
+    color: var(--text-sub);
+    line-height: 1.55;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .mag-mobile-pair {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--bg);
+    border: 0.5px solid var(--border);
+  }
+  .mag-mobile-pair-code {
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    color: var(--text);
+    user-select: all;
+  }
+
+  /* Standalone always-on pending decisions card */
+  .pending-decisions-card {
+    background: var(--surface);
+    border: 1px solid var(--amber);
+    border-radius: 14px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    box-shadow: var(--card-shadow);
+  }
+  .pending-decisions-card.hidden,
+  .remote-host-card.hidden,
+  .composer-outer.hidden,
+  .shellmind-launch-row.hidden {
+    display: none !important;
+  }
+  html[data-embedded-host] #composerDock {
+    display: none !important;
+  }
 
   .msg-user-wrap {
     display: flex;
@@ -2850,7 +3073,8 @@ export function renderCockpitStyles() {
     .sidebar.collapsed {
       width: 260px;
       transform: translateX(-104%);
-      opacity: 1;
+      opacity: 0;
+      box-shadow: none;
     }
     .right-panel {
       position: absolute;
@@ -2865,6 +3089,7 @@ export function renderCockpitStyles() {
       width: min(400px, 100%);
       transform: translateX(104%);
       opacity: 0;
+      box-shadow: none;
     }
     .mag-grid,
     .starter-grid {
@@ -3345,6 +3570,30 @@ export function renderCockpitStyles() {
     html[data-embedded-host] .mem-footprint {
       min-height: 28px;
       padding: 4px 10px;
+    }
+    html[data-embedded-host] .plateau-cta {
+      height: 42px;
+      min-height: 42px;
+      font-size: 13.5px;
+    }
+    html[data-embedded-host] .veteran-pill {
+      height: 30px;
+      min-height: 30px;
+      font-size: 12px;
+    }
+  }
+  @media (max-width: 439px) {
+    .plateau-hint-btn,
+    .veteran-pill {
+      min-height: 44px;
+      height: auto;
+      padding: 9px 14px;
+      font-size: 13.5px;
+    }
+    .plateau-cta {
+      min-height: 46px;
+      width: 100%;
+      font-size: 14.5px;
     }
   }
 `;

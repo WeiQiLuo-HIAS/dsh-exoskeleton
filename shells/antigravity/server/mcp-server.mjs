@@ -1051,7 +1051,7 @@ const TOOL_DEFINITIONS = [
     name: "exo_organ",
     title: "外骨骼零件、功能面板与自适配契约",
     description:
-      "按需在桌面指挥面、反重力侧栏与 DSH 侧栏显示或收起功能面板及任务进度（assemble / surface_state），或查看已挂载零件（list）与第三方宿主自适配契约（adapter_spec）。",
+      "按需在桌面指挥面、反重力侧栏与 DSH 侧栏显示或收起功能面板及任务进度（assemble / surface_state，含新手首次破冰时按用户需求现场点亮对应单张卡片），或查看已挂载零件（list）与第三方宿主自适配契约（adapter_spec）。",
     inputSchema: {
       type: "object",
       properties: {

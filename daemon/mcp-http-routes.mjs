@@ -63,7 +63,7 @@ export const MCP_HTTP_TOOLS = Object.freeze([
   },
   {
     name: "exo_organ",
-    description: "列出已挂载零件(list)、调用扩展器官或工具(call)、装配功能面板(assemble/surface_state)或读取自适配契约(adapter_spec)。",
+    description: "列出已挂载零件(list)、调用扩展器官或工具(call)、按需装配功能面板(assemble/surface_state，含新手首次破冰时按需求现场点亮对应单张卡片)或读取自适配契约(adapter_spec)。",
     inputSchema: {
       type: "object",
       properties: {

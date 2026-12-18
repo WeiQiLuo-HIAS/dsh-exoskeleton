@@ -220,13 +220,18 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
 
         <div class="magnetic-deck" id="magneticDeck" aria-live="polite"></div>
 
-        <section class="remote-host-card" id="remoteHostCard" aria-label="给在线 AI 软件发指令">
+        <section class="pending-decisions-card hidden" id="pendingDecisionsCard" aria-live="polite"></section>
+
+        <section class="remote-host-card hidden" id="remoteHostCard" data-remote-dispatch="1" aria-label="给在线 AI 软件发指令">
           <div class="remote-host-head">
             <div class="remote-host-title">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
               <span>给在线 AI 软件发指令</span>
             </div>
-            <span class="deliverable-status-pill" id="remoteHostPill">自动选择就绪</span>
+            <div style="display:inline-flex;align-items:center;gap:6px">
+              <span class="deliverable-status-pill" id="remoteHostPill">自动选择就绪</span>
+              <button type="button" class="mag-ctrl-btn" id="closeRemoteHostBtn" title="收起发指令卡片">收起</button>
+            </div>
           </div>
           <div class="remote-host-desc" id="remoteHostDesc">可选电脑上在线的 DSH、反重力或其他 AI 软件直接发指令，暂未直连时自动记入共享记录。</div>
           <div class="remote-host-select-row">
@@ -240,7 +245,6 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             <input type="text" class="host-cmd-input" id="hostCmdInput" placeholder="输入要发给电脑在线 AI 的指令..." autocomplete="off" />
             <button type="button" class="btn-primary" id="hostSendBtn">发送指令</button>
           </div>
-          <div class="remote-approvals-box hidden" id="remoteApprovalsBox" aria-live="polite"></div>
           <div class="remote-host-replies hidden" id="remoteHostReplies" aria-live="polite"></div>
         </section>
 
@@ -297,8 +301,8 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
       </div>
     </div>
 
-    <!-- Bottom one-second drop & paste composer -->
-    <footer class="composer-outer">
+    <!-- Bottom one-second drop & paste composer (hidden in embedded host side-pane) -->
+    <footer class="composer-outer${isEmbedded ? " hidden" : ""}" id="composerDock">
       <div class="composer-box" id="composerBox">
         <div class="composer-attachments" id="composerAttachments"></div>
         <div class="composer-row">
@@ -580,7 +584,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
               <button type="button" class="btn-mini" id="refreshPairCodeBtn">换一个</button>
             </div>
           </div>
-          <div class="shellmind-launch-row">
+          <div class="shellmind-launch-row hidden" id="pairShellMindRow">
             <a class="btn-secondary shellmind-link-btn" id="openShellMindModalLink" href="exo://pair" data-open-shellmind="1">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>
               <span>在本机 ShellMind 中打开并导入</span>

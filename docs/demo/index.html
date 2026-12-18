@@ -125,7 +125,7 @@
     background: rgba(51, 112, 255, .32); border-color: #6897ff; color: #bfdbfe;
   }
   .demo-icon-btn {
-    width: 28px; height: 28px; padding: 0; justify-content: center; font-size: 13px;
+    min-width: 28px; height: 28px; padding: 0 8px; justify-content: center; font-size: 11.5px;
   }
 
   /* 3-column DSH 0.3.0-rc.2 workspace body: left sessions | center chat | native right sidebar */
@@ -332,6 +332,103 @@
     background: var(--demo-accent-soft); color: var(--dsw-alias-label-link); font-weight: 600;
   }
 
+  /* Demo Great Plateau & live single-card onboarding stage inside right sidebar */
+  @keyframes demo-breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(34, 160, 107, 0.28); opacity: .92; }
+    50% { box-shadow: 0 0 0 6px rgba(34, 160, 107, 0); opacity: 1; }
+  }
+  @keyframes demo-snap {
+    0% { opacity: 0; transform: translateY(-6px) scale(.975); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .demo-plateau-stage {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 24px 20px;
+    display: none; flex-direction: column;
+    background: var(--dsw-alias-bg-layer-2);
+  }
+  .demo-plateau-stage.open { display: flex; }
+  .demo-plateau-stage.centered { justify-content: center; align-items: center; }
+  .demo-plateau-card {
+    width: 100%; max-width: 360px; margin: 0 auto; padding: 24px 14px;
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px;
+  }
+  .demo-plateau-head {
+    display: inline-flex; align-items: center; gap: 9px;
+  }
+  .demo-dot-green {
+    width: 8px; height: 8px; border-radius: 50%; background: #22a06b; flex-shrink: 0;
+    animation: demo-breathe 2.6s ease-in-out infinite;
+  }
+  .demo-plateau-title {
+    margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.02em;
+    color: var(--dsw-alias-label-primary);
+  }
+  .demo-plateau-desc {
+    margin: 0; font-size: 13px; line-height: 1.68; color: var(--dsw-alias-label-secondary);
+    max-width: 330px;
+  }
+  .demo-plateau-cta {
+    margin-top: 4px; height: 42px; padding: 0 22px; border-radius: 999px; border: none;
+    background: #111214; color: #ffffff; font-size: 13.5px; font-weight: 600;
+    cursor: pointer; font-family: inherit;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .14);
+    transition: transform .15s, opacity .15s;
+  }
+  .demo-plateau-cta:hover { transform: translateY(-1px); opacity: .92; }
+  html[data-theme="dark"] .demo-plateau-cta { background: #f2f3f5; color: #111215; }
+  .demo-plateau-subbtn {
+    border: none; background: transparent; color: var(--demo-muted-soft);
+    font-size: 12px; cursor: pointer; padding: 5px 10px; border-radius: 999px; font-family: inherit;
+  }
+  .demo-plateau-subbtn:hover { color: var(--dsw-alias-label-primary); background: var(--demo-btn-hover); }
+  .demo-veteran-pills {
+    display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+  }
+  .demo-veteran-pill {
+    height: 31px; padding: 0 13px; border-radius: 999px;
+    border: 1px solid var(--dsw-alias-border-l2); background: var(--demo-btn-bg);
+    color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 500;
+    cursor: pointer; font-family: inherit;
+  }
+  .demo-veteran-pill:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-link); }
+  .demo-live-card {
+    width: 100%; background: var(--demo-surface-card);
+    border: 1px solid var(--dsw-alias-border-l1); border-radius: 14px;
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, .05);
+    animation: demo-snap .3s cubic-bezier(.22, 1, .36, 1) both;
+  }
+  .demo-live-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .demo-live-title { font-size: 13.5px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+  .demo-live-highlight {
+    background: var(--demo-surface-chat-ai); border: 1px solid var(--demo-border-subtle);
+    border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .demo-live-kicker { font-size: 11px; font-weight: 600; color: #16794f; }
+  html[data-theme="dark"] .demo-live-kicker { color: #3dd696; }
+  .demo-live-item-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+  .demo-live-item-desc { font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1.55; }
+  .demo-live-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .demo-live-pill {
+    font-size: 11.5px; padding: 2px 9px; border-radius: 999px;
+    background: rgba(34, 160, 107, .11); color: #16794f; font-weight: 500;
+  }
+  html[data-theme="dark"] .demo-live-pill { color: #3dd696; background: rgba(34, 160, 107, .18); }
+  .demo-chat-choices {
+    display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px;
+  }
+  .demo-choice-chip {
+    border: 1px solid var(--dsw-alias-border-l2); background: var(--demo-btn-bg);
+    color: var(--dsw-alias-label-primary); border-radius: 999px; padding: 6px 12px;
+    font-size: 12px; font-weight: 500; cursor: pointer; font-family: inherit;
+    transition: border-color .15s, background .15s;
+  }
+  .demo-choice-chip:hover { border-color: var(--dsw-alias-label-link); background: var(--demo-accent-soft); color: var(--demo-btn-active-fg); }
+
   /* About modal */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(15, 23, 42, .52); backdrop-filter: blur(4px);
@@ -409,17 +506,18 @@
       <span class="dsh-badge hide-in-shot">v0.7.0</span>
     </div>
     <div class="dsh-top-actions">
-      <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-auto-reveal-demo" title="先进入零遮挡空态，随后生成新预览并自动滑开右侧边栏">模拟空态→自动展开</button>
-      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview" data-active="true">多类型预览</button>
+      <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-first-run-demo" title="回到初始留白态，重新体验 AI 一键点亮第一张真卡片">新手首次体验</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-auto-reveal-demo" title="体验有新预览生成时自动展开右侧边栏">自动展开演示</button>
+      <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-preview">多类型预览</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-view-vault">我的资料库</button>
       <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-view-fleet">协作关系图</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">桌面让路: 礼貌</button>
       <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-toggle-offpeak">谷价: 开闸</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">手机联动</button>
       <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
-      <a class="demo-btn hide-in-shot hide-compact" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub ↗</a>
-      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-theme" title="切换亮色 / 暗色主题" aria-label="切换亮色或暗色主题">◐</button>
-      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起右侧边栏" aria-label="展开或收起右侧边栏">◨</button>
+      <a class="demo-btn hide-in-shot hide-compact" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-theme" title="切换亮色 / 暗色主题" aria-label="切换亮色或暗色主题">明暗</button>
+      <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起右侧边栏" aria-label="展开或收起右侧边栏">侧栏</button>
       <span class="hide-until-shot" style="display:none;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;">主控 claude-sonnet-4-6 · 施工 deepseek-chat</span>
     </div>
   </div>
@@ -431,10 +529,10 @@
         <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
         <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
         <div class="side-note">
-          当前演示纯静态运行，还原了右侧边栏、空栏导览与输入框上方按需提示条。v0.7.0 全面升级为宿主中立独立本地服务，新增通用循环工作流、屏蔽旧思路、一键急停与手机加密直连。
+          当前演示纯静态运行，还原了「初始留白 → 一键让 AI 带我试一次 → 现场长出第一张真卡片」的完整体验。v0.7.0 为宿主中立独立本地服务，支持共享记忆、循环工作流、一键急停与手机加密直连。
         </div>
         <div class="side-tip">
-          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「模拟空态→自动展开」，也可以点「关于与安装」查看 v0.7.0 新功能与 1 分钟安装方法。
+          直接点右侧「让左边的 AI 带我试一次」体验首次破冰，或点顶栏「多类型预览」「我的资料库」「手机联动」体验完整工作台。
         </div>
       </div>
       <div class="side-foot">
@@ -448,11 +546,9 @@
     <div class="dsh-main">
       <div class="chat-scroll" id="chat-scroll">
         <div class="dsh-chat-box" id="chat-box">
-          <div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>
           <div class="msg-ai">
-            <div class="msg-ai-head">主控助手 · 右侧工作台已展开</div>
-            已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。
-            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可查看「外骨骼工作台」快捷名片；点顶栏「模拟空态→自动展开」可直观看到从零遮挡到自动展开的完整体验，点「关于与安装」可查看 v0.7.0 全部新特性。</div>
+            <div class="msg-ai-head">桌面 AI 对话区 · 外骨骼已就绪</div>
+            刚装好外骨骼时，右侧面板保持干净留白、绝不堆杂乱按钮。点右侧的 <b>「让左边的 AI 带我试一次」</b>，我会先问一句你平时最常用的场景，当场替你办成第一件小事，并在右边亲手点亮对应的第一张真卡片。
           </div>
         </div>
       </div>
@@ -478,6 +574,7 @@
         <button type="button" class="rb-tool-btn" id="btn-rightbar-collapse" title="收起右侧边栏">⇥</button>
       </div>
       <div class="rb-body" id="demo-rightbar-body">
+        <div class="demo-plateau-stage" id="demo-plateau-stage" aria-live="polite"></div>
         <div class="rb-guide" id="demo-rightbar-guide">
           <div class="rb-guide-head">
             <h3 class="rb-guide-title">右侧边栏导览</h3>
@@ -503,14 +600,14 @@
     </p>
     <div class="highlight-grid">
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.7.0 · 共享记忆</span>
-        <div class="highlight-title">纯文本记忆、屏蔽旧思路与 Git 备份</div>
-        <div class="highlight-desc">电脑上多款 AI 共用同一份透明纯文本记忆，支持屏蔽旧思路客观复查、参考出处追踪、整理最近记录与同步盘/私有 Git 一键备份。</div>
+        <span class="highlight-kicker">v0.7.0 · 留白与破冰</span>
+        <div class="highlight-title">初始留白，由 AI 亲手点亮第一张卡片</div>
+        <div class="highlight-desc">侧栏默认干净留白不堆灰按钮；点「让左边的 AI 带我试一次」，由当前 AI 替你办成第一件小事并在右边长出真卡片，平时安静待命。</div>
       </div>
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.7.0 · 循环流程与安全</span>
-        <div class="highlight-title">通用循环工作流与一键急停</div>
-        <div class="highlight-desc">把音场调节、反复改稿这类多轮试错做成自动备份、可回退的循环流程；顶部常驻急停开关与一键撤销，随时叫停、随时反悔。</div>
+        <span class="highlight-kicker">v0.7.0 · 共享记忆与备份</span>
+        <div class="highlight-title">纯文本记忆、屏蔽旧思路与循环流程</div>
+        <div class="highlight-desc">电脑上多款 AI 共用同一份透明纯文本记忆，支持屏蔽旧思路客观复查、带自动备份的循环流程，以及顶栏急停与一键撤销修改。</div>
       </div>
       <div class="highlight-card">
         <span class="highlight-kicker">v0.7.0 · 手机加密直连</span>
@@ -525,7 +622,7 @@
     </div>
     <div class="qa-item">
       <b>在本页面可以直接点着玩</b>
-      点击顶栏「模拟空态→自动展开」「多类型预览」「我的资料库」「协作关系图」「桌面让路」「谷价」「手机联动」，或点击右侧边栏的「＋ 导览」和右上角 <b>⇥</b>，体验极简侧栏与可关闭按需提示条。
+      点击右侧「让左边的 AI 带我试一次」体验初始留白到现场长出真卡片的完整闭环；也可以点击顶栏「多类型预览」「我的资料库」「协作关系图」「桌面让路」「谷价」「手机联动」体验完整工作台。
     </div>
     <div class="copy-row">
       <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑上任意 AI</b>
@@ -703,7 +800,7 @@
     v4: {
       kind: "markdown",
       truncated: false,
-      text: "# 报表导出验收说明\n\n## 1. 本轮改动摘要\n- 支持超大 CSV 分块流式读取，内存占用稳定在 40MB 以内。\n- 默认附加 UTF-8 BOM，Windows Excel 双击打开不乱码。\n- 遇到损坏数据行时输出精确行号与字段名，不静默跳过。\n\n## 2. 分批存档记录\n- 第 1 批（Q1~Q2）：已完成落盘与边界核验。\n- 第 2 批（Q3~Q4）：已完成趋势图渲染与汇总表核对。\n\n> 提示：对哪一项不满意，直接点右上角「✏️ 提修改意见」写一句话回车即可。"
+      text: "# 报表导出验收说明\n\n## 1. 本轮改动摘要\n- 支持超大 CSV 分块流式读取，内存占用稳定在 40MB 以内。\n- 默认附加 UTF-8 BOM，Windows Excel 双击打开不乱码。\n- 遇到损坏数据行时输出精确行号与字段名，不静默跳过。\n\n## 2. 分批存档记录\n- 第 1 批（Q1~Q2）：已完成落盘与边界核验。\n- 第 2 批（Q3~Q4）：已完成趋势图渲染与汇总表核对。\n\n> 提示：对哪一项不满意，直接点右上角「提修改意见」写一句话回车即可。"
     }
   };
 
@@ -739,11 +836,11 @@
       }
     ],
     roles: [
-      { id: "coordinator", name: "主控编排", category: "coordinator", icon: "🧭", color: "#3370ff", builtin: true },
-      { id: "worker.dev", name: "开发执行", category: "worker", icon: "💻", color: "#7b61ff", builtin: true },
-      { id: "worker.research", name: "研究分析", category: "worker", icon: "🔬", color: "#14c9c9", builtin: true },
-      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "🔍", color: "#ff7d00", builtin: true },
-      { id: "companion.brain", name: "随身主脑", category: "chat", icon: "📱", color: "#a855f7", skipQa: true, builtin: false }
+      { id: "coordinator", name: "主控编排", category: "coordinator", icon: "主", color: "#3370ff", builtin: true },
+      { id: "worker.dev", name: "开发执行", category: "worker", icon: "开", color: "#7b61ff", builtin: true },
+      { id: "worker.research", name: "研究分析", category: "worker", icon: "研", color: "#14c9c9", builtin: true },
+      { id: "qa.blackbox", name: "黑盒 QA", category: "qa", icon: "验", color: "#ff7d00", builtin: true },
+      { id: "companion.brain", name: "随身主脑", category: "chat", icon: "随", color: "#a855f7", skipQa: true, builtin: false }
     ],
     blueprint: {
       version: 2,
@@ -801,12 +898,12 @@
     questions: [],
     pendingApprovals: [],
     panels: [
-      { id: "prototype-preview", title: "作品预览验收台", icon: "🏔" },
-      { id: "blueprint", title: "蓝图与草稿本", icon: "📐" },
-      { id: "task-board", title: "任务看板", icon: "📋" },
-      { id: "knowledge-vault", title: "我的资料库", icon: "📚" },
-      { id: "activity-stream", title: "实时事件流", icon: "⚡" },
-      { id: "remote-commander", title: "手机遥控与远程通知", icon: "📱" }
+      { id: "prototype-preview", title: "作品预览验收台", icon: "预" },
+      { id: "blueprint", title: "蓝图与草稿本", icon: "蓝" },
+      { id: "task-board", title: "任务看板", icon: "看" },
+      { id: "knowledge-vault", title: "我的资料库", icon: "记" },
+      { id: "activity-stream", title: "实时事件流", icon: "流" },
+      { id: "remote-commander", title: "手机遥控与远程通知", icon: "连" }
     ],
     parts: [
       { id: "worktree-isolation", name: "多路隔离沙盒", status: "active" },
@@ -883,7 +980,7 @@
       chatHtml: '<div class="msg-user">帮我给 `open-cli-toolkit` 加一个报表导出命令：支持超大数据流式读取、自动生成趋势图，并做黑盒验收。</div>'
         + '<div class="msg-ai"><div class="msg-ai-head">主控代理 · 已接入 DSH 原生右侧边栏</div>'
         + '已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧 DSH 原生边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。'
-        + '<div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可看到真实注册进 DSH 的「外骨骼工作台」导览名片；点顶栏「✨ 模拟空态→出预览自动展开」可亲眼看一次从 0 像素隐身到自动滑开的完整交互。</div></div>'
+        + '<div class="msg-step">小贴士：点顶栏「新手首次体验」可回到初始留白态重走 AI 一键点亮第一张真卡片的体验，或点「多类型预览」「我的资料库」「手机联动」查看各模块。</div></div>'
     },
     "lab-data-pipeline": {
       sessionId: "demo-session-lab-data",
@@ -991,7 +1088,7 @@
       timeline: [{ id: "tl3", recordedAt: nowIso, actor: "qa.blackbox", summary: "黑盒验收通过，安全合入 main" }]
     },
     "T-0104": {
-      ticketMd: "# T-0104 · 夜间谷价重跑 12 组全量对照\n\n- 归属章节：2.2 参数核算与趋势出图\n- 状态：夜间谷价排队中（可点 ⚡ 急单立即放行）",
+      ticketMd: "# T-0104 · 夜间谷价重跑 12 组全量对照\n\n- 归属章节：2.2 参数核算与趋势出图\n- 状态：夜间谷价排队中（可点「急单」立即放行）",
       usageGuideMd: "## 说明\n\n将在 00:30-08:30 谷价时段自动执行。",
       reviewMd: "（排队等待谷价开闸）",
       liveFeed: [],
@@ -1133,7 +1230,7 @@
           h("span", { className: "rb-guide-card-badge" }, "插件注册 · 点击打开")));
       });
       cards.push(h("div", { key: "builtin-files", className: "rb-guide-card", "data-builtin": "true" },
-        h("span", { className: "rb-guide-icon", style: { background: "rgba(100,116,139,.12)", color: "var(--dsw-alias-label-secondary)" } }, "📁"),
+        h("span", { className: "rb-guide-icon", style: { background: "rgba(100,116,139,.12)", color: "var(--dsw-alias-label-secondary)", fontWeight: 600, fontSize: 13 } }, "文"),
         h("span", { className: "rb-guide-card-text" },
           h("span", { className: "rb-guide-card-title" }, "项目文件浏览器"),
           h("span", { className: "rb-guide-card-desc" }, "DSH 桌面端自带右侧边栏页签（本演示页聚焦展示外骨骼工作台插件能力）。"))));
@@ -1523,11 +1620,11 @@
       mockState.coordinatorSessionId = newCoordId;
       mockState.coordinatorOnline = true;
       demoHost.setSessionId(newCoordId);
-      appendChatBubble("ai", "♻️ 主控已转生 · 新会话 " + newCoordId,
+      appendChatBubble("ai", "主控已转生 · 新会话 " + newCoordId,
         "已从磁盘自动继承当前工作区（<code>" + mockState.workspaceDir + "</code>）的活蓝图、草稿本与工单状态，上下文已刷新，继续发话即可接力。");
       mockState.timelineTail.push({
         id: "tl-reinc-" + Date.now(), seq: mockState.timelineTail.length + 10, kind: "sync", topic: "coordinator.reincarnated",
-        actor: "coordinator", to: "human", summary: "♻️ 主控已转生为全新干净会话 " + newCoordId + "，已继承全部蓝图与工单。",
+        actor: "coordinator", to: "human", summary: "主控已转生为全新干净会话 " + newCoordId + "，已继承全部蓝图与工单。",
         data: { sessionId: newCoordId, roleId: "coordinator", isReply: true }, recordedAt: new Date().toISOString()
       });
       return okJson({ ok: true, sessionId: newCoordId, workspaceDir: mockState.workspaceDir });
@@ -1540,11 +1637,11 @@
     }
     if (u.indexOf("/api/workbench-v2/manual") >= 0) {
       var manualSections = [
-        { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "新版 DSH 中平时 0 像素隐身不挡聊天，有预览或待确认时在右侧原生边栏自动展开。", steps: ["点右侧边栏右上角 ✕ 可随时收起，输入框上方会浮出单行把手方便一键再打开。", "小事直接聊天，大工程先看预览拍板再分批推进。"] },
-        { id: "blueprint-sandbox", title: "同源预览台与活蓝图", summary: "支持网页、图集、数据表格与验收稿件多类型预览，支持版本左右对比与一键提意见。", steps: ["在「作品预览验收台」查看成果，点「✓ 拍板定稿」或「✏️ 提修改意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 对话。"] },
-        { id: "offpeak", title: "夜间谷价错峰与急单插队", summary: "自动把批量重活排队到夜间半价时段，急事随时点「⚡ 急单」放行。", steps: ["在设置页或顶栏切换「🌙 谷价: 开闸」，强模型主控与 QA 白天照常工作。"] },
-        { id: "mobile-remote", title: "手机 1 步配对与免密扫码遥控", summary: "电脑与手机支持同网弹窗允许配对、6 位临时码与 2 分钟免密扫码网页，换热点也能自动重连。", steps: ["打开「📱 手机遥控」点「📱 手机扫码」生成 2 分钟免密门票二维码，手机扫开即用。", "点「🔍 扫描局域网手机 → 🔗 请求连接」即可在手机弹窗点「允许」完成配对。"] },
-        { id: "reincarnate", title: "主控转生零失忆接力", summary: "聊太久变慢时点「♻️ 主控转生」，立刻换上全新干净的主控窗口。", steps: ["蓝图、草稿与看板真值均保存在工作区磁盘中，转生后自动接管。"] }
+        { id: "quickstart", title: "30 秒看懂外骨骼工作台", summary: "侧栏平时干净留白不挡聊天，首次点击由当前 AI 带你试出第一张真卡片，之后按需自动亮出。", steps: ["点右侧边栏右上角可随时收起，有需要时会自动弹出对应卡片。", "小事直接聊天，大工程先看预览拍板再分批推进。"] },
+        { id: "blueprint-sandbox", title: "同源预览台与活蓝图", summary: "支持网页、图集、数据表格与验收稿件多类型预览，支持版本左右对比与一键提意见。", steps: ["在「作品预览验收台」查看成果，点「拍板定稿」或「提修改意见」。", "点看板任意工单卡片即可与对应执行代理或黑盒 QA 对话。"] },
+        { id: "offpeak", title: "夜间谷价错峰与急单插队", summary: "自动把批量重活排队到夜间半价时段，急事随时点「急单」放行。", steps: ["在设置页或顶栏切换「谷价: 开闸」，强模型主控与 QA 白天照常工作。"] },
+        { id: "mobile-remote", title: "手机 1 步配对与加密直连", summary: "电脑与手机支持一码全包配对链接、6 位直连码与加密通道，换热点也能自动重连。", steps: ["打开「手机联动」复制配对链接或 6 位连接码，在手机 ShellMind 粘贴即可连上。", "出门在外也可经加密通道远程查看进度并一键拍板。"] },
+        { id: "reincarnate", title: "主控转生零失忆接力", summary: "聊太久变慢时点「主控转生」，立刻换上全新干净的主控窗口。", steps: ["蓝图、草稿与看板真值均保存在工作区磁盘中，转生后自动接管。"] }
       ];
       return okJson({
         ok: true,
@@ -1555,7 +1652,7 @@
         tools: ["wb_surface", "wb_plan", "wb_ticket", "wb_sync", "wb_review", "wb_remote"],
         roles: mockState.roles.map(function (r) { return r.id; }),
         panels: mockState.panels.map(function (p) { return p.title; }),
-        markdown: "# DSH 外骨骼工作台 · 简明活说明书\n\n- 当前工作区：" + mockState.workspaceDir + "\n- 核心流程：右侧原生边栏预览拍板 → 蓝图拆单并行开发 → 黑盒 QA 验货合入。\n- 手机遥控：打开「📱 手机遥控」扫码即可查看进度、一键放行或发送急单。",
+        markdown: "# DSH 外骨骼工作台 · 简明活说明书\n\n- 当前工作区：" + mockState.workspaceDir + "\n- 核心流程：初始留白破冰 → 现场长出真卡片 → 预览拍板与一键撤销。\n- 手机遥控：打开「手机联动」复制配对链接或 6 位码即可随时查看进度和下指令。",
         generatedAt: new Date().toISOString()
       });
     }
@@ -1597,7 +1694,7 @@
             if (!mockState.previews || !mockState.previews.versions || !mockState.previews.versions.length) {
               mockState.previews = cloneData(defaultPreviews);
             }
-            appendChatBubble("ai", "主控代理 · 示例预览已就绪", "已在右侧原生边栏打开网页原型预览，你可以切换顶部「界面/图集预览」「汇总数据表格」「验收说明稿件」，或点右上角 <b>✕</b> 收起体验输入框上方把手。");
+            appendChatBubble("ai", "主控代理 · 示例预览已就绪", "已在右侧原生边栏打开网页原型预览，你可以切换顶部「界面/图集预览」「汇总数据表格」「验收说明稿件」，或点右上角收起还原全宽聊天。");
             if (window.__DEMO_MOD__ && window.__DEMO_MOD__.__internals) {
               var intr = window.__DEMO_MOD__.__internals;
               intr.loadState();
@@ -1687,7 +1784,7 @@
       mockState.sessionActivity[newSid] = newAct;
       var recEv = {
         id: "tl-rec-" + Date.now(), seq: mockState.timelineTail.length + 12, kind: "sync", topic: "dialogue.reply",
-        actor: recRole, to: "human", summary: "✅ 已中止卡住会话，保留 Worktree 半成品代码并拉起新会话续接！",
+        actor: recRole, to: "human", summary: "已中止卡住会话，保留 Worktree 半成品代码并拉起新会话续接。",
         data: { ticketId: recTid, roleId: recRole, isReply: true }, recordedAt: new Date().toISOString()
       };
       mockState.timelineTail.push(recEv);
@@ -1770,7 +1867,7 @@
         candidates: ["203.0.113.88:8953"],
         devices: [{ host: "203.0.113.88:8953", name: "ShellMind 随身外骨骼", deviceName: "ShellMind 随身外骨骼", paired: false, requiresApproval: true, transport: "lan" }],
         pairError: "",
-        message: "发现未配对手机「ShellMind 随身外骨骼」（203.0.113.88:8953），点「🔗 请求连接（手机弹窗允许）」即可 1 步配对"
+        message: "发现未配对手机「ShellMind 随身外骨骼」（203.0.113.88:8953），点「请求连接（手机弹窗允许）」即可 1 步配对"
       });
     }
     if (u.indexOf("/api/workbench-v2/remote/mobile/pair") >= 0) {
@@ -1791,7 +1888,7 @@
         status: "connected", transport: "lan", deviceId: "companion-demo-01",
         deviceName: "ShellMind 随身外骨骼", lastSeenAt: new Date().toISOString(), activeEndpoint: compUrl
       };
-      return okJson({ ok: true, paired: true, companionUrl: compUrl, lanMobileUiUrl: lanRemoteUiUrl, message: "🟢 已通过免防火墙直连配对！" });
+      return okJson({ ok: true, paired: true, companionUrl: compUrl, lanMobileUiUrl: lanRemoteUiUrl, message: "已通过免防火墙直连配对。" });
     }
     if (u.indexOf("/api/workbench-v2/remote/approve") >= 0) {
       var decision = String(body.decision || (body.allow === true ? "allow-once" : "allow-once")).trim();
@@ -1838,10 +1935,10 @@
           pendingMobileActions: []
         };
         if (!mockState.roles.some(function (r) { return r.id === "companion.brain"; })) {
-          mockState.roles.push({ id: "companion.brain", name: "随身主脑", category: "chat", icon: "📱", color: "#a855f7", skipQa: true, builtin: false });
+          mockState.roles.push({ id: "companion.brain", name: "随身主脑", category: "chat", icon: "随", color: "#a855f7", skipQa: true, builtin: false });
         }
         if (!mockState.roles.some(function (r) { return r.id === "worker.errand"; })) {
-          mockState.roles.push({ id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "🏃", color: "#0ea5e9", skipQa: true, builtin: false });
+          mockState.roles.push({ id: "worker.errand", name: "外勤轻骑", category: "worker", icon: "勤", color: "#0ea5e9", skipQa: true, builtin: false });
         }
         if (!mockState.parts.some(function (p) { return p.id === "mobile-companion"; })) {
           mockState.parts.push({ id: "mobile-companion", name: "无线移动伴侣网关", status: "active" });
@@ -1937,6 +2034,7 @@
   };
 
   function openInNativeSidebar(mod, panelId) {
+    hideDemoPlateauStage();
     var int = mod && mod.__internals;
     if (!int) return;
     if (int.WB_NATIVE_SIDEBAR && typeof int.WB_NATIVE_SIDEBAR.open === "function") {
@@ -1948,8 +2046,183 @@
     if (panelId === "prototype-preview") patchPreviewFrameIfFileProtocol();
   }
 
+  var plateauState = {
+    active: false,
+    mode: "first-run", // first-run | card | veteran
+    cardKind: "",      // memory | mobile | undo
+    savedMemories: [],
+    waitingForChoice: false
+  };
+
+  function hideDemoPlateauStage() {
+    plateauState.active = false;
+    var stage = document.getElementById("demo-plateau-stage");
+    var pane = document.getElementById("demo-rightbar-pane-mount");
+    if (stage) stage.classList.remove("open", "centered");
+    if (pane && demoHost.sidebarRight.active()) pane.style.display = "flex";
+    var btnFirst = document.getElementById("btn-first-run-demo");
+    if (btnFirst) btnFirst.setAttribute("data-active", "false");
+  }
+
+  function renderDemoPlateauStage() {
+    var stage = document.getElementById("demo-plateau-stage");
+    var guide = document.getElementById("demo-rightbar-guide");
+    var pane = document.getElementById("demo-rightbar-pane-mount");
+    var btnFirst = document.getElementById("btn-first-run-demo");
+    if (!stage) return;
+    plateauState.active = true;
+    demoHost.sidebarRight.setExpanded(true);
+    if (guide) guide.style.display = "none";
+    if (pane) pane.style.display = "none";
+    stage.classList.add("open");
+    if (btnFirst) btnFirst.setAttribute("data-active", "true");
+
+    if (plateauState.mode === "first-run") {
+      stage.classList.add("centered");
+      stage.innerHTML =
+        '<div class="demo-plateau-card">' +
+          '<div class="demo-plateau-head"><span class="demo-dot-green"></span><h3 class="demo-plateau-title">外骨骼已就绪</h3></div>' +
+          '<p class="demo-plateau-desc">平时不用管这里，照常在左边聊天就行。需要记习惯、连手机、撤改动或做循环流程时，这里会自动亮出对应的卡片。</p>' +
+          '<button type="button" class="demo-plateau-cta" id="demo-btn-try-once">让左边的 AI 带我试一次</button>' +
+          '<button type="button" class="demo-plateau-subbtn" id="demo-btn-open-deck">熟手可随时点「功能面板」按需自选</button>' +
+        '</div>';
+      return;
+    }
+
+    if (plateauState.mode === "veteran") {
+      stage.classList.add("centered");
+      var cnt = plateauState.savedMemories.length || 1;
+      stage.innerHTML =
+        '<div class="demo-plateau-card">' +
+          '<div class="demo-plateau-head"><span class="demo-dot-green"></span><span style="font-size:13px;color:var(--dsw-alias-label-secondary)">外骨骼安静待命中 · 有进度、待拍板或改动时会自动亮出</span></div>' +
+          '<div class="demo-veteran-pills">' +
+            '<button type="button" class="demo-veteran-pill" data-demo-card="memory">打开我的记忆（' + cnt + ' 条）</button>' +
+            '<button type="button" class="demo-veteran-pill" data-demo-card="mobile">连接手机</button>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    stage.classList.remove("centered");
+    if (plateauState.cardKind === "mobile") {
+      stage.innerHTML =
+        '<div class="demo-live-card">' +
+          '<div class="demo-live-head"><span class="demo-live-title">连接手机</span><button type="button" class="demo-btn" data-demo-dismiss-card="1">收起</button></div>' +
+          '<div class="demo-live-highlight">' +
+            '<div class="demo-live-kicker">刚刚生成 · 一码全包直连</div>' +
+            '<div class="demo-live-item-title" style="font-family:ui-monospace,Consolas,monospace;font-size:18px;letter-spacing:.16em">482 916</div>' +
+            '<div class="demo-live-item-desc">在手机打开 ShellMind 粘贴配对链接，或输入上方 6 位连接码，一次配齐局域网、热点与加密远程通道。</div>' +
+          '</div>' +
+          '<div class="demo-live-foot">' +
+            '<span class="demo-live-pill">已就绪 · 仅显示电脑可用操作</span>' +
+            '<button type="button" class="demo-btn demo-btn-primary" data-demo-open-panel="remote-commander">打开手机联动</button>' +
+          '</div>' +
+        '</div>';
+    } else if (plateauState.cardKind === "undo") {
+      stage.innerHTML =
+        '<div class="demo-live-card">' +
+          '<div class="demo-live-head"><span class="demo-live-title">撤销修改</span><button type="button" class="demo-btn" data-demo-dismiss-card="1">收起</button></div>' +
+          '<div class="demo-live-highlight">' +
+            '<div class="demo-live-kicker">已开启自动备份 · 改乱随时撤回</div>' +
+            '<div class="demo-live-item-title">当前工作区已建立初始备份快照</div>' +
+            '<div class="demo-live-item-desc">后续每次改动文件前都会自动留存快照，不满意点一下即可无损恢复，不用记任何 Git 命令。</div>' +
+          '</div>' +
+          '<div class="demo-live-foot">' +
+            '<span class="demo-live-pill">备份保护中</span>' +
+            '<button type="button" class="demo-btn demo-btn-primary" data-demo-open-panel="prototype-preview">打开预览验收台</button>' +
+          '</div>' +
+        '</div>';
+    } else {
+      var latest = plateauState.savedMemories[0] || {
+        title: "汇报与方案写作习惯",
+        summary: "每次汇报直奔结论与下一步行动，少用修饰套话；重要文件改动前先留备份。"
+      };
+      stage.innerHTML =
+        '<div class="demo-live-card">' +
+          '<div class="demo-live-head"><span class="demo-live-title">我的记忆</span><button type="button" class="demo-btn" data-demo-dismiss-card="1">收起</button></div>' +
+          '<div class="demo-live-highlight">' +
+            '<div class="demo-live-kicker">刚刚记住 · 个人习惯</div>' +
+            '<div class="demo-live-item-title">' + latest.title + '</div>' +
+            '<div class="demo-live-item-desc">' + latest.summary + '</div>' +
+          '</div>' +
+          '<div class="demo-live-foot">' +
+            '<span class="demo-live-pill">共 ' + (plateauState.savedMemories.length || 1) + ' 条 · 跨软件同步</span>' +
+            '<button type="button" class="demo-btn demo-btn-primary" data-demo-open-panel="knowledge-vault">打开记忆柜</button>' +
+          '</div>' +
+        '</div>';
+    }
+  }
+
+  function triggerDemoFirstRunPrompt() {
+    var triggerText = "我刚装好外骨骼，先不用讲功能列表，直接问我平时最常用 AI 干什么，然后顺手替我办成第一件小事，并在右侧面板亮出对应的第一张卡片给我看。";
+    appendChatBubble("user", "", triggerText);
+    plateauState.waitingForChoice = true;
+    setTimeout(function () {
+      appendChatBubble(
+        "ai",
+        "桌面 AI · 首次破冰",
+        "没问题，先不聊功能清单。你平时最常让 AI 帮你做什么？直接点下面最贴近你的一句，或者在下方随便说一句，我当场替你办成第一件小事并在右边亮出卡片：" +
+        '<div class="demo-chat-choices">' +
+          '<button type="button" class="demo-choice-chip" data-demo-scene="memory">记住我写方案和汇报的习惯</button>' +
+          '<button type="button" class="demo-choice-chip" data-demo-scene="mobile">连上手机方便出门看进度</button>' +
+          '<button type="button" class="demo-choice-chip" data-demo-scene="undo">改文件前帮我自动留备份</button>' +
+        '</div>'
+      );
+    }, 260);
+  }
+
+  function runDemoSceneAssemble(kind, customText) {
+    plateauState.waitingForChoice = false;
+    if (kind === "mobile") {
+      if (!customText) appendChatBubble("user", "", "我经常离开电脑，想连上手机随时看进度和拍板");
+      setTimeout(function () {
+        if (!plateauState.savedMemories.length) {
+          plateauState.savedMemories.push({
+            title: "手机远程协作偏好",
+            summary: "出门在外优先通过手机查看进度与拍板确认。"
+          });
+        }
+        plateauState.mode = "card";
+        plateauState.cardKind = "mobile";
+        renderDemoPlateauStage();
+        appendChatBubble("ai", "桌面 AI · 已点亮右侧第一张卡片",
+          "已经替你准备好 6 位直连码并在右侧亮出了「连接手机」卡片。平时你照常在这里聊天就行，需要收起卡片时点右上角「收起」即可安静待命。");
+      }, 300);
+      return;
+    }
+    if (kind === "undo") {
+      if (!customText) appendChatBubble("user", "", "平时老怕 AI 改乱我的文件，想先配好自动备份");
+      setTimeout(function () {
+        if (!plateauState.savedMemories.length) {
+          plateauState.savedMemories.push({
+            title: "文件安全备份习惯",
+            summary: "修改正式文件前先留快照备份，确保随时可一键撤回。"
+          });
+        }
+        plateauState.mode = "card";
+        plateauState.cardKind = "undo";
+        renderDemoPlateauStage();
+        appendChatBubble("ai", "桌面 AI · 已点亮右侧第一张卡片",
+          "已经帮你开启了本地自动备份并在右侧亮出「撤销修改」卡片。以后改完不满意随时点一下即可恢复，平时继续照常聊天就行。");
+      }, 300);
+      return;
+    }
+    var memTitle = customText ? "我的长期协作习惯" : "汇报与方案写作习惯";
+    var memSummary = customText || "每次汇报直奔结论与下一步行动，少用修饰套话；换不同 AI 软件时共用这份习惯。";
+    if (!customText) appendChatBubble("user", "", "平时常写方案和汇报，希望直奔结论、少说套话，换 AI 也不用重讲");
+    setTimeout(function () {
+      plateauState.savedMemories.unshift({ title: memTitle, summary: memSummary });
+      plateauState.mode = "card";
+      plateauState.cardKind = "memory";
+      renderDemoPlateauStage();
+      appendChatBubble("ai", "桌面 AI · 已点亮右侧第一张卡片",
+        "已经替你把这条习惯记进本地纯文本记忆，并在右侧亮出了「我的记忆」卡片。以后你照常在这里聊天就行，不用管右边；想切到熟手静默态，点卡片右上角「收起」试试。");
+    }, 300);
+  }
+
   function wireControls(mod) {
     var int = mod.__internals;
+    var btnFirstRun = document.getElementById("btn-first-run-demo");
     var btnAutoReveal = document.getElementById("btn-auto-reveal-demo");
     var btnPreview = document.getElementById("btn-view-preview");
     var btnVault = document.getElementById("btn-view-vault");
@@ -2004,9 +2277,62 @@
 
     if (btnGuide) {
       btnGuide.addEventListener("click", function () {
+        hideDemoPlateauStage();
         demoHost.sidebarRight.showGuide();
       });
     }
+    if (btnFirstRun) {
+      btnFirstRun.addEventListener("click", function () {
+        clearDemoTimers();
+        plateauState.mode = "first-run";
+        plateauState.cardKind = "";
+        plateauState.savedMemories = [];
+        plateauState.waitingForChoice = false;
+        var cBox = document.getElementById("chat-box");
+        if (cBox) {
+          cBox.innerHTML =
+            '<div class="msg-ai">' +
+              '<div class="msg-ai-head">桌面 AI 对话区 · 外骨骼已就绪</div>' +
+              '已回到初始留白态。点击右侧的 <b>「让左边的 AI 带我试一次」</b>，体验零说明书的现场变卡片流程。' +
+            '</div>';
+        }
+        renderDemoPlateauStage();
+      });
+    }
+    document.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest("#demo-btn-try-once")) {
+        triggerDemoFirstRunPrompt();
+        return;
+      }
+      if (t.closest("#demo-btn-open-deck")) {
+        hideDemoPlateauStage();
+        demoHost.sidebarRight.showGuide();
+        return;
+      }
+      var sceneBtn = t.closest("[data-demo-scene]");
+      if (sceneBtn) {
+        runDemoSceneAssemble(sceneBtn.getAttribute("data-demo-scene") || "memory", "");
+        return;
+      }
+      if (t.closest("[data-demo-dismiss-card]")) {
+        plateauState.mode = "veteran";
+        renderDemoPlateauStage();
+        return;
+      }
+      var cardBtn = t.closest("[data-demo-card]");
+      if (cardBtn) {
+        plateauState.mode = "card";
+        plateauState.cardKind = cardBtn.getAttribute("data-demo-card") || "memory";
+        renderDemoPlateauStage();
+        return;
+      }
+      var openPanelBtn = t.closest("[data-demo-open-panel]");
+      if (openPanelBtn) {
+        openInNativeSidebar(mod, openPanelBtn.getAttribute("data-demo-open-panel") || "knowledge-vault");
+      }
+    });
     if (btnCollapseRb) {
       btnCollapseRb.addEventListener("click", function () {
         demoHost.sidebarRight.toggleExpanded();
@@ -2057,6 +2383,7 @@
 
     if (btnAutoReveal) {
       btnAutoReveal.addEventListener("click", function () {
+        hideDemoPlateauStage();
         clearDemoTimers();
         var sid = demoHost.getSessionId();
 
@@ -2107,7 +2434,7 @@
             ]
           };
           appendChatBubble("ai", "交互演练 · 第 2 步（有成品自动展开）",
-            "新网页预览 <b>" + newPreview.label + "</b> 已生成，右侧边栏已自动展开呈现成品。你可以点右上角 <b>⇥</b> 收起侧栏（看过的版本不会反复弹出；有新提示时输入框上方右侧也可点 <b>✕</b> 一键关闭）。");
+            "新网页预览 <b>" + newPreview.label + "</b> 已生成，右侧边栏已自动展开呈现成品。你可以点右上角 <b>⇥</b> 收起侧栏（看过的版本不会反复弹出；有新提示时输入框上方右侧也可一键关闭）。");
           /* Trigger genuine client/index.js state refresh -> evaluateAutoReveal rising edge */
           int.loadState();
         }, 620));
@@ -2147,7 +2474,7 @@
           paused: "已切换为「已暂停」：已暂停全部桌面自动操作，放心自己使用电脑。",
           unattended: "已切换为「离桌值守」：你离开电脑后，AI 会连续自动推进桌面操作任务。"
         };
-        appendChatBubble("ai", "🖥️ 桌面自动操作三态切换", tipMap[nextMode]);
+        appendChatBubble("ai", "桌面自动操作三态切换", tipMap[nextMode]);
       });
     }
     if (btnOffpeak) {
@@ -2185,7 +2512,7 @@
         if (!el || !navigator.clipboard) return;
         navigator.clipboard.writeText(el.textContent || "").then(function () {
           var prev = btn.textContent;
-          btn.textContent = "已复制 ✓";
+          btn.textContent = "已复制";
           setTimeout(function () { btn.textContent = prev; }, 1400);
         });
       });
@@ -2198,6 +2525,11 @@
       if (!text) return;
       input.value = "";
       appendChatBubble("user", "", text);
+      if (plateauState.waitingForChoice) {
+        var sceneKind = /手机|配对|远程|ShellMind/i.test(text) ? "mobile" : (/撤销|备份|Git/i.test(text) ? "undo" : "memory");
+        runDemoSceneAssemble(sceneKind, text);
+        return;
+      }
       if (/记忆|过时|偏好|资料|知识库|样板|资产卡/.test(text)) {
         appendChatBubble("ai", "日常使用指南 · 本地记忆与资料库",
           "已在右侧边栏为你打开「我的资料库」。v0.7.0 支持多款桌面 AI 共用同一份本地纯文本记忆，毫秒级精确搜索且不用下载大模型权重；可随时开启「屏蔽旧思路」、点「整理最近记录」提炼要点，或配置同步盘/私有 Git 一键备份。");
@@ -2265,13 +2597,18 @@
     demoHost.renderInputDock();
     window.__DEMO_MOD__ = mod;
 
-    /* Default landing: clean side-by-side split with native right sidebar showing preview + first-run welcome card */
+    /* Default landing: clean Great Plateau first-run empty state (screenshot mode opens preview directly) */
     setTimeout(function () {
       wireControls(mod);
-      if (window.innerWidth > 960) {
+      if (isShot) {
         openInNativeSidebar(mod, "prototype-preview");
       } else {
-        demoHost.sidebarRight.setExpanded(false);
+        openInNativeSidebar(mod, "prototype-preview");
+        if (window.innerWidth > 960) {
+          renderDemoPlateauStage();
+        } else {
+          demoHost.sidebarRight.setExpanded(false);
+        }
       }
       if (mod.__internals && typeof mod.__internals.loadState === "function") {
         mod.__internals.loadState();
