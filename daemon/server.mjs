@@ -25,6 +25,8 @@ import {
 import { createWebServerHandlers } from "../loader/web-handlers.js";
 import { createWorkspacePool } from "../loader/workspace-pool.js";
 import { createExocortex } from "../cortex/store.mjs";
+import { mountAiDiscoveryRoutes } from "./ai-discovery-routes.mjs";
+import { mountBuiltinKitsRoutes } from "./builtin-kits-routes.mjs";
 import {
   isShellCallable,
   mountBorrowRoutes,
@@ -34,8 +36,10 @@ import {
 import { mountCortexRoutes } from "./cortex-routes.mjs";
 import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
 import { mountMobileHostRoutes } from "./mobile-host-routes.mjs";
+import { renderCornerDecisionHtml, renderPeekHtml } from "./peek-ui.mjs";
 import { mountRemoteTunnelRoutes } from "./remote-tunnel.mjs";
 import { mountSafetyAndAssistRoutes } from "./safety-and-assist-routes.mjs";
+import { ALREADY_RUNNING_CODE, acquireSingleInstanceGate } from "./single-instance-gate.mjs";
 import { renderStandaloneHtml } from "./standalone-ui.mjs";
 import { mountSurfaceRoutes } from "./surface-routes.mjs";
 import { mountVitalsRoutes } from "./vitals-routes.mjs";
@@ -594,7 +598,14 @@ export function buildAdapterSpec(meta = {}) {
     endpoints: {
       health: "GET /health",
       ui: "GET /",
+      peek: "GET /peek",
+      cornerDecision: "GET /corner-decision",
       vendor: "GET /vendor/:file",
+      desktopDiscoverAis: "GET /api/exoskeleton/desktop/discover-ais",
+      desktopConnectAi: "POST /api/exoskeleton/desktop/connect-ai",
+      desktopDisconnectAi: "POST /api/exoskeleton/desktop/disconnect-ai",
+      desktopDirectBrain: "GET|POST /api/exoskeleton/desktop/direct-brain",
+      desktopDirectChat: "POST /api/exoskeleton/desktop/direct-chat",
       state: `GET ${API_PREFIX}/state`,
       events: `GET ${API_PREFIX}/events`,
       parts: `GET ${API_PREFIX}/parts`,
@@ -712,6 +723,21 @@ export async function startExoskeletonDaemon(options = {}) {
       : 0;
 
   const { isIsolated, exoHome, runtimeFilePath, workbenchHome } = resolveDaemonIsolation(options, process.env);
+  const version = readPackageVersion();
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  let gateInfo = { ok: false, starting: true, pid: process.pid, version, startedAt, runtimeFilePath };
+  const instanceGate = await acquireSingleInstanceGate({
+    exoHome,
+    getInfo: () => gateInfo,
+  });
+  let gateReleased = false;
+  const releaseGateSafe = async () => {
+    if (gateReleased) return;
+    gateReleased = true;
+    await instanceGate.release().catch(() => {});
+  };
+  try {
   const configPath = join(workbenchHome, "config.json");
   const remoteTokenReader = createRemoteTokenReader(workbenchHome);
 
@@ -758,10 +784,6 @@ export async function startExoskeletonDaemon(options = {}) {
       userCfg.workspaceDir ||
       process.cwd(),
   );
-
-  const version = readPackageVersion();
-  const startedAtMs = Date.now();
-  const startedAt = new Date(startedAtMs).toISOString();
 
   const webServer = createHttpWebServerAdapter();
   const daemonEventListeners = new Set();
@@ -1064,6 +1086,36 @@ export async function startExoskeletonDaemon(options = {}) {
   };
   daemonDisposers.push(webServer.register({ kind: "exact", path: "/", auth: "anonymous", handler: renderUiHandler }));
   daemonDisposers.push(webServer.register({ kind: "exact", path: "/index.html", auth: "anonymous", handler: renderUiHandler }));
+  daemonDisposers.push(webServer.register({
+    kind: "exact",
+    path: "/peek",
+    auth: "anonymous",
+    handler: (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+        return;
+      }
+      sendHtml(res, 200, renderPeekHtml({ version, apiPrefix: API_PREFIX }));
+    },
+  }));
+  daemonDisposers.push(webServer.register({
+    kind: "exact",
+    path: "/corner-decision",
+    auth: "anonymous",
+    handler: (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+        return;
+      }
+      sendHtml(res, 200, renderCornerDecisionHtml({ version, apiPrefix: API_PREFIX }));
+    },
+  }));
 
   daemonDisposers.push(
     webServer.register({
@@ -1300,6 +1352,20 @@ export async function startExoskeletonDaemon(options = {}) {
       },
     }),
   );
+
+  const aiDiscovery = mountAiDiscoveryRoutes(webServer, {
+    exoHome,
+    pkgRoot: PKG_ROOT,
+    ...(options.aiDiscoveryOpts && typeof options.aiDiscoveryOpts === "object" ? options.aiDiscoveryOpts : {}),
+    ...(typeof options.fetchFn === "function" ? { fetchFn: options.fetchFn } : {}),
+    checkAccess: checkLocalDaemonAccess,
+    getConnectedShells: () => snapshotShells().connectedShells,
+    cortex,
+    surface,
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => aiDiscovery.dispose());
   daemonDisposers.push(
     webServer.register({
       kind: "exact",
@@ -1695,6 +1761,15 @@ export async function startExoskeletonDaemon(options = {}) {
     }),
   );
 
+  const builtinKits = mountBuiltinKitsRoutes(webServer, {
+    pkgRoot: PKG_ROOT,
+    checkAccess: checkLocalDaemonAccess,
+    invokeOrganCall,
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => builtinKits.dispose());
+
   const mcpHttp = mountMcpHttpRoutes(webServer, {
     checkAccess: checkLocalDaemonAccess,
     cortex,
@@ -1735,6 +1810,19 @@ export async function startExoskeletonDaemon(options = {}) {
   origin = webServer.getOrigin();
   apiBase = `${origin}${API_PREFIX}`;
   uiUrl = `${origin}/`;
+  gateInfo = {
+    ok: true,
+    starting: false,
+    pid: process.pid,
+    version,
+    host: actualHost,
+    port: actualPort,
+    origin,
+    apiBase,
+    uiUrl,
+    startedAt,
+    runtimeFilePath,
+  };
 
   syncRuntimeFiles();
 
@@ -1793,6 +1881,7 @@ export async function startExoskeletonDaemon(options = {}) {
       });
       await pool.stopAll().catch(() => {});
       try { cortex.close(); } catch { /* ignore */ }
+      await releaseGateSafe();
     })();
     return closePromise;
   }
@@ -1824,6 +1913,10 @@ export async function startExoskeletonDaemon(options = {}) {
     getCapabilities: getCapabilitiesPayload,
     close,
   };
+  } catch (bootErr) {
+    await releaseGateSafe();
+    throw bootErr;
+  }
 }
 
 function parseCliArgs(argv) {
@@ -1905,6 +1998,12 @@ if (isDirectCliRun()) {
       );
     })
     .catch((err) => {
+      if (err && typeof err === "object" && err.code === ALREADY_RUNNING_CODE) {
+        const holder = err.existingInstance;
+        const detail = holder?.origin ? `${holder.origin} (pid=${holder.pid || "?"})` : (holder?.pid ? `pid=${holder.pid}` : "active holder");
+        console.log(`[exoskeleton-daemon] single-instance gate held by ${detail}; exiting cleanly.`);
+        process.exit(0);
+      }
       console.error("[exoskeleton-daemon] failed to start:", err instanceof Error ? err.stack || err.message : String(err));
       process.exit(1);
     });

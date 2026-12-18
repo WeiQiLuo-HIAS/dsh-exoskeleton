@@ -514,7 +514,8 @@
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-toggle-cua" title="点击切换桌面自动操作三态：礼貌让路 / 已暂停 / 离桌值守">桌面让路: 礼貌</button>
       <button type="button" class="demo-btn hide-in-shot hide-compact" id="btn-toggle-offpeak">谷价: 开闸</button>
       <button type="button" class="demo-btn hide-in-shot hide-mobile" id="btn-open-remote">手机联动</button>
-      <button type="button" class="demo-btn demo-btn-primary hide-in-shot" id="btn-open-about">关于与安装</button>
+      <a class="demo-btn demo-btn-primary hide-in-shot" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest" target="_blank" rel="noopener" title="下载免环境 Windows 双击安装包（自带离线论文去 AI 味教具）">下载 Windows 安装包</a>
+      <button type="button" class="demo-btn hide-in-shot" id="btn-open-about">关于与安装</button>
       <a class="demo-btn hide-in-shot hide-compact" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">GitHub</a>
       <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-theme" title="切换亮色 / 暗色主题" aria-label="切换亮色或暗色主题">明暗</button>
       <button type="button" class="demo-btn demo-icon-btn hide-in-shot" id="btn-toggle-rightbar" data-active="true" title="展开 / 收起右侧边栏" aria-label="展开或收起右侧边栏">侧栏</button>
@@ -529,7 +530,7 @@
         <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
         <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
         <div class="side-note">
-          当前演示纯静态运行，还原了「初始留白 → 一键让 AI 带我试一次 → 现场长出第一张真卡片」的完整体验。v0.7.0 为宿主中立独立本地服务，支持共享记忆、循环工作流、一键急停与手机加密直连。
+          当前演示纯静态运行，还原了「初始留白 → 一键让 AI 带我试一次 → 现场长出第一张真卡片」的完整体验。v0.7.0 提供免环境 Windows 双击安装包（自带离线论文去 AI 味教具、贴边悬浮小窗与右下角确认弹窗），也支持任意桌面 AI 共用记忆与手机加密直连。
         </div>
         <div class="side-tip">
           直接点右侧「让左边的 AI 带我试一次」体验首次破冰，或点顶栏「多类型预览」「我的资料库」「手机联动」体验完整工作台。
@@ -553,7 +554,7 @@
         </div>
       </div>
       <div class="composer-shell">
-        <div class="mobile-bar">在线界面预览 · 需安装到电脑端 DeepSeek Harness (DSH) 后运行</div>
+        <div class="mobile-bar">在线界面预览 · 可下载 Windows 双击安装包直接使用，也可接入任意桌面 AI</div>
         <div id="demo-input-dock-slot" data-slot="conversation.input.dock"></div>
         <div class="composer-wrap">
           <div class="composer-box">
@@ -596,13 +597,13 @@
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>外骨骼（dsh-exoskeleton）</b>是免费的开源本机 AI 协作服务（MIT 协议），不绑死任何一家 AI 软件。它自带清爽独立的桌面网页控制台，也提供 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a>、Antigravity 原生插件以及标准工具接口，让电脑上多款 AI 软件和手机共用同一份记忆、工具与流程。
+      <b>外骨骼（dsh-exoskeleton）</b>是免费的开源本机 AI 协作桌面软件与独立服务（MIT 协议），不绑死任何一家 AI 软件。支持直接双击安装 Windows 桌面版（内置完整运行环境、侧边悬浮小标签、右下角确认弹窗与离线论文去 AI 味儿教具，不用装 Node.js 也不用翻墙），同时也兼容 Antigravity、<a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a>、Cursor、Claude Code 等多款 AI 软件共用同一份记忆、工具与流程。
     </p>
     <div class="highlight-grid">
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.7.0 · 留白与破冰</span>
-        <div class="highlight-title">初始留白，由 AI 亲手点亮第一张卡片</div>
-        <div class="highlight-desc">侧栏默认干净留白不堆灰按钮；点「让左边的 AI 带我试一次」，由当前 AI 替你办成第一件小事并在右边长出真卡片，平时安静待命。</div>
+        <span class="highlight-kicker">v0.7.0 · 桌面本体与离线教具</span>
+        <div class="highlight-title">双击安装即用，断网也能看教具测文稿</div>
+        <div class="highlight-desc">自带无边框主窗、屏幕侧边小标签与角落确认小弹窗，首次打开自动认出本机已装 AI 一键接通；内置完整 5 篇论文去 AI 味指南、离线测稿脚本与音场调节模板。</div>
       </div>
       <div class="highlight-card">
         <span class="highlight-kicker">v0.7.0 · 共享记忆与备份</span>
@@ -624,13 +625,17 @@
       <b>在本页面可以直接点着玩</b>
       点击右侧「让左边的 AI 带我试一次」体验初始留白到现场长出真卡片的完整闭环；也可以点击顶栏「多类型预览」「我的资料库」「协作关系图」「桌面让路」「谷价」「手机联动」体验完整工作台。
     </div>
+    <div class="qa-item">
+      <b>方式 1 · 最省事：直接下载 Windows 双击安装包（免环境，自带离线论文去 AI 味教具）</b>
+      前往 <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest" target="_blank" rel="noopener"><b>GitHub Releases 下载页</b></a> 下载 <code>Exoskeleton-Setup-0.7.0.exe</code>（或免安装绿色便携 <code>.zip</code>），双击 10 秒装好即可用，不用自己装 Node.js，没梯子断网也能直接在软件里打开完整去 AI 味儿教程和离线测稿。
+    </div>
     <div class="copy-row">
-      <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑上任意 AI</b>
+      <b>方式 2 · 已有桌面 AI 软件：复制这句话发给它自动装好</b>
       <button type="button" class="demo-btn" data-copy-target="prompt-copy">复制这句话</button>
     </div>
     <div class="code-box" id="prompt-copy">读一下 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 里的 AGENTS.md，帮我在本机装好外骨骼并接通我当前正在用的这个 AI 软件，跑完自检后用大白话告诉我怎么开始用。</div>
     <div class="copy-row">
-      <b>方式 2 · DSH 图形界面一键粘贴地址安装</b>
+      <b>方式 3 · DSH 图形界面一键粘贴地址安装</b>
       <button type="button" class="demo-btn" data-copy-target="cli-copy">复制仓库地址</button>
     </div>
     <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton</div>
@@ -643,7 +648,8 @@
       外骨骼核心装在电脑上，手机端安装开源安卓伴侣 <b>ShellMind</b> 即可配对直连电脑，出门也能通过加密通道远程查看进度和下指令。
     </div>
     <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">dsh-exoskeleton ↗</a>
+      <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest" target="_blank" rel="noopener">下载 Windows 安装包 ↗</a>
+      <a class="demo-btn" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">dsh-exoskeleton ↗</a>
       <a class="demo-btn" href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener">ShellMind ↗</a>
       <a class="demo-btn" href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">下载 DSH ↗</a>
     </p>

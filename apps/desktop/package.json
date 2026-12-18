@@ -1,0 +1,76 @@
+{
+  "name": "exoskeleton-desktop",
+  "version": "0.7.0",
+  "description": "外骨骼桌面本体软件（原生外壳、侧边小标签、探头浮窗、角落确认与系统托盘）",
+  "type": "module",
+  "private": true,
+  "main": "src/main.mjs",
+  "author": "WeiQiLuo-HIAS",
+  "license": "MIT",
+  "scripts": {
+    "stage": "node scripts/stage-core.mjs",
+    "start": "electron .",
+    "pack:dir": "node scripts/stage-core.mjs && electron-builder --win --dir",
+    "pack:win": "node scripts/stage-core.mjs && electron-builder --win nsis zip",
+    "test": "node test/desktop-smoke.mjs"
+  },
+  "build": {
+    "appId": "io.github.exoskeleton.desktop",
+    "productName": "外骨骼",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".staged/core",
+        "to": "core"
+      },
+      {
+        "from": ".staged/runtime",
+        "to": "runtime"
+      },
+      {
+        "from": "build/icons",
+        "to": "icons"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "Exoskeleton-Portable-${version}-win-${arch}.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "外骨骼",
+      "language": "2052",
+      "artifactName": "Exoskeleton-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

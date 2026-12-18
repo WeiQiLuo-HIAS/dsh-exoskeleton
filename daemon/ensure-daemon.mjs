@@ -21,11 +21,12 @@ import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { querySingleInstanceGate } from "./single-instance-gate.mjs";
 
-const DEFAULT_HEALTH_TIMEOUT_MS = 350;
-const DEFAULT_START_TIMEOUT_MS = 4000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 1500;
+const DEFAULT_START_TIMEOUT_MS = 10000;
 const DEFAULT_POLL_INTERVAL_MS = 120;
-const DEFAULT_STALE_LOCK_MS = 5000;
+const DEFAULT_STALE_LOCK_MS = 12000;
 const DEFAULT_SERVER_SCRIPT = fileURLToPath(new URL("./server.mjs", import.meta.url));
 
 function sleep(ms) {
@@ -321,6 +322,19 @@ function buildServerSpawnArgs(options, runtimeFilePath) {
 }
 
 async function checkLiveDaemon(options, healthTimeoutMs) {
+  const runtimeFilePath = resolveRuntimeFilePath(options);
+  const exoHome = dirname(runtimeFilePath);
+  // 1. OS kernel pipe check first (zero DNS, zero stale file race)
+  const gateInfo = await querySingleInstanceGate(exoHome, Math.min(600, Math.max(250, healthTimeoutMs)));
+  if (gateInfo && gateInfo.ok === true && gateInfo.origin) {
+    const health = await probeDaemonHealth(gateInfo.origin, healthTimeoutMs);
+    if (health && health.ok === true) {
+      return { ...gateInfo, ...health, runtimeFilePath };
+    }
+    if (gateInfo.pid && isPidAlive(gateInfo.pid)) {
+      return { ...gateInfo, ok: true, runtimeFilePath };
+    }
+  }
   const info = readRuntimeInfo(options);
   if (!info?.origin) return null;
   const health = await probeDaemonHealth(info.origin, healthTimeoutMs);
@@ -330,6 +344,32 @@ async function checkLiveDaemon(options, healthTimeoutMs) {
     ...health,
     runtimeFilePath: info.runtimeFilePath,
   };
+}
+
+async function isActiveHolderPresent(options, healthTimeoutMs) {
+  const runtimeFilePath = resolveRuntimeFilePath(options);
+  const exoHome = dirname(runtimeFilePath);
+  const gateInfo = await querySingleInstanceGate(exoHome, 450);
+  if (gateInfo) {
+    if (gateInfo.ok === true && gateInfo.origin) return { alive: true, starting: false, info: { ...gateInfo, runtimeFilePath } };
+    if (gateInfo.starting === true || (gateInfo.pid && isPidAlive(gateInfo.pid))) return { alive: true, starting: true, info: gateInfo };
+  }
+  const disk = readRuntimeInfo(options);
+  if (disk?.pid && isPidAlive(disk.pid)) {
+    const slowHealth = await probeDaemonHealth(disk.origin, Math.max(healthTimeoutMs, 2000));
+    if (slowHealth && slowHealth.ok === true) {
+      return { alive: true, starting: false, info: { ...disk, ...slowHealth, runtimeFilePath: disk.runtimeFilePath } };
+    }
+    return { alive: true, starting: true, info: disk };
+  }
+  return { alive: false, starting: false, info: null };
+}
+
+function terminateOrphanSpawn(child) {
+  if (!child || !child.pid) return;
+  try {
+    if (isPidAlive(child.pid)) process.kill(child.pid, "SIGTERM");
+  } catch { /* ignore */ }
 }
 
 /**
@@ -363,44 +403,69 @@ export async function ensureExoskeletonDaemon(options = {}) {
       ? resolve(options.serverScript.trim())
       : DEFAULT_SERVER_SCRIPT;
 
-  // 1. Fast path: reuse an already-healthy daemon.
+  // 1. Fast path: reuse an already-healthy daemon (via OS gate or runtime.json).
   const existing = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
   if (existing) {
     return { ...existing, reused: true };
   }
 
-  // 2. Coordinate startup via atomic lockfile to prevent duplicate concurrent spawns.
+  // 2. Coordinate startup via OS gate + atomic lockfile to physically prevent duplicate spawns.
   const deadline = Date.now() + startTimeoutMs;
 
   while (Date.now() < deadline) {
+    const holder = await isActiveHolderPresent({ runtimeFilePath }, healthTimeoutMs);
+    if (holder.alive) {
+      if (!holder.starting && holder.info?.origin) {
+        return { ...holder.info, reused: true };
+      }
+      await sleep(pollIntervalMs);
+      continue;
+    }
+
     const lock = tryAcquireLock(lockFilePath, staleLockMs);
 
     if (lock.acquired) {
+      let spawnedChild = null;
+      let succeeded = false;
       try {
-        // Double-check after acquiring the lock in case another process just finished booting.
+        // Double-check after acquiring the lock in case another process just acquired the OS gate.
         const raced = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
         if (raced) {
+          succeeded = true;
           return { ...raced, reused: true };
+        }
+        const holderAfterLock = await isActiveHolderPresent({ runtimeFilePath }, healthTimeoutMs);
+        if (holderAfterLock.alive) {
+          if (!holderAfterLock.starting && holderAfterLock.info?.origin) {
+            succeeded = true;
+            return { ...holderAfterLock.info, reused: true };
+          }
+          await sleep(pollIntervalMs);
+          continue;
         }
 
         const spawnArgs = [serverScript, ...buildServerSpawnArgs(options, runtimeFilePath)];
-        const child = spawn(process.execPath, spawnArgs, {
+        spawnedChild = spawn(process.execPath, spawnArgs, {
           detached: true,
           stdio: "ignore",
           windowsHide: true,
           env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         });
-        child.unref();
+        spawnedChild.unref();
 
         while (Date.now() < deadline) {
           await sleep(pollIntervalMs);
           const ready = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
           if (ready) {
-            return { ...ready, reused: false };
+            succeeded = true;
+            return { ...ready, reused: ready.pid !== spawnedChild.pid };
           }
         }
         throw new Error(`Timed out after ${startTimeoutMs}ms waiting for Exoskeleton daemon to become healthy`);
       } finally {
+        if (!succeeded && spawnedChild) {
+          terminateOrphanSpawn(spawnedChild);
+        }
         releaseLock(lockFilePath, lock.token);
       }
     }

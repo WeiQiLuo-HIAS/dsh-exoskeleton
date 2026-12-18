@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   computeDaemonIsolation,
@@ -10,8 +12,11 @@ import {
   readRuntimeInfo,
 } from "./ensure-daemon.mjs";
 import { resolveDaemonIsolation, startExoskeletonDaemon } from "./server.mjs";
+import { ALREADY_RUNNING_CODE, querySingleInstanceGate } from "./single-instance-gate.mjs";
 import { resolveWorkbenchHome } from "../loader/host-config.js";
 import { homedir } from "node:os";
+
+const SERVER_SCRIPT = fileURLToPath(new URL("./server.mjs", import.meta.url));
 
 const tempDirs: string[] = [];
 const liveDaemons: Array<{ close: () => Promise<void> }> = [];
@@ -610,4 +615,97 @@ describe("Exoskeleton Core Daemon (standalone)", () => {
       await new Promise<void>((resolveClose) => mockDsh.close(() => resolveClose()));
     }
   });
+
+  it("OS-kernel single-instance gate physically blocks duplicate starts and survives 20-way concurrent spawn storm with exactly 1 survivor", async () => {
+    // Part A: in-process duplicate start for same homeDir is immediately rejected by OS gate
+    const dupRoot = makeTempDir("exo-gate-dup-");
+    const dupHome = join(dupRoot, "exo-home");
+    const dupWs = join(dupRoot, "workspace");
+    mkdirSync(dupWs, { recursive: true });
+    const first = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: dupHome,
+      workspaceDir: dupWs,
+      runtimeFilePath: join(dupHome, "runtime.json"),
+    });
+    liveDaemons.push(first);
+
+    let caughtCode = "";
+    try {
+      const second = await startExoskeletonDaemon({
+        host: "127.0.0.1",
+        port: 0,
+        homeDir: dupHome,
+        workspaceDir: dupWs,
+        runtimeFilePath: join(dupHome, "runtime.json"),
+      });
+      liveDaemons.push(second);
+    } catch (err) {
+      caughtCode = err && typeof err === "object" ? String((err as { code?: unknown }).code || "") : "";
+    }
+    expect(caughtCode).toBe(ALREADY_RUNNING_CODE);
+    const gateInfo = await querySingleInstanceGate(dupHome, 500);
+    expect(gateInfo?.ok).toBe(true);
+    expect(gateInfo?.pid).toBe(process.pid);
+    expect(gateInfo?.port).toBe(first.port);
+    await first.close();
+    liveDaemons.pop();
+
+    // Part B: 20 simultaneous real OS processes race for the same exoHome — kernel allows strictly 1 survivor
+    const stormRoot = makeTempDir("exo-gate-storm-");
+    const stormHome = join(stormRoot, "exo-home");
+    const stormWs = join(stormRoot, "workspace");
+    mkdirSync(stormWs, { recursive: true });
+
+    const TOTAL = 20;
+    const children: Array<{ pid: number; exited: boolean; exitCode: number | null; stderr: string; child: ReturnType<typeof spawn> }> = [];
+    for (let i = 0; i < TOTAL; i += 1) {
+      const child = spawn(
+        process.execPath,
+        [SERVER_SCRIPT, "--home-dir", stormHome, "--workspace-dir", stormWs, "--isolated", "--no-legacy-endpoint"],
+        { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
+      );
+      const rec = { pid: child.pid || 0, exited: false, exitCode: null as number | null, stderr: "", child };
+      if (rec.pid > 0) spawnedPids.add(rec.pid);
+      child.stderr?.on("data", (d) => { rec.stderr += String(d); });
+      child.on("exit", (code) => {
+        rec.exited = true;
+        rec.exitCode = code;
+      });
+      children.push(rec);
+    }
+
+    // Wait until 19 losers exit cleanly and the single winner is healthy on the OS gate
+    const deadline = Date.now() + 15_000;
+    let liveGate: Record<string, unknown> | null = null;
+    while (Date.now() < deadline) {
+      const exitedCount = children.filter((c) => c.exited).length;
+      if (!liveGate) {
+        const q = await querySingleInstanceGate(stormHome, 350);
+        if (q && q.ok === true && typeof q.origin === "string") liveGate = q;
+      }
+      if (exitedCount >= TOTAL - 1 && liveGate) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    const survivors = children.filter((c) => !c.exited && isPidAlive(c.pid));
+    const losers = children.filter((c) => c.exited);
+    expect(survivors.length).toBe(1);
+    expect(losers.length).toBe(TOTAL - 1);
+    const badLosers = losers.filter((c) => c.exitCode !== 0).map((c) => ({ code: c.exitCode, err: c.stderr.trim().slice(0, 260) }));
+    expect(badLosers).toEqual([]);
+    expect(liveGate?.ok).toBe(true);
+    expect(liveGate?.pid).toBe(survivors[0].pid);
+
+    const health = await probeDaemonHealth(String(liveGate?.origin || ""), 1500);
+    expect(health?.ok).toBe(true);
+    expect(health?.pid).toBe(survivors[0].pid);
+
+    await killSpawnedPid(survivors[0].pid);
+    spawnedPids.delete(survivors[0].pid);
+    expect(isPidAlive(survivors[0].pid)).toBe(false);
+    // Kernel reclaims pipe immediately once the winner exits
+    expect(await querySingleInstanceGate(stormHome, 300)).toBeNull();
+  }, 25_000);
 });

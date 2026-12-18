@@ -1,0 +1,76 @@
+name: Build Windows Desktop Installer
+
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选：填写已有发布标签（如 v0.7.0）自动上传 Windows 安装包到对应 Release"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install root dependencies and build core
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install desktop app dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Stage core, bundled Node runtime & offline kits
+        working-directory: apps/desktop
+        run: npm run stage
+
+      - name: Build Windows NSIS installer and portable ZIP
+        working-directory: apps/desktop
+        run: npx electron-builder --win nsis zip
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: apps/desktop/dist
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -File | Where-Object { $_.Extension -in @('.exe', '.zip') } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: exoskeleton-desktop-windows
+          path: |
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.zip
+            apps/desktop/dist/SHA256SUMS.txt
+
+      - name: Attach Windows installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.event.inputs.release_tag }}
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem -Path apps/desktop/dist -File | Where-Object { $_.Name -like '*.exe' -or $_.Name -like '*.zip' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "No release artifacts found" }
+          gh release upload "$env:TARGET_TAG" @assets --clobber

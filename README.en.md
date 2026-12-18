@@ -1,10 +1,12 @@
 # Exoskeleton (dsh-exoskeleton) — v0.7.0
 
-Live interactive demo (no install needed): [https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [AI Assistant Navigation (`AGENTS.md`)](AGENTS.md)
+[Download Windows Installer (`.exe`, zero prerequisites + offline kits)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [Live interactive demo (no install needed)](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [AI Assistant Navigation (`AGENTS.md`)](AGENTS.md)
 
-**Exoskeleton** is a free, open-source, host-neutral local collaboration hub that runs directly on your own computer. It lets every desktop AI app you use (Gemini, Antigravity, DeepSeek Harness, Claude Code, Cursor, etc.) share one local plain-text memory folder, connect securely to your phone via [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind), borrow tools across apps, and turn repetitive trial-and-error tasks (such as room acoustic tuning, long-form editing, or parameter sweeps) into structured workflows with automatic backups and one-click rollback.
+**Exoskeleton** is a free, open-source, host-neutral local collaboration desktop app and service that runs directly on your own computer. Install the standalone Windows app in two clicks (bundled runtime + offline teaching kits, including the full Academic De-AI Writing Kit & local slop checker—works completely offline), or connect your existing desktop AI apps (Antigravity, DeepSeek Harness / DSH, Claude Code, Cursor, Gemini CLI, etc.) to share one plain-text memory folder, control tasks from your phone via [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind), and run rollback-safe iterative workflows.
 
-> Even if you never touch a terminal, you can get started in 1 minute—just copy one of the prompts below and send it to the desktop AI app you already use.
+> **Two easy ways to start:**  
+> - **For everyday users (recommended)**: Download `Exoskeleton-Setup-0.7.0.exe` (or the portable `.zip`) from **Releases** on the right. No Node.js or terminal required—on first launch it detects installed desktop AI apps for one-click wiring (or lets you paste an API key / browse offline kits right away), and stays quietly tucked in a side edge tab and system tray when closed.  
+> - **Already using a desktop AI**: Copy any prompt below into your desktop/CLI AI app (browser web chats cannot edit local files).
 
 **1. Have your desktop AI install and connect Exoskeleton for you:**
 ```text
@@ -27,8 +29,8 @@ Open my local Exoskeleton phone pairing page, generate an all-in-one pairing lin
 
 ## 1. What It Helps You Do
 
-1. **Calm, uncluttered side pane with hands-on AI onboarding**  
-   Open **Exoskeleton** beside your desktop AI and the pane stays clean and quiet—no cluttered toolbars or inactive buttons. On your first visit, click **Let the AI on the left walk me through once** (or just ask in chat): your current AI asks what you use AI for most, completes one real first task on the spot, and lights up that exact live card in the side pane. After that, keep chatting normally—cards appear only when there is memory to sync, a phone to pair, changes to undo, or a decision waiting, and fade back into quiet standby when idle. Power users can also pick any card anytime from the top-right **Panel** menu.
+1. **Two-click Windows desktop app + calm side pane with AI-led onboarding**  
+   Use either the standalone Windows desktop app (borderless window, hover/drag edge quick-chat popup, bottom-right confirmation popups, system tray, auto-discovery of installed AI apps, and bundled offline teaching kits) or the identical unified side pane inside Antigravity/DSH. The home view stays clean with zero cluttered toolbars; on first visit, your AI asks what you actually need, completes one real first task on the spot, and lights up that exact live card. Built-in offline kits—including the 5-guide Academic De-AI Writing Kit with local instant text checker and the Acoustic Tuning template—work even completely offline.
 
 2. **Keep your own plain-text memory across every AI app**  
    Your personal habits, writing style, room acoustic measurements, and project context live as transparent plain-text Markdown files on your own computer. Switch freely between Gemini, DeepSeek, Antigravity, Claude, or Cursor without re-explaining your background. Local search runs in milliseconds with zero extra embedding-model downloads or GPU requirements. Mark outdated notes as stale in one click, and back up or migrate everything via your own sync folder or private Git repository.

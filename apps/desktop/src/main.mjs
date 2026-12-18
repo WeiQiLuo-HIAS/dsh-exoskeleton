@@ -1,0 +1,1542 @@
+/**
+ * Exoskeleton Desktop Shell main process (`apps/desktop/src/main.mjs`).
+ *
+ * Native Electron 35+ shell providing:
+ *  - Single-instance lock & managed single-instance Core Daemon reuse/spawn
+ *  - Frameless Mica/translucent Main Window (releases renderer on close-to-tray)
+ *  - Translucent draggable right-edge floating tab (click or drag-in to peek)
+ *  - Frameless translucent Peek Window (`Alt+Space` / blur & Esc auto-hide)
+ *  - Bottom-right Corner Decision popup (4s light polling, auto-hide when resolved)
+ *  - 4-state live System Tray icon (idle / busy / pending / stopped) with 4-item menu
+ *  - Packaged-only auto-launch setting & SHA-256 verified GitHub Releases update check
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  Notification,
+  screen,
+  shell,
+  Tray,
+} from "electron";
+import { createCoreManager, resolveDesktopIsolation } from "./core-manager.mjs";
+import { renderAppIconPng } from "./icons.mjs";
+import { createDesktopSettingsStore, normalizeShortcut } from "./settings-store.mjs";
+import { checkForDesktopUpdate } from "./updater.mjs";
+
+const SRC_DIR = dirname(fileURLToPath(import.meta.url));
+const DESKTOP_ROOT = resolve(SRC_DIR, "..");
+const PRELOAD_PATH = join(SRC_DIR, "preload.mjs");
+const EDGE_TAB_PRELOAD_PATH = join(SRC_DIR, "edge-tab-preload.mjs");
+const EDGE_TAB_HTML_PATH = join(SRC_DIR, "edge-tab.html");
+
+function readDesktopVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(DESKTOP_ROOT, "package.json"), "utf8"));
+    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.7.0";
+  } catch {
+    return "0.7.0";
+  }
+}
+
+const APP_VERSION = readDesktopVersion();
+const IS_SMOKE_MODE = process.env.EXO_DESKTOP_SMOKE === "1" || process.argv.includes("--smoke");
+const CAPTURE_DIR = typeof process.env.EXO_DESKTOP_CAPTURE_DIR === "string"
+  ? process.env.EXO_DESKTOP_CAPTURE_DIR.trim()
+  : "";
+const IS_CAPTURE_MODE = Boolean(CAPTURE_DIR);
+const HAS_ISOLATED_ARG = process.argv.includes("--isolated");
+const isolation = resolveDesktopIsolation({ isolated: HAS_ISOLATED_ARG || IS_SMOKE_MODE || IS_CAPTURE_MODE }, process.env);
+
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "exo:"]);
+const MAIN_WIDTH = 1180;
+const MAIN_HEIGHT = 780;
+const MAIN_MIN_WIDTH = 440;
+const MAIN_MIN_HEIGHT = 620;
+const EDGE_TAB_WIDTH = 22;
+const EDGE_TAB_HEIGHT = 86;
+const PEEK_WIDTH = 420;
+const PEEK_HEIGHT = 540;
+const CORNER_WIDTH = 370;
+const CORNER_HEIGHT = 230;
+const POLL_INTERVAL_MS = 4000;
+
+function isSafeExternalUrl(raw) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    return ALLOWED_EXTERNAL_PROTOCOLS.has(u.protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function getThemeName() {
+  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
+}
+
+function getMainBgColor() {
+  return nativeTheme.shouldUseDarkColors ? "#0f1115" : "#f7f8fa";
+}
+
+function buildAppIconImage(size = 64, status = "idle") {
+  const png = renderAppIconPng(size, { status });
+  return nativeImage.createFromBuffer(png);
+}
+
+const trayIconCache = new Map();
+function getTrayIcon(status) {
+  const key = ["idle", "busy", "pending", "stopped"].includes(status) ? status : "idle";
+  if (trayIconCache.has(key)) return trayIconCache.get(key);
+  const img = nativeImage.createEmpty();
+  img.addRepresentation({ scaleFactor: 1, width: 16, height: 16, buffer: renderAppIconPng(16, { status: key }) });
+  img.addRepresentation({ scaleFactor: 2, width: 32, height: 32, buffer: renderAppIconPng(32, { status: key }) });
+  trayIconCache.set(key, img);
+  return img;
+}
+
+function showSimpleNotification(title, body) {
+  try {
+    if (Notification.isSupported()) {
+      const n = new Notification({ title, body, silent: true });
+      n.show();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function extractPendingItems(mobileStatus) {
+  const map = new Map();
+  const questions = Array.isArray(mobileStatus?.questions) ? mobileStatus.questions : [];
+  const approvals = Array.isArray(mobileStatus?.pendingApprovals) ? mobileStatus.pendingApprovals : [];
+  for (const item of [...questions, ...approvals]) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.questionId || item.approvalId || item.id || item.eventId || "").trim();
+    if (id && !map.has(id)) map.set(id, item);
+  }
+  return [...map.keys()];
+}
+
+function detectBusyFromMobileStatus(mobileStatus) {
+  if (!mobileStatus || typeof mobileStatus !== "object") return false;
+  const tg = mobileStatus.taskGlass;
+  if (tg && typeof tg === "object") {
+    const state = String(tg.status || tg.state || "").toLowerCase();
+    if (["running", "active", "working", "in_progress", "busy"].includes(state)) return true;
+    if (Array.isArray(tg.activeTasks) && tg.activeTasks.length > 0) return true;
+  }
+  const hosts = Array.isArray(mobileStatus.hosts) ? mobileStatus.hosts : [];
+  for (const h of hosts) {
+    if (Number(h?.activeSessionsCount || 0) > 0) return true;
+  }
+  return false;
+}
+
+function detectEmergencyStopped(safetyStatus) {
+  if (!safetyStatus || typeof safetyStatus !== "object") return false;
+  return Boolean(safetyStatus.halted === true || safetyStatus.emergencyStopped === true);
+}
+
+// Single-instance lock (skipped in isolated / smoke test mode so it never collides with user instance)
+if (!isolation.isIsolated) {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+    process.exit(0);
+  }
+}
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("io.github.exoskeleton.desktop");
+}
+
+const settingsStore = createDesktopSettingsStore(isolation.exoHome);
+const coreManager = createCoreManager({
+  isPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  desktopRoot: DESKTOP_ROOT,
+  desktopVersion: APP_VERSION,
+  homeDir: isolation.exoHome,
+  runtimeFilePath: isolation.runtimeFilePath,
+  isolated: isolation.isIsolated,
+});
+
+let mainWindow = null;
+let edgeTabWindow = null;
+let peekWindow = null;
+let cornerWindow = null;
+let tray = null;
+
+let isQuitting = false;
+let pollTimer = null;
+let currentShortcut = "";
+let lastPeekBlurHideAt = 0;
+let cornerPendingIds = [];
+const dismissedPendingIds = new Set();
+
+const liveState = {
+  status: "idle", // "idle" | "busy" | "pending" | "stopped"
+  emergencyStopped: false,
+  pendingCount: 0,
+  busy: false,
+};
+
+function getWindowIcon() {
+  return buildAppIconImage(64, "idle");
+}
+
+function attachSafeNavigation(win) {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    const coreOrigin = coreManager.getCoreOrigin();
+    if (coreOrigin && targetUrl.startsWith(coreOrigin)) return;
+    if (targetUrl.startsWith("data:text/html")) return;
+    event.preventDefault();
+    if (isSafeExternalUrl(targetUrl)) {
+      void shell.openExternal(targetUrl);
+    }
+  });
+}
+
+function applyMicaIfSupported(win) {
+  if (process.platform !== "win32" || !win || win.isDestroyed()) return;
+  try {
+    if (typeof win.setBackgroundMaterial === "function") {
+      win.setBackgroundMaterial("mica");
+    }
+  } catch {
+    // Safe fallback on Windows 10 or unsupported GPU/DWM environments
+  }
+}
+
+function buildStatusTooltip() {
+  if (liveState.status === "stopped") return "外骨骼 · 已全部停下";
+  if (liveState.status === "pending") return `外骨骼 · 有 ${liveState.pendingCount} 项待确认`;
+  if (liveState.status === "busy") return "外骨骼 · 正在处理任务";
+  return "外骨骼 · 待命中";
+}
+
+function pushEdgeTabState() {
+  if (!edgeTabWindow || edgeTabWindow.isDestroyed()) return;
+  try {
+    edgeTabWindow.webContents.send("exo:edge-tab:state", {
+      theme: getThemeName(),
+      status: liveState.status,
+      tooltip: buildStatusTooltip(),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+function broadcastThemeChange() {
+  const payload = {
+    theme: getThemeName(),
+    shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+  };
+  for (const win of [mainWindow, peekWindow, cornerWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      win.webContents.send("exo:theme-changed", payload);
+    } catch {
+      // ignore
+    }
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setBackgroundColor(getMainBgColor());
+    } catch {
+      // ignore
+    }
+  }
+  pushEdgeTabState();
+}
+
+function computeEdgeTabBounds(yRatio = settingsStore.get().edgeTabYRatio) {
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const x = workArea.x + workArea.width - EDGE_TAB_WIDTH;
+  const minY = workArea.y + 12;
+  const maxY = Math.max(minY, workArea.y + workArea.height - EDGE_TAB_HEIGHT - 12);
+  const rawY = Math.round(workArea.y + workArea.height * yRatio - EDGE_TAB_HEIGHT / 2);
+  const y = Math.max(minY, Math.min(maxY, rawY));
+  return { x, y, width: EDGE_TAB_WIDTH, height: EDGE_TAB_HEIGHT };
+}
+
+function computePeekBounds() {
+  const display = edgeTabWindow && !edgeTabWindow.isDestroyed()
+    ? screen.getDisplayMatching(edgeTabWindow.getBounds())
+    : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  let anchorY = wa.y + Math.round(wa.height * settingsStore.get().edgeTabYRatio);
+  let anchorLeft = wa.x + wa.width - 14;
+  if (edgeTabWindow && !edgeTabWindow.isDestroyed() && edgeTabWindow.isVisible()) {
+    const eb = edgeTabWindow.getBounds();
+    anchorY = eb.y + Math.round(eb.height / 2);
+    anchorLeft = eb.x;
+  }
+  const x = Math.max(wa.x + 12, anchorLeft - PEEK_WIDTH - 10);
+  const maxY = Math.max(wa.y + 12, wa.y + wa.height - PEEK_HEIGHT - 12);
+  const y = Math.max(wa.y + 12, Math.min(maxY, anchorY - Math.round(PEEK_HEIGHT / 2)));
+  return { x, y, width: PEEK_WIDTH, height: PEEK_HEIGHT };
+}
+
+function computeCornerBounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const x = Math.max(wa.x + 12, wa.x + wa.width - CORNER_WIDTH - 16);
+  const y = Math.max(wa.y + 12, wa.y + wa.height - CORNER_HEIGHT - 16);
+  return { x, y, width: CORNER_WIDTH, height: CORNER_HEIGHT };
+}
+
+function createMainWindow(opts = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!IS_SMOKE_MODE && !IS_CAPTURE_MODE) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return mainWindow;
+  }
+
+  const origin = coreManager.getCoreOrigin();
+  const bgColor = typeof opts.backgroundColor === "string" && opts.backgroundColor
+    ? opts.backgroundColor
+    : getMainBgColor();
+  const targetUrl = typeof opts.url === "string" && opts.url
+    ? opts.url
+    : (origin ? `${origin}/` : "");
+
+  const win = new BrowserWindow({
+    width: MAIN_WIDTH,
+    height: MAIN_HEIGHT,
+    minWidth: MAIN_MIN_WIDTH,
+    minHeight: MAIN_MIN_HEIGHT,
+    frame: false,
+    show: false,
+    skipTaskbar: IS_SMOKE_MODE || IS_CAPTURE_MODE,
+    title: "外骨骼",
+    icon: getWindowIcon(),
+    backgroundColor: bgColor,
+    webPreferences: {
+      preload: PRELOAD_PATH,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      additionalArguments: [`--exo-version=${APP_VERSION}`],
+    },
+  });
+
+  mainWindow = win;
+  if (!IS_CAPTURE_MODE) {
+    applyMicaIfSupported(win);
+  }
+  attachSafeNavigation(win);
+
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed() && !IS_SMOKE_MODE && !IS_CAPTURE_MODE) {
+      win.show();
+      win.focus();
+    }
+  });
+
+  win.on("close", (event) => {
+    if (isQuitting) return;
+    if (settingsStore.get().closeToTray !== false) {
+      event.preventDefault();
+      // Hide and destroy the main window renderer to release background memory while tray & edge tab stay alive
+      win.hide();
+      setImmediate(() => {
+        if (!win.isDestroyed()) win.destroy();
+      });
+    }
+  });
+
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  win.webContents.on("did-fail-load", (_e, code, desc) => {
+    if (code === -3 || win.isDestroyed()) return;
+    const fallback = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>外骨骼</title>
+<style>body{margin:0;font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:${getMainBgColor()};color:${nativeTheme.shouldUseDarkColors ? "#eef0f4" : "#15181e"};display:flex;align-items:center;justify-content:center;height:100vh;padding:24px;box-sizing:border-box}
+.card{max-width:420px;line-height:1.7}h2{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 16px;opacity:.8;font-size:14px}button{padding:8px 16px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}</style></head>
+<body><div class="card"><h2>正在连接本机外骨骼</h2><p>页面暂时未能加载（${String(desc || code).replace(/</g, "&lt;")}），你可以稍候点击重试。</p><button onclick="location.href='${origin}/'">重新加载</button></div></body></html>`;
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fallback)}`);
+  });
+
+  if (targetUrl) {
+    void win.loadURL(targetUrl);
+  }
+  return win;
+}
+
+function openKitsInMainWindow() {
+  const win = createMainWindow();
+  if (!win || win.isDestroyed()) return;
+  const triggerOpen = () => {
+    if (win.isDestroyed()) return;
+    void win.webContents.executeJavaScript(`(() => {
+      let tries = 0;
+      const attempt = () => {
+        const btn = document.querySelector('[data-open-kits]');
+        if (btn) { btn.click(); return; }
+        if (++tries < 30) setTimeout(attempt, 150);
+      };
+      attempt();
+    })();`).catch(() => {});
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", triggerOpen);
+  } else {
+    triggerOpen();
+  }
+}
+
+function createEdgeTabWindow() {
+  if (edgeTabWindow && !edgeTabWindow.isDestroyed()) {
+    if (settingsStore.get().edgeTabVisible && !IS_SMOKE_MODE) {
+      edgeTabWindow.setBounds(computeEdgeTabBounds());
+      edgeTabWindow.showInactive();
+    }
+    pushEdgeTabState();
+    return edgeTabWindow;
+  }
+
+  const bounds = computeEdgeTabBounds();
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    title: "外骨骼侧边标签",
+    webPreferences: {
+      preload: EDGE_TAB_PRELOAD_PATH,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  edgeTabWindow = win;
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed() && settingsStore.get().edgeTabVisible && !IS_SMOKE_MODE) {
+      win.showInactive();
+    }
+    pushEdgeTabState();
+  });
+
+  win.on("closed", () => {
+    if (edgeTabWindow === win) edgeTabWindow = null;
+  });
+
+  win.webContents.once("did-finish-load", () => {
+    pushEdgeTabState();
+  });
+
+  void win.loadFile(EDGE_TAB_HTML_PATH);
+  return win;
+}
+
+function setEdgeTabVisibility(visible) {
+  const next = settingsStore.update({ edgeTabVisible: Boolean(visible) });
+  if (next.edgeTabVisible) {
+    const win = createEdgeTabWindow();
+    if (win && !win.isDestroyed() && !IS_SMOKE_MODE) {
+      win.setBounds(computeEdgeTabBounds(next.edgeTabYRatio));
+      win.showInactive();
+    }
+  } else if (edgeTabWindow && !edgeTabWindow.isDestroyed()) {
+    edgeTabWindow.hide();
+  }
+  return next;
+}
+
+function ensurePeekWindow() {
+  if (peekWindow && !peekWindow.isDestroyed()) return peekWindow;
+
+  const bounds = computePeekBounds();
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    hasShadow: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    title: "外骨骼快捷对话",
+    icon: getWindowIcon(),
+    webPreferences: {
+      preload: PRELOAD_PATH,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      additionalArguments: [`--exo-version=${APP_VERSION}`],
+    },
+  });
+
+  peekWindow = win;
+  win.setAlwaysOnTop(true, "pop-up-menu");
+  attachSafeNavigation(win);
+
+  win.on("blur", () => {
+    if (IS_CAPTURE_MODE) return;
+    if (win.isDestroyed() || !win.isVisible()) return;
+    lastPeekBlurHideAt = Date.now();
+    win.hide();
+  });
+
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "Escape") {
+      event.preventDefault();
+      if (!win.isDestroyed()) win.hide();
+    }
+  });
+
+  win.on("closed", () => {
+    if (peekWindow === win) peekWindow = null;
+  });
+
+  const origin = coreManager.getCoreOrigin();
+  if (origin) {
+    void win.loadURL(`${origin}/peek?theme=${getThemeName()}`);
+  }
+  return win;
+}
+
+function showPeekWindow(dropPayload = null) {
+  const origin = coreManager.getCoreOrigin();
+  if (!origin) return;
+  const win = ensurePeekWindow();
+  const targetUrl = `${origin}/peek?theme=${getThemeName()}`;
+  const currentUrl = win.webContents.getURL();
+  if (!currentUrl || !currentUrl.startsWith(`${origin}/peek`)) {
+    void win.loadURL(targetUrl);
+  }
+  win.setBounds(computePeekBounds());
+  win.show();
+  win.focus();
+
+  if (dropPayload && dropPayload.kind === "drop") {
+    const deliver = () => {
+      if (win.isDestroyed()) return;
+      try {
+        win.webContents.send("exo:peek-drop", dropPayload);
+      } catch {
+        // ignore
+      }
+    };
+    if (win.webContents.isLoading()) {
+      win.webContents.once("did-finish-load", deliver);
+    } else {
+      deliver();
+    }
+  }
+}
+
+function hidePeekWindow() {
+  if (peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()) {
+    peekWindow.hide();
+  }
+}
+
+function togglePeekWindow({ fromEdgeTab = false } = {}) {
+  if (peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()) {
+    peekWindow.hide();
+    return false;
+  }
+  // Prevent hide-then-immediately-reopen jitter when clicking Edge Tab while Peek was focused
+  if (fromEdgeTab && Date.now() - lastPeekBlurHideAt < 220) {
+    return false;
+  }
+  showPeekWindow();
+  return true;
+}
+
+function showCornerDecisionWindow() {
+  const origin = coreManager.getCoreOrigin();
+  if (!origin || IS_SMOKE_MODE) return;
+
+  if (!cornerWindow || cornerWindow.isDestroyed()) {
+    const bounds = computeCornerBounds();
+    const win = new BrowserWindow({
+      ...bounds,
+      frame: false,
+      transparent: true,
+      hasShadow: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      title: "外骨骼待确认",
+      icon: getWindowIcon(),
+      webPreferences: {
+        preload: PRELOAD_PATH,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        additionalArguments: [`--exo-version=${APP_VERSION}`],
+      },
+    });
+    cornerWindow = win;
+    win.setAlwaysOnTop(true, "pop-up-menu");
+    attachSafeNavigation(win);
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed() && cornerPendingIds.length > 0) {
+        win.setBounds(computeCornerBounds());
+        win.showInactive();
+      }
+    });
+    win.on("closed", () => {
+      if (cornerWindow === win) cornerWindow = null;
+    });
+    void win.loadURL(`${origin}/corner-decision?theme=${getThemeName()}`);
+    return;
+  }
+
+  cornerWindow.setBounds(computeCornerBounds());
+  void cornerWindow.loadURL(`${origin}/corner-decision?theme=${getThemeName()}`);
+  if (!cornerWindow.isVisible()) {
+    cornerWindow.showInactive();
+  }
+}
+
+function hideCornerDecisionWindow({ destroy = false } = {}) {
+  if (!cornerWindow || cornerWindow.isDestroyed()) return;
+  cornerWindow.hide();
+  if (destroy) {
+    const ref = cornerWindow;
+    cornerWindow = null;
+    setImmediate(() => {
+      if (!ref.isDestroyed()) ref.destroy();
+    });
+  }
+}
+
+function dismissCornerDecision() {
+  for (const id of cornerPendingIds) dismissedPendingIds.add(id);
+  hideCornerDecisionWindow({ destroy: false });
+}
+
+function updateTrayAppearance() {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(getTrayIcon(liveState.status));
+  tray.setToolTip(buildStatusTooltip());
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: "打开外骨骼",
+      click: () => {
+        createMainWindow();
+      },
+    },
+    {
+      label: "离线教具（论文去 AI 味教程）",
+      click: () => {
+        openKitsInMainWindow();
+      },
+    },
+    {
+      label: "复制手机连接码与链接",
+      click: () => {
+        void copyMobilePairInfo();
+      },
+    },
+    {
+      label: liveState.emergencyStopped ? "恢复运行" : "全部停下",
+      click: () => {
+        void toggleEmergencyStop();
+      },
+    },
+    {
+      label: "完全退出",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createAppTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  tray = new Tray(getTrayIcon(liveState.status));
+  tray.on("click", () => {
+    createMainWindow();
+  });
+  updateTrayAppearance();
+  return tray;
+}
+
+async function copyMobilePairInfo() {
+  try {
+    const res = await coreManager.fetchCoreJson("/api/workbench-v2/mobile/pair-uri", { timeoutMs: 4000 });
+    if (!res.ok || !res.data?.ok) {
+      showSimpleNotification("外骨骼", "暂时未能获取手机连接码，请稍后再试。");
+      return { ok: false, error: res.data?.error || "获取配对信息失败" };
+    }
+    const code = String(res.data.pairCode || res.data.payload?.pairCode || "").trim();
+    const uri = String(res.data.pairUri || "").trim();
+    const lines = [];
+    if (code) lines.push(`连接码：${code}`);
+    if (uri) lines.push(`配对链接：${uri}`);
+    const text = lines.join("\n") || uri || code;
+    if (!text) {
+      showSimpleNotification("外骨骼", "当前暂无可用的手机连接信息。");
+      return { ok: false, error: "无可用连接信息" };
+    }
+    clipboard.writeText(text);
+    showSimpleNotification("外骨骼", code ? `已复制手机连接码 ${code} 与配对链接` : "已复制手机配对链接");
+    return { ok: true, pairCode: code, pairUri: uri };
+  } catch {
+    showSimpleNotification("外骨骼", "暂时无法联系本机外骨骼核心。");
+    return { ok: false, error: "核心暂不可达" };
+  }
+}
+
+async function toggleEmergencyStop() {
+  const endpoint = liveState.emergencyStopped
+    ? "/api/exoskeleton/safety/resume"
+    : "/api/exoskeleton/safety/stop";
+  const payload = liveState.emergencyStopped
+    ? { actor: "desktop-tray" }
+    : { actor: "desktop-tray", reason: "用户通过桌面托盘触发全部停下" };
+  try {
+    await coreManager.fetchCoreJson(endpoint, { method: "POST", body: payload, timeoutMs: 4000 });
+    await pollCoreStatusOnce();
+    showSimpleNotification(
+      "外骨骼",
+      liveState.emergencyStopped ? "已暂停全部自动执行，你可以随时恢复运行。" : "已恢复正常运行。",
+    );
+  } catch {
+    showSimpleNotification("外骨骼", "操作未能送达本地核心，请打开主窗口查看。");
+  }
+}
+
+async function pollCoreStatusOnce() {
+  if (!coreManager.getCoreOrigin()) return;
+  try {
+    const [mobRes, safetyRes] = await Promise.all([
+      coreManager.fetchCoreJson("/api/exoskeleton/mobile/status", { timeoutMs: 3000 }).catch(() => null),
+      coreManager.fetchCoreJson("/api/exoskeleton/safety/status", { timeoutMs: 3000 }).catch(() => null),
+    ]);
+
+    const mobData = mobRes?.ok ? mobRes.data : null;
+    const safetyData = safetyRes?.ok ? safetyRes.data : null;
+
+    const emergencyStopped = detectEmergencyStopped(safetyData);
+    const pendingIds = extractPendingItems(mobData);
+    const busy = detectBusyFromMobileStatus(mobData);
+
+    const nextStatus = emergencyStopped
+      ? "stopped"
+      : (pendingIds.length > 0 ? "pending" : (busy ? "busy" : "idle"));
+
+    const statusChanged =
+      nextStatus !== liveState.status
+      || emergencyStopped !== liveState.emergencyStopped
+      || pendingIds.length !== liveState.pendingCount;
+
+    liveState.status = nextStatus;
+    liveState.emergencyStopped = emergencyStopped;
+    liveState.pendingCount = pendingIds.length;
+    liveState.busy = busy;
+
+    if (statusChanged) {
+      updateTrayAppearance();
+      pushEdgeTabState();
+    }
+
+    // Corner decision auto-show on new IDs, auto-hide when resolved everywhere
+    const prevSet = new Set(cornerPendingIds);
+    cornerPendingIds = pendingIds;
+
+    if (pendingIds.length === 0) {
+      dismissedPendingIds.clear();
+      if (cornerWindow && !cornerWindow.isDestroyed()) {
+        hideCornerDecisionWindow({ destroy: true });
+      }
+      return;
+    }
+
+    // Prune dismissed IDs that are no longer active
+    const activeSet = new Set(pendingIds);
+    for (const oldId of [...dismissedPendingIds]) {
+      if (!activeSet.has(oldId)) dismissedPendingIds.delete(oldId);
+    }
+
+    const hasFreshUndismissed = pendingIds.some((id) => !dismissedPendingIds.has(id) && !prevSet.has(id));
+    if (hasFreshUndismissed) {
+      showCornerDecisionWindow();
+    }
+  } catch {
+    // Keep last known state silently on transient hiccup
+  }
+}
+
+function startStatusPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  void pollCoreStatusOnce();
+  pollTimer = setInterval(() => {
+    void pollCoreStatusOnce();
+  }, POLL_INTERVAL_MS);
+  pollTimer.unref?.();
+}
+
+function applyAutoLaunchSetting(enabled) {
+  const next = settingsStore.update({ autoLaunch: Boolean(enabled) });
+  // Only modify OS login item in packaged production builds; never touch startup entries during tests/dev
+  if (app.isPackaged && !isolation.isIsolated) {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: next.autoLaunch,
+        openAsHidden: true,
+        args: ["--silent-start"],
+      });
+    } catch {
+      // ignore unsupported platform error
+    }
+  }
+  return {
+    ok: true,
+    autoLaunch: next.autoLaunch,
+    appliedToSystem: Boolean(app.isPackaged && !isolation.isIsolated),
+  };
+}
+
+function registerPeekShortcut(rawAccelerator) {
+  const nextAcc = normalizeShortcut(rawAccelerator, "");
+  if (!nextAcc) {
+    return { ok: false, error: "快捷键格式不能为空", shortcut: currentShortcut };
+  }
+  const previous = currentShortcut;
+  if (previous) {
+    try {
+      globalShortcut.unregister(previous);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const ok = globalShortcut.register(nextAcc, () => {
+      togglePeekWindow();
+    });
+    if (!ok) {
+      if (previous) {
+        try {
+          globalShortcut.register(previous, () => {
+            togglePeekWindow();
+          });
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: false, error: `快捷键 ${nextAcc} 已被其他软件占用，请换一个组合`, shortcut: previous };
+    }
+    currentShortcut = nextAcc;
+    settingsStore.update({ shortcut: nextAcc });
+    return { ok: true, shortcut: nextAcc };
+  } catch {
+    if (previous) {
+      try {
+        globalShortcut.register(previous, () => {
+          togglePeekWindow();
+        });
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: false, error: `快捷键格式不受支持：${nextAcc}`, shortcut: previous };
+  }
+}
+
+async function runUpdateCheckAndNotify() {
+  const result = await checkForDesktopUpdate({ currentVersion: APP_VERSION });
+  if (result.ok && result.hasUpdate && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send("exo:update-available", result);
+    } catch {
+      // ignore
+    }
+  }
+  return result;
+}
+
+function registerIpcHandlers() {
+  ipcMain.handle("exo:window:minimize", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.minimize();
+    return { ok: true };
+  });
+
+  ipcMain.handle("exo:window:toggle-maximize", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return { ok: false, maximized: false };
+    if (win.isMaximized()) {
+      win.unmaximize();
+      return { ok: true, maximized: false };
+    }
+    win.maximize();
+    return { ok: true, maximized: true };
+  });
+
+  ipcMain.handle("exo:window:close-to-tray", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.close();
+    return { ok: true };
+  });
+
+  ipcMain.handle("exo:window:open-main", () => {
+    createMainWindow();
+    return { ok: true };
+  });
+
+  ipcMain.handle("exo:peek:toggle", () => ({ ok: true, visible: togglePeekWindow() }));
+  ipcMain.handle("exo:peek:hide", () => {
+    hidePeekWindow();
+    return { ok: true };
+  });
+  ipcMain.handle("exo:corner:dismiss", () => {
+    dismissCornerDecision();
+    return { ok: true };
+  });
+
+  ipcMain.handle("exo:shell:open-external", async (_event, rawUrl) => {
+    if (!isSafeExternalUrl(rawUrl)) {
+      return { ok: false, error: "仅支持打开 http、https 或 exo 链接" };
+    }
+    try {
+      await shell.openExternal(String(rawUrl).trim());
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "未能打开外部链接" };
+    }
+  });
+
+  ipcMain.handle("exo:clipboard:write", (_event, text) => {
+    clipboard.writeText(String(text ?? ""));
+    return { ok: true };
+  });
+
+  ipcMain.handle("exo:settings:get", () => ({
+    ...settingsStore.get(),
+    version: APP_VERSION,
+    isPackaged: app.isPackaged,
+    coreOrigin: coreManager.getCoreOrigin(),
+  }));
+
+  ipcMain.handle("exo:settings:set-auto-launch", (_event, enabled) => applyAutoLaunchSetting(enabled));
+  ipcMain.handle("exo:settings:set-edge-tab-visible", (_event, visible) => ({
+    ok: true,
+    settings: setEdgeTabVisibility(visible),
+  }));
+  ipcMain.handle("exo:settings:set-shortcut", (_event, accelerator) => registerPeekShortcut(accelerator));
+  ipcMain.handle("exo:update:check", () => runUpdateCheckAndNotify());
+
+  // Edge Tab dedicated channels
+  ipcMain.on("exo:edge-tab:toggle-peek", () => {
+    togglePeekWindow({ fromEdgeTab: true });
+  });
+
+  ipcMain.on("exo:edge-tab:open-peek-drop", (_event, payload) => {
+    showPeekWindow(payload && typeof payload === "object" ? payload : null);
+  });
+
+  ipcMain.on("exo:edge-tab:move-y", (_event, screenY) => {
+    if (!edgeTabWindow || edgeTabWindow.isDestroyed() || !Number.isFinite(screenY)) return;
+    const wa = screen.getPrimaryDisplay().workArea;
+    const minY = wa.y + 12;
+    const maxY = Math.max(minY, wa.y + wa.height - EDGE_TAB_HEIGHT - 12);
+    const nextY = Math.max(minY, Math.min(maxY, Math.round(screenY - EDGE_TAB_HEIGHT / 2)));
+    edgeTabWindow.setBounds({
+      x: wa.x + wa.width - EDGE_TAB_WIDTH,
+      y: nextY,
+      width: EDGE_TAB_WIDTH,
+      height: EDGE_TAB_HEIGHT,
+    });
+  });
+
+  ipcMain.on("exo:edge-tab:commit-y", () => {
+    if (!edgeTabWindow || edgeTabWindow.isDestroyed()) return;
+    const wa = screen.getPrimaryDisplay().workArea;
+    const b = edgeTabWindow.getBounds();
+    const ratio = (b.y + b.height / 2 - wa.y) / Math.max(1, wa.height);
+    settingsStore.update({ edgeTabYRatio: ratio });
+  });
+
+  ipcMain.on("exo:edge-tab:context-menu", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const menu = Menu.buildFromTemplate([
+      { label: "展开快捷对话", click: () => showPeekWindow() },
+      { label: "打开主窗口", click: () => createMainWindow() },
+      { type: "separator" },
+      { label: "暂时隐藏到托盘", click: () => setEdgeTabVisibility(false) },
+    ]);
+    menu.popup({ window: win || undefined });
+  });
+}
+
+app.on("second-instance", () => {
+  createMainWindow();
+});
+
+app.on("window-all-closed", () => {
+  // Keep alive in system tray & edge tab unless user explicitly clicked quit
+  if (isQuitting) app.quit();
+});
+
+let cleanedUp = false;
+function performGracefulShutdown(exitCode = 0) {
+  isQuitting = true;
+  if (cleanedUp) return;
+  cleanedUp = true;
+
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
+  for (const win of [cornerWindow, peekWindow, edgeTabWindow, mainWindow]) {
+    if (win && !win.isDestroyed()) {
+      try {
+        win.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  cornerWindow = null;
+  peekWindow = null;
+  edgeTabWindow = null;
+  mainWindow = null;
+
+  if (tray && !tray.isDestroyed()) {
+    try {
+      tray.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  tray = null;
+
+  const hardExitTimer = setTimeout(() => {
+    app.exit(exitCode);
+  }, 3000);
+  hardExitTimer.unref?.();
+
+  void coreManager.stopManagedCore().finally(() => {
+    clearTimeout(hardExitTimer);
+    app.exit(exitCode);
+  });
+}
+
+app.on("before-quit", (event) => {
+  isQuitting = true;
+  if (cleanedUp) return;
+  event.preventDefault();
+  performGracefulShutdown(0);
+});
+
+async function runAutomatedCaptureMode(core) {
+  const outDir = resolve(CAPTURE_DIR);
+  mkdirSync(outDir, { recursive: true });
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const preloadErrors = [];
+  const crashes = [];
+  const shots = [];
+
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function attachCaptureObservers(win, tag) {
+    win.webContents.on("console-message", (...args) => {
+      // Compatible with both Electron 35+ (details object) and legacy (event, level, message, line, sourceId)
+      let isError = false;
+      let message = "";
+      let sourceId = "";
+      let line = 0;
+      if (args.length === 1 && args[0] && typeof args[0] === "object") {
+        const d = args[0];
+        isError = d.level === "error" || d.level === 3;
+        message = String(d.message || "");
+        sourceId = String(d.sourceId || "");
+        line = Number(d.lineNumber || 0);
+      } else {
+        const level = args[1];
+        isError = level === "error" || level >= 3;
+        message = String(args[2] || "");
+        line = Number(args[3] || 0);
+        sourceId = String(args[4] || "");
+      }
+      if (isError) {
+        consoleErrors.push({ tag, message, sourceId, line });
+      }
+    });
+    win.webContents.on("preload-error", (_e, p, err) => {
+      preloadErrors.push({ tag, path: p, error: err instanceof Error ? err.message : String(err) });
+    });
+    win.webContents.on("render-process-gone", (_e, details) => {
+      crashes.push({ tag, reason: details?.reason || "unknown", exitCode: details?.exitCode ?? null });
+    });
+  }
+
+  async function installPageErrorHook(win) {
+    await win.webContents.executeJavaScript(`(() => {
+      if (window.__EXO_CAP_ERR_HOOKED__) return;
+      window.__EXO_CAP_ERR_HOOKED__ = true;
+      window.__EXO_CAP_PAGE_ERRORS__ = [];
+      window.addEventListener("error", (ev) => {
+        window.__EXO_CAP_PAGE_ERRORS__.push(String(ev.message || (ev.error && ev.error.message) || "unknown error"));
+      });
+      window.addEventListener("unhandledrejection", (ev) => {
+        const r = ev.reason;
+        window.__EXO_CAP_PAGE_ERRORS__.push(String((r && r.message) || r || "unhandledrejection"));
+      });
+    })();`).catch(() => {});
+  }
+
+  async function collectPageErrors(win, tag) {
+    try {
+      const list = await win.webContents.executeJavaScript("window.__EXO_CAP_PAGE_ERRORS__ || []");
+      if (Array.isArray(list)) {
+        for (const msg of list) pageErrors.push({ tag, message: String(msg) });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function waitLoadFinish(win, timeoutMs = 12_000) {
+    return new Promise((resolveWait, rejectWait) => {
+      if (!win || win.isDestroyed()) { rejectWait(new Error("窗口已销毁")); return; }
+      if (!win.webContents.isLoading()) { resolveWait(); return; }
+      const onFinish = () => { clearTimeout(t); win.webContents.off("did-fail-load", onFail); resolveWait(); };
+      const onFail = (_e, code, desc) => {
+        if (code === -3) return;
+        clearTimeout(t);
+        win.webContents.off("did-finish-load", onFinish);
+        rejectWait(new Error(`页面加载失败 (${code}): ${desc}`));
+      };
+      const t = setTimeout(() => {
+        win.webContents.off("did-finish-load", onFinish);
+        win.webContents.off("did-fail-load", onFail);
+        rejectWait(new Error("等待页面加载超时"));
+      }, timeoutMs);
+      win.webContents.once("did-finish-load", onFinish);
+      win.webContents.once("did-fail-load", onFail);
+    });
+  }
+
+  async function waitForCondition(win, jsExpr, timeoutMs = 10_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (win.isDestroyed()) return false;
+      try {
+        const ok = await win.webContents.executeJavaScript(`Boolean(${jsExpr})`);
+        if (ok) return true;
+      } catch {
+        // retry
+      }
+      await sleepMs(150);
+    }
+    return false;
+  }
+
+  async function waitFramesAndCapture(win, filename, tag) {
+    await win.webContents.executeJavaScript(
+      "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))",
+    ).catch(() => {});
+    await sleepMs(380);
+    const img = await win.webContents.capturePage();
+    const png = img.toPNG();
+    const filePath = join(outDir, filename);
+    writeFileSync(filePath, png);
+    const size = img.getSize();
+    shots.push({ tag, filename, path: filePath, bytes: png.byteLength, width: size.width, height: size.height });
+    return filePath;
+  }
+
+  const origin = core.origin;
+  const cleanupWindows = [];
+  let fatalError = "";
+
+  try {
+    // 1. Main Window: first-run light mode
+    const mWin = createMainWindow({
+      url: `${origin}/?theme=light`,
+      backgroundColor: "#f7f8fa",
+    });
+    cleanupWindows.push(mWin);
+    attachCaptureObservers(mWin, "main");
+    await waitLoadFinish(mWin, 12_000);
+    await installPageErrorHook(mWin);
+    await waitForCondition(
+      mWin,
+      `document.documentElement.getAttribute("data-theme") === "light" && document.querySelector("[data-open-kits]")`,
+      10_000,
+    );
+    mWin.showInactive();
+    await sleepMs(600);
+    await waitFramesAndCapture(mWin, "01_desktop_main_firstrun_light.png", "main_firstrun_light");
+
+    // 2. Main Window: open offline built-in kits modal & run offline de-AI slop check
+    await mWin.webContents.executeJavaScript(`(() => {
+      const btn = document.querySelector('[data-open-kits]');
+      if (btn) btn.click();
+    })();`);
+    await waitForCondition(
+      mWin,
+      `document.getElementById("kitsModal")?.classList.contains("open") && !document.getElementById("kitsSlopCard")?.classList.contains("hidden") && (document.getElementById("kitsDocContent")?.textContent || "").length > 60`,
+      10_000,
+    );
+    const sampleDraft = [
+      "综上所述，本研究旨在深度赋能并全方位探索催化反应机制的演进规律。",
+      "首先，值得注意的是，该策略在很大程度上展现了显著的优势——这不仅打破了传统方法的局限性，而且为未来的研究开辟了新的视野！",
+      "其次，总而言之，实验结果充分印证了该方案的卓越性能，具有里程碑式的重要意义。",
+    ].join("\n\n");
+    await mWin.webContents.executeJavaScript(`(() => {
+      const ta = document.getElementById("kitsSlopInput");
+      if (ta) {
+        ta.value = ${JSON.stringify(sampleDraft)};
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const runBtn = document.getElementById("kitsSlopRunBtn");
+      if (runBtn) runBtn.click();
+    })();`);
+    await waitForCondition(
+      mWin,
+      `!document.getElementById("kitsSlopResult")?.classList.contains("hidden") && (document.getElementById("kitsSlopResult")?.textContent || "").includes("共检查")`,
+      10_000,
+    );
+    await mWin.webContents.executeJavaScript(`(() => {
+      const body = document.querySelector(".kits-modal-body");
+      if (body) body.scrollTop = body.scrollHeight;
+    })();`);
+    await sleepMs(350);
+    await waitFramesAndCapture(mWin, "02_desktop_kits_modal_light.png", "kits_modal_light");
+    await collectPageErrors(mWin, "main");
+    mWin.hide();
+    mWin.destroy();
+
+    // 3. Peek Window: dark mode translucent glass
+    const pWin = new BrowserWindow({
+      width: PEEK_WIDTH,
+      height: PEEK_HEIGHT,
+      frame: false,
+      transparent: true,
+      hasShadow: true,
+      resizable: false,
+      skipTaskbar: true,
+      show: false,
+      title: "外骨骼快捷对话",
+      icon: getWindowIcon(),
+      webPreferences: {
+        preload: PRELOAD_PATH,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        additionalArguments: [`--exo-version=${APP_VERSION}`],
+      },
+    });
+    cleanupWindows.push(pWin);
+    attachCaptureObservers(pWin, "peek");
+    await pWin.loadURL(`${origin}/peek?theme=dark`);
+    await installPageErrorHook(pWin);
+    await waitForCondition(
+      pWin,
+      `document.documentElement.getAttribute("data-theme") === "dark" && document.documentElement.getAttribute("data-desktop-app") === "1"`,
+      8_000,
+    );
+    pWin.center();
+    pWin.showInactive();
+    await sleepMs(450);
+    await waitFramesAndCapture(pWin, "03_desktop_peek_window_dark.png", "peek_window_dark");
+    await collectPageErrors(pWin, "peek");
+    pWin.hide();
+    pWin.destroy();
+
+    // 4. Corner Decision Window: light mode with a real pending question in isolated core
+    const qRes = await coreManager.fetchCoreJson("/api/workbench-v2/tool", {
+      method: "POST",
+      body: {
+        name: "wb_ticket",
+        args: {
+          action: "open_question",
+          topic: "改稿前自动备份确认",
+          question: "即将对《第三章_结果与讨论.docx》执行去 AI 味儿改写，是否先保存原始版本以便随时一键退回？",
+          options: ["同意并留备份", "先看差异", "暂不改动"],
+        },
+      },
+      timeoutMs: 5000,
+    });
+    if (!qRes.ok || !qRes.data?.ok) {
+      throw new Error(`创建隔离待确认事项失败: ${JSON.stringify(qRes)}`);
+    }
+
+    const cWin = new BrowserWindow({
+      width: CORNER_WIDTH,
+      height: CORNER_HEIGHT,
+      frame: false,
+      transparent: true,
+      hasShadow: true,
+      resizable: false,
+      skipTaskbar: true,
+      show: false,
+      title: "外骨骼待确认",
+      icon: getWindowIcon(),
+      webPreferences: {
+        preload: PRELOAD_PATH,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        additionalArguments: [`--exo-version=${APP_VERSION}`],
+      },
+    });
+    cleanupWindows.push(cWin);
+    attachCaptureObservers(cWin, "corner");
+    await cWin.loadURL(`${origin}/corner-decision?theme=light`);
+    await installPageErrorHook(cWin);
+    await waitForCondition(
+      cWin,
+      `(document.getElementById("qTitle")?.textContent || "").includes("改稿前自动备份确认") && document.querySelectorAll("#qActs button").length >= 2`,
+      10_000,
+    );
+    cWin.setBounds(computeCornerBounds());
+    cWin.showInactive();
+    await sleepMs(450);
+    await waitFramesAndCapture(cWin, "04_desktop_corner_decision_light.png", "corner_decision_light");
+    await collectPageErrors(cWin, "corner");
+    cWin.hide();
+    cWin.destroy();
+  } catch (err) {
+    fatalError = err instanceof Error ? err.stack || err.message : String(err);
+  } finally {
+    for (const w of cleanupWindows) {
+      if (w && !w.isDestroyed()) {
+        try { w.destroy(); } catch {}
+      }
+    }
+  }
+
+  const ok = Boolean(
+    !fatalError
+      && shots.length === 4
+      && shots.every((s) => s.bytes > 2000)
+      && consoleErrors.length === 0
+      && pageErrors.length === 0
+      && preloadErrors.length === 0
+      && crashes.length === 0,
+  );
+  const report = {
+    ok,
+    electronVersion: process.versions.electron,
+    appVersion: APP_VERSION,
+    isolated: isolation.isIsolated,
+    exoHome: isolation.exoHome,
+    coreOrigin: origin,
+    shots,
+    consoleErrors,
+    pageErrors,
+    preloadErrors,
+    crashes,
+    ...(fatalError ? { fatalError } : {}),
+  };
+  try {
+    writeFileSync(join(outDir, "capture-report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  } catch {
+    // ignore
+  }
+  console.log(`[EXO_DESKTOP_CAPTURE] ${JSON.stringify(report)}`);
+  performGracefulShutdown(ok ? 0 : 1);
+}
+
+app.whenReady().then(async () => {
+  registerIpcHandlers();
+  nativeTheme.on("updated", () => broadcastThemeChange());
+  screen.on("display-metrics-changed", () => {
+    if (edgeTabWindow && !edgeTabWindow.isDestroyed()) {
+      edgeTabWindow.setBounds(computeEdgeTabBounds());
+    }
+    if (cornerWindow && !cornerWindow.isDestroyed() && cornerWindow.isVisible()) {
+      cornerWindow.setBounds(computeCornerBounds());
+    }
+  });
+
+  const core = await coreManager.ensureCoreStarted();
+  const settings = settingsStore.get();
+
+  if (app.isPackaged && !isolation.isIsolated) {
+    applyAutoLaunchSetting(settings.autoLaunch);
+  }
+
+  if (IS_CAPTURE_MODE) {
+    await runAutomatedCaptureMode(core);
+    return;
+  }
+
+  createAppTray();
+  if (settings.edgeTabVisible) {
+    createEdgeTabWindow();
+  }
+  registerPeekShortcut(settings.shortcut || "Alt+Space");
+  startStatusPolling();
+
+  const silentStart = process.argv.includes("--silent-start");
+  if (!silentStart) {
+    createMainWindow();
+  }
+
+  if (IS_SMOKE_MODE) {
+    const preloadErrors = [];
+    for (const w of [mainWindow, edgeTabWindow]) {
+      if (!w || w.isDestroyed()) continue;
+      w.webContents.on("preload-error", (_e, p, err) => {
+        preloadErrors.push({ path: p, error: err instanceof Error ? err.message : String(err) });
+      });
+    }
+
+    const waitReady = (win, timeoutMs = 4000) => new Promise((resolveWait) => {
+      if (!win || win.isDestroyed()) { resolveWait("destroyed"); return; }
+      if (!win.webContents.isLoading()) { resolveWait("loaded"); return; }
+      const done = (tag) => { clearTimeout(t); resolveWait(tag); };
+      const t = setTimeout(() => done("timeout"), timeoutMs);
+      win.webContents.once("did-finish-load", () => done("did-finish-load"));
+      win.webContents.once("did-fail-load", () => done("did-fail-load"));
+    });
+
+    const evalWithTimeout = (win, code, timeoutMs = 3000) => Promise.race([
+      win.webContents.executeJavaScript(code),
+      new Promise((r) => setTimeout(() => r("__EVAL_TIMEOUT__"), timeoutMs)),
+    ]);
+
+    const mainLoadState = await waitReady(mainWindow, 5000);
+    const edgeLoadState = await waitReady(edgeTabWindow, 3000);
+
+    let bridgeOk = false;
+    let bridgeKeys = [];
+    let edgeBridgeOk = false;
+    let edgeKeys = [];
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        const res = await evalWithTimeout(
+          mainWindow,
+          "window.__EXO_DESKTOP__ ? Object.keys(window.__EXO_DESKTOP__) : []",
+        );
+        if (Array.isArray(res)) {
+          bridgeKeys = res;
+          bridgeOk = [
+            "isDesktopApp",
+            "minimizeWindow",
+            "toggleMaximizeWindow",
+            "toggleMaximize",
+            "closeToTray",
+            "hideToEdge",
+            "openMainWindow",
+            "togglePeekWindow",
+            "hidePeekWindow",
+            "dismissCornerDecision",
+            "openExternal",
+            "copyText",
+            "getSettings",
+            "setAutoLaunch",
+            "setEdgeTabVisible",
+            "setShortcut",
+            "checkForUpdate",
+            "onThemeChanged",
+          ].every((k) => bridgeKeys.includes(k));
+        }
+      } catch {
+        bridgeOk = false;
+      }
+    }
+    if (edgeTabWindow && !edgeTabWindow.isDestroyed()) {
+      try {
+        const res = await evalWithTimeout(
+          edgeTabWindow,
+          "window.__EXO_EDGE_TAB__ ? Object.keys(window.__EXO_EDGE_TAB__) : []",
+        );
+        if (Array.isArray(res)) {
+          edgeKeys = res;
+          edgeBridgeOk = edgeKeys.includes("togglePeek") && edgeKeys.includes("moveY");
+        }
+      } catch {
+        edgeBridgeOk = false;
+      }
+    }
+    const summary = {
+      ok: Boolean(core?.origin && bridgeOk && edgeBridgeOk && preloadErrors.length === 0),
+      electronVersion: process.versions.electron,
+      appVersion: APP_VERSION,
+      isolated: isolation.isIsolated,
+      coreOrigin: core.origin,
+      coreReused: Boolean(core.reused),
+      trayCreated: Boolean(tray && !tray.isDestroyed()),
+      edgeTabCreated: Boolean(edgeTabWindow && !edgeTabWindow.isDestroyed()),
+      mainLoadState,
+      edgeLoadState,
+      edgeBridgeOk,
+      edgeKeys,
+      bridgeOk,
+      bridgeKeysCount: bridgeKeys.length,
+      preloadErrors,
+      liveStatus: liveState.status,
+    };
+    const outFile = process.env.EXO_DESKTOP_SMOKE_OUT?.trim();
+    if (outFile) {
+      try { writeFileSync(outFile, JSON.stringify(summary, null, 2), "utf8"); } catch {}
+    }
+    console.log(`[EXO_DESKTOP_SMOKE] ${JSON.stringify(summary)}`);
+    performGracefulShutdown(summary.ok ? 0 : 1);
+    return;
+  }
+
+  // Gentle background update check 15s after launch in normal interactive mode
+  if (!isolation.isIsolated) {
+    const updateTimer = setTimeout(() => {
+      void runUpdateCheckAndNotify();
+    }, 15_000);
+    updateTimer.unref?.();
+  }
+}).catch((err) => {
+  console.error("[exoskeleton-desktop] 启动失败:", err instanceof Error ? err.stack || err.message : String(err));
+  isQuitting = true;
+  app.exit(1);
+});

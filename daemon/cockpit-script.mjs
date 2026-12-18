@@ -62,6 +62,7 @@ ${storageHelpers}
     grid: '<svg class="ic" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 12h6M12 9v6"/></svg>',
     terminal: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 10 3 2-3 2M12 14h5"/></svg>',
     phone: '<svg class="ic" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>',
+    book: '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M4 5.5V21.5"/></svg>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
     moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'
   };
@@ -126,8 +127,35 @@ ${storageHelpers}
     hasDoneOnce: false,
     plateauSending: false,
     lastSurfaceUpdatedAt: "",
-    memoriesLoaded: false
+    memoriesLoaded: false,
+    desktopDiscovery: null,
+    desktopConnecting: false,
+    desktopConnectedJustNow: false,
+    directBrain: null,
+    directBrainBusy: false,
+    directBrainGuideOpen: false,
+    freeBrowseMode: false,
+    desktopChatHistory: [],
+    kitsList: [],
+    kitsLoaded: false,
+    kitsLoading: false,
+    kitsActiveKitId: "",
+    kitsActiveDocId: "",
+    kitsDocLoading: false,
+    kitsDocCache: {},
+    kitsDocError: "",
+    kitsInstallBusy: false,
+    kitsSlopGenre: "prose",
+    kitsSlopBusy: false,
+    kitsSlopReport: null
   };
+
+  var DESKTOP_ICEBREAKERS = [
+    { kind: "habit", module: "memory", label: "每次换 AI 都要重新交代我的习惯" },
+    { kind: "loop", module: "glass", label: "我有件要反复微调的活，比如调音场" },
+    { kind: "phone", module: "mobile", label: "我想拿手机随时看着电脑干活" },
+    { kind: "organize", module: "preview", label: "帮我整理眼前乱七八糟的文件或网页" }
+  ];
 
   var FIRST_RUN_PROMPT = "我刚装好外骨骼，先不用讲功能列表，直接问我平时最常用 AI 干什么，然后顺手替我办成第一件小事，并在右侧面板亮出对应的第一张卡片给我看。";
   var ENABLE_GIT_BACKUP_PROMPT = "当前目录还没有开启 Git 版本留档，请帮我确认当前工作区并初始化本地 Git 备份（做好初始留档和 .gitignore），完成后告诉我，以后改文件就能一键撤销了。";
@@ -140,6 +168,10 @@ ${storageHelpers}
 
   function isEmbeddedHost() {
     return Boolean(BOOT && BOOT.embeddedHost);
+  }
+
+  function isDesktopApp() {
+    return Boolean(!isEmbeddedHost() && typeof window !== "undefined" && window.__EXO_DESKTOP__);
   }
 
   function isMobileBrowser() {
@@ -697,17 +729,22 @@ ${storageHelpers}
 
   function syncComposerHostStatus() {
     var host = getDispatchableHost();
+    var brain = state.directBrain && state.directBrain.configured ? state.directBrain : null;
     var hintEl = $("composerHostHint");
     var inputEl = $("desktopInput");
     if (hintEl) {
       hintEl.textContent = host
         ? ("已直连 " + (host.hostName || host.hostId) + "，发送指令将实时转发执行")
-        : "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销";
+        : (brain
+          ? ("已连上 " + (brain.providerName || "直连模型") + "，直接在这里说话即可，记住的事会同步给其他软件")
+          : "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销");
     }
     if (inputEl) {
       inputEl.placeholder = host
         ? ("直接向 " + (host.hostName || host.hostId) + " 下达指令，或拖入图片、PDF、表格...")
-        : "连入 DSH 等 AI 软件后可直接在此发指令；当前也可在反重力或 DSH 中与 AI 对话";
+        : (brain
+          ? "直接说你想办的事，或把文件、截图拖进来..."
+          : "连入 DSH 等 AI 软件后可直接在此发指令；当前也可在反重力或 DSH 中与 AI 对话");
     }
   }
 
@@ -1704,6 +1741,11 @@ ${storageHelpers}
         '</div>' +
       '</div>' +
     '</div></div>';
+    html += '<div class="deck-divider"></div>' +
+      '<button type="button" class="deck-kits-btn" id="deckOpenKitsBtn" data-open-kits="1">' +
+        SVG.book +
+        '<span>离线教具（含论文去 AI 味教程）</span>' +
+      '</button>';
     pop.innerHTML = html;
   }
 
@@ -2024,7 +2066,204 @@ ${storageHelpers}
     }
   }
 
+  function refreshDesktopDiscovery() {
+    if (!isDesktopApp()) return Promise.resolve();
+    return fetchJson("/api/exoskeleton/desktop/discover-ais").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.desktopDiscovery = res.data;
+        renderCockpitStream();
+      }
+    });
+  }
+
+  function refreshDirectBrain() {
+    if (isEmbeddedHost()) return Promise.resolve();
+    return fetchJson("/api/exoskeleton/desktop/direct-brain").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.directBrain = res.data;
+        syncComposerHostStatus();
+        renderCockpitStream();
+      }
+    });
+  }
+
+  function connectDetectedAis() {
+    if (state.desktopConnecting) return;
+    var list = (state.desktopDiscovery && Array.isArray(state.desktopDiscovery.detected)) ? state.desktopDiscovery.detected : [];
+    var targets = list.filter(function (item) { return item && !item.connected && item.canAutoConnect; });
+    if (targets.length === 0) {
+      state.desktopConnectedJustNow = true;
+      renderCockpitStream();
+      return;
+    }
+    state.desktopConnecting = true;
+    renderCockpitStream();
+    Promise.all(targets.map(function (item) {
+      return fetchJson("/api/exoskeleton/desktop/connect-ai", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: item.id })
+      });
+    })).then(function (results) {
+      state.desktopConnecting = false;
+      var okNames = [];
+      for (var i = 0; i < results.length; i += 1) {
+        if (results[i].ok && results[i].data && results[i].data.ok) okNames.push(results[i].data.name || targets[i].name);
+      }
+      if (okNames.length > 0) {
+        state.desktopConnectedJustNow = true;
+        showToast("已连上 " + okNames.join("、") + "，原有配置已自动留存备份");
+        return refreshDesktopDiscovery().then(function () { refreshOnboarding(); });
+      }
+      var firstErr = results[0] && results[0].data && results[0].data.error;
+      showToast(firstErr || "连接未完成，请稍后重试");
+      renderCockpitStream();
+    });
+  }
+
+  function saveDirectBrainKey() {
+    if (state.directBrainBusy) return;
+    var input = $("directBrainKeyInput");
+    var key = input ? input.value.trim() : "";
+    if (!key) { showToast("请先粘贴接入密码（API Key）"); return; }
+    state.directBrainBusy = true;
+    renderCockpitStream();
+    fetchJson("/api/exoskeleton/desktop/direct-brain", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey: key })
+    }).then(function (res) {
+      state.directBrainBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.directBrain = res.data;
+        state.freeBrowseMode = false;
+        state.desktopConnectedJustNow = true;
+        showToast(res.data.message || "已保存接入密码，现在可以直接聊了");
+        syncComposerHostStatus();
+      } else {
+        showToast((res.data && res.data.error) || "保存接入密码失败，请检查内容");
+      }
+      renderCockpitStream();
+    });
+  }
+
+  function handleDesktopIcebreaker(kind, label) {
+    var hasRealAi = Boolean(getDispatchableHost() || (state.directBrain && state.directBrain.configured));
+    if (state.freeBrowseMode && !hasRealAi) {
+      var demoMap = {
+        habit: "免费体验模式：平常你交代一句「以后汇报先说结论」，我会自动记进「记住的事」里，之后不管换哪款 AI 都不用重复说话。当前不会写入你电脑里的真实记录，填上接入密码或连上 AI 后就会正式生效。",
+        loop: "免费体验模式：需要反复微调的任务，我会每轮先存一份原件，不满意随时退回上一轮，你点头满意才收尾。当前只做画面演示，不会改动你的真实文件。",
+        phone: "免费体验模式：配好手机后，出门在手机上也能看进度和点确认小弹窗，电脑和手机两边实时同步。",
+        organize: "免费体验模式：把零散文档或网页丢进来，我会按项目归类整理并把结果摆在右侧预览里给你看。"
+      };
+      var demoTopic = getActiveTopic();
+      if (!demoTopic) {
+        demoTopic = { id: "demo-" + Date.now(), title: "免费体验", updatedAt: new Date().toISOString(), messages: [], ephemeral: true };
+        state.topics.unshift(demoTopic);
+        state.activeTopicId = demoTopic.id;
+      }
+      demoTopic.messages.push(
+        { id: "du-" + Date.now(), role: "user", text: label, at: new Date().toISOString() },
+        { id: "da-" + (Date.now() + 1), role: "assistant", text: demoMap[kind] || demoMap.habit, at: new Date().toISOString() }
+      );
+      renderCockpitStream();
+      scrollStageToBottom();
+      return;
+    }
+    var targetMod = kind === "habit" ? "memory" : (kind === "loop" ? "glass" : (kind === "phone" ? "mobile" : "preview"));
+    var asmBody = { modules: [targetMod], trigger: "human", reason: label };
+    if (targetMod === "glass") {
+      asmBody.taskGlass = { goal: label, attentionState: "hands_off", attentionText: "已为你展开任务进度卡片", lastActionSummary: "准备开始第一轮微调" };
+    }
+    assembleSurface(asmBody, "已为你展开对应卡片");
+    if (hasRealAi) {
+      sendPrompt(label);
+      return;
+    }
+    var topic = getActiveTopic();
+    if (!topic) {
+      topic = { id: "t-" + Date.now(), title: label.slice(0, 22), updatedAt: new Date().toISOString(), messages: [] };
+      state.topics.unshift(topic);
+      state.activeTopicId = topic.id;
+    }
+    topic.messages.push(
+      { id: "u-" + Date.now(), role: "user", text: label, at: new Date().toISOString() },
+      { id: "a-" + (Date.now() + 1), role: "assistant", text: "我已经帮你把对应的卡片亮在上面了。现在你在连上的 AI 软件里正常开聊，或者在下方继续说，两边记录都会实时同步。", at: new Date().toISOString() }
+    );
+    saveLocalTopics();
+    renderSidebarTopics();
+    renderCockpitStream();
+    scrollStageToBottom();
+  }
+
+  function buildDesktopFirstRunHtml() {
+    var disc = state.desktopDiscovery;
+    var detected = (disc && Array.isArray(disc.detected)) ? disc.detected : [];
+    var connectable = detected.filter(function (x) { return x && !x.connected && x.canAutoConnect; });
+    var hasAnyDetected = detected.length > 0;
+    var brainReady = Boolean(state.directBrain && state.directBrain.configured);
+
+    if (connectable.length > 0 && !state.desktopConnectedJustNow && !state.freeBrowseMode) {
+      var names = connectable.map(function (x) { return x.name; }).join("、");
+      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-discover">' +
+        '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">桌面外骨骼已就绪</h2></div>' +
+        '<p class="desktop-onb-desc">我看到你电脑里已经装着 ' + escapeHtml(names) + ' 了，直接连上它一起用吗？以后两边共用你交代过的习惯，不用重复说话，也不影响你原来的软件。</p>' +
+        '<button type="button" class="plateau-cta" id="desktopConnectAiBtn" data-desktop-connect-ai="1"' + (state.desktopConnecting ? ' disabled aria-disabled="true"' : '') + '>' +
+          (state.desktopConnecting ? "正在连上…" : "好，直接连上") +
+        '</button>' +
+        '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
+      '</div>';
+    }
+
+    if (disc && !hasAnyDetected && !brainReady && !state.freeBrowseMode) {
+      var guideHtml = state.directBrainGuideOpen
+        ? '<div class="brain-guide-box" id="directBrainGuide">' +
+            '<div>1. 打开下面任意一个官网登录账号，新建一个接入密码并复制；</div>' +
+            '<div>2. 回到这里粘贴进上方输入框，点「连上开聊」即可使用。</div>' +
+            '<div class="brain-guide-links">' +
+              '<a class="brain-guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">前往 DeepSeek 官网领取</a>' +
+              '<a class="brain-guide-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">前往 Google AI Studio 领取</a>' +
+            '</div>' +
+          '</div>'
+        : "";
+      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-direct-brain">' +
+        '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">先配一个接入密码就能开聊</h2></div>' +
+        '<p class="desktop-onb-desc">这台电脑里暂时还没装常见桌面 AI 软件。粘贴一个接入密码（API Key）就能直接用，也可以先免费逛逛看效果。</p>' +
+        '<div class="brain-key-box">' +
+          '<input type="password" class="brain-key-input" id="directBrainKeyInput" placeholder="粘贴接入密码（API Key）" autocomplete="off" />' +
+          '<button type="button" class="btn-primary" id="saveDirectBrainBtn" data-save-direct-brain="1"' + (state.directBrainBusy ? ' disabled aria-disabled="true"' : '') + '>' +
+            (state.directBrainBusy ? "正在保存…" : "连上开聊") +
+          '</button>' +
+        '</div>' +
+        '<div class="brain-sub-actions">' +
+          '<button type="button" class="btn-secondary" id="toggleBrainGuideBtn" data-toggle-brain-guide="1">带我 30 秒领一个</button>' +
+          '<button type="button" class="btn-secondary" id="enterFreeBrowseBtn" data-enter-free-browse="1">先免费逛逛</button>' +
+        '</div>' +
+        guideHtml +
+        '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
+      '</div>';
+    }
+
+    var iceHtml = DESKTOP_ICEBREAKERS.map(function (item) {
+      return '<button type="button" class="icebreaker-chip" data-desktop-icebreaker="' + escapeHtml(item.kind) + '">' + escapeHtml(item.label) + '</button>';
+    }).join("");
+    var subText = state.freeBrowseMode
+      ? "当前是零污染免费体验模式，点下面任意一句看看效果，随时可填接入密码正式启用。"
+      : "点下面任意一句立刻开始，我会在旁边亮出对应的第一张真卡片。";
+    var browseAction = state.freeBrowseMode
+      ? '<button type="button" class="plateau-hint-btn" data-exit-free-browse="1">填写接入密码正式启用</button>'
+      : '<button type="button" class="plateau-hint-btn" data-open-deck-menu="1">也可以点右上角「功能面板」按需自选</button>';
+    return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-icebreakers">' +
+      '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">' + (state.freeBrowseMode ? "先随便逛逛试试" : "已经连好，想先办哪件小事？") + '</h2></div>' +
+      '<p class="desktop-onb-desc">' + escapeHtml(subText) + '</p>' +
+      '<div class="icebreaker-grid">' + iceHtml + '</div>' +
+      browseAction +
+      '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
+    '</div>';
+  }
+
   function buildFirstRunPlateauHtml() {
+    if (isDesktopApp()) return buildDesktopFirstRunHtml();
     var embedded = isEmbeddedHost();
     var descText = embedded
       ? "平时不用管这里，照常在左边聊天就行。需要记习惯、连手机、撤改动或做循环流程时，这里会自动亮出对应的卡片。"
@@ -3317,7 +3556,8 @@ ${storageHelpers}
     }
 
     var liveHost = getDispatchableHost();
-    if (!liveHost) {
+    var useDirectBrain = Boolean(!liveHost && state.directBrain && state.directBrain.configured);
+    if (!liveHost && !useDirectBrain) {
       showToast("当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话。");
       renderCockpitStream();
       return;
@@ -3357,6 +3597,41 @@ ${storageHelpers}
     renderLiveBar();
     renderCockpitStream();
     scrollStageToBottom();
+
+    if (useDirectBrain) {
+      var hist = state.desktopChatHistory.slice(-8);
+      fetchJson("/api/exoskeleton/desktop/direct-chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: text, history: hist, attachments: atts })
+      }).then(function (res) {
+        state.localRunning = false;
+        state.localTaskSummary = "";
+        if (res.ok && res.data && res.data.ok) {
+          var rep = String(res.data.reply || "收到，已帮你处理。");
+          state.desktopChatHistory.push({ role: "user", content: text }, { role: "assistant", content: rep });
+          topic.messages.push({
+            id: "a-" + Date.now(),
+            role: "assistant",
+            text: rep,
+            memoryRefs: [],
+            at: new Date().toISOString()
+          });
+          topic.updatedAt = new Date().toISOString();
+          saveLocalTopics();
+          if (res.data.memoryAssembled) {
+            refreshMemoryCards();
+            refreshSurfaceState();
+          }
+        } else {
+          showToast((res.data && res.data.error) || "未能连上直连模型，请检查接入密码或网络");
+        }
+        renderLiveBar();
+        renderCockpitStream();
+        scrollStageToBottom();
+      });
+      return;
+    }
 
     fetchJson("/api/exoskeleton/cockpit/dispatch", {
       method: "POST",
@@ -3665,6 +3940,357 @@ ${storageHelpers}
     if (shell) shell.classList.remove("open");
   }
 
+  /* ===== Offline Built-in Kits Modal & Local De-AI Checker ===== */
+  function getActiveKit() {
+    var list = Array.isArray(state.kitsList) ? state.kitsList : [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].id === state.kitsActiveKitId) return list[i];
+    }
+    return list[0] || null;
+  }
+
+  function formatInlineMarkdown(escapedLine) {
+    var out = escapedLine.replace(/\\u0060([^\\u0060]+)\\u0060/g, "<code>$1</code>");
+    out = out.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
+    return out;
+  }
+
+  function renderKitDocumentHtml(rawText, relPath) {
+    var src = String(rawText || "");
+    if (!src.trim()) return '<p style="color:var(--text-muted)">该指南当前暂无内容。</p>';
+    if (String(relPath || "").toLowerCase().slice(-5) === ".json") {
+      return "<pre><code>" + escapeHtml(src) + "</code></pre>";
+    }
+    var lines = src.replace(/\\r\\n/g, "\\n").split("\\n");
+    var html = [];
+    var inCode = false;
+    var codeBuf = [];
+    var listTag = "";
+    function closeList() {
+      if (listTag) {
+        html.push("</" + listTag + ">");
+        listTag = "";
+      }
+    }
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i];
+      var trim = line.trim();
+      if (trim.indexOf("\\u0060\\u0060\\u0060") === 0) {
+        closeList();
+        if (inCode) {
+          html.push("<pre><code>" + escapeHtml(codeBuf.join("\\n")) + "</code></pre>");
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      if (!trim) {
+        closeList();
+        continue;
+      }
+      if (/^#{1,3}\\s+/.test(trim)) {
+        closeList();
+        var level = trim.indexOf("### ") === 0 ? 3 : (trim.indexOf("## ") === 0 ? 2 : 1);
+        var headingText = trim.replace(/^#{1,3}\\s+/, "");
+        html.push("<h" + level + ">" + formatInlineMarkdown(escapeHtml(headingText)) + "</h" + level + ">");
+        continue;
+      }
+      if (trim.indexOf("> ") === 0 || trim === ">") {
+        closeList();
+        html.push("<blockquote>" + formatInlineMarkdown(escapeHtml(trim.replace(/^>\\s?/, ""))) + "</blockquote>");
+        continue;
+      }
+      if (/^[-*+]\\s+/.test(trim)) {
+        if (listTag !== "ul") {
+          closeList();
+          listTag = "ul";
+          html.push("<ul>");
+        }
+        html.push("<li>" + formatInlineMarkdown(escapeHtml(trim.replace(/^[-*+]\\s+/, ""))) + "</li>");
+        continue;
+      }
+      if (/^\\d+\\.\\s+/.test(trim)) {
+        if (listTag !== "ol") {
+          closeList();
+          listTag = "ol";
+          html.push("<ol>");
+        }
+        html.push("<li>" + formatInlineMarkdown(escapeHtml(trim.replace(/^\\d+\\.\\s+/, ""))) + "</li>");
+        continue;
+      }
+      closeList();
+      html.push("<p>" + formatInlineMarkdown(escapeHtml(trim)) + "</p>");
+    }
+    closeList();
+    if (inCode && codeBuf.length > 0) {
+      html.push("<pre><code>" + escapeHtml(codeBuf.join("\\n")) + "</code></pre>");
+    }
+    return html.join("");
+  }
+
+  function renderKitsSlopSection() {
+    var kit = getActiveKit();
+    var card = $("kitsSlopCard");
+    var runBtn = $("kitsSlopRunBtn");
+    var resBox = $("kitsSlopResult");
+    if (card) {
+      card.classList.toggle("hidden", !(kit && kit.hasSlopChecker));
+    }
+    var genreBtns = document.querySelectorAll("#kitsGenreGroup [data-slop-genre]");
+    for (var i = 0; i < genreBtns.length; i += 1) {
+      genreBtns[i].classList.toggle("active", genreBtns[i].getAttribute("data-slop-genre") === state.kitsSlopGenre);
+    }
+    if (runBtn) {
+      runBtn.disabled = Boolean(state.kitsSlopBusy);
+      runBtn.textContent = state.kitsSlopBusy ? "检查中…" : "立即离线体检";
+    }
+    if (!resBox) return;
+    var rep = state.kitsSlopReport;
+    if (!rep) {
+      resBox.classList.add("hidden");
+      resBox.innerHTML = "";
+      return;
+    }
+    resBox.classList.remove("hidden");
+    var lines = String(rep.summary || "").split("\\n").filter(function (x) { return Boolean(x && x.trim()); });
+    var issueCount = (rep.result && rep.result.metrics && typeof rep.result.metrics.issueCount === "number")
+      ? rep.result.metrics.issueCount
+      : 0;
+    var dotCls = issueCount > 0 ? "status-dot amber" : "status-dot";
+    var head = lines[0] || "离线体检完成。";
+    var rest = lines.slice(1).map(function (ln) {
+      return '<div class="kits-slop-line">' + escapeHtml(ln) + '</div>';
+    }).join("");
+    resBox.innerHTML = '<div class="kits-slop-headline"><span class="' + dotCls + '"></span><span>' + escapeHtml(head) + '</span></div>' + rest;
+  }
+
+  function renderKitsModal() {
+    var switcher = $("kitsSwitcher");
+    var summaryEl = $("kitsSummaryLine");
+    var navEl = $("kitsDocNav");
+    var metaEl = $("kitsDocMeta");
+    var contentEl = $("kitsDocContent");
+    var sendBtn = $("kitsSendAiBtn");
+    var installBtn = $("kitsInstallWfBtn");
+    var kits = Array.isArray(state.kitsList) ? state.kitsList : [];
+    var kit = getActiveKit();
+
+    if (switcher) {
+      if (state.kitsLoading && kits.length === 0) {
+        switcher.innerHTML = '<span style="font-size:12px;color:var(--text-muted)">正在读取内置教具…</span>';
+      } else if (kits.length === 0) {
+        switcher.innerHTML = '<span style="font-size:12px;color:var(--text-muted)">当前安装包未附带离线教具</span>';
+      } else {
+        switcher.innerHTML = kits.map(function (item) {
+          var active = kit && item.id === kit.id;
+          return '<button type="button" class="kits-switch-btn' + (active ? ' active' : '') + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" data-kit-id="' + escapeHtml(item.id) + '">' + escapeHtml(item.title) + '</button>';
+        }).join("");
+      }
+    }
+
+    if (summaryEl) {
+      summaryEl.textContent = kit
+        ? (kit.summary || "随包自带，断网也能随时翻看教程和使用。")
+        : (state.kitsLoading ? "正在读取随包内置教具…" : "暂未读取到离线教具列表，请确认本地中枢在线。");
+    }
+
+    if (sendBtn) {
+      sendBtn.disabled = !kit;
+    }
+    if (installBtn) {
+      var canInstall = Boolean(kit && kit.hasWorkflow);
+      installBtn.style.display = canInstall ? "inline-flex" : "none";
+      installBtn.disabled = !canInstall || Boolean(state.kitsInstallBusy);
+      installBtn.textContent = state.kitsInstallBusy ? "导入中…" : "导入循环流程";
+    }
+
+    if (navEl) {
+      var docs = (kit && Array.isArray(kit.docs)) ? kit.docs : [];
+      if (docs.length === 0) {
+        navEl.innerHTML = "";
+      } else {
+        navEl.innerHTML = docs.map(function (doc) {
+          var active = doc.id === state.kitsActiveDocId;
+          return '<button type="button" class="kits-doc-tab' + (active ? ' active' : '') + '" data-kit-doc="' + escapeHtml(doc.id) + '">' + escapeHtml(doc.title) + '</button>';
+        }).join("");
+      }
+    }
+
+    var cacheKey = kit && state.kitsActiveDocId ? (kit.id + ":" + state.kitsActiveDocId) : "";
+    var cached = cacheKey ? state.kitsDocCache[cacheKey] : null;
+    if (metaEl) {
+      if (cached) {
+        metaEl.innerHTML = '<span class="kits-doc-meta-title">' + escapeHtml(cached.docTitle || "") + '</span><span>' + escapeHtml(cached.relativePath || "随包离线文档") + '</span>';
+      } else if (kit) {
+        metaEl.innerHTML = '<span class="kits-doc-meta-title">' + escapeHtml(kit.title) + '</span><span>免联网离线阅读</span>';
+      } else {
+        metaEl.innerHTML = "";
+      }
+    }
+    if (contentEl) {
+      if (state.kitsDocLoading) {
+        contentEl.innerHTML = '<p style="color:var(--text-muted)">正在离线读取教程原文…</p>';
+      } else if (state.kitsDocError) {
+        contentEl.innerHTML = '<p style="color:var(--text-sub)">' + escapeHtml(state.kitsDocError) + '</p>';
+      } else if (cached) {
+        contentEl.innerHTML = renderKitDocumentHtml(cached.content, cached.relativePath);
+      } else {
+        contentEl.innerHTML = '<p style="color:var(--text-muted)">选择一篇离线指南即可阅读原文。</p>';
+      }
+    }
+    renderKitsSlopSection();
+  }
+
+  function loadKitDoc(kitId, docId) {
+    if (!kitId || !docId) return Promise.resolve();
+    state.kitsActiveKitId = kitId;
+    state.kitsActiveDocId = docId;
+    state.kitsDocError = "";
+    var key = kitId + ":" + docId;
+    if (state.kitsDocCache[key]) {
+      state.kitsDocLoading = false;
+      renderKitsModal();
+      return Promise.resolve();
+    }
+    state.kitsDocLoading = true;
+    renderKitsModal();
+    var url = "/api/exoskeleton/desktop/kits/doc?kit=" + encodeURIComponent(kitId) + "&doc=" + encodeURIComponent(docId);
+    return fetchJson(url).then(function (res) {
+      if (state.kitsActiveKitId !== kitId || state.kitsActiveDocId !== docId) return;
+      state.kitsDocLoading = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.kitsDocCache[key] = res.data;
+        state.kitsDocError = "";
+      } else {
+        state.kitsDocError = (res.data && res.data.error) || "读取离线指南失败，请稍后重试。";
+      }
+      renderKitsModal();
+    });
+  }
+
+  function selectKit(kitId) {
+    var list = Array.isArray(state.kitsList) ? state.kitsList : [];
+    var found = null;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].id === kitId) { found = list[i]; break; }
+    }
+    if (!found) found = list[0] || null;
+    if (!found) { renderKitsModal(); return; }
+    state.kitsActiveKitId = found.id;
+    var firstDoc = Array.isArray(found.docs) && found.docs[0] ? found.docs[0].id : "";
+    state.kitsActiveDocId = firstDoc;
+    renderKitsModal();
+    if (firstDoc) loadKitDoc(found.id, firstDoc);
+  }
+
+  function loadKitsCatalog(preferredKitId) {
+    if (state.kitsLoading) return Promise.resolve();
+    state.kitsLoading = true;
+    renderKitsModal();
+    return fetchJson("/api/exoskeleton/desktop/kits").then(function (res) {
+      state.kitsLoading = false;
+      if (res.ok && res.data && Array.isArray(res.data.kits)) {
+        state.kitsList = res.data.kits;
+        state.kitsLoaded = true;
+        var targetId = preferredKitId || state.kitsActiveKitId || "academic-writing-kit";
+        var hasTarget = state.kitsList.some(function (k) { return k && k.id === targetId; });
+        selectKit(hasTarget ? targetId : (state.kitsList[0] ? state.kitsList[0].id : ""));
+      } else {
+        state.kitsDocError = (res.data && res.data.error) || "暂时未能读取内置教具目录，请确认本地中枢在线。";
+        renderKitsModal();
+      }
+    });
+  }
+
+  function openKitsModal(preferredKitId) {
+    setDeckOpen(false);
+    openModal("kitsModal");
+    if (!state.kitsLoaded || state.kitsList.length === 0) {
+      loadKitsCatalog(preferredKitId);
+      return;
+    }
+    if (preferredKitId && preferredKitId !== state.kitsActiveKitId) {
+      selectKit(preferredKitId);
+      return;
+    }
+    renderKitsModal();
+    if (state.kitsActiveKitId && state.kitsActiveDocId && !state.kitsDocCache[state.kitsActiveKitId + ":" + state.kitsActiveDocId]) {
+      loadKitDoc(state.kitsActiveKitId, state.kitsActiveDocId);
+    }
+  }
+
+  function sendActiveKitToAi() {
+    var kit = getActiveKit();
+    if (!kit) return;
+    var key = state.kitsActiveKitId + ":" + state.kitsActiveDocId;
+    var cached = state.kitsDocCache[key] || null;
+    var prompt = String((cached && cached.aiPrompt) || kit.aiPrompt || "").trim();
+    if (!prompt) {
+      prompt = "请阅读外骨骼随包内置教具「" + kit.title + "」并按其中的方法协助我完成当前任务。";
+    }
+    if (isEmbeddedHost() && typeof window.__EXO_HOST_SEND_MESSAGE__ === "function") {
+      sendToHostAi(prompt, {
+        sentToast: "已把这份教具发给左侧 AI",
+        copiedToast: "已复制教具提示词，粘贴发给左侧 AI 即可"
+      });
+    } else {
+      copyWithMessage(prompt, "已复制教具提示词，粘贴发给你常用的 AI 即可");
+    }
+  }
+
+  function installActiveKitWorkflow() {
+    var kit = getActiveKit();
+    if (!kit || !kit.hasWorkflow || state.kitsInstallBusy) return;
+    state.kitsInstallBusy = true;
+    renderKitsModal();
+    fetchJson("/api/exoskeleton/desktop/kits/install-workflow", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kitId: kit.id })
+    }).then(function (res) {
+      state.kitsInstallBusy = false;
+      renderKitsModal();
+      if (res.ok && res.data && res.data.ok) {
+        showToast(res.data.message || ("已将「" + kit.title + "」循环流程导入本机"));
+      } else {
+        showToast((res.data && res.data.error) || "导入循环流程未完成，请稍后重试");
+      }
+    });
+  }
+
+  function runOfflineSlopCheck() {
+    if (state.kitsSlopBusy) return;
+    var input = $("kitsSlopInput");
+    var text = input ? input.value : "";
+    if (!text || !text.trim()) {
+      showToast("请先粘贴一段需要检查的中文段落");
+      if (input) input.focus();
+      return;
+    }
+    state.kitsSlopBusy = true;
+    renderKitsSlopSection();
+    fetchJson("/api/exoskeleton/desktop/kits/check-slop", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: text, genre: state.kitsSlopGenre || "prose" })
+    }).then(function (res) {
+      state.kitsSlopBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.kitsSlopReport = res.data;
+        renderKitsSlopSection();
+      } else {
+        renderKitsSlopSection();
+        showToast((res.data && res.data.error) || "离线体检未完成，请稍后重试");
+      }
+    });
+  }
+
   /* ===== Modals ===== */
   function openModal(id) {
     var el = $(id);
@@ -3922,6 +4548,77 @@ ${storageHelpers}
         state.remoteDispatchOpen = !state.remoteDispatchOpen;
         setDeckOpen(false);
         renderCockpitStream();
+        return;
+      }
+
+      var openKitsBtn = target.closest("[data-open-kits]");
+      if (openKitsBtn) {
+        openKitsModal(openKitsBtn.getAttribute("data-preferred-kit") || "");
+        return;
+      }
+
+      var switchKitBtn = target.closest("[data-kit-id]");
+      if (switchKitBtn) {
+        selectKit(switchKitBtn.getAttribute("data-kit-id") || "");
+        return;
+      }
+
+      var kitDocBtn = target.closest("[data-kit-doc]");
+      if (kitDocBtn) {
+        var nextDocId = kitDocBtn.getAttribute("data-kit-doc") || "";
+        if (nextDocId && state.kitsActiveKitId) loadKitDoc(state.kitsActiveKitId, nextDocId);
+        return;
+      }
+
+      var slopGenreBtn = target.closest("[data-slop-genre]");
+      if (slopGenreBtn) {
+        var nextGenre = slopGenreBtn.getAttribute("data-slop-genre") === "script" ? "script" : "prose";
+        state.kitsSlopGenre = nextGenre;
+        renderKitsSlopSection();
+        return;
+      }
+
+      if (target.closest("#kitsSendAiBtn")) { sendActiveKitToAi(); return; }
+      if (target.closest("#kitsInstallWfBtn")) { installActiveKitWorkflow(); return; }
+      if (target.closest("#kitsSlopRunBtn")) { runOfflineSlopCheck(); return; }
+
+      var desktopConnBtn = target.closest("[data-desktop-connect-ai]");
+      if (desktopConnBtn) {
+        connectDetectedAis();
+        return;
+      }
+
+      var saveBrainBtn = target.closest("[data-save-direct-brain]");
+      if (saveBrainBtn) {
+        saveDirectBrainKey();
+        return;
+      }
+
+      var toggleGuideBtn = target.closest("[data-toggle-brain-guide]");
+      if (toggleGuideBtn) {
+        state.directBrainGuideOpen = !state.directBrainGuideOpen;
+        renderCockpitStream();
+        return;
+      }
+
+      var freeBrowseBtn = target.closest("[data-enter-free-browse]");
+      if (freeBrowseBtn) {
+        state.freeBrowseMode = true;
+        renderCockpitStream();
+        return;
+      }
+
+      var exitFreeBtn = target.closest("[data-exit-free-browse]");
+      if (exitFreeBtn) {
+        state.freeBrowseMode = false;
+        renderCockpitStream();
+        return;
+      }
+
+      var iceBtn = target.closest("[data-desktop-icebreaker]");
+      if (iceBtn) {
+        var iceKind = iceBtn.getAttribute("data-desktop-icebreaker") || "habit";
+        handleDesktopIcebreaker(iceKind, iceBtn.textContent.trim());
         return;
       }
 
@@ -4198,6 +4895,37 @@ ${storageHelpers}
     if ($("memSyncMode")) {
       $("memSyncMode").addEventListener("change", function () { renderMemorySyncCard(); });
     }
+    if ($("winMinBtn")) $("winMinBtn").addEventListener("click", function () {
+      try { window.__EXO_DESKTOP__ && typeof window.__EXO_DESKTOP__.minimizeWindow === "function" && window.__EXO_DESKTOP__.minimizeWindow(); } catch (e) {}
+    });
+    if ($("winMaxBtn")) $("winMaxBtn").addEventListener("click", function () {
+      try {
+        var api = window.__EXO_DESKTOP__;
+        if (!api) return;
+        if (typeof api.toggleMaximize === "function") api.toggleMaximize();
+        else if (typeof api.maximizeWindow === "function") api.maximizeWindow();
+      } catch (e) {}
+    });
+    if ($("winHideBtn")) $("winHideBtn").addEventListener("click", function () {
+      try {
+        var api = window.__EXO_DESKTOP__;
+        if (!api) return;
+        if (typeof api.hideToEdge === "function") api.hideToEdge();
+        else if (typeof api.closeToSide === "function") api.closeToSide();
+        else if (typeof api.hideWindow === "function") api.hideWindow();
+        else if (typeof api.closeWindow === "function") api.closeWindow();
+      } catch (e) {}
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && $("kitsModal") && $("kitsModal").classList.contains("open")) {
+        closeModal("kitsModal");
+        return;
+      }
+      if (ev.key === "Enter" && ev.target && ev.target.id === "directBrainKeyInput" && !ev.isComposing) {
+        ev.preventDefault();
+        saveDirectBrainKey();
+      }
+    });
 
     // Listen for real-time theme sync dispatched by embedded host bridge
     window.addEventListener("exo-host-theme", function (ev) {
@@ -4278,7 +5006,9 @@ ${storageHelpers}
       refreshMobileHosts(),
       refreshSurfaceState(),
       refreshSafetyStatus(),
-      refreshBlindReview()
+      refreshBlindReview(),
+      refreshDesktopDiscovery(),
+      refreshDirectBrain()
     ]).then(function () {
       refreshTriggerInFlight = null;
     }, function () {
@@ -4288,6 +5018,11 @@ ${storageHelpers}
   }
 
   function init() {
+    if (isDesktopApp()) {
+      document.documentElement.classList.add("is-desktop-app");
+      var shellNode = document.querySelector(".cockpit-shell");
+      if (shellNode) shellNode.classList.add("is-desktop-app");
+    }
     loadPrefs();
     state.topics = loadLocalTopics();
     if (state.topics.length > 0) state.activeTopicId = state.topics[0].id;
@@ -4339,7 +5074,9 @@ ${storageHelpers}
       refreshMobileHosts(),
       refreshSurfaceState(),
       refreshSafetyStatus(),
-      refreshBlindReview()
+      refreshBlindReview(),
+      refreshDesktopDiscovery(),
+      refreshDirectBrain()
     ]).then(function () {
       if (qMode === "onboarding") {
         setMode("onboarding", { autoCollapseSidebar: qSidebar !== "open" });

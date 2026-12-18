@@ -75,6 +75,9 @@ ${savedThemeInit}
     ? qTheme
     : ((saved === "dark" || saved === "light") ? saved : (prefersDark ? "dark" : "light"));
   document.documentElement.setAttribute("data-theme", theme);
+  if (${isEmbedded ? "false" : "Boolean(window.__EXO_DESKTOP__)"}) {
+    document.documentElement.classList.add("is-desktop-app");
+  }
 })();
 </script>
 ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}</style>
@@ -201,7 +204,18 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
         <button type="button" class="icon-btn" id="topPreviewBtn" title="成品预览画板">
           <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
           <span class="mini-count" id="previewBadge">0</span>
-        </button>
+        </button>${isEmbedded ? "" : `
+        <div class="desktop-win-controls" id="desktopWinControls" aria-label="窗口控制">
+          <button type="button" class="icon-btn win-ctrl-btn" id="winMinBtn" title="最小化">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          </button>
+          <button type="button" class="icon-btn win-ctrl-btn" id="winMaxBtn" title="最大化或还原">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+          </button>
+          <button type="button" class="icon-btn win-ctrl-btn" id="winHideBtn" title="收起到屏幕侧边">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/><path d="M19 5v14"/></svg>
+          </button>
+        </div>`}
       </div>
     </header>
 
@@ -675,6 +689,61 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Offline Built-in Kits Reader & Local De-AI Slop Checker -->
+  <div class="modal-backdrop" id="kitsModal" role="dialog" aria-modal="true" aria-label="离线内置教具">
+    <div class="modal-card kits-modal-card">
+      <div class="modal-head">
+        <div class="kits-head-title-wrap">
+          <span>离线内置教具</span>
+          <span class="kits-head-sub">随包自带 · 免联网可看可用</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="kitsModal" title="关闭">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body kits-modal-body">
+        <div class="kits-top-bar">
+          <div class="kits-switcher" id="kitsSwitcher" role="tablist" aria-label="切换内置教具"></div>
+          <div class="kits-action-row" id="kitsActionRow">
+            <button type="button" class="btn-secondary" id="kitsSendAiBtn">把这份教具发给 AI</button>
+            <button type="button" class="btn-secondary" id="kitsInstallWfBtn">导入循环流程</button>
+          </div>
+        </div>
+        <div class="kits-summary-line" id="kitsSummaryLine">正在读取随包内置教具…</div>
+
+        <div class="kits-reader-layout">
+          <nav class="kits-doc-nav" id="kitsDocNav" aria-label="离线指南目录"></nav>
+          <article class="kits-doc-pane" id="kitsDocPane">
+            <div class="kits-doc-meta" id="kitsDocMeta"></div>
+            <div class="kits-doc-prose" id="kitsDocContent">正在加载教程原文…</div>
+          </article>
+        </div>
+
+        <details class="kits-slop-card hidden" id="kitsSlopCard" open>
+          <summary class="kits-slop-head">
+            <span class="kits-slop-title">粘贴一段文字，免联网测 AI 味儿</span>
+            <span class="kits-slop-badge">本地离线秒测</span>
+          </summary>
+          <div class="kits-slop-body">
+            <div class="kits-slop-controls">
+              <div class="kits-genre-group" id="kitsGenreGroup" role="group" aria-label="选择文体">
+                <button type="button" class="filter-chip active" data-slop-genre="prose">论文正文</button>
+                <button type="button" class="filter-chip" data-slop-genre="script">答辩讲稿</button>
+              </div>
+              <span class="kits-slop-privacy">纯本地运行，不会把文字发到网上</span>
+            </div>
+            <textarea class="kits-slop-textarea" id="kitsSlopInput" rows="4" placeholder="粘贴一段中文论文正文或答辩讲稿，免联网秒测常见套话、翻译腔、机械开头与排版问题…"></textarea>
+            <div class="kits-slop-foot">
+              <span class="kits-slop-hint" id="kitsSlopHint">不用配模型和梯子，粘贴后点右侧按钮立刻出结论</span>
+              <button type="button" class="btn-primary" id="kitsSlopRunBtn">立即离线体检</button>
+            </div>
+            <div class="kits-slop-result hidden" id="kitsSlopResult" aria-live="polite"></div>
+          </div>
+        </details>
       </div>
     </div>
   </div>

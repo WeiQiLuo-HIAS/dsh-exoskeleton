@@ -35,8 +35,10 @@ const HOST_CAPABILITIES = [
   "mcp.tools",
   "session.sendMessage",
 ];
-const HEALTH_TIMEOUT_MS = 350;
-const START_TIMEOUT_MS = 8000;
+const HEALTH_TIMEOUT_MS = 1500;
+const HEALTH_CACHE_MS = 5000;
+const START_TIMEOUT_MS = 10000;
+const SPAWN_COOLDOWN_MS = 15000;
 const MAX_APP_HTML_BYTES = 10 * 1024 * 1024;
 const STAGE1_EXTERNALIZE_BYTES = 12 * 1024;
 const DEBUG = process.env.EXOSKELETON_MCP_DEBUG === "1";
@@ -267,6 +269,16 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && typeof err === "object" && err.code === "EPERM");
+  }
+}
+
 async function spawnFallbackDaemon(serverScript, runtimeFilePath, homeDir, workspaceDir) {
   const args = [serverScript, "--runtime-file", runtimeFilePath];
   if (homeDir) args.push("--home-dir", homeDir, "--no-legacy-endpoint");
@@ -285,31 +297,47 @@ async function spawnFallbackDaemon(serverScript, runtimeFilePath, homeDir, works
     if (info?.origin) {
       const health = await probeHealth(info.origin, HEALTH_TIMEOUT_MS);
       if (health?.ok === true) {
-        return { ...info, ...health, reused: false };
+        return { ...info, ...health, reused: info.pid !== child.pid };
       }
     }
+  }
+  if (child.pid && isPidAlive(child.pid)) {
+    try { process.kill(child.pid, "SIGTERM"); } catch { /* ignore */ }
   }
   throw new Error(`等待外骨骼独立中枢启动超时（${START_TIMEOUT_MS}ms）`);
 }
 
 // Single-instance live daemon state + registration guard.
 let cachedDaemon = null;
+let lastHealthyAt = 0;
+let lastSpawnAttemptAt = 0;
 let registeredOnOrigin = "";
 let connectInFlight = null;
 let shuttingDown = false;
 
-async function ensureDaemonAndRegister(forceRefresh = false) {
+async function ensureDaemonAndRegister(forceRefresh = false, opts = {}) {
+  const allowSpawn = opts?.allowSpawn !== false;
   if (forceRefresh) {
     cachedDaemon = null;
+    lastHealthyAt = 0;
     registeredOnOrigin = "";
   }
   if (cachedDaemon && registeredOnOrigin === cachedDaemon.origin) {
+    if (Date.now() - lastHealthyAt < HEALTH_CACHE_MS && (!cachedDaemon.pid || isPidAlive(cachedDaemon.pid))) {
+      return cachedDaemon;
+    }
     const alive = await probeHealth(cachedDaemon.origin, HEALTH_TIMEOUT_MS);
     if (alive?.ok === true) {
       cachedDaemon = { ...cachedDaemon, ...alive };
+      lastHealthyAt = Date.now();
+      return cachedDaemon;
+    }
+    if (cachedDaemon.pid && isPidAlive(cachedDaemon.pid)) {
+      // Process is still alive under heavy CPU load — never spawn a duplicate daemon.
       return cachedDaemon;
     }
     cachedDaemon = null;
+    lastHealthyAt = 0;
     registeredOnOrigin = "";
   }
   if (connectInFlight) return connectInFlight;
@@ -319,18 +347,33 @@ async function ensureDaemonAndRegister(forceRefresh = false) {
     const explicitHome = CLI.homeDir || process.env.EXOSKELETON_HOME?.trim() || "";
     const workspaceDir = resolveDefaultWorkspaceDir();
 
-    // Fast path: probe existing runtime.json within 350ms (works even if plugin is copied standalone).
+    // Fast path: probe existing runtime.json (never spawn if recorded PID is still alive).
     let info = null;
     const disk = readRuntimeFile(runtimeFilePath);
     if (disk?.origin) {
       const health = await probeHealth(disk.origin, HEALTH_TIMEOUT_MS);
       if (health?.ok === true) {
         info = { ...disk, ...health, reused: true };
+      } else if (disk.pid && isPidAlive(disk.pid)) {
+        info = { ...disk, ok: true, reused: true };
       }
     }
 
-    // Cold path: start standalone daemon via ensure-daemon.mjs (or direct server.mjs fallback).
+    // Cold path: only spawn when explicitly permitted AND outside cooldown window.
     if (!info) {
+      if (!allowSpawn) {
+        const offlineErr = new Error("本机外骨骼独立中枢当前离线（轮询模式不自动拉起新进程）");
+        offlineErr.code = "EXO_DAEMON_OFFLINE";
+        throw offlineErr;
+      }
+      const now = Date.now();
+      if (lastSpawnAttemptAt > 0 && now - lastSpawnAttemptAt < SPAWN_COOLDOWN_MS) {
+        const coolErr = new Error("本机外骨骼独立中枢正在启动或冷却中，请稍候重试");
+        coolErr.code = "EXO_DAEMON_COOLDOWN";
+        throw coolErr;
+      }
+      lastSpawnAttemptAt = now;
+
       const locator = findDaemonLocator();
       if (!locator.serverScript) {
         throw new Error(
@@ -361,6 +404,7 @@ async function ensureDaemonAndRegister(forceRefresh = false) {
     }
 
     cachedDaemon = info;
+    lastHealthyAt = Date.now();
 
     // Register Antigravity shell capabilities with the daemon.
     if (!shuttingDown && registeredOnOrigin !== info.origin) {
@@ -404,7 +448,8 @@ async function unregisterShellQuietly() {
 }
 
 async function daemonFetch(path, opts = {}, retryOnce = true) {
-  const daemon = await ensureDaemonAndRegister(false);
+  const allowSpawn = opts?.allowSpawn !== false;
+  const daemon = await ensureDaemonAndRegister(false, { allowSpawn });
   const fullUrl = path.startsWith("http://")
     ? path
     : path.startsWith("/health") || path.startsWith("/api/exoskeleton/") || path.startsWith("/api/workbench-v2/")
@@ -414,8 +459,9 @@ async function daemonFetch(path, opts = {}, retryOnce = true) {
     return await httpRequestJson(fullUrl, opts);
   } catch (err) {
     const code = err && typeof err === "object" ? err.code : "";
-    if (retryOnce && (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "ETIMEDOUT")) {
-      await ensureDaemonAndRegister(true);
+    // Never respawn on ETIMEDOUT (a busy daemon is still alive). Only reconnect on hard ECONNREFUSED.
+    if (retryOnce && code === "ECONNREFUSED") {
+      await ensureDaemonAndRegister(true, { allowSpawn });
       return daemonFetch(path, opts, false);
     }
     throw err;
@@ -1554,7 +1600,8 @@ async function handleExoAppRpc(args = {}) {
     const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
       ? Math.min(50000, Math.max(500, Math.floor(args.timeoutMs)))
       : 15000;
-    const daemon = await ensureDaemonAndRegister(false);
+    const isReadPoll = method === "GET" && cachedDaemon !== null;
+    const daemon = await ensureDaemonAndRegister(false, { allowSpawn: !isReadPoll });
     const hasBody = (method === "POST" || method === "PUT" || method === "DELETE") && args.body !== undefined;
     let status = 200;
     let data;
@@ -1562,6 +1609,7 @@ async function handleExoAppRpc(args = {}) {
       data = await daemonFetch(check.path, {
         method,
         timeoutMs,
+        allowSpawn: !isReadPoll,
         ...(hasBody ? { body: args.body } : (method === "POST" || method === "PUT" ? { body: {} } : {})),
       });
     } catch (err) {
