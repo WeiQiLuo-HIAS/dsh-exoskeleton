@@ -161,6 +161,21 @@ export function runGit(cwd, args, timeoutMs = 8000) {
   }
 }
 
+/** Safely and idempotently initialize Git inside `repoDir` if `git` is available. */
+export function ensureGitRepo(repoDir, branch = "main") {
+  if (!repoDir || typeof repoDir !== "string") return { ok: false, initialized: false, reason: "invalid_dir" };
+  mkdirSync(repoDir, { recursive: true });
+  if (isGitRepo(repoDir)) return { ok: true, initialized: false };
+  const br = typeof branch === "string" && branch.trim() ? branch.trim() : "main";
+  let initRes = runGit(repoDir, ["init", "-b", br]);
+  if (!initRes.ok) {
+    initRes = runGit(repoDir, ["init"]);
+    if (!initRes.ok) return { ok: false, initialized: false, reason: initRes.stderr || "git_unavailable" };
+    runGit(repoDir, ["checkout", "-B", br]);
+  }
+  return { ok: true, initialized: true, branch: br };
+}
+
 /** Auto-commit staged changes inside `cortex/` only if it is already initialized as a Git repo. */
 export function tryGitAutoCommit(repoDir, message, relPaths = ["."]) {
   if (!isGitRepo(repoDir)) return { committed: false, reason: "not_git_repo" };

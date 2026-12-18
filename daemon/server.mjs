@@ -25,10 +25,23 @@ import {
 import { createWebServerHandlers } from "../loader/web-handlers.js";
 import { createWorkspacePool } from "../loader/workspace-pool.js";
 import { createExocortex } from "../cortex/store.mjs";
+import {
+  isShellCallable,
+  mountBorrowRoutes,
+  normalizeLoopbackUrl,
+  normalizeProvides,
+} from "./borrow-routes.mjs";
 import { mountCortexRoutes } from "./cortex-routes.mjs";
+import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
+import { mountMobileHostRoutes } from "./mobile-host-routes.mjs";
+import { mountRemoteTunnelRoutes } from "./remote-tunnel.mjs";
+import { mountSafetyAndAssistRoutes } from "./safety-and-assist-routes.mjs";
 import { renderStandaloneHtml } from "./standalone-ui.mjs";
 import { mountSurfaceRoutes } from "./surface-routes.mjs";
 import { mountVitalsRoutes } from "./vitals-routes.mjs";
+import { createAdaptiveSwarmOrgan } from "../organs/adaptive-swarm.mjs";
+import { createWarRoomOrgan } from "../organs/war-room.mjs";
+import { createWorkflowLoopOrgan } from "../organs/workflow-loop.mjs";
 
 const API_PREFIX = "/api/workbench-v2";
 const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
@@ -596,6 +609,31 @@ export function buildAdapterSpec(meta = {}) {
       shellRegister: `POST ${API_PREFIX}/shell/register`,
       shellUnregister: `POST ${API_PREFIX}/shell/unregister`,
       capabilities: `GET ${API_PREFIX}/capabilities`,
+      capabilitiesDirectory: `GET ${API_PREFIX}/capabilities/directory`,
+      busBorrow: `POST ${API_PREFIX}/bus/borrow`,
+      e2ee: "POST /api/exoskeleton/v1/e2ee",
+      remoteStatus: "GET /api/exoskeleton/remote/status",
+      remoteTunnel: "POST /api/exoskeleton/remote/tunnel",
+      mobilePairUri: `GET ${API_PREFIX}/mobile/pair-uri`,
+      mobileStatus: "GET /api/exoskeleton/mobile/status",
+      mobileHosts: "GET /api/exoskeleton/mobile/hosts",
+      mobileSessions: "GET /api/exoskeleton/mobile/sessions",
+      mobileChat: "POST /api/exoskeleton/mobile/chat",
+      mobileApprove: "POST /api/exoskeleton/mobile/approve",
+      organCall: "POST /api/exoskeleton/organ/call",
+      mcpHttp: "POST /api/exoskeleton/mcp",
+      memoryHygiene: "POST /api/exoskeleton/memory/hygiene",
+      memoryHandoff: "POST /api/exoskeleton/memory/handoff",
+      memoryBlobRead: "GET /api/exoskeleton/memory/blobs/:id",
+      memoryCompile: "POST /api/exoskeleton/memory/compile",
+      memoryCompiledView: "GET /api/exoskeleton/memory/compiled-view",
+      memoryBlindReview: "GET|POST /api/exoskeleton/memory/blind-review",
+      memoryProbe: "POST /api/exoskeleton/memory/probe",
+      memorySmartSearch: "POST /api/exoskeleton/memory/smart-search",
+      safetyStatus: "GET /api/exoskeleton/safety/status",
+      safetyStop: "POST /api/exoskeleton/safety/stop",
+      safetyResume: "POST /api/exoskeleton/safety/resume",
+      safetyBudget: "POST /api/exoskeleton/safety/budget",
       adapterSpec: `GET ${API_PREFIX}/adapter-spec`,
     },
     referenceShells: {
@@ -612,6 +650,18 @@ export function buildAdapterSpec(meta = {}) {
       adapterKit: {
         path: "shells/ADAPTER_KIT.md",
         description: "面向第三方 Harness Agent 的 4 焊点自适配指南。",
+      },
+      ecosystemReuseKit: {
+        path: "shells/ECOSYSTEM_REUSE_KIT.md",
+        description: "借现有生态插件、跨宿主借力与 30 行工具薄桥活教具。",
+      },
+      borrowBridgeTemplate: {
+        path: "shells/examples/borrow-bridge-template.mjs",
+        description: "将任意本机现成 CLI/工具挂上外骨骼总线的零依赖示范薄桥。",
+      },
+      workflowKit: {
+        path: "shells/WORKFLOW_KIT.md",
+        description: "通用循环工作流活教具与公开示范模板（自动快照回滚、跨端人类验收门禁与正面结论归档）。",
       },
     },
   };
@@ -723,6 +773,10 @@ export async function startExoskeletonDaemon(options = {}) {
   let apiBase = "";
   let uiUrl = "";
   let pool = null;
+  let remoteTunnel = null;
+  let mobileHost = null;
+  let safety = null;
+  let hotOrgans = new Map();
   let closed = false;
 
   const reloadHub = { controller: null };
@@ -739,17 +793,35 @@ export async function startExoskeletonDaemon(options = {}) {
     } catch { /* ignore */ }
   }
 
-  function snapshotShells() {
+  const isPidAlive = typeof options.isPidAliveFn === "function"
+    ? options.isPidAliveFn
+    : (pid) => {
+        if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return true;
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          const code = err && typeof err === "object" ? err.code : "";
+          // On Windows/POSIX, EPERM means the process is alive without signal permission; only ESRCH means dead.
+          return code !== "ESRCH";
+        }
+      };
+
+  function buildShellsSnapshot() {
     const connectedShells = [];
     const shellsObj = {};
     const capSet = new Set();
     for (const shell of shellsMap.values()) {
-      connectedShells.push({ ...shell, capabilities: shell.capabilities.slice() });
+      const provides = Array.isArray(shell.provides) ? shell.provides.map((p) => ({ ...p })) : [];
+      const callable = isShellCallable(shell);
+      connectedShells.push({ ...shell, capabilities: shell.capabilities.slice(), provides, callable });
       shellsObj[shell.hostId] = {
         connected: true,
         hostName: shell.hostName,
         ...(shell.pid !== null ? { pid: shell.pid } : {}),
         capabilities: shell.capabilities.slice(),
+        provides,
+        callable,
         ...(shell.callbackUrl ? { callbackUrl: shell.callbackUrl } : {}),
         updatedAt: shell.updatedAt,
       };
@@ -761,6 +833,36 @@ export async function startExoskeletonDaemon(options = {}) {
       shells: shellsObj,
       effectiveCapabilities: [...capSet].sort(),
     };
+  }
+
+  function snapshotShells(opts = {}) {
+    const pruned = [];
+    if (opts.pruneDead !== false) {
+      for (const [hostId, shell] of shellsMap.entries()) {
+        if (typeof shell?.pid === "number" && shell.pid > 0 && !isPidAlive(shell.pid)) {
+          shellsMap.delete(hostId);
+          pruned.push(shell);
+        }
+      }
+    }
+    const snap = buildShellsSnapshot();
+    if (pruned.length > 0) {
+      if (opts.skipSync !== true) {
+        syncRuntimeFiles(snap);
+      }
+      const now = new Date().toISOString();
+      for (const dead of pruned) {
+        emitDaemonEvent("shell.updated", {
+          action: "pruned",
+          hostId: dead.hostId,
+          pid: dead.pid,
+          connectedShells: snap.connectedShells,
+          effectiveCapabilities: snap.effectiveCapabilities,
+          at: now,
+        });
+      }
+    }
+    return snap;
   }
 
   function getCapabilitiesPayload() {
@@ -775,9 +877,9 @@ export async function startExoskeletonDaemon(options = {}) {
     };
   }
 
-  function syncRuntimeFiles() {
+  function syncRuntimeFiles(precomputedSnap = null) {
     if (!origin || !apiBase || closed) return;
-    const snap = snapshotShells();
+    const snap = precomputedSnap || snapshotShells({ skipSync: true });
     const workspaces = pool?.listWorkspaces?.() ?? [initialWorkspaceDir];
     const activeWorkspaceDir = pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir;
     const runtimePayload = {
@@ -845,6 +947,7 @@ export async function startExoskeletonDaemon(options = {}) {
         } catch { /* ignore */ }
       },
       exocortexDispatch: (req, res) => webServer.dispatch(req, res),
+      getRemotePairMeta: () => remoteTunnel?.getPairMeta?.() || null,
       getWorkspaceDir: () => (isPrimary ? (pool?.getActiveWorkspaceDir?.() || wsDir) : wsDir),
     },
   });
@@ -882,6 +985,17 @@ export async function startExoskeletonDaemon(options = {}) {
 
   const webServerHandlers = {
     ...baseHandlers,
+    listParts: async (req, url) => {
+      const baseList = await baseHandlers.listParts(req, url);
+      const list = Array.isArray(baseList) ? baseList.slice() : [];
+      const existingIds = new Set(list.map((p) => p?.id).filter(Boolean));
+      for (const organ of hotOrgans.values()) {
+        if (organ?.meta?.id && !existingIds.has(organ.meta.id)) {
+          list.push({ ...organ.meta });
+        }
+      }
+      return list;
+    },
     onEvent: (listener) => {
       const offPool = baseHandlers.onEvent(listener);
       daemonEventListeners.add(listener);
@@ -1009,7 +1123,9 @@ export async function startExoskeletonDaemon(options = {}) {
         const hostName = typeof body.hostName === "string" && body.hostName.trim() ? body.hostName.trim() : hostId;
         const pid = typeof body.pid === "number" && Number.isInteger(body.pid) && body.pid > 0 ? body.pid : null;
         const capabilities = normalizeCapabilities(body.capabilities);
-        const callbackUrl = typeof body.callbackUrl === "string" ? body.callbackUrl.trim() : "";
+        const callbackUrl = normalizeLoopbackUrl(body.callbackUrl);
+        const provides = normalizeProvides(body.provides, { capabilities, callbackUrl });
+        const callable = isShellCallable({ connected: true, callbackUrl, provides });
         const now = new Date().toISOString();
         const prev = shellsMap.get(hostId);
         const shell = {
@@ -1018,6 +1134,8 @@ export async function startExoskeletonDaemon(options = {}) {
           connected: true,
           pid,
           capabilities,
+          provides,
+          callable,
           callbackUrl,
           registeredAt: prev?.registeredAt || now,
           updatedAt: now,
@@ -1126,6 +1244,19 @@ export async function startExoskeletonDaemon(options = {}) {
     }),
   );
 
+  const borrow = mountBorrowRoutes(webServer, {
+    checkAccess: checkLocalDaemonAccess,
+    getConnectedShells: () => snapshotShells().connectedShells,
+    resolveLoopbackCommandUrl,
+    postLocalCommand,
+    getRemoteToken: () => remoteTokenReader.getToken(),
+    emitEvent: emitDaemonEvent,
+    checkExecutionAllowed: (o) => (safety ? safety.checkExecutionAllowed(o) : { allowed: true, reason: "", message: "" }),
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => borrow.dispose());
+
   const surface = mountSurfaceRoutes(webServer, {
     exoHome,
     emitEvent: emitDaemonEvent,
@@ -1194,6 +1325,7 @@ export async function startExoskeletonDaemon(options = {}) {
           sendJson(res, 400, { ok: false, error: "请输入需要发送的内容" });
           return;
         }
+        const memoryRefs = mobileHost?.matchMemoryRefs?.(text) || [];
         const candidates = snapshotShells().connectedShells.filter(
           (s) => s.connected !== false && Boolean(resolveLoopbackCommandUrl(s.callbackUrl)),
         );
@@ -1204,6 +1336,7 @@ export async function startExoskeletonDaemon(options = {}) {
             forwarded: false,
             reason: "no_host",
             mode: "monitor_only",
+            memoryRefs,
             message: "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销。",
           });
           return;
@@ -1234,6 +1367,7 @@ export async function startExoskeletonDaemon(options = {}) {
             forwarded: true,
             hostId: preferred.hostId,
             hostName: preferred.hostName,
+            memoryRefs,
             reply: reply || (ok ? `已转发给 ${preferred.hostName} 处理。` : String(payload.error || `宿主返回 HTTP ${forwarded.status}`)),
             data: payload,
             ...(ok ? {} : { error: String(payload.error || reply || `HTTP ${forwarded.status}`) }),
@@ -1245,21 +1379,24 @@ export async function startExoskeletonDaemon(options = {}) {
             reason: "host_unreachable",
             hostId: preferred.hostId,
             hostName: preferred.hostName,
+            memoryRefs,
             error: `未能连上 ${preferred.hostName}：${err instanceof Error ? err.message : String(err)}`,
           });
         }
       },
     }),
   );
-  daemonDisposers.push(
-    mountVitalsRoutes(webServer, {
+  const vitalsDispose = mountVitalsRoutes(webServer, {
       startedAtMs,
       getPort: () => actualPort,
       getConnectedShells: () => snapshotShells().connectedShells,
       getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
       workspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       checkAccess: checkLocalDaemonAccess,
-      onTelemetry: ({ source, hookEvent, terminationReason, hasError, event }) => {
+      onTelemetry: ({ source, hookEvent, terminationReason, hasError, conversationId, modelName, cwd, agyChannel, event }) => {
+        if (source === "antigravity" || agyChannel) {
+          mobileHost?.recordAntigravityTelemetry({ agyChannel, conversationId, modelName, cwd, hookEvent, event });
+        }
         const evTitle = typeof event?.title === "string" && event.title.trim() ? event.title.trim() : "";
         const evDetail = typeof event?.detail === "string" && event.detail.trim() ? event.detail.trim() : "";
         const actionSummary = evTitle || (evDetail ? `${source} · ${evDetail}` : `${source} 正在执行`);
@@ -1289,8 +1426,53 @@ export async function startExoskeletonDaemon(options = {}) {
           reason: "触发工作区安全撤回",
         });
       },
-    }),
-  );
+    });
+  daemonDisposers.push(vitalsDispose);
+
+  safety = mountSafetyAndAssistRoutes(webServer, {
+    exoHome,
+    checkAccess: checkLocalDaemonAccess,
+    emitEvent: emitDaemonEvent,
+    getVitalsSnapshot: () => vitalsDispose.getVitalsSnapshot?.() ?? null,
+    cortex,
+    ...(typeof options.fetchFn === "function" ? { fetchFn: options.fetchFn } : {}),
+    ...(typeof options.systemMetricsFn === "function" ? { systemMetricsFn: options.systemMetricsFn } : {}),
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => safety.dispose());
+
+  const warRoomOrgan = createWarRoomOrgan({
+    emitEvent: emitDaemonEvent,
+    checkExecutionAllowed: (o) => safety.checkExecutionAllowed(o),
+  });
+  const adaptiveSwarmOrgan = createAdaptiveSwarmOrgan({
+    exoHome,
+    emitEvent: emitDaemonEvent,
+    checkExecutionAllowed: (o) => safety.checkExecutionAllowed(o),
+    getConcurrencyCap: () => safety.computeConcurrencyCap(),
+  });
+  const workflowLoopOrgan = createWorkflowLoopOrgan({
+    exoHome,
+    getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+    emitEvent: emitDaemonEvent,
+    checkExecutionAllowed: (o) => safety.checkExecutionAllowed(o),
+    dispatchBorrow: async (borrowBody) => (await dispatchInternalPostJson(`${API_PREFIX}/bus/borrow`, borrowBody)).data,
+    openHumanGate: async ({ topic, question, options, actor }) =>
+      pool?.primary?.loader?.getKernel?.()?.handleTool?.("wb_ticket", { action: "defer", topic, question, options }, { actor: actor || "workflow-loop", role: "coordinator" }),
+    resolveHumanGate: async ({ questionId, answer, actor }) =>
+      pool?.primary?.loader?.getKernel?.()?.handleTool?.("wb_ticket", { action: "resolve_question", questionId, answer }, { actor: actor || "human", role: "coordinator" }),
+    writeMemory: (memOpts) => cortex.propose(memOpts),
+  });
+  hotOrgans = new Map([
+    [warRoomOrgan.meta.id, warRoomOrgan],
+    [adaptiveSwarmOrgan.meta.id, adaptiveSwarmOrgan],
+    [workflowLoopOrgan.meta.id, workflowLoopOrgan],
+  ]);
+  safety.registerAbortHook("war-room", ({ reason }) => warRoomOrgan.stopAll(reason));
+  safety.registerAbortHook("adaptive-swarm", ({ reason }) => adaptiveSwarmOrgan.stopAll(reason));
+  safety.registerAbortHook("workflow-loop", ({ reason }) => workflowLoopOrgan.stopAll(reason));
+  daemonDisposers.push(() => { try { adaptiveSwarmOrgan.cleanupAll(); } catch { /* ignore */ } });
 
   // Auto-sense kernel events (mobile / preview / fleet / approval) into surface pulse (never loops on surface.updated).
   const offSurfaceSense = pool.subscribeAllEvents((eventName, payload) => {
@@ -1318,6 +1500,15 @@ export async function startExoskeletonDaemon(options = {}) {
         attentionText: "停下来等你拍板",
         reason: "协作待拍板",
       });
+    } else if (eventName === "question.resolved") {
+      if (payload?.questionId) {
+        mobileHost?.recordResolvedApproval?.({
+          questionId: String(payload.questionId),
+          choice: String(payload.answer || "resolved"),
+          resolvedAt: String(payload.at || new Date().toISOString()),
+          resolvedBy: String(payload.actor || "desktop"),
+        });
+      }
     } else if (eventName === "ticket.started" || eventName === "ticket.submitted") {
       surface.recordAutoPulse({
         autoModule: "fleet",
@@ -1337,7 +1528,189 @@ export async function startExoskeletonDaemon(options = {}) {
     throw new Error(bootResult?.error || "Failed to boot Exoskeleton workbench kernel");
   }
 
+  // Mount E2EE tunnel & host-neutral mobile routes AFTER kernel boot so exact routes
+  // cleanly supersede kernel defaults (e.g. enriched /api/workbench-v2/mobile/bootstrap-bundle).
+  remoteTunnel = mountRemoteTunnelRoutes(webServer, {
+    exoHome,
+    checkLocalAccess: checkLocalDaemonAccess,
+    verifyBearerToken: (tok) => remoteTokenReader.verifyToken(tok),
+    getRemoteToken: () => remoteTokenReader.getToken(),
+    getPort: () => actualPort,
+    getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+    discoveryPort: options.discoveryPort !== undefined ? options.discoveryPort : (isIsolated ? null : 8956),
+    sleepGuardDriver: options.sleepGuardDriver ?? (isIsolated ? { start() {}, stop() {} } : undefined),
+    ...(typeof options.findCloudflaredFn === "function" ? { findCloudflaredFn: options.findCloudflaredFn } : {}),
+    ...(typeof options.spawnFn === "function" ? { spawnFn: options.spawnFn } : {}),
+    ...(typeof options.networkInterfacesFn === "function" ? { networkInterfacesFn: options.networkInterfacesFn } : {}),
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => remoteTunnel.dispose());
+
+  mobileHost = mountMobileHostRoutes(webServer, {
+    checkAccess: checkCortexAccess,
+    getConnectedShells: () => snapshotShells().connectedShells,
+    getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+    getTaskGlass: () => surface.getState().taskGlass,
+    getRemoteStatus: () => remoteTunnel.getRemoteStatus(),
+    getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+    invokeKernelTool: (name, args, ctx) => pool?.primary?.loader?.getKernel?.()?.handleTool?.(name, args, ctx),
+    searchMemory: (query) => cortex.search({ query, includeArchive: false, includeTape: false, topK: 4 }),
+    emitEvent: emitDaemonEvent,
+    touchActivity: () => remoteTunnel.touchActivity(),
+    startedAtMs,
+    version,
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => mobileHost.dispose());
+
+  async function dispatchInternalPostJson(path, body) {
+    let status = 200;
+    const chunks = [];
+    const synReq = { method: "POST", url: path, headers: { host: "127.0.0.1", "content-type": "application/json" }, socket: { remoteAddress: "127.0.0.1" }, body };
+    const synRes = {
+      statusCode: 200, writableEnded: false, headersSent: false, setHeader() {},
+      write(c) { if (c !== undefined) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c), "utf8")); },
+      end(c) { if (c !== undefined) this.write(c); status = this.statusCode || 200; this.writableEnded = true; this.headersSent = true; },
+    };
+    await webServer.dispatch(synReq, synRes);
+    const raw = Buffer.concat(chunks).toString("utf8").trim();
+    let data = {};
+    if (raw) { try { data = JSON.parse(raw); } catch { data = { rawText: raw }; } }
+    return { status, data };
+  }
+
+  const READ_ONLY_ORGAN_ACTIONS = new Set(["status", "list", "list_definitions", "list_runs", "snapshot", "plan_tier", "best_of_n", "stop_all"]);
+
+  async function invokeOrganCall(input = {}) {
+    const organId = typeof input.organId === "string" ? input.organId.trim() : "";
+    const action = typeof input.action === "string" ? input.action.trim() : "";
+    const args = input.args && typeof input.args === "object" && !Array.isArray(input.args) ? { ...input.args } : {};
+    if (!organId) return { ok: false, reason: "invalid_organ_id", error: "请提供非空的 organId（零件 ID、工具名或总线能力 ID）" };
+
+    const effectiveAction = action || (hotOrgans.has(organId) ? "status" : "");
+    const isReadOnly = input.idempotent === true || READ_ONLY_ORGAN_ACTIONS.has(effectiveAction.toLowerCase());
+    if (safety) {
+      const gate = safety.checkExecutionAllowed({ readOnly: isReadOnly });
+      if (!gate.allowed) {
+        return { ok: false, blocked: true, reason: gate.reason, organId, action: effectiveAction || undefined, error: gate.message };
+      }
+    }
+
+    // 0. Hot-pluggable first-class organs (`war-room`, `adaptive-swarm`)
+    const hotOrgan = hotOrgans.get(organId);
+    if (hotOrgan) {
+      const data = await Promise.resolve(hotOrgan.invoke(effectiveAction, args));
+      return {
+        ok: data?.ok !== false,
+        via: "hot_organ",
+        organId,
+        action: effectiveAction,
+        data,
+        ...(data?.blocked ? { blocked: true } : {}),
+        ...(data?.reason ? { reason: data.reason } : {}),
+        ...(data?.ok === false && data?.error ? { error: data.error } : {}),
+      };
+    }
+
+    // 1. Try mounted kernel tool directly or via mounted part -> provided tool
+    const wsEntry = typeof input.workspaceDir === "string" && input.workspaceDir.trim()
+      ? (pool?.resolveEntry?.(input.workspaceDir.trim()) || pool?.primary)
+      : pool?.primary;
+    const kernel = wsEntry?.loader?.getKernel?.();
+    if (kernel && typeof kernel.handleTool === "function") {
+      const stateSnap = typeof kernel.getState === "function" ? kernel.getState() : null;
+      const mountedTools = Array.isArray(stateSnap?.tools) ? stateSnap.tools : [];
+      const mountedParts = Array.isArray(stateSnap?.parts) ? stateSnap.parts : [];
+      let targetToolName = mountedTools.some((t) => t?.name === organId) ? organId : "";
+      if (!targetToolName) {
+        const matchedPart = mountedParts.find((p) => p?.id === organId && p.enabled !== false && p.status !== "disabled");
+        if (matchedPart) {
+          const provTools = (Array.isArray(matchedPart.provides) ? matchedPart.provides : [])
+            .filter((x) => typeof x === "string" && x.startsWith("tool:"))
+            .map((x) => x.slice(5));
+          if (action && provTools.includes(action)) targetToolName = action;
+          else if (provTools.length > 0) targetToolName = provTools[0];
+        }
+      }
+      if (targetToolName) {
+        const toolArgs = { ...args };
+        if (action && action !== targetToolName && toolArgs.action === undefined && toolArgs.op === undefined) {
+          toolArgs.action = action;
+          toolArgs.op = action;
+        }
+        const data = await kernel.handleTool(targetToolName, toolArgs, { actor: "exo_organ", role: "coordinator" });
+        return { ok: data?.ok !== false, via: "kernel_organ", organId, toolName: targetToolName, action: action || undefined, data };
+      }
+    }
+
+    // 2. Fall back to cross-host / external organ borrow bus (matches capability ID or targetHostId)
+    const connected = snapshotShells().connectedShells;
+    const matchedHost = connected.find((s) => s.hostId === organId);
+    const hasCap = connected.some((s) => Array.isArray(s.provides) && s.provides.some((p) => p?.id === organId));
+    if (matchedHost || hasCap) {
+      const borrowBody = {
+        ...(hasCap ? { capability: organId } : { targetHostId: organId }),
+        ...(action ? { action } : {}),
+        args,
+        ...(typeof input.task === "string" && input.task.trim() ? { task: input.task.trim() } : (action ? { task: action } : {})),
+        ...(input.idempotent === true ? { idempotent: true } : {}),
+        ...(typeof input.timeoutMs === "number" ? { timeoutMs: input.timeoutMs } : {}),
+        fromHost: "exo_organ",
+      };
+      const borrowed = await dispatchInternalPostJson(`${API_PREFIX}/bus/borrow`, borrowBody);
+      const d = borrowed.data || {};
+      return { ...d, via: "borrow_bus", organId, action: action || undefined };
+    }
+
+    return { ok: false, reason: "organ_not_found", organId, error: `未找到已挂载的扩展器官或总线能力：${organId}` };
+  }
+
+  daemonDisposers.push(
+    webServer.register({
+      kind: "exact",
+      path: "/api/exoskeleton/organ/call",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "POST") {
+          res.setHeader("allow", "POST");
+          sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+          return;
+        }
+        let body;
+        try { body = await readJsonBody(req); } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        try {
+          const result = await invokeOrganCall(body);
+          sendJson(res, result.reason === "invalid_organ_id" ? 400 : 200, result);
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    }),
+  );
+
+  const mcpHttp = mountMcpHttpRoutes(webServer, {
+    checkAccess: checkLocalDaemonAccess,
+    cortex,
+    invokeKernelTool: (name, args, ctx) => pool?.primary?.loader?.getKernel?.()?.handleTool?.(name, args, ctx),
+    callOrgan: invokeOrganCall,
+    getCapabilities: getCapabilitiesPayload,
+    getAdapterSpec: () => buildAdapterSpec({ version, origin, apiBase, uiUrl }),
+    getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+    version,
+    readJsonBody,
+    sendJson,
+  });
+  daemonDisposers.push(() => mcpHttp.dispose());
+
   const server = http.createServer((req, res) => {
+    if (remoteTunnel.enforceRemoteE2eeGuard(req, res)) return;
     void webServer.dispatch(req, res);
   });
 
@@ -1442,6 +1815,12 @@ export async function startExoskeletonDaemon(options = {}) {
     pool,
     webServer,
     cortex,
+    safety,
+    warRoom: warRoomOrgan,
+    adaptiveSwarm: adaptiveSwarmOrgan,
+    workflowLoop: workflowLoopOrgan,
+    remoteTunnel,
+    mobileHost,
     getCapabilities: getCapabilitiesPayload,
     close,
   };

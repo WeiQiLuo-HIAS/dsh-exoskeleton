@@ -180,3 +180,14 @@ GET <apiBase>/adapter-spec
 4. **退出干净注销且零残留进程**：
    - 宿主插件卸载或进程退出时自动调用 `POST /api/workbench-v2/shell/unregister`，确认 `/capabilities` 与 `runtime.json` 中你的 `hostId` 立刻消失，且不影响同一中枢上其他在线薄壳；
    - 如果测试或脚本自行拉起了临时中枢，退出后确认后台无残留 `daemon/server.mjs` 进程。
+
+---
+
+## 7. 跨宿主能力借力与生态复用指引
+
+宿主薄壳接通中枢后，不仅共享我的记忆、连接手机与预览，还可以通过中枢的跨宿主能力借力总线互相借用在线能力，或接入本机已有命令行工具：
+
+- **申报可借能力**：在 `POST /api/workbench-v2/shell/register` 中可选附带 `provides` 数组（每项为 `{ id, label?, description?, mode?: "command" | "rpc", endpoint? }`，其中 `endpoint` 与 `callbackUrl` 仅接受 `http://` 本机回环地址）。
+- **查询整机能力地图与生态建议**：`GET /api/workbench-v2/capabilities/directory`（在反重力内直接调 `exo_bus({ "op": "directory" })`）。
+- **跨宿主或本地薄桥借力**：`POST /api/workbench-v2/bus/borrow`（在反重力内直接调 `exo_bus({ "op": "borrow", ... })`，支持 `dryRun: true` 预检）。
+- **完整活教具与零依赖薄桥模板**：详见 [`shells/ECOSYSTEM_REUSE_KIT.md`](ECOSYSTEM_REUSE_KIT.md) 与 [`shells/examples/borrow-bridge-template.mjs`](examples/borrow-bridge-template.mjs)。

@@ -1245,6 +1245,10 @@ export function mountVitalsRoutes(webServer, opts = {}) {
               hookEvent: typeof body.hookEvent === "string" ? body.hookEvent.trim() : "",
               terminationReason: typeof body.terminationReason === "string" ? body.terminationReason.trim() : "",
               hasError: body.hasError === true,
+              conversationId: typeof body.conversationId === "string" ? body.conversationId.trim() : "",
+              modelName: typeof body.modelName === "string" ? body.modelName.trim() : "",
+              cwd: typeof body.cwd === "string" ? body.cwd.trim() : "",
+              agyChannel: body.agyChannel && typeof body.agyChannel === "object" && !Array.isArray(body.agyChannel) ? body.agyChannel : null,
               event: body.event && typeof body.event === "object" ? body.event : null,
               acceptedMetric,
             });
@@ -1344,10 +1348,18 @@ export function mountVitalsRoutes(webServer, opts = {}) {
     }),
   );
 
-  return function disposeVitalsRoutes() {
+  function disposeVitalsRoutes() {
     while (disposers.length > 0) {
       const fn = disposers.pop();
       try { fn?.(); } catch { /* ignore */ }
     }
+  }
+  disposeVitalsRoutes.getVitalsSnapshot = () => {
+    resetTelemetryDayIfNeeded();
+    return {
+      tokenStats: buildTokenStats(null),
+      heartbeat: { stepCount: telemetry.stepCount },
+    };
   };
+  return disposeVitalsRoutes;
 }

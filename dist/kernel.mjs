@@ -7340,6 +7340,7 @@ import { resolve as resolve14 } from "node:path";
 var REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 var MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
 var DECISION_TTL_MS = 10 * 60 * 1e3;
+var MAX_RESOLVED_HISTORY = 20;
 var DEFAULT_BACKGROUND_APPROVAL_TIMEOUT_MS = 5 * 6e4;
 function normalizeWs(dir) {
   const clean2 = typeof dir === "string" ? dir.trim() : "";
@@ -7360,16 +7361,20 @@ function getStore() {
     g[REGISTRY_KEY] = {
       approvals: /* @__PURE__ */ new Map(),
       recentDecisions: /* @__PURE__ */ new Map(),
+      resolvedHistory: [],
       approvedOnceSessions: /* @__PURE__ */ new Map(),
       activeTurns: /* @__PURE__ */ new Map(),
       turnPreferFlash: /* @__PURE__ */ new Map()
     };
   }
   const store = g[REGISTRY_KEY];
+  if (!Array.isArray(store.resolvedHistory)) store.resolvedHistory = [];
   store.create = createMobileApprovalRequest;
   store.resolve = resolveMobileApproval;
   store.escalate = escalateMobileApproval;
   store.list = listPendingMobileApprovals;
+  store.recordResolved = recordResolvedApproval;
+  store.listResolved = listRecentlyResolvedApprovals;
   getMirror();
   return store;
 }
@@ -7558,6 +7563,30 @@ function escalateMobileApproval(approvalId, note) {
   }
   return { ok: true, found: true, approvalId: cleanId, triageStage: "human", sessionId: pending.sessionId };
 }
+function recordResolvedApproval(entry) {
+  const questionId = typeof entry?.questionId === "string" ? entry.questionId.trim() : "";
+  const choice = typeof entry?.choice === "string" ? entry.choice.trim() : "";
+  if (!questionId || !choice) return null;
+  const store = getStore();
+  const list2 = store.resolvedHistory ?? (store.resolvedHistory = []);
+  const rec = {
+    questionId,
+    choice,
+    resolvedAt: typeof entry.resolvedAt === "string" && entry.resolvedAt.trim() ? entry.resolvedAt.trim() : (/* @__PURE__ */ new Date()).toISOString(),
+    resolvedBy: typeof entry.resolvedBy === "string" && entry.resolvedBy.trim() ? entry.resolvedBy.trim() : "desktop"
+  };
+  const existingIdx = list2.findIndex((item) => item.questionId === questionId);
+  if (existingIdx >= 0) list2.splice(existingIdx, 1);
+  list2.unshift(rec);
+  if (list2.length > MAX_RESOLVED_HISTORY) list2.length = MAX_RESOLVED_HISTORY;
+  return rec;
+}
+function listRecentlyResolvedApprovals(limit = MAX_RESOLVED_HISTORY) {
+  const store = getStore();
+  const list2 = Array.isArray(store.resolvedHistory) ? store.resolvedHistory : [];
+  const cap = Math.max(0, Math.min(MAX_RESOLVED_HISTORY, Math.floor(Number(limit) || MAX_RESOLVED_HISTORY)));
+  return list2.slice(0, cap).map((item) => ({ ...item }));
+}
 function resolveMobileApproval(approvalId, decision, opts) {
   const cleanId = approvalId.trim();
   if (decision === "approved" && isNonHumanActor(opts?.actor)) {
@@ -7581,6 +7610,12 @@ function resolveMobileApproval(approvalId, decision, opts) {
     pending.resolve(decision, opts?.guidance);
     store.approvals.delete(cleanId);
     mirror.delete(cleanId);
+    recordResolvedApproval({
+      questionId: cleanId,
+      choice: typeof opts?.choice === "string" && opts.choice.trim() ? opts.choice.trim() : decision,
+      resolvedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      resolvedBy: typeof opts?.actor === "string" && opts.actor.trim() ? opts.actor.trim() : "desktop"
+    });
     return {
       ok: true,
       found: true,
@@ -7615,7 +7650,7 @@ function listPendingMobileApprovals(workspaceDir, opts) {
     if (!includeCoord && stage === "coordinator") continue;
     if (targetWs) {
       const itemWs = normalizeWs(item.workspaceDir);
-      if (!itemWs || itemWs !== targetWs) continue;
+      if (itemWs && itemWs !== targetWs) continue;
     }
     out.push({
       approvalId: item.approvalId,

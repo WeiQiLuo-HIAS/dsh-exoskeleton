@@ -6,7 +6,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "./chunker.mjs";
 import {
-  atomicWriteFile, estimateTokens, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit,
+  atomicWriteFile, ensureGitRepo, estimateTokens, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit,
 } from "./fs-utils.mjs";
 
 export function firstSummaryLine(markdown) {
@@ -136,7 +136,7 @@ export function importLegacySnapshot({ cortexDir, legacyDir, onImported }) {
 
   if (imported.length > 0) {
     buildWorldMapFile(cortexDir);
-    tryGitAutoCommit(cortexDir, `cortex(import): legacy snapshot (${imported.length} files)`);
+    ensureGitRepo(cortexDir); tryGitAutoCommit(cortexDir, `cortex(import): legacy snapshot (${imported.length} files)`);
     if (typeof onImported === "function") onImported();
   }
   return { ok: true, sourceDir: srcRoot, importedCount: imported.length, skippedCount, files: imported };

@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M8 21l5-8 4 5 3-4 4 7' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<title>dsh-exoskeleton（DSH 外骨骼工作台）· 在线交互预览</title>
+<title>外骨骼（dsh-exoskeleton）· 在线交互预览</title>
 <style>
   :root {
     --dsh-composer-card-max-width: 720px;
@@ -404,9 +404,9 @@
   <div class="dsh-top">
     <div class="dsh-brand">
       <div class="dsh-logo">外</div>
-      <span>DSH · 外骨骼工作台</span>
+      <span>外骨骼工作台</span>
       <span class="dsh-badge hide-in-shot">在线交互预览</span>
-      <span class="dsh-badge hide-in-shot">v0.6.1</span>
+      <span class="dsh-badge hide-in-shot">v0.7.0</span>
     </div>
     <div class="dsh-top-actions">
       <button type="button" class="demo-btn demo-btn-accent hide-in-shot" id="btn-auto-reveal-demo" title="先进入零遮挡空态，随后生成新预览并自动滑开右侧边栏">模拟空态→自动展开</button>
@@ -431,10 +431,10 @@
         <div class="side-item active" data-ws="open-cli-toolkit">• open-cli-toolkit</div>
         <div class="side-item" data-ws="lab-data-pipeline">• lab-data-pipeline</div>
         <div class="side-note">
-          当前演示纯静态运行，完整还原右侧边栏、空栏导览名片与输入框上方按需提示条。v0.6.1 同步支持连接码启动即就绪、一次配对整包预灌无线与远程入口，以及我的记忆与桌面独立指挥面。
+          当前演示纯静态运行，还原了右侧边栏、空栏导览与输入框上方按需提示条。v0.7.0 全面升级为宿主中立独立本地服务，新增通用循环工作流、屏蔽旧思路、一键急停与手机加密直连。
         </div>
         <div class="side-tip">
-          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「模拟空态→自动展开」，也可以点「关于与安装」查看 v0.6.1 亮点与 1 分钟安装方法。
+          试试点击右侧边栏右上角 <b>⇥</b> 收起，或点顶栏「模拟空态→自动展开」，也可以点「关于与安装」查看 v0.7.0 新功能与 1 分钟安装方法。
         </div>
       </div>
       <div class="side-foot">
@@ -452,7 +452,7 @@
           <div class="msg-ai">
             <div class="msg-ai-head">主控助手 · 右侧工作台已展开</div>
             已将需求拆解成 3 个章节并生成网页原型预览，结果直接呈现在右侧边栏里；首次打开顶部提供一次性轻引导卡，点右上角 <b>⇥</b> 即可收起还原全宽聊天。
-            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可查看「外骨骼工作台」快捷名片；点顶栏「模拟空态→自动展开」可直观看到从零遮挡到自动展开的完整体验，点「关于与安装」可查看 v0.6.1 全部新特性。</div>
+            <div class="msg-step">小贴士：点右侧页签栏 <b>+ 导览</b> 可查看「外骨骼工作台」快捷名片；点顶栏「模拟空态→自动展开」可直观看到从零遮挡到自动展开的完整体验，点「关于与安装」可查看 v0.7.0 全部新特性。</div>
           </div>
         </div>
       </div>
@@ -495,55 +495,55 @@
 <div class="modal-backdrop" id="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title">
   <div class="modal-card">
     <div class="modal-head">
-      <h2 id="about-title">关于 DSH 外骨骼工作台（v0.6.1）</h2>
+      <h2 id="about-title">关于外骨骼（dsh-exoskeleton · v0.7.0）</h2>
       <button type="button" class="demo-btn" id="btn-close-about">关闭</button>
     </div>
     <p style="margin-top:0;">
-      <b>DSH 外骨骼工作台（dsh-exoskeleton）</b>是免费的开源本地 AI 协作底座（MIT 协议），同时提供独立的桌面人机指挥面与电脑端 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a>、Antigravity 原生插件薄壳。平时在 DSH 中零遮挡隐身，产出成品预览或需要确认时自动在右侧边栏展开；不会用可以直接在对话框里问 AI。
+      <b>外骨骼（dsh-exoskeleton）</b>是免费的开源本机 AI 协作服务（MIT 协议），不绑死任何一家 AI 软件。它自带清爽独立的桌面网页控制台，也提供 <a href="https://github.com/deepseek-ai/deepseek-harness" target="_blank" rel="noopener">DeepSeek Harness（DSH）</a>、Antigravity 原生插件以及标准工具接口，让电脑上多款 AI 软件和手机共用同一份记忆、工具与流程。
     </p>
     <div class="highlight-grid">
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.6.1 · 本地记忆</span>
-        <div class="highlight-title">我的记忆与三轨精确搜索</div>
-        <div class="highlight-desc">一份纯文本记忆目录让电脑上多款 AI 共用，本地毫秒级搜索、不额外下载大模型权重，支持提案审批与随时标过时撤销。</div>
+        <span class="highlight-kicker">v0.7.0 · 共享记忆</span>
+        <div class="highlight-title">纯文本记忆、屏蔽旧思路与 Git 备份</div>
+        <div class="highlight-desc">电脑上多款 AI 共用同一份透明纯文本记忆，支持屏蔽旧思路客观复查、参考出处追踪、整理最近记录与同步盘/私有 Git 一键备份。</div>
       </div>
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.6.1 · 桌面指挥面</span>
-        <div class="highlight-title">极简独立人机指挥面</div>
-        <div class="highlight-desc">清爽无干扰布局与首次 3 步引导，按需展开查看真实运行状态、链路耗时与成品预览，改错了随时一键无损撤销。</div>
+        <span class="highlight-kicker">v0.7.0 · 循环流程与安全</span>
+        <div class="highlight-title">通用循环工作流与一键急停</div>
+        <div class="highlight-desc">把音场调节、反复改稿这类多轮试错做成自动备份、可回退的循环流程；顶部常驻急停开关与一键撤销，随时叫停、随时反悔。</div>
       </div>
       <div class="highlight-card">
-        <span class="highlight-kicker">v0.6.1 · 手机联动</span>
-        <div class="highlight-title">连接码即见即连与整包预灌</div>
-        <div class="highlight-desc">启动即算好 6 位连接码并平滑续期，一次配对或插线同步灌入无线地址、凭据与远程网页入口，在家同步记忆、出门免服务器回呼。</div>
+        <span class="highlight-kicker">v0.7.0 · 手机加密直连</span>
+        <div class="highlight-title">一码全包加密直连与跨软件发指令</div>
+        <div class="highlight-desc">复制配对链接或输 6 位连接码即可同时配好局域网、热点与出门加密通道，在手机竖屏界面直接给电脑上在线的 AI 发指令并拍板。</div>
       </div>
     </div>
     <div class="qa-item">
       <b>双端开源联动（可单独用，也可手机电脑配合）</b>
-      • <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（DSH 外骨骼工作台）</b></a>：电脑端本地中枢与协作工作台——我的记忆、桌面独立指挥面、原生右侧边栏、多类型预览验收与桌面礼貌让路。<br/>
-      • <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind 4.0（随身外骨骼）</b></a>：开源安卓手机端——在家一键允许或输 6 位码配对双向同步记忆，出门切 4G 支持免服务器远程回呼，随时看进度、批确认与拍照传电脑预览。
+      • <a href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener"><b>dsh-exoskeleton（外骨骼本机核心）</b></a>：宿主中立的独立本地服务——共享记忆、通用循环工作流、跨软件互借工具、多类型预览验收与一键撤销。<br/>
+      • <a href="https://github.com/WeiQiLuo-HIAS/ShellMind" target="_blank" rel="noopener"><b>ShellMind（随身手机端）</b></a>：开源安卓手机端——一码全包配对局域网与加密远程通道，出门在外也能直接切换电脑在线 AI 发指令、看进度与拍照传电脑预览。
     </div>
     <div class="qa-item">
       <b>在本页面可以直接点着玩</b>
       点击顶栏「模拟空态→自动展开」「多类型预览」「我的资料库」「协作关系图」「桌面让路」「谷价」「手机联动」，或点击右侧边栏的「＋ 导览」和右上角 <b>⇥</b>，体验极简侧栏与可关闭按需提示条。
     </div>
     <div class="copy-row">
-      <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑里的 AI</b>
+      <b>方式 1 · 第一次用 GitHub 也 1 分钟装好：复制这句话发给电脑上任意 AI</b>
       <button type="button" class="demo-btn" data-copy-target="prompt-copy">复制这句话</button>
     </div>
-    <div class="code-box" id="prompt-copy">帮我把 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 安装成电脑端 DeepSeek Harness (DSH) 插件，确认启用成功后，用大白话教我怎么打开右侧边栏开始用。</div>
+    <div class="code-box" id="prompt-copy">读一下 https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton 里的 AGENTS.md，帮我在本机装好外骨骼并接通我当前正在用的这个 AI 软件，跑完自检后用大白话告诉我怎么开始用。</div>
     <div class="copy-row">
       <b>方式 2 · DSH 图形界面一键粘贴地址安装</b>
       <button type="button" class="demo-btn" data-copy-target="cli-copy">复制仓库地址</button>
     </div>
     <div class="code-box" id="cli-copy">https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton</div>
     <p style="margin:4px 0 8px;color:var(--dsw-alias-label-secondary);font-size:12px;">
-      • <b>DSH 桌面端</b>：左侧栏点击「插件 → 添加插件」，粘贴上方仓库地址并点击「安装」即可。<br/>
-      • <b>也兼容其他工具</b>：支持接入 Claude Code、Antigravity、Codex、OpenCode 与任意单文件自定义扩展。
+      • <b>不限于 DSH</b>：同样支持 Antigravity、Gemini、Claude Code、Cursor、Codex 等桌面 AI 软件直接接入共用。<br/>
+      • <b>DSH 桌面端</b>：左侧栏点击「插件 → 添加插件」，粘贴上方仓库地址并点击「安装」即可。
     </p>
     <div class="qa-item">
-      <b>手机下载的官方 DeepSeek App 能直接装吗？</b>
-      不能。手机 DeepSeek App 无法安装插件也无法读写电脑文件；插件需装在电脑端 DSH 上，装好后用手机浏览器扫码或配对 <b>ShellMind</b> 即可双向联动。
+      <b>手机上能直接装外骨骼核心吗？</b>
+      外骨骼核心装在电脑上，手机端安装开源安卓伴侣 <b>ShellMind</b> 即可配对直连电脑，出门也能通过加密通道远程查看进度和下指令。
     </div>
     <p style="margin:12px 0 0;display:flex;gap:8px;flex-wrap:wrap;">
       <a class="demo-btn demo-btn-primary" href="https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton" target="_blank" rel="noopener">dsh-exoskeleton ↗</a>
@@ -2200,15 +2200,15 @@
       appendChatBubble("user", "", text);
       if (/记忆|过时|偏好|资料|知识库|样板|资产卡/.test(text)) {
         appendChatBubble("ai", "日常使用指南 · 本地记忆与资料库",
-          "已在右侧边栏为你打开「我的资料库」。v0.6.1 延续本地纯文本记忆，电脑上接入的多款 AI 软件共用同一份记忆并支持毫秒级本地精确搜索，不用额外下载大模型权重，随时可审批、标过时或撤销。");
+          "已在右侧边栏为你打开「我的资料库」。v0.7.0 支持多款桌面 AI 共用同一份本地纯文本记忆，毫秒级精确搜索且不用下载大模型权重；可随时开启「屏蔽旧思路」、点「整理最近记录」提炼要点，或配置同步盘/私有 Git 一键备份。");
         openInNativeSidebar(mod, "knowledge-vault");
       } else if (/手机|配对|扫码|远程|4G|5G|回呼|ShellMind/i.test(text)) {
-        appendChatBubble("ai", "日常使用指南 · 手机联动与免服务器远程回呼",
-          "已在右侧边栏为你打开「手机联动」。在家同网下与 ShellMind 4.0 点一下「允许」或输 6 位码就能配对并双向同步记忆卡片；出门切 4G 可借常用 AI 官方远程网页免服务器回呼口袋手机查数据。");
+        appendChatBubble("ai", "日常使用指南 · 手机加密直连与跨软件操控",
+          "已在右侧边栏为你打开「手机联动」。v0.7.0 支持一码全包配对链接与 6 位连接码，一次同步局域网、热点与加密通道，手机竖屏界面还能直接切换电脑上在线的 AI 软件发指令并拍板。");
         openInNativeSidebar(mod, "remote-commander");
-      } else if (/指挥面|监控|撤销|后悔药|状态/.test(text)) {
-        appendChatBubble("ai", "日常使用指南 · 桌面独立人机指挥面",
-          "v0.6.1 自带清爽的桌面独立人机指挥面，首次打开 3 步即可自动发现本机软件与手机，手机连接码打开即就绪，右侧画板可随时查看真实运行状态、链路耗时与历史改动，支持一键无损撤销。");
+      } else if (/指挥面|监控|撤销|后悔药|状态|急停|工作流|音场/.test(text)) {
+        appendChatBubble("ai", "日常使用指南 · 独立桌面控制台与循环工作流",
+          "v0.7.0 自带清爽的独立桌面控制台与手机竖屏自适应，顶栏常驻「急停」按钮，支持把音场调节、改长稿等反复试错做成带自动备份与随时回退的循环工作流，改错了点一下即可无损撤销。");
       } else if (/桌面|让路|鼠标|键盘|离桌/.test(text)) {
         appendChatBubble("ai", "日常使用指南 · 桌面自动让路",
           "点顶栏或右侧边栏的「桌面让路」按钮，可在「礼貌让路」「已暂停」「离桌值守」三态之间一键切换。");

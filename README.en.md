@@ -1,203 +1,123 @@
-# DSH Exoskeleton Workbench (dsh-exoskeleton)
+# Exoskeleton (dsh-exoskeleton) — v0.7.0
 
-Live interactive demo (no install needed): [https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [1-Minute Setup](#1-1-minute-setup--getting-started) · [FAQ](#3-faq)
+Live interactive demo (no install needed): [https://weiqiluo-hias.github.io/dsh-exoskeleton/](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [简体中文](README.md) · English · [AI Assistant Navigation (`AGENTS.md`)](AGENTS.md)
 
-DSH Exoskeleton Workbench is a free, open-source local AI collaboration hub with a standalone desktop cockpit and native plugin shells for desktop [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) and Antigravity, letting your desktop AI apps share one local memory folder, reference library, preview bench, and [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) phone companion. **Not sure how to use something? Just ask the AI directly in chat**—it will walk you through every step in plain language or handle it for you.
+**Exoskeleton** is a free, open-source, host-neutral local collaboration hub that runs directly on your own computer. It lets every desktop AI app you use (Gemini, Antigravity, DeepSeek Harness, Claude Code, Cursor, etc.) share one local plain-text memory folder, connect securely to your phone via [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind), borrow tools across apps, and turn repetitive trial-and-error tasks (such as room acoustic tuning, long-form editing, or parameter sweeps) into structured workflows with automatic backups and one-click rollback.
 
-> New to GitHub? You can install it in one minute. Copy the sentence below and send it to your desktop DeepSeek Harness (DSH) or desktop AI assistant—it will install the plugin and walk you through using it.
+> Even if you never touch a terminal, you can get started in 1 minute—just copy one of the prompts below and send it to the desktop AI app you already use.
 
+**1. Have your desktop AI install and connect Exoskeleton for you:**
 ```text
-Install https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton as a plugin in my desktop DeepSeek Harness (DSH), verify that it is enabled, and explain in plain language how to open the right sidebar and start using it.
+Read AGENTS.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, install Exoskeleton locally, connect it to the AI app I am currently using, run the self-checks, and explain in plain language how to start using it.
 ```
 
-You can also install from the DSH interface: open **Plugins → Add Plugin** in the left sidebar, paste `https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton`, and click **Install**. Need DSH first? Download the desktop app from [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (Windows / macOS / Linux; the mobile DeepSeek App does not support plugins).
+**2. Turn a repetitive workflow into a backed-up, rollback-ready loop (e.g. acoustic tuning or parameter tuning):**
+```text
+Using AGENTS.md and shells/WORKFLOW_KIT.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, turn my room acoustic tuning (or another iterative task) into an Exoskeleton workflow loop: auto-backup before every round, push before/after comparisons to my phone for approval, let me roll back to any earlier round in one click, and save only the final confirmed result into long-term memory.
+```
 
-![DSH Exoskeleton Workbench UI Preview](docs/assets/preview.png)
+**3. Connect your Android phone with [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind):**
+```text
+Open my local Exoskeleton phone pairing page, generate an all-in-one pairing link, and walk me through pasting it into ShellMind on my phone.
+```
 
-*UI preview: chat on the left while the right sidebar shows your plan, task board, local memory & library, preview bench, and live collaboration status.*
-
----
-
-## 1. 1-Minute Setup & Getting Started
-
-Once installed, there are no commands or jargon to memorize—just talk naturally:
-
-1. Pick your models (optional): open **Settings → 外骨骼工作台 (Exoskeleton Workbench)** in DSH to assign your preferred models for planning, execution, and review, and optionally turn on off-peak queuing for heavy batch work. Or open the standalone desktop cockpit and follow the 3-step onboarding guide to connect your installed desktop AI tools and phone.
-2. Describe what you need in plain language:
-   - Save long-term preferences: "Remember my working style: give conclusions and next steps first, and keep clean version snapshots before editing files."
-   - Small fixes: "Clean up CSV export encoding for Excel and double-check the result before handing it back."
-   - Bigger projects: "Build a data report page with trend charts—show me a preview on the right first, and after I approve, split the work across parallel workers and verify the final output."
-3. Stuck on anything? Just ask the AI in chat. The workbench ships with a built-in plain-language user guide, so the AI can explain how to view or archive memories, mount local folders, pair your phone, or set up remote access step by step.
+![Exoskeleton UI Preview](docs/assets/preview.png)
 
 ---
 
-## 2. What It Helps You Do
+## 1. What It Helps You Do
 
-1. Local plain-text memory & millisecond exact search  
-   Your personal preferences, writing guidelines, project knowledge, and reference notes live in one clean plain-text folder on your own computer, shared across every connected AI app so you never have to re-explain your background when switching tools.
-   - **Pure local, no heavy model downloads**: three-track non-vector local search finds exact lines in milliseconds without downloading embedding model weights or needing a GPU. Only lightweight directory cards stay in context until full lines are needed.
-   - **Approval-first & reversible**: important long-term memories can require your confirmation before being written; open the Memory Cabinet anytime to search in everyday words, mark outdated notes as stale/archived, or roll back unwanted changes.
+1. **Keep your own plain-text memory across every AI app**  
+   Your personal habits, writing style, room acoustic measurements, and project context live as transparent plain-text Markdown files on your own computer. Switch freely between Gemini, DeepSeek, Antigravity, Claude, or Cursor without re-explaining your background. Local search runs in milliseconds with zero extra embedding-model downloads or GPU requirements. Mark outdated notes as stale in one click, and back up or migrate everything via your own sync folder or private Git repository.
 
-2. Clean standalone desktop cockpit  
-   In addition to running inside DSH and Antigravity, the hub includes its own lightweight desktop cockpit that works independently of any single chat app:
-   - **Distraction-free layout & 3-step onboarding**: starts with a clean workspace and a narrow sidebar, auto-detecting local AI apps and paired devices in 3 quick steps without manual configuration.
-   - **Real status & latency monitoring**: the on-demand right panel displays live link latency, action heartbeats, running status, and timestamped events so you can tell at a glance whether a task is making progress.
-   - **Review & safe undo**: preview generated pages, charts, and phone captures side by side, approve or leave revision notes, inspect recent version snapshots, and undo changes safely in one click.
+2. **Turn repetitive trial-and-error into repeatable, rollback-safe loops**  
+   For tasks that follow a *"try → check → adjust"* cycle—such as room acoustic calibration, multi-round drafting, or experimental parameter tuning—the built-in iterative workflow engine backs up target files before every round, sends clear before/after summaries to your desktop or phone for sign-off, lets you roll back to any previous round cleanly, and stores only the final approved parameters in long-term memory so failed drafts never clutter future chats. A ready-to-share [Room Acoustic Tuning Loop Template](shells/examples/workflows/acoustic-tuning-loop.json) is included.
 
-3. Two-way memory sync with ShellMind 4.0 + zero-server remote relay  
-   Pair with the open-source Android app [ShellMind 4.0](https://github.com/WeiQiLuo-HIAS/ShellMind) or scan a temporary QR code directly from your phone browser:
-   - **Direct two-way sync at home**: on the same Wi-Fi, phone hotspot, or USB connection, tap **Allow** (or use a 6-digit temporary code) to pair. Check desktop progress, send photos straight to the preview bench, and **sync memory cards both ways**—desktop preferences travel with you on your phone, and quick mobile notes merge back when you return.
-   - **Zero-server remote callback on 4G/5G**: away from home without buying a cloud server or setting up tunnels? Follow the [Zero-Server Remote Relay Guide](shells/REMOTE_RELAY_KIT.md) to reuse your AI tool's official remote web page, allowing your home desktop AI to safely call back to your pocket phone via a strict local read-only allowlist (sensitive actions are always blocked locally and handed back to you).
+3. **Stay fast in long sessions, stop instantly, and undo safely**  
+   Oversized logs and command outputs are automatically offloaded to disk instead of bloating your chat window, and every cross-app reply shows which memory entries it referenced so you can inspect or archive stale notes on the spot. Toggle **Shield Old Context** (`blindReview`) whenever you want an AI to audit a problem objectively without old drafts biasing it, use **Organize Recent Notes** for read-only distillation, hit the top-bar **Emergency Stop** to freeze automated actions within a second, or click **Undo Changes** to restore files without knowing Git commands.
 
-4. Invisible during normal chat in DSH, auto-opens when outputs are ready  
-   On newer DSH builds, the workbench takes zero screen space while you chat normally; an entry card sits quietly on the empty right-sidebar guide page, and your first open shows a one-time welcome card with three quick actions. As soon as a task produces a preview or needs your confirmation, the right sidebar opens automatically—with a single-line status bar above the input box for quick expand/collapse—without blocking your conversation. On older DSH versions, it automatically falls back to a bottom-right drawer.
+4. **Encrypted native phone control and seamless multi-app switching**  
+   Pair with the open-source Android companion [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) or open the responsive mobile portrait console:
+   - **At home or on a phone hotspot**: connect via USB, same Wi-Fi, or personal hotspot with zero manual IP setup—an all-in-one pairing link or ready-to-use 6-digit code syncs everything in one step.
+   - **Away on 4G/5G**: encrypted remote channels (Tailscale, IPv6, or a one-click free encrypted tunnel) keep traffic end-to-end encrypted without storing your conversations on third-party servers. You can switch between online desktop AI apps, send commands, approve pending decisions, and launch ShellMind directly from the panel.
 
-5. My Library & multi-format preview bench  
-   - **My Library**: mount local folders containing project reference cards, working notes, writing guidelines, or template examples in one click so the AI reads full documents on demand.
-   - **Multi-format preview bench**: inspect live web pages, image galleries, page-by-page document renders, markdown drafts, and structured tables—with version switching, side-by-side comparison, one-click approval, and inline revision notes.
+5. **Borrow tools across desktop AI apps and local scripts**  
+   Already have local scripts, measurement tools, or browser/desktop capabilities inside another AI app? Connect them through the local tool-borrowing bus or the zero-dependency bridge template so every AI app on your computer—and your phone—can reuse them immediately.
 
-6. One local hub, shared across desktop AI apps  
-   The exoskeleton core runs as a neutral single-instance local hub instead of being tied to one host app:
-   - In **DSH**, you keep the native right sidebar, zero-pixel input dock, and safety guards while automatically coordinating with the local hub;
-   - In **Antigravity**, install the bundled thin plugin shell to open the side pane, search your local memory & library, view previews, and drive ShellMind directly without launching DSH;
-   - For Cursor, Claude Code, or any other desktop AI tool, hand it the [Self-Adapter Kit](shells/ADAPTER_KIT.md) so it can connect to the same local hub, memory, and phone companion step by step.
-
-7. Reliable handling for long-running work  
-   - **Small-batch saving**: multi-file or multi-page tasks break into small batches, saving and checking each batch on disk so interrupted runs resume cleanly.
-   - **Real activity monitoring**: tracks live output and background job activity rather than killing slow jobs on arbitrary timers; recycle a stuck slot anytime while keeping all edited files intact.
-   - **Polite desktop handoff**: defaults to polite yield mode when operating desktop apps—touch your mouse or keyboard and it pauses immediately; toggle **Unattended** mode when stepping away.
-   - **Off-peak savings & fresh-session handoff**: queue heavy batch work for off-peak hours while letting urgent tasks cut in anytime, and spin up a fresh coordinator session whenever a long chat slows down without losing plans, progress, or memory.
+6. **Parallel isolated execution & multi-format preview bench**  
+   For larger edits, Exoskeleton isolates work in separate copies before verifying and merging, and displays web prototypes, image galleries, markdown documents, and structured tables side by side for quick approval or revision.
 
 ---
 
-## 3. FAQ
+## 2. FAQ
 
-- **Q: Why do I only see text and folders when opening GitHub on my phone?**  
-  **A:** GitHub hosts source files and documentation rather than the running interface. Open the [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) to click through the UI in any desktop or mobile browser.
+- **Q: I do not use DeepSeek Harness (DSH)—I mostly use Gemini, Antigravity, Cursor, or Claude. Can I still use Exoskeleton?**  
+  **A:** Yes. Exoskeleton runs as a standalone, host-neutral local service on your computer. Any AI app that supports plugins, MCP, or CLI commands can connect to it—just send Prompt 1 above to your preferred desktop AI.
 
-- **Q: Does local memory require downloading extra embedding models, a GPU, or a cloud account?**  
-  **A:** No. All memories are stored as plain text on your own computer and searched locally in milliseconds with zero extra model downloads and zero cloud lock-in. You can back them up to any sync folder or private repository you choose.
+- **Q: Are my chats, memories, or calibration parameters uploaded to someone else's server?**  
+  **A:** No. All memory files and workflow logs stay in folders on your own computer. Remote mobile access uses end-to-end encryption directly to your home machine, and backups go only to the local sync folder or private Git repository you choose.
 
-- **Q: Can I install this inside the official mobile DeepSeek App or web chat?**  
-  **A:** No. Mobile apps and public web chat do not support desktop plugins or local folder access. Install it inside desktop DeepSeek Harness (DSH) or run the standalone desktop cockpit on your computer.
+- **Q: Why do I only see source files when opening GitHub on my phone?**  
+  **A:** GitHub hosts source code and documentation rather than the live interface. Open the [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) to preview the UI in any browser, or grab the Android `.apk` from [ShellMind Releases](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest).
 
-- **Q: How does phone pairing work at home vs. away on cellular data?**  
-  **A:** At home on the same Wi-Fi or hotspot, pair with [ShellMind 4.0](https://github.com/WeiQiLuo-HIAS/ShellMind) with a single **Allow** tap or 6-digit code (or scan a 2-minute QR code in your mobile browser) to monitor work, send photos, and sync memory cards both ways. On 4G/5G away from home, follow the [Zero-Server Remote Relay Guide](shells/REMOTE_RELAY_KIT.md) to connect via your AI tool's official remote web page without renting a server.
-
-- **Q: Which AI should I send the 1-minute install sentence to?**  
-  **A:** Send it to desktop DeepSeek Harness (DSH) or a desktop AI tool that can access your computer (such as Antigravity, Claude Code, or Codex), not a mobile chat app.
-
-- **Q: Does this replace Claude Code, Antigravity, or Codex?**  
-  **A:** No—they work together. The exoskeleton runs as a neutral local hub uniting your memory, library, preview bench, and phone companion across DSH, Antigravity, and any other desktop AI tool connected via the [Self-Adapter Kit](shells/ADAPTER_KIT.md).
+- **Q: How can I share a workflow setup with a non-technical friend?**  
+  **A:** Send them this repository link and a workflow template (such as `shells/examples/workflows/acoustic-tuning-loop.json`), and ask them to paste the first two prompts at the top of this page into their desktop AI. Their AI will handle installation, local tool wiring, and walkthroughs automatically.
 
 ---
 
-## 4. Developer Guide, Architecture & References
+## 3. Reference Index for AI Assistants & Developers
 
-*The collapsible sections below are for developers, CLI users, and extension authors—everyday users can skip them.*
+*Everyday users can stop here. The links and collapsible guide below are written for AI assistants, CLI users, and extension authors.*
+
+- **One-Page AI Assistant Entry**: [`AGENTS.md`](AGENTS.md)
+- **Iterative Workflow Guide & Acoustic Tuning Template**: [`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json)
+- **New AI Host Adapter Guide (L1 / L2 / L3)**: [`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md)
+- **Ecosystem Reuse & Local Bridge Template**: [`shells/ECOSYSTEM_REUSE_KIT.md`](shells/ECOSYSTEM_REUSE_KIT.md) · [`shells/examples/borrow-bridge-template.mjs`](shells/examples/borrow-bridge-template.mjs)
+- **One-Page Architecture Map**: [`docs/ARCHITECTURE_MAP.md`](docs/ARCHITECTURE_MAP.md)
 
 <details>
-<summary>1. Repository Layout, CLI Install, Verification & Engineering Docs</summary>
+<summary>Repository layout, CLI quickstart, verification & engineering docs</summary>
 
 ```text
-dsh-exoskeleton/                 # package / DSH plugin ID: dsh-exoskeleton
-├── cortex/                      # Plain-text local memory, 3-track non-vector search (FTS5 + tree + graph PPR) & sync
-├── daemon/                      # Single-instance local hub, Human Cockpit v1, status/undo routes & local memory REST API
-├── shells/                      # Multi-host thin adapter shells & remote guides
-│   ├── antigravity/             # Official Antigravity native plugin shell (MCP App + zero-dep bridge)
-│   ├── dsh/                     # DSH L1 native bridge (non-intrusive probe & 6 host capability grants)
-│   ├── ADAPTER_KIT.md           # Self-adapter kit (L1/L2/L3 protocol) for any desktop AI host
-│   └── REMOTE_RELAY_KIT.md      # Zero-server remote relay & two-way mobile callback beacon guide
-├── loader/                      # Static proxy shell, workspace pool, host event bridge & hot-swap
-├── core/                        # Thin chassis (5 contracts, timeline, stream liveness & E2E tests)
-├── parts/                       # 16 zero-coupling standalone parts (<= 350 LOC each)
-├── examples/parts/              # Single-file drop-ins (mobile-companion.mjs, desktop-cua-guard.mjs)
-├── client/index.js              # Prebuilt DSH overlay & native right-sidebar client bundle
-├── dist/                        # Prebuilt kernel releases, contracts & boot.py
-├── docs/demo/                   # GitHub Pages interactive demo & offline React vendor assets
-├── docs/knowledge_base/         # Open-source engineering & design philosophy notes
-├── docs/assets/                 # Capability asset card & UI preview image
-└── scripts/                     # esbuild pipeline, check:parts, curate-showcase, wb.mjs doctor
+dsh-exoskeleton/
+├── AGENTS.md                    # One-page entry guide for external AI assistants
+├── bin/exo.mjs                  # L3 zero-dependency CLI (exo status / memory / bus / pair)
+├── cortex/                      # Plain-text local memory, FTS5+tree+PPR search, context hygiene, compiler & blind-review probe
+├── daemon/                      # Single-instance local core, responsive standalone UI, E2EE remote, borrow bus, safety & HTTP MCP
+├── organs/                      # Hot-pluggable organs (war-room, adaptive-swarm, workflow-loop)
+├── shells/                      # Thin host shells, local bridge template & practical AI kits
+│   ├── antigravity/             # Antigravity native thin shell plugin (allowlisted daemon_http + 4 core primitives)
+│   ├── dsh/                     # DSH L1 native bridge shell
+│   ├── examples/                # borrow-bridge-template.mjs & workflows/ templates
+│   ├── ADAPTER_KIT.md           # New host adapter protocol guide
+│   ├── ECOSYSTEM_REUSE_KIT.md   # Plugin reuse, cross-host borrowing & mobile integration guide
+│   └── WORKFLOW_KIT.md          # Iterative workflow design guide
+├── core/ & parts/ & loader/     # Kernel chassis, 16 zero-coupling parts & DSH-compatible loader
+├── scripts/mcp-bridge.mjs       # Thin L2 stdio MCP bridge forwarding directly to core POST /api/exoskeleton/mcp
+└── docs/                        # ARCHITECTURE_MAP.md, interactive GitHub Pages demo & open-source knowledge base
 ```
 
-- Run the standalone local hub directly (single-instance loopback service + Human Cockpit v1):
-  ```bash
-  npm run daemon
-  ```
-- Run isolated integration tests for the Antigravity shell plugin:
-  ```bash
-  node shells/antigravity/test/mcp-server.test.mjs
-  ```
-- DSH Web / CLI install *(the `desktop` profile is managed exclusively by the Electron app—do not run `dsh plugin --profile desktop` in a terminal)*:
-  ```bash
-  dsh plugin --profile web add github:WeiQiLuo-HIAS/dsh-exoskeleton
-  # Or clone locally first:
-  git clone https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton.git
-  dsh plugin --profile web add /ABS/PATH/TO/dsh-exoskeleton
-  ```
-- Local build, tests & host seam checks (Node.js >= 24):
+- Start the standalone local core daemon (Node.js >= 24):
   ```bash
   npm install
-  npm run verify                 # tsc --noEmit + check:parts + vitest run + esbuild bundle
-  node scripts/wb.mjs doctor     # 14 host seam checks across 7 DSH integration points (--json supported)
-  node scripts/curate-showcase.mjs --dry-run
+  npm run daemon
   ```
-- Engineering documentation:
-  - Multi-host self-adapter & remote relay guides: [`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md) · [`shells/REMOTE_RELAY_KIT.md`](shells/REMOTE_RELAY_KIT.md) · [`shells/antigravity/README.md`](shells/antigravity/README.md) · [`shells/dsh/README.md`](shells/dsh/README.md)
-  - Engineering & design philosophy knowledge base: [`docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md)
-  - Capability asset card: [`docs/assets/00_外骨骼与DSH能力资产卡.md`](docs/assets/00_外骨骼与DSH能力资产卡.md)
-  - Evolution roadmap: [`docs/roadmap-v2.md`](docs/roadmap-v2.md)
-  - Host seams & recovery SOP: [`docs/HOST-SEAMS.md`](docs/HOST-SEAMS.md)
-  - Architecture blueprint & release notes: [`docs/blueprint.md`](docs/blueprint.md) · [`CHANGELOG.md`](CHANGELOG.md)
-
-</details>
-
-<details>
-<summary>2. Architecture Principles, Local Memory 3-Track Retrieval & 16 Zero-Coupling Parts</summary>
-
-1. Local memory & three-track non-vector retrieval: `cortex/` stores plain-text Markdown (`canon/`, `domains/`, `playbooks/`, `archive/`) and append-only `tape/` logs under `~/.exoskeleton/`, fusing Node 24 built-in SQLite FTS5 lexical recall, hierarchical tree drill-down, and concept-graph PPR ranking—with exact line-range reads, human-confirmed `canon/` proposal gates, explicit `mark_stale` archiving, and local-dir/private-Git backup & restore.
-2. Standalone Human Cockpit v1: `daemon/standalone-ui.mjs` + `cockpit-*.mjs` + `vitals-routes.mjs` serves a zero-CDN, light/dark standalone console featuring 3-step auto-discovery onboarding, `/api/exoskeleton/vitals` latency/heartbeat/token telemetry, same-origin preview review, lossless `git revert` undo history, and an on-demand classic workbench view.
-3. Disk-backed state & three-layer separation: plans, pending decisions, 4-column tickets, batch checkpoints, and timelines persist as plain files under `.workbench/`; same-origin `/preview` renders web pages, image galleries, rendered document pages, markdown, and tables with side-by-side comparison.
-4. Role isolation: `tools.restrict` and unbypassable `tools.deny` red lines separate planning, editing, and independent verification.
-5. Real liveness tracking & small-batch recovery: subscribes to host `agent/assistant-stream` and `ctx.jobs.events` for zero-polling activity tracking instead of arbitrary timeouts; multi-item tickets support per-batch disk checkpoints.
-6. Modular hot-swap: static `loader/index.js` + stateless `dist/releases/v*/kernel.mjs` (200ms rollback) + CSP-safe `client/index.js` reload, integrating with DSH `0.3.0-rc.2` native right sidebar while falling back gracefully on older hosts.
-
-| Part ID | Responsibility | Part ID | Responsibility |
-|---|---|---|---|
-| `worktree-isolation` | Git worktree / shadow-dir / shared isolation + safe merge | `dropin-parts` | Hot-loads single-file drop-ins from `.workbench/parts/` |
-| `python-runtime` | Persistent session/worktree Python + inline image inspection | `execution-guard` | Kill approval gate, QA source firewall, pre-write syntax check |
-| `knowledge-vault` | Plain-text memory, Node 24 SQLite FTS5 & 3-track folder mounts | `overlay-drawer` | Dock layout allocator, pin control & HTTP bridge |
-| `temporal-pulse` | Cursor-based `<sync-pulse>` deltas (0 bytes when idle) | `virtual-cursors` | Native right sidebar host, fallback dock, team graph & cursors |
-| `role-confinement` | Inheritable role tree, `tools.restrict` & dynamic grants | `external-router` | Generic ACP JSON-RPC 2.0 over stdio model router |
-| `blueprint-board` | 3-axis plan, scratchpad, multi-format `/preview` & batch tickets | `client-bridge` | Doorbell `SKILL.md`, technical manual & plain-language user guide |
-| `blackbox-qa` | Independent `wb_review`, slip audit & merge-after-verify | `host-reloader` | 0.1s kernel/client hot-swap & Windows silent restart |
-| `session-orchestrator` | Session binding, concurrency cap, liveness watch & slot recycle | `remote-commander` | Remote gateway, mobile web UI & `wb_remote` |
-
-Full part metadata lives in [`parts-manifest.json`](parts-manifest.json).
-
-</details>
-
-<details>
-<summary>3. External Protocols, Drop-In Extensions & RoleToolGrant</summary>
-
-- Local Memory & Cockpit REST API (loopback-only): exposes `/api/exoskeleton/memory/{search,read,tree,propose,mark-stale,cards,sync}`, `/api/exoskeleton/tape/*`, `/api/exoskeleton/vitals`, `/api/exoskeleton/onboarding/detect`, and `/api/exoskeleton/undo/{list,revert}`.
-- External models & clients: configure API-key or compatible gateway models directly in DSH **Settings → Models**; `external-router` focuses on local subscription `acp --stdio` CLIs; external clients can also connect via `wb_bridge` or `node scripts/wb.mjs`.
-- Self-describing remote HTTP & MCP: exposes `GET /remote/state?sinceSeq=<n>`, `POST /remote/command`, `POST /remote/ui-ticket` (2-minute one-time QR ticket exchanged for a same-origin `HttpOnly` cookie with CSRF protection), `GET /remote/skill.md`, `POST /remote/mcp` (Streamable HTTP JSON-RPC 2.0), and `GET /api/workbench-v2/remote/ui`.
-- Wireless companion drop-in ([`examples/parts/mobile-companion.mjs`](examples/parts/mobile-companion.mjs)): shared `:8952` LAN hub (auto-fallback on port conflict), dedicated ledger `~/.dsh/workbench-v2/mobile-companion.json` with multi-instance anti-hijack ownership, symmetric 1-tap approval pairing and 6-digit timed codes, LAN/hotspot/mDNS/UDP discovery & reverse relay, `wb_mobile`, and `worker.errand`.
-- Desktop polite-yield drop-in ([`examples/parts/desktop-cua-guard.mjs`](examples/parts/desktop-cua-guard.mjs)): hooks into DSH `cua/operation-submit` and `cua-activity` events, providing `polite` / `paused` / `unattended` modes, `wb_cua_guard`, and `/cua-guard` routes with zero residue when removed and zero weakening of `execution-guard` red lines.
-- Generic `RoleToolGrant` extensions: drop a single `.mjs`/`.ts`/`.py` file into `.workbench/parts/` or `~/.dsh/workbench-v2/parts/` declaring `roleToolGrants` (exact tool names or prefix `*`) to wire custom tools into role confinement and `/preview` (`tools.deny` remains unbypassable).
+- Quick CLI & full verification suite:
+  ```bash
+  node bin/exo.mjs status
+  npm run typecheck
+  npm run check:parts
+  npx vitest run --maxWorkers=2 --testTimeout=20000
+  npm run build
+  node shells/antigravity/test/mcp-server.test.mjs
+  node shells/antigravity/test/ui-render-verify.mjs
+  ```
+- More documentation: [`CHANGELOG.md`](CHANGELOG.md) · [`docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md`](docs/knowledge_base/00_外骨骼双端工程与设计哲学知识库_总览.md) · [`shells/antigravity/README.md`](shells/antigravity/README.md) · [`shells/dsh/README.md`](shells/dsh/README.md)
 
 </details>
 
 ---
 
-## Credits
+## Credits & License
 
-- DeepSeek Harness (DSH) — Plugin host architecture and native host capabilities.
-- [2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents) — Persistent compute environment, append-only ledger patterns, and plain-text memory ideas.
-- [mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench) — Modular *"Everything is a Part"* philosophy and shell/hot-reload separation.
-- Sakana AI · Continuous Thought Machines (CTM) — Inspiration for temporal synchronization across collaborating agents.
-
-## License
-
-MIT
+Inspired by DeepSeek Harness (DSH), [2youg1/sprawling-agents](https://github.com/2youg1/sprawling-agents), [mashanglinyu/luanyujia-workbench](https://github.com/mashanglinyu/luanyujia-workbench), and Sakana AI's Continuous Thought Machines (CTM). Released under the [MIT License](LICENSE).

@@ -828,9 +828,16 @@ async function closeHubServer(hub) {
   });
 }
 
-const GATEWAY_ALLOWLIST_ERROR = "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/mobile/*、/api/workbench-v2/dialogue、/api/workbench-v2/preview/* 与 /api/exoskeleton/memory/* 路由。";
+const GATEWAY_ALLOWLIST_ERROR = "无线伴侣网关仅开放 /api/workbench-v2/remote/*、/api/workbench-v2/mobile/*、/api/workbench-v2/dialogue、/api/workbench-v2/preview/*、/api/exoskeleton/v1/e2ee、/api/exoskeleton/mobile/* 与 /api/exoskeleton/memory/* 路由。";
 
 const EXOCORTEX_GATEWAY_METHODS = {
+  "/api/exoskeleton/v1/e2ee": "POST",
+  "/api/exoskeleton/mobile/status": "GET",
+  "/api/exoskeleton/mobile/hosts": "GET",
+  "/api/exoskeleton/mobile/sessions": "GET",
+  "/api/exoskeleton/mobile/chat": "POST",
+  "/api/exoskeleton/mobile/approve": "POST",
+  "/api/workbench-v2/mobile/pair-uri": "GET",
   "/api/exoskeleton/memory/cards": "GET",
   "/api/exoskeleton/memory/mark-stale": "POST",
   "/api/exoskeleton/memory/propose": "POST",
@@ -945,6 +952,8 @@ async function proxyExocortexToDaemon(req, res, url, opts = {}) {
   const headers = {
     accept: headerValue(req, "accept") || "application/json",
     ...(headerValue(req, "authorization") ? { authorization: headerValue(req, "authorization") } : {}),
+    ...(headerValue(req, "x-exo-enc") ? { "x-exo-enc": headerValue(req, "x-exo-enc") } : {}),
+    ...(headerValue(req, "x-exo-key-id") ? { "x-exo-key-id": headerValue(req, "x-exo-key-id") } : {}),
     ...(bodyBuf.byteLength > 0 ? {
       "content-type": headerValue(req, "content-type") || "application/json; charset=utf-8",
       "content-length": String(bodyBuf.byteLength),
@@ -975,6 +984,8 @@ async function proxyExocortexToDaemon(req, res, url, opts = {}) {
             const raw = Buffer.concat(chunks);
             res.statusCode = proxyRes.statusCode || 502;
             res.setHeader?.("content-type", proxyRes.headers["content-type"] || "application/json; charset=utf-8");
+            if (proxyRes.headers["x-exo-enc"]) res.setHeader?.("x-exo-enc", String(proxyRes.headers["x-exo-enc"]));
+            if (proxyRes.headers["x-exo-key-id"]) res.setHeader?.("x-exo-key-id", String(proxyRes.headers["x-exo-key-id"]));
             res.setHeader?.("cache-control", "no-store");
             res.end?.(raw);
           }
@@ -1025,17 +1036,50 @@ function handleRemotePing(req, res, { lanPort, lanListening, workspaceCount, che
   });
 }
 
+function isLanOnlyPeer(raw) {
+  const addr = normalizeIp(raw);
+  if (!addr) return false;
+  if (addr === "::1" || addr.startsWith("fe80:") || addr.startsWith("fc") || addr.startsWith("fd")) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
+  if (!m) return false;
+  const nums = m.slice(1).map(Number);
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
+function isRemoteTunnelAccess(req) {
+  if (headerValue(req, "cf-connecting-ip") || headerValue(req, "forwarded")) return true;
+  const xff = headerValue(req, "x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim() || "";
+    if (!first || !isLanOnlyPeer(first)) return true;
+  }
+  const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress ?? "";
+  return Boolean(peer && !isLanOnlyPeer(peer));
+}
+
 function createHubHttpServer(hub) {
   return http.createServer((req, res) => {
     const peer = req.socket?.remoteAddress ?? req.connection?.remoteAddress;
-    if (!isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "拒绝非局域网/热点私有网段访问。" }); return; }
     res.setHeader("access-control-allow-origin", "*");
-    res.setHeader("access-control-allow-headers", "authorization, content-type, x-workbench-remote, accept, mcp-session-id, mcp-protocol-version");
+    res.setHeader("access-control-allow-headers", "authorization, content-type, x-workbench-remote, x-exo-enc, x-exo-key-id, accept, mcp-session-id, mcp-protocol-version");
     res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
     if ((req.method || "GET").toUpperCase() === "OPTIONS") { res.statusCode = 204; res.end(); return; }
 
     const url = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${hub.port}`}`);
     const methodUpper = (req.method || "GET").toUpperCase();
+    if (url.pathname === "/health" && methodUpper === "GET") {
+      sendJson(res, 200, { ok: true, service: "dsh-exoskeleton", lanPort: hub.port, lanListening: hub.listening, e2eeEnabled: true });
+      return;
+    }
+    const isE2eePath = url.pathname === "/api/exoskeleton/v1/e2ee";
+    const isRemote = isRemoteTunnelAccess(req);
+    if (isRemote && !isE2eePath) {
+      sendJson(res, 426, { ok: false, error: "远程访问必须使用端到端加密通道（exo-e2ee-v1）" });
+      return;
+    }
+    if (!isE2eePath && !isPrivateOrLoopbackPeer(peer)) { sendJson(res, 403, { ok: false, error: "拒绝非局域网/热点私有网段访问。" }); return; }
     if ((methodUpper === "GET" || methodUpper === "HEAD") && (
       url.pathname === "/" ||
       url.pathname === "/ui" ||
@@ -2521,12 +2565,41 @@ export default {
     const buildCompanionBootstrapBundle = (opts = {}) => {
       const snap = cfgReader.snapshot();
       const pass = ensurePrecomputedPairCode(hub, { ...opts, stateFilePath: pairCodeFilePath });
-      return {
+      const lanUrl = resolveCompanionLanUrl(snap);
+      const remoteMeta = typeof config.getRemotePairMeta === "function" ? config.getRemotePairMeta() : null;
+      const base = {
         hostName: hostname(),
-        lanUrl: resolveCompanionLanUrl(snap),
+        lanUrl,
         apiToken: snap.token,
         remoteWebUrl: snap.remoteWebUrl || "",
         precomputedPairCode: pass.code,
+      };
+      if (!remoteMeta || typeof remoteMeta !== "object") return base;
+      const lanUrls = Array.isArray(remoteMeta.lanUrls) && remoteMeta.lanUrls.length > 0 ? remoteMeta.lanUrls : [lanUrl];
+      const payload = {
+        v: 1,
+        hostId: remoteMeta.hostId || "",
+        hostName: remoteMeta.hostName || base.hostName,
+        lanUrls,
+        usbUrl: remoteMeta.usbUrl || "http://127.0.0.1:8955",
+        remoteUrls: Array.isArray(remoteMeta.remoteUrls) ? remoteMeta.remoteUrls : [],
+        token: snap.token,
+        e2eeKey: remoteMeta.e2eeKey || "",
+        keyId: remoteMeta.keyId || "",
+        pairCode: pass.code,
+      };
+      const pairUri = payload.e2eeKey
+        ? `exo://pair?v=1&d=${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`
+        : "";
+      return {
+        ...base,
+        hostId: payload.hostId,
+        lanUrls,
+        usbUrl: payload.usbUrl,
+        remoteUrls: payload.remoteUrls,
+        e2eeKey: payload.e2eeKey,
+        keyId: payload.keyId,
+        ...(pairUri ? { pairUri } : {}),
       };
     };
 

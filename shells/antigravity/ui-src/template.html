@@ -151,10 +151,11 @@
     border: 1px solid var(--line-strong);
     background: var(--bg-surface);
     color: var(--text-main);
+    text-decoration: none;
     font-family: inherit;
     font-size: 12px;
     font-weight: 500;
-    line-height: 1.2;
+    line-height: 1.25;
     padding: 6px 10px;
     min-height: 30px;
     border-radius: 7px;
@@ -165,6 +166,7 @@
     gap: 5px;
     white-space: nowrap;
     flex-shrink: 0;
+    max-width: 100%;
     transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
   }
 
@@ -197,6 +199,12 @@
   .btn.ghost {
     background: transparent;
     border-color: var(--line);
+  }
+
+  .btn.danger-outline {
+    border-color: var(--danger);
+    color: var(--danger);
+    background: var(--danger-bg);
   }
 
   .btn.sm {
@@ -447,6 +455,120 @@
     border-color: var(--accent);
   }
 
+  .select-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 32px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-canvas);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+  }
+
+  .select-input:focus {
+    border-color: var(--accent);
+  }
+
+  .remote-select-row,
+  .remote-chat-form {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .remote-reply-item {
+    background: var(--bg-canvas);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .remote-reply-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-wrap: wrap;
+  }
+
+  .remote-reply-body {
+    font-size: 12.5px;
+    color: var(--text-main);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .mem-refs-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+
+  .mem-refs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 8px;
+  }
+
+  .mem-ref-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .mem-ref-row.stale .row-title,
+  .mem-ref-row.stale .row-sub {
+    color: var(--text-muted);
+    text-decoration: line-through;
+  }
+
+  .sync-form {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .remote-approval-item {
+    background: var(--bg-canvas);
+    border: 1px solid var(--line);
+    border-left: 2.5px solid var(--warn);
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .shellmind-launch-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .shellmind-launch-row .btn {
+    width: 100%;
+  }
+
   .doc-viewer {
     background: var(--bg-canvas);
     border: 1px solid var(--line);
@@ -497,6 +619,12 @@
     background: var(--danger-bg);
     color: var(--danger);
     border-color: transparent;
+  }
+
+  .banner.warn {
+    background: var(--warn-bg);
+    color: var(--warn);
+    border-color: var(--warn);
   }
 
   .toast {
@@ -663,6 +791,196 @@
   }
 
   .hidden { display: none !important; }
+
+  /* Mobile Portrait Self-Adaptive Layout (<= 560px) */
+  @media (max-width: 560px) {
+    html, body {
+      font-size: 15px;
+      overflow-x: hidden;
+    }
+
+    .app-shell {
+      padding: 10px 10px 18px;
+      gap: 10px;
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+
+    .topbar {
+      gap: 8px;
+      padding-bottom: 10px;
+    }
+
+    .brand-title {
+      font-size: 16px;
+    }
+
+    .pill {
+      font-size: 12.5px;
+      padding: 3px 9px;
+      max-width: 100%;
+    }
+
+    .topbar-actions {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .topbar-actions .btn {
+      width: 100%;
+      padding: 8px 6px;
+      font-size: 13.5px;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      gap: 4px;
+      padding: 4px;
+    }
+
+    .tabs::-webkit-scrollbar {
+      display: none;
+    }
+
+    .tab-btn {
+      flex: 1 0 auto;
+      min-width: 74px;
+      min-height: 44px;
+      padding: 8px 10px;
+      font-size: 14px;
+    }
+
+    .tab-count {
+      font-size: 12px;
+    }
+
+    .btn,
+    .btn.sm {
+      min-height: 44px;
+      padding: 9px 12px;
+      font-size: 14px;
+      white-space: normal;
+      text-align: center;
+    }
+
+    .input,
+    .select-input {
+      min-height: 44px;
+      height: 44px;
+      font-size: 15px;
+      padding: 8px 11px;
+    }
+
+    .card,
+    .mag-card,
+    .deck-drawer {
+      padding: 13px;
+      gap: 10px;
+    }
+
+    .card-title,
+    .row-title,
+    .glass-goal,
+    .deck-row-title {
+      font-size: 15px;
+    }
+
+    .row-sub,
+    .deck-row-sub,
+    .empty,
+    .banner,
+    .remote-reply-body {
+      font-size: 14px;
+    }
+
+    .metric-label,
+    .tag,
+    .remote-reply-head,
+    .glass-pulse,
+    .glass-step,
+    .glass-lane,
+    .glass-art {
+      font-size: 12.5px;
+    }
+
+    .metric-value {
+      font-size: 15px;
+    }
+
+    .grid-2 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .metrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .row-item,
+    .deck-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .row-main {
+      flex: 0 1 auto;
+    }
+
+    .pair-box,
+    .remote-select-row,
+    .remote-chat-form,
+    .search-bar {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .actions-row {
+      width: 100%;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .actions-row .btn,
+    .remote-select-row .btn,
+    .remote-chat-form .btn,
+    .search-bar .btn,
+    .mem-refs-wrap .btn,
+    .sync-form .btn,
+    .row-item > .btn,
+    .deck-row > .btn {
+      width: 100%;
+    }
+
+    .mag-controls {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .mag-controls .btn {
+      width: 100%;
+    }
+
+    .glass-step,
+    .glass-lane {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+
+    .glass-lane > span:first-child {
+      white-space: normal !important;
+      word-break: break-word;
+    }
+  }
 </style>
 </head>
 <body>
@@ -682,6 +1000,12 @@
         </span>
       </div>
       <div class="topbar-actions">
+        <button id="btn-safety-stop" type="button" class="btn sm ghost">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="6" width="12" height="12" rx="2"/>
+          </svg>
+          <span id="safety-stop-text">急停</span>
+        </button>
         <button id="btn-deck" type="button" class="btn sm ghost" aria-expanded="false">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke-dasharray="2.5 2"/>
@@ -709,6 +1033,14 @@
     <div id="error-banner" class="banner danger hidden">
       <span id="error-text"></span>
       <button id="btn-retry" type="button" class="btn sm">重试连接</button>
+    </div>
+
+    <div id="stale-shell-banner" class="banner warn hidden" role="status">
+      <span id="stale-shell-text"></span>
+      <div class="actions-row">
+        <button id="btn-stale-open-web" type="button" class="btn sm primary">打开独立网页</button>
+        <button id="btn-stale-dismiss" type="button" class="btn sm ghost">知道了</button>
+      </div>
     </div>
 
     <nav class="tabs" role="tablist" aria-label="外骨骼视图切换">

@@ -31,7 +31,7 @@ function safeJsonForScript(value) {
  * @param {{ version?: string; apiPrefix?: string; workspaceDir?: string; port?: number }} [meta]
  */
 export function renderStandaloneHtml(meta = {}) {
-  const version = String(meta.version || "0.6.1");
+  const version = String(meta.version || "0.7.0");
   const apiPrefix = String(meta.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
   const workspaceDir = String(meta.workspaceDir || "");
   const port = Number.isInteger(meta.port) ? meta.port : 0;
@@ -162,10 +162,15 @@ export function renderStandaloneHtml(meta = {}) {
         <button type="button" class="icon-btn" id="expandSidebarBtn" style="display:none" title="展开侧栏">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
-        <span class="topic-title" id="topTopicTitle">桌面外骨骼指挥台</span>
+        <span class="topic-title" id="topTopicTitle">桌面外骨骼</span>
       </div>
 
       <div class="topbar-right">
+        <button type="button" class="safety-stop-btn" id="safetyStopBtn" title="紧急暂停所有自动执行，随时可一键恢复">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span id="safetyStopLabel">急停</span>
+        </button>
+
         <div class="deck-anchor">
           <button type="button" class="deck-trigger-btn" id="topDeckBtn" aria-expanded="false" aria-controls="deckPopover" title="需要时自动显示，也可以手动固定或收起">
             <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke-dasharray="2.5 2"/></svg>
@@ -201,6 +206,30 @@ export function renderStandaloneHtml(meta = {}) {
         </div>
 
         <div class="magnetic-deck" id="magneticDeck" aria-live="polite"></div>
+
+        <section class="remote-host-card" id="remoteHostCard" aria-label="给在线 AI 软件发指令">
+          <div class="remote-host-head">
+            <div class="remote-host-title">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              <span>给在线 AI 软件发指令</span>
+            </div>
+            <span class="deliverable-status-pill" id="remoteHostPill">自动选择就绪</span>
+          </div>
+          <div class="remote-host-desc" id="remoteHostDesc">可选电脑上在线的 DSH、反重力或其他 AI 软件直接发指令，暂未直连时自动记入共享记录。</div>
+          <div class="remote-host-select-row">
+            <label class="remote-host-label" for="hostTargetSelect">发送给</label>
+            <select class="host-select" id="hostTargetSelect" aria-label="选择目标 AI 软件">
+              <option value="auto">自动选择（优先在线 AI 软件）</option>
+            </select>
+            <button type="button" class="btn-mini" id="refreshHostsBtn">刷新列表</button>
+          </div>
+          <div class="remote-host-input-row">
+            <input type="text" class="host-cmd-input" id="hostCmdInput" placeholder="输入要发给电脑在线 AI 的指令..." autocomplete="off" />
+            <button type="button" class="btn-primary" id="hostSendBtn">发送指令</button>
+          </div>
+          <div class="remote-approvals-box hidden" id="remoteApprovalsBox" aria-live="polite"></div>
+          <div class="remote-host-replies hidden" id="remoteHostReplies" aria-live="polite"></div>
+        </section>
 
         <div id="streamMessages" style="display:flex;flex-direction:column;gap:16px"></div>
       </div>
@@ -270,7 +299,7 @@ export function renderStandaloneHtml(meta = {}) {
           </button>
         </div>
         <div class="composer-meta">
-          <span id="composerHostHint">当前为外骨骼监控与记忆台，接入 DSH 宿主后可直接在此转发指令</span>
+          <span id="composerHostHint">当前为外骨骼监控与记忆台，连入 DSH 等 AI 软件后可直接在这里发指令</span>
           <span id="composerSendHint" style="white-space:nowrap;flex-shrink:0;">回车发送</span>
         </div>
       </div>
@@ -379,11 +408,11 @@ export function renderStandaloneHtml(meta = {}) {
 
         <div class="sm-card">
           <div class="sm-token-head">
-            <span class="sm-card-label" style="color:var(--text);font-weight:600">Token 计量统计</span>
+            <span class="sm-card-label" style="color:var(--text);font-weight:600">对话用量统计</span>
             <span class="sm-cache-pill muted" id="smCachePill">等待客户端上报</span>
           </div>
           <div class="sm-token-empty" id="smTokenEmpty">
-            当前尚未收到宿主上报的 Token 用量。连入反重力、DSH 等客户端并上报真实计量后，这里会自动呈现上下文体积与缓存命中率。
+            当前尚未收到 AI 软件上报的用量。连入反重力、DSH 等客户端并上报真实计量后，这里会自动呈现上下文占用与缓存省流比例。
           </div>
           <div class="sm-token-grid" id="smTokenGrid" style="display:none">
             <div class="sm-token-col">
@@ -442,7 +471,7 @@ export function renderStandaloneHtml(meta = {}) {
         <div class="preview-frame-card">
           <div class="preview-frame-head">
             <div>
-              <div class="preview-frame-title">同源成品预览画板</div>
+              <div class="preview-frame-title">成品预览画板</div>
               <div class="preview-frame-sub">网页原型、图表与回传画面会实时呈现在这里</div>
             </div>
             <span class="pill-green" id="previewStatusPill">实时预览</span>
@@ -454,7 +483,7 @@ export function renderStandaloneHtml(meta = {}) {
         </div>
 
         <div class="preview-note">
-          <div class="preview-note-title">一键后悔药（无损版本撤回）</div>
+          <div class="preview-note-title">撤销修改（无损版本撤回）</div>
           <div class="preview-note-text" id="undoNoteText">正在检查本地版本留档记录…</div>
           <div class="undo-mini-list" id="undoListBox"></div>
         </div>
@@ -474,6 +503,34 @@ export function renderStandaloneHtml(meta = {}) {
           <button type="button" class="filter-chip" data-cat="project">项目认知</button>
           <button type="button" class="filter-chip" data-cat="obsolete">已过时</button>
         </div>
+
+        <div class="mem-assist-row" id="memAssistRow">
+          <button type="button" class="btn-mini" id="blindReviewBtn" aria-pressed="false" title="临时屏蔽旧方案与历史记录，让 AI 只按核心原则重新客观审视">屏蔽旧思路：关</button>
+          <button type="button" class="btn-mini" id="smartSearchBtn" title="用近义词重新查找我的记忆">换词帮找</button>
+          <button type="button" class="btn-mini" id="compileMemoryBtn" title="本地只读整理近期记录，提炼要点且绝不改写原文件">整理最近记录</button>
+        </div>
+        <div class="mem-assist-status hidden" id="memAssistStatus"></div>
+
+        <details class="sm-card mem-sync-card" id="memSyncCard">
+          <summary class="mem-sync-head">
+            <span style="font-size:12.5px;font-weight:600;color:var(--text)">换机与备份同步</span>
+            <span class="deliverable-status-pill" id="memSyncBadge">未配置</span>
+          </summary>
+          <div class="mem-sync-body">
+            <div class="mem-sync-meta" id="memSyncMeta">可把我的记忆同步到本地网盘目录或私有 Git 仓库，换电脑时一键恢复。</div>
+            <div class="mem-sync-form">
+              <select class="host-select" id="memSyncMode" aria-label="同步方式">
+                <option value="local-dir">本地同步目录（网盘 / U 盘 / NAS）</option>
+                <option value="git">私有 Git 仓库</option>
+              </select>
+              <input type="text" class="pair-url-input" id="memSyncTarget" placeholder="填写本地同步目录路径或私有仓库地址" autocomplete="off" />
+              <div class="mem-sync-actions">
+                <button type="button" class="btn-mini" id="memSyncSaveBtn">保存设置</button>
+                <button type="button" class="btn-mini primary" id="memSyncRunBtn">立即同步</button>
+              </div>
+            </div>
+          </div>
+        </details>
 
         <div id="cabinetList" style="display:flex;flex-direction:column;gap:9px"></div>
       </div>
@@ -498,16 +555,23 @@ export function renderStandaloneHtml(meta = {}) {
         <div class="pair-pass-card" id="mobilePassCard">
           <div class="pair-pass-head">
             <div>
-              <div class="pair-card-title">手机 6 位连接码（已就绪）</div>
-              <div class="pair-card-desc">在手机 ShellMind 输入这组 6 位码，或插数据线连一次电脑，无线地址与长期通道会自动同步过去，拔线后免再输码。</div>
+              <div class="pair-card-title">一码全包直连配对（局域网 · 热点 · 加密通道）</div>
+              <div class="pair-card-desc">复制配对链接粘贴到手机 ShellMind，或输入下方 6 位连接码，一次配好局域网、热点、数据线与加密通道。</div>
             </div>
           </div>
           <div class="pair-code-row">
             <span class="pair-code-digits" id="pairCodeVal">------</span>
             <div class="pair-code-actions">
+              <button type="button" class="btn-mini primary" id="copyPairUriBtn">复制配对链接</button>
               <button type="button" class="btn-mini" id="copyPairCodeBtn">复制连接码</button>
               <button type="button" class="btn-mini" id="refreshPairCodeBtn">换一个</button>
             </div>
+          </div>
+          <div class="shellmind-launch-row">
+            <a class="btn-secondary shellmind-link-btn" id="openShellMindModalLink" href="exo://pair" data-open-shellmind="1">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/></svg>
+              <span>在本机 ShellMind 中打开并导入</span>
+            </a>
           </div>
           <div class="pair-pass-meta" id="pairPassMeta">正在读取本机连接信息…</div>
           <div class="pair-mobile-controls" id="pairMobileControls">
@@ -520,15 +584,25 @@ export function renderStandaloneHtml(meta = {}) {
           </div>
         </div>
 
-        <div class="pair-url-card" id="remoteWebUrlCard">
-          <div class="pair-card-title">保存我的远程网页地址（连上手机时自动同步过去）</div>
-          <div class="pair-card-desc">可选填写你常用 AI 软件的官方远程网页（须为 https:// 开头），出门切换移动网络时手机可直接打开继续联系。</div>
+        <div class="pair-url-card" id="remoteTunnelCard">
+          <div class="pair-card-title">出门加密通道（远程直连家里电脑）</div>
+          <div class="pair-card-desc" id="remoteTunnelSummary">正在检测免费加密通道状态…</div>
+          <div class="pair-code-actions" style="margin-top:6px">
+            <button type="button" class="btn-mini primary" id="toggleCfTunnelBtn">开启免费加密通道</button>
+            <button type="button" class="btn-mini" id="refreshRemoteStatusBtn">刷新状态</button>
+          </div>
+          <div class="pair-url-hint" id="remoteTunnelHint">远程连接全程走加密通道，未加密请求会被直接拦截。</div>
+        </div>
+
+        <details class="pair-url-card" id="remoteWebUrlCard">
+          <summary class="pair-card-title" style="cursor:pointer">备用：旧版网页地址（仅兼容传统入口）</summary>
+          <div class="pair-card-desc" style="margin-top:6px">推荐使用上方一码全包直连。如仍需兼容旧版网页跳转，可在此填写 https:// 网址。</div>
           <div class="pair-url-row">
             <input type="url" class="pair-url-input" id="remoteWebUrlInput" placeholder="https://..." autocomplete="off">
-            <button type="button" class="btn-mini primary" id="saveRemoteWebUrlBtn">保存</button>
+            <button type="button" class="btn-mini" id="saveRemoteWebUrlBtn">保存</button>
           </div>
           <div class="pair-url-hint" id="remoteWebUrlHint">留空保存可清除已存地址。</div>
-        </div>
+        </details>
 
         <div class="pair-grid">
           <div class="qr-mock" aria-hidden="true">
@@ -539,7 +613,7 @@ export function renderStandaloneHtml(meta = {}) {
           </div>
           <div>
             <div style="font-size:13px;font-weight:600;color:var(--text)">桌面软件与手机同局域网自动协同</div>
-            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5">反重力、DSH 启用官方薄壳插件后会自动连入本机外骨骼，与手机共用同一份记忆和预览。</div>
+            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;line-height:1.5">反重力、DSH 装好外骨骼插件后会自动连进来，与手机共用同一份记忆和预览。</div>
           </div>
         </div>
         <div class="setting-list" id="pairMembersList"></div>
@@ -579,7 +653,7 @@ export function renderStandaloneHtml(meta = {}) {
               <span class="toggle-pill" id="advPortToggle" role="switch" aria-label="显示端口与技术详情"></span>
             </div>
             <div class="setting-item">
-              <span>经典旧工作台视图（全量工程面板）</span>
+              <span>经典工作台视图（完整多栏界面）</span>
               <button type="button" class="btn-mini" id="openClassicBtn">打开经典视图</button>
             </div>
           </div>

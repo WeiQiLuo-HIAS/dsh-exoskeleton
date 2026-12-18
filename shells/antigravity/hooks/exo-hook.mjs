@@ -205,7 +205,13 @@ function postTelemetry(runtime, body, timeoutMs = TELEMETRY_TIMEOUT_MS) {
   });
 }
 
-function handleSessionStart(exoHome, runtimeFilePath) {
+function readMemoryOnlyAgyChannel() {
+  const lsAddress = typeof process.env.ANTIGRAVITY_LS_ADDRESS === "string" ? process.env.ANTIGRAVITY_LS_ADDRESS.trim() : "";
+  const csrfToken = typeof process.env.ANTIGRAVITY_CSRF_TOKEN === "string" ? process.env.ANTIGRAVITY_CSRF_TOKEN.trim() : "";
+  return lsAddress && csrfToken ? { lsAddress, csrfToken } : null;
+}
+
+async function handleSessionStart(exoHome, runtimeFilePath, payload) {
   const indexPath = join(exoHome, "cortex", "00_INDEX.md");
   const runtime = readLoopbackRuntime(runtimeFilePath);
   const parts = [];
@@ -217,6 +223,20 @@ function handleSessionStart(exoHome, runtimeFilePath) {
   }
   if (runtime?.alive) {
     parts.push("外骨骼本机中枢已在线，可用 `exo_memory` 读写我的记忆、`exo_exec` 直连手机与预览。");
+    const agyChannel = readMemoryOnlyAgyChannel();
+    if (agyChannel) {
+      const conversationId = typeof payload?.conversationId === "string" ? payload.conversationId.trim() : "";
+      const modelName = typeof payload?.modelName === "string" ? payload.modelName.trim() : "";
+      const cwd = typeof payload?.cwd === "string" ? payload.cwd.trim() : "";
+      await postTelemetry(runtime, {
+        source: "antigravity",
+        hookEvent: "SessionStart",
+        ...(conversationId ? { conversationId } : {}),
+        ...(modelName ? { modelName } : {}),
+        ...(cwd ? { cwd } : {}),
+        agyChannel,
+      }).catch(() => false);
+    }
   }
   if (parts.length === 0) return {};
   let message = parts.join("\n\n").trim();
@@ -279,6 +299,7 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       ? `反重力回合结束${terminationReason ? ` (${terminationReason})` : ""}`
       : `反重力推理心跳${invocationNum !== null ? ` · 第 ${invocationNum + 1} 轮` : ""}`;
 
+  const agyChannel = readMemoryOnlyAgyChannel();
   const body = {
     source: "antigravity",
     hookEvent: eventName,
@@ -286,6 +307,8 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
     ...(errText ? { hasError: true } : {}),
     ...(conversationId ? { conversationId } : {}),
     ...(modelName ? { modelName } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(agyChannel ? { agyChannel } : {}),
     ...(reportTokens ? {
       currentContextTokens: latest.contextTokens,
       newInputTokens: latest.input,
@@ -323,7 +346,7 @@ async function main() {
 
   let output = {};
   if (eventName === "SessionStart") {
-    output = handleSessionStart(exoHome, runtimeFilePath);
+    output = await handleSessionStart(exoHome, runtimeFilePath, payload);
   } else if (eventName === "PreToolUse") {
     output = handlePreToolUse(payload);
   } else if (eventName === "PreInvocation" || eventName === "Stop") {

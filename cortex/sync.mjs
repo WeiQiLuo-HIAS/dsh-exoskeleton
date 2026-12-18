@@ -7,7 +7,7 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { atomicWriteJson, isGitRepo, listFilesRecursive, runGit, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
+import { atomicWriteJson, ensureGitRepo, isGitRepo, listFilesRecursive, runGit, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
 
 function syncConfigPath(homeDir) {
   return join(homeDir, "sync.json");
@@ -177,6 +177,8 @@ export function runSync(homeDir, opts = {}) {
 
   const now = new Date().toISOString();
   if (cfg.mode === "local-dir") {
+    ensureGitRepo(cortexDir);
+    tryGitAutoCommit(cortexDir, `exocortex: snapshot ${now}`);
     const targetCortex = join(cfg.targetDir, "cortex");
     const stats = mirrorDirectory(cortexDir, targetCortex);
     atomicWriteJson(join(cfg.targetDir, "sync-manifest.json"), {
@@ -196,6 +198,7 @@ export function runSync(homeDir, opts = {}) {
   }
 
   if (cfg.mode === "git") {
+    ensureGitRepo(cortexDir, cfg.branch || "main");
     const commitMsg = typeof opts.message === "string" && opts.message.trim()
       ? opts.message.trim()
       : `exocortex: sync ${now}`;

@@ -12,11 +12,29 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "./chunker.mjs";
-import { buildPrefixSafeEnvelope, externalizeLargeOutput, maskOldToolOutputs } from "./context-hygiene.mjs";
-import { atomicWriteFile, atomicWriteJson, listFilesRecursive, normalizeRelativePath, resolveWithin, tryGitAutoCommit } from "./fs-utils.mjs";
+import { compileTapeMemory, readCompiledWithDelta } from "./compiler.mjs";
+import {
+  buildCleanLoopHandoff,
+  buildPrefixSafeEnvelope,
+  clearOldThinking,
+  externalizeLargeOutput,
+  maskOldToolOutputs,
+  readExternalizedBlob,
+  runContextHygiene,
+} from "./context-hygiene.mjs";
+import { atomicWriteFile, atomicWriteJson, ensureGitRepo, listFilesRecursive, normalizeRelativePath, resolveWithin, tryGitAutoCommit } from "./fs-utils.mjs";
+import {
+  filterSearchResultForBlindReview,
+  getBlindReviewState,
+  isAllowedInBlindReview,
+  probeMemoryHistory,
+  resolveBlindPolicy,
+  setBlindReviewState,
+} from "./probe-and-blind.mjs";
 import { createSearchSpine } from "./search-spine.mjs";
 import { buildCardsSnapshot, buildWorldMapFile, importLegacySnapshot, updateCardStaleness } from "./store-views.mjs";
 import { configureSync, getSyncStatus, restoreFromSync, runSync } from "./sync.mjs";
+import { extractQueryTerms } from "./tokenizer.mjs";
 
 const DEFAULT_IDENTITY_MD = `---
 title: 个人底色与铁律
@@ -170,6 +188,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
 
     atomicWriteFile(absPath, nextContent);
     rebuildWorldMap();
+    ensureGitRepo(cortexDir);
     const git = tryGitAutoCommit(cortexDir, `cortex(${mode}): ${relInside}`, [relInside, "00_INDEX.md"]);
     spine.syncIndex(false);
     return { ok: true, status: "applied", path: fullRel, mode, git };
@@ -211,6 +230,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
       confirmed,
       onMutated: (msg, relPaths) => {
         rebuildWorldMap();
+        ensureGitRepo(cortexDir);
         const git = tryGitAutoCommit(cortexDir, msg, relPaths);
         spine.syncIndex(false);
         return git;
@@ -251,13 +271,87 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
   }
 
   function getCards(opts = {}) {
-    return buildCardsSnapshot({
+    const blind = resolveBlindPolicy(rootDir, opts);
+    const snap = buildCardsSnapshot({
       cortexDir,
       blobsDir,
       spine,
-      pendingProposals: readProposals().filter((p) => p.status === "pending"),
+      pendingProposals: blind.active ? [] : readProposals().filter((p) => p.status === "pending"),
       envFingerprint: opts.envFingerprint,
     });
+    if (!blind.active) return { ...snap, blindReview: false };
+    const allow = (c) => isAllowedInBlindReview(c?.path || c?.id || "", blind.whitelist);
+    const cards = (snap.cards || []).filter(allow);
+    return {
+      ...snap,
+      blindReview: true,
+      blindWhitelist: blind.whitelist,
+      cards,
+      canon: (snap.canon || []).filter(allow),
+      domains: (snap.domains || []).filter(allow),
+      playbooks: [],
+      archive: [],
+      pendingProposals: [],
+    };
+  }
+
+  function searchMemory(opts = {}) {
+    const blind = resolveBlindPolicy(rootDir, opts);
+    if (blind.active) {
+      return filterSearchResultForBlindReview(spine.search({ ...opts, includeTape: false, includeArchive: false }), blind);
+    }
+    const base = spine.search(opts);
+    const hasCompiledView = existsSync(join(viewsDir, "compiler-cursor.json")) || existsSync(join(viewsDir, "compiled-view.json"));
+    if (opts.includeTape === false || (!hasCompiledView && opts.includeCompiledDelta !== true)) return base;
+    const qTerms = [...new Set([opts.query, ...(Array.isArray(opts.queries) ? opts.queries : [])].filter(Boolean).flatMap(extractQueryTerms).map((t) => t.toLowerCase()))];
+    if (qTerms.length === 0) return base;
+    const view = readCompiledWithDelta(rootDir, { domain: opts.domain, maxDeltaEvents: 80 });
+    const matchFact = (f) => {
+      const low = String(f.text || "").toLowerCase();
+      return qTerms.some((t) => t && low.includes(t));
+    };
+    const matchedDelta = view.delta.filter(matchFact);
+    const matchedCompiled = view.compiled.filter(matchFact);
+    if (matchedDelta.length === 0 && matchedCompiled.length === 0) return base;
+    const topK = Math.max(1, Math.min(50, Number(opts.topK) || 10));
+    const existingLocs = new Set((base.hits || []).map((h) => h.locator));
+    const toCard = (f, score, via) => ({
+      locator: f.sourceRef, path: f.filePath, headingPath: `${f.isDelta ? "delta" : "compiled"}/${f.domain}`,
+      lineStart: f.lineNumber, lineEnd: f.lineNumber, bucket: "tape", status: f.isDelta ? "delta" : "compiled",
+      domain: f.domain, stale: false, utilityQ: f.isDelta ? 0.8 : 0.65, snippet: f.summary,
+      score: Number(score.toFixed(5)), via: [via], isDelta: Boolean(f.isDelta),
+    });
+    const baseHits = Array.isArray(base.hits) ? base.hits : [];
+    const cortexHits = baseHits.filter((h) => h.bucket === "cortex");
+    const nonCortexHits = baseHits.filter((h) => h.bucket !== "cortex");
+    const topNonCortexScore = nonCortexHits[0]?.score || 0.02;
+    const deltaCards = matchedDelta.slice(0, 4).filter((f) => !existingLocs.has(f.sourceRef))
+      .map((f, idx) => toCard(f, topNonCortexScore + 0.015 - idx * 0.001, "delta"));
+    const compiledCards = matchedCompiled.slice(0, 3).filter((f) => !existingLocs.has(f.sourceRef))
+      .map((f, idx) => toCard(f, Math.max(0.005, topNonCortexScore - 0.002 - idx * 0.001), "compiled"));
+    const mergedHits = [...cortexHits, ...deltaCards, ...nonCortexHits, ...compiledCards].slice(0, topK);
+    return {
+      ...base,
+      abstained: mergedHits.length === 0,
+      count: mergedHits.length,
+      hits: mergedHits,
+      compiledDelta: { deltaCount: matchedDelta.length, compiledCount: matchedCompiled.length },
+    };
+  }
+
+  function getMemoryTree(opts = {}) {
+    const blind = resolveBlindPolicy(rootDir, opts);
+    if (!blind.active) return spine.getTree(opts);
+    const raw = spine.getTree({ ...opts, includeArchive: false, includeTape: false });
+    const allow = (d) => isAllowedInBlindReview(d?.path || d?.locator || "", blind.whitelist);
+    return {
+      ...raw,
+      blindReview: true,
+      blindWhitelist: blind.whitelist,
+      cortex: (raw.cortex || []).filter(allow),
+      tape: [],
+      ...(Array.isArray(raw.matches) ? { matches: raw.matches.filter(allow) } : {}),
+    };
   }
 
   if (legacyMemoryDir && existsSync(legacyMemoryDir)) {
@@ -279,16 +373,25 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     appendTape,
     importLegacyMemory,
     getCards,
-    search: (o) => spine.search(o),
+    search: searchMemory,
     readRange: (o) => spine.readRange(o),
-    getTree: (o) => spine.getTree(o),
+    getTree: getMemoryTree,
+    compileMemory: (o) => compileTapeMemory(rootDir, o),
+    getCompiledView: (o) => readCompiledWithDelta(rootDir, o),
+    getBlindReview: () => getBlindReviewState(rootDir),
+    setBlindReview: (o) => setBlindReviewState(rootDir, o),
+    probeHistory: (o) => probeMemoryHistory(rootDir, o),
     recordFeedback: (loc, outcome) => spine.recordFeedback(loc, outcome),
     syncIndex: (force) => spine.syncIndex(force),
     rebuildCache: () => spine.rebuildCache(),
     getStats: () => spine.getStats(),
     close: () => spine.close(),
     externalizeLargeOutput: (o) => externalizeLargeOutput({ homeDir: rootDir, ...o }),
+    readExternalizedBlob: (o) => readExternalizedBlob({ homeDir: rootDir, ...o }),
+    clearOldThinking,
     maskOldToolOutputs,
+    buildCleanLoopHandoff: (o) => buildCleanLoopHandoff({ ...o, appendTapeFn: appendTape }),
+    runContextHygiene: (o) => runContextHygiene({ homeDir: rootDir, ...o }),
     buildPrefixSafeEnvelope: (o) => buildPrefixSafeEnvelope({ homeDir: rootDir, ...o }),
     getSyncStatus: () => getSyncStatus(rootDir),
     configureSync: (o) => configureSync(rootDir, o),

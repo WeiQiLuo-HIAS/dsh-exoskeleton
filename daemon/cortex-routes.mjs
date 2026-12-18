@@ -240,6 +240,8 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
         includeTape: body.includeTape !== false,
         topK: body.topK,
         envFingerprint: body.envFingerprint,
+        ...(typeof body.blindReview === "boolean" ? { blindReview: body.blindReview } : {}),
+        ...(Array.isArray(body.whitelist) ? { whitelist: body.whitelist } : {}),
       });
       sendJson(res, 200, result);
     }),
@@ -268,12 +270,14 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
       const includeArchive = parseBoolParam(url.searchParams.get("includeArchive"), false);
       const includeTape = parseBoolParam(url.searchParams.get("includeTape"), true);
       const topKRaw = url.searchParams.get("topK");
+      const blindParam = url.searchParams.get("blindReview");
       const result = cortex.getTree({
         domain,
         query,
         includeArchive,
         includeTape,
         ...(topKRaw ? { topK: Number(topKRaw) } : {}),
+        ...(blindParam !== null ? { blindReview: parseBoolParam(blindParam, false) } : {}),
       });
       sendJson(res, 200, result);
     }),
@@ -317,7 +321,11 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
     registerEndpoint("/api/exoskeleton/memory/cards", ["GET"], async (req, res) => {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const envFingerprint = url.searchParams.get("envFingerprint") || "";
-      sendJson(res, 200, cortex.getCards({ envFingerprint }));
+      const blindParam = url.searchParams.get("blindReview");
+      sendJson(res, 200, cortex.getCards({
+        envFingerprint,
+        ...(blindParam !== null ? { blindReview: parseBoolParam(blindParam, false) } : {}),
+      }));
     }),
   );
 
@@ -384,6 +392,153 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
       }
       const result = cortex.runSync(body);
       sendJson(res, result.ok ? 200 : 400, result);
+    }),
+  );
+
+  // 10. POST /api/exoskeleton/memory/hygiene (4-stage deterministic context hygiene or Stage-1 externalize)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/hygiene", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      if (String(body.action || "").trim().toLowerCase() === "externalize" || (typeof body.content === "string" && !Array.isArray(body.messages))) {
+        const ext = cortex.externalizeLargeOutput({
+          content: body.content,
+          label: typeof body.label === "string" && body.label.trim() ? body.label.trim() : "tool_output",
+          thresholdChars: typeof body.thresholdChars === "number" ? body.thresholdChars : undefined,
+          source: typeof body.source === "string" && body.source.trim() ? body.source.trim() : "tool",
+        });
+        sendJson(res, 200, { ok: true, ...ext });
+        return;
+      }
+      const result = cortex.runContextHygiene({
+        messages: Array.isArray(body.messages) ? body.messages : [],
+        ...(typeof body.externalizeThresholdChars === "number" ? { externalizeThresholdChars: body.externalizeThresholdChars } : {}),
+        ...(typeof body.keepRecentTurns === "number" ? { keepRecentTurns: body.keepRecentTurns } : {}),
+        ...(typeof body.minBatchTokens === "number" ? { minBatchTokens: body.minBatchTokens } : {}),
+        ...(typeof body.minMessageTokens === "number" ? { minMessageTokens: body.minMessageTokens } : {}),
+        includePrefixEnvelope: body.includePrefixEnvelope === true,
+        ...(Array.isArray(body.invariants) ? { invariants: body.invariants } : {}),
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 11. POST /api/exoskeleton/memory/handoff (Stage-4 clean-loop handoff packet + tape anchor)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/handoff", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.buildCleanLoopHandoff({
+        goal: body.goal,
+        invariants: Array.isArray(body.invariants) ? body.invariants : [],
+        confirmedFacts: Array.isArray(body.confirmedFacts) ? body.confirmedFacts : [],
+        nextActions: Array.isArray(body.nextActions) ? body.nextActions : [],
+        openQuestions: Array.isArray(body.openQuestions) ? body.openQuestions : [],
+        domain: body.domain,
+        sessionId: body.sessionId,
+        tapeAnchorId: body.tapeAnchorId,
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 12. GET /api/exoskeleton/memory/blobs/:id (bounded safe read of Stage-1 externalized blob)
+  disposers.push(
+    webServer.register({
+      kind: "prefix",
+      path: "/api/exoskeleton/memory/blobs/",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const ok = await runAuth(req, res);
+        if (!ok) return;
+        const method = String(req.method || "GET").toUpperCase();
+        if (method !== "GET") {
+          res.setHeader("allow", "GET");
+          sendJson(res, 405, { ok: false, error: `Method ${method} not allowed` });
+          return;
+        }
+        const url = new URL(req.url || "/", "http://127.0.0.1");
+        const rawTail = url.pathname.slice("/api/exoskeleton/memory/blobs/".length);
+        if (!rawTail || rawTail.includes("/")) {
+          sendJson(res, 400, { ok: false, error: "无效的 file_id 路径" });
+          return;
+        }
+        let decodedId = "";
+        try { decodedId = decodeURIComponent(rawTail); } catch { sendJson(res, 400, { ok: false, error: "无效的 file_id 编码" }); return; }
+        const lineStart = url.searchParams.get("lineStart");
+        const lineEnd = url.searchParams.get("lineEnd");
+        const maxChars = url.searchParams.get("maxChars");
+        const result = cortex.readExternalizedBlob({
+          fileId: decodedId,
+          ...(lineStart ? { lineStart: Number(lineStart) } : {}),
+          ...(lineEnd ? { lineEnd: Number(lineEnd) } : {}),
+          ...(maxChars ? { maxChars: Number(maxChars) } : {}),
+        });
+        sendJson(res, result.ok ? 200 : (result.status || 400), result);
+      },
+    }),
+  );
+
+  // 13. POST /api/exoskeleton/memory/compile (offline read-only tape compiler with hard budget)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/compile", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.compileMemory({
+        ...(typeof body.maxEvents === "number" ? { maxEvents: body.maxEvents } : {}),
+        ...(typeof body.maxDurationMs === "number" ? { maxDurationMs: body.maxDurationMs } : {}),
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 14. GET /api/exoskeleton/memory/compiled-view (stable compiled view + live unconsumed Delta tail)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/compiled-view", ["GET"], async (req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const domain = url.searchParams.get("domain") || undefined;
+      const category = url.searchParams.get("category") || undefined;
+      const maxDeltaRaw = url.searchParams.get("maxDeltaEvents");
+      sendJson(res, 200, cortex.getCompiledView({
+        domain,
+        category,
+        ...(maxDeltaRaw ? { maxDeltaEvents: Number(maxDeltaRaw) } : {}),
+      }));
+    }),
+  );
+
+  // 15. GET | POST /api/exoskeleton/memory/blind-review (global Clean Blind-Review state machine)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/blind-review", ["GET", "POST"], async (req, res, method) => {
+      if (method === "GET") {
+        sendJson(res, 200, cortex.getBlindReview());
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = cortex.setBlindReview({
+        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+        ...(Array.isArray(body.whitelist) ? { whitelist: body.whitelist } : {}),
+        ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+        ...(typeof body.actor === "string" ? { actor: body.actor } : {}),
+      });
+      sendJson(res, 200, result);
+    }),
+  );
+
+  // 16. POST /api/exoskeleton/memory/probe (isolated strictly read-only history drilldown)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/probe", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.probeHistory({
+        query: body.query,
+        queries: Array.isArray(body.queries) ? body.queries : undefined,
+        since: body.since,
+        until: body.until,
+        project: body.project,
+        domain: body.domain,
+        maxHits: body.maxHits,
+        maxChars: body.maxChars,
+        ...(typeof body.blindReview === "boolean" ? { blindReview: body.blindReview } : {}),
+        ...(Array.isArray(body.whitelist) ? { whitelist: body.whitelist } : {}),
+      });
+      sendJson(res, 200, result);
     }),
   );
 

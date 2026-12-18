@@ -83,11 +83,37 @@ export function apply(ctx, config = {}) {
       ? false
       : config.exoskeletonBridge === true || hasExplicitExoTarget || !isTestEnv;
 
+  const buildDshProvides = (apiBase) => {
+    const clean = typeof apiBase === "string" ? apiBase.trim() : "";
+    if (!clean) return [];
+    let parsed;
+    try { parsed = new URL(clean); } catch { return []; }
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (parsed.protocol !== "http:" || (host !== "127.0.0.1" && host !== "localhost" && host !== "::1")) {
+      return [];
+    }
+    return [
+      {
+        id: "host.delegate",
+        label: "委托 DSH 宿主处理任务",
+        description: "将任务转交给当前在线的 DeepSeek Harness 处理。",
+        mode: "command",
+      },
+      {
+        id: "desktop.cua",
+        label: "DSH 桌面操控与礼貌让路护栏",
+        description: "借助 DSH 执行桌面自动操作并受人工键鼠让路保护。",
+        mode: "command",
+      },
+    ];
+  };
+
   const shellBridge = enableExoskeletonBridge
     ? createDshShellBridge({
         workspaceDir: initialWorkspaceDir,
         getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
         getCallbackUrl: () => lastKnownApiBase || "",
+        getProvides: () => buildDshProvides(lastKnownApiBase),
         runtimeFilePath: typeof config.exoskeletonRuntimeFile === "string" ? config.exoskeletonRuntimeFile : undefined,
         homeDir: typeof config.exoskeletonHomeDir === "string" ? config.exoskeletonHomeDir : undefined,
         autoStartDaemon: typeof config.exoskeletonDaemon === "boolean" ? config.exoskeletonDaemon : undefined,
@@ -127,7 +153,9 @@ export function apply(ctx, config = {}) {
         if (apiBase !== lastKnownApiBase) {
           lastKnownApiBase = apiBase;
           syncRuntimeEndpoint();
-          if (shellBridge) void shellBridge.sync({ callbackUrl: apiBase }).catch(() => {});
+          if (shellBridge) {
+            void shellBridge.sync({ callbackUrl: apiBase, provides: buildDshProvides(apiBase) }).catch(() => {});
+          }
         }
         return apiBase;
       }

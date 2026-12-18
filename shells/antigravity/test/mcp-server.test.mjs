@@ -21,6 +21,7 @@ const MCP_SERVER_SCRIPT = process.env.EXOSKELETON_TEST_SERVER_SCRIPT
   ? resolve(process.env.EXOSKELETON_TEST_SERVER_SCRIPT)
   : join(SHELL_ROOT, "server", "mcp-server.mjs");
 const DAEMON_SERVER_SCRIPT = join(REPO_ROOT, "daemon", "server.mjs");
+const MCP_BRIDGE_SCRIPT = join(REPO_ROOT, "scripts", "mcp-bridge.mjs");
 
 class StdioMcpClient {
   constructor(scriptPath, env) {
@@ -344,7 +345,223 @@ async function run() {
     assert.notEqual(busTimeline.isError, true);
     assert.ok(Array.isArray(busTimeline.structuredContent?.timeline));
 
-    console.log("[pass] 7. exo_memory(save/search/sync) / exo_app_rpc(cortex) / exo_organ / exo_exec / exo_bus(timeline) verified");
+    // 7d. Verify exo_bus(op="directory" | "borrow") — zero added top-level tools + live bridge RPC roundtrip
+    assert.equal(tools.length, 6, "top-level MCP tool count must stay strictly orthogonal (5 model + 1 app-only)");
+    const busTool = byName.get("exo_bus");
+    assert.ok(busTool?.inputSchema?.properties?.op?.enum?.includes("directory"), "exo_bus must expose directory op");
+    assert.ok(busTool?.inputSchema?.properties?.op?.enum?.includes("borrow"), "exo_bus must expose borrow op");
+
+    const dirEmpty = await client.request("tools/call", { name: "exo_bus", arguments: { op: "directory" } });
+    assert.notEqual(dirEmpty.isError, true, "exo_bus(directory) should succeed");
+    assert.equal(dirEmpty.structuredContent?.ok, true);
+    assert.ok(Array.isArray(dirEmpty.structuredContent?.ecosystemGuides) && dirEmpty.structuredContent.ecosystemGuides.length >= 5);
+
+    const borrowMissing = await client.request("tools/call", {
+      name: "exo_bus",
+      arguments: { op: "borrow", capability: "browser.control", task: "打开首页" },
+    });
+    assert.notEqual(borrowMissing.isError, true, "honest no_provider degradation should return structured guide");
+    assert.equal(borrowMissing.structuredContent?.ok, false);
+    assert.equal(borrowMissing.structuredContent?.borrowed, false);
+    assert.equal(borrowMissing.structuredContent?.reason, "no_provider");
+    assert.ok(String(borrowMissing.structuredContent?.ecosystemGuide?.guidePath || "").includes("ECOSYSTEM_REUSE_KIT.md"));
+
+    const bridgeMod = await import(pathToFileURL(join(REPO_ROOT, "shells", "examples", "borrow-bridge-template.mjs")).href);
+    const liveBridge = await bridgeMod.startBorrowBridge({
+      hostId: "mcp-rpc-demo",
+      hostName: "MCP 联调薄桥",
+      capabilityId: "demo.mcp_echo",
+      runtimeFilePath: daemon.runtimeFilePath,
+    });
+    try {
+      const dirWithBridge = await client.request("tools/call", { name: "exo_bus", arguments: { op: "directory" } });
+      assert.ok(
+        dirWithBridge.structuredContent?.borrowable?.some((b) => b.capability === "demo.mcp_echo"),
+        "directory must list live RPC bridge capability",
+      );
+      const borrowDry = await client.request("tools/call", {
+        name: "exo_bus",
+        arguments: { op: "borrow", capability: "demo.mcp_echo", dryRun: true },
+      });
+      assert.equal(borrowDry.structuredContent?.ok, true);
+      assert.equal(borrowDry.structuredContent?.dryRun, true);
+      assert.equal(borrowDry.structuredContent?.mode, "rpc");
+
+      const borrowRun = await client.request("tools/call", {
+        name: "exo_bus",
+        arguments: { op: "borrow", capability: "demo.mcp_echo", action: "echo", args: { tag: "mcp" }, task: "来自反重力联调" },
+      });
+      assert.notEqual(borrowRun.isError, true, `exo_bus(borrow) failed: ${JSON.stringify(borrowRun)}`);
+      assert.equal(borrowRun.structuredContent?.ok, true);
+      assert.equal(borrowRun.structuredContent?.borrowed, true);
+      assert.equal(borrowRun.structuredContent?.provider?.hostId, "mcp-rpc-demo");
+      assert.ok(String(borrowRun.structuredContent?.reply || "").includes("来自反重力联调"));
+    } finally {
+      await liveBridge.stop();
+    }
+
+    console.log("[pass] 7. exo_memory(save/search/sync) / exo_app_rpc(cortex) / exo_organ / exo_exec / exo_bus(timeline/directory/borrow) verified");
+
+    // 7e. Verify app-only exo_app_rpc mobile_hosts / mobile_chat / mobile_approve forwarding
+    const rpcMobileHosts = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "mobile_hosts" },
+    });
+    assert.notEqual(rpcMobileHosts.isError, true, `mobile_hosts failed: ${JSON.stringify(rpcMobileHosts)}`);
+    assert.equal(rpcMobileHosts.structuredContent?.ok, true);
+    assert.ok(Array.isArray(rpcMobileHosts.structuredContent?.hosts), "mobile_hosts must return hosts array");
+    assert.ok(
+      rpcMobileHosts.structuredContent.hosts.some((h) => h.hostId === "antigravity"),
+      "mobile_hosts should include registered antigravity host",
+    );
+
+    const rpcMobileChat = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "mobile_chat", targetHostId: "auto", text: "来自反重力薄壳手机竖屏联调指令" },
+    });
+    assert.notEqual(rpcMobileChat.isError, true, `mobile_chat failed: ${JSON.stringify(rpcMobileChat)}`);
+    assert.equal(rpcMobileChat.structuredContent?.ok, true);
+    assert.ok(String(rpcMobileChat.structuredContent?.reply || "").length > 0, "mobile_chat must return reply");
+
+    const rpcMobileApprove = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "mobile_approve", questionId: "q-mcp-demo", choice: "同意" },
+    });
+    assert.notEqual(rpcMobileApprove.isError, true, `mobile_approve failed: ${JSON.stringify(rpcMobileApprove)}`);
+    assert.equal(rpcMobileApprove.structuredContent?.ok, true);
+    assert.equal(rpcMobileApprove.structuredContent?.recorded, true);
+    console.log("[pass] 7e. exo_app_rpc(mobile_hosts / mobile_chat / mobile_approve) verified");
+
+    // 7f. Verify Stage-1 >12KB auto-externalize to tape/blobs, exo_organ(call), and exo_app_rpc(memory_sync/mark_stale)
+    const bigLines = Array.from({ length: 260 }, (_, i) => `第 ${i + 1} 行：外骨骼大输出自动外置阶段一测试数据段落_payload_${i}`).join("\n");
+    const bigSave = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "propose", path: "domains/stage1-large.md", content: `# 大文档测试\n\n${bigLines}` },
+    });
+    assert.notEqual(bigSave.isError, true, "saving large cortex doc should succeed");
+    const bigRead = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "read", path: "cortex/domains/stage1-large.md", lineStart: 1, lineEnd: 300, maxChars: 24000 },
+    });
+    assert.notEqual(bigRead.isError, true, "reading large doc should succeed");
+    assert.ok(bigRead.structuredContent?.externalizedBlob?.fileId, "oversized (>12KB) tool output must be auto-externalized to tape/blobs");
+    assert.ok(String(bigRead.content?.[0]?.text || "").includes("file_id="), "externalized output must include file_id pointer");
+    const blobReadBack = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "read", path: bigRead.structuredContent.externalizedBlob.path, lineStart: 1, lineEnd: 5 },
+    });
+    assert.notEqual(blobReadBack.isError, true, "reading back externalized blob should succeed");
+    assert.ok(String(blobReadBack.content?.[0]?.text || "").includes("第 1 行"), "blob read-back must return original content");
+
+    const organCallRes = await client.request("tools/call", {
+      name: "exo_organ",
+      arguments: { op: "call", organId: "wb_ticket", action: "snapshot", args: {} },
+    });
+    assert.notEqual(organCallRes.isError, true, `exo_organ(call) failed: ${JSON.stringify(organCallRes)}`);
+    assert.equal(organCallRes.structuredContent?.via, "kernel_organ");
+
+    const rpcMemSync = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "memory_sync", syncAction: "status" },
+    });
+    assert.notEqual(rpcMemSync.isError, true, "exo_app_rpc(memory_sync) should succeed");
+    assert.equal(rpcMemSync.structuredContent?.ok, true);
+
+    const rpcMarkStale = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "memory_mark_stale", path: "cortex/domains/stage1-large.md", confirmed: true },
+    });
+    assert.notEqual(rpcMarkStale.isError, true, "exo_app_rpc(memory_mark_stale) should succeed");
+    assert.equal(rpcMarkStale.structuredContent?.ok, true);
+    console.log("[pass] 7f. Stage-1 >12KB blob externalize, exo_organ(call), and exo_app_rpc(memory_sync/mark_stale) verified");
+
+    // 7g. Verify exo_app_rpc(action="daemon_http") allowlisted pass-through & strict path/method blocking
+    const dhSafety = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "GET", path: "/api/exoskeleton/safety/status" },
+    });
+    assert.notEqual(dhSafety.isError, true, `daemon_http safety/status failed: ${JSON.stringify(dhSafety)}`);
+    assert.equal(dhSafety.structuredContent?.ok, true);
+    assert.equal(typeof dhSafety.structuredContent?.halted, "boolean");
+
+    const dhProbe = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "POST", path: "/api/exoskeleton/memory/probe", body: { query: "反重力薄壳自检", maxHits: 5 } },
+    });
+    assert.notEqual(dhProbe.isError, true, `daemon_http memory/probe failed: ${JSON.stringify(dhProbe)}`);
+    assert.equal(dhProbe.structuredContent?.ok, true);
+
+    const dhOrgan = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "POST", path: "/api/exoskeleton/organ/call", body: { organId: "wb_ticket", action: "snapshot", args: {} } },
+    });
+    assert.notEqual(dhOrgan.isError, true, `daemon_http organ/call failed: ${JSON.stringify(dhOrgan)}`);
+    assert.equal(dhOrgan.structuredContent?.ok, true);
+    assert.equal(dhOrgan.structuredContent?.via, "kernel_organ");
+
+    const dhPairUri = await client.request("tools/call", {
+      name: "exo_app_rpc",
+      arguments: { action: "daemon_http", method: "GET", path: "/api/workbench-v2/mobile/pair-uri" },
+    });
+    assert.notEqual(dhPairUri.isError, true, `daemon_http pair-uri failed: ${JSON.stringify(dhPairUri)}`);
+    assert.ok(String(dhPairUri.structuredContent?.pairUri || "").startsWith("exo://pair"), "daemon_http should allow app-only /api/workbench-v2/*");
+
+    for (const badReq of [
+      { action: "daemon_http", method: "GET", path: "/etc/passwd" },
+      { action: "daemon_http", method: "GET", path: "http://evil.com/api/exoskeleton/safety/status" },
+      { action: "daemon_http", method: "GET", path: "//evil.com/api/exoskeleton/safety/status" },
+      { action: "daemon_http", method: "GET", path: "/api/exoskeleton/../health" },
+      { action: "daemon_http", method: "GET", path: "/api/exoskeleton/%2e%2e/secret" },
+      { action: "daemon_http", method: "DELETE", path: "/api/exoskeleton/safety/status" },
+    ]) {
+      const blockedRes = await client.request("tools/call", { name: "exo_app_rpc", arguments: badReq });
+      assert.equal(blockedRes.isError, true, `daemon_http must block ${JSON.stringify(badReq)}`);
+      assert.equal(blockedRes.structuredContent?.blocked, true, `daemon_http must flag blocked=true for ${JSON.stringify(badReq)}`);
+    }
+
+    // Verify exo_memory(op="probe") and blindReview through thin core MCP forwarding
+    const memProbeRes = await client.request("tools/call", {
+      name: "exo_memory",
+      arguments: { op: "probe", query: "反重力薄壳自检", blindReview: true, maxHits: 5 },
+    });
+    assert.notEqual(memProbeRes.isError, true, `exo_memory(probe) failed: ${JSON.stringify(memProbeRes)}`);
+    assert.equal(memProbeRes.structuredContent?.ok, true);
+    console.log("[pass] 7g. exo_app_rpc(daemon_http) allowlist pass-through, security blocks, and exo_memory(probe) verified");
+
+    // 7h. End-to-end stdio test for thin L2 bridge scripts/mcp-bridge.mjs against isolated daemon
+    const bridgeClient = new StdioMcpClient(MCP_BRIDGE_SCRIPT, {
+      EXOSKELETON_HOME: tmpHome,
+      EXOSKELETON_RUNTIME_FILE: daemon.runtimeFilePath,
+      EXOSKELETON_WORKSPACE: tmpWs,
+      EXOSKELETON_NO_AUTO_START: "1",
+    });
+    try {
+      const bInit = await bridgeClient.request("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "l2-bridge-test", version: "1.0.0" },
+      });
+      assert.equal(bInit.serverInfo?.name, "exoskeleton-core-mcp");
+      bridgeClient.notify("notifications/initialized", {});
+
+      const bList = await bridgeClient.request("tools/list", {});
+      assert.deepEqual(
+        (bList.tools || []).map((t) => t.name),
+        ["exo_memory", "exo_exec", "exo_bus", "exo_organ"],
+        "scripts/mcp-bridge.mjs must expose strictly the 4 orthogonal core primitives",
+      );
+
+      const bOrgan = await bridgeClient.request("tools/call", {
+        name: "exo_organ",
+        arguments: { op: "list" },
+      });
+      assert.notEqual(bOrgan.isError, true, `mcp-bridge exo_organ(list) failed: ${JSON.stringify(bOrgan)}`);
+      assert.ok((bOrgan.structuredContent?.total ?? 0) > 0, "mcp-bridge exo_organ(list) must return live mounted parts");
+      assert.equal(bridgeClient.stdoutNoise.length, 0, "mcp-bridge stdout must contain zero non-JSON-RPC noise");
+    } finally {
+      await bridgeClient.close().catch(() => {});
+    }
+    console.log("[pass] 7h. scripts/mcp-bridge.mjs L2 stdio end-to-end (initialize -> 4 tools -> exo_organ list) verified");
 
     // 8. Verify zero stdout non-JSON-RPC noise
     assert.equal(client.stdoutNoise.length, 0, `unexpected stdout noise: ${client.stdoutNoise.join(" | ")}`);

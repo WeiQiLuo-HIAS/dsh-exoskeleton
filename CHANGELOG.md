@@ -1,6 +1,37 @@
 # 更新日志（CHANGELOG）
 
-每次更新都会在这里用大白话写清楚**新增了什么好用功能、修掉了什么坑、升级要不要重启 DSH**。
+每次更新都会在这里用大白话写清楚**新增了什么好用功能、修掉了什么坑、升级要不要重启本地中枢或插件**。
+
+---
+
+## [0.7.0] - 2026-12-18
+
+> 升级提示：本次为宿主中立架构的里程碑版本，涵盖独立核心统一透传、加密手机直连、跨软件互借工具、通用循环工作流、一键全局急停与界面文案去黑话。升级后重启本机外骨骼中枢并同步更新反重力插件目录即可生效；DSH 用户空闲时重启一次即可。
+
+- **独立核心 + 薄壳统一架构（`daemon/server.mjs` + `shells/antigravity/` + `shells/dsh/`）**：
+  - 全部核心能力统一收口到单实例本地核心服务；反重力插件升级为白名单通用转发（`daemon_http`），核心新增接口后薄壳免频繁修改即可直接调用；若宿主内仍驻留旧版插件进程，界面会自动给出温和提示并支持一键打开独立网页。
+  - 全面精修桌面独立指挥台与反重力侧栏的面向用户文案，将「洁净盲审」改为「屏蔽旧思路」、「离线编译记忆/增量整理」改为「整理最近记录」，并把底层缩写和协议名移出普通人首眼按钮（所有内部接口字段保持 100% 向后兼容）。
+- **手机原生加密直连与多软件切换（`daemon/e2ee-codec.mjs` + `daemon/remote-tunnel.mjs` + `daemon/mobile-host-routes.mjs` + `daemon/standalone-ui.mjs`）**：
+  - 支持一码全包配对链接（`exo://pair`）与启动即就绪的 6 位连接码，一次同步局域网、热点、数据线与端到端加密通道；内置 Tailscale、公网 IPv6 检测与一键开关免费加密通道（Cloudflare 隧道），远程流量强制加密、拒绝明文。
+  - 独立网页与反重力侧栏均补齐手机竖屏单列自适应排版（最小字号 14–15px、44px 大按钮、零横向溢出），内置「给在线 AI 软件发指令」与待确认一键拍板，并支持一键唤起本机 ShellMind 导入配置。
+- **跨软件互借工具总线（`daemon/borrow-routes.mjs` + `shells/ECOSYSTEM_REUSE_KIT.md` + `shells/examples/borrow-bridge-template.mjs`）**：
+  - 新增能力目录（`GET /api/workbench-v2/capabilities/directory`）与本机回环安全互借（`POST /api/workbench-v2/bus/borrow`），支持 `command` 与 `rpc` 两种模式、预检、防自借环路与无提供方诚实降级；反重力 `exo_bus` 与 DSH 薄壳同步接入。
+  - 附带零依赖本地薄桥示范模板与生态复用指南，几十行脚本即可把本机常用脚本或命令行工具挂上总线，让所有 AI 软件和手机共用。
+- **通用循环工作流与房间音场调节模板（`organs/workflow-loop.mjs` + `shells/WORKFLOW_KIT.md` + `shells/examples/workflows/acoustic-tuning-loop.json`）**：
+  - 新增可热插拔的通用循环工作流部件（`workflow-loop`），适合多轮试错与微调任务：每轮改动前自动备份目标文件、跑完生成前后对比并支持推送到手机让用户拍板、随时一键无损退回任意一轮，满意收口时只把最终确认的好结果写入长期记忆。
+  - 随仓附带面向任意 AI 的定制指南与可直接分享给朋友的房间音场调校示范模板。
+- **屏蔽旧思路与历史核查（`cortex/probe-and-blind.mjs` + `cortex/context-hygiene.mjs` + `daemon/cortex-routes.mjs`）**：
+  - 记忆柜与反重力面板新增「屏蔽旧思路」开关（内部接口 `blindReview`），需要客观复查时可临时屏蔽旧方案、历史日志与待定提案，仅保留核心原则与白名单。
+  - 新增历史探针（`/api/exoskeleton/memory/probe`）、换词帮找同义扩词（`/api/exoskeleton/memory/smart-search`），以及四阶上下文自动减脂与大输出（>12 KB）自动外置保存，长对话持久轻快。
+- **一键全局急停与整理最近记录（`daemon/safety-and-assist-routes.mjs` + `cortex/compiler.mjs`）**：
+  - 桌面与反重力顶栏常驻「急停」按钮，1 秒内暂停全部自动修改与派发并通过事件流同步通知各部件，随时可一键恢复；内置会话/每日用量预算熔断与基于本机空闲内存、CPU 动态计算的并发上限。
+  - 记忆柜新增「整理最近记录」（`/api/exoskeleton/memory/compile`），本地只读扫描历史记录提炼要点，绝不改动原文件。
+- **L2 MCP / L3 CLI 统一接入（`daemon/mcp-http-routes.mjs` + `scripts/mcp-bridge.mjs` + `bin/exo.mjs` + `AGENTS.md` + `docs/ARCHITECTURE_MAP.md`）**：
+  - 核心服务原生开放标准 HTTP MCP 入口（`POST /api/exoskeleton/mcp`），暴露 `exo_memory`、`exo_exec`、`exo_bus`、`exo_organ` 四个正交工具；同步提供极薄 L2 stdio 透传桥（`scripts/mcp-bridge.mjs`）与零依赖 L3 命令行入口（`bin/exo.mjs`）。
+  - 新增一页式外部 AI 总导航 `AGENTS.md` 与源码架构定位地图 `docs/ARCHITECTURE_MAP.md`，把仓库发给任意桌面 AI 即可自动读懂并接通。
+- **Git 记忆备份与参考来源追踪（`cortex/sync.mjs` + `daemon/cockpit-script.mjs` + `shells/antigravity/ui-src/app.js`）**：
+  - 记忆柜与反重力面板支持直接配置本地同步目录（网盘 / U 盘 / NAS）或私有 Git 仓库，一键备份与换机恢复。
+  - 跨软件回复自动展示参考了哪些现行记忆条目及行号范围，发现过时内容可直接原地点击「标为过时」移入归档。
 
 ---
 

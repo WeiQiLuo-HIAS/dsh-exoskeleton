@@ -453,7 +453,7 @@ setTimeout(() => {
     expect(firstTurn).toContain("减法自检");
   });
 
-  it("mcp-bridge.mjs fails cleanly when DSH endpoint is absent, forwards workspaceDir, and filters wb_submit/wb_review", async () => {
+  it("mcp-bridge.mjs fails cleanly when core daemon is offline and transparently forwards stdio JSON-RPC 2.0 to POST /api/exoskeleton/mcp", async () => {
     const bridgePath = resolve(process.cwd(), "scripts", "mcp-bridge.mjs");
     const callBridge = async (envPatch: Record<string, string>, requests: unknown[]) => {
       const child = spawn(process.execPath, [bridgePath], {
@@ -476,47 +476,63 @@ setTimeout(() => {
       return responses;
     };
 
-    // 1) No endpoint & no DSH_WORKBENCH_API => clear Chinese error
+    // 1) Offline core daemon with auto-start disabled => clear Chinese JSON-RPC error
     const emptyHome = makeTempDir();
     const errRes = await callBridge(
-      { DSH_WORKBENCH_HOME: emptyHome },
+      { EXOSKELETON_HOME: emptyHome, EXOSKELETON_NO_AUTO_START: "1" },
       [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
     );
-    expect(String((errRes[0].error as { message?: string })?.message ?? "")).toContain("未检测到运行中的 DSH 工作台服务端点");
+    expect(String((errRes[0].error as { message?: string })?.message ?? "")).toContain("未检测到运行中的外骨骼独立中枢");
 
-    // 2) Valid runtime-endpoint.json => forwards workspaceDir and hides wb_submit / wb_review
-    const wbHome = makeTempDir();
+    // 2) Live core daemon endpoint (via runtime.json or DSH_WORKBENCH_API) => forwards initialize / tools/list / tools/call to POST /api/exoskeleton/mcp
+    const exoHome = makeTempDir();
     const targetWs = join(makeTempDir(), "proj-a");
-    let seenStateQuery = "";
-    let seenToolBody: Record<string, unknown> | null = null;
+    const seenMethods: string[] = [];
+    let seenCallArgs: Record<string, unknown> | null = null;
     const srv = createServer((req, res) => {
       const url = new URL(req.url || "/", "http://127.0.0.1");
-      if (url.pathname === "/api/workbench-v2/state") {
-        seenStateQuery = url.searchParams.get("workspaceDir") || "";
-        res.end(JSON.stringify({
-          workspaceDir: targetWs,
-          tools: [
-            { name: "wb_plan", description: "Plan", parameters: {} },
-            { name: "wb_ticket", description: "Ticket", parameters: {} },
-            { name: "wb_submit", description: "Submit", parameters: {} },
-            { name: "wb_review", description: "Review", parameters: {} },
-          ],
-        }));
+      if (url.pathname === "/health") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true, pid: process.pid }));
         return;
       }
-      if (url.pathname === "/api/workbench-v2/tool") {
+      if (url.pathname === "/api/exoskeleton/mcp" && req.method === "POST") {
         let body = "";
         req.on("data", (c) => { body += String(c); });
         req.on("end", () => {
-          seenToolBody = JSON.parse(body);
-          if (seenToolBody?.name === "wb_python") {
+          const msg = JSON.parse(body);
+          seenMethods.push(msg.method);
+          res.setHeader("content-type", "application/json");
+          res.setHeader("mcp-session-id", "test-sid-1");
+          if (msg.method === "initialize") {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "exoskeleton-core-mcp", version: "0.6.1" } } }));
+            return;
+          }
+          if (msg.method === "tools/list") {
             res.end(JSON.stringify({
-              ok: true,
-              data: { ok: true, output: "42\n", images: [{ mimeType: "image/png", base64: "AAAA" }] },
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                tools: [
+                  { name: "exo_memory", description: "memory", inputSchema: { type: "object" } },
+                  { name: "exo_exec", description: "exec", inputSchema: { type: "object" } },
+                  { name: "exo_bus", description: "bus", inputSchema: { type: "object" } },
+                  { name: "exo_organ", description: "organ", inputSchema: { type: "object" } },
+                ],
+              },
             }));
             return;
           }
-          res.end(JSON.stringify({ ok: true }));
+          if (msg.method === "tools/call") {
+            seenCallArgs = msg.params?.arguments ?? null;
+            res.end(JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, tool: msg.params?.name, args: seenCallArgs } },
+            }));
+            return;
+          }
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } }));
         });
         return;
       }
@@ -525,94 +541,24 @@ setTimeout(() => {
     });
     await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
     const port = (srv.address() as { port: number }).port;
-    writeFileSync(join(wbHome, "runtime-endpoint.json"), JSON.stringify({ apiBase: `http://127.0.0.1:${port}/api/workbench-v2` }), "utf8");
+    const runtimeFile = join(exoHome, "runtime.json");
+    writeFileSync(runtimeFile, JSON.stringify({ origin: `http://127.0.0.1:${port}`, apiBase: `http://127.0.0.1:${port}/api/workbench-v2` }), "utf8");
 
     const okRes = await callBridge(
-      { DSH_WORKBENCH_HOME: wbHome, DSH_WORKBENCH_WORKSPACE: targetWs },
+      { EXOSKELETON_RUNTIME_FILE: runtimeFile, EXOSKELETON_WORKSPACE: targetWs },
       [
-        { jsonrpc: "2.0", id: 1, method: "tools/list" },
-        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wb_ticket", arguments: { action: "list" } } },
-        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "wb_python", arguments: { code: "show_image('x.png')" } } },
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+        { jsonrpc: "2.0", id: 2, method: "tools/list" },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "exo_organ", arguments: { op: "list" } } },
       ],
     );
     srv.close();
 
-    const listedNames = ((okRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    expect(listedNames).toEqual(["wb_plan", "wb_ticket"]);
-    expect(seenStateQuery).toBe(targetWs);
-    const pyContent = (okRes[2].result as { content: Array<Record<string, unknown>> }).content;
-    expect(pyContent[0].type).toBe("text");
-    expect(String(pyContent[0].text)).not.toContain('"base64"');
-    expect(String(pyContent[0].text)).toContain("imagesMeta");
-    expect(pyContent[1]).toEqual({ type: "image", data: "AAAA", mimeType: "image/png" });
-
-    // 3) Dynamic state.roles + extends + .workbench/parts/* hot-swap drop-in tool discovery
-    const dynHome = makeTempDir();
-    const dynTools: Array<Record<string, unknown>> = [
-      { name: "wb_plan", description: "Plan", roles: ["coordinator"], parameters: {} },
-      { name: "wb_mobile", description: "Mobile", roles: ["worker"], parameters: {} },
-      { name: "wb_submit", description: "Submit", roles: ["worker"], parameters: {} },
-      { name: "wb_review", description: "Review", roles: ["qa"], parameters: {} },
-      { name: "wb_vault", description: "Vault", roles: ["coordinator", "worker", "qa"], parameters: {} },
-      { name: "custom_dropin_tool", description: "Dropin", roles: ["coordinator", "worker", "qa"], parameters: {} },
-    ];
-    let lastDynCall: Record<string, unknown> | null = null;
-    const dynSrv = createServer((req, res) => {
-      const url = new URL(req.url || "/", "http://127.0.0.1");
-      if (url.pathname === "/api/workbench-v2/state") {
-        res.end(JSON.stringify({
-          workspaceDir: targetWs,
-          roles: [
-            { id: "coordinator", category: "coordinator", builtin: true, tools: { allow: ["wb_plan", "wb_ticket"] } },
-            { id: "worker.errand", category: "worker", builtin: true, tools: { allow: ["wb_mobile", "wb_submit"], deny: ["wb_plan"] } },
-            { id: "worker.custom", category: "worker", extends: "worker.errand", builtin: false, tools: { allow: ["wb_vault"], deny: ["wb_mobile"] } },
-            { id: "qa.custom_perf", category: "qa", builtin: false },
-          ],
-          tools: dynTools,
-        }));
-        return;
-      }
-      if (url.pathname === "/api/workbench-v2/tool") {
-        let body = "";
-        req.on("data", (c) => { body += String(c); });
-        req.on("end", () => {
-          lastDynCall = JSON.parse(body);
-          res.end(JSON.stringify({ ok: true, echoedRole: lastDynCall?.roleId }));
-        });
-        return;
-      }
-      res.statusCode = 404;
-      res.end();
-    });
-    await new Promise<void>((r) => dynSrv.listen(0, "127.0.0.1", r));
-    const dynPort = (dynSrv.address() as { port: number }).port;
-    writeFileSync(join(dynHome, "runtime-endpoint.json"), JSON.stringify({ apiBase: `http://127.0.0.1:${dynPort}/api/workbench-v2` }), "utf8");
-    const coordRes = await callBridge(
-      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "COORDINATOR" },
-      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
-    );
-    const customWorkerRes = await callBridge(
-      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "WORKER.CUSTOM" },
-      [
-        { jsonrpc: "2.0", id: 1, method: "tools/list" },
-        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wb_vault", arguments: { action: "search", query: "perf" } } },
-      ],
-    );
-    // Hot-swap a new drop-in tool into /state and verify custom QA role picks it up immediately
-    dynTools.push({ name: "hot_dropin_probe", description: "Hot probe", roles: ["qa"], parameters: {} });
-    const customQaRes = await callBridge(
-      { DSH_WORKBENCH_HOME: dynHome, DSH_WORKBENCH_ROLE: "qa.custom_perf" },
-      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
-    );
-    dynSrv.close();
-
-    const coordTools = ((coordRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    expect(coordTools).toEqual(["wb_plan", "custom_dropin_tool"]);
-    const customTools = ((customWorkerRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    expect(customTools).toEqual(["wb_submit", "wb_vault"]);
-    expect(lastDynCall).toMatchObject({ name: "wb_vault", role: "WORKER.CUSTOM", roleId: "WORKER.CUSTOM" });
-    const qaTools = ((customQaRes[0].result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    expect(qaTools).toEqual(["wb_review", "wb_vault", "custom_dropin_tool", "hot_dropin_probe"]);
+    expect(new Set(seenMethods)).toEqual(new Set(["initialize", "tools/list", "tools/call"]));
+    const listResp = okRes.find((r) => r.id === 2);
+    const listedNames = ((listResp?.result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    expect(listedNames).toEqual(["exo_memory", "exo_exec", "exo_bus", "exo_organ"]);
+    expect(seenCallArgs).toMatchObject({ op: "list", workspaceDir: targetWs });
   });
 
   it("wires real driver.stop(), negotiates image=false capability, kills failed initialize, and avoids synthetic dsh-time-context fallback", async () => {

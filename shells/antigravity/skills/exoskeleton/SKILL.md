@@ -1,35 +1,32 @@
 ---
 name: exoskeleton
-description: 在任意反重力对话中直连本机独立外骨骼中枢：一键打开右侧外骨骼面板、直控手机 ShellMind 后台副屏、查询本地三轨资料库、展示预览成品与查看已挂零件。
+description: 在任意反重力对话中直连本机独立外骨骼服务：打开外骨骼面板、操控手机 ShellMind、搜索和整理本地记忆、按需运行循环工作流与多方协作器官、以及跨软件互相借力。
 ---
 
 # 外骨骼直连技能（Exoskeleton）
 
-本插件把反重力直接接入本机唯一运行的**外骨骼独立中枢**（通过 `~/.exoskeleton/runtime.json` 自动发现或按需静默拉起）。你与 DSH、浏览器控制台共享同一台已配对手机、同一套本地资料库和同一份预览/任务状态。
+本插件把反重力接入本机唯一运行的**外骨骼独立服务**（通过 `~/.exoskeleton/runtime.json` 自动发现或静默拉起），与本机其他 AI 软件及手机 ShellMind 共用同一份本地记忆、工作流、预览与任务进度。和普通用户对话时请全程使用日常大白话，不向用户堆砌内部术语。
 
-## 铁律：严禁绕道 DSH 或手搓 `adb reverse`
+## 铁律：直接走外骨骼工具，不绕道其他客户端
 
-- 需要操作手机、查询手机状态、生成配对码、读本地资料库或推预览成品时，**直接调用下方 `exoskeleton-shell_bridge` 的 MCP 工具**。
-- **严禁**再去探测或翻找 DSH 端口、启动 DSH 客户端，也**严禁**为了连手机去手动执行 `adb reverse`（手工隧道会污染手机局域网配对配置）。
+- 需要连手机、查本地记忆、跑循环工作流、推预览或借其他在线软件能力时，直接调用 `exoskeleton-shell_bridge` 的工具。
+- 不要为了连手机去手动翻找其他客户端端口或手工执行 `adb reverse`。
 
 ## 什么时候调用哪个工具
 
-| 需求场景 | 调用工具与推荐参数 | 说明 |
+| 用户需求 | 推荐调用 | 说明 |
 | --- | --- | --- |
-| 打开/刷新右侧外骨骼面板 | `open_exoskeleton({})` 或 `open_exoskeleton({ "tab": "mobile" })` | 支持零参 `{}`；可选 `tab`：`overview` / `mobile` / `previews` / `vault` |
-| 查看手机是否在线、已存配方、连接地址 | `exo_exec({ "op": "mobile_status" })` | 首次调用若伴侣零件未激活会自动静默挂载 |
-| 生成 6 位手机配对码或处理配对请求 | `exo_exec({ "op": "mobile_pair" })` | 默认生成 6 位配对码；也支持 `pairAction: "list" \| "approve" \| "reject" \| "ticket"` |
-| 直接操控手机 ShellMind 后台副屏 | `exo_exec({ "op": "mobile", "mobileOp": "bg_scroll_collect", "app": "应用名", "maxPages": 3 })` | 优先用文字直采 `bg_scroll_collect`（零截图省流量）；也支持 `bg_open`、`bg_search`、`bg_snapshot`、`bg_act_batch`、`bg_close`、`bg_catalog`、`bg_handoff_human`、`bg_recipe`、`delegate_errand` |
-| 查看/注册/切换/验收预览成品 | `exo_exec({ "op": "preview", "previewOp": "list" })` | 支持 `list` / `register` / `switch` / `approve`，把网页、多图、文档或表格推到预览区 |
-| 查看中枢精简状态（看板/工作区/手机/宿主） | `exo_exec({ "op": "state" })` | 一次性读取核心台面状态 |
-| 搜索、通读或沉淀我的记忆 | `exo_memory({ "op": "search", "query": "关键词" })` | 直连本机无向量三轨搜索（FTS5 + 目录树 + 概念图 PPR），支持 `catalog`、`search`、`read`、`save`（沉淀或发起提案） |
-| 查看中枢运行状态、已接入宿主或发跨端同步消息 | `exo_bus({ "op": "status" })` | 支持 `status`、`capabilities`、`sync`、`timeline` |
-| 查看当前已挂载零件、自适配契约或按需显示功能面板 | `exo_organ({ "op": "assemble", "modules": ["glass", "undo"], "goal": "...", "steps": [...] })` | 支持 `assemble`、`surface_state`、`list` 与 `adapter_spec` |
+| 打开外骨骼面板 | `open_exoskeleton({})` | 可选 `tab`：`overview` / `mobile` / `previews` / `vault` |
+| 查记忆、翻历史记录或客观盲审 | `exo_memory({ "op": "search", "query": "..." })` | 支持 `search`（可传 `blindReview: true` 屏蔽旧思路）、`read`、`save`/`propose`、`probe`（只读翻查历史带原文行号）、`hygiene`/`handoff`、`sync`、`catalog` |
+| 查手机状态、配对或让手机后台查软件 | `exo_exec({ "op": "mobile_status" })` | `mobile` 优先用 `bg_scroll_collect` 纯文本+本地离线识字直采；也支持 `mobile_pair`、`preview`、`state` |
+| 查整机可用能力或跨软件借力 | `exo_bus({ "op": "directory" })` | 支持 `status`、`capabilities`、`directory`、`borrow`（可传 `dryRun: true` 预检）、`sync`、`timeline` |
+| 运行循环工作流或扩展器官 | `exo_organ({ "op": "call", "organId": "workflow-loop", "action": "list_definitions" })` | 统一调用热插拔器官：`workflow-loop`（带自动备份与手机拍板的循环流程）、`war-room`（多方协作）、`adaptive-swarm`（并行隔离与预演合并） |
+| 按需显示功能卡片与任务进度 | `exo_organ({ "op": "assemble", "modules": ["glass", "undo"], "goal": "...", "steps": [...] })` | 支持 `assemble`、`surface_state`、`list`、`adapter_spec` |
 
-## 推荐协作流程
+## 常用协作习惯
 
-1. **操控手机前先看状态，优先纯文本采集**：不确定手机是否在线时，先调一次 `exo_exec({ "op": "mobile_status" })`。查列表/价格/订单优先用 `bg_scroll_collect` 拿去重纯文本，不必反复拉整张截图。
-2. **手机 4G 远程双向回呼（零服务器模式）**：若局域网/USB 手机离线，而用户正通过手机远程网页通道与你对话且需要查口袋里手机的数据，在回复末尾附一行 `[[EXO_MOBILE_CALL:{"id":"req-1","op":"bg_scroll_collect","app":"...","maxPages":3}]]`（仅限只读/速记白名单：`bg_scroll_collect`、`pocket_list`、`pocket_add`、`memory_list`、`status`），等待手机端自动回传 `[[EXO_MOBILE_RESULT:{...}]]` 后继续。
-3. **查经验/规范先查我的记忆**：需要参考用户自己的资料卡或过往沉淀时，先 `exo_memory({ "op": "catalog" })` 或 `exo_memory({ "op": "search", "query": "..." })`，命中后再用 `exo_memory({ "op": "read", "mountId": "...", "path": "..." })` 整篇通读。
-4. **有成品就推预览**：生成可视化网页、图集或报告后，用 `exo_exec({ "op": "preview", "previewOp": "register", "filePath": "...", "label": "..." })` 登记，再调 `open_exoskeleton({ "tab": "previews" })` 让用户在右侧边栏直接打开验收。
-5. **按需显示功能面板与任务进度**：当判断用户当前对话需要直观看到任务进度、连接手机、我的记忆、预览或撤销修改时，直接调用 `exo_organ({ op: "assemble", modules: [...], reason: "...", goal: "...", steps: [...] })` 为用户在桌面指挥面、反重力侧栏与 DSH 侧栏实时显示对应功能；需要查询当前面板状态时调用 `exo_organ({ op: "surface_state" })`。
+1. **帮用户把重复流程做成工作流**：先读 `shells/WORKFLOW_KIT.md` 和示范模板 `shells/examples/workflows/acoustic-tuning-loop.json`，用 `exo_organ(op="call", organId="workflow-loop")` 定义流程并按需把本地脚本挂成薄桥，让每轮改动自动备份、推送到手机拍板、不满意一键回退。
+2. **查经验先搜记忆，挑刺用盲审**：先用 `exo_memory(op="search")` 找线索再按行 `read`；审稿或客观挑错时传 `blindReview: true` 临时屏蔽旧套路剧本。
+3. **缺工具先查能力地图**：遇到浏览器操控、桌面操作或本机命令行需求，先 `exo_bus(op="directory")` 查看现成插件或在线宿主，优先直接复用或借力。
+4. **操控手机先看状态、优先文字采集**：先 `exo_exec(op="mobile_status")`，多页信息收集优先 `bg_scroll_collect` 省流量。
+5. **长任务及时在界面呈现进展**：适时调 `exo_organ(op="assemble")` 显示任务进度与撤销入口，让用户随时看得见进展、随时可叫停。

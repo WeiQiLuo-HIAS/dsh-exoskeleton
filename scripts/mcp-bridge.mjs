@@ -1,359 +1,211 @@
 #!/usr/bin/env node
 /**
- * Generic role-aware stdio MCP bridge for dsh-workbench-v2.
- * Exposes live workbench tools filtered by `DSH_WORKBENCH_ROLE` from a running DSH host
- * (`DSH_WORKBENCH_API` or `<workbenchHome>/runtime-endpoint.json`).
+ * Thin L2 stdio JSON-RPC 2.0 MCP bridge (`scripts/mcp-bridge.mjs`).
+ *
+ * Pure Node ESM, zero external dependencies (<= 250 LOC).
+ * Discovers (or lazily starts via `daemon/ensure-daemon.mjs`) the single local
+ * Exoskeleton Core Daemon (`~/.exoskeleton/runtime.json` + `GET /health`) and
+ * forwards `initialize` / `tools/list` / `tools/call` directly to
+ * `POST /api/exoskeleton/mcp` (exposing the 4 orthogonal core primitives).
  */
 import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const COORDINATOR_EXCLUDED_TOOLS = new Set(["wb_submit", "wb_review"]);
-const WORKER_TOOLS = new Set(["wb_submit", "wb_sync", "wb_vault", "wb_python"]);
-const QA_TOOLS = new Set(["wb_review", "wb_sync", "wb_vault", "wb_python"]);
-const BUILTIN_WORKBENCH_TOOLS = new Set([
-  "wb_plan",
-  "wb_ticket",
-  "wb_submit",
-  "wb_surface",
-  "wb_sync",
-  "wb_vault",
-  "wb_python",
-  "wb_review",
-  "wb_role",
-  "wb_bridge",
-  "wb_reload",
-  "wb_remote",
-]);
+const ENSURE_DAEMON_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "daemon", "ensure-daemon.mjs");
+const HEALTH_TIMEOUT_MS = 350, START_TIMEOUT_MS = 6000, REQUEST_TIMEOUT_MS = 45000;
 
-function inferCategoryFromRole(roleLower) {
-  if (roleLower === "worker" || roleLower.startsWith("worker.")) return "worker";
-  if (roleLower === "qa" || roleLower.startsWith("qa.")) return "qa";
-  if (roleLower === "chat" || roleLower === "companion.brain") return "chat";
-  if (roleLower === "subagent" || roleLower.startsWith("subagent.")) return "subagent";
-  return "coordinator";
+let cachedMcpUrl = "";
+let resolveInFlight = null;
+let mcpSessionId = "";
+
+const isLoopbackHost = (h) => {
+  const clean = String(h || "").replace(/^\[|\]$/g, "").toLowerCase();
+  return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
+};
+
+function parseLoopbackUrl(raw, fallbackPath = "") {
+  const clean = typeof raw === "string" ? raw.trim() : "";
+  if (!clean) return "";
+  let parsed;
+  try { parsed = new URL(clean); } catch { throw new Error(`无效的本地外骨骼中枢地址：${clean}`); }
+  if (parsed.protocol !== "http:" || !isLoopbackHost(parsed.hostname)) {
+    throw new Error(`仅允许连接本机回环外骨骼中枢地址：${clean}`);
+  }
+  return fallbackPath ? `${parsed.origin}${fallbackPath}` : parsed.href;
 }
 
-function resolveRolePolicy(rawRole, rolesList) {
-  const roleKey = String(rawRole || "").trim().toLowerCase() || "coordinator";
-  const roleMap = new Map();
-  if (Array.isArray(rolesList)) {
-    for (const r of rolesList) {
-      if (r && typeof r.id === "string" && r.id.trim()) {
-        roleMap.set(r.id.trim().toLowerCase(), r);
-      }
-    }
-  }
-  const chain = [];
-  const visited = new Set();
-  let cur = roleMap.get(roleKey);
-  while (cur && typeof cur.id === "string") {
-    const idLower = cur.id.trim().toLowerCase();
-    if (visited.has(idLower)) break;
-    visited.add(idLower);
-    chain.unshift(cur);
-    const parentId = typeof cur.extends === "string" ? cur.extends.trim().toLowerCase() : "";
-    cur = parentId ? roleMap.get(parentId) : undefined;
-  }
-  let category = inferCategoryFromRole(roleKey);
-  const allowSet = new Set();
-  const denySet = new Set();
-  let hasAllow = false;
-  for (const node of chain) {
-    if (node.category === "coordinator" || node.category === "worker" || node.category === "qa" || node.category === "chat") {
-      category = node.category;
-    }
-    if (Array.isArray(node.tools?.allow)) {
-      hasAllow = true;
-      for (const name of node.tools.allow) {
-        if (typeof name === "string" && name.trim()) allowSet.add(name.trim());
-      }
-    }
-    if (Array.isArray(node.tools?.deny)) {
-      for (const name of node.tools.deny) {
-        if (typeof name === "string" && name.trim()) denySet.add(name.trim());
-      }
-    }
-  }
-  const matchedRole = chain[chain.length - 1];
-  const inheritsBuiltinAllow = Boolean(
-    matchedRole?.builtin === true ||
-    (matchedRole && !Array.isArray(matchedRole.tools?.allow) && chain.some((n) => n.builtin === true)),
-  );
-  return {
-    matchedRole,
-    category,
-    allowSet,
-    denySet,
-    hasAllow,
-    inheritsBuiltinAllow,
-  };
-}
+const resolveExoHome = () => (process.env.EXOSKELETON_HOME?.trim() ? resolve(process.env.EXOSKELETON_HOME.trim()) : join(homedir(), ".exoskeleton"));
+const resolveRuntimeFilePath = () => (process.env.EXOSKELETON_RUNTIME_FILE?.trim() ? resolve(process.env.EXOSKELETON_RUNTIME_FILE.trim()) : join(resolveExoHome(), "runtime.json"));
+const resolveWorkspaceDir = () => process.env.EXOSKELETON_WORKSPACE?.trim() || process.env.DSH_WORKBENCH_WORKSPACE?.trim() || "";
+const isAutoStartDisabled = () => /^(1|true|yes)$/i.test(String(process.env.EXOSKELETON_NO_AUTO_START || "").trim());
 
-function matchesGrantPattern(toolName, pattern) {
-  const pat = typeof pattern === "string" ? pattern.trim() : "";
-  return Boolean(pat) && (pat === toolName || (pat.endsWith("*") && pat.length > 1 && toolName.startsWith(pat.slice(0, -1))));
-}
-
-function isDynamicToolAllowed(tool, rawRole, rolesList = [], grantsList = []) {
-  const toolName = String(tool?.name || "").trim();
-  if (!toolName) return false;
-  const roleKey = String(rawRole || "").trim().toLowerCase() || "coordinator";
-  const { matchedRole, category, allowSet, denySet, hasAllow, inheritsBuiltinAllow } = resolveRolePolicy(rawRole, rolesList);
-  const hasExplicitRoles = Array.isArray(tool?.roles);
-  const matchesRole =
-    !hasExplicitRoles ||
-    tool.roles.length === 0 ||
-    tool.roles.some((r) => {
-      const clean = String(r || "").trim().toLowerCase();
-      return clean === category || clean === roleKey;
-    });
-  if (!matchesRole) return false;
-  if (denySet.has(toolName)) return false;
-  const grantAllowed =
-    Array.isArray(grantsList) &&
-    grantsList.some(
-      (g) =>
-        g &&
-        Array.isArray(g.roles) &&
-        Array.isArray(g.allow) &&
-        g.roles.some((r) => {
-          const clean = String(r || "").trim().toLowerCase();
-          return clean === roleKey || clean === category;
-        }) &&
-        g.allow.some((p) => matchesGrantPattern(toolName, p)),
-    );
-  if (hasAllow || allowSet.size > 0) {
-    if (allowSet.has(toolName) || grantAllowed) return true;
-    if (hasExplicitRoles && !BUILTIN_WORKBENCH_TOOLS.has(toolName) && inheritsBuiltinAllow) {
-      return true;
-    }
-    return false;
-  }
-  if (matchedRole) {
-    return hasExplicitRoles ? true : isToolAllowedForRole(toolName, rawRole);
-  }
-  if (hasExplicitRoles && !BUILTIN_WORKBENCH_TOOLS.has(toolName)) return true;
-  return isToolAllowedForRole(toolName, rawRole);
-}
-
-function isToolAllowedForRole(toolName, rawRole) {
-  const role = String(rawRole || "").trim().toLowerCase();
-  if (!role || role === "coordinator" || role.startsWith("coordinator.")) {
-    return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
-  }
-  if (role === "worker" || role.startsWith("worker.")) return WORKER_TOOLS.has(toolName);
-  if (role === "qa" || role.startsWith("qa.")) return QA_TOOLS.has(toolName);
-  if (role === "chat" || role === "companion.brain") return toolName === "wb_mobile" || toolName === "wb_vault";
-  if (role === "subagent" || role.startsWith("subagent.")) return toolName === "wb_vault";
-  return !COORDINATOR_EXCLUDED_TOOLS.has(toolName);
-}
-
-function resolveEndpointFile() {
-  const explicitHome = process.env.DSH_WORKBENCH_HOME?.trim();
-  if (explicitHome) return join(resolve(explicitHome), "runtime-endpoint.json");
-  const dshRoot = process.env.DSH_HOME?.trim() ? resolve(process.env.DSH_HOME.trim()) : join(homedir(), ".dsh");
-  return join(dshRoot, "workbench-v2", "runtime-endpoint.json");
-}
-
-function isPidAlive(pid) {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+function readOriginFromRuntime(runtimeFilePath) {
+  if (!existsSync(runtimeFilePath)) return "";
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return Boolean(err && typeof err === "object" && err.code === "EPERM");
-  }
+    const raw = JSON.parse(readFileSync(runtimeFilePath, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+    const candidate = typeof raw.origin === "string" && raw.origin.trim() ? raw.origin.trim() : String(raw.apiBase || "").trim();
+    return candidate ? new URL(parseLoopbackUrl(candidate)).origin : "";
+  } catch { return ""; }
 }
 
-function normalizeWsKey(dir) {
-  if (typeof dir !== "string" || !dir.trim()) return "";
-  const norm = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? norm.toLowerCase() : norm;
-}
-
-function isEligibleEndpointEntry(entry) {
-  if (!entry || typeof entry !== "object" || typeof entry.apiBase !== "string" || !entry.apiBase.trim()) return false;
-  if (entry.pid === undefined || entry.pid === null) return true;
-  return isPidAlive(entry.pid);
-}
-
-function selectEndpointFromJson(data, workspaceDir) {
-  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  const targetWs = normalizeWsKey(workspaceDir);
-  const instRaw = data.instances && typeof data.instances === "object" && !Array.isArray(data.instances)
-    ? Object.values(data.instances)
-    : [];
-  const eligibleInst = instRaw
-    .filter(isEligibleEndpointEntry)
-    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-
-  if (targetWs) {
-    const activeMatch = eligibleInst.find((e) => normalizeWsKey(e.activeWorkspaceDir) === targetWs);
-    if (activeMatch) return activeMatch.apiBase.trim().replace(/\/+$/, "");
-    const listMatch = eligibleInst.find(
-      (e) => Array.isArray(e.workspaces) && e.workspaces.some((w) => normalizeWsKey(w) === targetWs),
-    );
-    if (listMatch) return listMatch.apiBase.trim().replace(/\/+$/, "");
-  }
-
-  if (isEligibleEndpointEntry(data)) {
-    return data.apiBase.trim().replace(/\/+$/, "");
-  }
-  if (eligibleInst.length > 0) {
-    return eligibleInst[0].apiBase.trim().replace(/\/+$/, "");
-  }
-  if (instRaw.length === 0 && typeof data.apiBase === "string" && data.apiBase.trim()) {
-    return data.apiBase.trim().replace(/\/+$/, "");
-  }
-  return null;
-}
-
-function resolveApiBase(workspaceDir = process.env.DSH_WORKBENCH_WORKSPACE?.trim()) {
-  const fromEnv = process.env.DSH_WORKBENCH_API?.trim();
-  if (fromEnv) return fromEnv.replace(/\/+$/, "");
-  const endpointFile = resolveEndpointFile();
-  if (existsSync(endpointFile)) {
-    try {
-      const data = JSON.parse(readFileSync(endpointFile, "utf8"));
-      const selected = selectEndpointFromJson(data, workspaceDir);
-      if (selected) return selected;
-    } catch { /* fall through to error */ }
-  }
-  throw new Error("未检测到运行中的 DSH 工作台服务端点，请确认 DeepSeek Harness 已启动");
-}
-
-async function fetchJson(path, init = {}) {
-  const apiBase = resolveApiBase();
-  const headers = { "x-workbench-client": "1", ...(init.headers || {}) };
-  const res = await fetch(`${apiBase}${path}`, { ...init, headers });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status} (${apiBase}${path}): ${text}`);
-  return text ? JSON.parse(text) : {};
-}
-
-function toJsonSchema(params = {}) {
-  const properties = {};
-  const required = [];
-  for (const [k, spec] of Object.entries(params)) {
-    if (!spec || typeof spec !== "object") continue;
-    const prop = { type: spec.type || "string", description: spec.description || "" };
-    if (spec.type === "array") prop.items = spec.items && typeof spec.items === "object" ? spec.items : { type: "string" };
-    if (spec.type === "object") prop.additionalProperties = true;
-    properties[k] = prop;
-    if (spec.required === true) required.push(k);
-  }
-  return {
-    type: "object",
-    properties,
-    ...(required.length > 0 ? { required } : {}),
-    additionalProperties: true,
+function httpJsonRequest(targetUrl, { method = "GET", body, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  const parsed = new URL(targetUrl);
+  const payload = body !== undefined ? Buffer.from(JSON.stringify(body), "utf8") : null;
+  const reqHeaders = {
+    accept: "application/json",
+    ...(payload ? { "content-type": "application/json; charset=utf-8", "content-length": String(payload.byteLength) } : {}),
+    ...headers,
   };
-}
-
-function send(msg) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
-}
-
-const FALLBACK_TOOLS = [
-  { name: "wb_plan", description: "读写定稿蓝图与草稿", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_ticket", description: "派单、启动与实时干预（写入 .workbench/tickets/backlog 自动拉起 DSH Worker）", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_surface", description: "按语义推送/收起 DSH 桌面浮动面板", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_sync", description: "跨代理同步与时间锚点", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_vault", description: "检索与写入项目纯文本知识库", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_python", description: "常驻 Python 运行时", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_submit", description: "执行代理提交结果与使用说明", inputSchema: { type: "object", additionalProperties: true } },
-  { name: "wb_review", description: "黑盒 QA 提交验收结论", inputSchema: { type: "object", additionalProperties: true } },
-];
-
-async function handle(req) {
-  const { id, method, params } = req;
-  if (method === "initialize") {
-    return send({
-      jsonrpc: "2.0",
-      id,
-      result: {
-        protocolVersion: "2024-11-05",
-        capabilities: { tools: {} },
-        serverInfo: { name: "dsh-workbench-v2-bridge", version: "0.3.0" },
+  return new Promise((resolveReq, rejectReq) => {
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectReq(err);
+      else resolveReq(val);
+    };
+    const req = http.request(
+      { protocol: parsed.protocol, hostname: parsed.hostname, port: parsed.port || 80, path: `${parsed.pathname}${parsed.search}`, method, headers: reqHeaders },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          raw += chunk;
+          if (raw.length > 16 * 1024 * 1024) { req.destroy(); done(new Error("外骨骼中枢返回数据过大（超过 16 MiB）")); }
+        });
+        res.on("end", () => {
+          let data = null;
+          if (raw.trim()) { try { data = JSON.parse(raw); } catch { data = { rawText: raw }; } }
+          done(null, { status: res.statusCode || 0, headers: res.headers, data });
+        });
       },
-    });
-  }
-  if (method === "notifications/initialized") return;
-  if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });
-  if (method === "tools/list") {
-    const apiBase = resolveApiBase();
-    const roleEnv = process.env.DSH_WORKBENCH_ROLE?.trim() || "";
-    const wsEnv = process.env.DSH_WORKBENCH_WORKSPACE?.trim() || undefined;
-    let tools = FALLBACK_TOOLS.filter((t) => isToolAllowedForRole(t.name, roleEnv));
-    let workspaceDir = wsEnv || "";
-    try {
-      const statePath = wsEnv ? `/state?workspaceDir=${encodeURIComponent(wsEnv)}` : "/state";
-      const state = await fetchJson(statePath);
-      workspaceDir = state.workspaceDir || workspaceDir;
-      if (Array.isArray(state.tools) && state.tools.length > 0) {
-        const rolesList = Array.isArray(state.roles) ? state.roles : [];
-        const grantsList = Array.isArray(state.roleToolGrants) ? state.roleToolGrants : [];
-        tools = state.tools
-          .filter((t) => isDynamicToolAllowed(t, roleEnv, rolesList, grantsList))
-          .map((t) => ({
-            name: t.name,
-            description: t.description || t.name,
-            inputSchema: toJsonSchema(t.parameters),
-          }));
-      }
-    } catch { /* keep role-filtered fallback schemas when DSH host is offline or booting */ }
-    return send({ jsonrpc: "2.0", id, result: { tools, _meta: { workspaceDir, apiBase, role: roleEnv || "coordinator" } } });
-  }
-  if (method === "tools/call") {
-    const wsEnv = process.env.DSH_WORKBENCH_WORKSPACE?.trim() || undefined;
-    const roleEnv = process.env.DSH_WORKBENCH_ROLE?.trim() || "";
-    const sidEnv = process.env.DSH_WORKBENCH_SESSION_ID?.trim() || "";
-    const out = await fetchJson("/tool", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: params?.name,
-        args: params?.arguments ?? {},
-        actor: sidEnv || "external-router",
-        role: roleEnv || "coordinator",
-        ...(roleEnv ? { roleId: roleEnv } : {}),
-        ...(sidEnv ? { sessionId: sidEnv } : {}),
-        ...(wsEnv ? { workspaceDir: wsEnv } : {}),
-      }),
-    });
-    const rawImages = Array.isArray(out?.data?.images)
-      ? out.data.images.filter((i) => i && typeof i.mimeType === "string" && typeof i.base64 === "string" && i.base64.length > 0)
-      : [];
-    if (rawImages.length > 0) {
-      const { images: _dropped, ...cleanData } = out.data;
-      const imagesMeta = rawImages.map((i) => ({ mimeType: i.mimeType, bytes: Buffer.byteLength(i.base64, "base64") }));
-      const cleanOut = { ...out, data: { ...cleanData, imagesMeta } };
-      return send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [
-            { type: "text", text: JSON.stringify(cleanOut, null, 2) },
-            ...rawImages.map((img) => ({ type: "image", data: img.base64, mimeType: img.mimeType })),
-          ],
-        },
-      });
-    }
-    return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] } });
-  }
-  if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+    );
+    const timer = setTimeout(() => {
+      req.destroy();
+      const err = new Error(`请求本机外骨骼中枢超时（${timeoutMs}ms）`);
+      err.code = "ETIMEDOUT";
+      done(err);
+    }, timeoutMs);
+    timer.unref?.();
+    req.on("error", (err) => done(err));
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
-const rl = createInterface({ input: process.stdin });
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  let req;
-  try { req = JSON.parse(line); } catch { return; }
-  void handle(req).catch((err) => {
-    if (req?.id !== undefined) {
-      send({ jsonrpc: "2.0", id: req.id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
+async function probeHealth(origin) {
+  if (!origin) return false;
+  try {
+    const res = await httpJsonRequest(`${origin}/health`, { method: "GET", timeoutMs: HEALTH_TIMEOUT_MS });
+    return res.status === 200 && res.data?.ok === true;
+  } catch { return false; }
+}
+
+async function resolveCoreMcpUrl(forceRefresh = false) {
+  if (cachedMcpUrl && !forceRefresh) return cachedMcpUrl;
+  if (resolveInFlight && !forceRefresh) return resolveInFlight;
+
+  const task = (async () => {
+    const explicitMcp = process.env.EXOSKELETON_MCP_URL?.trim();
+    if (explicitMcp) return (cachedMcpUrl = parseLoopbackUrl(explicitMcp));
+    const explicitBase = process.env.EXOSKELETON_ORIGIN?.trim() || process.env.DSH_WORKBENCH_API?.trim();
+    if (explicitBase) return (cachedMcpUrl = parseLoopbackUrl(explicitBase, "/api/exoskeleton/mcp"));
+
+    const runtimeFilePath = resolveRuntimeFilePath();
+    const origin = readOriginFromRuntime(runtimeFilePath);
+    if (origin && (await probeHealth(origin))) return (cachedMcpUrl = `${origin}/api/exoskeleton/mcp`);
+
+    if (!isAutoStartDisabled() && existsSync(ENSURE_DAEMON_SCRIPT)) {
+      const mod = await import(pathToFileURL(ENSURE_DAEMON_SCRIPT).href);
+      if (typeof mod?.ensureExoskeletonDaemon === "function") {
+        const explicitHome = process.env.EXOSKELETON_HOME?.trim();
+        const workspaceDir = resolveWorkspaceDir();
+        const info = await mod.ensureExoskeletonDaemon({
+          runtimeFilePath,
+          ...(explicitHome ? { homeDir: resolve(explicitHome), legacyEndpointPath: null } : {}),
+          ...(workspaceDir ? { workspaceDir: resolve(workspaceDir) } : {}),
+          healthTimeoutMs: HEALTH_TIMEOUT_MS,
+          startTimeoutMs: START_TIMEOUT_MS,
+        });
+        if (info?.origin) return (cachedMcpUrl = parseLoopbackUrl(info.origin, "/api/exoskeleton/mcp"));
+      }
     }
-  });
+    throw new Error("未检测到运行中的外骨骼独立中枢，请先启动外骨骼中枢或检查 ~/.exoskeleton/runtime.json。");
+  })();
+
+  resolveInFlight = task;
+  try { return await task; } finally { if (resolveInFlight === task) resolveInFlight = null; }
+}
+
+const sendJsonRpc = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+
+function enrichCallPayload(req) {
+  if (req?.method !== "tools/call") return req;
+  const wsDir = resolveWorkspaceDir();
+  const params = req.params && typeof req.params === "object" && !Array.isArray(req.params) ? req.params : {};
+  const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? { ...params.arguments } : {};
+  if (wsDir && args.workspaceDir === undefined) args.workspaceDir = wsDir;
+  return { ...req, params: { ...params, arguments: args } };
+}
+
+async function forwardToCoreMcp(req, retryOnce = true) {
+  const url = await resolveCoreMcpUrl(!retryOnce);
+  const headers = mcpSessionId ? { "mcp-session-id": mcpSessionId } : {};
+  try {
+    const res = await httpJsonRequest(url, { method: "POST", body: enrichCallPayload(req), headers });
+    const nextSid = res.headers?.["mcp-session-id"];
+    if (typeof nextSid === "string" && nextSid.trim()) mcpSessionId = nextSid.trim();
+    if (res.status === 202) return null;
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(String(res.data?.error?.message || res.data?.error || `外骨骼独立中枢返回 HTTP ${res.status}（${url}）`));
+    }
+    return res.data;
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : "";
+    if (retryOnce && (code === "ECONNREFUSED" || code === "ECONNRESET")) {
+      cachedMcpUrl = "";
+      return forwardToCoreMcp(req, false);
+    }
+    if (code === "ECONNREFUSED") throw new Error(`无法连接本机外骨骼独立中枢（${url}），请确认独立中枢已启动。`);
+    throw err;
+  }
+}
+
+async function handleMessage(req) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return;
+  const { id, method } = req;
+  const hasId = id !== undefined && id !== null;
+  if (method === "notifications/initialized" || method === "notifications/cancelled") return;
+  if (method === "ping") { if (hasId) sendJsonRpc({ jsonrpc: "2.0", id, result: {} }); return; }
+  const reply = await forwardToCoreMcp(req);
+  if (hasId && reply && typeof reply === "object") {
+    sendJsonRpc({ jsonrpc: "2.0", id, ...(reply.error ? { error: reply.error } : { result: reply.result }) });
+  }
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let pending = 0, stdinClosed = false;
+const maybeExit = () => { if (stdinClosed && pending === 0) process.exit(0); };
+
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try { req = JSON.parse(trimmed); } catch { return; }
+  pending += 1;
+  void handleMessage(req)
+    .catch((err) => {
+      if (req?.id !== undefined && req?.id !== null) {
+        sendJsonRpc({ jsonrpc: "2.0", id: req.id, error: { code: -32000, message: err instanceof Error ? err.message : String(err) } });
+      }
+    })
+    .finally(() => { pending -= 1; maybeExit(); });
 });
+
+rl.on("close", () => { stdinClosed = true; maybeExit(); });

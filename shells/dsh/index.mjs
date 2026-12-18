@@ -66,6 +66,24 @@ function normalizeCapabilities(raw) {
   return [...out];
 }
 
+function normalizeProvidesInput(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    out.push({
+      id,
+      ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim() } : {}),
+      ...(typeof item.description === "string" && item.description.trim() ? { description: item.description.trim() } : {}),
+      ...(typeof item.mode === "string" && item.mode.trim() ? { mode: item.mode.trim() } : {}),
+      ...(typeof item.endpoint === "string" && item.endpoint.trim() ? { endpoint: item.endpoint.trim() } : {}),
+    });
+  }
+  return out;
+}
+
 function isLoopbackHostname(hostname) {
   const clean = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
   return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
@@ -184,6 +202,8 @@ function cleanString(value) {
  *   hostId?: string;
  *   hostName?: string;
  *   capabilities?: readonly string[];
+ *   provides?: ReadonlyArray<{ id: string; label?: string; description?: string; mode?: "command" | "rpc"; endpoint?: string }>;
+ *   getProvides?: () => ReadonlyArray<{ id: string; label?: string; description?: string; mode?: "command" | "rpc"; endpoint?: string }> | null | undefined;
  *   callbackUrl?: string;
  *   getCallbackUrl?: () => string | null | undefined;
  *   autoStartDaemon?: boolean;
@@ -225,6 +245,7 @@ export function createDshShellBridge(options = {}) {
 
   let workspaceDir = cleanString(options.workspaceDir) || "";
   let callbackUrl = cleanString(options.callbackUrl) || "";
+  let explicitProvides = normalizeProvidesInput(options.provides);
   let connected = false;
   let disposed = false;
   let daemonInfo = null;
@@ -252,6 +273,17 @@ export function createDshShellBridge(options = {}) {
       } catch { /* fallback */ }
     }
     return callbackUrl;
+  }
+
+  function resolveCurrentProvides() {
+    if (explicitProvides !== null) return explicitProvides.map((p) => ({ ...p }));
+    if (typeof options.getProvides === "function") {
+      try {
+        const dynamicProvides = normalizeProvidesInput(options.getProvides());
+        if (dynamicProvides !== null) return dynamicProvides;
+      } catch { /* fallback */ }
+    }
+    return null;
   }
 
   function discoveryOptions() {
@@ -332,6 +364,7 @@ export function createDshShellBridge(options = {}) {
   function buildRegisterPayload() {
     const ws = resolveCurrentWorkspace();
     const cb = resolveCurrentCallbackUrl();
+    const provides = resolveCurrentProvides();
     return {
       hostId,
       hostName,
@@ -340,6 +373,7 @@ export function createDshShellBridge(options = {}) {
       pid,
       capabilities: capabilities.slice(),
       ...(cb ? { callbackUrl: cb } : {}),
+      ...(provides !== null ? { provides } : {}),
     };
   }
 
@@ -434,6 +468,9 @@ export function createDshShellBridge(options = {}) {
       if (typeof patch.callbackUrl === "string") {
         callbackUrl = patch.callbackUrl.trim();
       }
+      if (Array.isArray(patch.provides)) {
+        explicitProvides = normalizeProvidesInput(patch.provides);
+      }
     }
     if (disposed) {
       return { ok: false, connected: false, degraded: true, reason: "disposed" };
@@ -518,6 +555,7 @@ export function createDshShellBridge(options = {}) {
       workspaceDir: resolveCurrentWorkspace(),
       callbackUrl: resolveCurrentCallbackUrl(),
       capabilities: capabilities.slice(),
+      provides: resolveCurrentProvides() ?? [],
       autoStartDaemon,
       connected,
       disposed,

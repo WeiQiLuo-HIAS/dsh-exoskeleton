@@ -42,6 +42,13 @@ export interface PendingMobileApprovalView {
   expiresAt: string;
 }
 
+export interface ResolvedApprovalRecord {
+  questionId: string;
+  choice: string;
+  resolvedAt: string;
+  resolvedBy: string;
+}
+
 export interface ActiveMobileTurn {
   requestId: string;
   mobileSessionId: string;
@@ -55,6 +62,7 @@ export interface ActiveMobileTurn {
 interface RemoteBridgeStore {
   approvals: Map<string, PendingMobileApproval>;
   recentDecisions: Map<string, { decision: MobileApprovalDecision; sessionId: string; atMs: number }>;
+  resolvedHistory?: ResolvedApprovalRecord[];
   approvedOnceSessions: Map<string, { remaining: number; atMs: number }>;
   activeTurns: Map<string, ActiveMobileTurn>;
   turnPreferFlash: Map<string, boolean>;
@@ -63,11 +71,14 @@ interface RemoteBridgeStore {
   resolve?: typeof resolveMobileApproval;
   escalate?: typeof escalateMobileApproval;
   list?: typeof listPendingMobileApprovals;
+  recordResolved?: typeof recordResolvedApproval;
+  listResolved?: typeof listRecentlyResolvedApprovals;
 }
 
 const REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 const MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
 const DECISION_TTL_MS = 10 * 60 * 1000;
+const MAX_RESOLVED_HISTORY = 20;
 const DEFAULT_BACKGROUND_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 
 function normalizeWs(dir?: string): string {
@@ -91,16 +102,20 @@ function getStore(): RemoteBridgeStore {
     g[REGISTRY_KEY] = {
       approvals: new Map(),
       recentDecisions: new Map(),
+      resolvedHistory: [],
       approvedOnceSessions: new Map(),
       activeTurns: new Map(),
       turnPreferFlash: new Map(),
     };
   }
   const store = g[REGISTRY_KEY]!;
+  if (!Array.isArray(store.resolvedHistory)) store.resolvedHistory = [];
   store.create = createMobileApprovalRequest;
   store.resolve = resolveMobileApproval;
   store.escalate = escalateMobileApproval;
   store.list = listPendingMobileApprovals;
+  store.recordResolved = recordResolvedApproval;
+  store.listResolved = listRecentlyResolvedApprovals;
   getMirror();
   return store;
 }
@@ -323,10 +338,41 @@ export function escalateMobileApproval(
   return { ok: true, found: true, approvalId: cleanId, triageStage: "human", sessionId: pending.sessionId };
 }
 
+export function recordResolvedApproval(entry: {
+  questionId: string;
+  choice: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}): ResolvedApprovalRecord | null {
+  const questionId = typeof entry?.questionId === "string" ? entry.questionId.trim() : "";
+  const choice = typeof entry?.choice === "string" ? entry.choice.trim() : "";
+  if (!questionId || !choice) return null;
+  const store = getStore();
+  const list = store.resolvedHistory ?? (store.resolvedHistory = []);
+  const rec: ResolvedApprovalRecord = {
+    questionId,
+    choice,
+    resolvedAt: typeof entry.resolvedAt === "string" && entry.resolvedAt.trim() ? entry.resolvedAt.trim() : new Date().toISOString(),
+    resolvedBy: typeof entry.resolvedBy === "string" && entry.resolvedBy.trim() ? entry.resolvedBy.trim() : "desktop",
+  };
+  const existingIdx = list.findIndex((item) => item.questionId === questionId);
+  if (existingIdx >= 0) list.splice(existingIdx, 1);
+  list.unshift(rec);
+  if (list.length > MAX_RESOLVED_HISTORY) list.length = MAX_RESOLVED_HISTORY;
+  return rec;
+}
+
+export function listRecentlyResolvedApprovals(limit = MAX_RESOLVED_HISTORY): ResolvedApprovalRecord[] {
+  const store = getStore();
+  const list = Array.isArray(store.resolvedHistory) ? store.resolvedHistory : [];
+  const cap = Math.max(0, Math.min(MAX_RESOLVED_HISTORY, Math.floor(Number(limit) || MAX_RESOLVED_HISTORY)));
+  return list.slice(0, cap).map((item) => ({ ...item }));
+}
+
 export function resolveMobileApproval(
   approvalId: string,
   decision: MobileApprovalDecision,
-  opts?: { actor?: string; guidance?: string },
+  opts?: { actor?: string; guidance?: string; choice?: string },
 ): { ok: boolean; found: boolean; approvalId: string; decision: MobileApprovalDecision; sessionId?: string; roleId?: string; ticketId?: string; error?: string } {
   const cleanId = approvalId.trim();
   // Hard safety invariant (True Bottom Line #1): Coordinator / AI agents can NEVER approve on behalf of human.
@@ -351,6 +397,12 @@ export function resolveMobileApproval(
     pending.resolve(decision, opts?.guidance);
     store.approvals.delete(cleanId);
     mirror.delete(cleanId);
+    recordResolvedApproval({
+      questionId: cleanId,
+      choice: typeof opts?.choice === "string" && opts.choice.trim() ? opts.choice.trim() : decision,
+      resolvedAt: new Date().toISOString(),
+      resolvedBy: typeof opts?.actor === "string" && opts.actor.trim() ? opts.actor.trim() : "desktop",
+    });
     return {
       ok: true,
       found: true,
@@ -389,7 +441,7 @@ export function listPendingMobileApprovals(
     if (!includeCoord && stage === "coordinator") continue;
     if (targetWs) {
       const itemWs = normalizeWs(item.workspaceDir);
-      if (!itemWs || itemWs !== targetWs) continue;
+      if (itemWs && itemWs !== targetWs) continue;
     }
     out.push({
       approvalId: item.approvalId,

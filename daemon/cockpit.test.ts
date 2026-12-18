@@ -445,7 +445,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(renderStandaloneConsoleHtml).toBe(renderStandaloneHtml);
 
     const html = renderStandaloneConsoleHtml({
-      version: "0.6.1",
+      version: "0.7.0",
       apiPrefix: "/api/workbench-v2",
       workspaceDir: "C:\\demo\\workspace",
       port: 49152,
@@ -488,7 +488,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
 
   it("enforces Poka-Yoke disabled gates for undo safety net, remote URL validation, cortex proposals, and offline mobile controls", () => {
     const html = renderStandaloneConsoleHtml({
-      version: "0.6.1",
+      version: "0.7.0",
       apiPrefix: "/api/workbench-v2",
       workspaceDir: "C:\\demo\\workspace",
       port: 49152,
@@ -549,7 +549,10 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).not.toContain('id="swarmPill"');
     expect(html).not.toContain('id="swarmToggle"');
     expect(html).not.toContain("findRelevantMemories");
-    expect(html).not.toContain("参考了 ");
+    expect(html).toContain("buildMemoryRefsHtml");
+    expect(html).toContain("data-mark-ref-stale");
+    expect(html).toContain('id="memSyncCard"');
+    expect(html).toContain("/api/exoskeleton/memory/sync");
     expect(html).toContain("/api/exoskeleton/cockpit/dispatch");
     expect(html).not.toContain("/api/exoskeleton/memory/search?q=");
     expect(html).toContain('"/api/exoskeleton/memory/search"');
@@ -558,6 +561,34 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("window.confirm");
     expect(html).toContain("pSlice.versions");
     expect(html).toContain("worktree_dirty");
+
+    // 6. Mobile portrait self-adaptive layout, host-neutral command/approval card & exo:// ShellMind handoff
+    expect(html).toContain("@media (max-width: 600px)");
+    expect(html).toContain("min-height: 44px");
+    expect(html).toContain('id="remoteHostCard"');
+    expect(html).toContain('id="hostTargetSelect"');
+    expect(html).toContain("/api/exoskeleton/mobile/hosts");
+    expect(html).toContain("/api/exoskeleton/mobile/chat");
+    expect(html).toContain("/api/exoskeleton/mobile/approve");
+    expect(html).toContain("在本机 ShellMind 中打开并导入");
+    expect(html).toContain("data-open-shellmind");
+
+    expect(agyAppHtml).toContain("@media (max-width: 560px)");
+    expect(agyAppHtml).toContain("给其他 AI 发指令");
+    expect(agyAppHtml).toContain("屏蔽旧思路");
+    expect(agyAppHtml).toContain("整理最近记录");
+    expect(agyAppHtml).not.toContain("洁净盲审");
+    expect(html).toContain("屏蔽旧思路");
+    expect(html).toContain("整理最近记录");
+    expect(html).not.toContain("洁净盲审");
+    expect(agyAppHtml).toContain("唤起本机 ShellMind");
+    expect(agyAppHtml).toContain("在本机 ShellMind 中打开并导入");
+    expect(agyAppHtml).toContain("mobile_hosts");
+    expect(agyAppHtml).toContain("mobile_chat");
+    expect(agyAppHtml).toContain("mobile_approve");
+    expect(agyAppHtml).toContain("换机与备份同步");
+    expect(agyAppHtml).toContain("memory_sync");
+    expect(agyAppHtml).toContain("memory_mark_stale");
   });
 
   it("aligns vitals & onboarding fields with real kernel snapshot shapes (tickets.columns, timelineTail, mobileCompanion)", async () => {

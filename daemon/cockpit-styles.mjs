@@ -982,6 +982,44 @@ export function renderCockpitStyles() {
     color: var(--text-muted);
     margin-left: 6px;
   }
+  .mem-sync-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .mem-sync-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .mem-sync-head::-webkit-details-marker { display: none; }
+  .mem-sync-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 0.5px solid var(--border);
+  }
+  .mem-sync-meta {
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  .mem-sync-form {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .mem-sync-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
 
   .stream-empty {
     padding: 36px 20px 18px;
@@ -2117,6 +2155,52 @@ export function renderCockpitStyles() {
 
   /* ===== Magnetic Snap-In Deck & 4-Element Task Glass ===== */
   .deck-anchor { position: relative; display: inline-flex; align-items: center; }
+  .safety-stop-btn {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .safety-stop-btn:hover {
+    background: var(--bg-soft);
+    color: var(--text);
+  }
+  .safety-stop-btn.halted {
+    border-color: var(--danger, #c9372c);
+    color: var(--danger, #c9372c);
+    background: rgba(201, 55, 44, 0.08);
+    font-weight: 600;
+  }
+  .mem-assist-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .mem-assist-row .btn-mini.active {
+    border-color: var(--text);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .mem-assist-status {
+    font-size: 11.5px;
+    color: var(--text-sub);
+    background: var(--bg-soft);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+    line-height: 1.45;
+  }
+
   .deck-trigger-btn {
     height: 30px;
     padding: 0 9px;
@@ -2513,6 +2597,176 @@ export function renderCockpitStyles() {
   }
   .glass-art-detail { color: var(--text-muted); font-size: 11px; }
 
+  /* ===== Host-Neutral Remote Command & Approval Card ===== */
+  .remote-host-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: 16px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .remote-host-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .remote-host-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    min-width: 0;
+  }
+  .remote-host-desc {
+    font-size: 12.5px;
+    color: var(--text-sub);
+    line-height: 1.5;
+  }
+  .remote-host-select-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .remote-host-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-sub);
+    flex-shrink: 0;
+  }
+  .host-select {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+  }
+  .host-select:focus { border-color: var(--text-muted); }
+  .remote-host-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .host-cmd-input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .host-cmd-input:focus { border-color: var(--text-muted); }
+  .host-cmd-input::placeholder { color: var(--text-muted); }
+  .remote-approvals-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 0.5px solid var(--border);
+  }
+  .remote-approvals-box.hidden,
+  .remote-host-replies.hidden { display: none; }
+  .remote-approvals-kicker {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--amber-text);
+  }
+  .remote-approval-item {
+    background: var(--bg);
+    border: 0.5px solid var(--border);
+    border-left: 2.5px solid var(--amber);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .remote-approval-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .remote-approval-q {
+    font-size: 12.5px;
+    color: var(--text-sub);
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  .remote-approval-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .remote-host-replies {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 0.5px solid var(--border);
+  }
+  .remote-reply-item {
+    background: var(--bg);
+    border: 0.5px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .remote-reply-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .remote-reply-host {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .remote-reply-prompt {
+    font-size: 12px;
+    color: var(--text-muted);
+    word-break: break-word;
+  }
+  .remote-reply-text {
+    font-size: 13px;
+    color: var(--text);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .shellmind-launch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  a.shellmind-link-btn {
+    width: 100%;
+    text-decoration: none;
+    justify-content: center;
+    box-sizing: border-box;
+  }
+
   /* Toast */
   .toast {
     position: absolute;
@@ -2570,6 +2824,287 @@ export function renderCockpitStyles() {
     .starter-grid { grid-template-columns: 1fr; }
     .deliverable-top { flex-direction: column; align-items: flex-start; gap: 4px; }
     .deck-popover { right: 0; }
+  }
+
+  /* ===== Mobile Portrait Self-Adaptive Layout (<= 600px) ===== */
+  @media (max-width: 600px) {
+    html, body {
+      font-size: 15px;
+      overflow-x: hidden;
+    }
+    .cockpit-shell,
+    .center-pane,
+    .stage-scroll,
+    .cockpit-stream,
+    .onboarding-view {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+    .center-topbar {
+      height: auto;
+      min-height: 54px;
+      padding: 6px 10px;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .topbar-left {
+      gap: 6px;
+      flex: 1 1 auto;
+      min-width: 120px;
+    }
+    .topic-title {
+      font-size: 15px;
+    }
+    .topbar-right {
+      gap: 4px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .safety-stop-btn {
+      min-height: 44px;
+      height: 44px;
+      padding: 0 10px;
+      font-size: 13.5px;
+    }
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .deck-trigger-btn {
+      min-height: 44px;
+      height: 44px;
+      padding: 0 10px;
+      font-size: 13.5px;
+      gap: 4px;
+    }
+    .deck-popover {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      top: 58px;
+      width: auto;
+      max-width: none;
+    }
+    .btn-primary,
+    .btn-secondary,
+    .btn-ghost-danger,
+    .btn-mini,
+    .btn-new-topic,
+    .right-tab,
+    .filter-chip,
+    .deck-chip-btn,
+    .mag-ctrl-btn,
+    a.shellmind-link-btn {
+      min-height: 44px;
+      height: auto;
+      padding: 9px 14px;
+      font-size: 14px;
+    }
+    .btn-send {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .host-select,
+    .host-cmd-input,
+    .pair-url-input,
+    .search-box {
+      min-height: 44px;
+      height: 44px;
+      font-size: 15px;
+    }
+    .search-box input,
+    .composer-input {
+      min-height: 44px;
+      font-size: 15px;
+    }
+    .stage-scroll {
+      padding: 12px 12px 16px;
+    }
+    .cockpit-stream,
+    .onboarding-view {
+      gap: 12px;
+    }
+    .remote-host-card {
+      order: -1;
+    }
+    .live-bar {
+      order: -2;
+    }
+    .deliverable-card,
+    .mobile-deck-card,
+    .remote-host-card,
+    .discovery-card,
+    .mag-card {
+      padding: 14px;
+      border-radius: 14px;
+    }
+    .deliverable-title,
+    .mobile-deck-title,
+    .remote-host-title,
+    .pair-card-title,
+    .discovery-title,
+    .mag-card-title,
+    .starter-card-title {
+      font-size: 15px;
+    }
+    .deliverable-title span,
+    .mobile-deck-title span,
+    .mag-card-title span {
+      white-space: normal;
+      word-break: break-word;
+    }
+    .deliverable-desc,
+    .mobile-deck-sub,
+    .remote-host-desc,
+    .pair-card-desc,
+    .discovery-desc,
+    .starter-card-desc,
+    .mag-card-body,
+    .remote-reply-text,
+    .remote-approval-q,
+    .cabinet-text,
+    .ai-prose,
+    .msg-user-bubble,
+    .onb-sub {
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .remote-host-label,
+    .mobile-deck-pair-label,
+    .pair-pass-meta,
+    .pair-url-hint,
+    .composer-meta,
+    .deliverable-status-pill,
+    .remote-reply-head,
+    .remote-reply-prompt,
+    .remote-approvals-kicker {
+      font-size: 13px;
+    }
+    .deliverable-status-pill {
+      height: auto;
+      min-height: 26px;
+      padding: 3px 10px;
+      white-space: normal;
+      max-width: 100%;
+    }
+    .mag-grid,
+    .starter-grid,
+    .sm-token-grid {
+      grid-template-columns: 1fr;
+    }
+    .sm-token-col + .sm-token-col {
+      padding-left: 0;
+      padding-top: 8px;
+      border-left: none;
+      border-top: 0.5px solid var(--border);
+    }
+    .deliverable-top,
+    .mobile-deck-top,
+    .remote-host-head,
+    .mag-card-head,
+    .discovery-head,
+    .sm-chart-head {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .remote-host-select-row,
+    .remote-host-input-row,
+    .pair-code-row,
+    .pair-url-row,
+    .mobile-deck-pair,
+    .pair-grid {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .deliverable-actions,
+    .mobile-deck-actions,
+    .pair-code-actions,
+    .pair-mobile-btns,
+    .remote-approval-actions,
+    .mem-sync-actions,
+    .mag-card-foot {
+      flex-direction: column;
+      align-items: stretch;
+      width: 100%;
+      gap: 8px;
+    }
+    .deliverable-actions > button,
+    .deliverable-actions > a,
+    .mobile-deck-actions > button,
+    .mobile-deck-actions > a,
+    .pair-code-actions > button,
+    .pair-code-actions > a,
+    .pair-mobile-btns > button,
+    .remote-approval-actions > button,
+    .mem-sync-actions > button,
+    .remote-host-select-row > button,
+    .remote-host-input-row > button,
+    .mag-card-foot > button,
+    .mag-card-foot > div > button {
+      width: 100%;
+      justify-content: center;
+      white-space: normal;
+      text-align: center;
+    }
+    .mem-footprint {
+      min-height: 44px;
+      height: auto;
+      padding: 6px 12px;
+    }
+    .mag-card-foot > div {
+      width: 100%;
+      flex-direction: column;
+    }
+    .right-header {
+      height: auto;
+      min-height: 54px;
+      padding: 6px 8px;
+    }
+    .right-tabs {
+      flex: 1;
+      min-width: 0;
+    }
+    .right-tab {
+      flex: 1;
+      min-width: 0;
+      padding: 0 6px;
+      font-size: 13.5px;
+    }
+    .composer-outer {
+      padding: 8px 10px 10px;
+    }
+    .composer-box {
+      padding: 10px;
+      border-radius: 14px;
+    }
+    .composer-meta {
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .modal-card {
+      width: calc(100% - 20px);
+      max-width: none;
+      max-height: calc(100vh - 24px);
+    }
+    .modal-body {
+      padding: 12px;
+    }
+    .onb-title {
+      font-size: 19px;
+    }
+    .toast {
+      bottom: 96px;
+      font-size: 13px;
+      white-space: normal;
+      text-align: center;
+      border-radius: 12px;
+    }
   }
 `;
 }

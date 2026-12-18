@@ -76,6 +76,8 @@ export function renderCockpitScript(bootConfig = {}) {
     mobilePass: null,
     mobilePassLoading: false,
     mobileStatus: null,
+    remoteStatus: null,
+    tunnelBusy: false,
     reverting: false,
     savingRemoteUrl: false,
     pendingProposals: [],
@@ -84,7 +86,23 @@ export function renderCockpitScript(bootConfig = {}) {
     surface: null,
     deckOpen: false,
     seenAssembledIds: {},
-    surfaceBusy: false
+    surfaceBusy: false,
+    mobileHosts: [],
+    mobileQuestions: [],
+    selectedHostId: "auto",
+    hostSending: false,
+    hostReplies: [],
+    approvingIds: {},
+    pairUri: "",
+    memorySync: null,
+    memorySyncBusy: false,
+    openRefIds: {},
+    markedRefPaths: {},
+    safetyStatus: null,
+    safetyBusy: false,
+    blindReview: { enabled: false, whitelist: [] },
+    memAssistBusy: false,
+    memAssistNote: ""
   };
 
   var searchTimer = null;
@@ -295,6 +313,7 @@ export function renderCockpitScript(bootConfig = {}) {
       refreshUndoList();
     } else if (target === "memory") {
       refreshMemoryCards();
+      refreshMemorySync();
     }
   }
 
@@ -310,7 +329,7 @@ export function renderCockpitScript(bootConfig = {}) {
       return;
     }
     var topic = getActiveTopic();
-    el.textContent = topic ? topic.title : "桌面外骨骼指挥台";
+    el.textContent = topic ? topic.title : "桌面外骨骼";
   }
 
   /* ===== Left Sidebar Rendering ===== */
@@ -504,7 +523,7 @@ export function renderCockpitScript(bootConfig = {}) {
     if (inputEl) {
       inputEl.placeholder = host
         ? ("直接向 " + (host.hostName || host.hostId) + " 下达指令，或拖入图片、PDF、表格...")
-        : "接入 DSH 宿主后可直接在此发指令；当前请在反重力或 DSH 中与 AI 对话";
+        : "连入 DSH 等 AI 软件后可直接在此发指令；当前也可在反重力或 DSH 中与 AI 对话";
     }
   }
 
@@ -694,6 +713,436 @@ export function renderCockpitScript(bootConfig = {}) {
     });
   }
 
+  function renderRemoteTunnelCard() {
+    var sumEl = $("remoteTunnelSummary");
+    var hintEl = $("remoteTunnelHint");
+    var btn = $("toggleCfTunnelBtn");
+    var st = state.remoteStatus;
+    if (!sumEl && !btn) return;
+    if (!st || !st.ok) {
+      if (sumEl) sumEl.textContent = "正在读取本机加密远程状态…";
+      return;
+    }
+    var tsCount = Array.isArray(st.tailscaleUrls) ? st.tailscaleUrls.length : 0;
+    var v6Count = Array.isArray(st.ipv6Urls) ? st.ipv6Urls.length : 0;
+    var cf = st.cloudflare || {};
+    var parts = [];
+    if (st.e2ee && st.e2ee.keyId) parts.push("加密指纹 " + st.e2ee.keyId);
+    parts.push("异地直连(Tailscale) " + (tsCount > 0 ? ("已发现 " + tsCount + " 条") : "未启用"));
+    parts.push("公网直连(IPv6) " + (v6Count > 0 ? ("已发现 " + v6Count + " 条") : "未发现"));
+    parts.push("免费加密通道 " + (cf.running ? "运行中" : (cf.installed ? "就绪未开启" : "未安装")));
+    if (sumEl) sumEl.textContent = parts.join(" · ");
+    if (btn) {
+      btn.disabled = Boolean(state.tunnelBusy);
+      btn.textContent = state.tunnelBusy
+        ? "处理中…"
+        : (cf.running ? "关闭免费加密通道" : "开启免费加密通道");
+    }
+    if (hintEl) {
+      if (cf.running && cf.publicUrl) {
+        hintEl.className = "pair-url-hint ok";
+        hintEl.textContent = "加密通道地址已就绪，请点击上方「复制配对链接」同步给手机。";
+      } else if (cf.installed === false) {
+        hintEl.className = "pair-url-hint";
+        hintEl.textContent = "未检测到免费隧道组件（cloudflared）；需要开启时可在终端运行：winget install Cloudflare.cloudflared";
+      } else if (cf.error) {
+        hintEl.className = "pair-url-hint error";
+        hintEl.textContent = cf.error;
+      } else {
+        hintEl.className = "pair-url-hint";
+        hintEl.textContent = "远程连接全程走加密通道，未加密请求会被直接拦截。";
+      }
+    }
+  }
+
+  function refreshRemoteStatus() {
+    return fetchJson("/api/exoskeleton/remote/status").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.remoteStatus = res.data;
+        renderRemoteTunnelCard();
+        renderCockpitStream();
+      }
+    });
+  }
+
+  function isSafePairUri(uri) {
+    return typeof uri === "string" && uri.trim().indexOf("exo://pair") === 0;
+  }
+
+  function syncShellMindLinks() {
+    var safeUri = isSafePairUri(state.pairUri) ? state.pairUri.trim() : "exo://pair";
+    var links = document.querySelectorAll("[data-open-shellmind]");
+    for (var i = 0; i < links.length; i += 1) {
+      links[i].setAttribute("href", safeUri);
+    }
+  }
+
+  function refreshPairUri() {
+    return fetchJson(API + "/mobile/pair-uri").then(function (res) {
+      var uri = res.ok && res.data && res.data.pairUri ? String(res.data.pairUri).trim() : "";
+      if (isSafePairUri(uri)) {
+        state.pairUri = uri;
+        syncShellMindLinks();
+      }
+      return state.pairUri;
+    });
+  }
+
+  function copyTextSilent(text, fallbackLabel) {
+    if (!text) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).catch(function () {
+        fallbackCopyText(text, fallbackLabel || "配对链接");
+      });
+    } else {
+      fallbackCopyText(text, fallbackLabel || "配对链接");
+    }
+  }
+
+  function handleOpenShellMind(linkEl, ev) {
+    if (isSafePairUri(state.pairUri)) {
+      var readyUri = state.pairUri.trim();
+      if (linkEl) linkEl.setAttribute("href", readyUri);
+      copyTextSilent(readyUri, "配对链接");
+      showToast("正在唤起本机 ShellMind，已同时复制配对链接备用");
+      return;
+    }
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    refreshPairUri().then(function (uri) {
+      if (!isSafePairUri(uri)) {
+        showToast("未能生成配对链接，请稍后重试");
+        return;
+      }
+      if (linkEl) linkEl.setAttribute("href", uri);
+      copyTextSilent(uri, "配对链接");
+      showToast("正在唤起本机 ShellMind，已同时复制配对链接备用");
+      try {
+        window.location.href = uri;
+      } catch (e) {}
+    });
+  }
+
+  function hostDisplayName(h) {
+    if (!h) return "在线 AI";
+    var id = String(h.hostId || "").toLowerCase();
+    var base = h.hostName || h.hostId || "在线 AI";
+    if (id === "dsh") base = "DSH";
+    else if (id === "antigravity") base = "Antigravity（反重力）";
+    var tag = h.callable ? "可直连" : "在线";
+    return base + " · " + tag;
+  }
+
+  function collectPendingQuestions() {
+    var out = [];
+    var seen = {};
+    function pushItem(q) {
+      if (!q || !q.questionId) return;
+      var qid = String(q.questionId);
+      if (seen[qid]) return;
+      seen[qid] = true;
+      var opts = Array.isArray(q.options) && q.options.length > 0 ? q.options : ["同意", "拒绝"];
+      out.push({
+        questionId: qid,
+        kind: q.kind || "question",
+        topic: String(q.topic || "待确认事项"),
+        question: String(q.question || q.summary || q.topic || "请确认下一步操作"),
+        options: opts.slice(0, 6)
+      });
+    }
+    if (Array.isArray(state.mobileQuestions)) {
+      for (var i = 0; i < state.mobileQuestions.length; i += 1) pushItem(state.mobileQuestions[i]);
+    }
+    if (state.wbState && Array.isArray(state.wbState.questions)) {
+      for (var j = 0; j < state.wbState.questions.length; j += 1) {
+        var wq = state.wbState.questions[j];
+        if (!wq) continue;
+        pushItem({
+          questionId: wq.questionId || wq.id || wq.eventId,
+          kind: "question",
+          topic: wq.topic || "待拍板问题",
+          question: wq.question || wq.summary || wq.topic,
+          options: wq.options
+        });
+      }
+    }
+    if (state.wbState && Array.isArray(state.wbState.pendingApprovals)) {
+      for (var k = 0; k < state.wbState.pendingApprovals.length; k += 1) {
+        var ap = state.wbState.pendingApprovals[k];
+        if (!ap) continue;
+        pushItem({
+          questionId: ap.approvalId || ap.id,
+          kind: "approval",
+          topic: ap.toolName || "敏感操作审批",
+          question: ap.reason || ("允许执行 " + (ap.toolName || "敏感操作") + "？"),
+          options: ["同意", "拒绝"]
+        });
+      }
+    }
+    return out;
+  }
+
+  function buildMemoryRefsHtml(refGroupId, refs) {
+    if (!Array.isArray(refs) || refs.length === 0) return "";
+    var isOpen = Boolean(state.openRefIds[refGroupId]);
+    var itemsHtml = refs.map(function (ref) {
+      var p = String((ref && ref.path) || "");
+      var marked = Boolean(p && state.markedRefPaths[p]);
+      var busy = Boolean(p && state.markingStaleIds[p]);
+      var range = ref.lineStart ? ("L" + ref.lineStart + (ref.lineEnd && ref.lineEnd !== ref.lineStart ? ("-L" + ref.lineEnd) : "")) : "";
+      return '<div class="mem-inline-item' + (marked ? ' obsolete' : '') + '">' +
+        '<div class="mem-inline-text">' +
+          '<div><b>' + escapeHtml(ref.title || p || "记忆条目") + '</b>' + (range ? '<span class="mem-tag-pill">' + escapeHtml(range) + '</span>' : '') + '</div>' +
+          '<div style="font-size:11.5px;color:var(--text-muted);word-break:break-all">' + escapeHtml(p) + '</div>' +
+          (ref.summary ? '<div style="font-size:12px;color:var(--text-sub);margin-top:2px">' + escapeHtml(ref.summary) + '</div>' : '') +
+        '</div>' +
+        '<button type="button" class="btn-mini" data-mark-ref-stale="' + escapeHtml(p) + '"' + ((marked || busy || !p) ? ' disabled aria-disabled="true"' : '') + '>' +
+          (marked ? '已标过时' : (busy ? '处理中…' : '标为过时')) +
+        '</button>' +
+      '</div>';
+    }).join("");
+    return '<div class="ai-foot" style="margin-top:6px">' +
+      '<button type="button" class="mem-footprint" data-toggle-refs="' + escapeHtml(refGroupId) + '">' +
+        SVG.bookmark + '<span>参考了 ' + refs.length + ' 条记忆</span>' + SVG.chevDown +
+      '</button>' +
+    '</div>' +
+    '<div class="mem-inline-box' + (isOpen ? ' open' : '') + '" data-refs-box="' + escapeHtml(refGroupId) + '">' +
+      '<div class="mem-inline-head"><span>本次回复自动匹配的现行记忆</span><span>点击可标为过时</span></div>' +
+      itemsHtml +
+    '</div>';
+  }
+
+  function renderRemoteHostCard() {
+    var pillEl = $("remoteHostPill");
+    var selectEl = $("hostTargetSelect");
+    var sendBtn = $("hostSendBtn");
+    var appBox = $("remoteApprovalsBox");
+    var repBox = $("remoteHostReplies");
+    var hosts = Array.isArray(state.mobileHosts) ? state.mobileHosts : [];
+
+    if (pillEl) {
+      if (hosts.length > 0) {
+        pillEl.className = "deliverable-status-pill ok";
+        pillEl.textContent = hosts.length + " 个 AI 在线";
+      } else {
+        pillEl.className = "deliverable-status-pill";
+        pillEl.textContent = "自动选择就绪";
+      }
+    }
+
+    if (selectEl) {
+      var prev = state.selectedHostId || "auto";
+      var optsHtml = '<option value="auto">自动选择（优先在线 AI 软件）</option>';
+      var hasPrev = prev === "auto";
+      for (var i = 0; i < hosts.length; i += 1) {
+        var h = hosts[i];
+        if (!h || !h.hostId) continue;
+        if (h.hostId === prev) hasPrev = true;
+        optsHtml += '<option value="' + escapeHtml(h.hostId) + '">' + escapeHtml(hostDisplayName(h)) + '</option>';
+      }
+      selectEl.innerHTML = optsHtml;
+      state.selectedHostId = hasPrev ? prev : "auto";
+      selectEl.value = state.selectedHostId;
+    }
+
+    if (sendBtn) {
+      sendBtn.disabled = Boolean(state.hostSending);
+      sendBtn.textContent = state.hostSending ? "发送中…" : "发送指令";
+    }
+
+    if (appBox) {
+      var questions = collectPendingQuestions();
+      if (questions.length === 0) {
+        appBox.classList.add("hidden");
+        appBox.innerHTML = "";
+      } else {
+        appBox.classList.remove("hidden");
+        appBox.innerHTML = '<div class="remote-approvals-kicker">待你拍板（' + questions.length + ' 项）</div>' +
+          questions.map(function (q) {
+            var busy = Boolean(state.approvingIds[q.questionId]);
+            var dis = busy ? ' disabled aria-disabled="true"' : '';
+            var btns = q.options.map(function (opt, idx) {
+              var cls = idx === 0 ? "btn-mini primary" : "btn-mini";
+              return '<button type="button" class="' + cls + '" data-mobile-approve="1" data-question-id="' + escapeHtml(q.questionId) + '" data-choice="' + escapeHtml(opt) + '"' + dis + '>' +
+                escapeHtml(busy ? "提交中…" : opt) +
+              '</button>';
+            }).join("");
+            return '<div class="remote-approval-item" data-question-card="' + escapeHtml(q.questionId) + '">' +
+              '<div class="remote-approval-top">' +
+                '<span>' + escapeHtml(q.topic) + '</span>' +
+                '<span class="deliverable-status-pill warn">' + (q.kind === "approval" ? "审批确认" : "等你拍板") + '</span>' +
+              '</div>' +
+              '<div class="remote-approval-q">' + escapeHtml(q.question) + '</div>' +
+              '<div class="remote-approval-actions">' + btns + '</div>' +
+            '</div>';
+          }).join("");
+      }
+    }
+
+    if (repBox) {
+      if (!state.hostReplies.length) {
+        repBox.classList.add("hidden");
+        repBox.innerHTML = "";
+      } else {
+        repBox.classList.remove("hidden");
+        repBox.innerHTML = state.hostReplies.slice(0, 4).map(function (r) {
+          var badge = r.queued ? "已记入共享记录" : (r.ok ? "已直连回复" : "执行提示");
+          return '<div class="remote-reply-item">' +
+            '<div class="remote-reply-head">' +
+              '<span class="remote-reply-host">' + escapeHtml(r.hostName || r.hostId || "外骨骼") + ' · ' + escapeHtml(badge) + '</span>' +
+              '<span>' + escapeHtml(formatTime(r.at)) + '</span>' +
+            '</div>' +
+            '<div class="remote-reply-prompt">指令：' + escapeHtml(r.text) + '</div>' +
+            '<div class="remote-reply-text">' + escapeHtml(r.reply) + '</div>' +
+            buildMemoryRefsHtml(r.id, r.memoryRefs) +
+          '</div>';
+        }).join("");
+      }
+    }
+  }
+
+  function refreshMobileHosts() {
+    return Promise.all([
+      fetchJson("/api/exoskeleton/mobile/hosts"),
+      fetchJson("/api/exoskeleton/mobile/status")
+    ]).then(function (results) {
+      var hRes = results[0];
+      var sRes = results[1];
+      if (hRes.ok && hRes.data && Array.isArray(hRes.data.hosts)) {
+        state.mobileHosts = hRes.data.hosts;
+      } else if (sRes.ok && sRes.data && Array.isArray(sRes.data.hosts)) {
+        state.mobileHosts = sRes.data.hosts;
+      }
+      if (sRes.ok && sRes.data && Array.isArray(sRes.data.questions)) {
+        state.mobileQuestions = sRes.data.questions;
+      }
+      renderRemoteHostCard();
+    });
+  }
+
+  function sendMobileHostCommand() {
+    if (state.hostSending) return;
+    var input = $("hostCmdInput");
+    var selectEl = $("hostTargetSelect");
+    var text = input ? input.value.trim() : "";
+    if (!text) {
+      showToast("请先输入要发送的指令");
+      return;
+    }
+    var targetHostId = selectEl ? String(selectEl.value || "auto") : (state.selectedHostId || "auto");
+    state.selectedHostId = targetHostId;
+    state.hostSending = true;
+    renderRemoteHostCard();
+    fetchJson("/api/exoskeleton/mobile/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ targetHostId: targetHostId, text: text })
+    }).then(function (res) {
+      state.hostSending = false;
+      var d = (res && res.data && typeof res.data === "object") ? res.data : {};
+      if (res.ok && d.ok !== false) {
+        if (input) input.value = "";
+        state.hostReplies.unshift({
+          id: "hr-" + Date.now(),
+          hostId: d.hostId || targetHostId,
+          hostName: d.hostName || d.hostId || "外骨骼中枢",
+          text: text,
+          reply: String(d.reply || d.message || "已送达处理。"),
+          memoryRefs: Array.isArray(d.memoryRefs) ? d.memoryRefs : [],
+          queued: Boolean(d.queued),
+          ok: true,
+          at: new Date().toISOString()
+        });
+        if (state.hostReplies.length > 6) state.hostReplies.length = 6;
+        showToast(d.queued ? "已记入外骨骼共享记录" : ("已收到 " + (d.hostName || d.hostId || "AI 软件") + " 回复"));
+      } else {
+        var errMsg = d.error || d.reply || d.message || "指令发送未完成，请稍后重试";
+        state.hostReplies.unshift({
+          id: "hr-" + Date.now(),
+          hostId: d.hostId || targetHostId,
+          hostName: d.hostName || d.hostId || "外骨骼中枢",
+          text: text,
+          reply: String(errMsg),
+          queued: false,
+          ok: false,
+          at: new Date().toISOString()
+        });
+        showToast(errMsg);
+      }
+      renderRemoteHostCard();
+      refreshMobileHosts();
+      refreshVitals(false);
+    });
+  }
+
+  function approveMobileQuestion(questionId, choice) {
+    var qid = String(questionId || "").trim();
+    var ch = String(choice || "").trim();
+    if (!qid || !ch || state.approvingIds[qid]) return;
+    state.approvingIds[qid] = true;
+    renderRemoteHostCard();
+    fetchJson("/api/exoskeleton/mobile/approve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ questionId: qid, choice: ch })
+    }).then(function (res) {
+      delete state.approvingIds[qid];
+      var d = (res && res.data && typeof res.data === "object") ? res.data : {};
+      if (res.ok && d.ok) {
+        showToast(d.message || ("已提交拍板：" + ch));
+      } else {
+        showToast(d.error || "审批提交未完成，请稍后重试");
+      }
+      refreshMobileHosts();
+      refreshWorkbenchState();
+      refreshVitals(false);
+    });
+  }
+
+  function copyPairUri() {
+    fetchJson(API + "/mobile/pair-uri").then(function (res) {
+      var uri = res.ok && res.data && res.data.pairUri ? String(res.data.pairUri) : "";
+      if (!uri) {
+        showToast("未能生成配对链接，请稍后重试");
+        return;
+      }
+      if (isSafePairUri(uri)) {
+        state.pairUri = uri;
+        syncShellMindLinks();
+      }
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(uri).then(function () {
+          showToast("已复制一码全包配对链接");
+        }).catch(function () {
+          fallbackCopyText(uri, "配对链接");
+        });
+      } else {
+        fallbackCopyText(uri, "配对链接");
+      }
+    });
+  }
+
+  function toggleCloudflareTunnel() {
+    if (state.tunnelBusy) return;
+    var running = Boolean(state.remoteStatus && state.remoteStatus.cloudflare && state.remoteStatus.cloudflare.running);
+    state.tunnelBusy = true;
+    renderRemoteTunnelCard();
+    fetchJson("/api/exoskeleton/remote/tunnel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: running ? "stop_cloudflare" : "start_cloudflare" })
+    }).then(function (res) {
+      state.tunnelBusy = false;
+      if (res.data && res.data.remote) state.remoteStatus = res.data.remote;
+      if (res.ok && res.data && res.data.ok) {
+        showToast(running ? "已关闭免费加密通道" : "免费加密通道已开启");
+      } else {
+        var hint = res.data && res.data.installHint ? ("（安装命令：" + res.data.installHint + "）") : "";
+        showToast(((res.data && res.data.error) || "隧道操作未完成") + hint);
+      }
+      renderRemoteTunnelCard();
+    });
+  }
+
   function copyPrecomputedPairCode() {
     var code = getMobileUiState().precomputedPairCode;
     if (!code) {
@@ -704,14 +1153,15 @@ export function renderCockpitScript(bootConfig = {}) {
       navigator.clipboard.writeText(code).then(function () {
         showToast("已复制连接码 " + code);
       }).catch(function () {
-        fallbackCopyText(code);
+        fallbackCopyText(code, "连接码");
       });
     } else {
-      fallbackCopyText(code);
+      fallbackCopyText(code, "连接码");
     }
   }
 
-  function fallbackCopyText(text) {
+  function fallbackCopyText(text, label) {
+    var tag = label || "连接码";
     try {
       var ta = document.createElement("textarea");
       ta.value = text;
@@ -722,9 +1172,9 @@ export function renderCockpitScript(bootConfig = {}) {
       ta.select();
       var copied = document.execCommand && document.execCommand("copy");
       document.body.removeChild(ta);
-      showToast(copied ? ("已复制连接码 " + text) : ("连接码：" + text));
+      showToast(copied ? ("已复制" + tag) : (tag + "：" + text));
     } catch (e) {
-      showToast("连接码：" + text);
+      showToast(tag + "：" + text);
     }
   }
 
@@ -798,7 +1248,7 @@ export function renderCockpitScript(bootConfig = {}) {
     glass: { title: "任务进度", desc: "实时查看当前任务阶段进度、并行状态与产出" },
     mobile: { title: "连接手机", desc: "局域网直连手机后台执行与屏幕回传" },
     memory: { title: "我的记忆", desc: "跨端搜索、沉淀与确认个人记忆" },
-    preview: { title: "预览", desc: "网页原型、图集与表格同源预览与验收" },
+    preview: { title: "预览", desc: "网页原型、图集与表格直接预览与验收" },
     undo: { title: "撤销修改", desc: "未提交改动自动备份与一键版本撤回" },
     fleet: { title: "任务协作图", desc: "多助手并行进度与实时协作记录" }
   };
@@ -1095,10 +1545,14 @@ export function renderCockpitScript(bootConfig = {}) {
       var m = getMobileUiState();
       var pass = state.mobilePass || {};
       var code = String(pass.precomputedPairCode || "").trim();
+      var safeHref = isSafePairUri(state.pairUri) ? state.pairUri.trim() : "exo://pair";
       var dis = m.online ? "" : ' disabled aria-disabled="true" title="手机连同一 Wi-Fi 自动亮起"';
       return '<section class="mag-card' + snapCls + '" data-mag-module="mobile">' +
         '<div class="mag-card-head"><span class="mag-card-title">' + SVG.phone + '<span>连接手机</span></span>' + ctrl + '</div>' +
         '<div class="mag-card-body">' + escapeHtml(m.online ? ((m.deviceName || "已配对手机") + "在线就绪，可直接查看屏幕或后台执行。") : "手机连同一 Wi-Fi 自动亮起。6 位直连码：" + (code || "准备中")) + '</div>' +
+        '<div class="shellmind-launch-row">' +
+          '<a class="btn-secondary shellmind-link-btn" href="' + escapeHtml(safeHref) + '" data-open-shellmind="1">' + SVG.phone + '<span>在本机 ShellMind 中打开并导入</span></a>' +
+        '</div>' +
         '<div class="mag-card-foot">' +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
             '<button type="button" class="btn-mini" data-mobile-action="snapshot"' + dis + '>查看屏幕</button>' +
@@ -1117,7 +1571,7 @@ export function renderCockpitScript(bootConfig = {}) {
         '<div class="mag-card-head"><span class="mag-card-title">' + SVG.bookmark + '<span>我的记忆</span></span>' + ctrl + '</div>' +
         '<div class="mag-card-body">现行生效记忆 ' + activeMem + ' 篇' + (propCnt > 0 ? ('，其中 ' + propCnt + ' 条待你拍板确认。') : '，所有已接入客户端共享同一份长期认知。') + '</div>' +
         '<div class="mag-card-foot">' +
-          '<span class="deliverable-status-pill">' + (propCnt > 0 ? (propCnt + ' 条待确认') : '三轨已同步') + '</span>' +
+          '<span class="deliverable-status-pill">' + (propCnt > 0 ? (propCnt + ' 条待确认') : '记忆已同步') + '</span>' +
           '<button type="button" class="btn-secondary" data-open-cabinet="all">打开记忆柜</button>' +
         '</div>' +
       '</section>';
@@ -1235,7 +1689,7 @@ export function renderCockpitScript(bootConfig = {}) {
         titleEl.innerHTML = "正在协同处理 " + activeCount + " 项任务" +
           (state.localTaskSummary ? ' <span class="live-bar-sub">· ' + escapeHtml(state.localTaskSummary) + '</span>' : '');
       } else {
-        titleEl.innerHTML = "正在转发指令至已连接宿主" +
+        titleEl.innerHTML = "正在转发指令至已连接的 AI 软件" +
           (state.localTaskSummary ? ' <span class="live-bar-sub">· ' + escapeHtml(state.localTaskSummary) + '</span>' : '');
       }
     }
@@ -1276,7 +1730,7 @@ export function renderCockpitScript(bootConfig = {}) {
         (host
           ? '<div class="stream-empty">' +
               '<div class="stream-empty-title">已连上 ' + escapeHtml(host.hostName || host.hostId) + '，直接说你想办的事</div>' +
-              '<div class="stream-empty-sub">发送后将直接转发至本地宿主执行，完成后结果与改动快照会同步呈现在这里。</div>' +
+              '<div class="stream-empty-sub">发送后将直接发给本机 AI 执行，完成后结果与改动备份会同步呈现在这里。</div>' +
             '</div>'
           : "");
       return;
@@ -1303,6 +1757,7 @@ export function renderCockpitScript(bootConfig = {}) {
         parts.push(
           '<div class="ai-block">' +
             '<div class="ai-prose">' + escapeHtml(msg.text) + '</div>' +
+            buildMemoryRefsHtml(msg.id || ("m-" + i), msg.memoryRefs) +
           '</div>'
         );
       }
@@ -1368,7 +1823,7 @@ export function renderCockpitScript(bootConfig = {}) {
         dirtyFiles: dirtyFiles,
         buttonLabel: state.reverting ? "备份撤回中…" : "撤销这次未提交改动",
         statusText: state.reverting ? "正在备份并恢复工作区…" : ("检测到 " + dirtyCount + " 处未提交改动 · 可无损一键撤回"),
-        descText: (previewNames ? ("涉及文件：" + previewNames + "。") : "") + "点击后将先自动把当前改动收进本地暂存备份（git stash），工作区瞬间回到修改前的干净状态，随时可找回。"
+        descText: (previewNames ? ("涉及文件：" + previewNames + "。") : "") + "点击后会先自动把当前改动收进本地暂存备份，工作区瞬间回到修改前的干净状态，随时可找回。"
       };
     }
     if (u.clean === false && dirtyCount > 0) {
@@ -1475,15 +1930,24 @@ export function renderCockpitScript(bootConfig = {}) {
     var pairBlockHtml = !isOnline
       ? '<div class="mobile-deck-pair" id="cockpitMobilePairBox">' +
           '<div>' +
-            '<div class="mobile-deck-pair-label">已提前算好的 6 位连接码（在手机 ShellMind 输入即可直连）</div>' +
+            '<div class="mobile-deck-pair-label">一码全包直连 · 或输入 6 位连接码</div>' +
             '<div class="mobile-deck-pair-code" id="cockpitPairCode" data-pair-code="' + escapeHtml(rawCode) + '">' + escapeHtml(displayCode) + '</div>' +
           '</div>' +
           '<div class="pair-code-actions">' +
-            '<button type="button" class="btn-mini primary" data-copy-pair-code="1"' + (rawCode ? "" : ' disabled aria-disabled="true"') + '>复制连接码</button>' +
+            '<button type="button" class="btn-mini primary" data-copy-pair-uri="1">复制配对链接</button>' +
+            '<button type="button" class="btn-mini" data-copy-pair-code="1"' + (rawCode ? "" : ' disabled aria-disabled="true"') + '>复制连接码</button>' +
             '<button type="button" class="btn-mini" data-refresh-pair-code="1"' + (state.mobilePassLoading ? ' disabled aria-disabled="true"' : "") + '>换一个</button>' +
           '</div>' +
         '</div>'
       : "";
+
+    var safeHref = isSafePairUri(state.pairUri) ? state.pairUri.trim() : "exo://pair";
+    var shellMindLaunchHtml = '<div class="shellmind-launch-row">' +
+      '<a class="btn-secondary shellmind-link-btn" id="cockpitOpenShellMindLink" href="' + escapeHtml(safeHref) + '" data-open-shellmind="1">' +
+        SVG.phone +
+        '<span>在本机 ShellMind 中打开并导入</span>' +
+      '</a>' +
+    '</div>';
 
     return '<div class="mobile-deck-card" id="cockpitMobileCard" data-mobile-online="' + (isOnline ? "true" : "false") + '">' +
       '<div class="mobile-deck-top">' +
@@ -1497,6 +1961,7 @@ export function renderCockpitScript(bootConfig = {}) {
         '<button type="button" class="btn-secondary" data-mobile-action="push"' + disabledAttr + '>推送文件</button>' +
       '</div>' +
       pairBlockHtml +
+      shellMindLaunchHtml +
     '</div>';
   }
 
@@ -1664,8 +2129,8 @@ export function renderCockpitScript(bootConfig = {}) {
         var last = v.latencyHistory[v.latencyHistory.length - 1];
         $("probeFoot").textContent = (last.ok ? "可达 " : "异常 ") + formatTime(last.at) +
           " · " + last.ms + "ms" +
-          (last.statusCode ? (" (HTTP " + last.statusCode + ")") : "") +
-          " · 本地环回实测 (" + sum.sampleCount + " 次采样)";
+          (last.statusCode ? (" (状态 " + last.statusCode + ")") : "") +
+          " · 本机连接实测 (" + sum.sampleCount + " 次采样)";
       } else {
         $("probeFoot").textContent = "尚未采样 · 点击右上「探测」发起真实探活";
       }
@@ -1736,7 +2201,7 @@ export function renderCockpitScript(bootConfig = {}) {
       if (tokenGrid) tokenGrid.style.display = "none";
       if (tokenEmpty) {
         tokenEmpty.style.display = "block";
-        tokenEmpty.textContent = "当前尚未收到宿主上报的 Token 用量。连入反重力、DSH 等客户端并上报真实计量后，这里会自动呈现上下文体积与缓存命中率。";
+        tokenEmpty.textContent = "当前尚未收到 AI 软件上报的用量。连入反重力、DSH 等客户端并上报真实计量后，这里会自动呈现上下文占用与缓存省流比例。";
       }
       if (cacheBar) cacheBar.style.display = "none";
       if (tokenFoot) tokenFoot.style.display = "none";
@@ -2060,12 +2525,313 @@ export function renderCockpitScript(bootConfig = {}) {
     });
   }
 
+  function renderSafetyButton() {
+    var btn = $("safetyStopBtn");
+    var label = $("safetyStopLabel");
+    if (!btn || !label) return;
+    var s = state.safetyStatus || {};
+    var halted = Boolean(s.halted);
+    var budgetTripped = Boolean(s.budgetTripped);
+    btn.classList.toggle("halted", halted || budgetTripped);
+    btn.disabled = Boolean(state.safetyBusy);
+    if (halted) {
+      label.textContent = "恢复运行";
+      btn.title = s.stopReason || "当前已急停，点击恢复";
+    } else if (budgetTripped) {
+      label.textContent = "预算已满·恢复";
+      btn.title = s.budgetReason || "已触发预算保护，点击恢复";
+    } else {
+      label.textContent = "急停";
+      btn.title = "紧急暂停所有自动执行，随时可一键恢复";
+    }
+  }
+
+  function refreshSafetyStatus() {
+    return fetchJson("/api/exoskeleton/safety/status").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.safetyStatus = res.data;
+        renderSafetyButton();
+      }
+    });
+  }
+
+  function toggleEmergencyStop() {
+    if (state.safetyBusy) return;
+    var halted = Boolean(state.safetyStatus && (state.safetyStatus.halted || state.safetyStatus.budgetTripped));
+    state.safetyBusy = true;
+    renderSafetyButton();
+    var endpoint = halted ? "/api/exoskeleton/safety/resume" : "/api/exoskeleton/safety/stop";
+    var body = halted ? { actor: "human", resetSessionBudget: true } : { actor: "human", reason: "指挥台一键急停" };
+    fetchJson(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      state.safetyBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.safetyStatus = res.data;
+        showToast(halted ? "已恢复正常运行" : "已紧急全停，所有自动修改与派发已暂停");
+      } else {
+        showToast((res.data && res.data.error) || "急停状态切换失败");
+      }
+      renderSafetyButton();
+    });
+  }
+
+  function renderMemoryAssistBar() {
+    var blindBtn = $("blindReviewBtn");
+    var smartBtn = $("smartSearchBtn");
+    var compBtn = $("compileMemoryBtn");
+    var noteEl = $("memAssistStatus");
+    var enabled = Boolean(state.blindReview && state.blindReview.enabled);
+    if (blindBtn) {
+      blindBtn.textContent = enabled ? "屏蔽旧思路：开" : "屏蔽旧思路：关";
+      blindBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      blindBtn.classList.toggle("active", enabled);
+      blindBtn.disabled = Boolean(state.memAssistBusy);
+    }
+    if (smartBtn) smartBtn.disabled = Boolean(state.memAssistBusy);
+    if (compBtn) compBtn.disabled = Boolean(state.memAssistBusy);
+    if (noteEl) {
+      if (state.memAssistNote) {
+        noteEl.textContent = state.memAssistNote;
+        noteEl.classList.remove("hidden");
+      } else {
+        noteEl.classList.add("hidden");
+      }
+    }
+  }
+
+  function refreshBlindReview() {
+    return fetchJson("/api/exoskeleton/memory/blind-review").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.blindReview = res.data;
+        renderMemoryAssistBar();
+      }
+    });
+  }
+
+  function toggleBlindReviewMode() {
+    if (state.memAssistBusy) return;
+    var next = !(state.blindReview && state.blindReview.enabled);
+    state.memAssistBusy = true;
+    renderMemoryAssistBar();
+    fetchJson("/api/exoskeleton/memory/blind-review", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: next, actor: "human", reason: next ? "指挥台开启屏蔽旧思路" : "指挥台关闭屏蔽旧思路" })
+    }).then(function (res) {
+      state.memAssistBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.blindReview = res.data;
+        state.memAssistNote = next ? "已开启屏蔽旧思路：临时屏蔽旧方案、历史日志与待定提案，仅按核心原则重新客观审视。" : "已关闭屏蔽旧思路，恢复全部记忆视图。";
+        showToast(next ? "已开启屏蔽旧思路" : "已关闭屏蔽旧思路");
+        refreshMemoryCards();
+      } else {
+        showToast((res.data && res.data.error) || "切换屏蔽旧思路失败");
+      }
+      renderMemoryAssistBar();
+    });
+  }
+
+  function runSmartMemorySearch() {
+    if (state.memAssistBusy) return;
+    var q = ($("memSearch") ? $("memSearch").value : "").trim();
+    if (!q) {
+      showToast("请先在上方输入框填写要查找的关键词");
+      return;
+    }
+    state.memAssistBusy = true;
+    renderMemoryAssistBar();
+    fetchJson("/api/exoskeleton/memory/smart-search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: q, forceExpand: true, topK: 10 })
+    }).then(function (res) {
+      state.memAssistBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        var d = res.data;
+        var kws = Array.isArray(d.expandedKeywords) && d.expandedKeywords.length > 0 ? d.expandedKeywords.join("、") : "无新增词";
+        var modeText = d.mode === "fast_model" ? "快模型扩词" : "本地同义扩词";
+        state.memAssistNote = modeText + "（" + kws + "）：共命中 " + (d.count || 0) + " 条线索。";
+        if (Array.isArray(d.hits) && d.hits.length > 0) {
+          var listEl = $("cabinetList");
+          if (listEl) {
+            listEl.innerHTML = d.hits.map(function (h) {
+              return '<div class="cabinet-card">' +
+                '<div class="cabinet-top"><span>' + escapeHtml(h.bucket || "记忆") + '</span><span>' + escapeHtml(h.path || h.locator || "") + '</span></div>' +
+                '<div class="cabinet-text">' + escapeHtml(h.snippet || "") + '</div>' +
+              '</div>';
+            }).join("");
+          }
+        }
+        showToast("换词帮找完成，命中 " + (d.count || 0) + " 条");
+      } else {
+        showToast((res.data && res.data.error) || "换词帮找未完成");
+      }
+      renderMemoryAssistBar();
+    });
+  }
+
+  function runIncrementalCompile() {
+    if (state.memAssistBusy) return;
+    state.memAssistBusy = true;
+    renderMemoryAssistBar();
+    fetchJson("/api/exoskeleton/memory/compile", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({})
+    }).then(function (res) {
+      state.memAssistBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        var d = res.data;
+        state.memAssistNote = "整理最近记录完成：扫描 " + (d.scannedEvents || 0) + " 条记录，新提取 " + (d.extractedCount || 0) + " 条要点（累计 " + (d.totalFacts || 0) + " 条，原文件零改动）。";
+        showToast("最近记录整理已完成");
+      } else {
+        showToast((res.data && res.data.error) || "整理最近记录未完成");
+      }
+      renderMemoryAssistBar();
+    });
+  }
+
+  function renderMemorySyncCard() {
+    var badge = $("memSyncBadge");
+    var meta = $("memSyncMeta");
+    var modeEl = $("memSyncMode");
+    var targetEl = $("memSyncTarget");
+    var saveBtn = $("memSyncSaveBtn");
+    var runBtn = $("memSyncRunBtn");
+    var s = state.memorySync;
+    if (!badge && !meta) return;
+    var mode = (s && (s.mode === "git" || s.mode === "local-dir")) ? s.mode : (modeEl ? modeEl.value : "local-dir");
+    if (badge) {
+      if (s && s.configured) {
+        badge.className = "deliverable-status-pill ok";
+        badge.textContent = s.mode === "git" ? "Git 已绑定" : "目录已绑定";
+      } else {
+        badge.className = "deliverable-status-pill";
+        badge.textContent = s && s.gitInitialized ? "本地已留档" : "未配置";
+      }
+    }
+    if (meta) {
+      if (!s) {
+        meta.textContent = "可把我的记忆同步到本地网盘目录或私有 Git 仓库，换电脑时一键恢复。";
+      } else {
+        var bits = [];
+        if (s.configured) bits.push(s.mode === "git" ? ("私有仓库：" + (s.remoteUrl || "")) : ("同步目录：" + (s.targetDir || "")));
+        else bits.push("尚未绑定远端备份目录或仓库");
+        if (s.gitInitialized) bits.push("本地版本" + (s.gitHead ? (" " + s.gitHead) : "已启用"));
+        if (s.lastSummary) bits.push(s.lastSummary);
+        else if (s.lastSyncedAt) bits.push("最近同步 " + formatTime(s.lastSyncedAt));
+        meta.textContent = bits.join(" · ");
+      }
+    }
+    if (modeEl && s && s.configured && document.activeElement !== modeEl) modeEl.value = mode;
+    if (targetEl && s && document.activeElement !== targetEl && !targetEl.value) {
+      targetEl.value = s.mode === "git" ? (s.remoteUrl || "") : (s.targetDir || "");
+    }
+    if (targetEl) {
+      targetEl.placeholder = (modeEl && modeEl.value === "git")
+        ? "填写私有 Git 仓库地址（如 https://... 或 git@...）"
+        : "填写本地同步目录路径（如 OneDrive / iCloud / NAS 文件夹）";
+    }
+    if (saveBtn) { saveBtn.disabled = Boolean(state.memorySyncBusy); saveBtn.textContent = state.memorySyncBusy ? "处理中…" : "保存设置"; }
+    if (runBtn) {
+      runBtn.disabled = Boolean(state.memorySyncBusy) || !(s && s.configured);
+      runBtn.textContent = state.memorySyncBusy ? "同步中…" : "立即同步";
+    }
+  }
+
+  function refreshMemorySync() {
+    return fetchJson("/api/exoskeleton/memory/sync").then(function (res) {
+      if (res.ok && res.data && res.data.ok) {
+        state.memorySync = res.data;
+        renderMemorySyncCard();
+      }
+    });
+  }
+
+  function saveMemorySyncConfig() {
+    if (state.memorySyncBusy) return;
+    var modeEl = $("memSyncMode");
+    var targetEl = $("memSyncTarget");
+    var mode = modeEl && modeEl.value === "git" ? "git" : "local-dir";
+    var target = targetEl ? targetEl.value.trim() : "";
+    if (!target) { showToast(mode === "git" ? "请填写私有 Git 仓库地址" : "请填写本地同步目录路径"); return; }
+    state.memorySyncBusy = true;
+    renderMemorySyncCard();
+    var body = mode === "git" ? { action: "configure", mode: "git", remoteUrl: target } : { action: "configure", mode: "local-dir", targetDir: target };
+    fetchJson("/api/exoskeleton/memory/sync", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      state.memorySyncBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.memorySync = res.data;
+        showToast("换机同步设置已保存");
+      } else {
+        showToast((res.data && res.data.error) || "同步设置保存失败");
+      }
+      renderMemorySyncCard();
+    });
+  }
+
+  function runMemorySyncNow() {
+    if (state.memorySyncBusy) return;
+    state.memorySyncBusy = true;
+    renderMemorySyncCard();
+    fetchJson("/api/exoskeleton/memory/sync", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "sync" })
+    }).then(function (res) {
+      state.memorySyncBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        showToast("记忆已立即同步完成");
+      } else {
+        showToast((res.data && res.data.error) || "同步未完成，请检查目标目录或仓库权限");
+      }
+      refreshMemorySync();
+    });
+  }
+
+  function markMemoryRefStale(docPath) {
+    var p = String(docPath || "").trim();
+    if (!p || state.markedRefPaths[p] || state.markingStaleIds[p]) return;
+    if (p.indexOf("cortex/canon/") === 0) {
+      var okConfirm = typeof window.confirm === "function"
+        ? window.confirm("这是受保护的核心原则记忆，标为过时后将移入归档，确认继续吗？")
+        : true;
+      if (!okConfirm) return;
+    }
+    state.markingStaleIds[p] = true;
+    renderRemoteHostCard();
+    renderCockpitStream();
+    fetchJson("/api/exoskeleton/memory/mark-stale", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: p, actor: "human", confirmed: true, reason: "从回复出处脚印标为过时" })
+    }).then(function (res) {
+      delete state.markingStaleIds[p];
+      if (res.ok && res.data && res.data.ok !== false) {
+        state.markedRefPaths[p] = true;
+        showToast("已将该记忆标为过时并移入归档");
+        refreshMemoryCards();
+      } else {
+        showToast((res.data && res.data.error) || "标为过时失败");
+      }
+      renderRemoteHostCard();
+      renderCockpitStream();
+    });
+  }
+
   function markMemoryStale(id) {
     var mem = findMemoryById(id);
     if (!mem || mem.stale || state.markingStaleIds[id]) return;
     if (mem.protected || String(id).indexOf("cortex/canon/") === 0) {
       var okConfirm = typeof window.confirm === "function"
-        ? window.confirm("这是受保护的核心原则记忆（canon），标为过时后将移入归档，确认继续吗？")
+        ? window.confirm("这是受保护的核心原则记忆，标为过时后将移入归档，确认继续吗？")
         : true;
       if (!okConfirm) return;
     }
@@ -2231,6 +2997,7 @@ export function renderCockpitScript(bootConfig = {}) {
         renderPendingGroup();
         syncMobileActionControls();
         updatePreviewBadge();
+        renderRemoteHostCard();
         renderCockpitStream();
       }
       if (capRes.ok && capRes.data) {
@@ -2339,12 +3106,13 @@ export function renderCockpitScript(bootConfig = {}) {
           id: "a-" + Date.now(),
           role: "assistant",
           text: String(res.data.reply || "已送达宿主处理。"),
+          memoryRefs: Array.isArray(res.data.memoryRefs) ? res.data.memoryRefs : [],
           at: new Date().toISOString()
         });
         topic.updatedAt = new Date().toISOString();
         saveLocalTopics();
       } else {
-        var notice = (res.data && (res.data.message || res.data.error)) || "未能将指令送达宿主，请确认 DSH 宿主在线。";
+        var notice = (res.data && (res.data.message || res.data.error)) || "未能将指令送达，请确认本机 DSH 等 AI 软件处于打开状态。";
         showToast(notice);
       }
       renderLiveBar();
@@ -2669,10 +3437,34 @@ export function renderCockpitScript(bootConfig = {}) {
     if ($("membersBtn")) $("membersBtn").addEventListener("click", function () {
       openModal("pairModal");
       refreshMobilePass(false);
+      refreshPairUri();
       refreshMobileStatus();
+      refreshRemoteStatus();
     });
+    if ($("hostTargetSelect")) {
+      $("hostTargetSelect").addEventListener("change", function (ev) {
+        state.selectedHostId = String(ev.target.value || "auto");
+      });
+    }
+    if ($("refreshHostsBtn")) {
+      $("refreshHostsBtn").addEventListener("click", function () {
+        refreshMobileHosts().then(function () { showToast("已刷新在线 AI 软件列表"); });
+      });
+    }
+    if ($("hostSendBtn")) $("hostSendBtn").addEventListener("click", sendMobileHostCommand);
+    if ($("hostCmdInput")) {
+      $("hostCmdInput").addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          sendMobileHostCommand();
+        }
+      });
+    }
+    if ($("copyPairUriBtn")) $("copyPairUriBtn").addEventListener("click", copyPairUri);
     if ($("copyPairCodeBtn")) $("copyPairCodeBtn").addEventListener("click", copyPrecomputedPairCode);
     if ($("refreshPairCodeBtn")) $("refreshPairCodeBtn").addEventListener("click", function () { refreshMobilePass(true); });
+    if ($("toggleCfTunnelBtn")) $("toggleCfTunnelBtn").addEventListener("click", toggleCloudflareTunnel);
+    if ($("refreshRemoteStatusBtn")) $("refreshRemoteStatusBtn").addEventListener("click", refreshRemoteStatus);
     if ($("saveRemoteWebUrlBtn")) $("saveRemoteWebUrlBtn").addEventListener("click", saveRemoteWebUrl);
     if ($("remoteWebUrlInput")) {
       $("remoteWebUrlInput").addEventListener("input", function () { syncRemoteWebUrlGate(true); });
@@ -2886,7 +3678,24 @@ export function renderCockpitScript(bootConfig = {}) {
       if (openPairBtn) {
         openModal("pairModal");
         refreshMobilePass(false);
+        refreshPairUri();
         refreshMobileStatus();
+        return;
+      }
+
+      var openSmLink = target.closest("[data-open-shellmind]");
+      if (openSmLink) {
+        handleOpenShellMind(openSmLink, ev);
+        return;
+      }
+
+      var approveBtn = target.closest("[data-mobile-approve]");
+      if (approveBtn) {
+        if (approveBtn.disabled) return;
+        approveMobileQuestion(
+          approveBtn.getAttribute("data-question-id"),
+          approveBtn.getAttribute("data-choice")
+        );
         return;
       }
 
@@ -2966,6 +3775,13 @@ export function renderCockpitScript(bootConfig = {}) {
         return;
       }
 
+      var copyUriBtn = target.closest("[data-copy-pair-uri]");
+      if (copyUriBtn) {
+        if (copyUriBtn.disabled) return;
+        copyPairUri();
+        return;
+      }
+
       var copyCodeBtn = target.closest("[data-copy-pair-code]");
       if (copyCodeBtn) {
         if (copyCodeBtn.disabled) return;
@@ -3004,6 +3820,31 @@ export function renderCockpitScript(bootConfig = {}) {
         return;
       }
 
+      var toggleRefsBtn = target.closest("[data-toggle-refs]");
+      if (toggleRefsBtn) {
+        var rid = toggleRefsBtn.getAttribute("data-toggle-refs") || "";
+        if (rid) {
+          state.openRefIds[rid] = !state.openRefIds[rid];
+          renderRemoteHostCard();
+          renderCockpitStream();
+        }
+        return;
+      }
+
+      var refStaleBtn = target.closest("[data-mark-ref-stale]");
+      if (refStaleBtn) {
+        if (refStaleBtn.disabled) return;
+        markMemoryRefStale(refStaleBtn.getAttribute("data-mark-ref-stale"));
+        return;
+      }
+
+      if (target.closest("#safetyStopBtn")) { toggleEmergencyStop(); return; }
+      if (target.closest("#blindReviewBtn")) { toggleBlindReviewMode(); return; }
+      if (target.closest("#smartSearchBtn")) { runSmartMemorySearch(); return; }
+      if (target.closest("#compileMemoryBtn")) { runIncrementalCompile(); return; }
+      if (target.closest("#memSyncSaveBtn")) { saveMemorySyncConfig(); return; }
+      if (target.closest("#memSyncRunBtn")) { runMemorySyncNow(); return; }
+
       var revBtn = target.closest("[data-revert-hash]");
       if (revBtn) {
         if (revBtn.disabled) return;
@@ -3022,6 +3863,10 @@ export function renderCockpitScript(bootConfig = {}) {
         return;
       }
     });
+
+    if ($("memSyncMode")) {
+      $("memSyncMode").addEventListener("change", function () { renderMemorySyncCard(); });
+    }
 
     // Follow OS theme changes when user has not explicitly overridden
     try {
@@ -3047,11 +3892,13 @@ export function renderCockpitScript(bootConfig = {}) {
         refreshWorkbenchState();
         refreshVitals(false);
         refreshOnboarding();
+        refreshMobileHosts();
       });
       es.addEventListener("state.changed", function () {
         refreshWorkbenchState();
         refreshVitals(false);
         refreshMobileStatus();
+        refreshMobileHosts();
       });
       es.addEventListener("surface.updated", function (ev) {
         try {
@@ -3063,6 +3910,8 @@ export function renderCockpitScript(bootConfig = {}) {
         } catch (e) {}
         refreshSurfaceState();
       });
+      es.addEventListener("safety.emergency_stop", function () { refreshSafetyStatus(); });
+      es.addEventListener("safety.resumed", function () { refreshSafetyStatus(); });
       window.addEventListener("beforeunload", function () {
         try { es.close(); } catch (e) {}
       });
@@ -3089,9 +3938,11 @@ export function renderCockpitScript(bootConfig = {}) {
     renderSidebarTopics();
     renderMembersFooter();
     renderUndoPanel();
+    renderRemoteHostCard();
     renderCockpitStream();
     syncRemoteWebUrlGate(false);
     syncMobileActionControls();
+    syncShellMindLinks();
 
     if (params.get("view") === "classic") {
       openClassicWorkbench();
@@ -3108,8 +3959,12 @@ export function renderCockpitScript(bootConfig = {}) {
       refreshMemoryCards(),
       refreshUndoList(),
       refreshMobilePass(false),
+      refreshPairUri(),
       refreshMobileStatus(),
-      refreshSurfaceState()
+      refreshMobileHosts(),
+      refreshSurfaceState(),
+      refreshSafetyStatus(),
+      refreshBlindReview()
     ]).then(function () {
       var hasShells = Boolean(
         (state.vitals && state.vitals.connectedShells && state.vitals.connectedShells.length > 0) ||

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "acoustic-tuning-loop",
+  "title": "房间或耳机音场与 EQ 循环调校",
+  "description": "通用公开示范模板：测量频响（或手动录入指标） -> 分析计算参量均衡（PEQ） -> 自动留备份并更新 EQ 配置 -> 听音位（音箱或耳机）手机试听拍板 -> 满意后归档最终参数到记忆库。",
+  "domain": "acoustics",
+  "maxRounds": 8,
+  "stagnationLimit": 3,
+  "targetFiles": [
+    "eq-profile.txt"
+  ],
+  "steps": [
+    {
+      "id": "measure",
+      "kind": "borrow",
+      "title": "调用本机测频工具采集当前频响指标",
+      "capability": "audio.measure_room",
+      "action": "measure",
+      "idempotent": true
+    },
+    {
+      "id": "analyze_peq",
+      "kind": "analyze",
+      "title": "结合实测峰谷与上一轮听感反馈计算新一轮 PEQ 参量方案"
+    },
+    {
+      "id": "apply_eq",
+      "kind": "borrow",
+      "title": "将新一轮 PEQ 参量写入本地 EQ 配置文件并刷新音频链路",
+      "capability": "audio.apply_eq",
+      "action": "apply"
+    },
+    {
+      "id": "listen_gate",
+      "kind": "human_gate",
+      "title": "听音位（音箱或耳机）实听验收与拍板",
+      "options": [
+        "满意结束",
+        "继续微调下一轮",
+        "回退上一轮"
+      ]
+    }
+  ],
+  "stopRule": {
+    "metricKey": "peakDeviationDb",
+    "direction": "min",
+    "target": 2.0,
+    "description": "目标频段峰谷偏差收敛到 2.0 dB 以内，且人耳在听音位（音箱或耳机）试听满意后结束并归档。"
+  }
+}
