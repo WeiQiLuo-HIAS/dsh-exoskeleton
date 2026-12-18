@@ -6,12 +6,12 @@
 
 ## [0.7.1] - 2026-12-19
 
-> 升级提示：本次在外骨骼里原生自带了一套通用科研去 AI 味写作教具，并接进了 DSH 启动能力路标和内置大白话活说明书。新装用户开箱就有；已装 DSH 插件的老用户拉取更新后重启一次 DSH 即可生效。
+> 升级提示：本次在仓库里新增了一套跨界衍生教具示例（科研论文与答辩讲稿去 AI 味），用于展示通用外骨骼底座的高自由度定制玩法，并顺手挂进 DSH 能力路标与活说明书。新装用户开箱自带；已装 DSH 插件的老用户拉取更新后重启一次即可自动识别。
 
-- **科研论文与答辩讲稿去 AI 味教具包（`shells/ACADEMIC_WRITING_KIT.md` + `shells/examples/workflows/academic-polishing-loop.json` + `shells/examples/academic-writing-kit/` + `loader/index.js` + `parts/client-bridge/plain-guide.ts`）**：
-  - 面向同门和科研作者自带三份大白话实用指南（中文论文报告、答辩 PPT 与讲稿、用本方向公开论文算出自己的写字习惯），不绑定具体课题、强调不自造词和说人话，防止不同研究方向之间串味。
-  - 附带无需额外装包的 Node.js 文字检查与统计脚本（`scripts/check-ai-slop.mjs`），按行标出超长句、不换气的长分句、双破折号、长中文括号、网络官腔词、生硬翻译词、扎堆连接词和行尾拆开的温度写法，也支持根据用户放进 `my-corpus/`（自带 `.gitignore` 防误传）的公开论文自动算出你们方向的参考文风。
-  - 已同步接入 DSH 能力路标（自动识别本机插件目录）、DSH 大白话活说明书和反重力技能说明，同门在 DSH 装好外骨骼后直接在对话框里说“用外骨骼自带的科研去 AI 味教具帮我改稿”即可开箱使用，不用单独发文件。
+- **跨界衍生教具示例：科研论文与答辩讲稿去 AI 味（`shells/ACADEMIC_WRITING_KIT.md` + `shells/examples/workflows/academic-polishing-loop.json` + `shells/examples/academic-writing-kit/` + `loader/index.js` + `parts/client-bridge/plain-guide.ts`）**：
+  - 与原有音场调校模板并列作为衍生教具，示范如何把原本为工程开发打造的外骨骼底座，按自己的专业需求自由定制成带自动备份、文字检查和换眼光复查的专属工具。
+  - 教具内含四份大白话指南（中文论文报告、答辩 PPT 与讲稿、用本方向公开论文算出自己的写字习惯、以及本教具初版到终版的真实洗稿对照案例），不绑定具体课题、强调不自造词和说人话，避免不同研究方向之间串味。
+  - 附带无需额外装包的 Node.js 文字检查与统计脚本（`scripts/check-ai-slop.mjs`），并已接入 DSH 启动能力路标与内置大白话活说明书末尾的自定义教具说明；有需要的同学装好外骨骼后在对话框直接说一声即可试用，也可以照着同样方式定制自己的工作流。
 
 ---
 

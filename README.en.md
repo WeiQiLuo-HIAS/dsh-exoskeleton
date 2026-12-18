@@ -21,11 +21,6 @@ Using AGENTS.md and shells/WORKFLOW_KIT.md in https://github.com/WeiQiLuo-HIAS/d
 Open my local Exoskeleton phone pairing page, generate an all-in-one pairing link, and walk me through pasting it into ShellMind on my phone.
 ```
 
-**4. De-AI-ify academic papers, midterm reports, or defense slides/scripts (topic-agnostic kit with local checker, rollback & blind review):**
-```text
-Read AGENTS.md and shells/ACADEMIC_WRITING_KIT.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, run the included check-ai-slop script on my draft to locate sentence/clause bloat, translationese, connector spikes and formatting issues, polish it by genre, run a second blind-review pass with old context shielded, auto-backup every round, and ask for my approval.
-```
-
 ![Exoskeleton UI Preview](docs/assets/preview.png)
 
 ---
@@ -39,7 +34,9 @@ Read AGENTS.md and shells/ACADEMIC_WRITING_KIT.md in https://github.com/WeiQiLuo
    Your personal habits, writing style, room acoustic measurements, and project context live as transparent plain-text Markdown files on your own computer. Switch freely between Gemini, DeepSeek, Antigravity, Claude, or Cursor without re-explaining your background. Local search runs in milliseconds with zero extra embedding-model downloads or GPU requirements. Mark outdated notes as stale in one click, and back up or migrate everything via your own sync folder or private Git repository.
 
 3. **Turn repetitive trial-and-error into repeatable, rollback-safe loops**  
-   For tasks that follow a *"try → check → adjust"* cycle—such as room acoustic calibration, multi-round academic polishing, or experimental parameter tuning—the built-in iterative workflow engine backs up target files before every round, sends clear before/after summaries to your desktop or phone for sign-off, lets you roll back to any previous round cleanly, and stores only the final approved parameters in long-term memory so failed drafts never clutter future chats. Two ready-to-share public templates are included: the [Room Acoustic Tuning Loop Template](shells/examples/workflows/acoustic-tuning-loop.json) and the topic-agnostic [Academic De-AI Writing & Defense Kit](shells/ACADEMIC_WRITING_KIT.md) (with a zero-dependency Node.js checker and isolated personal corpus slot—usable both inside Exoskeleton and standalone).
+   For tasks that follow a *"try → check → adjust"* cycle—such as room acoustic calibration, multi-round editing, or experimental parameter tuning—the built-in iterative workflow engine backs up target files before every round, sends clear before/after summaries to your desktop or phone for sign-off, lets you roll back to any previous round cleanly, and stores only the final approved parameters in long-term memory so failed drafts never clutter future chats.
+
+   > **Two cross-domain example kits showing how freely Exoskeleton can be customized**: Although Exoskeleton was originally built for software engineering and daily collaboration, its open base lets anyone adapt it to their own field. Two ready-to-use teaching examples ship with the repo—a [Room Acoustic Tuning Loop](shells/examples/workflows/acoustic-tuning-loop.json) and a topic-agnostic [Academic De-AI Writing Kit](shells/ACADEMIC_WRITING_KIT.md) (usable directly inside Exoskeleton or standalone)—so you can try them out or follow the same pattern to build a workflow tailored to your own domain.
 
 4. **Stay fast in long sessions, stop instantly, and undo safely**  
    Oversized logs and command outputs are automatically offloaded to disk instead of bloating your chat window, and every cross-app reply shows which memory entries it referenced so you can inspect or archive stale notes on the spot. Toggle **Shield Old Context** (`blindReview`) whenever you want an AI to audit a problem objectively without old drafts biasing it, use **Organize Recent Notes** for read-only distillation, hit the top-bar **Emergency Stop** to freeze automated actions within a second, or click **Undo Changes** to restore files without knowing Git commands.
@@ -78,8 +75,7 @@ Read AGENTS.md and shells/ACADEMIC_WRITING_KIT.md in https://github.com/WeiQiLuo
 *Everyday users can stop here. The links and collapsible guide below are written for AI assistants, CLI users, and extension authors.*
 
 - **One-Page AI Assistant Entry**: [`AGENTS.md`](AGENTS.md)
-- **Iterative Workflow Guide & Public Templates**: [`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json) · [`shells/examples/workflows/academic-polishing-loop.json`](shells/examples/workflows/academic-polishing-loop.json)
-- **Topic-Agnostic Academic De-AI Writing & Defense Kit**: [`shells/ACADEMIC_WRITING_KIT.md`](shells/ACADEMIC_WRITING_KIT.md) · [`shells/examples/academic-writing-kit/`](shells/examples/academic-writing-kit/README.md)
+- **Iterative Workflow Guide & Cross-Domain Example Kits**: [`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json) · [`shells/ACADEMIC_WRITING_KIT.md`](shells/ACADEMIC_WRITING_KIT.md) · [`shells/examples/academic-writing-kit/`](shells/examples/academic-writing-kit/README.md)
 - **New AI Host Adapter Guide (L1 / L2 / L3)**: [`shells/ADAPTER_KIT.md`](shells/ADAPTER_KIT.md)
 - **Ecosystem Reuse & Local Bridge Template**: [`shells/ECOSYSTEM_REUSE_KIT.md`](shells/ECOSYSTEM_REUSE_KIT.md) · [`shells/examples/borrow-bridge-template.mjs`](shells/examples/borrow-bridge-template.mjs)
 - **One-Page Architecture Map**: [`docs/ARCHITECTURE_MAP.md`](docs/ARCHITECTURE_MAP.md)
