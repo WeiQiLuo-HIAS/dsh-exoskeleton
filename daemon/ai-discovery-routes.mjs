@@ -3,15 +3,18 @@
  * direct-brain configuration & chat (`daemon/ai-discovery-routes.mjs`).
  * Pure Node ESM, zero external dependencies, <= 340 LOC.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { atomicWriteText, buildLocalEndpointInfo, copyDirFiltered, detectAntigravityInstallation, detectDshInstallation, installDshPlugin, readJsonObjSafe, resolveAntigravityTargetDir, uninstallDshPlugin } from "./dsh-installer.mjs";
 
 const DEFAULT_PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_BODY_BYTES = 1024 * 1024;
 const SKIP_COPY_DIRS = new Set(["ui-src", "node_modules", ".shots"]);
-const ALLOWED_CONNECT_IDS = new Set(["antigravity", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
+const ALLOWED_CONNECT_IDS = new Set(["antigravity", "dsh", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
+const LOOPBACK_CB_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
+const isShellDispatchable = (shell) => Boolean(shell && shell.connected !== false && (shell.callable === true || (typeof shell.callbackUrl === "string" && LOOPBACK_CB_RE.test(shell.callbackUrl.trim()))));
 const PROVIDER_PRESETS = {
   anthropic: { name: "Claude (Anthropic)", baseUrl: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest" },
   gemini: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash" },
@@ -34,8 +37,9 @@ const sendJsonDefault = (res, status, body) => {
   res.end?.(JSON.stringify(body));
 };
 async function readJsonDefault(req) {
-  if (req?.body !== undefined) {
-    const p = typeof req.body === "string" ? (req.body.trim() ? JSON.parse(req.body) : {}) : req.body;
+  const raw = req?.body;
+  if (raw !== undefined) {
+    const p = typeof raw === "string" ? (raw.trim() ? JSON.parse(raw) : {}) : raw;
     if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("请求内容格式不对");
     return p;
   }
@@ -49,28 +53,9 @@ async function readJsonDefault(req) {
   if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("请求内容格式不对");
   return p;
 }
-function readJsonObjSafe(filePath) {
-  if (!existsSync(filePath)) return null;
-  try { const p = JSON.parse(readFileSync(filePath, "utf8")); return p && typeof p === "object" && !Array.isArray(p) ? p : null; } catch { return null; }
-}
-function atomicWriteText(filePath, text) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, text, "utf8");
-  try { renameSync(tmp, filePath); } catch { try { writeFileSync(filePath, text, "utf8"); } finally { try { rmSync(tmp, { force: true }); } catch {} } }
-}
 function hasExoMcpEntry(filePath) {
   const servers = readJsonObjSafe(filePath)?.mcpServers;
   return Boolean(servers && typeof servers === "object" && !Array.isArray(servers) && Object.keys(servers).some((k) => k.toLowerCase().includes("exoskeleton")));
-}
-function copyDirFiltered(srcDir, dstDir) {
-  mkdirSync(dstDir, { recursive: true });
-  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-    if (SKIP_COPY_DIRS.has(entry.name)) continue;
-    const from = join(srcDir, entry.name), to = join(dstDir, entry.name);
-    if (entry.isDirectory()) copyDirFiltered(from, to);
-    else if (entry.isFile()) copyFileSync(from, to);
-  }
 }
 export function maskApiKey(rawKey) {
   const k = typeof rawKey === "string" ? rawKey.trim() : "";
@@ -136,12 +121,19 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
   if (!webServer || typeof webServer.register !== "function") throw new TypeError("mountAiDiscoveryRoutes requires WebServer.register()");
   const exoHome = resolve(String(opts.exoHome || join(homedir(), ".exoskeleton")));
   const pkgRoot = resolve(String(opts.pkgRoot || DEFAULT_PKG_ROOT));
+  const runtimeFilePath = resolve(String(opts.runtimeFilePath || join(exoHome, "runtime.json")));
+  const hasCustomHome = Boolean(opts.homeDir);
   const homeDir = resolve(String(opts.homeDir || homedir()));
+  const env = opts.env && typeof opts.env === "object" ? opts.env : (hasCustomHome ? {} : process.env);
   const platform = String(opts.platform || process.platform);
   const appDataDir = opts.appDataDir
     ? resolve(String(opts.appDataDir))
-    : (platform === "darwin" ? join(homeDir, "Library", "Application Support") : (platform === "win32" ? resolve(process.env.APPDATA || join(homeDir, "AppData", "Roaming")) : join(homeDir, ".config")));
+    : (platform === "darwin" ? join(homeDir, "Library", "Application Support") : (platform === "win32" ? resolve((!hasCustomHome && env.APPDATA) || join(homeDir, "AppData", "Roaming")) : join(homeDir, ".config")));
+  const localAppDataDir = opts.localAppDataDir
+    ? resolve(String(opts.localAppDataDir))
+    : (platform === "darwin" ? join(homeDir, "Library", "Application Support") : (platform === "win32" ? resolve((!hasCustomHome && env.LOCALAPPDATA) || join(homeDir, "AppData", "Local")) : join(homeDir, ".local", "share")));
   const execPath = String(opts.execPath || process.execPath);
+  const getOrigin = typeof opts.getOrigin === "function" ? opts.getOrigin : () => (typeof webServer.getOrigin === "function" ? webServer.getOrigin() : "");
   const checkAccess = typeof opts.checkAccess === "function" ? opts.checkAccess : () => ({ ok: true, status: 200, error: "" });
   const readJsonBody = typeof opts.readJsonBody === "function" ? opts.readJsonBody : readJsonDefault;
   const sendJson = typeof opts.sendJson === "function" ? opts.sendJson : sendJsonDefault;
@@ -161,51 +153,69 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     atomicWriteText(backupsIndexPath, `${JSON.stringify(all, null, 2)}\n`);
   };
 
+  function getLiveShellMap() {
+    const map = new Map();
+    for (const s of getConnectedShells() || []) {
+      if (s && s.connected !== false && typeof s.hostId === "string" && s.hostId.trim()) map.set(s.hostId.trim().toLowerCase(), s);
+    }
+    return map;
+  }
+
   function getTargets() {
-    const agyPluginsDir = join(homeDir, ".gemini", "config", "plugins");
-    const agyTargetDir = join(agyPluginsDir, "exoskeleton-shell");
-    const dshDir = join(homeDir, ".dsh"), cursorDir = join(homeDir, ".cursor"), claudeDir = join(appDataDir, "Claude");
+    const backups = readBackupsIndex();
+    const agyInfo = detectAntigravityInstallation({ homeDir, appDataDir, localAppDataDir, savedTargetDir: backups.antigravity?.configPath || "" });
+    const dshInfo = detectDshInstallation({ homeDir, appDataDir, localAppDataDir, env, savedProfileDir: backups.dsh?.profileDir || "" });
+    const cursorDir = join(homeDir, ".cursor"), claudeDir = join(appDataDir, "Claude");
     const claudeCodeJson = join(homeDir, ".claude.json"), claudeCodeDir = join(homeDir, ".claude");
     const geminiSettings = join(homeDir, ".gemini", "settings.json");
-    const liveIds = new Set((getConnectedShells() || []).filter((s) => s?.connected !== false).map((s) => s.hostId));
-    const dshConnected = () => {
-      if (liveIds.has("dsh") || existsSync(join(dshDir, "plugins", "dsh-exoskeleton")) || existsSync(join(dshDir, "plugins", "workbench-v2")) || existsSync(join(dshDir, "workbench-v2", "config.json"))) return true;
-      for (const f of ["config.json", "plugins.json"]) {
-        const p = join(dshDir, f);
-        if (existsSync(p)) { try { if (/dsh-exoskeleton|workbench-v2/i.test(readFileSync(p, "utf8"))) return true; } catch {} }
-      }
-      return false;
-    };
     return [
-      { id: "antigravity", name: "Antigravity", mode: "plugin", configPath: agyTargetDir, canAutoConnect: true, exists: () => existsSync(agyPluginsDir) || existsSync(join(homeDir, ".gemini", "antigravity")), connected: () => liveIds.has("antigravity") || existsSync(join(agyTargetDir, "plugin.json")) },
-      { id: "dsh", name: "DSH", mode: "plugin", configPath: dshDir, canAutoConnect: false, exists: () => existsSync(dshDir), connected: dshConnected },
-      { id: "cursor", name: "Cursor", mode: "mcp", configPath: join(cursorDir, "mcp.json"), canAutoConnect: true, exists: () => existsSync(cursorDir), connected: () => hasExoMcpEntry(join(cursorDir, "mcp.json")) },
-      { id: "claude-desktop", name: "Claude Desktop", mode: "mcp", configPath: join(claudeDir, "claude_desktop_config.json"), canAutoConnect: true, exists: () => existsSync(claudeDir), connected: () => hasExoMcpEntry(join(claudeDir, "claude_desktop_config.json")) },
-      { id: "claude-code", name: "Claude Code", mode: "mcp", configPath: claudeCodeJson, canAutoConnect: true, exists: () => existsSync(claudeCodeJson) || existsSync(claudeCodeDir), connected: () => hasExoMcpEntry(claudeCodeJson) || hasExoMcpEntry(join(claudeCodeDir, "settings.json")) },
-      { id: "gemini-cli", name: "Gemini CLI", mode: "mcp", configPath: geminiSettings, canAutoConnect: true, exists: () => existsSync(geminiSettings), connected: () => hasExoMcpEntry(geminiSettings) },
+      { id: "antigravity", name: "Antigravity", tier: "primary", mode: "plugin", configPath: agyInfo.targetDir, canAutoConnect: agyInfo.canAutoConnect, exists: () => agyInfo.detected, installed: () => agyInfo.installed },
+      { id: "dsh", name: "DeepSeek Harness (DSH)", tier: "primary", mode: "plugin", dshDir: dshInfo.dshDir, configPath: dshInfo.configPath, canAutoConnect: dshInfo.canAutoConnect, exists: () => dshInfo.detected, installed: () => dshInfo.installed },
+      { id: "cursor", name: "Cursor", tier: "community", mode: "mcp", configPath: join(cursorDir, "mcp.json"), canAutoConnect: true, exists: () => existsSync(cursorDir), installed: () => hasExoMcpEntry(join(cursorDir, "mcp.json")) },
+      { id: "claude-desktop", name: "Claude Desktop", tier: "community", mode: "mcp", configPath: join(claudeDir, "claude_desktop_config.json"), canAutoConnect: true, exists: () => existsSync(claudeDir), installed: () => hasExoMcpEntry(join(claudeDir, "claude_desktop_config.json")) },
+      { id: "claude-code", name: "Claude Code", tier: "community", mode: "mcp", configPath: claudeCodeJson, canAutoConnect: true, exists: () => existsSync(claudeCodeJson) || existsSync(claudeCodeDir), installed: () => hasExoMcpEntry(claudeCodeJson) || hasExoMcpEntry(join(claudeCodeDir, "settings.json")) },
+      { id: "gemini-cli", name: "Gemini CLI", tier: "community", mode: "mcp", configPath: geminiSettings, canAutoConnect: true, exists: () => existsSync(geminiSettings), installed: () => hasExoMcpEntry(geminiSettings) },
     ];
   }
 
   function discoverAis() {
-    const detected = getTargets().filter((t) => t.exists()).map((t) => ({
-      id: t.id, name: t.name, connected: Boolean(t.connected()), mode: t.mode, configPath: t.configPath, canAutoConnect: t.canAutoConnect,
-    }));
-    return { ok: true, detected, connectedCount: detected.filter((x) => x.connected).length, detectedCount: detected.length };
+    const liveMap = getLiveShellMap();
+    const detected = getTargets().filter((t) => t.exists()).map((t) => {
+      const installed = Boolean(t.installed()), liveShell = liveMap.get(t.id) || null, live = Boolean(liveShell);
+      return {
+        id: t.id, name: t.name, tier: t.tier, mode: t.mode, configPath: t.configPath,
+        canAutoConnect: Boolean(t.canAutoConnect), installReady: Boolean(t.canAutoConnect),
+        installed, live, dispatchable: isShellDispatchable(liveShell), connected: installed || live, needsRestart: installed && !live,
+      };
+    });
+    const localEndpoint = buildLocalEndpointInfo({ origin: getOrigin(), runtimeFilePath, pkgRoot });
+    return {
+      ok: true, detected, localEndpoint,
+      detectedCount: detected.length, installedCount: detected.filter((x) => x.installed).length,
+      liveCount: detected.filter((x) => x.live).length, dispatchableCount: detected.filter((x) => x.dispatchable).length,
+      connectedCount: detected.filter((x) => x.connected).length,
+    };
   }
 
-  function connectAi(id) {
-    if (!ALLOWED_CONNECT_IDS.has(id)) throw new Error(id === "dsh" ? "DSH 请在应用内插件列表直接启用外骨骼" : `暂不支持自动连接：${id || "(空)"}`);
+  function connectAi(id, extra = {}) {
+    if (!ALLOWED_CONNECT_IDS.has(id)) throw new Error(`暂不支持自动连接：${id || "(空)"}`);
     const target = getTargets().find((t) => t.id === id);
     if (!target) throw new Error(`未找到目标软件：${id}`);
-    const ts = makeTsTag();
+    const customDir = cleanStr(extra?.customDir, 600);
+    const ts = makeTsTag(), live = getLiveShellMap().has(id);
+    if (id === "dsh") {
+      const res = installDshPlugin({ dshDir: target.dshDir || join(homeDir, ".dsh"), customDir, pkgRoot, platform, tsTag: ts, saveBackupRecord, atomicWriteText });
+      return { ok: true, id: "dsh", name: "DeepSeek Harness (DSH)", installed: true, live, connected: true, needsRestart: !live, configPath: res.configPath, backupPath: res.backupPath, message: "外骨骼插件已经帮你装进 DSH 了（原有配置已自动备份）。现在重启一次 DSH 就能自动连上。" };
+    }
     if (id === "antigravity") {
       if (!existsSync(agySourceDir) || !statSync(agySourceDir).isDirectory()) throw new Error("未找到随包附带的 Antigravity 插件目录");
-      const existedBefore = existsSync(join(target.configPath, "plugin.json"));
-      const backupPath = join(dirname(target.configPath), `exoskeleton-shell.exo-backup-${ts}.json`);
-      atomicWriteText(backupPath, existedBefore ? readFileSync(join(target.configPath, "plugin.json"), "utf8") : `${JSON.stringify({ existedBefore: false }, null, 2)}\n`);
-      saveBackupRecord(id, { id, configPath: target.configPath, backupPath, existedBefore });
-      copyDirFiltered(agySourceDir, target.configPath);
-      return { ok: true, id, name: target.name, connected: true, configPath: target.configPath, backupPath, message: `已连上 ${target.name}，原有配置已自动留存备份。` };
+      const targetDir = resolveAntigravityTargetDir(customDir, target.configPath);
+      const existedBefore = existsSync(join(targetDir, "plugin.json"));
+      const backupPath = join(dirname(targetDir), `exoskeleton-shell.exo-backup-${ts}.json`);
+      atomicWriteText(backupPath, existedBefore ? readFileSync(join(targetDir, "plugin.json"), "utf8") : `${JSON.stringify({ existedBefore: false }, null, 2)}\n`);
+      saveBackupRecord(id, { id, configPath: targetDir, backupPath, existedBefore });
+      copyDirFiltered(agySourceDir, targetDir, SKIP_COPY_DIRS);
+      return { ok: true, id, name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: targetDir, backupPath, message: `已将外骨骼插件装入 ${target.name}（原有配置已自动留存备份），重启或刷新插件后即可连上。` };
     }
     const cfgPath = target.configPath, existedBefore = existsSync(cfgPath);
     let existingObj = {}, rawOrig = "{}\n";
@@ -223,18 +233,23 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const prevServers = existingObj.mcpServers && typeof existingObj.mcpServers === "object" && !Array.isArray(existingObj.mcpServers) ? { ...existingObj.mcpServers } : {};
     prevServers.exoskeleton = { command: execPath, args: [bridgeScriptPath] };
     atomicWriteText(cfgPath, `${JSON.stringify({ ...existingObj, mcpServers: prevServers }, null, 2)}\n`);
-    return { ok: true, id, name: target.name, connected: true, configPath: cfgPath, backupPath, message: `已连上 ${target.name}，原有配置已自动留存备份。` };
+    return { ok: true, id, name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: cfgPath, backupPath, message: `已连上 ${target.name}，原有配置已自动留存备份。` };
   }
 
   function disconnectAi(id) {
     if (!ALLOWED_CONNECT_IDS.has(id)) throw new Error(`不支持断开该项：${id || "(空)"}`);
-    const target = getTargets().find((t) => t.id === id), rec = readBackupsIndex()[id] || null;
+    const target = getTargets().find((t) => t.id === id), rec = readBackupsIndex()[id] || null, live = getLiveShellMap().has(id);
+    if (id === "dsh") {
+      const res = uninstallDshPlugin({ dshDir: target.dshDir || join(homeDir, ".dsh"), rec, atomicWriteText });
+      return { ok: true, id: "dsh", name: "DeepSeek Harness (DSH)", installed: false, live, connected: live, needsRestart: false, restoredFromBackup: res.restoredFromBackup, message: "已安全卸载 DSH 中的外骨骼插件，原有依赖与配置未受影响。" };
+    }
     if (id === "antigravity") {
-      if (existsSync(target.configPath)) rmSync(target.configPath, { recursive: true, force: true });
-      return { ok: true, id, name: target.name, connected: false, restoredFromBackup: Boolean(rec), message: `已安全断开 ${target.name}，未影响其他插件。` };
+      const rmTarget = rec?.configPath && existsSync(rec.configPath) ? rec.configPath : target.configPath;
+      if (existsSync(rmTarget)) rmSync(rmTarget, { recursive: true, force: true });
+      return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: Boolean(rec), message: `已安全断开 ${target.name}，未影响其他插件。` };
     }
     const cfgPath = target.configPath;
-    if (!existsSync(cfgPath)) return { ok: true, id, name: target.name, connected: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
+    if (!existsSync(cfgPath)) return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
     const curObj = readJsonObjSafe(cfgPath);
     if (!curObj) throw new Error(`${target.name} 配置文件格式异常，未自动改动`);
     const nextObj = { ...curObj };
@@ -253,7 +268,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       if (origObj && JSON.stringify(nextObj) === JSON.stringify(origObj)) { atomicWriteText(cfgPath, origRaw); restoredFromBackup = true; }
       else atomicWriteText(cfgPath, `${JSON.stringify(nextObj, null, 2)}\n`);
     } else atomicWriteText(cfgPath, `${JSON.stringify(nextObj, null, 2)}\n`);
-    return { ok: true, id, name: target.name, connected: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
+    return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
   }
 
   const readBrainState = () => {
@@ -295,7 +310,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
 
   const disposers = [
     reg("/api/exoskeleton/desktop/discover-ais", ["GET"], (_req, res) => sendJson(res, 200, discoverAis())),
-    reg("/api/exoskeleton/desktop/connect-ai", ["POST"], async (req, res) => sendJson(res, 200, connectAi(cleanStr((await readJsonBody(req)).id, 40).toLowerCase()))),
+    reg("/api/exoskeleton/desktop/connect-ai", ["POST"], async (req, res) => { const b = await readJsonBody(req); sendJson(res, 200, connectAi(cleanStr(b.id, 40).toLowerCase(), { customDir: b.customDir })); }),
     reg("/api/exoskeleton/desktop/disconnect-ai", ["POST"], async (req, res) => sendJson(res, 200, disconnectAi(cleanStr((await readJsonBody(req)).id, 40).toLowerCase()))),
     reg("/api/exoskeleton/desktop/direct-brain", ["GET", "POST"], async (req, res, method) => {
       if (method === "GET") { sendJson(res, 200, { ok: true, ...readBrainState() }); return; }

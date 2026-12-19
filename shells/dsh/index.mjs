@@ -23,8 +23,9 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(HERE, "..", "..");
 
-const DEFAULT_HEALTH_TIMEOUT_MS = 350;
-const DEFAULT_REQUEST_TIMEOUT_MS = 800;
+const DEFAULT_HEALTH_TIMEOUT_MS = 1200;
+const DEFAULT_REQUEST_TIMEOUT_MS = 1200;
+const DEFAULT_RECONNECT_INTERVAL_MS = 8000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 export const DSH_HOST_ID = "dsh";
@@ -242,6 +243,15 @@ export function createDshShellBridge(options = {}) {
     typeof options.startTimeoutMs === "number" && options.startTimeoutMs > 0
       ? options.startTimeoutMs
       : undefined;
+  const isVitest = Boolean(env?.VITEST || process.env.VITEST);
+  const enableReconnect =
+    typeof options.enableReconnect === "boolean"
+      ? options.enableReconnect
+      : !isVitest;
+  const reconnectIntervalMs =
+    typeof options.reconnectIntervalMs === "number" && Number.isFinite(options.reconnectIntervalMs) && options.reconnectIntervalMs >= 50
+      ? Math.floor(options.reconnectIntervalMs)
+      : DEFAULT_RECONNECT_INTERVAL_MS;
 
   let workspaceDir = cleanString(options.workspaceDir) || "";
   let callbackUrl = cleanString(options.callbackUrl) || "";
@@ -254,6 +264,36 @@ export function createDshShellBridge(options = {}) {
   let lastError = null;
   let inFlightRegister = null;
   let inFlightUnregister = null;
+  let reconnectTimer = null;
+
+  function stopReconnectTimer() {
+    if (reconnectTimer) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function ensureReconnectTimer() {
+    if (!enableReconnect || disposed || reconnectTimer) return;
+    reconnectTimer = setInterval(() => {
+      if (disposed || inFlightRegister || inFlightUnregister) return;
+      let info = null;
+      try {
+        info = readRuntimeInfo(discoveryOptions());
+      } catch {
+        info = null;
+      }
+      if (!info?.origin) return;
+      const originChanged = Boolean(daemonInfo?.origin && daemonInfo.origin !== info.origin);
+      const pidChanged = Boolean(
+        daemonInfo?.pid && typeof info.pid === "number" && info.pid > 0 && daemonInfo.pid !== info.pid,
+      );
+      if (!connected || !daemonInfo?.origin || originChanged || pidChanged) {
+        void register().catch(() => {});
+      }
+    }, reconnectIntervalMs);
+    reconnectTimer.unref?.();
+  }
 
   function resolveCurrentWorkspace() {
     if (typeof options.getWorkspaceDir === "function") {
@@ -424,6 +464,7 @@ export function createDshShellBridge(options = {}) {
     if (disposed) {
       return { ok: false, connected: false, degraded: true, reason: "disposed" };
     }
+    ensureReconnectTimer();
     if (inFlightRegister) return inFlightRegister;
 
     inFlightRegister = (async () => {
@@ -476,9 +517,13 @@ export function createDshShellBridge(options = {}) {
       return { ok: false, connected: false, degraded: true, reason: "disposed" };
     }
     if (!connected || !daemonInfo?.apiBase) {
-      return { ok: false, connected: false, degraded: true, reason: "not-connected" };
+      return register();
     }
-    return postRegisterTo(daemonInfo);
+    const res = await postRegisterTo(daemonInfo);
+    if (!res.ok && !disposed) {
+      return register();
+    }
+    return res;
   }
 
   function updateWorkspace(nextWorkspaceDir) {
@@ -537,6 +582,7 @@ export function createDshShellBridge(options = {}) {
 
   async function dispose() {
     disposed = true;
+    stopReconnectTimer();
     // If registration is still running, let it finish (it checks `disposed` and cleans up)
     // and then ensure any established registration is unregistered cleanly.
     if (inFlightRegister) {

@@ -1356,6 +1356,8 @@ export async function startExoskeletonDaemon(options = {}) {
   const aiDiscovery = mountAiDiscoveryRoutes(webServer, {
     exoHome,
     pkgRoot: PKG_ROOT,
+    runtimeFilePath,
+    getOrigin: () => webServer.getOrigin(),
     ...(options.aiDiscoveryOpts && typeof options.aiDiscoveryOpts === "object" ? options.aiDiscoveryOpts : {}),
     ...(typeof options.fetchFn === "function" ? { fetchFn: options.fetchFn } : {}),
     checkAccess: checkLocalDaemonAccess,

@@ -30,23 +30,34 @@ const CORE_STAGE_ENTRIES = [
   "dist",
   "loader",
   "shells",
+  "examples",
   "bin",
   "assets",
   "locale",
   "client",
   "scripts/mcp-bridge.mjs",
   "docs/demo/vendor",
+  "cordis.patch.yml",
+  "AGENTS.md",
   "package.json",
   "parts-manifest.json",
   "LICENSE",
 ];
 
 export const REQUIRED_STAGED_CORE_FILES = Object.freeze([
+  "cordis.patch.yml",
+  "AGENTS.md",
+  "loader/index.js",
+  "dist/kernel.mjs",
   "daemon/server.mjs",
   "daemon/single-instance-gate.mjs",
   "daemon/ai-discovery-routes.mjs",
+  "daemon/dsh-installer.mjs",
   "daemon/builtin-kits-routes.mjs",
   "daemon/peek-ui.mjs",
+  "shells/ADAPTER_KIT.md",
+  "shells/ECOSYSTEM_REUSE_KIT.md",
+  "shells/dsh/index.mjs",
   "shells/ACADEMIC_WRITING_KIT.md",
   "shells/WORKFLOW_KIT.md",
   "shells/examples/academic-writing-kit/scripts/check-ai-slop.mjs",
@@ -57,6 +68,7 @@ export const REQUIRED_STAGED_CORE_FILES = Object.freeze([
   "shells/examples/workflows/academic-polishing-loop.json",
   "shells/examples/workflows/acoustic-tuning-loop.json",
   "shells/antigravity/ui/app.html",
+  "examples/parts/mobile-companion.mjs",
 ]);
 
 const EXCLUDED_DIR_NAMES = new Set([

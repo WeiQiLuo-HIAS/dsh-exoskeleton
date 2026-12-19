@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createExocortex } from "../cortex/store.mjs";
 import { detectDirectProvider, maskApiKey, mountAiDiscoveryRoutes } from "./ai-discovery-routes.mjs";
@@ -91,11 +92,47 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
     const { origin } = await startTestHttpServer(webServer);
 
     try {
-      // 1. Empty isolated machine detects zero apps
+      // 1. Empty isolated machine detects zero apps, still exposes zero-network localEndpoint
       const emptyRes = await fetch(`${origin}/api/exoskeleton/desktop/discover-ais`);
       expect(emptyRes.status).toBe(200);
-      const emptyBody = (await emptyRes.json()) as { ok: boolean; detected: unknown[]; detectedCount: number; connectedCount: number };
-      expect(emptyBody).toEqual({ ok: true, detected: [], detectedCount: 0, connectedCount: 0 });
+      const emptyBody = (await emptyRes.json()) as {
+        ok: boolean;
+        detected: unknown[];
+        detectedCount: number;
+        installedCount: number;
+        liveCount: number;
+        dispatchableCount: number;
+        connectedCount: number;
+        localEndpoint: {
+          origin: string;
+          runtimeFilePath: string;
+          adapterSpecUrl: string;
+          mcpHttpUrl: string;
+          pkgRoot: string;
+          agentsGuidePath: string;
+          adapterKitPath: string;
+          academicKitPath: string;
+          universalAgentPrompt: string;
+        };
+      };
+      expect(emptyBody.ok).toBe(true);
+      expect(emptyBody.detected).toEqual([]);
+      expect(emptyBody.detectedCount).toBe(0);
+      expect(emptyBody.installedCount).toBe(0);
+      expect(emptyBody.liveCount).toBe(0);
+      expect(emptyBody.dispatchableCount).toBe(0);
+      expect(emptyBody.connectedCount).toBe(0);
+      expect(emptyBody.localEndpoint.origin).toBe(origin);
+      expect(emptyBody.localEndpoint.adapterSpecUrl).toBe(`${origin}/api/workbench-v2/adapter-spec`);
+      expect(emptyBody.localEndpoint.mcpHttpUrl).toBe(`${origin}/api/exoskeleton/mcp`);
+      expect(emptyBody.localEndpoint.agentsGuidePath).toMatch(/AGENTS\.md$/);
+      expect(emptyBody.localEndpoint.adapterKitPath).toMatch(/shells[\\/]ADAPTER_KIT\.md$/);
+      expect(emptyBody.localEndpoint.academicKitPath).toMatch(/shells[\\/]ACADEMIC_WRITING_KIT\.md$/);
+      expect(emptyBody.localEndpoint.universalAgentPrompt).toContain(origin);
+      expect(emptyBody.localEndpoint.universalAgentPrompt).toContain(emptyBody.localEndpoint.agentsGuidePath);
+      expect(emptyBody.localEndpoint.universalAgentPrompt).toContain(emptyBody.localEndpoint.adapterKitPath);
+      expect(emptyBody.localEndpoint.universalAgentPrompt).toContain(emptyBody.localEndpoint.academicKitPath);
+      expect(emptyBody.localEndpoint.universalAgentPrompt.toLowerCase()).not.toContain("github.com");
 
       // 2. Populate Cursor, Claude Desktop, Gemini CLI, Antigravity, DSH (omit Claude Code)
       const secretValue = "sk-super-secret-user-key-99999";
@@ -135,6 +172,8 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
       expect(byId.cursor.connected).toBe(false);
       expect(byId.cursor.canAutoConnect).toBe(true);
       expect(byId.dsh.canAutoConnect).toBe(false);
+      expect((byId.dsh as unknown as { installed: boolean; live: boolean }).installed).toBe(false);
+      expect((byId.dsh as unknown as { installed: boolean; live: boolean }).live).toBe(false);
     } finally {
       api.dispose();
     }
@@ -417,21 +456,39 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
     expect(cornerHtml).toContain("dismissCornerDecision");
     expect(cornerHtml).toContain("pendingApprovals");
 
-    // Verify standalone cockpit includes desktop shell & plain-language onboarding
+    // Verify standalone cockpit includes desktop shell & honest 4-state plain-language onboarding
     const mainHtml = renderStandaloneHtml({ version: "0.7.0", apiPrefix: "/api/workbench-v2", port: 49152 });
+    expect(mainHtml.match(EMOJI_RE)).toBeNull();
+    expect(mainHtml).not.toMatch(/<(script|link)[^>]+https?:\/\//i);
+    const mainScripts = [...mainHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    expect(mainScripts.length).toBeGreaterThanOrEqual(2);
+    for (const code of mainScripts) {
+      expect(() => new Function(code)).not.toThrow();
+    }
     expect(mainHtml).toContain("is-desktop-app");
     expect(mainHtml).toContain('id="desktopWinControls"');
+    expect(mainHtml).toContain('id="hostStatusDot"');
+    expect(mainHtml).toContain('id="hostStatusText"');
     expect(mainHtml).toContain("/api/exoskeleton/desktop/discover-ais");
     expect(mainHtml).toContain("/api/exoskeleton/desktop/connect-ai");
     expect(mainHtml).toContain("/api/exoskeleton/desktop/direct-brain");
-    expect(mainHtml).toContain("好，直接连上");
+    expect(mainHtml).toContain("正在检查电脑里已经安装的 AI 软件");
+    expect(mainHtml).toContain("找到你电脑里的 ");
+    expect(mainHtml).toContain("一键装进 ");
+    expect(mainHtml).toContain("重启一次就会自动连上");
+    expect(mainHtml).toContain("我重启好了，重新检查");
+    expect(mainHtml).toContain("不知道怎么连，或用的是其他 AI 软件？把这句话直接发给你的 AI");
+    expect(mainHtml).toContain("一键复制发给我的 AI");
+    expect(mainHtml).toContain("给 AI 看的本机接入口明细");
+    expect(mainHtml).toContain("没搜到 DSH / 反重力？手动指定目录");
+    expect(mainHtml).toContain("电脑里一台 AI 软件都没装？粘贴接入密码在这里直接聊");
     expect(mainHtml).toContain("粘贴接入密码（API Key）");
     expect(mainHtml).toContain("带我 30 秒领一个");
     expect(mainHtml).toContain("先免费逛逛");
-    expect(mainHtml).toContain("每次换 AI 都要重新交代我的习惯");
-    expect(mainHtml).toContain("我有件要反复微调的活，比如调音场");
+    expect(mainHtml).toContain("帮我给一段论文或报告去 AI 味儿");
+    expect(mainHtml).toContain("每次换 AI 都要重新交代我的习惯，先帮我记一条");
+    expect(mainHtml).toContain("我有件要反复微调的活（比如调音场、改长稿）");
     expect(mainHtml).toContain("我想拿手机随时看着电脑干活");
-    expect(mainHtml).toContain("帮我整理眼前乱七八糟的文件或网页");
 
     // Live isolated daemon route mounting + loopback security check
     const tmpRoot = makeTempDir("exo-daemon-desktop-");
@@ -489,7 +546,7 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
       expect(() => new Function(code)).not.toThrow();
     }
     expect(uiHtml).toContain("离线教具（含论文去 AI 味教程）");
-    expect(uiHtml).toContain("免联网看内置教具（含论文去 AI 味教程）");
+    expect(uiHtml).toContain("免联网打开内置教具（论文去 AI 味儿 5 篇教程 + 本地测稿）");
     expect(uiHtml).toContain('id="kitsModal"');
     expect(uiHtml).toContain("把这份教具发给 AI");
     expect(uiHtml).toContain("导入循环流程");
@@ -587,4 +644,381 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
     expect(savedDef.id).toBe("academic-polishing-loop");
     expect(Array.isArray(savedDef.steps) && savedDef.steps.length).toBeGreaterThan(0);
   }, 20_000);
+
+  it("performs end-to-end offline DSH install, rejects fake green light, loads installed DSH shell with auto-reconnect & live dispatch, and uninstalls cleanly", async () => {
+    const tmpRoot = makeTempDir("exo-dsh-e2e-");
+    const daemonHome = join(tmpRoot, "exo-home");
+    const daemonWs = join(tmpRoot, "ws");
+    const fakeUserHome = join(tmpRoot, "user-home");
+    const fakeDshDir = join(fakeUserHome, ".dsh");
+    const fakeProfileDir = join(fakeDshDir, "profiles", "desktop");
+    const fakeProfileNm = join(fakeProfileDir, "node_modules");
+    mkdirSync(daemonHome, { recursive: true });
+    mkdirSync(daemonWs, { recursive: true });
+    mkdirSync(fakeProfileNm, { recursive: true });
+
+    // Seed leftover workbench-v2 files that previously caused a false-positive green light
+    mkdirSync(join(fakeDshDir, "workbench-v2"), { recursive: true });
+    writeFileSync(join(fakeDshDir, "workbench-v2", "config.json"), JSON.stringify({ workspaceDir: daemonWs }), "utf8");
+    writeFileSync(join(fakeDshDir, "config.json"), JSON.stringify({ legacyNote: "workbench-v2" }), "utf8");
+
+    // Seed realistic DSH desktop profile package.json with existing user deps & bundles
+    const originalDshPkg = {
+      name: "dsh-profile-desktop",
+      private: true,
+      dependencies: {
+        "@deepseek-ai/dsh-core": "^1.0.0",
+        "user-custom-plugin": "^2.3.4",
+      },
+      dsh: {
+        profile: {
+          name: "desktop",
+          bundles: ["@deepseek-ai/dsh-core", "user-custom-plugin"],
+        },
+      },
+    };
+    const originalDshPkgRaw = `${JSON.stringify(originalDshPkg, null, 2)}\n`;
+    const dshPkgPath = join(fakeProfileDir, "package.json");
+    writeFileSync(dshPkgPath, originalDshPkgRaw, "utf8");
+
+    const runtimeFilePath = join(daemonHome, "runtime.json");
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: daemonHome,
+      workspaceDir: daemonWs,
+      runtimeFilePath,
+      legacyEndpointPath: null,
+      registerSignalHandlers: false,
+      aiDiscoveryOpts: { homeDir: fakeUserHome, appDataDir: join(tmpRoot, "appdata") },
+    });
+    liveDaemons.push(daemon);
+
+    // 1. discover-ais detects DSH, strictly installed: false, live: false, canAutoConnect: true (no fake green!)
+    const discBeforeRes = await fetch(`${daemon.origin}/api/exoskeleton/desktop/discover-ais`);
+    expect(discBeforeRes.status).toBe(200);
+    const discBefore = (await discBeforeRes.json()) as {
+      ok: boolean;
+      detectedCount: number;
+      installedCount: number;
+      liveCount: number;
+      dispatchableCount: number;
+      detected: Array<{
+        id: string;
+        name: string;
+        installed: boolean;
+        live: boolean;
+        dispatchable: boolean;
+        needsRestart: boolean;
+        canAutoConnect: boolean;
+        installReady: boolean;
+      }>;
+    };
+    expect(discBefore.ok).toBe(true);
+    expect(discBefore.detectedCount).toBe(1);
+    expect(discBefore.installedCount).toBe(0);
+    expect(discBefore.liveCount).toBe(0);
+    expect(discBefore.dispatchableCount).toBe(0);
+    const dshBefore = discBefore.detected.find((x) => x.id === "dsh");
+    expect(dshBefore).toBeDefined();
+    expect(dshBefore?.installed).toBe(false);
+    expect(dshBefore?.live).toBe(false);
+    expect(dshBefore?.dispatchable).toBe(false);
+    expect(dshBefore?.needsRestart).toBe(false);
+    expect(dshBefore?.canAutoConnect).toBe(true);
+    expect(dshBefore?.installReady).toBe(true);
+
+    // 2. One-click offline install into DSH
+    const connRes = await fetch(`${daemon.origin}/api/exoskeleton/desktop/connect-ai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "dsh" }),
+    });
+    expect(connRes.status).toBe(200);
+    const connBody = (await connRes.json()) as {
+      ok: boolean;
+      id: string;
+      name: string;
+      installed: boolean;
+      live: boolean;
+      needsRestart: boolean;
+      backupPath: string;
+      message: string;
+    };
+    expect(connBody.ok).toBe(true);
+    expect(connBody.id).toBe("dsh");
+    expect(connBody.installed).toBe(true);
+    expect(connBody.live).toBe(false);
+    expect(connBody.needsRestart).toBe(true);
+    expect(connBody.backupPath).toMatch(/package\.json\.exo-backup-.*\.json$/);
+    expect(existsSync(connBody.backupPath)).toBe(true);
+    expect(readFileSync(connBody.backupPath, "utf8")).toBe(originalDshPkgRaw);
+
+    const installedModDir = join(fakeProfileNm, "dsh-exoskeleton");
+    expect(existsSync(join(installedModDir, "package.json"))).toBe(true);
+    expect(existsSync(join(installedModDir, "loader", "index.js"))).toBe(true);
+    expect(existsSync(join(installedModDir, "dist", "kernel.mjs"))).toBe(true);
+    expect(existsSync(join(installedModDir, "cordis.patch.yml"))).toBe(true);
+
+    const updatedPkg = JSON.parse(readFileSync(dshPkgPath, "utf8")) as {
+      dependencies: Record<string, string>;
+      dsh: { profile: { name: string; bundles: string[] } };
+    };
+    expect(updatedPkg.dependencies["@deepseek-ai/dsh-core"]).toBe("^1.0.0");
+    expect(updatedPkg.dependencies["user-custom-plugin"]).toBe("^2.3.4");
+    expect(updatedPkg.dependencies["dsh-exoskeleton"]).toMatch(/^link:/);
+    expect(updatedPkg.dsh.profile.bundles).toEqual([
+      "@deepseek-ai/dsh-core",
+      "user-custom-plugin",
+      "dsh-exoskeleton",
+    ]);
+
+    const discAfterInstall = (await (await fetch(`${daemon.origin}/api/exoskeleton/desktop/discover-ais`)).json()) as {
+      installedCount: number;
+      liveCount: number;
+      dispatchableCount: number;
+      detected: Array<{ id: string; installed: boolean; live: boolean; dispatchable: boolean; needsRestart: boolean }>;
+    };
+    expect(discAfterInstall.installedCount).toBe(1);
+    expect(discAfterInstall.liveCount).toBe(0);
+    expect(discAfterInstall.dispatchableCount).toBe(0);
+    const dshInstalled = discAfterInstall.detected.find((x) => x.id === "dsh");
+    expect(dshInstalled?.installed).toBe(true);
+    expect(dshInstalled?.live).toBe(false);
+    expect(dshInstalled?.needsRestart).toBe(true);
+
+    // 3. Load the actually installed DSH shell from node_modules/dsh-exoskeleton/shells/dsh/index.mjs
+    const installedShellUrl = pathToFileURL(join(installedModDir, "shells", "dsh", "index.mjs")).href;
+    const dshShellMod = (await import(installedShellUrl)) as {
+      createDshShellBridge: (opts: Record<string, unknown>) => {
+        start: () => Promise<{ ok: boolean; connected: boolean }>;
+        sync: (patch?: Record<string, unknown>) => Promise<{ ok: boolean; connected: boolean }>;
+        dispose: () => Promise<unknown>;
+        getState: () => { connected: boolean; daemon: { origin?: string } | null };
+      };
+    };
+
+    // Start local loopback mock DSH command receiver
+    const receivedCommands: Array<{ text: string; channel: string }> = [];
+    const mockDshServer = http.createServer((req, res) => {
+      if (req.url === "/api/workbench-v2/remote/command" && req.method === "POST") {
+        let raw = "";
+        req.setEncoding("utf8");
+        req.on("data", (chunk) => { raw += chunk; });
+        req.on("end", () => {
+          const parsed = raw ? (JSON.parse(raw) as { text?: string; channel?: string }) : {};
+          receivedCommands.push({ text: String(parsed.text || ""), channel: String(parsed.channel || "") });
+          res.statusCode = 200;
+          res.setHeader("content-type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ ok: true, reply: `DSH 真实回复：已收到「${parsed.text || ""}」` }));
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    liveServers.push(mockDshServer);
+    await new Promise<void>((resolveListen, rejectListen) => {
+      mockDshServer.once("error", rejectListen);
+      mockDshServer.listen(0, "127.0.0.1", () => resolveListen());
+    });
+    const mockAddr = mockDshServer.address();
+    const mockDshPort = typeof mockAddr === "object" && mockAddr ? mockAddr.port : 0;
+    const mockDshApiBase = `http://127.0.0.1:${mockDshPort}/api/workbench-v2`;
+
+    // 3a. Verify DSH started BEFORE core daemon auto-reconnects once daemon boots
+    const lateHome = join(tmpRoot, "late-exo-home");
+    const lateRuntimeFile = join(lateHome, "runtime.json");
+    const lateBridge = dshShellMod.createDshShellBridge({
+      workspaceDir: daemonWs,
+      runtimeFilePath: lateRuntimeFile,
+      callbackUrl: mockDshApiBase,
+      autoStartDaemon: false,
+      enableReconnect: true,
+      reconnectIntervalMs: 80,
+    });
+    try {
+      const earlyStart = await lateBridge.start();
+      expect(earlyStart.connected).toBe(false);
+      const lateDaemon = await startExoskeletonDaemon({
+        host: "127.0.0.1",
+        port: 0,
+        homeDir: lateHome,
+        workspaceDir: daemonWs,
+        runtimeFilePath: lateRuntimeFile,
+        legacyEndpointPath: null,
+        registerSignalHandlers: false,
+      });
+      liveDaemons.push(lateDaemon);
+      let reconnected = false;
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        if (lateBridge.getState().connected && lateBridge.getState().daemon?.origin === lateDaemon.origin) {
+          reconnected = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      expect(reconnected).toBe(true);
+    } finally {
+      await lateBridge.dispose();
+    }
+
+    // 3b. Connect installed DSH shell to primary isolated daemon via sync() fallback & dispatch live command
+    const liveDshBridge = dshShellMod.createDshShellBridge({
+      workspaceDir: daemonWs,
+      runtimeFilePath,
+      autoStartDaemon: false,
+      enableReconnect: false,
+    });
+    try {
+      const syncReg = await liveDshBridge.sync({ callbackUrl: mockDshApiBase });
+      expect(syncReg.ok).toBe(true);
+      expect(syncReg.connected).toBe(true);
+
+      const discLive = (await (await fetch(`${daemon.origin}/api/exoskeleton/desktop/discover-ais`)).json()) as {
+        installedCount: number;
+        liveCount: number;
+        dispatchableCount: number;
+        detected: Array<{ id: string; installed: boolean; live: boolean; dispatchable: boolean; needsRestart: boolean }>;
+      };
+      expect(discLive.installedCount).toBe(1);
+      expect(discLive.liveCount).toBe(1);
+      expect(discLive.dispatchableCount).toBe(1);
+      const dshLive = discLive.detected.find((x) => x.id === "dsh");
+      expect(dshLive?.installed).toBe(true);
+      expect(dshLive?.live).toBe(true);
+      expect(dshLive?.dispatchable).toBe(true);
+      expect(dshLive?.needsRestart).toBe(false);
+
+      const dispRes = await fetch(`${daemon.origin}/api/exoskeleton/cockpit/dispatch`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "帮我检查论文绪论的 AI 味儿" }),
+      });
+      expect(dispRes.status).toBe(200);
+      const dispBody = (await dispRes.json()) as {
+        ok: boolean;
+        forwarded: boolean;
+        hostId: string;
+        reply: string;
+      };
+      expect(dispBody.ok).toBe(true);
+      expect(dispBody.forwarded).toBe(true);
+      expect(dispBody.hostId).toBe("dsh");
+      expect(dispBody.reply).toBe("DSH 真实回复：已收到「帮我检查论文绪论的 AI 味儿」");
+      expect(receivedCommands).toHaveLength(1);
+      expect(receivedCommands[0].text).toBe("帮我检查论文绪论的 AI 味儿");
+    } finally {
+      await liveDshBridge.dispose();
+    }
+
+    // 4. Clean uninstall preserves existing user deps & bundles and restores original package.json
+    const disRes = await fetch(`${daemon.origin}/api/exoskeleton/desktop/disconnect-ai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "dsh" }),
+    });
+    expect(disRes.status).toBe(200);
+    const disBody = (await disRes.json()) as {
+      ok: boolean;
+      id: string;
+      installed: boolean;
+      restoredFromBackup: boolean;
+    };
+    expect(disBody.ok).toBe(true);
+    expect(disBody.id).toBe("dsh");
+    expect(disBody.installed).toBe(false);
+    expect(disBody.restoredFromBackup).toBe(true);
+    expect(existsSync(installedModDir)).toBe(false);
+    expect(readFileSync(dshPkgPath, "utf8")).toBe(originalDshPkgRaw);
+
+    const discAfterUninstall = (await (await fetch(`${daemon.origin}/api/exoskeleton/desktop/discover-ais`)).json()) as {
+      installedCount: number;
+      liveCount: number;
+      localEndpoint: { origin: string; runtimeFilePath: string; universalAgentPrompt: string };
+      detected: Array<{ id: string; installed: boolean; live: boolean; needsRestart: boolean }>;
+    };
+    expect(discAfterUninstall.installedCount).toBe(0);
+    expect(discAfterUninstall.liveCount).toBe(0);
+    expect(discAfterUninstall.localEndpoint.origin).toBe(daemon.origin);
+    expect(discAfterUninstall.localEndpoint.runtimeFilePath).toBe(runtimeFilePath);
+    expect(discAfterUninstall.localEndpoint.universalAgentPrompt).toContain(daemon.origin);
+    expect(discAfterUninstall.localEndpoint.universalAgentPrompt).toContain(runtimeFilePath);
+    const dshAfter = discAfterUninstall.detected.find((x) => x.id === "dsh");
+    expect(dshAfter?.installed).toBe(false);
+    expect(dshAfter?.live).toBe(false);
+    expect(dshAfter?.needsRestart).toBe(false);
+
+    // 5. Verify customDir targeted install for DSH outside default ~/.dsh + expanded directory detection
+    const customDshRoot = join(tmpRoot, "custom-dsh-install");
+    const customProfileDir = join(customDshRoot, "profiles", "desktop");
+    mkdirSync(join(customProfileDir, "node_modules"), { recursive: true });
+    writeFileSync(join(customProfileDir, "package.json"), originalDshPkgRaw, "utf8");
+
+    const customConnRes = await fetch(`${daemon.origin}/api/exoskeleton/desktop/connect-ai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "dsh", customDir: customDshRoot }),
+    });
+    expect(customConnRes.status).toBe(200);
+    const customConnBody = (await customConnRes.json()) as { ok: boolean; installed: boolean; configPath: string };
+    expect(customConnBody.ok).toBe(true);
+    expect(customConnBody.installed).toBe(true);
+    expect(customConnBody.configPath).toBe(join(customProfileDir, "package.json"));
+    expect(existsSync(join(customProfileDir, "node_modules", "dsh-exoskeleton", "loader", "index.js"))).toBe(true);
+
+    // discover-ais recognizes the customDir installation via saved backup record
+    const discCustom = (await (await fetch(`${daemon.origin}/api/exoskeleton/desktop/discover-ais`)).json()) as {
+      installedCount: number;
+      detected: Array<{ id: string; installed: boolean; configPath: string }>;
+    };
+    expect(discCustom.installedCount).toBe(1);
+    expect(discCustom.detected.find((x) => x.id === "dsh")?.configPath).toBe(join(customProfileDir, "package.json"));
+
+    // Cleanly uninstall customDir DSH
+    const customDisRes = await fetch(`${daemon.origin}/api/exoskeleton/desktop/disconnect-ai`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "dsh" }),
+    });
+    expect(customDisRes.status).toBe(200);
+    expect(existsSync(join(customProfileDir, "node_modules", "dsh-exoskeleton"))).toBe(false);
+    expect(readFileSync(join(customProfileDir, "package.json"), "utf8")).toBe(originalDshPkgRaw);
+
+    // 6. Verify expanded read-only directory scan (DSH_HOME + LOCALAPPDATA\Programs\Antigravity)
+    const scanRoot = makeTempDir("exo-scan-expanded-");
+    const scanHome = join(scanRoot, "home");
+    const scanLocalAppData = join(scanRoot, "localappdata");
+    const envDshHome = join(scanRoot, "portable-dsh");
+    mkdirSync(join(envDshHome, "profiles", "work"), { recursive: true });
+    writeFileSync(join(envDshHome, "profiles", "work", "package.json"), originalDshPkgRaw, "utf8");
+    mkdirSync(join(scanLocalAppData, "Programs", "Antigravity"), { recursive: true });
+    mkdirSync(scanHome, { recursive: true });
+
+    const scanWs = createHttpWebServerAdapter();
+    const scanApi = mountAiDiscoveryRoutes(scanWs, {
+      exoHome: join(scanRoot, "exo"),
+      homeDir: scanHome,
+      appDataDir: join(scanRoot, "appdata"),
+      localAppDataDir: scanLocalAppData,
+      env: { DSH_HOME: envDshHome },
+    });
+    try {
+      const scanRes = scanApi.discoverAis() as {
+        detectedCount: number;
+        detected: Array<{ id: string; tier: string; canAutoConnect: boolean; configPath: string }>;
+      };
+      expect(scanRes.detectedCount).toBe(2);
+      const scanDsh = scanRes.detected.find((x) => x.id === "dsh");
+      const scanAgy = scanRes.detected.find((x) => x.id === "antigravity");
+      expect(scanDsh?.tier).toBe("primary");
+      expect(scanDsh?.canAutoConnect).toBe(true);
+      expect(scanDsh?.configPath).toBe(join(envDshHome, "profiles", "work", "package.json"));
+      expect(scanAgy?.tier).toBe("primary");
+      expect(scanAgy?.canAutoConnect).toBe(true);
+    } finally {
+      scanApi.dispose();
+    }
+  }, 25_000);
 });

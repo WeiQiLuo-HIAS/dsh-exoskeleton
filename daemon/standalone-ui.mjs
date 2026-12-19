@@ -158,9 +158,9 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
 
     <!-- Footer: plain-language members online + theme + settings -->
     <div class="sidebar-footer">
-      <button type="button" class="members-btn" id="membersBtn" title="查看接入成员与配对">
-        <span class="status-dot" id="membersDot"></span>
-        <span class="members-text" id="membersText">本地中枢待命</span>
+      <button type="button" class="members-btn" id="membersBtn" title="查看接入状态与连接设置">
+        <span class="status-dot muted" id="hostStatusDot"></span>
+        <span class="members-text" id="hostStatusText">正在检查连接状态…</span>
       </button>
       <button type="button" class="icon-btn" id="sidebarThemeBtn" title="切换亮色 / 暗色主题">
         <svg class="ic ic-sm" id="sidebarThemeIcon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>

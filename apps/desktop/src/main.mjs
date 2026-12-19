@@ -49,12 +49,19 @@ function readDesktopVersion() {
 
 const APP_VERSION = readDesktopVersion();
 const IS_SMOKE_MODE = process.env.EXO_DESKTOP_SMOKE === "1" || process.argv.includes("--smoke");
+const E2E_SCENARIO = typeof process.env.EXO_DESKTOP_E2E_SCENARIO === "string"
+  ? process.env.EXO_DESKTOP_E2E_SCENARIO.trim()
+  : "";
+const IS_E2E_MODE = Boolean(E2E_SCENARIO);
 const CAPTURE_DIR = typeof process.env.EXO_DESKTOP_CAPTURE_DIR === "string"
   ? process.env.EXO_DESKTOP_CAPTURE_DIR.trim()
   : "";
-const IS_CAPTURE_MODE = Boolean(CAPTURE_DIR);
+const IS_CAPTURE_MODE = Boolean(CAPTURE_DIR) && !IS_E2E_MODE;
 const HAS_ISOLATED_ARG = process.argv.includes("--isolated");
-const isolation = resolveDesktopIsolation({ isolated: HAS_ISOLATED_ARG || IS_SMOKE_MODE || IS_CAPTURE_MODE }, process.env);
+const isolation = resolveDesktopIsolation(
+  { isolated: HAS_ISOLATED_ARG || IS_SMOKE_MODE || IS_CAPTURE_MODE || IS_E2E_MODE },
+  process.env,
+);
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "exo:"]);
 const MAIN_WIDTH = 1180;
@@ -305,7 +312,7 @@ function computeCornerBounds() {
 function createMainWindow(opts = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!IS_SMOKE_MODE && !IS_CAPTURE_MODE) {
+    if (!IS_SMOKE_MODE && !IS_CAPTURE_MODE && !IS_E2E_MODE) {
       mainWindow.show();
       mainWindow.focus();
     }
@@ -327,7 +334,7 @@ function createMainWindow(opts = {}) {
     minHeight: MAIN_MIN_HEIGHT,
     frame: false,
     show: false,
-    skipTaskbar: IS_SMOKE_MODE || IS_CAPTURE_MODE,
+    skipTaskbar: IS_SMOKE_MODE || IS_CAPTURE_MODE || IS_E2E_MODE,
     title: "外骨骼",
     icon: getWindowIcon(),
     backgroundColor: bgColor,
@@ -341,13 +348,13 @@ function createMainWindow(opts = {}) {
   });
 
   mainWindow = win;
-  if (!IS_CAPTURE_MODE) {
+  if (!IS_CAPTURE_MODE && !IS_E2E_MODE) {
     applyMicaIfSupported(win);
   }
   attachSafeNavigation(win);
 
   win.once("ready-to-show", () => {
-    if (!win.isDestroyed() && !IS_SMOKE_MODE && !IS_CAPTURE_MODE) {
+    if (!win.isDestroyed() && !IS_SMOKE_MODE && !IS_CAPTURE_MODE && !IS_E2E_MODE) {
       win.show();
       win.focus();
     }
@@ -1405,6 +1412,23 @@ app.whenReady().then(async () => {
 
   if (app.isPackaged && !isolation.isIsolated) {
     applyAutoLaunchSetting(settings.autoLaunch);
+  }
+
+  if (IS_E2E_MODE) {
+    const { runDesktopE2eScenario } = await import("./e2e-runner.mjs");
+    await runDesktopE2eScenario({
+      scenario: E2E_SCENARIO,
+      captureDir: CAPTURE_DIR || join(isolation.exoHome, "e2e-shots"),
+      reportFile: process.env.EXO_E2E_REPORT_FILE?.trim() || "",
+      fakeHome: process.env.EXO_E2E_FAKE_HOME?.trim() || "",
+      app,
+      core,
+      isolation,
+      appVersion: APP_VERSION,
+      createMainWindow,
+      performGracefulShutdown,
+    });
+    return;
   }
 
   if (IS_CAPTURE_MODE) {

@@ -324,6 +324,13 @@ container holding the app. Specify either width or maxWidth, and either height o
     50% { box-shadow: 0 0 0 6px rgba(34, 160, 107, 0); opacity: 1; }
   }
   .status-dot.amber { background: var(--amber); }
+  .status-dot.amber.breathe-amber {
+    animation: exo-dot-breathe-amber 2.2s ease-in-out infinite;
+  }
+  @keyframes exo-dot-breathe-amber {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.34); opacity: 0.92; }
+    50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0); opacity: 1; }
+  }
   .status-dot.red { background: var(--red); }
   .status-dot.muted { background: var(--text-muted); }
 
@@ -3847,6 +3854,255 @@ container holding the app. Specify either width or maxWidth, and either height o
   @media (max-width: 520px) {
     .icebreaker-grid { grid-template-columns: 1fr; }
   }
+  .desktop-kits-card-btn {
+    width: 100%;
+    max-width: 460px;
+    padding: 12px 15px;
+    border-radius: 12px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    white-space: normal;
+  }
+  .desktop-kits-card-btn:hover {
+    background: var(--hover-bg);
+    border-color: var(--text-muted);
+    transform: translateY(-1px);
+  }
+  .desktop-kits-card-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .desktop-kits-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.4;
+  }
+  .desktop-kits-card-sub {
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.45;
+  }
+  .desktop-kits-card-tag {
+    font-size: 11px;
+    color: var(--text-sub);
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .desktop-steps-card {
+    width: 100%;
+    max-width: 480px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--surface);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .desktop-step-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .desktop-step-num {
+    min-width: 46px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--bg);
+    border: 0.5px solid var(--border-strong);
+    color: var(--text-sub);
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .desktop-step-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .desktop-prompt-box {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+  }
+  .desktop-prompt-text {
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.55;
+    word-break: break-word;
+    user-select: all;
+  }
+  .desktop-action-row {
+    width: 100%;
+    max-width: 480px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .desktop-status-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+  .desktop-agent-card {
+    width: 100%;
+    max-width: 520px;
+    padding: 15px 16px;
+    border-radius: 14px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--surface);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .desktop-agent-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .desktop-agent-prompt {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 168px;
+    overflow-y: auto;
+    user-select: all;
+  }
+  .desktop-agent-copy-btn {
+    width: 100%;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-text);
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .desktop-agent-copy-btn:hover:not(:disabled) {
+    background: var(--btn-primary-hover);
+  }
+  .desktop-agent-hint {
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.6;
+  }
+  .desktop-endpoint-details {
+    border-top: 0.5px solid var(--border);
+    padding-top: 8px;
+    font-size: 12px;
+    color: var(--text-sub);
+  }
+  .desktop-endpoint-details summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--text-sub);
+    user-select: none;
+  }
+  .desktop-endpoint-details summary:hover { color: var(--text); }
+  .desktop-endpoint-list {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-sub);
+    word-break: break-all;
+  }
+  .desktop-endpoint-row {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 0.5px solid var(--border);
+  }
+  .desktop-endpoint-row b {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .desktop-inline-panel {
+    width: 100%;
+    max-width: 520px;
+    padding: 13px 15px;
+    border-radius: 12px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--surface);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .desktop-custom-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .desktop-custom-input {
+    flex: 1 1 200px;
+    min-width: 0;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 0.5px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 12.5px;
+  }
+  .desktop-custom-input:focus { border-color: var(--text); }
+  .desktop-sub-links {
+    width: 100%;
+    max-width: 520px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
 
   /* ===== Offline Built-in Kits Entry & Modal (Monochrome Minimal) ===== */
   .deck-divider {
@@ -4277,9 +4533,9 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     <!-- Footer: plain-language members online + theme + settings -->
     <div class="sidebar-footer">
-      <button type="button" class="members-btn" id="membersBtn" title="查看接入成员与配对">
-        <span class="status-dot" id="membersDot"></span>
-        <span class="members-text" id="membersText">本地中枢待命</span>
+      <button type="button" class="members-btn" id="membersBtn" title="查看接入状态与连接设置">
+        <span class="status-dot muted" id="hostStatusDot"></span>
+        <span class="members-text" id="hostStatusText">正在检查连接状态…</span>
       </button>
       <button type="button" class="icon-btn" id="sidebarThemeBtn" title="切换亮色 / 暗色主题">
         <svg class="ic ic-sm" id="sidebarThemeIcon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -4977,6 +5233,14 @@ container holding the app. Specify either width or maxWidth, and either height o
     desktopDiscovery: null,
     desktopConnecting: false,
     desktopConnectedJustNow: false,
+    desktopCheckingRestart: false,
+    wantDirectBrainForm: false,
+    customDirOpen: false,
+    customDirTargetId: "dsh",
+    customDirInput: "",
+    customDirBusy: false,
+    wasPendingRestart: false,
+    knownLiveHostIds: [],
     directBrain: null,
     directBrainBusy: false,
     directBrainGuideOpen: false,
@@ -4997,11 +5261,13 @@ container holding the app. Specify either width or maxWidth, and either height o
   };
 
   var DESKTOP_ICEBREAKERS = [
-    { kind: "habit", module: "memory", label: "每次换 AI 都要重新交代我的习惯" },
-    { kind: "loop", module: "glass", label: "我有件要反复微调的活，比如调音场" },
-    { kind: "phone", module: "mobile", label: "我想拿手机随时看着电脑干活" },
-    { kind: "organize", module: "preview", label: "帮我整理眼前乱七八糟的文件或网页" }
+    { kind: "deai", module: "kits", label: "帮我给一段论文或报告去 AI 味儿" },
+    { kind: "habit", module: "memory", label: "每次换 AI 都要重新交代我的习惯，先帮我记一条" },
+    { kind: "loop", module: "glass", label: "我有件要反复微调的活（比如调音场、改长稿）" },
+    { kind: "phone", module: "mobile", label: "我想拿手机随时看着电脑干活" }
   ];
+
+  var DSH_DEAI_COPY_PROMPT = "请读取外骨骼内置的论文去 AI 味儿教具，帮我把下面这段文字改成自然克制、像人写出来的版本，并说明改掉了哪些 AI 套话：";
 
   var FIRST_RUN_PROMPT = "我刚装好外骨骼，先不用讲功能列表，直接问我平时最常用 AI 干什么，然后顺手替我办成第一件小事，并在右侧面板亮出对应的第一张卡片给我看。";
   var ENABLE_GIT_BACKUP_PROMPT = "当前目录还没有开启 Git 版本留档，请帮我确认当前工作区并初始化本地 Git 备份（做好初始留档和 .gitignore），完成后告诉我，以后改文件就能一键撤销了。";
@@ -5513,28 +5779,78 @@ container holding the app. Specify either width or maxWidth, and either height o
     }).join("");
   }
 
-  function renderMembersFooter() {
-    var textEl = $("membersText");
-    var dotEl = $("membersDot");
-    var listEl = $("pairMembersList");
-    var shells = (state.vitals && Array.isArray(state.vitals.connectedShells))
-      ? state.vitals.connectedShells
-      : ((state.capabilities && Array.isArray(state.capabilities.connectedShells)) ? state.capabilities.connectedShells : []);
+  function getLiveShells() {
+    var shells = (state.capabilities && Array.isArray(state.capabilities.connectedShells))
+      ? state.capabilities.connectedShells
+      : ((state.vitals && Array.isArray(state.vitals.connectedShells)) ? state.vitals.connectedShells : []);
+    return shells.filter(function (s) { return s && s.connected !== false; });
+  }
 
-    var onlineNames = [];
-    for (var i = 0; i < shells.length; i += 1) {
-      if (shells[i].connected !== false) {
+  function sortDetectedDshFirst(list) {
+    return list.slice().sort(function (a, b) {
+      if (a.id === "dsh" && b.id !== "dsh") return -1;
+      if (b.id === "dsh" && a.id !== "dsh") return 1;
+      return 0;
+    });
+  }
+
+  function getDesktopConnectionTruth() {
+    var liveShells = getLiveShells();
+    var liveDispatchable = getDispatchableHost();
+    var brain = (state.directBrain && state.directBrain.configured) ? state.directBrain : null;
+    var disc = state.desktopDiscovery;
+    var detected = (disc && Array.isArray(disc.detected)) ? disc.detected : [];
+    var isPrimary = function (x) { return x && (x.id === "dsh" || x.id === "antigravity" || x.tier === "primary"); };
+    var uninstalledAuto = sortDetectedDshFirst(detected.filter(function (x) {
+      return isPrimary(x) && !x.installed && !x.live && x.canAutoConnect;
+    }));
+    var pendingRestart = sortDetectedDshFirst(detected.filter(function (x) {
+      return isPrimary(x) && x.installed && !x.live;
+    }));
+    var localEndpoint = (disc && disc.localEndpoint && typeof disc.localEndpoint === "object") ? disc.localEndpoint : null;
+    return {
+      disc: disc,
+      detected: detected,
+      localEndpoint: localEndpoint,
+      liveShells: liveShells,
+      liveDispatchable: liveDispatchable,
+      brain: brain,
+      uninstalledAuto: uninstalledAuto,
+      pendingRestart: pendingRestart
+    };
+  }
+
+  function renderMembersFooter() {
+    var textEl = $("hostStatusText") || $("membersText");
+    var dotEl = $("hostStatusDot") || $("membersDot");
+    var listEl = $("pairMembersList");
+    var truth = getDesktopConnectionTruth();
+    var shells = truth.liveShells;
+
+    if (truth.liveDispatchable) {
+      var liveName = truth.liveDispatchable.hostName || friendlyShellName(truth.liveDispatchable);
+      if (textEl) textEl.textContent = "已连上 " + liveName;
+      if (dotEl) dotEl.className = "status-dot";
+    } else if (truth.brain) {
+      if (textEl) textEl.textContent = "已连上 " + (truth.brain.providerName || "直连模型");
+      if (dotEl) dotEl.className = "status-dot";
+    } else if (isDesktopApp() && truth.pendingRestart.length > 0) {
+      if (textEl) textEl.textContent = "等待 " + truth.pendingRestart[0].name + " 重启上线…";
+      if (dotEl) dotEl.className = "status-dot amber";
+    } else if (shells.length > 0) {
+      var onlineNames = [];
+      for (var i = 0; i < shells.length; i += 1) {
         var label = friendlyShellName(shells[i]);
         if (onlineNames.indexOf(label) < 0) onlineNames.push(label);
       }
-    }
-
-    if (onlineNames.length > 0) {
-      if (textEl) textEl.textContent = onlineNames.join(" · ") + "在线";
+      if (textEl) textEl.textContent = "已连上 " + onlineNames.join(" · ");
       if (dotEl) dotEl.className = "status-dot";
+    } else if (isDesktopApp() && !truth.disc) {
+      if (textEl) textEl.textContent = "正在检查连接状态…";
+      if (dotEl) dotEl.className = "status-dot muted";
     } else {
-      if (textEl) textEl.textContent = "本地中枢待命 · 点此连接工具";
-      if (dotEl) dotEl.className = state.vitals && state.vitals.status === "degraded" ? "status-dot red" : "status-dot";
+      if (textEl) textEl.textContent = isDesktopApp() ? "未连接 AI · 点此一键接入" : "未连接 AI · 点此连接工具";
+      if (dotEl) dotEl.className = state.vitals && state.vitals.status === "degraded" ? "status-dot red" : "status-dot muted";
     }
 
     if (listEl) {
@@ -5547,8 +5863,8 @@ container holding the app. Specify either width or maxWidth, and either height o
         }).join("");
       } else {
         listEl.innerHTML = '<div class="setting-item">' +
-          '<span>尚未连入外部工具</span>' +
-          '<span style="color:var(--text-muted);font-size:12px">独立运行中</span>' +
+          '<span>尚未连入外部 AI 软件</span>' +
+          '<span style="color:var(--text-muted);font-size:12px">等待接入</span>' +
         '</div>';
       }
     }
@@ -5576,14 +5892,22 @@ container holding the app. Specify either width or maxWidth, and either height o
   function syncComposerHostStatus() {
     var host = getDispatchableHost();
     var brain = state.directBrain && state.directBrain.configured ? state.directBrain : null;
+    var dockEl = $("composerDock");
+    if (dockEl && !isEmbeddedHost()) {
+      if (isDesktopApp()) {
+        dockEl.classList.toggle("hidden", !(host || brain));
+      } else {
+        dockEl.classList.remove("hidden");
+      }
+    }
     var hintEl = $("composerHostHint");
     var inputEl = $("desktopInput");
     if (hintEl) {
       hintEl.textContent = host
-        ? ("已直连 " + (host.hostName || host.hostId) + "，发送指令将实时转发执行")
+        ? ("已连上 " + (host.hostName || host.hostId) + "，发送指令将实时转发执行")
         : (brain
           ? ("已连上 " + (brain.providerName || "直连模型") + "，直接在这里说话即可，记住的事会同步给其他软件")
-          : "当前为外骨骼监控与记忆台，请在反重力或 DSH 中与 AI 对话；这里实时呈现运行状态、记忆审批、手机连接与一键撤销");
+          : "当前尚未连接可直接发消息的 AI 软件，可在反重力或 DSH 中与 AI 对话，或配置接入密码");
     }
     if (inputEl) {
       inputEl.placeholder = host
@@ -6912,13 +7236,65 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
   }
 
+  function handleLiveHostTransition() {
+    if (!isDesktopApp()) return;
+    var truth = getDesktopConnectionTruth();
+    var currentLiveIds = truth.liveShells.map(function (s) { return String(s.hostId || "").toLowerCase(); }).filter(Boolean);
+    var newlyOnline = [];
+    for (var i = 0; i < truth.liveShells.length; i += 1) {
+      var sid = String(truth.liveShells[i].hostId || "").toLowerCase();
+      if (sid && state.knownLiveHostIds.indexOf(sid) < 0) {
+        newlyOnline.push(truth.liveShells[i]);
+      }
+    }
+    var hadPending = state.wasPendingRestart;
+    state.knownLiveHostIds = currentLiveIds;
+    state.wasPendingRestart = Boolean(truth.pendingRestart.length > 0 && !truth.liveDispatchable);
+    if (hadPending && newlyOnline.length > 0) {
+      var hit = newlyOnline.find(function (s) { return String(s.hostId || "").toLowerCase() === "dsh"; }) || newlyOnline[0];
+      var hitName = String(hit.hostId || "").toLowerCase() === "dsh"
+        ? "DeepSeek Harness (DSH)"
+        : (hit.hostName || friendlyShellName(hit));
+      state.wantDirectBrainForm = false;
+      showToast(hitName + " 已自动连上，现在可以直接用了");
+    }
+  }
+
   function refreshDesktopDiscovery() {
     if (!isDesktopApp()) return Promise.resolve();
     return fetchJson("/api/exoskeleton/desktop/discover-ais").then(function (res) {
       if (res.ok && res.data && res.data.ok) {
         state.desktopDiscovery = res.data;
+        handleLiveHostTransition();
+        renderMembersFooter();
         renderCockpitStream();
       }
+    });
+  }
+
+  function recheckLiveAiAfterRestart() {
+    if (state.desktopCheckingRestart) return;
+    state.desktopCheckingRestart = true;
+    renderCockpitStream();
+    Promise.all([
+      refreshWorkbenchState(),
+      refreshVitals(false),
+      refreshDesktopDiscovery()
+    ]).then(function () {
+      state.desktopCheckingRestart = false;
+      var truth = getDesktopConnectionTruth();
+      if (truth.liveDispatchable) {
+        var liveName = String(truth.liveDispatchable.hostId || "").toLowerCase() === "dsh"
+          ? "DeepSeek Harness (DSH)"
+          : (truth.liveDispatchable.hostName || friendlyShellName(truth.liveDispatchable));
+        showToast(liveName + " 已自动连上，现在可以直接用了");
+      } else if (truth.pendingRestart.length > 0) {
+        showToast("还没收到 " + truth.pendingRestart[0].name + " 上线信号，确认已彻底关闭并重新打开它，我也会继续盯着");
+      } else {
+        showToast("状态已刷新");
+      }
+      renderMembersFooter();
+      renderCockpitStream();
     });
   }
 
@@ -6927,7 +7303,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     return fetchJson("/api/exoskeleton/desktop/direct-brain").then(function (res) {
       if (res.ok && res.data && res.data.ok) {
         state.directBrain = res.data;
-        syncComposerHostStatus();
+        renderMembersFooter();
         renderCockpitStream();
       }
     });
@@ -6935,11 +7311,9 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   function connectDetectedAis() {
     if (state.desktopConnecting) return;
-    var list = (state.desktopDiscovery && Array.isArray(state.desktopDiscovery.detected)) ? state.desktopDiscovery.detected : [];
-    var targets = list.filter(function (item) { return item && !item.connected && item.canAutoConnect; });
+    var targets = getDesktopConnectionTruth().uninstalledAuto;
     if (targets.length === 0) {
-      state.desktopConnectedJustNow = true;
-      renderCockpitStream();
+      refreshDesktopDiscovery();
       return;
     }
     state.desktopConnecting = true;
@@ -6953,18 +7327,75 @@ container holding the app. Specify either width or maxWidth, and either height o
     })).then(function (results) {
       state.desktopConnecting = false;
       var okNames = [];
+      var needsRestart = false;
+      var customMsg = "";
       for (var i = 0; i < results.length; i += 1) {
-        if (results[i].ok && results[i].data && results[i].data.ok) okNames.push(results[i].data.name || targets[i].name);
+        if (results[i].ok && results[i].data && results[i].data.ok) {
+          okNames.push(results[i].data.name || targets[i].name);
+          if (results[i].data.needsRestart) needsRestart = true;
+          if (!customMsg && results[i].data.message) customMsg = results[i].data.message;
+        }
       }
       if (okNames.length > 0) {
-        state.desktopConnectedJustNow = true;
-        showToast("已连上 " + okNames.join("、") + "，原有配置已自动留存备份");
-        return refreshDesktopDiscovery().then(function () { refreshOnboarding(); });
+        state.wasPendingRestart = needsRestart;
+        showToast(okNames.length === 1 && customMsg
+          ? customMsg
+          : ("已把外骨骼装进 " + okNames.join("、") + "（原配置已自动备份），重启一次就能自动连上"));
+        return Promise.all([
+          refreshWorkbenchState(),
+          refreshDesktopDiscovery(),
+          refreshOnboarding()
+        ]).then(function () {
+          renderMembersFooter();
+          renderCockpitStream();
+        });
       }
       var firstErr = results[0] && results[0].data && results[0].data.error;
-      showToast(firstErr || "连接未完成，请稍后重试");
+      showToast(firstErr || "安装未完成，请稍后重试");
       renderCockpitStream();
     });
+  }
+
+  function installCustomDirHost() {
+    if (state.customDirBusy) return;
+    var sel = $("customDirHostSelect");
+    var inp = $("customDirPathInput");
+    var id = sel ? String(sel.value || "dsh").trim() : (state.customDirTargetId || "dsh");
+    var customDir = inp ? String(inp.value || "").trim() : String(state.customDirInput || "").trim();
+    state.customDirTargetId = id;
+    state.customDirInput = customDir;
+    if (!customDir) { showToast("请先粘贴你电脑上的安装或配置目录路径"); return; }
+    state.customDirBusy = true;
+    renderCockpitStream();
+    fetchJson("/api/exoskeleton/desktop/connect-ai", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: id, customDir: customDir })
+    }).then(function (res) {
+      state.customDirBusy = false;
+      if (res.ok && res.data && res.data.ok) {
+        state.customDirOpen = false;
+        state.wasPendingRestart = Boolean(res.data.needsRestart);
+        showToast(res.data.message || "已装入指定目录，重启一次软件即可连上");
+        return Promise.all([
+          refreshWorkbenchState(),
+          refreshDesktopDiscovery(),
+          refreshOnboarding()
+        ]).then(function () {
+          renderMembersFooter();
+          renderCockpitStream();
+        });
+      }
+      showToast((res.data && res.data.error) || "指定目录安装失败，请检查路径后重试");
+      renderCockpitStream();
+    });
+  }
+
+  function getUniversalAgentPromptText() {
+    var ep = getDesktopConnectionTruth().localEndpoint;
+    if (ep && ep.universalAgentPrompt) return ep.universalAgentPrompt;
+    var origin = state.daemonOrigin || (typeof window !== "undefined" && window.location ? window.location.origin : "");
+    return "请帮我把我当前正在用的这个 AI 软件接入本机桌面外骨骼核心（本机地址：" + (origin || "请读取本机 ~/.exoskeleton/runtime.json") + "）。不要去访问 GitHub，直接按本机能力说明和本地教具接通并完成自检，接通后用大白话带我上手。";
   }
 
   function saveDirectBrainKey() {
@@ -6983,9 +7414,10 @@ container holding the app. Specify either width or maxWidth, and either height o
       if (res.ok && res.data && res.data.ok) {
         state.directBrain = res.data;
         state.freeBrowseMode = false;
+        state.wantDirectBrainForm = false;
         state.desktopConnectedJustNow = true;
         showToast(res.data.message || "已保存接入密码，现在可以直接聊了");
-        syncComposerHostStatus();
+        renderMembersFooter();
       } else {
         showToast((res.data && res.data.error) || "保存接入密码失败，请检查内容");
       }
@@ -6995,12 +7427,19 @@ container holding the app. Specify either width or maxWidth, and either height o
 
   function handleDesktopIcebreaker(kind, label) {
     var hasRealAi = Boolean(getDispatchableHost() || (state.directBrain && state.directBrain.configured));
+    if (kind === "deai") {
+      if (hasRealAi) {
+        sendPrompt(DSH_DEAI_COPY_PROMPT);
+      } else {
+        openKitsModal("academic-writing-kit");
+      }
+      return;
+    }
     if (state.freeBrowseMode && !hasRealAi) {
       var demoMap = {
         habit: "免费体验模式：平常你交代一句「以后汇报先说结论」，我会自动记进「记住的事」里，之后不管换哪款 AI 都不用重复说话。当前不会写入你电脑里的真实记录，填上接入密码或连上 AI 后就会正式生效。",
         loop: "免费体验模式：需要反复微调的任务，我会每轮先存一份原件，不满意随时退回上一轮，你点头满意才收尾。当前只做画面演示，不会改动你的真实文件。",
-        phone: "免费体验模式：配好手机后，出门在手机上也能看进度和点确认小弹窗，电脑和手机两边实时同步。",
-        organize: "免费体验模式：把零散文档或网页丢进来，我会按项目归类整理并把结果摆在右侧预览里给你看。"
+        phone: "免费体验模式：配好手机后，出门在手机上也能看进度和点确认小弹窗，电脑和手机两边实时同步。"
       };
       var demoTopic = getActiveTopic();
       if (!demoTopic) {
@@ -7034,7 +7473,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
     topic.messages.push(
       { id: "u-" + Date.now(), role: "user", text: label, at: new Date().toISOString() },
-      { id: "a-" + (Date.now() + 1), role: "assistant", text: "我已经帮你把对应的卡片亮在上面了。现在你在连上的 AI 软件里正常开聊，或者在下方继续说，两边记录都会实时同步。", at: new Date().toISOString() }
+      { id: "a-" + (Date.now() + 1), role: "assistant", text: "我已经帮你把对应的卡片亮在上面了。现在你在连上的 AI 软件里正常开聊，两边记录都会实时同步。", at: new Date().toISOString() }
     );
     saveLocalTopics();
     renderSidebarTopics();
@@ -7042,69 +7481,192 @@ container holding the app. Specify either width or maxWidth, and either height o
     scrollStageToBottom();
   }
 
-  function buildDesktopFirstRunHtml() {
-    var disc = state.desktopDiscovery;
-    var detected = (disc && Array.isArray(disc.detected)) ? disc.detected : [];
-    var connectable = detected.filter(function (x) { return x && !x.connected && x.canAutoConnect; });
-    var hasAnyDetected = detected.length > 0;
-    var brainReady = Boolean(state.directBrain && state.directBrain.configured);
+  function buildDesktopKitsCardBtnHtml(labelText) {
+    return '<button type="button" class="desktop-kits-card-btn" data-open-kits="1" data-preferred-kit="academic-writing-kit">' +
+      '<span class="desktop-kits-card-main">' +
+        '<span class="desktop-kits-card-title">' + escapeHtml(labelText) + '</span>' +
+        '<span class="desktop-kits-card-sub">不连 AI、不用翻墙，现在就能翻 5 篇教程和现场测论文</span>' +
+      '</span>' +
+      '<span class="desktop-kits-card-tag">免联网可用</span>' +
+    '</button>';
+  }
 
-    if (connectable.length > 0 && !state.desktopConnectedJustNow && !state.freeBrowseMode) {
-      var names = connectable.map(function (x) { return x.name; }).join("、");
-      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-discover">' +
-        '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">桌面外骨骼已就绪</h2></div>' +
-        '<p class="desktop-onb-desc">我看到你电脑里已经装着 ' + escapeHtml(names) + ' 了，直接连上它一起用吗？以后两边共用你交代过的习惯，不用重复说话，也不影响你原来的软件。</p>' +
-        '<button type="button" class="plateau-cta" id="desktopConnectAiBtn" data-desktop-connect-ai="1"' + (state.desktopConnecting ? ' disabled aria-disabled="true"' : '') + '>' +
-          (state.desktopConnecting ? "正在连上…" : "好，直接连上") +
+  function buildDesktopAgentPromptCardHtml(ep) {
+    var promptText = getUniversalAgentPromptText();
+    var detailRows = [];
+    if (ep) {
+      if (ep.origin) detailRows.push({ k: "本机核心地址", v: ep.origin });
+      if (ep.adapterSpecUrl) detailRows.push({ k: "能力说明接口", v: ep.adapterSpecUrl });
+      if (ep.mcpHttpUrl) detailRows.push({ k: "本机 MCP 接口", v: ep.mcpHttpUrl });
+      if (ep.runtimeFilePath) detailRows.push({ k: "运行状态文件", v: ep.runtimeFilePath });
+      if (ep.agentsGuidePath) detailRows.push({ k: "本机协作总指南（AGENTS.md）", v: ep.agentsGuidePath });
+      if (ep.adapterKitPath) detailRows.push({ k: "接入教具（ADAPTER_KIT.md）", v: ep.adapterKitPath });
+      if (ep.academicKitPath) detailRows.push({ k: "去 AI 味儿教具（ACADEMIC_WRITING_KIT.md）", v: ep.academicKitPath });
+    }
+    var detailsHtml = detailRows.length > 0
+      ? '<details class="desktop-endpoint-details">' +
+          '<summary>给 AI 看的本机接入口明细</summary>' +
+          '<div class="desktop-endpoint-list">' +
+            detailRows.map(function (r) {
+              return '<div class="desktop-endpoint-row"><b>' + escapeHtml(r.k) + '</b><span>' + escapeHtml(r.v) + '</span></div>';
+            }).join("") +
+          '</div>' +
+        '</details>'
+      : "";
+    return '<div class="desktop-agent-card" id="desktopAgentPromptCard">' +
+      '<div class="desktop-agent-card-title">不知道怎么连，或用的是其他 AI 软件？把这句话直接发给你的 AI</div>' +
+      '<div class="desktop-agent-prompt" id="universalAgentPromptText">' + escapeHtml(promptText) + '</div>' +
+      '<button type="button" class="desktop-agent-copy-btn" id="copyUniversalPromptBtn" data-copy-universal-prompt="1">一键复制发给我的 AI</button>' +
+      '<div class="desktop-agent-hint">不管你用的是 DSH、反重力、Cursor、Claude 还是其他任何 AI，把上面这句话发给它就行——里面已经写好这台电脑上的本机接入口和离线教具位置，不用翻墙，AI 会照着教具自己把插件壳接好并教你下一步怎么用。</div>' +
+      detailsHtml +
+    '</div>';
+  }
+
+  function buildDesktopParallelEntriesHtml() {
+    var customPanel = state.customDirOpen
+      ? '<div class="desktop-inline-panel" id="customDirPanel">' +
+          '<div class="desktop-agent-card-title">手动指定 DSH 或 Antigravity 目录</div>' +
+          '<div class="desktop-custom-row">' +
+            '<select class="host-select" id="customDirHostSelect" aria-label="选择目标软件">' +
+              '<option value="dsh"' + (state.customDirTargetId === "dsh" ? " selected" : "") + '>DeepSeek Harness (DSH)</option>' +
+              '<option value="antigravity"' + (state.customDirTargetId === "antigravity" ? " selected" : "") + '>Antigravity（反重力）</option>' +
+            '</select>' +
+            '<input type="text" class="desktop-custom-input" id="customDirPathInput" value="' + escapeHtml(state.customDirInput) + '" placeholder="粘贴 .dsh、profiles/desktop 或 plugins 目录路径" autocomplete="off" />' +
+            '<button type="button" class="btn-primary" id="submitCustomDirBtn" data-submit-custom-dir="1"' + (state.customDirBusy ? ' disabled aria-disabled="true"' : '') + '>' +
+              (state.customDirBusy ? "正在安装…" : "定向装进去") +
+            '</button>' +
+          '</div>' +
+          '<div class="desktop-status-note">装前会自动备份原有配置，不会覆盖你已有插件。</div>' +
+        '</div>'
+      : "";
+
+    var guideHtml = state.directBrainGuideOpen
+      ? '<div class="brain-guide-box" id="directBrainGuide">' +
+          '<div>1. 打开下面任意一个官网登录账号，新建一个接入密码并复制；</div>' +
+          '<div>2. 回到这里粘贴进上方输入框，点「连上开聊」即可使用。</div>' +
+          '<div class="brain-guide-links">' +
+            '<a class="brain-guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">前往 DeepSeek 官网领取</a>' +
+            '<a class="brain-guide-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">前往 Google AI Studio 领取</a>' +
+          '</div>' +
+        '</div>'
+      : "";
+
+    var brainPanel = state.wantDirectBrainForm
+      ? '<div class="desktop-inline-panel" id="directBrainInlinePanel">' +
+          '<div class="desktop-agent-card-title">填一个 AI 接入密码，马上就能开聊</div>' +
+          '<div class="brain-key-box" style="max-width:none">' +
+            '<input type="password" class="brain-key-input" id="directBrainKeyInput" placeholder="粘贴接入密码（API Key）" autocomplete="off" />' +
+            '<button type="button" class="btn-primary" id="saveDirectBrainBtn" data-save-direct-brain="1"' + (state.directBrainBusy ? ' disabled aria-disabled="true"' : '') + '>' +
+              (state.directBrainBusy ? "正在保存…" : "连上开聊") +
+            '</button>' +
+          '</div>' +
+          '<div class="brain-sub-actions" style="justify-content:flex-start">' +
+            '<button type="button" class="btn-secondary" id="toggleBrainGuideBtn" data-toggle-brain-guide="1">带我 30 秒领一个</button>' +
+            '<button type="button" class="btn-secondary" id="enterFreeBrowseBtn" data-enter-free-browse="1">先免费逛逛</button>' +
+          '</div>' +
+          guideHtml +
+        '</div>'
+      : "";
+
+    return buildDesktopKitsCardBtnHtml("免联网打开内置教具（论文去 AI 味儿 5 篇教程 + 本地测稿）") +
+      '<div class="desktop-sub-links">' +
+        '<button type="button" class="plateau-hint-btn" id="toggleCustomDirBtn" data-toggle-custom-dir="1">' +
+          (state.customDirOpen ? "收起手动指定目录" : "没搜到 DSH / 反重力？手动指定目录") +
         '</button>' +
-        '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
+        customPanel +
+        '<button type="button" class="plateau-hint-btn" id="toggleDirectBrainBtn" data-toggle-direct-brain="1">' +
+          (state.wantDirectBrainForm ? "收起接入密码表单" : "电脑里一台 AI 软件都没装？粘贴接入密码在这里直接聊") +
+        '</button>' +
+        brainPanel +
+      '</div>';
+  }
+
+  function buildDesktopFirstRunHtml() {
+    var truth = getDesktopConnectionTruth();
+    var disc = truth.disc;
+    var liveDispatchable = truth.liveDispatchable;
+    var liveAnyShells = truth.liveShells;
+    var brainReady = Boolean(truth.brain);
+    var uninstalledAuto = truth.uninstalledAuto;
+    var pendingRestart = truth.pendingRestart;
+
+    // 态 4：真正活体可对话 AI 在线 / 已填直连接入密码 / 免费逛逛体验态
+    if (liveDispatchable || brainReady || state.freeBrowseMode) {
+      var iceHtml = DESKTOP_ICEBREAKERS.map(function (item) {
+        return '<button type="button" class="icebreaker-chip" data-desktop-icebreaker="' + escapeHtml(item.kind) + '">' + escapeHtml(item.label) + '</button>';
+      }).join("");
+      var readyTitle = state.freeBrowseMode && !liveDispatchable && !brainReady
+        ? "先随便逛逛试试"
+        : ("已连上 " + (liveDispatchable ? (liveDispatchable.hostName || friendlyShellName(liveDispatchable)) : (truth.brain.providerName || "直连模型")) + "，想先办哪件小事？");
+      var subText = state.freeBrowseMode && !liveDispatchable && !brainReady
+        ? "当前是零污染免费体验模式，点下面任意一句看看效果，随时可填接入密码正式启用。"
+        : "点下面任意一句立刻开干，也可以直接在底部输入框说话。";
+      var browseAction = state.freeBrowseMode && !liveDispatchable && !brainReady
+        ? '<button type="button" class="plateau-hint-btn" data-exit-free-browse="1">填写接入密码正式启用</button>'
+        : '<button type="button" class="plateau-hint-btn" data-open-deck-menu="1">也可以点右上角「功能面板」按需自选</button>';
+      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-icebreakers">' +
+        '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">' + escapeHtml(readyTitle) + '</h2></div>' +
+        '<p class="desktop-onb-desc">' + escapeHtml(subText) + '</p>' +
+        '<div class="icebreaker-grid">' + iceHtml + '</div>' +
+        browseAction +
+        '<button type="button" class="plateau-hint-btn" data-open-kits="1" data-preferred-kit="academic-writing-kit">免联网打开内置教具（论文去 AI 味儿 5 篇教程 + 本地测稿）</button>' +
       '</div>';
     }
 
-    if (disc && !hasAnyDetected && !brainReady && !state.freeBrowseMode) {
-      var guideHtml = state.directBrainGuideOpen
-        ? '<div class="brain-guide-box" id="directBrainGuide">' +
-            '<div>1. 打开下面任意一个官网登录账号，新建一个接入密码并复制；</div>' +
-            '<div>2. 回到这里粘贴进上方输入框，点「连上开聊」即可使用。</div>' +
-            '<div class="brain-guide-links">' +
-              '<a class="brain-guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">前往 DeepSeek 官网领取</a>' +
-              '<a class="brain-guide-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">前往 Google AI Studio 领取</a>' +
-            '</div>' +
-          '</div>'
-        : "";
-      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-direct-brain">' +
-        '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">先配一个接入密码就能开聊</h2></div>' +
-        '<p class="desktop-onb-desc">这台电脑里暂时还没装常见桌面 AI 软件。粘贴一个接入密码（API Key）就能直接用，也可以先免费逛逛看效果。</p>' +
-        '<div class="brain-key-box">' +
-          '<input type="password" class="brain-key-input" id="directBrainKeyInput" placeholder="粘贴接入密码（API Key）" autocomplete="off" />' +
-          '<button type="button" class="btn-primary" id="saveDirectBrainBtn" data-save-direct-brain="1"' + (state.directBrainBusy ? ' disabled aria-disabled="true"' : '') + '>' +
-            (state.directBrainBusy ? "正在保存…" : "连上开聊") +
+    // 态 0：正在检查电脑里已经安装的 AI 软件（绝不抢跑亮假绿灯）
+    if (!disc) {
+      return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-loading">' +
+        '<div class="plateau-head"><span class="status-dot muted"></span><h2 class="plateau-title">正在检查电脑里已经安装的 AI 软件…</h2></div>' +
+        '<p class="desktop-onb-desc">马上就好，不会联网，也不会改动你现有的软件配置。</p>' +
+        buildDesktopKitsCardBtnHtml("免联网打开内置教具（论文去 AI 味儿 5 篇教程 + 本地测稿）") +
+      '</div>';
+    }
+
+    // 未连上可对话活体 AI：区块 A（一等宿主 DSH/反重力） + 区块 B（永远直达的发给 AI 一键口令） + 区块 C（零门槛并行入口）
+    var sectionAHtml = "";
+    var emptyKind = "desktop-agent-handoff";
+    if (pendingRestart.length > 0) {
+      emptyKind = "desktop-pending-restart";
+      var pendNames = pendingRestart.map(function (x) { return x.name; }).join("、");
+      var primaryPend = pendingRestart[0].name;
+      sectionAHtml =
+        '<div class="plateau-head"><span class="status-dot amber breathe-amber"></span><h2 class="plateau-title">已装进 ' + escapeHtml(pendNames) + '，重启一次就会自动连上</h2></div>' +
+        '<p class="desktop-onb-desc">原有配置已自动留好备份。把电脑里开着的 ' + escapeHtml(primaryPend) + ' 彻底关掉再重新打开，我会一直守在这里自动感应它上线。</p>' +
+        '<div class="desktop-action-row">' +
+          '<button type="button" class="btn-primary" id="recheckLiveAiBtn" data-recheck-live-ai="1"' + (state.desktopCheckingRestart ? ' disabled aria-disabled="true"' : '') + '>' +
+            (state.desktopCheckingRestart ? "正在重新检查…" : "我重启好了，重新检查") +
           '</button>' +
-        '</div>' +
-        '<div class="brain-sub-actions">' +
-          '<button type="button" class="btn-secondary" id="toggleBrainGuideBtn" data-toggle-brain-guide="1">带我 30 秒领一个</button>' +
-          '<button type="button" class="btn-secondary" id="enterFreeBrowseBtn" data-enter-free-browse="1">先免费逛逛</button>' +
-        '</div>' +
-        guideHtml +
-        '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
-      '</div>';
+        '</div>';
+    } else if (uninstalledAuto.length > 0) {
+      emptyKind = "desktop-discover";
+      var names = uninstalledAuto.map(function (x) { return x.name; }).join("、");
+      sectionAHtml =
+        '<div class="plateau-head"><span class="status-dot muted"></span><h2 class="plateau-title">找到你电脑里的 ' + escapeHtml(names) + '，先一键装进去</h2></div>' +
+        '<p class="desktop-onb-desc">自动留好原配置备份，不用翻墙、不用改代码；装完重启一下它，两边就会自动打通。</p>' +
+        '<button type="button" class="plateau-cta" id="desktopConnectAiBtn" data-desktop-connect-ai="1"' + (state.desktopConnecting ? ' disabled aria-disabled="true"' : '') + '>' +
+          (state.desktopConnecting ? ("正在装进 " + escapeHtml(names) + "…") : ("一键装进 " + escapeHtml(names))) +
+        '</button>';
+    } else if (liveAnyShells.length > 0) {
+      emptyKind = "desktop-monitor-only";
+      var monitorNames = liveAnyShells.map(function (s) { return s.hostName || friendlyShellName(s); }).join("、");
+      sectionAHtml =
+        '<div class="plateau-head"><span class="status-dot"></span><h2 class="plateau-title">已连上 ' + escapeHtml(monitorNames) + '</h2></div>' +
+        '<p class="desktop-onb-desc">已连上 ' + escapeHtml(monitorNames) + '（请在 ' + escapeHtml(monitorNames) + ' 对话框里聊天，右侧卡片与记忆会实时同步）。</p>';
+    } else {
+      sectionAHtml =
+        '<div class="plateau-head"><span class="status-dot muted"></span><h2 class="plateau-title">桌面外骨骼已待命，连上你的 AI 就能开干</h2></div>' +
+        '<p class="desktop-onb-desc">把下面这句话发给你平时用的 AI，它就能直接按这台电脑里的离线教具帮你接好，不用翻墙。</p>';
     }
 
-    var iceHtml = DESKTOP_ICEBREAKERS.map(function (item) {
-      return '<button type="button" class="icebreaker-chip" data-desktop-icebreaker="' + escapeHtml(item.kind) + '">' + escapeHtml(item.label) + '</button>';
-    }).join("");
-    var subText = state.freeBrowseMode
-      ? "当前是零污染免费体验模式，点下面任意一句看看效果，随时可填接入密码正式启用。"
-      : "点下面任意一句立刻开始，我会在旁边亮出对应的第一张真卡片。";
-    var browseAction = state.freeBrowseMode
-      ? '<button type="button" class="plateau-hint-btn" data-exit-free-browse="1">填写接入密码正式启用</button>'
-      : '<button type="button" class="plateau-hint-btn" data-open-deck-menu="1">也可以点右上角「功能面板」按需自选</button>';
-    return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="desktop-icebreakers">' +
-      '<div class="plateau-head"><span class="status-dot breathe"></span><h2 class="plateau-title">' + (state.freeBrowseMode ? "先随便逛逛试试" : "已经连好，想先办哪件小事？") + '</h2></div>' +
-      '<p class="desktop-onb-desc">' + escapeHtml(subText) + '</p>' +
-      '<div class="icebreaker-grid">' + iceHtml + '</div>' +
-      browseAction +
-      '<button type="button" class="plateau-hint-btn" data-open-kits="1">免联网看内置教具（含论文去 AI 味教程）</button>' +
+    var monitorSyncNote = (liveAnyShells.length > 0 && emptyKind !== "desktop-monitor-only")
+      ? '<div class="desktop-status-note">当前已同步 ' + escapeHtml(liveAnyShells.map(friendlyShellName).join("、")) + ' 的记忆卡片。</div>'
+      : "";
+
+    return '<div class="desktop-onb-card" id="firstRunPlateau" data-empty-kind="' + emptyKind + '">' +
+      sectionAHtml +
+      monitorSyncNote +
+      buildDesktopAgentPromptCardHtml(truth.localEndpoint) +
+      buildDesktopParallelEntriesHtml() +
     '</div>';
   }
 
@@ -7154,6 +7716,14 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     if (!hasAssembledCards && !hasPendingDecisions && !hasMessages && !hasRemote) {
       if (streamEl) streamEl.classList.add("is-empty");
+      if (isDesktopApp()) {
+        var truth = getDesktopConnectionTruth();
+        var hasDirectDesktopAi = Boolean(truth.liveDispatchable || truth.brain || state.freeBrowseMode);
+        if (!hasDirectDesktopAi) {
+          container.innerHTML = buildDesktopFirstRunHtml();
+          return;
+        }
+      }
       var userMems = getUserMemories();
       var mobileConnected = hasPairedMobileHistory();
       var hasActiveTask = Boolean((state.vitals && state.vitals.activeTasksCount > 0) || state.localRunning);
@@ -8351,6 +8921,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       }
       if (capRes.ok && capRes.data) {
         state.capabilities = capRes.data;
+        handleLiveHostTransition();
         renderMembersFooter();
         renderCockpitStream();
       }
@@ -9171,6 +9742,18 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     if ($("sidebarThemeBtn")) $("sidebarThemeBtn").addEventListener("click", toggleTheme);
     if ($("membersBtn")) $("membersBtn").addEventListener("click", function () {
+      if (isDesktopApp()) {
+        var truth = getDesktopConnectionTruth();
+        if (!truth.liveDispatchable && !truth.brain && !truth.liveShells.length) {
+          state.activeTopicId = null;
+          state.freeBrowseMode = false;
+          setMode("cockpit");
+          refreshDesktopDiscovery();
+          refreshWorkbenchState();
+          renderCockpitStream();
+          return;
+        }
+      }
       openModal("pairModal");
       refreshMobilePass(false);
       refreshPairUri();
@@ -9434,6 +10017,60 @@ container holding the app. Specify either width or maxWidth, and either height o
         return;
       }
 
+      var copyUnivBtn = target.closest("[data-copy-universal-prompt]");
+      if (copyUnivBtn) {
+        copyWithMessage(getUniversalAgentPromptText(), "已复制发给 AI 的完整指令，直接粘贴发给你的 AI 即可");
+        return;
+      }
+
+      var toggleCustomBtn = target.closest("[data-toggle-custom-dir]");
+      if (toggleCustomBtn) {
+        state.customDirOpen = !state.customDirOpen;
+        renderCockpitStream();
+        return;
+      }
+
+      var submitCustomBtn = target.closest("[data-submit-custom-dir]");
+      if (submitCustomBtn) {
+        installCustomDirHost();
+        return;
+      }
+
+      var toggleBrainBtn = target.closest("[data-toggle-direct-brain]");
+      if (toggleBrainBtn) {
+        state.wantDirectBrainForm = !state.wantDirectBrainForm;
+        state.freeBrowseMode = false;
+        renderCockpitStream();
+        return;
+      }
+
+      var showBrainBtn = target.closest("[data-show-direct-brain]");
+      if (showBrainBtn) {
+        state.wantDirectBrainForm = true;
+        state.freeBrowseMode = false;
+        renderCockpitStream();
+        return;
+      }
+
+      var backDiscBtn = target.closest("[data-back-to-discover]");
+      if (backDiscBtn) {
+        state.wantDirectBrainForm = false;
+        renderCockpitStream();
+        return;
+      }
+
+      var copyDshPromptBtn = target.closest("[data-copy-dsh-prompt]");
+      if (copyDshPromptBtn) {
+        copyWithMessage(DSH_DEAI_COPY_PROMPT, "已复制，直接粘贴发给 AI 即可");
+        return;
+      }
+
+      var recheckLiveBtn = target.closest("[data-recheck-live-ai]");
+      if (recheckLiveBtn) {
+        recheckLiveAiAfterRestart();
+        return;
+      }
+
       var saveBrainBtn = target.closest("[data-save-direct-brain]");
       if (saveBrainBtn) {
         saveDirectBrainKey();
@@ -9457,6 +10094,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       var exitFreeBtn = target.closest("[data-exit-free-browse]");
       if (exitFreeBtn) {
         state.freeBrowseMode = false;
+        state.wantDirectBrainForm = true;
         renderCockpitStream();
         return;
       }
@@ -9771,6 +10409,10 @@ container holding the app. Specify either width or maxWidth, and either height o
         ev.preventDefault();
         saveDirectBrainKey();
       }
+      if (ev.key === "Enter" && ev.target && ev.target.id === "customDirPathInput" && !ev.isComposing) {
+        ev.preventDefault();
+        installCustomDirHost();
+      }
     });
 
     // Listen for real-time theme sync dispatched by embedded host bridge
@@ -9813,6 +10455,7 @@ container holding the app. Specify either width or maxWidth, and either height o
         refreshVitals(false);
         refreshOnboarding();
         refreshMobileHosts();
+        refreshDesktopDiscovery();
       });
       es.addEventListener("state.changed", function () {
         refreshWorkbenchState();
@@ -9942,12 +10585,23 @@ container holding the app. Specify either width or maxWidth, and either height o
     });
 
     connectSse();
+    var pollTick = 0;
     pollTimer = setInterval(function () {
-      if (!document.hidden) {
+      if (document.hidden) return;
+      pollTick += 1;
+      var inPendingRestart = isDesktopApp() && getDesktopConnectionTruth().pendingRestart.length > 0 && !getDispatchableHost();
+      if (inPendingRestart) {
+        refreshWorkbenchState();
+        refreshDesktopDiscovery();
+      }
+      if (pollTick % 5 === 0) {
         refreshVitals(false);
         refreshMobileHosts();
+        if (isDesktopApp() && !inPendingRestart) {
+          refreshDesktopDiscovery();
+        }
       }
-    }, 15000);
+    }, 3000);
     if (isEmbeddedHost()) {
       surfacePollTimer = setInterval(function () {
         if (document.hidden) return;

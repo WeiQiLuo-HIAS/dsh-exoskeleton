@@ -410,4 +410,73 @@ describe("DSH L1 thin-shell adapter (shells/dsh)", () => {
     for (const fn of disposeFns) fn();
     await primaryLoader.stop?.().catch?.(() => {});
   });
+
+  it("auto-reconnects when daemon starts later or restarts on a new port, and sync() registers when initially disconnected", async () => {
+    const root = makeTempDir("dsh-shell-reconnect-");
+    const homeDir = join(root, "exo-home");
+    const workspaceDir = join(root, "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const runtimeFilePath = join(homeDir, "runtime.json");
+
+    const bridge = createDshShellBridge({
+      workspaceDir,
+      runtimeFilePath,
+      callbackUrl: "http://127.0.0.1:43250/api/workbench-v2",
+      autoStartDaemon: false,
+      enableReconnect: true,
+      reconnectIntervalMs: 80,
+    });
+    liveBridges.push(bridge);
+
+    // 1. DSH starts before daemon -> honestly disconnected, zero disk writes
+    const first = await bridge.start();
+    expect(first.connected).toBe(false);
+    expect(existsSync(homeDir)).toBe(false);
+
+    // 2. Daemon #1 boots -> reconnect watcher auto-registers DSH
+    const daemon1 = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+      legacyEndpointPath: null,
+      registerSignalHandlers: false,
+    });
+    liveDaemons.push(daemon1);
+
+    const linked1 = await waitUntil(async () => {
+      const st = bridge.getState();
+      return st.connected && st.daemon?.origin === daemon1.origin;
+    }, 4000);
+    expect(linked1).toBe(true);
+
+    // 3. Daemon #1 stops and Daemon #2 boots on a fresh port -> auto-reconnects to new origin
+    await daemon1.close();
+    const daemon2 = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir,
+      workspaceDir,
+      runtimeFilePath,
+      legacyEndpointPath: null,
+      registerSignalHandlers: false,
+    });
+    liveDaemons.push(daemon2);
+    expect(daemon2.origin).not.toBe(daemon1.origin);
+
+    const linked2 = await waitUntil(async () => {
+      const st = bridge.getState();
+      return st.connected && st.daemon?.origin === daemon2.origin;
+    }, 4000);
+    expect(linked2).toBe(true);
+
+    const cap2 = (await (await fetch(`${daemon2.apiBase}/capabilities`)).json()) as {
+      connectedShells: Array<{ hostId: string; callbackUrl?: string }>;
+    };
+    const dsh2 = cap2.connectedShells.find((s) => s.hostId === "dsh");
+    expect(dsh2?.callbackUrl).toBe("http://127.0.0.1:43250/api/workbench-v2");
+
+    await bridge.dispose();
+  });
 });
