@@ -415,7 +415,7 @@ export function createExoskeletonShellBridge(options = {}) {
     }
 
     if (disposed) {
-      await postLocalJson(`${targetDaemon.apiBase}/shell/unregister`, { hostId }, requestTimeoutMs);
+      await postLocalJson(`${targetDaemon.apiBase}/shell/unregister`, { hostId, pid }, requestTimeoutMs);
       connected = false;
       daemonInfo = null;
       return { ok: false, connected: false, degraded: true, reason: "disposed" };
@@ -536,7 +536,7 @@ export function createExoskeletonShellBridge(options = {}) {
         }
         const res = await postLocalJson(
           `${targetApiBase}/shell/unregister`,
-          { hostId },
+          { hostId, pid },
           requestTimeoutMs,
         );
         if (!res.ok) {

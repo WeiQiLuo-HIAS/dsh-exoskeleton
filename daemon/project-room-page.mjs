@@ -384,9 +384,9 @@ ${reportStyles}
           <button id="pick" type="button">@ 点名</button>
           <span class="small grow" id="audience"></span>
         </div>
-        <textarea id="text" rows="2" maxlength="6000" aria-label="群消息" placeholder="写下群消息，点击上方成员可快捷 @ 点名，按 Ctrl + Enter 发送"></textarea>
+        <textarea id="text" rows="2" aria-describedby="count" aria-label="群消息" placeholder="写下群消息，点击上方成员可快捷 @ 点名，按 Ctrl + Enter 发送"></textarea>
         <div class="flex spread">
-          <span class="small grow" id="count"></span>
+          <span class="small grow" id="count" aria-live="polite"></span>
           <button id="send" class="primary" type="submit">发到全群</button>
         </div>
       </form>
@@ -1148,9 +1148,12 @@ function projectRoomClient() {
       mode === "all" ? n ? reachable < n ? "本群 " + n + " 位成员，可主动提醒 " + reachable + " 位（已读后允许不回）。" :
         "本群 " + n + " 位成员，将逐人提醒并核对真实已读。" : "暂无成员，请点击「拉人进群」或选择仅写入讨论。" :
       stale ? "收件对象或所属项目已变化，请重新选择点名对象。" : names.join("、") || "请点击上方成员或「@ 点名」选择对象。";
-    $("count").textContent = (mode && mode !== "silent" ? "实际投递可能消耗对应软件订阅额度。 " : "") + $("text").value.length + " / 6000";
+    const overflow = $("text").value.length - 6000;
+    $("count").textContent = overflow > 0
+      ? "超出 " + overflow + " 个字符单位，已保留全文。请缩短到 6000 以内或分开发送。"
+      : (mode && mode !== "silent" ? "实际投递可能消耗对应软件订阅额度。 " : "") + $("text").value.length + " / 6000";
     $("send").textContent = busy ? "正在核实…" : !mode ? "请选择范围" : mode === "all" ? "发到全群" : mode === "target" ? "点名发送" : "发布讨论";
-    $("send").disabled = !room || busy || pending || !mode || !$("text").value.trim() || (mode === "all" && (!n || !!warning)) ||
+    $("send").disabled = overflow > 0 || !room || busy || pending || !mode || !$("text").value.trim() || (mode === "all" && (!n || !!warning)) ||
       (mode === "target" && (!targets.length || stale));
     renderMentionBar();
   }

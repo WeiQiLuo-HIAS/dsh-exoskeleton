@@ -626,6 +626,7 @@ async function listUndoCommits(workspaceDir) {
     return {
       ok: true,
       isGitRepo: true,
+      snapshots: listLocalSnapshots(info.dir).filter((s) => s.files.length > 0),
       workspaceDir: info.dir,
       clean: info.clean,
       dirtyCount: info.dirtyCount,
@@ -673,6 +674,7 @@ async function listUndoCommits(workspaceDir) {
   return {
     ok: true,
     isGitRepo: true,
+    snapshots: listLocalSnapshots(info.dir).filter((s) => s.files.length > 0),
     workspaceDir: info.dir,
     clean: info.clean,
     dirtyCount: info.dirtyCount,
@@ -694,6 +696,18 @@ async function performGitRevert(workspaceDir, hash, opts = {}) {
   const cleanHash = typeof hash === "string" ? hash.trim() : "";
   const mode = typeof opts?.mode === "string" ? opts.mode.trim().toLowerCase() : "";
   const info = await inspectGitWorkspace(workspaceDir);
+  // An explicit file restore must never fall through to a whole-worktree stash.
+  if (info.isGitRepo && (mode === "local_snapshot" || opts?.snapshotId != null)) {
+    const id = typeof opts.snapshotId === "string" ? opts.snapshotId.trim() : "";
+    if ((mode && mode !== "local_snapshot") || (id && cleanHash && id !== cleanHash)) {
+      return { status: 400, body: { ok: false, code: "SNAPSHOT_CONFLICT", error: "文件快照与 Git 撤回参数冲突。" } };
+    }
+    const chosen = id || cleanHash;
+    if (!chosen || !listLocalSnapshots(info.dir).some((s) => s.snapshotId === chosen && s.files.length)) {
+      return { status: 404, body: { ok: false, code: "SNAPSHOT_NOT_FOUND", error: "请指定本项目中有效的文件备份编号。" } };
+    }
+    return restoreLocalSnapshot(info.dir, chosen);
+  }
   if (!info.isGitRepo) {
     const targetSnapId = (typeof opts?.snapshotId === "string" && opts.snapshotId.trim())
       ? opts.snapshotId.trim()

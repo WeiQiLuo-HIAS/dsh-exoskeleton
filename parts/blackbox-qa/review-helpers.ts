@@ -1,4 +1,5 @@
 /** Review types, atomic metadata helpers, backlog auto-continue unlocking, and timeline/event recording. */
+import { isFinalTicket } from "../../core/ticket-finality.ts";
 import { reviewRecord } from "../../core/room-record.ts";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -125,7 +126,7 @@ export function unlockDependentBacklogTickets(
   if (!existsSync(backlogRoot)) return [];
   const doneIds = new Set<string>(
     existsSync(doneRoot)
-      ? readdirSync(doneRoot).filter((n) => statSync(join(doneRoot, n)).isDirectory())
+      ? readdirSync(doneRoot).filter((n) => isFinalTicket(join(doneRoot, n)))
       : [],
   );
   doneIds.add(completedTicketId);

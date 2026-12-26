@@ -667,9 +667,24 @@ function bindDelegatedClickEvents() {
     var pausePref = t.closest("[data-pause-pref]");
     if (pausePref) {
       var ppid = pausePref.getAttribute("data-pause-pref");
-      state.pausedPrefIds[ppid] = !state.pausedPrefIds[ppid];
-      showToast(state.pausedPrefIds[ppid] ? "已临时暂停该偏好沿用" : "已恢复该长期偏好");
+      var pref = state.preferences.find(function (item) { return item.id === ppid; });
+      if (!pref || state.prefBusyId) return;
+      var nextPaused = pref.paused !== true;
+      state.prefBusyId = ppid;
       renderMemoryStage();
+      fetchJson("/api/exoskeleton/memory/preferences", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: nextPaused ? "pause" : "resume", id: ppid })
+      }).then(function (res) {
+        state.prefBusyId = "";
+        if (res.ok && res.data && res.data.ok && res.data.paused === nextPaused) {
+          showToast(nextPaused ? "已暂停该偏好沿用" : "已恢复该长期偏好");
+        } else {
+          showToast((res.data && res.data.error) || "更新偏好状态失败，请重试");
+        }
+        refreshMemoryCards();
+      });
       return;
     }
     var revPref = t.closest("[data-revoke-pref]");

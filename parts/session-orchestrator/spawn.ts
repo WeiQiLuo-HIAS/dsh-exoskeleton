@@ -1,10 +1,27 @@
 /** Resolve one role's driver, spawn a session, and deliver tickets. */
+import { existsSync } from "node:fs";
 import type { AgentRuntimeDriver, AgentSessionHandle, RoleProvider } from "../../core/contracts.ts";
 import { BUILTIN_DRIVER_ID, withTimeout } from "./driver.ts";
 import { resolveRoleInheritance } from "./roles.ts";
-import { normalizeModel, type RoleModel, type SessionBinding } from "./state.ts";
+import { normalizeModel, SessionStateStore, type RoleModel, type SessionBinding } from "./state.ts";
 import { rolePrompt, ticketMessage, workerTicketMessage } from "./tickets.ts";
-import type { ReviewTicket, SessionFailure, SessionRecord } from "./types.ts";
+import type { ReviewTicket, SessionFailure, SessionOrchestratorOptions, SessionRecord } from "./types.ts";
+
+/** Re-check persisted ownership under the retry lock, including retries by a second engine. */
+export async function releaseLateWorker(
+  options: SessionOrchestratorOptions, store: SessionStateStore, disposed: () => boolean,
+  timeoutMs: number, driver: AgentRuntimeDriver, id: string,
+): Promise<void> {
+  if (disposed()) return;
+  const disk = new SessionStateStore(options.workspaceDir);
+  await disk.withLock(async () => {
+    if (disposed() || disk.error || !existsSync(disk.path) || !disk.isHostAttached()) return;
+    if (disk.getSession(id) || store.getSession(id)) return;
+    if (!options.getRuntimes?.().includes(driver)) return;
+    const waitMs = Math.min(1_500, Math.max(1, timeoutMs));
+    await withTimeout(driver.stop(id), waitMs, () => "Late worker cleanup timed out");
+  });
+}
 
 export interface SpawnContext {
   getRoles: () => RoleProvider[];
@@ -12,6 +29,7 @@ export interface SpawnContext {
   hostModel: () => RoleModel | undefined;
   cwd: string;
   timeoutMs: number;
+  releaseLateSlot?: (driver: AgentRuntimeDriver, id: string) => Promise<void>;
   turnTimeoutMs?: number;
   getBootMemory?: () => Promise<string>;
   bind: (
@@ -153,17 +171,27 @@ export async function spawnRoleSession(
   const combinedExtra = [overrides.extraSummary?.trim(), bootMemory].filter(Boolean).join("\n\n") || undefined;
   let handle: AgentSessionHandle;
   try {
+    const spawning = driver.spawn({
+      roleId,
+      title: overrides.title ?? role.name,
+      cwd: overrides.cwd ?? ctx.cwd,
+      systemPrompt: rolePrompt(role, overrides.notifyKind === "worker" ? [] : tickets, combinedExtra),
+      ...(model ? { model: { ...model } } : {}),
+      ...(Object.keys(tools).length > 0 ? { tools } : {}),
+    });
     handle = await withTimeout(
-      driver.spawn({
-        roleId,
-        title: overrides.title ?? role.name,
-        cwd: overrides.cwd ?? ctx.cwd,
-        systemPrompt: rolePrompt(role, overrides.notifyKind === "worker" ? [] : tickets, combinedExtra),
-        ...(model ? { model: { ...model } } : {}),
-        ...(Object.keys(tools).length > 0 ? { tools } : {}),
-      }),
+      spawning,
       ctx.timeoutMs,
-      () => `拉起角色 "${roleId}" 超时（${ctx.timeoutMs}ms，驱动 ${driverId}）`,
+      () => {
+        // An expired slot attempt can still allocate a runtime session after the caller has rolled back.
+        if (overrides.slotFields?.slotId && ctx.releaseLateSlot) {
+          void spawning.then(async (late) => {
+            const id = late?.sessionId?.trim();
+            if (id) await ctx.releaseLateSlot?.(driver, id);
+          }).catch(() => { /* late driver rejection or inconclusive ownership: never stop blindly */ });
+        }
+        return `拉起角色 "${roleId}" 超时（${ctx.timeoutMs}ms，驱动 ${driverId}）`;
+      },
     );
   } catch (error) {
     return { created: false, failures: [failure(roleId, "spawn", messageOf(error), driverId)] };

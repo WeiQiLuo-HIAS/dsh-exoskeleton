@@ -49,7 +49,10 @@ export async function projectTicket(t, node, requested, lookup) {
   const dispatch = dispatchSnapshot(t.ticketMd);
   let attached = await read(ref?.versionId);
   if (attached && (attached.integrity !== "matched" || attached.sha256 !== ref.sha256)) {
-    const integrity = attached.integrity === "matched" ? "changed" : attached.integrity;
+    // The live gallery omits missing files. An existing delivery record still
+    // identifies the version, even when the frozen bytes are no longer readable.
+    const integrity = attached.integrity === "matched" ? "changed" :
+      record && attached.integrity === "not-found" ? "unavailable" : attached.integrity;
     attached = { versionId: ref.versionId, integrity };
     cache.set(ref.versionId, attached);
   }

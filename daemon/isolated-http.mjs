@@ -12,7 +12,10 @@ export async function listenIsolatedHttp(server,host="127.0.0.1") {
       await once(server,"listening");
       return;
     } catch (err) {
-      if (err?.code !== "EADDRINUSE" || attempt >= 7) throw err;
+      // On Windows a randomly selected port in a reserved range returns EACCES.
+      // Keep retries bounded and confined to disposable loopback listeners.
+      const reserved = process.platform === "win32" && err?.code === "EACCES";
+      if ((!reserved && err?.code !== "EADDRINUSE") || attempt >= 7) throw err;
     }
   }
 }

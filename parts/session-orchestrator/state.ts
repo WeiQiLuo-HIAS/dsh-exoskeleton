@@ -254,7 +254,12 @@ export class SessionStateStore {
       if (existing.roleId !== roleId) {
         throw new Error(`会话 "${sessionId}" 已绑定到角色 "${existing.roleId}"`);
       }
-      return { binding: existing, created: false };
+      if (!extra.slotId) return { binding: existing, created: false };
+      // Some host drivers reuse a role ID for successive sessions. Rebind only an empty, idle slot.
+      if (existing.status !== "idle" || existing.activeTicketId || existing.pendingQueue?.length ||
+          (existing.driverId && existing.driverId !== extra.driverId)) {
+        throw new Error(`运行时返回仍被占用的会话 "${sessionId}"，拒绝分配新槽位`);
+      }
     }
     const binding: SessionBinding = {
       roleId,

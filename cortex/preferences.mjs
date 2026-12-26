@@ -259,6 +259,7 @@ export function createPreferenceStore(exoHome) {
       ...(preferredTools ? { preferredTools } : (prev?.preferredTools ? { preferredTools: prev.preferredTools } : {})),
       ...(costRule ? { costRule } : (prev?.costRule ? { costRule: prev.costRule } : {})),
       active: input.active !== false,
+      ...(prev?.paused === true ? { paused: true } : {}),
       confirmedBy: clean(input.confirmedBy || input.actor || prev?.confirmedBy || "human", 60) || "human",
       createdAt: prev?.createdAt || nowIso,
       updatedAt: nowIso,
@@ -268,6 +269,24 @@ export function createPreferenceStore(exoHome) {
     ensureGitRepo(cortexDir);
     const git = tryGitAutoCommit(cortexDir, `preference(save): ${id}`, [`preferences/${id}.json`]);
     return { ok: true, id, ...(deduplicated ? { deduplicated: true } : {}), preference: record, filePath: `cortex/preferences/${id}.json`, git };
+  }
+
+  function setPreferencePaused(input = {}) {
+    const id = clean(input.id || input.preferenceId, 64);
+    if (!id || !SAFE_ID_RE.test(id) || typeof input.paused !== "boolean") {
+      return { ok: false, reason: "invalid_pause", error: "需要有效的偏好编号和暂停状态" };
+    }
+    const filePath = join(prefDir, `${id}.json`);
+    const cur = readJsonSafe(filePath);
+    if (!cur || cur.active === false) return { ok: false, reason: "not_active", error: "该偏好已撤回或不存在" };
+    if (Boolean(cur.paused) !== input.paused) {
+      cur.paused = input.paused;
+      cur.updatedAt = new Date().toISOString();
+      atomicWriteJson(filePath, cur);
+      ensureGitRepo(cortexDir);
+      tryGitAutoCommit(cortexDir, `preference(pause=${input.paused}): ${id}`, [`preferences/${id}.json`]);
+    }
+    return { ok: true, id, paused: input.paused };
   }
 
   function revokePreference(input = {}) {
@@ -331,7 +350,7 @@ export function createPreferenceStore(exoHome) {
     const excludedByException = [];
 
     for (const pref of all) {
-      if (!includeInactive && pref.active === false) continue;
+      if (pref.paused === true || (!includeInactive && pref.active === false)) continue;
       if (category && pref.category !== category && pref.category !== "general") continue;
       if (project && matchesScope(pref.exceptions, project)) {
         excludedByException.push({ id: pref.id, title: pref.title, reason: `明确排除项目「${project}」` });
@@ -381,9 +400,10 @@ export function createPreferenceStore(exoHome) {
   return {
     savePreference,
     revokePreference,
+    setPreferencePaused,
     listPreferences: (opts = {}) => {
       const all = listAllRaw();
-      const filtered = opts.includeInactive === true ? all : all.filter((p) => p.active !== false);
+      const filtered = opts.includeInactive === true ? all : all.filter((p) => p.active !== false && (opts.includePaused === true || p.paused !== true));
       return { ok: true, count: filtered.length, preferences: filtered };
     },
     saveEphemeralFacts,

@@ -166,7 +166,7 @@ function renderMemoryStage() {
       '<div class="mem-cabin-desc">跨软件自动沿用的长期协作规范，可随时暂停或撤回。</div>' +
       prefEntries.map(function (p) {
         var pid = String(p.id || "");
-        var paused = Boolean(state.pausedPrefIds[pid]);
+        var paused = p.paused === true;
         var busy = state.prefBusyId === pid;
         var bodyText = Array.isArray(p.rules) && p.rules.length > 0 ? p.rules.join("；") : (p.summary || p.rule || p.text || p.title || "未命名偏好");
         var scopeLabel = formatMemoryScopeLabel(p);
@@ -177,7 +177,7 @@ function renderMemoryStage() {
           '<div class="mem-entry-foot">' +
             '<span>' + escapeHtml(paused ? "已暂停沿用" : scopeLabel) + '</span>' +
             '<div style="display:inline-flex;gap:5px">' +
-              '<button type="button" class="btn-mini" data-pause-pref="' + escapeHtml(pid) + '">' + (paused ? '恢复' : '暂停') + '</button>' +
+              '<button type="button" class="btn-mini" data-pause-pref="' + escapeHtml(pid) + '"' + (busy ? ' disabled' : '') + '>' + (paused ? '恢复' : '暂停') + '</button>' +
               '<button type="button" class="btn-mini" data-revoke-pref="' + escapeHtml(pid) + '"' + (busy ? ' disabled' : '') + '>撤回</button>' +
             '</div>' +
           '</div>' +

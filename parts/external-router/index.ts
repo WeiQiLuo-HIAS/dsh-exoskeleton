@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentRuntimeDriver, PartDefinition, WorkbenchChassis } from "../../core/contracts.ts";
@@ -249,7 +250,7 @@ function buildRuntimeDriver(profile: CliRouterProfile, acpPool: AcpSessionPool):
     name: profile.name,
     isAvailable: () => existsSync(profile.binary),
     async spawn(opts) {
-      const sessionId = `ext-${profile.id}-${Date.now()}`;
+      const sessionId = `ext-${profile.id}-${randomUUID()}`;
       const model = opts.model?.model || profile.models?.[0]?.id || "default";
       const role = opts.roleId || "worker";
       handles.set(sessionId, { model, role, cwd: opts.cwd });

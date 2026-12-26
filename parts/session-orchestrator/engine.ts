@@ -2,7 +2,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { resolveTicketsRoot } from "../../core/contracts.ts";
 import { normalizeModel, SessionStateStore, toSessionRecord, type RoleModel } from "./state.ts";
-import { notifyTickets, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
+import { notifyTickets, releaseLateWorker, resolveDriverTarget, type SpawnContext } from "./spawn.ts";
 import { autoEnsureCoordinator, deliverDialogueWithCoordinatorEnsure, dispatchAgentSyncWithEnsure, executeCoordinatorApprovalTriage } from "./coordinator-ops.ts";
 import { wakeCoordinatorOnChildApprovalTriage, wakeCoordinatorOnConflict, wakeCoordinatorOnHumanSync, wakeCoordinatorOnQuestionResolved, wakeCoordinatorOnReview, type WakeContext } from "./coordinator-wake.ts";
 import { dispatchStartedTicket, handleFastTrackCompleted, pauseWorkerForOffPeak } from "./fast-track.ts";
@@ -340,6 +340,7 @@ export class SessionOrchestrator {
     return {
       getRoles: this.options.getRoles, getRuntimes: () => this.options.getRuntimes?.() ?? [], hostModel: () => this.hostModel, cwd: this.cwd,
       timeoutMs: this.spawnTimeoutMs, turnTimeoutMs: this.turnTimeoutMs, getBootMemory: this.options.getBootMemory,
+      releaseLateSlot: (driver, id) => releaseLateWorker(this.options, this.store, () => this.disposed, this.spawnTimeoutMs, driver, id),
       bind: (sessionId, roleId, model, extra) => this.store.bind(sessionId, roleId, model, extra), save: () => this.recorder.save(),
     };
   }

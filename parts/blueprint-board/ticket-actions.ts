@@ -1,3 +1,4 @@
+import { isFinalTicket } from "../../core/ticket-finality.ts";
 import { taskRecord } from "../../core/room-record.ts";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -202,7 +203,7 @@ export function startTicket(h: BoardHelpers, ticketId: string, actor = "worker",
   if (deps.length > 0) {
     const unmet = deps.filter((d) => {
       const doneDir = join(h.ticketsRoot, "done", d);
-      return !existsSync(doneDir) || !statSync(doneDir).isDirectory();
+      return !isFinalTicket(doneDir);
     });
     if (unmet.length > 0) {
       throw new Error(`工单 ${id} 前置依赖尚未完成（${unmet.join(", ")}），无法开始施工`);
@@ -235,7 +236,7 @@ export function startTicket(h: BoardHelpers, ticketId: string, actor = "worker",
 export function buildBoardSnapshot(h: BoardHelpers): TicketSnapshot {
   const doneIds = new Set<string>(
     existsSync(join(h.ticketsRoot, "done"))
-      ? readdirSync(join(h.ticketsRoot, "done")).filter((n) => SAFE_ID.test(n) && statSync(join(h.ticketsRoot, "done", n)).isDirectory())
+      ? readdirSync(join(h.ticketsRoot, "done")).filter((n) => SAFE_ID.test(n) && isFinalTicket(join(h.ticketsRoot, "done", n)))
       : [],
   );
   const scan = (column: TicketColumn): TicketCard[] => {

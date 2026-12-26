@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { MERGE_PENDING } from "../../core/ticket-finality.ts";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import {
   WORKBENCH_DIR_NAME,
@@ -130,7 +131,8 @@ export async function submitBlackboxReview(
 
   if (shouldMove) {
     mkdirSync(doneRoot, { recursive: true });
-    // Move to done/ BEFORE finalizeHooks so worktree.merged unlocks dependsOn tickets atomically.
+    // Publish the marker with the rename. Interrupted finalization must fail closed for dependants.
+    writeFileSync(join(sourceDir, MERGE_PENDING), nowIso, "utf8");
     renameWithRetry(sourceDir, doneDir);
     ticketDir = doneDir;
   }
@@ -168,7 +170,11 @@ export async function submitBlackboxReview(
       input, ticketId, actor, workspaceDir, sourceDir, doneDir, ticketDir, sourceReviewPath,
       prevReview, meta, review, blueprintCheck, evidenceImages, requestedTestedVersion, verificationRecord,
     });
-    if (hookOutcome.blockedResult) return hookOutcome.blockedResult;
+    if (hookOutcome.blockedResult) {
+      rmSync(join(sourceDir, MERGE_PENDING), { force: true });
+      return hookOutcome.blockedResult;
+    }
+    rmSync(join(doneDir, MERGE_PENDING), { force: true });
     merged = hookOutcome.merged;
     mergeDetail = hookOutcome.mergeDetail;
   }

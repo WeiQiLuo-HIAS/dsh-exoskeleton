@@ -254,7 +254,11 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
         actor: body.actor || "human",
         confirmed: body.confirmed === true,
       });
-      if (typeof onCortexActivity === "function" && result?.ok !== false) {
+      if (result.status === "conflict") {
+        sendJson(res, 409, result);
+        return;
+      }
+      if (typeof onCortexActivity === "function" && result?.ok !== false && !result.alreadyResolved) {
         try { onCortexActivity({ action: "decide", path: result.path || "", status: body.decision === "reject" ? "rejected" : "approved", result }); } catch { /* ignore */ }
       }
       sendJson(res, 200, result);
@@ -493,10 +497,16 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
       if (method === "GET") {
         const url = new URL(req.url || "/", "http://127.0.0.1");
         const includeInactive = parseBoolParam(url.searchParams.get("includeInactive"), false);
-        sendJson(res, 200, cortex.listPreferences({ includeInactive }));
+        const includePaused = parseBoolParam(url.searchParams.get("includePaused"), false);
+        sendJson(res, 200, cortex.listPreferences({ includeInactive, includePaused }));
         return;
       }
       const body = await readJsonBody(req);
+      if (body.action === "pause" || body.action === "resume") {
+        const result = cortex.setPreferencePaused({ id: body.id, paused: body.action === "pause" });
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
       if (body.action === "revoke" || body.revoke === true) {
         sendJson(res, 200, cortex.revokePreference(body));
         return;

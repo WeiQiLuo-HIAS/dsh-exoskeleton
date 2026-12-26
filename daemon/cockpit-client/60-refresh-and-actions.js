@@ -667,7 +667,7 @@ function refreshUndoList() {
 }
 
 function refreshMemoryCards() {
-  var pPref = fetchJson("/api/exoskeleton/memory/preferences").then(function (r) {
+  var pPref = fetchJson("/api/exoskeleton/memory/preferences?includePaused=1").then(function (r) {
     if (r.ok && r.data && Array.isArray(r.data.preferences)) state.preferences = r.data.preferences;
   });
   var pSync = fetchJson("/api/exoskeleton/memory/sync").then(function (r) {

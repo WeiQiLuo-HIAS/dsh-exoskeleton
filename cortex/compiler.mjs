@@ -89,6 +89,13 @@ function readNewCompleteLines(absPath, startByteOffset, startLineCount) {
   return { lines, nextOffset: offset + cursor, baseLine, reset };
 }
 
+function newestFirst(a, b) {
+  const left = Date.parse(a.recordedAt);
+  const right = Date.parse(b.recordedAt);
+  if (Number.isFinite(left) && Number.isFinite(right)) return right - left || b.lineNumber - a.lineNumber;
+  return Number.isFinite(right) - Number.isFinite(left) || b.lineNumber - a.lineNumber;
+}
+
 function deriveFactTopic(record, text) {
   if (typeof record.topic === "string" && record.topic.trim()) return record.topic.trim().toLowerCase();
   if (typeof record.factKey === "string" && record.factKey.trim()) return record.factKey.trim().toLowerCase();
@@ -190,7 +197,7 @@ export function compileTapeMemory(exoHome, opts = {}) {
   }
 
   const sortedFacts = [...existingByRef.values()]
-    .sort((a, b) => String(b.recordedAt || "").localeCompare(String(a.recordedAt || "")) || b.lineNumber - a.lineNumber)
+    .sort(newestFirst)
     .slice(0, MAX_COMPILED_FACTS);
 
   const nowIso = new Date().toISOString();
@@ -249,7 +256,7 @@ export function readCompiledWithDelta(exoHome, opts = {}) {
     }
   }
 
-  deltaFacts.sort((a, b) => String(b.recordedAt || "").localeCompare(String(a.recordedAt || "")) || b.lineNumber - a.lineNumber);
+  deltaFacts.sort(newestFirst);
   const deltaRefs = new Set(deltaFacts.map((d) => d.sourceRef));
   const deltaEventIds = new Set(deltaFacts.map((d) => d.eventId).filter(Boolean));
   const deltaTopics = new Set(deltaFacts.map((d) => (d.topic ? `${d.domain.toLowerCase()}::${d.topic}` : "")).filter(Boolean));

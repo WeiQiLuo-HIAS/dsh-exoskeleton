@@ -1,8 +1,8 @@
 /** Slot-pinned parallel worker dispatch and warm reuseFrom continuation. */
-import { existsSync } from "node:fs";
+import { isFinalTicket } from "../../core/ticket-finality.ts";
 import { join, relative } from "node:path";
 import type { AgentRuntimeDriver, RoleProvider, TimelineReaderWriter, WorkerPrepHook } from "../../core/contracts.ts";
-import { BUILTIN_DRIVER_ID } from "./driver.ts";
+import { BUILTIN_DRIVER_ID, withTimeout } from "./driver.ts";
 import { prepareTicketWorkdir } from "./isolation.ts";
 import { normalizeModel, type RoleModel, type SessionStateStore } from "./state.ts";
 import { notifyTickets, resolveDriverTarget, spawnRoleSession, type SpawnContext } from "./spawn.ts";
@@ -140,7 +140,11 @@ async function reuseWorkerSlot(
   }
   let available = false;
   try {
-    available = await Promise.resolve(driver.isAvailable());
+    available = await withTimeout(
+      Promise.resolve(driver.isAvailable()),
+      ctx.spawnTimeoutMs,
+      () => `检测运行时驱动 "${driverId}" 可用性超时（${ctx.spawnTimeoutMs}ms）`,
+    );
   } catch (error) {
     recordErr(ctx, result, { roleId: role.id, phase: "available", message: messageOf(error), driverId, ticketId: ticket.ticketId });
     return;
@@ -191,7 +195,7 @@ export async function dispatchBacklogTicket(
   result: SyncResult,
 ): Promise<void> {
   if (ticket.held) { (result.held ??= []).push(ticket.ticketId); return; }
-  const unmet = (ticket.dependsOn ?? []).filter((dep) => !existsSync(join(ctx.ticketsRoot, "done", dep)));
+  const unmet = (ticket.dependsOn ?? []).filter((dep) => !isFinalTicket(join(ctx.ticketsRoot, "done", dep)));
   if (unmet.length > 0) { (result.waiting ??= []).push(ticket.ticketId); return; }
 
   const roleId = ticket.roleId || ctx.workerRoleId;
@@ -237,7 +241,11 @@ export async function dispatchBacklogTicket(
 
   let available = false;
   try {
-    available = await Promise.resolve(driver.isAvailable());
+    available = await withTimeout(
+      Promise.resolve(driver.isAvailable()),
+      ctx.spawnTimeoutMs,
+      () => `检测运行时驱动 "${driverId}" 可用性超时（${ctx.spawnTimeoutMs}ms）`,
+    );
   } catch (error) {
     recordErr(ctx, result, { roleId, phase: "available", message: messageOf(error), driverId, ticketId: ticket.ticketId });
     return;

@@ -69,7 +69,6 @@ var state = {
   memorySourceMode: "cortex",
   memFilter: "all",
   preferences: [],
-  pausedPrefIds: {},
   prefBusyId: "",
   pendingProposals: [],
   decidingProposalIds: {},

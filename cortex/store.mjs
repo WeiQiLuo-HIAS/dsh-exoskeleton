@@ -22,7 +22,7 @@ import {
   readExternalizedBlob,
   runContextHygiene,
 } from "./context-hygiene.mjs";
-import { atomicWriteFile, atomicWriteJson, ensureGitRepo, listFilesRecursive, normalizeRelativePath, resolveWithin, tryGitAutoCommit } from "./fs-utils.mjs";
+import { atomicWriteFile, atomicWriteJson, ensureGitRepo, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
 import { createPreferenceStore } from "./preferences.mjs";
 import {
   filterSearchResultForBlindReview,
@@ -139,7 +139,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
       const newText = typeof opts.newText === "string" ? opts.newText : (typeof opts.content === "string" ? opts.content : "");
       if (!existingRaw) throw new Error(`Cannot patch missing file: ${fullRel}`);
       if (!oldText || !existingRaw.includes(oldText)) throw new Error(`Patch target not found in ${fullRel}`);
-      nextContent = existingRaw.replace(oldText, newText);
+      nextContent = existingRaw.replace(oldText, () => newText);
     } else if (mode === "append") {
       const addition = typeof opts.content === "string" ? opts.content.trim() : "";
       if (!addition) throw new Error("content is required for append mode");
@@ -150,7 +150,9 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
       nextContent = rawBody.endsWith("\n") ? rawBody : `${rawBody}\n`;
     }
 
-    if (opts.envFingerprint || opts.domain || opts.tags || opts.preconditions || opts.sourceRef) {
+    const updateExistingClock = (mode === "append" || mode === "patch") &&
+      Boolean(parseFrontmatter(existingRaw).meta.updatedAt);
+    if (updateExistingClock || opts.envFingerprint || opts.domain || opts.tags || opts.preconditions || opts.sourceRef) {
       const parsed = parseFrontmatter(nextContent);
       const mergedMeta = {
         ...parsed.meta,
@@ -172,6 +174,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
         mode,
         actor,
         reason: String(opts.reason || "提议更新核心底色/铁律"),
+        baseDigest: existsSync(absPath) ? sha256(existingRaw) : null,
         proposedContent: nextContent,
         createdAt: new Date().toISOString(),
         status: "pending",
@@ -201,6 +204,12 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     const idx = proposals.findIndex((p) => p.proposalId === proposalId);
     if (idx < 0) throw new Error(`Proposal not found: ${proposalId}`);
     const prop = proposals[idx];
+    if (prop.status === "approved" || prop.status === "rejected") {
+      const requested = decision === "reject" ? "rejected" : "approved";
+      return requested === prop.status
+        ? { ok: true, status: prop.status, alreadyResolved: true, proposal: prop }
+        : { ok: false, status: "conflict", error: "该提案已处理，请刷新记忆列表。" };
+    }
     if (decision === "reject") {
       prop.status = "rejected";
       prop.resolvedAt = new Date().toISOString();
@@ -209,6 +218,12 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     }
     if (actor !== "human" || confirmed !== true) {
       throw new Error("Approving canon proposal requires human explicit confirmation");
+    }
+    const { absPath } = resolveWithin(cortexDir, normalizeCortexRelPath(prop.targetPath));
+    const actual = existsSync(absPath) ? sha256(readFileSync(absPath, "utf8")) : null;
+    // Keep a stale or pre-upgrade proposal pending rather than applying an obsolete snapshot.
+    if (actual !== prop.baseDigest) {
+      return { ok: false, status: "conflict", error: "原文版本已变更或缺少版本标记，请拒绝旧提案并基于当前原文重新提交。" };
     }
     const applied = propose({
       path: prop.targetPath, content: prop.proposedContent, mode: "upsert",
@@ -453,6 +468,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     setBlindReview: (o) => setBlindReviewState(rootDir, o),
     probeHistory: (o) => probeMemoryHistory(rootDir, o),
     savePreference: (o) => prefStore.savePreference(o),
+    setPreferencePaused: (o) => prefStore.setPreferencePaused(o),
     revokePreference: (o) => prefStore.revokePreference(o),
     listPreferences: (o) => prefStore.listPreferences(o),
     saveEphemeralFacts: (o) => prefStore.saveEphemeralFacts(o),
