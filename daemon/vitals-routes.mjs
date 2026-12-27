@@ -712,12 +712,11 @@ async function performGitRevert(workspaceDir, hash, opts = {}) {
     const targetSnapId = (typeof opts?.snapshotId === "string" && opts.snapshotId.trim())
       ? opts.snapshotId.trim()
       : cleanHash;
-    if (mode === "local_snapshot" || targetSnapId) {
-      const snaps = listLocalSnapshots(info.dir);
-      const chosen = targetSnapId || (snaps[0] ? snaps[0].snapshotId : "");
-      if (chosen) {
-        return restoreLocalSnapshot(info.dir, chosen);
-      }
+    const snaps = listLocalSnapshots(info.dir);
+    const latestValid = snaps.find((s) => Array.isArray(s.files) && s.files.length > 0) || snaps[0];
+    const chosen = targetSnapId || (latestValid ? latestValid.snapshotId : "");
+    if (chosen) {
+      return restoreLocalSnapshot(info.dir, chosen);
     }
     return {
       status: 400,
@@ -1063,6 +1062,7 @@ export function mountVitalsRoutes(webServer, opts = {}) {
         source: connectedShells.length > 0 ? connectedShells.map((s) => s.hostName).join(" · ") : "本地中枢",
       },
       recentEvents: mergedEvents,
+      ...(typeof opts.getResourceSnapshot === "function" ? { resources: opts.getResourceSnapshot() } : {}),
     };
   }
 
@@ -1299,10 +1299,15 @@ export function mountVitalsRoutes(webServer, opts = {}) {
         }
 
         const { snap } = await readStateSnapshot();
+        const isRejectedUnverifiedNotice = !acceptedMetric && Object.hasOwn(body, "historyNotice");
+        const resourceNotice = !isRejectedUnverifiedNotice && typeof opts.getResourcePressureNotice === "function" && body.hookEvent === "PreInvocation"
+          ? String(opts.getResourcePressureNotice() || "").trim()
+          : "";
         sendJson(res, 200, {
           ok: true,
           accepted: acceptedMetric,
           ...(historyBinding?{historyBinding}:{}),
+          ...(resourceNotice ? { resourceNotice } : {}),
           tokenStats: buildTokenStats(snap),
         });
       },
@@ -1310,6 +1315,12 @@ export function mountVitalsRoutes(webServer, opts = {}) {
   );
 
   // 4. GET /api/exoskeleton/onboarding/detect
+  const onboardingInTest = Boolean(
+    process.env?.VITEST
+    || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test"
+    || process.env?.NODE_TEST_CONTEXT,
+  );
+  let onboardingCache = { at: 0, sig: "", value: null };
   disposers.push(
     webServer.register({
       kind: "exact",
@@ -1323,12 +1334,22 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
           return;
         }
+        const shells = resolveShells();
+        const sig = shells.map((s) => `${s?.hostId}:${s?.connected !== false}`).sort().join("|");
+        const now = Date.now();
+        if (!onboardingInTest && !opts.detectEnv && onboardingCache.value && onboardingCache.sig === sig && now - onboardingCache.at < 5000) {
+          sendJson(res, 200, onboardingCache.value);
+          return;
+        }
         const { snap } = await readStateSnapshot();
         const result = detectOnboardingEnvironment({
-          connectedShells: resolveShells(),
+          connectedShells: shells,
           stateSnapshot: snap,
           detectEnv: opts.detectEnv || null,
         });
+        if (!onboardingInTest && !opts.detectEnv) {
+          onboardingCache = { at: Date.now(), sig, value: result };
+        }
         sendJson(res, 200, result);
       },
     }),

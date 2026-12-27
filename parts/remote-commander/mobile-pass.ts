@@ -1,6 +1,7 @@
 /** Precomputed 6-digit mobile pairing pass, remoteWebUrl persistence route, and bootstrapBundle builder. */
 import { randomInt } from "node:crypto";
-import { hostname, networkInterfaces } from "node:os";
+import { hostname } from "node:os";
+import { getCachedNetworkInterfaces } from "./net-cache.ts";
 import { dirname, join } from "node:path";
 import type { HttpRouteContext } from "../../core/contracts.ts";
 import { checkRemoteAccess, readJsonBody, sendJson, type ReqLike, type ResLike, type RouterDeps } from "./auth.ts";
@@ -163,7 +164,7 @@ function isPrivateLanIpv4(ip: string): boolean {
 function findBestPrivateIpv4(): string {
   try {
     const ranked: Array<{ score: number; ip: string }> = [];
-    for (const [name, entries] of Object.entries(networkInterfaces())) {
+    for (const [name, entries] of Object.entries(getCachedNetworkInterfaces())) {
       if (!Array.isArray(entries)) continue;
       const isVirtual = VIRTUAL_NIC_RE.test(name);
       const isWifi = /wi-?fi|wlan|wireless|无线/i.test(name);

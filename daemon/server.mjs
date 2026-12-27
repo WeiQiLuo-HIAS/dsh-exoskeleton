@@ -36,6 +36,8 @@ import { mountHandoffInboxRoutes } from "./handoff-inbox.mjs";
 import { mountHandoffPackRoutes } from "./handoff-pack.mjs";
 import { mountHarnessAssetCardRoutes } from "./harness-asset-card.mjs";
 import { describeDshHistory, mountHistoryAvailability } from "./history-availability.mjs";
+import { createImBridgeHub, mountImBridgeRoutes } from "./im-bridge-adapter.mjs";
+import { createRelayTransportRegistry } from "./relay-transport-adapter.mjs";
 import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
 import { mountMobileDelegateRoute } from "./mobile-delegate.mjs";
 import { mountMobileFileShareRoutes } from "./mobile-file-share.mjs";
@@ -51,6 +53,7 @@ import { mountProjectResumeRoutes } from "./project-resume.mjs";
 import { createProjectRoom } from "./project-room.mjs";
 import { createRoomSummaryHandlers } from "./room-summary-route.mjs";
 import { mountRemoteTunnelRoutes } from "./remote-tunnel.mjs";
+import { createResourceGovernor } from "./resource-governor.mjs";
 import { mountReviewAndGuardRoutes } from "./review-and-guard.mjs";
 import { mountSafetyAndAssistRoutes } from "./safety-and-assist-routes.mjs";
 import { createMaterialStore } from "./session-material.mjs";
@@ -522,11 +525,23 @@ export async function startExoskeletonDaemon(options = {}) {
       }),
     );
 
+    const resourceGovernor = createResourceGovernor({
+      isPidAlive,
+      getActiveSessionsCount: () => (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false).length,
+      ...(typeof options.systemMetricsFn === "function" ? { systemMetricsFn: options.systemMetricsFn } : {}),
+    });
+    daemonDisposers.push(
+      resourceGovernor.mountRoutes(webServer, { checkAccess: checkLocalDaemonAccess, readJsonBody, sendJson }),
+      () => resourceGovernor.dispose(),
+    );
+
     const vitalsDispose = mountVitalsRoutes(webServer, {
       startedAtMs,
       getPort: () => actualPort,
       getConnectedShells: () => snapshotShells().connectedShells,
       getStateSnapshot: () => pool?.resolveEntry?.({})?.loader?.getKernel?.()?.getState?.() ?? null,
+      getResourceSnapshot: () => resourceGovernor.getStatus({ blocked: Boolean(safety?.isHalted?.()) }),
+      getResourcePressureNotice: () => resourceGovernor.getStatus({ blocked: Boolean(safety?.isHalted?.()) }).cap?.pressureNotice || "",
       workspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       resolveExplicitWorkspace: (rawWs) => validateExplicitWorkspacePath(rawWs),
       checkAccess: checkLocalDaemonAccess,
@@ -574,7 +589,7 @@ export async function startExoskeletonDaemon(options = {}) {
       getVitalsSnapshot: () => vitalsDispose.getVitalsSnapshot?.() ?? null,
       cortex,
       ...(typeof options.fetchFn === "function" ? { fetchFn: options.fetchFn } : {}),
-      ...(typeof options.systemMetricsFn === "function" ? { systemMetricsFn: options.systemMetricsFn } : {}),
+      systemMetricsFn: () => resourceGovernor.snapshotMetrics(),
       readJsonBody,
       sendJson,
     });
@@ -826,6 +841,58 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => teamSwarmRoutes.dispose());
     daemonDisposers.push(() => teamSwarm.dispose());
+
+    // Open-source pluggable public transport registry & 4-verb external IM bridge hub
+    const relayTransports = createRelayTransportRegistry({ exoHome });
+    daemonDisposers.push(() => { void relayTransports.stopAll().catch(() => {}); });
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: "/api/exoskeleton/transports",
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const guard = checkLocalDaemonAccess(req);
+          if (!guard.ok) { sendJson(res, guard.status, { ok: false, error: guard.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("allow", "GET");
+            sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+            return;
+          }
+          let detect = false;
+          try {
+            const u = new URL(req.url || "/api/exoskeleton/transports", `http://${req.headers?.host || "127.0.0.1"}`);
+            detect = u.searchParams.get("detect") === "1" || u.searchParams.get("detect") === "true";
+          } catch {}
+          const drivers = detect ? await relayTransports.detectAll({ localPort: actualPort }) : await relayTransports.status();
+          sendJson(res, 200, { ok: true, protocol: "exo-relay-transport-v1", drivers });
+        },
+      }),
+    );
+
+    const imBridgeHub = createImBridgeHub({
+      exoHome,
+      onRoomMessage: async (msg) => {
+        emitDaemonEvent("im_bridge.inbound", msg);
+        if (msg?.roomId && teamSwarm && typeof teamSwarm.postMessage === "function") {
+          try {
+            await teamSwarm.postMessage({
+              roomId: msg.roomId,
+              text: msg.text,
+              senderName: msg.senderName || msg.adapterId,
+              source: msg.origin || `im:${msg.adapterId}`,
+              mentions: Array.isArray(msg.mentions) ? msg.mentions : [],
+            });
+          } catch { /* room may not be a swarm room or offline */ }
+        }
+      },
+      onDeliveryReceipt: (receipt) => emitDaemonEvent("im_bridge.receipt", receipt),
+    });
+    const imBridgeRoutes = mountImBridgeRoutes(webServer, {
+      hub: imBridgeHub,
+      checkLocalAccess: checkLocalDaemonAccess,
+      sendJson,
+    });
+    daemonDisposers.push(() => imBridgeRoutes.dispose());
 
     // Harness v2 (F1): Dual-speed timeline v2, sessions overview, on-demand 3-line catchup & mobile session delegate
     const roomSummary = createRoomSummaryHandlers({
@@ -1333,7 +1400,17 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => mcpHttp.dispose());
 
     // 11. HTTP Server & WebSocket Upgrade listener
+    const slowTraceMs = Number(process.env.EXO_TRACE_SLOW_MS || 0);
     const server = http.createServer((req, res) => {
+      if (slowTraceMs > 0) {
+        const t0 = performance.now();
+        res.once("finish", () => {
+          const dt = Math.round(performance.now() - t0);
+          if (dt >= slowTraceMs) {
+            process.stderr.write(`[exo-slow] ${dt}ms ${res.statusCode} ${req.method} ${req.url}\n`);
+          }
+        });
+      }
       if (remoteTunnel.enforceRemoteE2eeGuard(req, res)) return;
       void webServer.dispatch(req, res);
     });

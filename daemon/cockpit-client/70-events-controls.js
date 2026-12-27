@@ -1,4 +1,156 @@
 /* Exoskeleton Cockpit Client: Direct Controls, Keyboard Shortcuts, Extension Bridge & Host Sync Events */
+/* ===== Desktop Bridge Helpers (Native Pickers, Auto-Launch & Local AI Discovery) ===== */
+function getDesktopBridge() {
+  return window.exoskeletonDesktop || window.__EXO_DESKTOP__ || null;
+}
+
+function hasDesktopPickDirectory() {
+  var b = getDesktopBridge();
+  return Boolean(b && typeof b.pickDirectory === "function");
+}
+
+function hasDesktopPickFile() {
+  var b = getDesktopBridge();
+  return Boolean(b && typeof b.pickFile === "function");
+}
+
+function hasDesktopAutoLaunch() {
+  var b = getDesktopBridge();
+  return Boolean(b && typeof b.getAutoLaunch === "function" && typeof b.setAutoLaunch === "function");
+}
+
+function syncMemSyncDirPickerVisibility() {
+  var btn = $("pickMemSyncDirBtn");
+  if (!btn) return;
+  var mode = $("memSyncMode") ? $("memSyncMode").value : "local-dir";
+  btn.classList.toggle("hidden", !hasDesktopPickDirectory() || mode !== "local-dir");
+}
+
+function syncDesktopPickerVisibility() {
+  var canDir = hasDesktopPickDirectory();
+  var canFile = hasDesktopPickFile();
+  var dirBtns = document.querySelectorAll("[data-pick-dir-for]");
+  for (var i = 0; i < dirBtns.length; i += 1) {
+    if (dirBtns[i].id === "pickMemSyncDirBtn") continue;
+    dirBtns[i].classList.toggle("hidden", !canDir);
+  }
+  syncMemSyncDirPickerVisibility();
+  var fileBtns = document.querySelectorAll("[data-pick-file-for], [data-pick-slop-file]");
+  for (var j = 0; j < fileBtns.length; j += 1) {
+    fileBtns[j].classList.toggle("hidden", !canFile);
+  }
+  var autoRow = $("autoLaunchSettingRow");
+  if (autoRow) autoRow.classList.toggle("hidden", !hasDesktopAutoLaunch());
+}
+
+function applyAutoLaunchUiState(enabled, appliedToSystem) {
+  var on = Boolean(enabled);
+  state.autoLaunchEnabled = on;
+  var tog = $("autoLaunchToggle");
+  if (tog) {
+    tog.classList.toggle("on", on);
+    tog.setAttribute("aria-checked", on ? "true" : "false");
+  }
+  var desc = $("autoLaunchSettingDesc");
+  if (desc) {
+    desc.textContent = appliedToSystem === false
+      ? "重启电脑自动保持桌面核心与手机 5G 连通（安装版自动生效）"
+      : "重启电脑自动保持桌面核心与手机 5G 连通";
+  }
+}
+
+function syncAutoLaunchSetting() {
+  var bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.getAutoLaunch !== "function") return Promise.resolve();
+  return Promise.resolve(bridge.getAutoLaunch()).then(function (res) {
+    if (res && typeof res === "object") {
+      var val = typeof res.enabled === "boolean" ? res.enabled : Boolean(res.autoLaunch);
+      applyAutoLaunchUiState(val, res.appliedToSystem);
+    } else if (typeof res === "boolean") {
+      applyAutoLaunchUiState(res, true);
+    }
+  }, function () {});
+}
+
+function enhanceCustomDirPicker() {
+  if (!hasDesktopPickDirectory()) return;
+  var inp = $("customDirPathInput");
+  if (!inp || !inp.parentNode) return;
+  if ($("pickCustomDirBtn")) return;
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn-mini";
+  btn.id = "pickCustomDirBtn";
+  btn.setAttribute("data-pick-dir-for", "customDirPathInput");
+  btn.setAttribute("data-pick-title", "选择 AI 软件安装目录");
+  btn.textContent = "选择文件夹";
+  if (inp.nextSibling) inp.parentNode.insertBefore(btn, inp.nextSibling);
+  else inp.parentNode.appendChild(btn);
+}
+
+function scanLocalAiDiscovery(showNotice) {
+  if (state.localAiScanning) return Promise.resolve();
+  state.localAiScanning = true;
+  if (state.activeView === "local_apps") renderLocalAppsStage();
+  return fetchJson("/api/exoskeleton/desktop/discover-ais").then(function (res) {
+    state.localAiScanning = false;
+    if (res.ok && res.data && res.data.ok !== false) {
+      state.localAiScanResult = res.data;
+      state.desktopDiscovery = res.data;
+      if (showNotice) {
+        var found = Array.isArray(res.data.detected)
+          ? res.data.detected.length
+          : (Array.isArray(res.data.clients) ? res.data.clients.length : (Array.isArray(res.data.items) ? res.data.items.length : 0));
+        showToast(found > 0 ? ("扫描完成，检测到 " + found + " 款本机 AI 软件") : "扫描完成，暂未在默认目录搜到本机 AI，可手动选择软件目录");
+      }
+    } else if (showNotice) {
+      showToast((res.data && res.data.error) || "扫描本机 AI 失败，请稍后重试");
+    }
+    if (state.activeView === "local_apps") renderLocalAppsStage();
+    if (state.activeView === "home") renderHomeStage();
+    return res;
+  });
+}
+
+function connectLocalAiFromApps(aiId, customDir) {
+  var id = String(aiId || "").trim().toLowerCase();
+  if (!id || state.localAiConnectingId) return Promise.resolve();
+  state.localAiConnectingId = id;
+  if (state.activeView === "local_apps") renderLocalAppsStage();
+  var payload = { id: id };
+  if (customDir) payload.customDir = String(customDir).trim();
+  return fetchJson("/api/exoskeleton/ai-discovery/connect", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (res.status === 404) {
+      return fetchJson("/api/exoskeleton/desktop/connect-ai", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    }
+    return res;
+  }).then(function (res) {
+    state.localAiConnectingId = "";
+    if (res.ok && res.data && res.data.ok !== false) {
+      if (customDir) state.localAppsCustomDirDraft = "";
+      showToast(sanitizePlainCopy(res.data.message || ("已接入 " + id + "（原有配置已备份），重启或刷新该软件即可上线。")));
+      Promise.all([
+        scanLocalAiDiscovery(false),
+        refreshLocalAssets(false),
+        refreshOnboarding(),
+        refreshDesktopDiscovery()
+      ]);
+    } else {
+      showToast(sanitizePlainCopy((res.data && res.data.error) || "接入未完成，请核对软件安装状态或手动选择软件目录"));
+      if (state.activeView === "local_apps") renderLocalAppsStage();
+    }
+    return res;
+  });
+}
+
 /* ===== Direct UI Control Event Bindings ===== */
 function bindDirectControlEvents() {
   if ($("sidebarToggleBtn")) $("sidebarToggleBtn").addEventListener("click", function () { setSidebarOpen(!state.sidebarOpen); });
@@ -8,7 +160,45 @@ function bindDirectControlEvents() {
   if ($("themeToggleBtn")) $("themeToggleBtn").addEventListener("click", toggleTheme);
   if ($("modalThemeRow")) $("modalThemeRow").addEventListener("click", toggleTheme);
   if ($("cmdkBtn")) $("cmdkBtn").addEventListener("click", function () { openModal("cmdkModal"); });
-  if ($("settingsBtn")) $("settingsBtn").addEventListener("click", function () { openModal("settingsModal"); });
+  if ($("settingsBtn")) $("settingsBtn").addEventListener("click", function () { openModal("settingsModal"); syncAutoLaunchSetting(); });
+  if ($("autoLaunchToggle")) $("autoLaunchToggle").addEventListener("click", function () {
+    var bridge = getDesktopBridge();
+    if (!bridge || typeof bridge.setAutoLaunch !== "function" || state.autoLaunchBusy) return;
+    var nextEnabled = !Boolean(state.autoLaunchEnabled);
+    state.autoLaunchBusy = true;
+    $("autoLaunchToggle").disabled = true;
+    Promise.resolve(bridge.setAutoLaunch(nextEnabled)).then(function (res) {
+      state.autoLaunchBusy = false;
+      if ($("autoLaunchToggle")) $("autoLaunchToggle").disabled = false;
+      if (res && res.ok !== false) {
+        var finalOn = typeof res.enabled === "boolean" ? res.enabled : (typeof res.autoLaunch === "boolean" ? res.autoLaunch : nextEnabled);
+        applyAutoLaunchUiState(finalOn, res.appliedToSystem);
+        showToast(finalOn
+          ? (res.appliedToSystem === false
+            ? "已保存开机自动启动设置，安装版重启电脑后自动生效"
+            : "已开启开机自动启动，重启电脑后自动保持核心与手机 5G 连通")
+          : "已关闭开机自动启动");
+      } else {
+        showToast((res && res.error) || "更新开机自动启动设置失败");
+        syncAutoLaunchSetting();
+      }
+    }, function () {
+      state.autoLaunchBusy = false;
+      if ($("autoLaunchToggle")) $("autoLaunchToggle").disabled = false;
+      showToast("更新开机自动启动设置失败");
+    });
+  });
+  (function subscribeAutoLaunchUpdates() {
+    var bridge = getDesktopBridge();
+    if (bridge && typeof bridge.onAutoLaunchChanged === "function") {
+      bridge.onAutoLaunchChanged(function (payload) {
+        if (payload && typeof payload === "object") {
+          var val = typeof payload.enabled === "boolean" ? payload.enabled : Boolean(payload.autoLaunch);
+          applyAutoLaunchUiState(val, payload.appliedToSystem);
+        }
+      });
+    }
+  })();
   if ($("openPairQuickBtn")) $("openPairQuickBtn").addEventListener("click", function () { openModal("pairModal"); });
   if ($("openWebAiQuickBtn")) $("openWebAiQuickBtn").addEventListener("click", function () { openModal("webAiModal"); });
   if ($("openCatalogBtn")) $("openCatalogBtn").addEventListener("click", function () { openModal("catalogModal"); });
@@ -219,6 +409,7 @@ function bindDirectControlEvents() {
     if (/not configured|unconfigured/i.test(s)) return "尚未配置同步目录或仓库，请先保存设置";
     return s;
   }
+  if ($("memSyncMode")) $("memSyncMode").addEventListener("change", syncMemSyncDirPickerVisibility);
   if ($("memSyncSaveBtn")) $("memSyncSaveBtn").addEventListener("click", function () {
     var mode = $("memSyncMode") && $("memSyncMode").value ? $("memSyncMode").value : "local-dir";
     var target = $("memSyncTarget") ? $("memSyncTarget").value.trim() : "";
@@ -256,6 +447,62 @@ function bindDirectControlEvents() {
       }
       var d = res.data;
       var msg = d.message || (typeof d.copiedFiles === "number" ? ("同步完成，已写入 " + d.copiedFiles + " 份记忆文件") : "已完成本地记忆同步");
+      showToast(msg);
+      refreshMemoryCards();
+    });
+  });
+  if ($("memSyncRestoreBtn")) $("memSyncRestoreBtn").addEventListener("click", function () {
+    if (state.memorySyncBusy) return;
+    var mode = $("memSyncMode") && $("memSyncMode").value ? $("memSyncMode").value : "local-dir";
+    var target = $("memSyncTarget") ? $("memSyncTarget").value.trim() : "";
+    var configured = Boolean(state.memorySync && state.memorySync.configured);
+    if (!target && !configured) {
+      showToast(mode === "git" ? "请先填写私有仓库地址后再恢复" : "请先选择或填写备份目录路径后再恢复");
+      return;
+    }
+    var confirmMsg = mode === "git"
+      ? "将从所选私有代码仓库拉取记忆并覆盖本机当前记忆文件，确认继续吗？"
+      : "将从该目录恢复记忆并覆盖本机当前记忆文件，确认继续吗？";
+    if (typeof window.confirm === "function" && !window.confirm(confirmMsg)) return;
+    var body = { action: "restore" };
+    if (target) {
+      body.mode = mode;
+      body.target = target;
+      if (mode === "git") body.remoteUrl = target;
+      else body.targetDir = target;
+    }
+    state.memorySyncBusy = true;
+    var btn = $("memSyncRestoreBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "恢复中…"; }
+    fetchJson("/api/exoskeleton/memory/sync", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      state.memorySyncBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = "一键从该目录恢复记忆"; }
+      if (!res.ok || !res.data || res.data.ok === false) {
+        showToast(formatSyncErr(res.data && res.data.error, "恢复记忆失败，请确认该目录包含已备份的记忆文件"));
+        return;
+      }
+      var d = res.data;
+      var count = typeof d.restoredCount === "number"
+        ? d.restoredCount
+        : (typeof d.restoredFiles === "number"
+          ? d.restoredFiles
+          : (typeof d.totalFiles === "number" ? d.totalFiles : (typeof d.copied === "number" ? d.copied : null)));
+      var updated = typeof d.copied === "number" ? d.copied : null;
+      var msg = "";
+      if (d.message) {
+        msg = sanitizePlainCopy(d.message);
+      } else if (count !== null) {
+        msg = updated !== null && updated !== count
+          ? ("已从备份恢复 " + count + " 条记忆文件（其中新写入 " + updated + " 份）")
+          : ("已从备份恢复 " + count + " 条记忆文件");
+      } else {
+        msg = "已从该目录恢复本地记忆";
+      }
+      if ($("memSyncMeta")) $("memSyncMeta").textContent = msg + " · 已自动刷新下方记忆列表。";
       showToast(msg);
       refreshMemoryCards();
     });
@@ -478,6 +725,79 @@ function bindDirectControlEvents() {
       }
     });
   });
+  if ($("frpAutoDeployBtn")) $("frpAutoDeployBtn").addEventListener("click", function () {
+    if (state.frpAutoDeploying) return;
+    var hostEl = $("frpAutoDeployHostInput");
+    var userEl = $("frpAutoDeployUserInput");
+    var keyEl = $("frpAutoDeployKeyInput");
+    var passEl = $("frpAutoDeployPassInput");
+    var statusEl = $("frpAutoDeployStatus");
+    var btn = $("frpAutoDeployBtn");
+    var host = hostEl ? hostEl.value.trim() : "";
+    if (!host) {
+      showToast("请先填写云服务器的公网 IP 或域名");
+      if (hostEl) hostEl.focus();
+      return;
+    }
+    var user = (userEl ? userEl.value.trim() : "") || "root";
+    var keyPath = keyEl ? keyEl.value.trim() : "";
+    var password = passEl ? passEl.value : "";
+    var payload = {
+      host: host,
+      serverAddr: host,
+      user: user,
+      username: user
+    };
+    if (keyPath) {
+      payload.keyPath = keyPath;
+      payload.privateKeyPath = keyPath;
+    }
+    if (password) payload.password = password;
+    var spVal = Number($("frpServerPortInput") ? $("frpServerPortInput").value : 0);
+    var rpVal = Number($("frpRemotePortInput") ? $("frpRemotePortInput").value : 0);
+    if (spVal > 0 && spVal <= 65535) payload.serverPort = spVal;
+    if (rpVal > 0 && rpVal <= 65535) payload.remotePort = rpVal;
+
+    state.frpAutoDeploying = true;
+    if (btn) { btn.disabled = true; btn.textContent = "正在自动部署中…"; }
+    if (statusEl) {
+      statusEl.style.color = "var(--exo-ink-secondary)";
+      statusEl.textContent = "正在连接云服务器自动配置加密中转，通常需要 15~60 秒，请稍候…";
+    }
+    fetchJson("/api/exoskeleton/remote/frp/auto-deploy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      state.frpAutoDeploying = false;
+      if (passEl) passEl.value = "";
+      if (btn) { btn.disabled = false; btn.textContent = "一键自动部署加密中转"; }
+      if (res.ok && res.data && res.data.ok !== false) {
+        var d = res.data;
+        if ($("frpServerAddrInput")) $("frpServerAddrInput").value = d.serverAddr || d.host || host;
+        var okMsg = sanitizePlainCopy(d.message || d.summary || "云服务器加密中转部署完成，已自动刷新连通状态与手机配对码。");
+        if (statusEl) {
+          statusEl.style.color = "var(--exo-ok)";
+          statusEl.textContent = okMsg;
+        }
+        showToast(okMsg);
+        Promise.all([
+          refreshFrpConfig(),
+          refreshRemoteStatus(),
+          refreshMobileHosts(),
+          refreshMobilePass(false),
+          refreshPairUri()
+        ]);
+      } else {
+        var errMsg = sanitizePlainCopy((res.data && res.data.error) || (res.status === 404 ? "一键部署接口暂未就绪，请更新核心服务后重试" : "自动部署未完成，请核对服务器 IP 与登录凭据"));
+        if (statusEl) {
+          statusEl.style.color = "var(--exo-alert)";
+          statusEl.textContent = "部署未完成：" + errMsg;
+        }
+        showToast(errMsg);
+      }
+    });
+  });
 
   // Settings, Kits & Classic Workbench
   if ($("advPortToggle")) $("advPortToggle").addEventListener("click", function () {
@@ -535,10 +855,10 @@ function bindDirectControlEvents() {
   }
 
   // Native desktop window controls
-  if ($("winHideBtn")) $("winHideBtn").addEventListener("click", function () { try { var a = window.__EXO_DESKTOP__; if (a) (a.hideToEdge || a.closeToSide || a.closeToTray || a.hideWindow || function () {})(); } catch (e) {} });
-  if ($("winMinBtn")) $("winMinBtn").addEventListener("click", function () { try { window.__EXO_DESKTOP__ && window.__EXO_DESKTOP__.minimizeWindow && window.__EXO_DESKTOP__.minimizeWindow(); } catch (e) {} });
-  if ($("winMaxBtn")) $("winMaxBtn").addEventListener("click", function () { try { window.__EXO_DESKTOP__ && (window.__EXO_DESKTOP__.toggleMaximize ? window.__EXO_DESKTOP__.toggleMaximize() : (window.__EXO_DESKTOP__.maximizeWindow && window.__EXO_DESKTOP__.maximizeWindow())); } catch (e) {} });
-  if ($("winCloseBtn")) $("winCloseBtn").addEventListener("click", function () { try { var a = window.__EXO_DESKTOP__; if (a && (a.quitApp || a.closeWindow)) { (a.quitApp || a.closeWindow)(); } else { window.close(); } } catch (e) {} });
+  if ($("winHideBtn")) $("winHideBtn").addEventListener("click", function () { try { var a = getDesktopBridge(); if (a) (a.hideToEdge || a.closeToSide || a.closeToTray || a.hideWindow || function () {})(); } catch (e) {} });
+  if ($("winMinBtn")) $("winMinBtn").addEventListener("click", function () { try { var a = getDesktopBridge(); a && a.minimizeWindow && a.minimizeWindow(); } catch (e) {} });
+  if ($("winMaxBtn")) $("winMaxBtn").addEventListener("click", function () { try { var a = getDesktopBridge(); a && (a.toggleMaximize ? a.toggleMaximize() : (a.maximizeWindow && a.maximizeWindow())); } catch (e) {} });
+  if ($("winCloseBtn")) $("winCloseBtn").addEventListener("click", function () { try { var a = getDesktopBridge(); if (a && (a.quitApp || a.closeWindow)) { (a.quitApp || a.closeWindow)(); } else { window.close(); } } catch (e) {} });
 }
 
 /* ===== Keyboard Shortcuts, Extension PostMessage Bridge & Host Theme Sync ===== */

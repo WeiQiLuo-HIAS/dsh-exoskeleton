@@ -3,13 +3,16 @@
  *
  * Design principles:
  * - Zero middle-manager AI: humans talk freely in one shared room with 0 token cost.
- * - `@` as an explicit action trigger: mentioning an AI alias or `@all` packages ALL discussion
- *   messages since that AI's last wake and directly injects them into the teammate's real local
- *   Antigravity / Codex / DSH session (using `sessionRelay.sendToSession` direct-insert route).
- * - Each AI keeps its own local repo, uncommitted edits, tools, and test runner, then posts back
- *   directly to the shared room via HTTP or `scripts/exo-swarm.mjs`.
- * - N-person capable (no hardcoded 2-seat cap), E2EE cloud relay + local practice + QQ OneBot slot.
- * - Lightweight Tasks + PR Cross-Review board (tracks commit SHA & gentle WIP>3 reminder).
+ * - Orthogonal Unified Room projection: roomId, members, bindings, transports, visibilityScope.
+ * - Strict watermark separation:
+ *     1. `serverLatestSeq`    (what the remote/local store advertises)
+ *     2. `localSyncedSeq`     (what this client has actually paged in)
+ *     3. `lastDeliveredSeq`   (per-binding watermark advanced ONLY after confirmed handoff to host)
+ *     4. `ackedSeq`           (per-binding watermark advanced ONLY after explicit read_confirmed / reply)
+ *     5. `pendingWake`        (per-binding failed/pending queue retained for next delivery)
+ * - Strict 5-state delivery evidence (`fetched`, `dispatched`, `read_confirmed`, `replied`, `verified`).
+ * - Separated control primitives: `stop_relay` (freezes AI `@` relay watermark) vs
+ *   `interrupt_active` (requests host interruption of currently running bound turns).
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,11 +26,31 @@ import {
   encodeSwarmInviteUri,
   generateRoomCredentials,
 } from "./swarm-channel-adapter.mjs";
+import {
+  assertFreshSharedKey,
+  classifyDeliveryEvidence,
+  createSharedUpgradePlan,
+  DELIVERY_STATE_LABELS,
+  makeDeliveryDedupeKey,
+  mergeUnifiedEvents,
+  normalizeBinding,
+  normalizeRoomTransports,
+  normalizeVisibilityScope,
+  projectUnifiedBoard,
+  projectUnifiedRoom,
+  shouldSurfaceBoard,
+  upgradeDeliveryState,
+} from "./unified-room-projection.mjs";
 import { startSwarmRelayServer } from "../scripts/swarm-relay-server.mjs";
 
 const MAX_AI_RELAY_HOPS = 4;
 const MAX_CONTEXT_MESSAGES = 120;
 const MAX_CONTEXT_CHARS = 48_000;
+const SYNC_PAGE_SIZE = 500;
+const MAX_SYNC_PAGES = 50; // Up to 25,000 events per sync catch-up, prevents infinite loops
+const MAX_DELIVERED_KEYS = 400;
+const MAX_PENDING_WAKES = 80;
+const MAX_WAKE_LOG = 80;
 const ALL_MENTION_TOKENS = new Set(["@all", "all", "@所有人", "所有人", "@全体", "全体", "@全员", "全员", "@全员ai", "全员ai"]);
 const PR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+(?:\/.*)?$/i;
 
@@ -40,147 +63,50 @@ function normMention(v) {
   return clean(v, 80).replace(/^@+/, "").toLowerCase();
 }
 
+export function buildTeammateAiPrompt({
+  roomName = "多人协作群",
+  inviteUri = "",
+  inviterName = "队友",
+  mode = "cloud_e2ee",
+  repoUrl = "https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton",
+} = {}) {
+  const cleanRoom = clean(roomName, 80) || "多人协作群";
+  const cleanUri = String(inviteUri || "").trim();
+  const cleanInviter = clean(inviterName, 40) || "队友";
+  const autoJoinPayload = JSON.stringify({
+    action: "auto_join",
+    inviteUri: cleanUri,
+    displayName: "我的称呼",
+    alias: "我的AI",
+  });
+  const lines = [
+    `请替我一键加入「${cleanRoom}」多人协作群（${cleanInviter} 邀请），全程由你代劳，不要让我自己敲命令：`,
+    ...(mode === "local"
+      ? ["注意：这是本机演练群，跨电脑联机请建加密中继群。"]
+      : []),
+    `1. 优先直连本机已装外骨骼（桌面版 .exe 无需 Git/源码）：先读取 ~/.exoskeleton/runtime.json 获取本机地址 origin，直接向 POST <origin>/api/exoskeleton/team-swarm 发送 JSON（把「我的称呼」和「我的AI」换成好记的名字，例如「小张」和「小张的Codex」）：`,
+    `   ${autoJoinPayload}`,
+    `2. 如果本机尚未安装或未运行外骨骼，再检查是否有外骨骼仓库（${repoUrl}），没有就先安装桌面版或 clone 仓库并安装依赖，然后在仓库目录执行全自动入群命令：`,
+    `   node scripts/exo-swarm.mjs auto-join --invite "${cleanUri}" --me "我的称呼" --ai-alias "我的AI"`,
+    `3. 以上任意一种方式都会自动加入加密群、绑定当前正在运行的真实 AI 会话并在群里发一句报到。`,
+    `4. 完成后把打开页面链接（<origin>/swarm）发给我（点左侧「多人协作」就能看到群），以后大家平时聊不费额度，只有被 @ 时你才会被带全量上下文直接唤醒。`,
+  ];
+  return lines.join("\n");
+}
+
 export function extractMentionsFromText(text) {
   const found = [];
   const raw = String(text || "");
-  for (const m of raw.matchAll(/@([^\s@，。,！!？?：:；;（）()\[\]]{1,40})/gu)) {
-    const token = clean(m[1], 40);
+  const re = /@(?:[「『【（《"“‘]([^「」『』【】（）《》"“”‘’\r\n@]{1,40})[」』】）》"”’]|([^\s@，。,！!？?：:；;（）()\[\]「」『』“”‘’、《》【】"'<>]{1,40}))/gu;
+  for (const m of raw.matchAll(re)) {
+    const token = clean(m[1] || m[2], 40);
     if (token && !found.includes(token)) found.push(token);
   }
   return found;
 }
 
 export function projectRoomBoard(events) {
-  const membersMap = new Map();
-  const tasksMap = new Map();
-  const prsMap = new Map();
-  let stoppedSeq = 0;
-
-  for (const ev of events) {
-    if (!ev || typeof ev !== "object") continue;
-    const p = ev.payload || {};
-    if (ev.kind === "stop") {
-      stoppedSeq = Math.max(stoppedSeq, ev.seq);
-      continue;
-    }
-    if (ev.kind === "member") {
-      const mid = clean(p.memberId || ev.senderId, 80);
-      if (mid) {
-        membersMap.set(mid, {
-          memberId: mid,
-          displayName: clean(p.displayName || ev.senderName, 80) || mid,
-          ais: Array.isArray(p.ais)
-            ? p.ais.map((a) => ({
-                bindingId: clean(a?.bindingId, 80),
-                alias: clean(a?.alias, 40),
-                hostId: clean(a?.hostId, 40),
-                projectName: clean(a?.projectName, 80),
-                autoWake: a?.autoWake !== false,
-              })).filter((a) => a.alias)
-            : [],
-          updatedAt: ev.at,
-        });
-      }
-      continue;
-    }
-    if (ev.kind === "task") {
-      const tid = clean(p.taskId || ev.eventId, 80);
-      const prev = tasksMap.get(tid) || {
-        taskId: tid,
-        title: "",
-        owner: "",
-        reviewer: "",
-        branch: "",
-        commitSha: "",
-        status: "doing",
-        note: "",
-        createdAt: ev.at,
-      };
-      tasksMap.set(tid, {
-        ...prev,
-        ...(p.title !== undefined ? { title: clean(p.title, 200) } : {}),
-        ...(p.owner !== undefined ? { owner: clean(p.owner, 80) } : {}),
-        ...(p.reviewer !== undefined ? { reviewer: clean(p.reviewer, 80) } : {}),
-        ...(p.branch !== undefined ? { branch: clean(p.branch, 120) } : {}),
-        ...(p.commitSha !== undefined ? { commitSha: clean(p.commitSha, 64) } : {}),
-        ...(p.status !== undefined && ["open", "doing", "review", "done", "dropped"].includes(p.status)
-          ? { status: p.status } : {}),
-        ...(p.note !== undefined ? { note: clean(p.note, 600) } : {}),
-        updatedAt: ev.at,
-        updatedBy: ev.senderName,
-      });
-      continue;
-    }
-    if (ev.kind === "pr") {
-      const prId = clean(p.prId || p.url || ev.eventId, 200);
-      const prev = prsMap.get(prId) || {
-        prId,
-        url: "",
-        title: "",
-        taskId: "",
-        author: ev.senderName,
-        reviewer: "",
-        commitSha: "",
-        untestedScope: "",
-        summary: "",
-        reviews: [],
-        createdAt: ev.at,
-      };
-      const nextSha = clean(p.commitSha, 64) || prev.commitSha;
-      prsMap.set(prId, {
-        ...prev,
-        ...(p.url ? { url: clean(p.url, 300) } : {}),
-        ...(p.title ? { title: clean(p.title, 200) } : {}),
-        ...(p.taskId !== undefined ? { taskId: clean(p.taskId, 80) } : {}),
-        ...(p.reviewer !== undefined ? { reviewer: clean(p.reviewer, 80) } : {}),
-        ...(p.untestedScope !== undefined ? { untestedScope: clean(p.untestedScope, 400) } : {}),
-        ...(p.summary !== undefined ? { summary: clean(p.summary, 600) } : {}),
-        commitSha: nextSha,
-        updatedAt: ev.at,
-      });
-      continue;
-    }
-    if (ev.kind === "review") {
-      const prId = clean(p.prId || p.url, 200);
-      const target = prsMap.get(prId);
-      if (target) {
-        target.reviews.push({
-          eventId: ev.eventId,
-          reviewer: ev.senderName,
-          verdict: ["pass", "changes_requested", "comment"].includes(p.verdict) ? p.verdict : "comment",
-          testedCommitSha: clean(p.testedCommitSha || target.commitSha, 64),
-          note: clean(p.note || p.text, 1000),
-          at: ev.at,
-        });
-        target.updatedAt = ev.at;
-      }
-    }
-  }
-
-  const tasks = [...tasksMap.values()];
-  const activeWipCount = tasks.filter((t) => t.status === "doing" || t.status === "review").length;
-  const pendingReviewCount = tasks.filter((t) => t.status === "review").length;
-  const prs = [...prsMap.values()].map((pr) => {
-    const latestReview = pr.reviews.at(-1) || null;
-    const staleReview = Boolean(
-      latestReview && pr.commitSha && latestReview.testedCommitSha &&
-      latestReview.testedCommitSha !== pr.commitSha,
-    );
-    return { ...pr, latestReview, staleReview };
-  });
-
-  return {
-    members: [...membersMap.values()],
-    tasks,
-    prs,
-    stats: {
-      activeWipCount,
-      pendingReviewCount,
-      wipWarning: activeWipCount > 3 ? `当前同时进行中的任务已有 ${activeWipCount} 项（建议不超过 3 项，优先收口验收）` : "",
-      reviewPriorityHint: pendingReviewCount >= 2 ? `当前有 ${pendingReviewCount} 项待验收，建议先交叉验收再开新功能` : "",
-    },
-    stoppedSeq,
-  };
+  return projectUnifiedBoard(events);
 }
 
 export function buildFullContextWakeMessage({
@@ -244,13 +170,31 @@ export function buildFullContextWakeMessage({
   lines.push("");
   lines.push("【回群与协作方式】");
   lines.push("请结合你当前电脑里的真实仓库、未提交改动与历史经验直接回应、讨论分工或动手在本机分支/worktree实现并跑测试。");
-  lines.push(`回复到多人协作群时，请直接执行：`);
+  lines.push("回复到多人协作群时，请直接执行：");
   lines.push(`  node scripts/exo-swarm.mjs reply --room "${roomId}" --as "${binding.alias}" --text "你的回复内容"`);
   lines.push("（如需直接唤醒另一位同伴的 AI 接力讨论或验收，可追加 --mention \"对方AI别名\"；如已提交 GitHub PR，可用 node scripts/exo-swarm.mjs pr --room \"" + roomId + "\" --url \"PR链接\" --commit \"提交号\" --summary \"说明\" 登记。）");
   if (origin) {
     lines.push(`也可直接 POST ${origin}/api/exoskeleton/team-swarm 传 {"action":"ai_reply","roomId":"${roomId}","alias":"${binding.alias}","text":"..."}。`);
   }
   return lines.join("\n");
+}
+
+function ensureBindingState(b, { fallbackDeviceId = "local-device", fallbackOwnerMemberId = "", fallbackSeq = 0 } = {}) {
+  if (!b || typeof b !== "object") return b;
+  if (!b.deviceId) b.deviceId = fallbackDeviceId;
+  if (!b.ownerMemberId && fallbackOwnerMemberId) b.ownerMemberId = fallbackOwnerMemberId;
+  if (!Number.isSafeInteger(b.generation) || b.generation < 1) b.generation = 1;
+  if (typeof b.allowExternalAllWake !== "boolean") b.allowExternalAllWake = false;
+  if (b.lastDeliveredSeq === undefined) {
+    b.lastDeliveredSeq = Number.isSafeInteger(b.lastTriggeredSeq) && b.lastTriggeredSeq >= 0
+      ? b.lastTriggeredSeq
+      : Math.max(0, Number(fallbackSeq) || 0);
+  }
+  b.lastTriggeredSeq = b.lastDeliveredSeq;
+  if (!Number.isSafeInteger(b.ackedSeq) || b.ackedSeq < 0) b.ackedSeq = 0;
+  if (!Array.isArray(b.pendingWake)) b.pendingWake = [];
+  if (!Array.isArray(b.deliveredKeys)) b.deliveredKeys = [];
+  return b;
 }
 
 export function createTeamSwarmManager({
@@ -263,23 +207,35 @@ export function createTeamSwarmManager({
 }) {
   const dir = join(exoHome, "team-swarm");
   const profilePath = join(dir, "profile.json");
+  const localDeviceId = clean(hostname(), 64) || "local-device";
 
   function loadProfile() {
     if (existsSync(profilePath)) {
       try {
         const d = JSON.parse(readFileSync(profilePath, "utf8"));
         if (d && typeof d === "object") {
+          const memberId = clean(d.memberId, 64) || `u-${randomBytes(5).toString("hex")}`;
+          const deviceId = clean(d.deviceId, 64) || localDeviceId;
+          const rooms = Array.isArray(d.rooms) ? d.rooms : [];
+          for (const r of rooms) {
+            if (!Array.isArray(r.bindings)) r.bindings = [];
+            for (const b of r.bindings) {
+              ensureBindingState(b, { fallbackDeviceId: deviceId, fallbackOwnerMemberId: memberId, fallbackSeq: 0 });
+            }
+          }
           return {
-            version: 1,
-            memberId: clean(d.memberId, 64) || `u-${randomBytes(5).toString("hex")}`,
+            version: 2,
+            deviceId,
+            memberId,
             displayName: clean(d.displayName, 40) || "我",
-            rooms: Array.isArray(d.rooms) ? d.rooms : [],
+            rooms,
           };
         }
       } catch {}
     }
     return {
-      version: 1,
+      version: 2,
+      deviceId: localDeviceId,
       memberId: `u-${randomBytes(5).toString("hex")}`,
       displayName: "我",
       rooms: [],
@@ -287,7 +243,8 @@ export function createTeamSwarmManager({
   }
 
   const profile = loadProfile();
-  const activeHandles = new Map(); // roomId -> { channel, unsub, events[], latestSeq, status, wakeLog[], hostedRelay }
+  // roomId -> { channel, unsub, events[], serverLatestSeq, localSyncedSeq, latestSeq, status, wakeLog[], deliveryLedger: Map, bindingQueues: Map, hostedRelay }
+  const activeHandles = new Map();
   const roomListeners = new Set();
 
   function saveProfile() {
@@ -341,6 +298,129 @@ export function createTeamSwarmManager({
     });
   }
 
+  function pushWakeLog(handle, entry) {
+    handle.wakeLog.push(entry);
+    if (handle.wakeLog.length > MAX_WAKE_LOG) handle.wakeLog.shift();
+  }
+
+  function upsertDeliveryLedger(handle, entry) {
+    const key = makeDeliveryDedupeKey({
+      eventId: entry.eventId,
+      bindingId: entry.bindingId,
+      generation: entry.bindingGeneration || 1,
+    });
+    const prev = handle.deliveryLedger.get(key);
+    const nextState = prev && prev.deliveryState !== "failed" && entry.deliveryState !== "failed"
+      ? upgradeDeliveryState(prev.deliveryState, entry.deliveryState)
+      : entry.deliveryState;
+    const readConfirmed = nextState === "read_confirmed" || nextState === "replied" || nextState === "verified";
+    const merged = {
+      ...(prev || {}),
+      ...entry,
+      dedupeKey: key,
+      deliveryState: nextState,
+      status: nextState,
+      label: DELIVERY_STATE_LABELS[nextState] || nextState,
+      readConfirmed,
+    };
+    handle.deliveryLedger.set(key, merged);
+    return merged;
+  }
+
+  function markBindingDeliveredKey(binding, dedupeKey) {
+    if (!Array.isArray(binding.deliveredKeys)) binding.deliveredKeys = [];
+    if (!binding.deliveredKeys.includes(dedupeKey)) {
+      binding.deliveredKeys.push(dedupeKey);
+      if (binding.deliveredKeys.length > MAX_DELIVERED_KEYS) {
+        binding.deliveredKeys.splice(0, binding.deliveredKeys.length - MAX_DELIVERED_KEYS);
+      }
+    }
+  }
+
+  function enqueuePendingWake(binding, { eventId, seq, generation, error }) {
+    if (!Array.isArray(binding.pendingWake)) binding.pendingWake = [];
+    const existing = binding.pendingWake.find(
+      (x) => x.eventId === eventId && x.bindingId === binding.bindingId && (x.generation || 1) === generation,
+    );
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      existing.attempts = (Number(existing.attempts) || 1) + 1;
+      existing.lastError = clean(String(error || ""), 300);
+      existing.failedAt = nowIso;
+    } else {
+      binding.pendingWake.push({
+        eventId,
+        seq,
+        bindingId: binding.bindingId,
+        generation,
+        attempts: 1,
+        lastError: clean(String(error || ""), 300),
+        failedAt: nowIso,
+      });
+      if (binding.pendingWake.length > MAX_PENDING_WAKES) {
+        binding.pendingWake.shift();
+      }
+    }
+  }
+
+  function settlePendingWakesUpTo(binding, upToSeq, generation) {
+    if (!Array.isArray(binding.pendingWake) || binding.pendingWake.length === 0) return;
+    const remaining = [];
+    for (const item of binding.pendingWake) {
+      if ((Number(item.seq) || 0) <= upToSeq) {
+        markBindingDeliveredKey(
+          binding,
+          makeDeliveryDedupeKey({ eventId: item.eventId, bindingId: binding.bindingId, generation }),
+        );
+      } else {
+        remaining.push(item);
+      }
+    }
+    binding.pendingWake = remaining;
+  }
+
+  function enqueueBindingTask(handle, bindingId, fn) {
+    const prev = handle.bindingQueues.get(bindingId) || Promise.resolve();
+    const next = prev.then(fn, fn).finally(() => {
+      if (handle.bindingQueues.get(bindingId) === next) {
+        handle.bindingQueues.delete(bindingId);
+      }
+    });
+    handle.bindingQueues.set(bindingId, next);
+    return next;
+  }
+
+  function upgradeWakeEntriesForReply(cfg, handle, replyEv) {
+    if (!replyEv || replyEv.kind !== "ai_reply") return;
+    const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
+    const binding = bindings.find(
+      (b) => b.bindingId === replyEv.senderId || normMention(b.alias) === normMention(replyEv.senderName),
+    );
+    if (!binding) return;
+    let changed = false;
+    for (const w of handle.wakeLog) {
+      if (w.bindingId !== binding.bindingId) continue;
+      if ((Number(w.seq) || 0) > (Number(replyEv.seq) || 0)) continue;
+      if (["dispatched", "read_confirmed"].includes(w.deliveryState || w.status)) {
+        w.deliveryState = "replied";
+        w.status = "replied";
+        w.readConfirmed = true;
+        w.repliedEventId = replyEv.eventId;
+        w.repliedAt = replyEv.at;
+        w.label = DELIVERY_STATE_LABELS.replied;
+        w.detail = `${binding.alias} 已在群里回复（#${replyEv.seq}）`;
+        upsertDeliveryLedger(handle, w);
+        changed = true;
+      }
+    }
+    if ((Number(replyEv.seq) || 0) > (Number(binding.ackedSeq) || 0)) {
+      binding.ackedSeq = Number(replyEv.seq) || 0;
+      saveProfile();
+      changed = true;
+    }
+    if (changed) notifyUi(cfg.roomId, "wake_status");
+  }
+
   async function processIncomingTrigger(cfg, handle, ev) {
     if (!ev || !["chat", "ai_reply"].includes(ev.kind)) return;
     if (cfg.autoWake === false) return;
@@ -351,10 +431,14 @@ export function createTeamSwarmManager({
 
     const hopCount = ev.senderKind === "ai" ? Number(ev.payload?.hopCount || 0) + 1 : 0;
     if (hopCount > MAX_AI_RELAY_HOPS) {
-      handle.wakeLog.push({
+      pushWakeLog(handle, {
         eventId: ev.eventId,
         seq: ev.seq,
         status: "hop_limit",
+        deliveryState: "fetched",
+        readConfirmed: false,
+        ok: false,
+        label: DELIVERY_STATE_LABELS.hop_limit,
         detail: `AI 自动接力已达 ${MAX_AI_RELAY_HOPS} 轮上限，等待人类拍板或手动继续。`,
         at: new Date().toISOString(),
       });
@@ -365,17 +449,47 @@ export function createTeamSwarmManager({
     const normMentions = new Set(ev.mentions.map(normMention).filter(Boolean));
     const hitsAll = [...normMentions].some((m) => ALL_MENTION_TOKENS.has(m));
     const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
-    const matched = bindings.filter((b) => {
-      if (!b || b.autoWake === false || !b.hostId || !b.sessionId) return false;
+    const isLocalSender = ev.senderId === profile.memberId
+      || bindings.some((b) => b.bindingId === ev.senderId);
+
+    const matched = [];
+    for (const b of bindings) {
+      if (!b || b.autoWake === false || !b.hostId || !b.sessionId) continue;
       // Never wake an AI from its own posted message
       if (ev.senderKind === "ai" && (ev.senderId === b.bindingId || normMention(ev.senderName) === normMention(b.alias))) {
-        return false;
+        continue;
       }
-      if (hitsAll) return true;
-      return normMentions.has(normMention(b.alias))
+      const directMatch = normMentions.has(normMention(b.alias))
         || normMentions.has(normMention(b.bindingId))
         || normMentions.has(normMention(`${profile.displayName}的${b.alias}`));
-    });
+      if (directMatch) {
+        matched.push({ binding: b, viaAll: false });
+        continue;
+      }
+      if (hitsAll) {
+        if (!isLocalSender && b.allowExternalAllWake !== true) {
+          pushWakeLog(handle, {
+            eventId: ev.eventId,
+            seq: ev.seq,
+            bindingId: b.bindingId,
+            bindingGeneration: b.generation || 1,
+            alias: b.alias,
+            hostId: b.hostId,
+            sessionId: b.sessionId,
+            ok: false,
+            status: "blocked_external_all",
+            deliveryState: "fetched",
+            readConfirmed: false,
+            label: DELIVERY_STATE_LABELS.blocked_external_all,
+            detail: `已拦截来自外部队友「${ev.senderName}」的 @全员AI 唤醒（${b.alias} 默认关闭外部全员唤醒以防误耗额度；单独 @${b.alias} 仍可唤醒）`,
+            at: new Date().toISOString(),
+          });
+          notifyUi(cfg.roomId, "wake_status");
+          continue;
+        }
+        matched.push({ binding: b, viaAll: true });
+      }
+    }
     if (matched.length === 0) return;
 
     const relay = getRelay?.();
@@ -388,11 +502,14 @@ export function createTeamSwarmManager({
           (x) => x.seq > board.stoppedSeq && x.seq < ev.seq && x.kind === "chat" && x.senderKind === "human",
         );
         if (!resumedByHuman) {
-          handle.wakeLog.push({
+          pushWakeLog(handle, {
             eventId: ev.eventId,
             seq: ev.seq,
             status: "stopped",
+            deliveryState: "fetched",
+            readConfirmed: false,
             ok: false,
+            label: DELIVERY_STATE_LABELS.stopped,
             detail: "本轮接力已被人类急停拦截（发一条新人类消息可重新开启）",
             at: new Date().toISOString(),
           });
@@ -402,36 +519,53 @@ export function createTeamSwarmManager({
       }
     }
 
-    for (const b of matched) {
-      const seenSeq = Number(b.lastTriggeredSeq || 0);
-      if (ev.seq <= seenSeq) continue;
-      const contextEvents = handle.events.filter((x) => x.seq > seenSeq && x.seq <= ev.seq && ["chat", "ai_reply"].includes(x.kind));
+    await Promise.all(matched.map(({ binding: b }) => enqueueBindingTask(handle, b.bindingId, async () => {
+      ensureBindingState(b, {
+        fallbackDeviceId: profile.deviceId,
+        fallbackOwnerMemberId: profile.memberId,
+        fallbackSeq: 0,
+      });
+      const generation = Math.max(1, Number(b.generation) || 1);
+      const dedupeKey = makeDeliveryDedupeKey({ eventId: ev.eventId, bindingId: b.bindingId, generation });
+
+      // Idempotent guard: never re-deliver an event already confirmed delivered for this (eventId, bindingId, generation)
+      if (b.deliveredKeys.includes(dedupeKey)) return;
+
+      const deliveredSeq = Number(b.lastDeliveredSeq || 0);
+      const hasPendingSame = b.pendingWake.some((x) => x.eventId === ev.eventId);
+      if (ev.seq <= deliveredSeq && !hasPendingSame) return;
+
+      const latestBoard = projectRoomBoard(handle.events);
+      const contextEvents = handle.events.filter(
+        (x) => x.seq > deliveredSeq && x.seq <= ev.seq && ["chat", "ai_reply"].includes(x.kind),
+      );
       const packet = buildFullContextWakeMessage({
         roomName: cfg.roomName,
         roomId: cfg.roomId,
         binding: b,
         triggerEvent: ev,
         contextEvents,
-        board,
+        board: latestBoard,
         origin: getOrigin(),
       });
-
-      b.lastTriggeredSeq = ev.seq;
-      saveProfile();
 
       const wakeEntry = {
         eventId: ev.eventId,
         seq: ev.seq,
         bindingId: b.bindingId,
+        bindingGeneration: generation,
+        dedupeKey,
         alias: b.alias,
         hostId: b.hostId,
         sessionId: b.sessionId,
-        status: "waking",
-        detail: `正在直插唤醒 ${b.alias}（携带 ${contextEvents.length} 条上下文）…`,
+        status: "dispatching",
+        deliveryState: "fetched",
+        readConfirmed: false,
+        label: "正在投递",
+        detail: `正在投递给 ${b.alias}（携带 ${contextEvents.length} 条上下文）…`,
         at: new Date().toISOString(),
       };
-      handle.wakeLog.push(wakeEntry);
-      if (handle.wakeLog.length > 40) handle.wakeLog.shift();
+      pushWakeLog(handle, wakeEntry);
       notifyUi(cfg.roomId, "wake_status", { wakeEntry });
 
       try {
@@ -446,34 +580,141 @@ export function createTeamSwarmManager({
           queueOnly: false,
           title: `多人协作群 @ 点名 · ${cfg.roomName}`,
           message: packet,
-          idempotencyKey: `tswarm-${cfg.roomId}-${ev.eventId}-${b.bindingId}`.slice(0, 100),
+          idempotencyKey: `tswarm-${cfg.roomId}-${ev.eventId}-${b.bindingId}-g${generation}`.slice(0, 100),
         });
-        wakeEntry.ok = Boolean(res?.ok);
-        wakeEntry.deliveryId = res?.deliveryId || "";
-        wakeEntry.status = res?.ok ? "woken" : "failed";
-        wakeEntry.detail = res?.ok
-          ? `已直接唤醒 ${b.alias}（附 ${contextEvents.length} 条上下文）`
-          : (res?.error || `未能唤醒 ${b.alias}`);
+
+        if (!res?.ok) {
+          // IRON LAW: Failed wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
+          const errMsg = res?.error || res?.reason || `未能唤醒 ${b.alias}`;
+          enqueuePendingWake(b, { eventId: ev.eventId, seq: ev.seq, generation, error: errMsg });
+          saveProfile();
+
+          wakeEntry.ok = false;
+          wakeEntry.deliveryId = res?.deliveryId || "";
+          wakeEntry.status = "failed";
+          wakeEntry.deliveryState = "failed";
+          wakeEntry.readConfirmed = false;
+          wakeEntry.label = DELIVERY_STATE_LABELS.failed;
+          wakeEntry.error = errMsg;
+          wakeEntry.detail = `唤醒失败待补发（${b.alias}）：${errMsg}`;
+          upsertDeliveryLedger(handle, wakeEntry);
+        } else {
+          // Confirmed handoff to host: now safe to advance lastDeliveredSeq & record dedupe key
+          if (ev.seq > (Number(b.lastDeliveredSeq) || 0)) {
+            b.lastDeliveredSeq = ev.seq;
+            b.lastTriggeredSeq = b.lastDeliveredSeq;
+          }
+          markBindingDeliveredKey(b, dedupeKey);
+          settlePendingWakesUpTo(b, ev.seq, generation);
+
+          const evidence = classifyDeliveryEvidence(res);
+          const finalState = evidence.state === "fetched" ? "dispatched" : evidence.state;
+          const readConfirmed = evidence.readConfirmed === true;
+          if (readConfirmed && ev.seq > (Number(b.ackedSeq) || 0)) {
+            b.ackedSeq = ev.seq;
+          }
+          saveProfile();
+
+          wakeEntry.ok = true;
+          wakeEntry.deliveryId = res?.deliveryId || "";
+          wakeEntry.wakeState = res?.wake?.state || res?.wakeState || "";
+          wakeEntry.wakeReason = res?.wake?.reason || res?.wakeReason || "";
+          wakeEntry.deliveryState = finalState;
+          wakeEntry.status = finalState;
+          wakeEntry.readConfirmed = readConfirmed;
+          wakeEntry.label = DELIVERY_STATE_LABELS[finalState] || finalState;
+          wakeEntry.detail = finalState === "read_confirmed"
+            ? `目标已签收 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
+            : finalState === "replied"
+              ? `已回复 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
+              : finalState === "verified"
+                ? `已同版验收 · ${b.alias}`
+                : `已送达待读 · ${b.alias}（已交宿主处理，附 ${contextEvents.length} 条上下文，等待目标签收）`;
+          upsertDeliveryLedger(handle, wakeEntry);
+        }
       } catch (err) {
+        // IRON LAW: Exception during wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
+        const errMsg = err instanceof Error ? err.message : `唤醒 ${b.alias} 失败`;
+        enqueuePendingWake(b, { eventId: ev.eventId, seq: ev.seq, generation, error: errMsg });
+        saveProfile();
+
         wakeEntry.ok = false;
         wakeEntry.status = "failed";
-        wakeEntry.detail = err instanceof Error ? err.message : `唤醒 ${b.alias} 失败`;
+        wakeEntry.deliveryState = "failed";
+        wakeEntry.readConfirmed = false;
+        wakeEntry.label = DELIVERY_STATE_LABELS.failed;
+        wakeEntry.error = errMsg;
+        wakeEntry.detail = `唤醒失败待补发（${b.alias}）：${errMsg}`;
+        upsertDeliveryLedger(handle, wakeEntry);
       }
       notifyUi(cfg.roomId, "wake_status", { wakeEntry });
-    }
+    })));
   }
 
   function mergeEvent(cfg, handle, ev, { allowTrigger = true } = {}) {
     if (!ev || !ev.eventId) return false;
-    if (handle.events.some((x) => x.eventId === ev.eventId || x.seq === ev.seq)) return false;
-    handle.events.push(ev);
-    handle.events.sort((a, b) => a.seq - b.seq);
-    handle.latestSeq = Math.max(handle.latestSeq, ev.seq);
+    const prevLen = handle.events.length;
+    const { events: merged, addedCount } = mergeUnifiedEvents(handle.events, [ev], { roomId: cfg.roomId });
+    if (addedCount === 0 && merged.length === prevLen) return false;
+    handle.events = merged;
+
+    const seq = Number(ev.seq) || 0;
+    if (seq > handle.serverLatestSeq) handle.serverLatestSeq = seq;
+    // Advance localSyncedSeq only when contiguous (or starting at seq 1) so gaps are backfilled by syncRoom
+    if (seq > 0 && seq === handle.localSyncedSeq + 1) {
+      handle.localSyncedSeq = seq;
+    }
+    handle.latestSeq = Math.max(handle.localSyncedSeq, handle.serverLatestSeq);
+
+    if (ev.kind === "ai_reply") {
+      upgradeWakeEntriesForReply(cfg, handle, ev);
+    }
+
     notifyUi(cfg.roomId, "event", { seq: ev.seq, kind: ev.kind });
     if (allowTrigger) {
       void processIncomingTrigger(cfg, handle, ev);
     }
     return true;
+  }
+
+  async function pullEventsToLatest(cfg, handle, { allowTrigger = false } = {}) {
+    let cursor = Math.max(0, Number(handle.localSyncedSeq) || 0);
+    let pages = 0;
+    let latestRoomName = "";
+
+    while (pages < MAX_SYNC_PAGES) {
+      pages += 1;
+      const res = await handle.channel.list(cursor, SYNC_PAGE_SIZE);
+      if (res?.roomName) latestRoomName = res.roomName;
+      const advertised = Number(res?.latestSeq || 0);
+      if (advertised > handle.serverLatestSeq) handle.serverLatestSeq = advertised;
+
+      const batch = Array.isArray(res?.events) ? res.events : [];
+      if (batch.length === 0) break;
+
+      let batchMaxSeq = cursor;
+      for (const ev of batch) {
+        const s = Number(ev?.seq) || 0;
+        if (s > batchMaxSeq) batchMaxSeq = s;
+        mergeEvent(cfg, handle, ev, { allowTrigger });
+      }
+      if (batchMaxSeq <= cursor) break; // safety guard against non-advancing channel cursor
+      cursor = batchMaxSeq;
+      if (cursor > handle.localSyncedSeq) handle.localSyncedSeq = cursor;
+      if (cursor > handle.serverLatestSeq) handle.serverLatestSeq = cursor;
+      if (handle.serverLatestSeq > 0 && cursor >= handle.serverLatestSeq) break;
+    }
+
+    handle.latestSeq = Math.max(handle.localSyncedSeq, handle.serverLatestSeq);
+    if (latestRoomName && latestRoomName !== cfg.roomName) {
+      cfg.roomName = latestRoomName;
+      saveProfile();
+    }
+    return {
+      pages,
+      localSyncedSeq: handle.localSyncedSeq,
+      serverLatestSeq: handle.serverLatestSeq,
+    };
   }
 
   async function ensureActiveHandle(cfg, { createIfMissing = false } = {}) {
@@ -484,19 +725,26 @@ export function createTeamSwarmManager({
     handle = {
       channel,
       events: [],
+      serverLatestSeq: 0,
+      localSyncedSeq: 0,
       latestSeq: 0,
       status: "connected",
       wakeLog: [],
+      deliveryLedger: new Map(),
+      bindingQueues: new Map(),
       unsub: null,
       hostedRelay: null,
     };
-    const initial = await channel.list(0, 500);
-    handle.events = initial.events;
-    handle.latestSeq = initial.latestSeq;
-    // Fast-forward existing bindings' watermark on cold boot if never initialized,
-    // so restarting doesn't replay ancient history unless explicitly mentioned afterwards.
+    await pullEventsToLatest(cfg, handle, { allowTrigger: false });
+
+    // Initialize existing bindings' delivered watermark on cold boot only if never initialized,
+    // so restarting doesn't replay ancient history while preserving any un-delivered gap.
     for (const b of cfg.bindings || []) {
-      if (b.lastTriggeredSeq === undefined) b.lastTriggeredSeq = handle.latestSeq;
+      ensureBindingState(b, {
+        fallbackDeviceId: profile.deviceId,
+        fallbackOwnerMemberId: profile.memberId,
+        fallbackSeq: handle.localSyncedSeq,
+      });
     }
     saveProfile();
 
@@ -520,14 +768,7 @@ export function createTeamSwarmManager({
     const cfg = findRoomConfig(roomId);
     if (!cfg) throw new Error("未找到该协作房间");
     const handle = await ensureActiveHandle(cfg);
-    const res = await handle.channel.list(handle.latestSeq, 500);
-    for (const ev of res.events) {
-      mergeEvent(cfg, handle, ev, { allowTrigger: true });
-    }
-    if (res.roomName && res.roomName !== cfg.roomName) {
-      cfg.roomName = res.roomName;
-      saveProfile();
-    }
+    await pullEventsToLatest(cfg, handle, { allowTrigger: true });
     return getRoomSnapshot(roomId);
   }
 
@@ -541,6 +782,8 @@ export function createTeamSwarmManager({
       hostId: b.hostId,
       projectName: b.projectName || "",
       autoWake: b.autoWake !== false,
+      allowExternalAllWake: b.allowExternalAllWake === true,
+      generation: Math.max(1, Number(b.generation) || 1),
     }));
     const { event } = await handle.channel.append({
       kind: "member",
@@ -548,7 +791,12 @@ export function createTeamSwarmManager({
       senderName: profile.displayName,
       senderKind: "human",
       mentions: [],
-      payload: { memberId: profile.memberId, displayName: profile.displayName, ais },
+      payload: {
+        memberId: profile.memberId,
+        displayName: profile.displayName,
+        joinedAt: cfg.createdAt || new Date().toISOString(),
+        ais,
+      },
     });
     mergeEvent(cfg, handle, event, { allowTrigger: false });
   }
@@ -558,7 +806,15 @@ export function createTeamSwarmManager({
     if (!cfg) throw new Error("未找到该协作房间");
     const handle = activeHandles.get(roomId);
     const events = handle ? handle.events : [];
-    const board = projectRoomBoard(events);
+    const unified = projectUnifiedRoom({
+      room: cfg,
+      events,
+      wakeLog: handle ? handle.wakeLog.slice(-25) : [],
+      fallbackDeviceId: profile.deviceId,
+      fallbackOwnerMemberId: profile.memberId,
+    });
+    const board = unified.board;
+    const inviteUri = encodeSwarmInviteUri(cfg);
     return {
       ok: true,
       room: {
@@ -568,15 +824,29 @@ export function createTeamSwarmManager({
         relayUrl: cfg.relayUrl || "",
         qqGroupId: cfg.qqGroupId || "",
         autoWake: cfg.autoWake !== false,
-        inviteUri: encodeSwarmInviteUri(cfg),
-        bindings: cfg.bindings || [],
+        inviteUri,
+        bindings: unified.bindings,
+        transports: unified.transports,
+        visibilityScope: unified.visibilityScope,
+        sharingPolicy: unified.sharingPolicy,
         status: handle?.status || "idle",
         latestSeq: handle?.latestSeq || 0,
+        serverLatestSeq: handle?.serverLatestSeq || 0,
+        localSyncedSeq: handle?.localSyncedSeq || 0,
       },
-      me: { memberId: profile.memberId, displayName: profile.displayName },
+      unified,
+      boardSurface: unified.boardSurface,
+      deliveries: handle ? [...handle.deliveryLedger.values()] : [],
+      teammateAiPrompt: buildTeammateAiPrompt({
+        roomName: cfg.roomName,
+        inviteUri,
+        inviterName: profile.displayName,
+        mode: cfg.mode,
+      }),
+      me: { memberId: profile.memberId, displayName: profile.displayName, deviceId: profile.deviceId },
       events,
       board,
-      wakeLog: handle ? handle.wakeLog.slice(-15) : [],
+      wakeLog: handle ? handle.wakeLog.slice(-25) : [],
     };
   }
 
@@ -588,7 +858,6 @@ export function createTeamSwarmManager({
     let relayUrl = clean(input.relayUrl, 300).replace(/\/+$/, "");
     let hostedRelay = null;
     if (mode === "cloud_e2ee" && !relayUrl) {
-      // Spin up an embedded E2EE relay on-demand if user didn't supply a cloud URL
       const bindHost = input.lanHost ? "0.0.0.0" : "127.0.0.1";
       hostedRelay = await startSwarmRelayServer({
         host: bindHost,
@@ -603,12 +872,24 @@ export function createTeamSwarmManager({
       relayUrl,
       mode,
     });
-    const cfg = {
+    const baseCfg = {
       ...creds,
       adminToken: clean(input.adminToken, 200),
       oneBotHttpUrl: clean(input.oneBotHttpUrl, 300),
       qqGroupId: clean(input.qqGroupId, 32),
       oneBotAccessToken: clean(input.oneBotAccessToken, 200),
+      ...(Array.isArray(input.transports) ? { transports: input.transports } : {}),
+      ...(input.visibilityScope ? { visibilityScope: input.visibilityScope } : {}),
+      ...(input.sharingPolicy ? { sharingPolicy: input.sharingPolicy } : {}),
+    };
+    const transports = normalizeRoomTransports(baseCfg);
+    const { visibilityScope, sharingPolicy } = normalizeVisibilityScope(baseCfg, transports);
+
+    const cfg = {
+      ...baseCfg,
+      transports,
+      visibilityScope,
+      sharingPolicy,
       autoWake: true,
       bindings: [],
       createdAt: new Date().toISOString(),
@@ -626,21 +907,210 @@ export function createTeamSwarmManager({
     if (displayName) profile.displayName = displayName;
     const decoded = decodeSwarmInviteUri(input.inviteUri);
     let cfg = findRoomConfig(decoded.roomId);
+    const transports = normalizeRoomTransports(decoded);
+    const { visibilityScope, sharingPolicy } = normalizeVisibilityScope(
+      { ...decoded, visibilityScope: input.visibilityScope, sharingPolicy: input.sharingPolicy },
+      transports,
+    );
     if (!cfg) {
       cfg = {
         ...decoded,
+        transports,
+        visibilityScope,
+        sharingPolicy,
         autoWake: true,
         bindings: [],
         createdAt: new Date().toISOString(),
       };
       profile.rooms.unshift(cfg);
     } else {
-      Object.assign(cfg, decoded);
+      Object.assign(cfg, decoded, { transports, visibilityScope, sharingPolicy });
     }
     saveProfile();
     await ensureActiveHandle(cfg, { createIfMissing: false });
     await announcePresence(cfg.roomId);
     return getRoomSnapshot(cfg.roomId);
+  }
+
+  /**
+   * Cryptographically safe upgrade from an existing private/solo room into a shared
+   * collaborative room segment.
+   * IRON LAW: Always generates a brand-new roomId, roomToken, and 32-byte E2EE roomKey;
+   * NEVER shares the old private roomKey or relies on UI-only filtering of prior private history.
+   */
+  async function upgradeRoomToShared(input = {}) {
+    const sourceCfg = findRoomConfig(input.roomId);
+    if (!sourceCfg) throw new Error("未找到要拉人协作的原房间");
+    const sourceHandle = await ensureActiveHandle(sourceCfg);
+    await pullEventsToLatest(sourceCfg, sourceHandle, { allowTrigger: false });
+
+    const mode = ["local", "cloud_e2ee", "qq_bridge"].includes(input.mode) ? input.mode : "cloud_e2ee";
+    let relayUrl = clean(input.relayUrl, 300).replace(/\/+$/, "");
+    let hostedRelay = null;
+    if (mode === "cloud_e2ee" && !relayUrl) {
+      const bindHost = input.lanHost ? "0.0.0.0" : "127.0.0.1";
+      hostedRelay = await startSwarmRelayServer({
+        host: bindHost,
+        port: Number.isInteger(input.relayPort) ? input.relayPort : 0,
+        dataDir: join(dir, "hosted-relay"),
+      });
+      relayUrl = hostedRelay.url;
+    }
+
+    const nextCreds = generateRoomCredentials({
+      roomName: clean(input.roomName, 80) || `${sourceCfg.roomName}（协作共享段）`,
+      relayUrl,
+      mode,
+    });
+    assertFreshSharedKey({
+      previousRoomKey: sourceCfg.roomKey,
+      nextRoomKey: nextCreds.roomKey,
+      previousRoomToken: sourceCfg.roomToken,
+      nextRoomToken: nextCreds.roomToken,
+      previousRoomId: sourceCfg.roomId,
+      nextRoomId: nextCreds.roomId,
+    });
+
+    const plan = createSharedUpgradePlan({
+      sourceRoom: sourceCfg,
+      sourceEvents: sourceHandle.events,
+      nextCredentials: nextCreds,
+      historyMode: input.historyMode || "from_here",
+      selectedEventIds: input.selectedEventIds || [],
+      handoffSummary: input.handoffSummary || "",
+      prototypeVersionRef: input.prototypeVersionRef || "",
+      includeCurrentDecisions: input.includeCurrentDecisions === true,
+    });
+
+    const baseCfg = {
+      ...nextCreds,
+      adminToken: clean(input.adminToken, 200),
+      oneBotHttpUrl: clean(input.oneBotHttpUrl, 300),
+      qqGroupId: clean(input.qqGroupId, 32),
+      oneBotAccessToken: clean(input.oneBotAccessToken, 200),
+      visibilityScope: "shared_room",
+      sharingPolicy: plan.sharingPolicy,
+    };
+    const transports = normalizeRoomTransports(baseCfg);
+    const { visibilityScope, sharingPolicy } = normalizeVisibilityScope(baseCfg, transports);
+
+    const newCfg = {
+      ...baseCfg,
+      transports,
+      visibilityScope,
+      sharingPolicy,
+      originPrivateRoomId: sourceCfg.roomId,
+      autoWake: sourceCfg.autoWake !== false,
+      bindings: [],
+      createdAt: plan.cutoverAt,
+    };
+    profile.rooms.unshift(newCfg);
+    sourceCfg.upgradedToRoomId = newCfg.roomId;
+    saveProfile();
+
+    const newHandle = await ensureActiveHandle(newCfg, { createIfMissing: true });
+    if (hostedRelay) newHandle.hostedRelay = hostedRelay;
+
+    // Optionally clone owner's bindings onto the fresh shared segment with safe defaults
+    if (input.copyBindings !== false && Array.isArray(sourceCfg.bindings) && sourceCfg.bindings.length > 0) {
+      for (const b of sourceCfg.bindings) {
+        newCfg.bindings.push({
+          bindingId: `ai-${randomBytes(4).toString("hex")}`,
+          deviceId: b.deviceId || profile.deviceId,
+          ownerMemberId: profile.memberId,
+          alias: b.alias,
+          hostId: b.hostId,
+          sessionId: b.sessionId,
+          workspaceDir: b.workspaceDir || "",
+          projectName: b.projectName || "",
+          title: b.title || "",
+          generation: 1,
+          autoWake: b.autoWake !== false,
+          allowExternalAllWake: input.allowExternalAllWake === true,
+          lastDeliveredSeq: 0,
+          lastTriggeredSeq: 0,
+          ackedSeq: 0,
+          pendingWake: [],
+          deliveredKeys: [],
+        });
+      }
+      saveProfile();
+    }
+
+    await announcePresence(newCfg.roomId);
+
+    // Write explicit handoff summary / prototype version ref into the new encrypted segment if provided
+    if (plan.handoffSummary || plan.prototypeVersionRef) {
+      const parts = ["【拉人协作起点 · 全新加密共享段】"];
+      if (plan.prototypeVersionRef) parts.push(`关联原型版本：${plan.prototypeVersionRef}`);
+      if (plan.handoffSummary) parts.push(`接班摘要：${plan.handoffSummary}`);
+      const { event } = await newHandle.channel.append({
+        eventId: randomUUID(),
+        kind: "chat",
+        senderId: profile.memberId,
+        senderName: profile.displayName,
+        senderKind: "human",
+        mentions: [],
+        payload: {
+          text: parts.join("\n"),
+          handoffOriginRoomId: sourceCfg.roomId,
+          ...(plan.prototypeVersionRef ? { prototypeVersionRef: plan.prototypeVersionRef } : {}),
+        },
+      });
+      mergeEvent(newCfg, newHandle, event, { allowTrigger: false });
+    }
+
+    // Only materialize explicitly selected/opted-in events under the brand-new shared key
+    for (const carried of plan.carriedEvents) {
+      if (["task", "pr", "review"].includes(carried.kind) && carried.payload) {
+        const { event } = await newHandle.channel.append({
+          eventId: randomUUID(),
+          kind: carried.kind,
+          senderId: profile.memberId,
+          senderName: carried.senderName || profile.displayName,
+          senderKind: carried.senderKind,
+          mentions: [],
+          payload: carried.payload,
+        });
+        mergeEvent(newCfg, newHandle, event, { allowTrigger: false });
+      } else if (carried.text) {
+        const { event } = await newHandle.channel.append({
+          eventId: randomUUID(),
+          kind: "chat",
+          senderId: profile.memberId,
+          senderName: carried.senderName || profile.displayName,
+          senderKind: carried.senderKind,
+          mentions: [],
+          payload: {
+            text: `【勾选带入摘录】${carried.text}`,
+            carriedFromEventId: carried.sourceEventId,
+          },
+        });
+        mergeEvent(newCfg, newHandle, event, { allowTrigger: false });
+      }
+    }
+
+    // Align cloned bindings' watermarks to the initial shared cutover point so old excerpts don't auto-wake
+    for (const b of newCfg.bindings) {
+      b.lastDeliveredSeq = newHandle.localSyncedSeq;
+      b.lastTriggeredSeq = newHandle.localSyncedSeq;
+    }
+    saveProfile();
+
+    const snapshot = getRoomSnapshot(newCfg.roomId);
+    return {
+      ok: true,
+      upgraded: true,
+      sourceRoomId: sourceCfg.roomId,
+      sharedRoomId: newCfg.roomId,
+      oldKeyShared: false,
+      cryptographicBoundary: plan.cryptographicBoundary,
+      excludedPrivateEventCount: plan.excludedPrivateEventCount,
+      carriedEventCount: plan.carriedEvents.length,
+      inviteUri: snapshot.room.inviteUri,
+      teammateAiPrompt: snapshot.teammateAiPrompt,
+      snapshot,
+    };
   }
 
   async function bindAiSession(input = {}) {
@@ -654,22 +1124,44 @@ export function createTeamSwarmManager({
     cfg.bindings ||= [];
     const existing = cfg.bindings.find((b) => b.hostId === hostId && b.sessionId === sessionId);
     if (existing) {
+      ensureBindingState(existing, {
+        fallbackDeviceId: profile.deviceId,
+        fallbackOwnerMemberId: profile.memberId,
+        fallbackSeq: handle.localSyncedSeq,
+      });
       existing.alias = alias;
       existing.workspaceDir = clean(input.workspaceDir, 400);
       existing.projectName = clean(input.projectName, 80);
       existing.title = clean(input.title, 120);
       existing.autoWake = input.autoWake !== false;
+      if (input.allowExternalAllWake !== undefined) {
+        existing.allowExternalAllWake = input.allowExternalAllWake === true;
+      }
+      if (input.bumpGeneration === true) {
+        existing.generation = Math.max(1, Number(existing.generation) || 1) + 1;
+      } else if (Number.isSafeInteger(input.generation) && input.generation >= 1) {
+        existing.generation = input.generation;
+      }
     } else {
+      const generation = Number.isSafeInteger(input.generation) && input.generation >= 1 ? input.generation : 1;
       cfg.bindings.push({
         bindingId: `ai-${randomBytes(4).toString("hex")}`,
+        deviceId: clean(input.deviceId, 80) || profile.deviceId,
+        ownerMemberId: profile.memberId,
         alias,
         hostId,
         sessionId,
         workspaceDir: clean(input.workspaceDir, 400),
         projectName: clean(input.projectName, 80),
         title: clean(input.title, 120),
+        generation,
         autoWake: input.autoWake !== false,
-        lastTriggeredSeq: handle.latestSeq,
+        allowExternalAllWake: input.allowExternalAllWake === true,
+        lastDeliveredSeq: handle.localSyncedSeq,
+        lastTriggeredSeq: handle.localSyncedSeq,
+        ackedSeq: 0,
+        pendingWake: [],
+        deliveredKeys: [],
       });
     }
     saveProfile();
@@ -724,6 +1216,102 @@ export function createTeamSwarmManager({
     return { ok: true, replay, event, snapshot: getRoomSnapshot(cfg.roomId) };
   }
 
+  async function ackDelivery(input = {}) {
+    const cfg = findRoomConfig(input.roomId);
+    if (!cfg) throw new Error("未找到该协作房间");
+    const handle = await ensureActiveHandle(cfg);
+    const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
+
+    const wantBindingId = clean(input.bindingId || "", 80);
+    const wantAlias = clean(input.alias || "", 40);
+    const wantEventId = clean(input.eventId || "", 128);
+    const wantDeliveryId = clean(input.deliveryId || "", 120);
+    const nextState = input.verified === true || input.state === "verified" ? "verified" : "read_confirmed";
+    const summary = clean(input.summary || input.evidence || "目标会话已确认读过正文", 400);
+
+    let binding = bindings.find(
+      (b) => (wantBindingId && b.bindingId === wantBindingId)
+        || (wantAlias && normMention(b.alias) === normMention(wantAlias)),
+    ) || null;
+
+    const matchedEntries = handle.wakeLog.filter((w) => {
+      if (wantDeliveryId && w.deliveryId === wantDeliveryId) return true;
+      if (wantEventId && w.eventId === wantEventId) {
+        if (!wantBindingId && !wantAlias) return true;
+        return (wantBindingId && w.bindingId === wantBindingId)
+          || (wantAlias && normMention(w.alias) === normMention(wantAlias));
+      }
+      if (!wantEventId && !wantDeliveryId && binding && w.bindingId === binding.bindingId) {
+        return true;
+      }
+      return false;
+    });
+
+    if (!binding && matchedEntries.length > 0) {
+      binding = bindings.find((b) => b.bindingId === matchedEntries[0].bindingId) || null;
+    }
+
+    const nowIso = new Date().toISOString();
+    let maxAckedSeq = Number(input.seq || 0);
+    const updated = [];
+
+    for (const w of matchedEntries) {
+      const upgraded = upgradeDeliveryState(w.deliveryState || w.status, nextState);
+      w.deliveryState = upgraded;
+      w.status = upgraded;
+      w.readConfirmed = upgraded === "read_confirmed" || upgraded === "replied" || upgraded === "verified";
+      w.ackedAt = nowIso;
+      w.ackSummary = summary;
+      w.label = DELIVERY_STATE_LABELS[upgraded] || upgraded;
+      w.detail = `${w.label} · ${w.alias || binding?.alias || "本机 AI"}：${summary}`;
+      if ((Number(w.seq) || 0) > maxAckedSeq) maxAckedSeq = Number(w.seq) || 0;
+      updated.push(upsertDeliveryLedger(handle, w));
+    }
+
+    if (matchedEntries.length === 0 && (wantEventId || wantDeliveryId)) {
+      const targetEv = handle.events.find((e) => e.eventId === wantEventId) || null;
+      const targetSeq = Number(input.seq || targetEv?.seq || 0);
+      if (targetSeq > maxAckedSeq) maxAckedSeq = targetSeq;
+      const synthetic = {
+        eventId: wantEventId || wantDeliveryId,
+        seq: targetSeq,
+        bindingId: binding?.bindingId || wantBindingId || "unknown-binding",
+        bindingGeneration: Math.max(1, Number(binding?.generation) || 1),
+        alias: binding?.alias || wantAlias || "本机 AI",
+        hostId: binding?.hostId || "",
+        sessionId: binding?.sessionId || "",
+        deliveryId: wantDeliveryId,
+        ok: true,
+        deliveryState: nextState,
+        status: nextState,
+        readConfirmed: true,
+        ackedAt: nowIso,
+        ackSummary: summary,
+        label: DELIVERY_STATE_LABELS[nextState] || nextState,
+        detail: `${DELIVERY_STATE_LABELS[nextState] || nextState}：${summary}`,
+        at: nowIso,
+      };
+      pushWakeLog(handle, synthetic);
+      updated.push(upsertDeliveryLedger(handle, synthetic));
+    }
+
+    if (binding && maxAckedSeq > (Number(binding.ackedSeq) || 0)) {
+      binding.ackedSeq = maxAckedSeq;
+      saveProfile();
+    }
+
+    notifyUi(cfg.roomId, "wake_status", { acked: updated.length });
+    return {
+      ok: true,
+      acknowledged: updated.length > 0,
+      deliveryState: nextState,
+      readConfirmed: true,
+      ackedSeq: binding?.ackedSeq || maxAckedSeq,
+      receipts: updated,
+      snapshot: getRoomSnapshot(cfg.roomId),
+    };
+  }
+
   async function upsertTask(input = {}) {
     const cfg = findRoomConfig(input.roomId);
     if (!cfg) throw new Error("未找到该协作房间");
@@ -746,6 +1334,7 @@ export function createTeamSwarmManager({
         ...(input.branch !== undefined ? { branch: clean(input.branch, 120) } : {}),
         ...(input.commitSha !== undefined ? { commitSha: clean(input.commitSha, 64) } : {}),
         ...(input.status !== undefined ? { status: clean(input.status, 32) } : {}),
+        ...(input.blocked !== undefined ? { blocked: Boolean(input.blocked) } : {}),
         ...(input.note !== undefined ? { note: clean(input.note, 600) } : {}),
       },
     });
@@ -805,6 +1394,10 @@ export function createTeamSwarmManager({
     return getRoomSnapshot(cfg.roomId);
   }
 
+  /**
+   * Control Action A: `stop_relay` (compatible with legacy `stop`).
+   * Freezes the AI-to-AI `@` relay watermark in this room without killing active host turns.
+   */
   async function stopRelayChain({ roomId, reason = "人类叫停本轮 AI 接力" }) {
     const cfg = findRoomConfig(roomId);
     if (!cfg) throw new Error("未找到该协作房间");
@@ -816,10 +1409,128 @@ export function createTeamSwarmManager({
       senderName: profile.displayName,
       senderKind: "human",
       mentions: [],
-      payload: { text: clean(reason, 200) },
+      payload: { text: clean(reason, 200), controlKind: "stop_relay" },
     });
     mergeEvent(cfg, handle, event, { allowTrigger: false });
-    return getRoomSnapshot(cfg.roomId);
+    const snapshot = getRoomSnapshot(cfg.roomId);
+    return {
+      ...snapshot,
+      control: {
+        action: "stop_relay",
+        stoppedSeq: snapshot.board.stoppedSeq,
+        stopActive: snapshot.board.stopActive,
+      },
+    };
+  }
+
+  /**
+   * Control Action B: `interrupt_active`.
+   * Explicitly requests bound local hosts to interrupt their currently active turns.
+   * Honestly reports unsupported hosts instead of pretending they were killed.
+   */
+  async function interruptActiveBindings({
+    roomId,
+    bindingIds = [],
+    reason = "人类请求中断当前活跃轮次",
+    alsoStopRelay = false,
+  }) {
+    const cfg = findRoomConfig(roomId);
+    if (!cfg) throw new Error("未找到该协作房间");
+    const handle = await ensureActiveHandle(cfg);
+    if (alsoStopRelay === true) {
+      await stopRelayChain({ roomId, reason });
+    }
+
+    const wanted = new Set(Array.isArray(bindingIds) ? bindingIds.map((x) => clean(String(x || ""), 80)).filter(Boolean) : []);
+    const targets = (cfg.bindings || []).filter((b) => b && b.hostId && b.sessionId && (wanted.size === 0 || wanted.has(b.bindingId)));
+    const relay = getRelay?.();
+    const interruptFn = typeof relay?.interruptSession === "function"
+      ? relay.interruptSession.bind(relay)
+      : (typeof relay?.abortSession === "function"
+        ? relay.abortSession.bind(relay)
+        : (typeof relay?.cancelSessionTurn === "function" ? relay.cancelSessionTurn.bind(relay) : null));
+
+    const results = [];
+    for (const b of targets) {
+      if (!interruptFn) {
+        const item = {
+          bindingId: b.bindingId,
+          alias: b.alias,
+          hostId: b.hostId,
+          sessionId: b.sessionId,
+          ok: false,
+          state: "unsupported",
+          detail: `${b.alias}（${b.hostId}）当前宿主桥暂不支持远程中断活跃轮次，请到原窗口停止；后续自动接力可用「急停接力」冻结。`,
+        };
+        results.push(item);
+        pushWakeLog(handle, {
+          eventId: `interrupt-${randomUUID().slice(0, 8)}`,
+          seq: handle.latestSeq,
+          bindingId: b.bindingId,
+          bindingGeneration: b.generation || 1,
+          alias: b.alias,
+          hostId: b.hostId,
+          sessionId: b.sessionId,
+          ok: false,
+          status: "interrupt_unsupported",
+          deliveryState: "fetched",
+          readConfirmed: false,
+          label: DELIVERY_STATE_LABELS.interrupt_unsupported,
+          detail: item.detail,
+          at: new Date().toISOString(),
+        });
+        continue;
+      }
+      try {
+        const res = await interruptFn({
+          fromHost: "team-swarm",
+          fromSessionId: cfg.roomId,
+          targetHostId: b.hostId,
+          targetSessionId: b.sessionId,
+          ...(b.workspaceDir ? { workspaceDir: b.workspaceDir } : {}),
+          bindingId: b.bindingId,
+          generation: b.generation || 1,
+          reason: clean(reason, 200),
+        });
+        const ok = Boolean(res?.ok);
+        const state = ok ? (clean(res?.state || "interrupted", 40) || "interrupted") : (clean(res?.state || "failed", 40) || "failed");
+        const detail = clean(res?.detail || res?.error || "", 300)
+          || (ok ? `已向 ${b.alias}（${b.hostId}）发送中断当前轮次请求` : `未能中断 ${b.alias}（${b.hostId}）`);
+        results.push({ bindingId: b.bindingId, alias: b.alias, hostId: b.hostId, sessionId: b.sessionId, ok, state, detail });
+        pushWakeLog(handle, {
+          eventId: `interrupt-${randomUUID().slice(0, 8)}`,
+          seq: handle.latestSeq,
+          bindingId: b.bindingId,
+          bindingGeneration: b.generation || 1,
+          alias: b.alias,
+          hostId: b.hostId,
+          sessionId: b.sessionId,
+          ok,
+          status: ok ? "interrupted" : "failed",
+          deliveryState: ok ? "dispatched" : "failed",
+          readConfirmed: false,
+          label: ok ? DELIVERY_STATE_LABELS.interrupted : DELIVERY_STATE_LABELS.failed,
+          detail,
+          at: new Date().toISOString(),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : `中断 ${b.alias} 失败`;
+        results.push({ bindingId: b.bindingId, alias: b.alias, hostId: b.hostId, sessionId: b.sessionId, ok: false, state: "failed", detail });
+      }
+    }
+
+    notifyUi(cfg.roomId, "wake_status", { control: "interrupt_active" });
+    return {
+      ok: true,
+      action: "interrupt_active",
+      roomId: cfg.roomId,
+      targetCount: targets.length,
+      interruptedCount: results.filter((r) => r.ok).length,
+      unsupportedCount: results.filter((r) => r.state === "unsupported").length,
+      failedCount: results.filter((r) => !r.ok && r.state !== "unsupported").length,
+      results,
+      snapshot: getRoomSnapshot(cfg.roomId),
+    };
   }
 
   async function setAutoWake({ roomId, autoWake }) {
@@ -869,15 +1580,23 @@ export function createTeamSwarmManager({
   function listRooms() {
     return profile.rooms.map((r) => {
       const h = activeHandles.get(r.roomId);
+      const transports = normalizeRoomTransports(r);
+      const { visibilityScope } = normalizeVisibilityScope(r, transports);
+      const boardSurface = h ? shouldSurfaceBoard({ board: projectRoomBoard(h.events) }) : { surfaceBoard: false, reasons: [], summary: "" };
       return {
         roomId: r.roomId,
         roomName: r.roomName,
         mode: r.mode,
+        transports,
+        visibilityScope,
         relayUrl: r.relayUrl || "",
         qqGroupId: r.qqGroupId || "",
         autoWake: r.autoWake !== false,
         bindingCount: (r.bindings || []).length,
         latestSeq: h?.latestSeq || 0,
+        serverLatestSeq: h?.serverLatestSeq || 0,
+        localSyncedSeq: h?.localSyncedSeq || 0,
+        boardSurface,
         status: h?.status || "idle",
       };
     });
@@ -894,20 +1613,23 @@ export function createTeamSwarmManager({
   }
 
   return {
-    getProfile: () => ({ memberId: profile.memberId, displayName: profile.displayName }),
+    getProfile: () => ({ memberId: profile.memberId, displayName: profile.displayName, deviceId: profile.deviceId }),
     listRooms,
     getRoomSnapshot,
     syncRoom,
     createRoom,
     joinRoom,
+    upgradeRoomToShared,
     leaveRoom,
     bindAiSession,
     unbindAiSession,
     postMessage,
+    ackDelivery,
     upsertTask,
     registerPr,
     submitPrReview,
     stopRelayChain,
+    interruptActiveBindings,
     setAutoWake,
     setDisplayName,
     ingestQqWebhook,

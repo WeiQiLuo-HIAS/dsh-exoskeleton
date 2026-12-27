@@ -1,6 +1,6 @@
 /** Self-describing live guide, local environment probe, and single-file teaching adapter seeder. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { getCachedNetworkInterfaces, getCachedPathProbe } from "./net-cache.ts";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DshImLike } from "./types.ts";
@@ -103,7 +103,7 @@ export function probeLocalEnvironment(opts: {
 
   const lanAddresses: RemoteEnvironmentProbe["lanAddresses"] = [];
   try {
-    const ifaces = networkInterfaces();
+    const ifaces = getCachedNetworkInterfaces();
     for (const entries of Object.values(ifaces)) {
       for (const info of entries ?? []) {
         if (!info || info.internal || info.family !== "IPv4") continue;
@@ -123,7 +123,7 @@ export function probeLocalEnvironment(opts: {
     imAvailable,
     apiBase,
     lanAddresses,
-    detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
+    detectedTunnels: getCachedPathProbe("tunnels", () => scanPathBinaries(["tailscale", "cloudflared", "ngrok"])),
     globalPartsDir: join(opts.homeDir, "parts"),
     workspacePartsDir: join(opts.workspaceDir, ".workbench", "parts"),
   };

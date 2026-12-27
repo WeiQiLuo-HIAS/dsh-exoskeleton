@@ -6,17 +6,18 @@
  *  - Frameless Mica/translucent Main Window (releases renderer on close-to-tray)
  *  - Translucent draggable right-edge floating tab (click or drag-in to peek)
  *  - Frameless translucent Peek Window (`Alt+Space` / blur & Esc auto-hide)
- *  - Bottom-right Corner Decision popup (4s light polling, auto-hide when resolved)
+ *  - Bottom-right Corner Decision popup (adaptive 6s visible / 15s hidden polling, auto-hide when resolved)
  *  - 4-state live System Tray icon (idle / busy / pending / stopped) with 4-item menu
  *  - Packaged-only auto-launch setting & SHA-256 verified GitHub Releases update check
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -75,7 +76,9 @@ const PEEK_WIDTH = 420;
 const PEEK_HEIGHT = 540;
 const CORNER_WIDTH = 370;
 const CORNER_HEIGHT = 230;
-const POLL_INTERVAL_MS = 4000;
+const POLL_INTERVAL_VISIBLE_MS = 6000;
+const POLL_INTERVAL_HIDDEN_MS = 15000;
+const POLL_IMMEDIATE_MIN_GAP_MS = 800;
 
 function isSafeExternalUrl(raw) {
   const s = typeof raw === "string" ? raw.trim() : "";
@@ -188,6 +191,11 @@ let tray = null;
 
 let isQuitting = false;
 let pollTimer = null;
+let pollScheduledAtMs = 0;
+let pollScheduledDelayMs = 0;
+let pollInFlightPromise = null;
+let lastPollCompletedAt = 0;
+let pollingStarted = false;
 let currentShortcut = "";
 let lastPeekBlurHideAt = 0;
 let cornerPendingIds = [];
@@ -318,6 +326,7 @@ function createMainWindow(opts = {}) {
     if (!IS_SMOKE_MODE && !IS_CAPTURE_MODE && !IS_E2E_MODE) {
       mainWindow.show();
       mainWindow.focus();
+      triggerImmediateStatusPoll();
     }
     return mainWindow;
   }
@@ -375,8 +384,25 @@ function createMainWindow(opts = {}) {
     }
   });
 
+  win.on("show", () => {
+    triggerImmediateStatusPoll();
+  });
+
+  win.on("restore", () => {
+    triggerImmediateStatusPoll();
+  });
+
+  win.on("minimize", () => {
+    rescheduleStatusPollCadence();
+  });
+
+  win.on("hide", () => {
+    rescheduleStatusPollCadence();
+  });
+
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
+    rescheduleStatusPollCadence();
   });
 
   let reconnectTimer = null;
@@ -566,8 +592,17 @@ function ensurePeekWindow() {
     }
   });
 
+  win.on("show", () => {
+    triggerImmediateStatusPoll();
+  });
+
+  win.on("hide", () => {
+    rescheduleStatusPollCadence();
+  });
+
   win.on("closed", () => {
     if (peekWindow === win) peekWindow = null;
+    rescheduleStatusPollCadence();
   });
 
   const origin = coreManager.getCoreOrigin();
@@ -663,8 +698,12 @@ function showCornerDecisionWindow() {
         win.showInactive();
       }
     });
+    win.on("hide", () => {
+      rescheduleStatusPollCadence();
+    });
     win.on("closed", () => {
       if (cornerWindow === win) cornerWindow = null;
+      rescheduleStatusPollCadence();
     });
     void win.loadURL(`${origin}/corner-decision?theme=${getThemeName()}`);
     return;
@@ -716,6 +755,22 @@ function updateTrayAppearance() {
       label: "复制手机连接码与链接",
       click: () => {
         void copyMobilePairInfo();
+      },
+    },
+    {
+      label: "开机自动启动",
+      type: "checkbox",
+      checked: Boolean(settingsStore.get().autoLaunch),
+      click: (menuItem) => {
+        const res = applyAutoLaunchSetting(Boolean(menuItem.checked));
+        showSimpleNotification(
+          "外骨骼",
+          res.autoLaunch
+            ? (res.appliedToSystem
+              ? "已开启开机自动启动，重启电脑后会自动保持核心与手机 5G 连通。"
+              : "已开启开机自动启动（安装版生效）。")
+            : "已关闭开机自动启动。",
+        );
       },
     },
     {
@@ -791,7 +846,7 @@ async function toggleEmergencyStop() {
     liveState.status = stop ? "stopped" : (liveState.pendingCount ? "pending" : (liveState.busy ? "busy" : "idle"));
     updateTrayAppearance();
     pushEdgeTabState();
-    await pollCoreStatusOnce();
+    await pollCoreStatusOnce({ force: true });
     const message = liveState.emergencyStopped !== stop
       ? "运行状态已变化，请打开主窗口核对。"
       : (stop ? "已暂停自动执行，你可以随时恢复运行。" : "已恢复自动执行。");
@@ -803,83 +858,214 @@ async function toggleEmergencyStop() {
   }
 }
 
-async function pollCoreStatusOnce() {
-  if (!coreManager.getCoreOrigin()) return;
-  const revision = liveState.safetyRevision;
+function isAnyInteractiveWindowVisible() {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+    return true;
+  }
+  if (peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()) {
+    return true;
+  }
+  if (cornerWindow && !cornerWindow.isDestroyed() && cornerWindow.isVisible()) {
+    return true;
+  }
+  return false;
+}
+
+function hasActiveDecisionIslandCards() {
   try {
-    const [mobRes, safetyRes] = await Promise.all([
-      coreManager.fetchCoreJson("/api/exoskeleton/mobile/status", { timeoutMs: 3000 }).catch(() => null),
-      coreManager.fetchCoreJson("/api/exoskeleton/safety/status", { timeoutMs: 3000 }).catch(() => null),
-    ]);
-
-    if (revision !== liveState.safetyRevision) return;
-    const mobData = mobRes?.ok && mobRes.data?.ok !== false ? mobRes.data : null;
-    const safetyData = safetyRes?.ok && safetyRes.data?.ok !== false ? safetyRes.data : null;
-    const known = typeof safetyData?.halted === "boolean" || typeof safetyData?.emergencyStopped === "boolean";
-    const emergencyStopped = known ? detectEmergencyStopped(safetyData) : liveState.emergencyStopped;
-    const pendingIds = mobData ? extractPendingItems(mobData) : cornerPendingIds;
-    const busy = mobData ? detectBusyFromMobileStatus(mobData) : liveState.busy;
-
-    const nextStatus = emergencyStopped
-      ? "stopped"
-      : (pendingIds.length > 0 ? "pending" : (busy ? "busy" : "idle"));
-
-    const statusChanged =
-      nextStatus !== liveState.status
-      || emergencyStopped !== liveState.emergencyStopped
-      || pendingIds.length !== liveState.pendingCount;
-
-    liveState.status = nextStatus;
-    liveState.emergencyStopped = emergencyStopped;
-    liveState.pendingCount = pendingIds.length;
-    liveState.busy = busy;
-
-    if (statusChanged) {
-      updateTrayAppearance();
-      pushEdgeTabState();
-    }
-
-    if (!mobData) return;
-    // Corner decision auto-show on new IDs, auto-hide when resolved everywhere
-    const prevSet = new Set(cornerPendingIds);
-    cornerPendingIds = pendingIds;
-
-    if (pendingIds.length === 0) {
-      dismissedPendingIds.clear();
-      if (cornerWindow && !cornerWindow.isDestroyed()) {
-        hideCornerDecisionWindow({ destroy: true });
-      }
-      return;
-    }
-
-    // Prune dismissed IDs that are no longer active
-    const activeSet = new Set(pendingIds);
-    for (const oldId of [...dismissedPendingIds]) {
-      if (!activeSet.has(oldId)) dismissedPendingIds.delete(oldId);
-    }
-
-    const hasFreshUndismissed = pendingIds.some((id) => !dismissedPendingIds.has(id) && !prevSet.has(id));
-    if (hasFreshUndismissed && !decisionIsland?.isActive?.()) {
-      showCornerDecisionWindow();
-    }
+    const st = decisionIsland?.getState?.();
+    if (st && Number(st.count) > 0 && st.mode !== "hidden") return true;
   } catch {
-    // Keep last known state silently on transient hiccup
+    // ignore
+  }
+  return liveState.pendingCount > 0 || cornerPendingIds.length > 0;
+}
+
+function getAdaptivePollIntervalMs() {
+  return (isAnyInteractiveWindowVisible() || hasActiveDecisionIslandCards())
+    ? POLL_INTERVAL_VISIBLE_MS
+    : POLL_INTERVAL_HIDDEN_MS;
+}
+
+function clearStatusPollTimer() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  pollScheduledAtMs = 0;
+  pollScheduledDelayMs = 0;
+}
+
+function scheduleNextStatusPoll(delayMs = getAdaptivePollIntervalMs()) {
+  if (isQuitting || !pollingStarted) return;
+  clearStatusPollTimer();
+  const safeDelay = Math.max(500, Math.round(Number(delayMs) || POLL_INTERVAL_VISIBLE_MS));
+  pollScheduledAtMs = Date.now();
+  pollScheduledDelayMs = safeDelay;
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    pollScheduledAtMs = 0;
+    pollScheduledDelayMs = 0;
+    void pollCoreStatusOnce().finally(() => {
+      scheduleNextStatusPoll();
+    });
+  }, safeDelay);
+  pollTimer.unref?.();
+}
+
+function rescheduleStatusPollCadence() {
+  if (isQuitting || !pollingStarted || pollInFlightPromise) return;
+  const targetDelay = getAdaptivePollIntervalMs();
+  if (!pollTimer) {
+    scheduleNextStatusPoll(targetDelay);
+    return;
+  }
+  const elapsed = Math.max(0, Date.now() - pollScheduledAtMs);
+  const remaining = Math.max(0, pollScheduledDelayMs - elapsed);
+  if (targetDelay > pollScheduledDelayMs) {
+    scheduleNextStatusPoll(Math.max(1000, targetDelay - elapsed));
+  } else if (remaining > targetDelay) {
+    scheduleNextStatusPoll(Math.max(500, targetDelay - elapsed));
+  }
+}
+
+function triggerImmediateStatusPoll({ minGapMs = POLL_IMMEDIATE_MIN_GAP_MS, force = false } = {}) {
+  if (isQuitting || !pollingStarted) return;
+  if (!force && pollInFlightPromise) return;
+  const now = Date.now();
+  if (!force && lastPollCompletedAt > 0 && now - lastPollCompletedAt < minGapMs) {
+    rescheduleStatusPollCadence();
+    return;
+  }
+  clearStatusPollTimer();
+  void pollCoreStatusOnce({ force }).finally(() => {
+    scheduleNextStatusPoll();
+  });
+}
+
+async function pollCoreStatusOnce({ force = false } = {}) {
+  if (!coreManager.getCoreOrigin()) return;
+  if (!force && pollInFlightPromise) return pollInFlightPromise;
+  const run = (async () => {
+    const revision = liveState.safetyRevision;
+    try {
+      const [mobRes, safetyRes] = await Promise.all([
+        coreManager.fetchCoreJson("/api/exoskeleton/mobile/status", { timeoutMs: 3000 }).catch(() => null),
+        coreManager.fetchCoreJson("/api/exoskeleton/safety/status", { timeoutMs: 3000 }).catch(() => null),
+      ]);
+
+      if (revision !== liveState.safetyRevision) return;
+      const mobData = mobRes?.ok && mobRes.data?.ok !== false ? mobRes.data : null;
+      const safetyData = safetyRes?.ok && safetyRes.data?.ok !== false ? safetyRes.data : null;
+      const known = typeof safetyData?.halted === "boolean" || typeof safetyData?.emergencyStopped === "boolean";
+      const emergencyStopped = known ? detectEmergencyStopped(safetyData) : liveState.emergencyStopped;
+      const pendingIds = mobData ? extractPendingItems(mobData) : cornerPendingIds;
+      const busy = mobData ? detectBusyFromMobileStatus(mobData) : liveState.busy;
+
+      const nextStatus = emergencyStopped
+        ? "stopped"
+        : (pendingIds.length > 0 ? "pending" : (busy ? "busy" : "idle"));
+
+      const statusChanged =
+        nextStatus !== liveState.status
+        || emergencyStopped !== liveState.emergencyStopped
+        || pendingIds.length !== liveState.pendingCount;
+
+      liveState.status = nextStatus;
+      liveState.emergencyStopped = emergencyStopped;
+      liveState.pendingCount = pendingIds.length;
+      liveState.busy = busy;
+
+      if (statusChanged) {
+        updateTrayAppearance();
+        pushEdgeTabState();
+      }
+
+      if (!mobData) return;
+      // Corner decision auto-show on new IDs, auto-hide when resolved everywhere
+      const prevSet = new Set(cornerPendingIds);
+      cornerPendingIds = pendingIds;
+
+      if (pendingIds.length === 0) {
+        dismissedPendingIds.clear();
+        if (cornerWindow && !cornerWindow.isDestroyed()) {
+          hideCornerDecisionWindow({ destroy: true });
+        }
+        return;
+      }
+
+      // Prune dismissed IDs that are no longer active
+      const activeSet = new Set(pendingIds);
+      for (const oldId of [...dismissedPendingIds]) {
+        if (!activeSet.has(oldId)) dismissedPendingIds.delete(oldId);
+      }
+
+      const hasFreshUndismissed = pendingIds.some((id) => !dismissedPendingIds.has(id) && !prevSet.has(id));
+      if (hasFreshUndismissed && !decisionIsland?.isActive?.()) {
+        showCornerDecisionWindow();
+      }
+    } catch {
+      // Keep last known state silently on transient hiccup
+    } finally {
+      lastPollCompletedAt = Date.now();
+    }
+  })();
+  pollInFlightPromise = run;
+  try {
+    await run;
+  } finally {
+    if (pollInFlightPromise === run) pollInFlightPromise = null;
   }
 }
 
 function startStatusPolling() {
-  if (pollTimer) clearInterval(pollTimer);
-  void pollCoreStatusOnce();
-  pollTimer = setInterval(() => {
-    void pollCoreStatusOnce();
-  }, POLL_INTERVAL_MS);
-  pollTimer.unref?.();
+  pollingStarted = true;
+  clearStatusPollTimer();
+  void pollCoreStatusOnce().finally(() => {
+    scheduleNextStatusPoll();
+  });
+}
+
+function getAutoLaunchState() {
+  const stored = Boolean(settingsStore.get().autoLaunch);
+  const canApplyToSystem = Boolean(app.isPackaged && !isolation.isIsolated);
+  let systemEnabled = stored;
+  if (canApplyToSystem && typeof app.getLoginItemSettings === "function") {
+    try {
+      const loginInfo = app.getLoginItemSettings({ args: ["--silent-start"] });
+      if (typeof loginInfo?.openAtLogin === "boolean") {
+        systemEnabled = loginInfo.openAtLogin;
+      }
+    } catch {
+      // Fallback to persisted store value
+    }
+  }
+  const enabled = canApplyToSystem ? systemEnabled : stored;
+  return {
+    ok: true,
+    enabled,
+    autoLaunch: enabled,
+    appliedToSystem: canApplyToSystem,
+    isPackaged: Boolean(app.isPackaged),
+  };
+}
+
+function broadcastAutoLaunchChange(payload) {
+  for (const win of [mainWindow, peekWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      win.webContents.send("exo:auto-launch-changed", payload);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function applyAutoLaunchSetting(enabled) {
   const next = settingsStore.update({ autoLaunch: Boolean(enabled) });
   // Only modify OS login item in packaged production builds; never touch startup entries during tests/dev
-  if (app.isPackaged && !isolation.isIsolated) {
+  const canApplyToSystem = Boolean(app.isPackaged && !isolation.isIsolated);
+  if (canApplyToSystem) {
     try {
       app.setLoginItemSettings({
         openAtLogin: next.autoLaunch,
@@ -890,11 +1076,52 @@ function applyAutoLaunchSetting(enabled) {
       // ignore unsupported platform error
     }
   }
-  return {
+  updateTrayAppearance();
+  const result = {
     ok: true,
+    enabled: next.autoLaunch,
     autoLaunch: next.autoLaunch,
-    appliedToSystem: Boolean(app.isPackaged && !isolation.isIsolated),
+    appliedToSystem: canApplyToSystem,
+    isPackaged: Boolean(app.isPackaged),
   };
+  broadcastAutoLaunchChange(result);
+  return result;
+}
+
+function sanitizeDialogFilters(rawFilters) {
+  if (!Array.isArray(rawFilters)) return undefined;
+  const cleaned = [];
+  for (const item of rawFilters.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 64) : "文件";
+    const exts = Array.isArray(item.extensions)
+      ? item.extensions
+        .map((ext) => String(ext || "").trim().replace(/^\.+/, ""))
+        .filter((ext) => ext === "*" || /^[a-zA-Z0-9_-]{1,16}$/.test(ext))
+        .slice(0, 24)
+      : [];
+    if (exts.length > 0) cleaned.push({ name, extensions: exts });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function readUserPickedTextFile(filePath, maxBytes = 512 * 1024) {
+  const limit = Math.max(4096, Math.min(1024 * 1024, Number(maxBytes) || 512 * 1024));
+  const stat = statSync(filePath);
+  if (!stat.isFile()) {
+    return { textRead: false, textError: "所选路径不是普通文件" };
+  }
+  if (stat.size > limit) {
+    return { textRead: false, textError: `文件超过 ${Math.round(limit / 1024)} KB，请拆分段落或直接复制正文粘贴` };
+  }
+  const buf = readFileSync(filePath);
+  const sampleLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < sampleLen; i += 1) {
+    if (buf[i] === 0) {
+      return { textRead: false, textError: "该文件不是纯文本文档（如 Word / PDF），请复制其中段落粘贴到输入框" };
+    }
+  }
+  return { textRead: true, content: buf.toString("utf8").replace(/^\uFEFF/, ""), byteLength: buf.length };
 }
 
 function registerPeekShortcut(rawAccelerator) {
@@ -1025,6 +1252,73 @@ function registerIpcHandlers() {
   }));
 
   ipcMain.handle("exo:settings:set-auto-launch", (_event, enabled) => applyAutoLaunchSetting(enabled));
+  ipcMain.handle("exo-desktop:get-auto-launch", () => getAutoLaunchState());
+  ipcMain.handle("exo-desktop:set-auto-launch", (_event, enabled) => applyAutoLaunchSetting(enabled));
+
+  ipcMain.handle("exo-desktop:pick-directory", async (event, rawOpts) => {
+    try {
+      const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const dialogOpts = {
+        title: typeof opts.title === "string" && opts.title.trim() ? opts.title.trim().slice(0, 80) : "选择文件夹",
+        properties: ["openDirectory", "createDirectory"],
+      };
+      if (typeof opts.defaultPath === "string" && opts.defaultPath.trim()) {
+        dialogOpts.defaultPath = opts.defaultPath.trim().slice(0, 600);
+      }
+      if (typeof opts.buttonLabel === "string" && opts.buttonLabel.trim()) {
+        dialogOpts.buttonLabel = opts.buttonLabel.trim().slice(0, 32);
+      }
+      const res = (win && !win.isDestroyed())
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts);
+      if (res.canceled || !Array.isArray(res.filePaths) || !res.filePaths[0]) {
+        return { ok: true, canceled: true, path: "" };
+      }
+      const pickedPath = String(res.filePaths[0]);
+      return { ok: true, canceled: false, path: pickedPath, fileName: basename(pickedPath) };
+    } catch {
+      return { ok: false, canceled: true, path: "", error: "未能打开系统文件夹选择器" };
+    }
+  });
+
+  ipcMain.handle("exo-desktop:pick-file", async (event, rawOpts) => {
+    try {
+      const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const dialogOpts = {
+        title: typeof opts.title === "string" && opts.title.trim() ? opts.title.trim().slice(0, 80) : "选择文件",
+        properties: ["openFile"],
+      };
+      if (typeof opts.defaultPath === "string" && opts.defaultPath.trim()) {
+        dialogOpts.defaultPath = opts.defaultPath.trim().slice(0, 600);
+      }
+      if (typeof opts.buttonLabel === "string" && opts.buttonLabel.trim()) {
+        dialogOpts.buttonLabel = opts.buttonLabel.trim().slice(0, 32);
+      }
+      const filters = sanitizeDialogFilters(opts.filters);
+      if (filters) dialogOpts.filters = filters;
+      const res = (win && !win.isDestroyed())
+        ? await dialog.showOpenDialog(win, dialogOpts)
+        : await dialog.showOpenDialog(dialogOpts);
+      if (res.canceled || !Array.isArray(res.filePaths) || !res.filePaths[0]) {
+        return { ok: true, canceled: true, path: "" };
+      }
+      const pickedPath = String(res.filePaths[0]);
+      const out = { ok: true, canceled: false, path: pickedPath, fileName: basename(pickedPath) };
+      if (opts.readText === true) {
+        try {
+          Object.assign(out, readUserPickedTextFile(pickedPath, opts.maxBytes));
+        } catch {
+          out.textRead = false;
+          out.textError = "未能读取所选文件内容";
+        }
+      }
+      return out;
+    } catch {
+      return { ok: false, canceled: true, path: "", error: "未能打开系统文件选择器" };
+    }
+  });
   ipcMain.handle("exo:settings:set-edge-tab-visible", (_event, visible) => ({
     ok: true,
     settings: setEdgeTabVisibility(visible),
@@ -1090,10 +1384,8 @@ function performGracefulShutdown(exitCode = 0) {
   if (cleanedUp) return;
   cleanedUp = true;
 
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
+  pollingStarted = false;
+  clearStatusPollTimer();
   try {
     globalShortcut.unregisterAll();
   } catch {

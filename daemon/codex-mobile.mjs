@@ -182,9 +182,36 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     return {sessions:[...rows.values()],directoryComplete,
       ...(!directoryComplete?{warning:"Codex 目录未读完，请刷新后再次核对成员。"}:{})};
   };
-  async function listCodexMobile({workspaceDir=""}={}) {
-    try { return file ? {ok:true,...await metadata(workspaceDir)} : unavailable(); }
-    catch { return unavailable(); }
+  const codexListInTest = Boolean(
+    process.env?.VITEST
+    || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test"
+    || process.env?.NODE_TEST_CONTEXT,
+  );
+  const codexListTtlMs = codexListInTest ? 0 : 4000;
+  const codexListCache = new Map(); // workspaceDir -> { at, value, inFlight }
+  async function listCodexMobile({workspaceDir="", forceRefresh=false}={}) {
+    if (!file) return unavailable();
+    const key = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
+    const now = Date.now();
+    const cur = codexListCache.get(key);
+    if (!forceRefresh) {
+      if (cur?.inFlight) return cur.inFlight;
+      if (codexListTtlMs > 0 && cur?.value && now - cur.at < codexListTtlMs) return cur.value;
+    }
+    const p = Promise.resolve().then(async () => {
+      try { return {ok:true,...await metadata(workspaceDir)}; }
+      catch { return unavailable(); }
+    }).then((val) => {
+      if (codexListTtlMs > 0 && val?.ok !== false) {
+        codexListCache.set(key, { at: Date.now(), value: val, inFlight: null });
+      } else {
+        const latest = codexListCache.get(key);
+        if (latest?.inFlight === p) codexListCache.delete(key);
+      }
+      return val;
+    });
+    codexListCache.set(key, { at: cur?.at || 0, value: cur?.value || null, inFlight: p });
+    return p;
   }
   // The native directory pins a selected thread. A project is a separate delivery scope:
   // the owner can ask a thread born in new-chat to work in another directory.

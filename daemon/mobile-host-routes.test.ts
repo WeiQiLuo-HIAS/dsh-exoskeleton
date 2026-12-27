@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMobileApprovalRequest, listPendingMobileApprovals } from "../core/remote-approval.ts";
 import { decryptE2eeEnvelope, encryptE2eeEnvelope } from "./remote-tunnel.mjs";
-import { startExoskeletonDaemon } from "./server.mjs";
+import { mountMobileHostRoutes } from "./mobile-host-routes.mjs";
+import { createHttpWebServerAdapter, startExoskeletonDaemon } from "./server.mjs";
 
 const REPO_ROOT = resolve(process.cwd());
 const HOOK_SCRIPT = join(REPO_ROOT, "shells", "antigravity", "hooks", "exo-hook.mjs");
@@ -1122,4 +1123,107 @@ describe("host-neutral mobile routes: status, hosts, sessions, chat (DSH + Antig
     expect(persistedText).not.toContain("SECRET_PHRASE_42");
     expect(persistedText).not.toContain("符号链接越界内容");
   }, 20_000);
+
+  it("caches pairedHosts and remote status with configurable TTL + single-flight deduplication, bypasses cache on ?refresh=1, and defaults TTL to 0 in test runtime", async () => {
+    const startMockRouteServer = async (hostsCacheTtlMs?: number) => {
+      let shellsCalls = 0;
+      let receiverCalls = 0;
+      let remoteCalls = 0;
+      let hostLabel = "DSH-v1";
+      let remoteLan = "http://192.168.1.10:18956";
+
+      const webServer = createHttpWebServerAdapter();
+      const sendJson = (res: http.ServerResponse, status: number, body: unknown) => {
+        res.statusCode = status;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify(body));
+      };
+      const mounted = mountMobileHostRoutes(webServer, {
+        ...(hostsCacheTtlMs !== undefined ? { hostsCacheTtlMs } : {}),
+        checkAccess: () => ({ ok: true, status: 200, error: "" }),
+        getConnectedShells: () => {
+          shellsCalls += 1;
+          return [{ hostId: "dsh", hostName: hostLabel, connected: true, callable: true, provides: [] }];
+        },
+        projectReceiver: async () => {
+          receiverCalls += 1;
+          await new Promise((r) => setTimeout(r, 35));
+          return {
+            ready: true,
+            state: "ready",
+            sessions: [{ hostId: "antigravity", id: "ag-1", title: "Antigravity Live", workspaceDir: "/ws" }],
+          };
+        },
+        getRemoteStatus: () => {
+          remoteCalls += 1;
+          return { hostId: "pc-test", hostName: "TestPC", lanUrls: [remoteLan], usbUrl: "http://127.0.0.1:18956", remoteUrls: [], e2ee: { keyId: "k1" } };
+        },
+        readJsonBody: async () => ({}),
+        sendJson,
+      });
+
+      const srv = http.createServer((req, res) => { void webServer.dispatch(req, res); });
+      liveServers.push(srv);
+      await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+      const port = (srv.address() as { port: number }).port;
+      return {
+        origin: `http://127.0.0.1:${port}`,
+        setHostLabel: (v: string) => { hostLabel = v; },
+        setRemoteLan: (v: string) => { remoteLan = v; },
+        counts: () => ({ shellsCalls, receiverCalls, remoteCalls }),
+        dispose: () => mounted.dispose(),
+      };
+    };
+
+    // 1. With hostsCacheTtlMs=3000: single-flight merges concurrent calls, TTL caches local + paired, ?refresh=1 bypasses cache
+    const cached = await startMockRouteServer(3000);
+    try {
+      // 6 concurrent paired /mobile/hosts requests -> strictly 1 underlying receiver + shells evaluation
+      const pairedHeaders = { authorization: "Bearer phone-token-123" };
+      const concurrent = await Promise.all(
+        Array.from({ length: 6 }, () => fetch(`${cached.origin}/api/exoskeleton/mobile/hosts`, { headers: pairedHeaders }).then((r) => r.json())),
+      );
+      expect(concurrent.every((b: any) => b.ok === true)).toBe(true);
+      expect(cached.counts().receiverCalls).toBe(1);
+      expect(cached.counts().shellsCalls).toBe(1);
+
+      // Subsequent paired call within 3s TTL hits cache (no extra receiver call)
+      cached.setHostLabel("DSH-v2");
+      const pairedHit = (await (await fetch(`${cached.origin}/api/exoskeleton/mobile/hosts`, { headers: pairedHeaders })).json()) as any;
+      expect(cached.counts().receiverCalls).toBe(1);
+      expect(pairedHit.hosts.find((h: any) => h.hostId === "dsh")?.hostName).toBe("DSH-v1");
+
+      // Local /mobile/status calls also hit 3s TTL cache for hosts and remote status
+      const local1 = (await (await fetch(`${cached.origin}/api/exoskeleton/mobile/status`)).json()) as any;
+      expect(local1.ok).toBe(true);
+      const afterLocal1 = cached.counts();
+      cached.setHostLabel("DSH-v3");
+      cached.setRemoteLan("http://192.168.1.99:18956");
+      const local2 = (await (await fetch(`${cached.origin}/api/exoskeleton/mobile/status`)).json()) as any;
+      expect(cached.counts().shellsCalls).toBe(afterLocal1.shellsCalls);
+      expect(cached.counts().remoteCalls).toBe(afterLocal1.remoteCalls);
+      expect(local2.hosts.find((h: any) => h.hostId === "dsh")?.hostName).toBe("DSH-v2");
+      expect(local2.remote.lanUrls).toEqual(["http://192.168.1.10:18956"]);
+
+      // ?refresh=1 bypasses both pairedHosts and remoteStatus caches immediately
+      const refreshed = (await (await fetch(`${cached.origin}/api/exoskeleton/mobile/status?refresh=1`)).json()) as any;
+      expect(refreshed.hosts.find((h: any) => h.hostId === "dsh")?.hostName).toBe("DSH-v3");
+      expect(refreshed.remote.lanUrls).toEqual(["http://192.168.1.99:18956"]);
+      expect(cached.counts().remoteCalls).toBe(afterLocal1.remoteCalls + 1);
+    } finally {
+      cached.dispose();
+    }
+
+    // 2. Default test runtime (isTestRuntimeEnv() === true): TTL defaults to 0 so dynamic mocks never return stale state
+    const uncached = await startMockRouteServer();
+    try {
+      const r1 = (await (await fetch(`${uncached.origin}/api/exoskeleton/mobile/hosts`)).json()) as any;
+      expect(r1.hosts.find((h: any) => h.hostId === "dsh")?.hostName).toBe("DSH-v1");
+      uncached.setHostLabel("DSH-live-updated");
+      const r2 = (await (await fetch(`${uncached.origin}/api/exoskeleton/mobile/hosts`)).json()) as any;
+      expect(r2.hosts.find((h: any) => h.hostId === "dsh")?.hostName).toBe("DSH-live-updated");
+    } finally {
+      uncached.dispose();
+    }
+  }, 15_000);
 });

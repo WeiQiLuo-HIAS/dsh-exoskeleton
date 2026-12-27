@@ -130,7 +130,7 @@ ${savedThemeInit}
     ? qTheme
     : ((saved === "dark" || saved === "light") ? saved : (prefersDark ? "dark" : "light"));
   document.documentElement.setAttribute("data-theme", theme);
-  if (!effectiveEmbedded && Boolean(window.__EXO_DESKTOP__)) {
+  if (!effectiveEmbedded && Boolean(window.exoskeletonDesktop || window.__EXO_DESKTOP__)) {
     document.documentElement.classList.add("is-desktop-app");
   }
 })();
@@ -498,8 +498,10 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
                   <option value="git">私有代码仓库</option>
                 </select>
                 <input type="text" class="exo-input" id="memSyncTarget" style="flex:1;min-width:200px" placeholder="填写本地同步目录路径或私有仓库地址" autocomplete="off" />
+                <button type="button" class="btn-mini hidden" id="pickMemSyncDirBtn" data-pick-dir-for="memSyncTarget" data-pick-title="选择记忆换机同步目录">选择文件夹</button>
                 <button type="button" class="btn-mini" id="memSyncSaveBtn">保存设置</button>
                 <button type="button" class="btn-mini primary" id="memSyncRunBtn">立即同步</button>
+                <button type="button" class="btn-mini" id="memSyncRestoreBtn">一键从该目录恢复记忆</button>
               </div>
             </div>
           </details>
@@ -741,6 +743,34 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <div style="font-size:11.5px;color:var(--exo-ink-tertiary)" id="frpHintText">未配置自建服务器不影响局域网与数据线直连。</div>
         </div>
 
+        <div class="pair-block" id="frpAutoDeployCard">
+          <div class="section-head">
+            <span style="font-size:13.5px;font-weight:560">新买了云服务器？填公网 IP 一键自动部署加密中转（免装 frpc）</span>
+          </div>
+          <div style="font-size:12px;color:var(--exo-ink-secondary);line-height:1.6">填好服务器公网 IP 与登录方式，点击后自动部署加密中转并刷新上方连通状态与配对码，无需手工配置命令行。</div>
+          <div class="frp-grid">
+            <label class="field-label">云服务器公网 IP 或域名
+              <input type="text" class="exo-input" id="frpAutoDeployHostInput" placeholder="例如 47.100.x.x 或 relay.example.com" autocomplete="off" />
+            </label>
+            <label class="field-label">登录用户名（默认 root）
+              <input type="text" class="exo-input" id="frpAutoDeployUserInput" value="root" placeholder="root" autocomplete="off" />
+            </label>
+            <label class="field-label">免密私钥路径（选填）
+              <div style="display:flex;gap:6px;align-items:center">
+                <input type="text" class="exo-input" id="frpAutoDeployKeyInput" style="flex:1;min-width:0" placeholder="已配免密可留空，或点选私钥文件" autocomplete="off" />
+                <button type="button" class="btn-mini hidden" id="pickFrpAutoDeployKeyBtn" data-pick-file-for="frpAutoDeployKeyInput" data-pick-title="选择服务器免密私钥文件">选择文件</button>
+              </div>
+            </label>
+            <label class="field-label">一次性登录密码（选填，用完即焚）
+              <input type="password" class="exo-input" id="frpAutoDeployPassInput" placeholder="无免密私钥时可填，绝不保存到硬盘" autocomplete="new-password" />
+            </label>
+          </div>
+          <div class="pair-code-actions" style="justify-content:flex-start">
+            <button type="button" class="btn-mini primary" id="frpAutoDeployBtn">一键自动部署加密中转</button>
+          </div>
+          <div style="font-size:12px;color:var(--exo-ink-tertiary);line-height:1.55" id="frpAutoDeployStatus">完成后将自动刷新连通状态、受限加密入口与手机配对码。</div>
+        </div>
+
         <div class="pair-block" id="remoteTunnelCard">
           <div class="section-head">
             <span style="font-size:13px;font-weight:560">临时免费加密通道</span>
@@ -805,6 +835,13 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             <span>外观主题（暖纸白 / 深墨夜）</span>
             <span style="font-size:12px;color:var(--exo-ink-tertiary)" id="modalThemeVal">暖纸白</span>
           </div>
+          <div class="setting-item hidden" id="autoLaunchSettingRow">
+            <div>
+              <div>开机自动启动</div>
+              <div style="font-size:11.5px;color:var(--exo-ink-tertiary)" id="autoLaunchSettingDesc">重启电脑自动保持桌面核心与手机 5G 连通</div>
+            </div>
+            <button type="button" class="toggle-pill" id="autoLaunchToggle" role="switch" aria-checked="false" aria-label="开机自动启动（重启电脑自动保持桌面核心与手机 5G 连通）"></button>
+          </div>
           <div class="setting-item">
             <span>离线教具（含论文去 AI 味教程）</span>
             <button type="button" class="btn-mini" id="settingsOpenKitsBtn" data-open-kits="1">打开教具</button>
@@ -868,9 +905,10 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           </summary>
           <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <div style="display:inline-flex;gap:6px" id="kitsGenreGroup" role="group" aria-label="选择文体">
+              <div style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap" id="kitsGenreGroup" role="group" aria-label="选择文体">
                 <button type="button" class="filter-chip active" data-slop-genre="prose">论文正文</button>
                 <button type="button" class="filter-chip" data-slop-genre="script">答辩讲稿</button>
+                <button type="button" class="btn-mini hidden" id="kitsSlopPickFileBtn" data-pick-slop-file="1" title="从本机选择纯文本文稿自动载入检测">选择文件</button>
               </div>
               <span style="font-size:11.5px;color:var(--exo-ink-tertiary)">纯本地运行，不会把文字发到网上</span>
             </div>
@@ -905,7 +943,10 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
         </div>
         <div class="frp-grid">
           <label class="field-label">关联本地文件夹（可选，留空即建纯话题空间）
-            <input type="text" class="exo-input" id="createSpaceWsInput" placeholder="留空无需文件夹，适合日常讨论与灵感记录" autocomplete="off" />
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="text" class="exo-input" id="createSpaceWsInput" style="flex:1;min-width:0" placeholder="留空无需文件夹，适合日常讨论与灵感记录" autocomplete="off" />
+              <button type="button" class="btn-mini hidden" id="pickCreateSpaceWsBtn" data-pick-dir-for="createSpaceWsInput" data-pick-title="选择项目本地文件夹">选择文件夹</button>
+            </div>
           </label>
           <label class="field-label">每日预算提醒上限（元，可选）
             <input type="number" class="exo-input" id="createSpaceBudgetInput" min="0" step="0.5" placeholder="例如 5（留空不设限）" />

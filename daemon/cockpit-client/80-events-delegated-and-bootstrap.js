@@ -27,7 +27,119 @@ function bindDelegatedClickEvents() {
       return;
     }
     if (t.closest("#refreshLocalAssetsBtn")) {
-      refreshLocalAssets(true).then(function () { showToast("已重新检测本机软件与扩展"); });
+      Promise.all([refreshLocalAssets(true), scanLocalAiDiscovery(false)]).then(function () { showToast("已重新检测本机软件与扩展"); });
+      return;
+    }
+
+    // Native desktop directory / file pickers (Electron IPC, zero inline handlers)
+    var pickDirBtn = t.closest("[data-pick-dir-for]");
+    if (pickDirBtn) {
+      var targetDirId = pickDirBtn.getAttribute("data-pick-dir-for") || "";
+      var targetDirInput = targetDirId ? $(targetDirId) : null;
+      var bridgeDir = getDesktopBridge();
+      if (!bridgeDir || typeof bridgeDir.pickDirectory !== "function") {
+        showToast("当前在浏览器访问，请直接粘贴文件夹路径");
+        return;
+      }
+      var dirOpts = { title: pickDirBtn.getAttribute("data-pick-title") || "选择文件夹" };
+      if (targetDirInput && targetDirInput.value && targetDirInput.value.trim()) {
+        dirOpts.defaultPath = targetDirInput.value.trim();
+      }
+      Promise.resolve(bridgeDir.pickDirectory(dirOpts)).then(function (res) {
+        if (!res || res.canceled || !res.path) return;
+        if (targetDirInput) {
+          targetDirInput.value = res.path;
+          targetDirInput.dispatchEvent(new Event("input", { bubbles: true }));
+          targetDirInput.dispatchEvent(new Event("change", { bubbles: true }));
+          if (targetDirId === "localAppsCustomDirInput") state.localAppsCustomDirDraft = res.path;
+        }
+        showToast("已选择文件夹：" + (res.fileName || res.path));
+      }, function () {
+        showToast("未能打开系统文件夹选择器");
+      });
+      return;
+    }
+
+    var pickFileBtn = t.closest("[data-pick-file-for]");
+    if (pickFileBtn) {
+      var targetFileId = pickFileBtn.getAttribute("data-pick-file-for") || "";
+      var targetFileInput = targetFileId ? $(targetFileId) : null;
+      var bridgeFile = getDesktopBridge();
+      if (!bridgeFile || typeof bridgeFile.pickFile !== "function") {
+        showToast("当前在浏览器访问，请直接粘贴文件路径");
+        return;
+      }
+      var fileOpts = { title: pickFileBtn.getAttribute("data-pick-title") || "选择文件" };
+      if (targetFileInput && targetFileInput.value && targetFileInput.value.trim()) {
+        fileOpts.defaultPath = targetFileInput.value.trim();
+      }
+      Promise.resolve(bridgeFile.pickFile(fileOpts)).then(function (res) {
+        if (!res || res.canceled || !res.path) return;
+        if (targetFileInput) {
+          targetFileInput.value = res.path;
+          targetFileInput.dispatchEvent(new Event("input", { bubbles: true }));
+          targetFileInput.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        showToast("已选择文件：" + (res.fileName || res.path));
+      }, function () {
+        showToast("未能打开系统文件选择器");
+      });
+      return;
+    }
+
+    if (t.closest("[data-pick-slop-file]")) {
+      var bridgeSlop = getDesktopBridge();
+      if (!bridgeSlop || typeof bridgeSlop.pickFile !== "function") {
+        showToast("当前在浏览器访问，请直接粘贴段落到下方输入框");
+        return;
+      }
+      Promise.resolve(bridgeSlop.pickFile({
+        title: "选择需要离线测稿的文本文档",
+        filters: [
+          { name: "文本文稿（TXT / Markdown / LaTeX）", extensions: ["txt", "md", "markdown", "tex", "csv", "log"] },
+          { name: "全部文件", extensions: ["*"] }
+        ],
+        readText: true
+      })).then(function (res) {
+        if (!res || res.canceled || !res.path) return;
+        var hintEl = $("kitsSlopHint");
+        if (res.textRead && typeof res.content === "string") {
+          var ta = $("kitsSlopInput");
+          if (ta) {
+            ta.value = res.content;
+            ta.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          var charCnt = res.content.replace(/\s+/g, "").length;
+          var label = res.fileName || res.path;
+          if (hintEl) hintEl.textContent = "已载入文稿：" + label + "（约 " + charCnt + " 字），点右侧按钮立即离线体检";
+          showToast("已载入文稿：" + label);
+        } else {
+          var warnMsg = res.textError || "已选中文件，当前离线秒测仅支持纯文本自动载入，请复制段落粘贴到上方输入框";
+          if (hintEl) hintEl.textContent = warnMsg;
+          showToast(warnMsg);
+        }
+      }, function () {
+        showToast("未能打开系统文件选择器");
+      });
+      return;
+    }
+
+    // Local Apps view: persistent multi-AI scan & one-click connect
+    if (t.closest("[data-local-ai-scan]")) {
+      scanLocalAiDiscovery(true);
+      return;
+    }
+    var localConnBtn = t.closest("[data-local-ai-connect]");
+    if (localConnBtn) {
+      connectLocalAiFromApps(localConnBtn.getAttribute("data-local-ai-connect"), "");
+      return;
+    }
+    if (t.closest("[data-local-ai-connect-custom]")) {
+      var cHost = $("localAppsCustomDirHost") ? $("localAppsCustomDirHost").value : "";
+      var cDir = $("localAppsCustomDirInput") ? $("localAppsCustomDirInput").value.trim() : "";
+      if (!cHost) { showToast("请先选择对应的 AI 软件"); return; }
+      if (!cDir) { showToast("请先选择或填写软件目录路径"); return; }
+      connectLocalAiFromApps(cHost, cDir);
       return;
     }
 
@@ -36,10 +148,20 @@ function bindDelegatedClickEvents() {
     if (t.classList && t.classList.contains("modal-backdrop")) { closeModal(t.id); return; }
 
     var openM = t.closest("[data-open-modal]");
-    if (openM) { openModal(openM.getAttribute("data-open-modal")); return; }
+    if (openM) {
+      var modalId = openM.getAttribute("data-open-modal");
+      openModal(modalId);
+      if (modalId === "settingsModal") syncAutoLaunchSetting();
+      return;
+    }
 
     var navV = t.closest(".nav-item[data-view]");
-    if (navV) { setActiveView(navV.getAttribute("data-view")); return; }
+    if (navV) {
+      var nextNavView = navV.getAttribute("data-view");
+      setActiveView(nextNavView);
+      if (nextNavView === "local_apps" && !state.localAiScanResult) scanLocalAiDiscovery(false);
+      return;
+    }
 
     var sentT = t.closest("[data-sentinel-tab]");
     if (sentT) { setActiveView(sentT.getAttribute("data-sentinel-tab")); return; }
@@ -747,7 +869,7 @@ function bindDelegatedClickEvents() {
     if (t.closest("#recheckDesktopRestartBtn")) { triggerFullRefresh(); showToast("正在重新检查连接状态…"); return; }
     if (t.closest("#freeBrowseBtn") || t.closest("#freeBrowseTopBtn")) { state.freeBrowseMode = true; renderHomeStage(); return; }
     if (t.closest("#copyConnectPromptBtn")) { copyToClipboard("请访问本机外骨骼目录 " + (state.daemonOrigin || "http://localhost") + "/api/exoskeleton/agent/manifest 并按指引接入外骨骼。", "已复制给 AI 的接入指令"); return; }
-    if (t.closest("#toggleCustomDirBtn")) { state.customDirOpen = !state.customDirOpen; renderHomeStage(); return; }
+    if (t.closest("#toggleCustomDirBtn")) { state.customDirOpen = !state.customDirOpen; renderHomeStage(); enhanceCustomDirPicker(); return; }
     if (t.closest("#toggleDirectBrainBtn")) { state.wantDirectBrainForm = !state.wantDirectBrainForm; renderHomeStage(); return; }
     if (t.closest("#openKitsFromDiscoverBtn")) { openModal("kitsModal"); return; }
     if (t.closest("#saveDirectBrainBtn")) {
@@ -798,7 +920,7 @@ function bindDelegatedClickEvents() {
     // Connect Hub shortcuts
     if (t.closest("#connectOpenVitalsBtn")) { openSidePeek("vitals"); refreshVitals(true); return; }
     if (t.closest("#connectOpenKitsBtn")) { openModal("kitsModal"); return; }
-    if (t.closest("#connectOpenSettingsBtn")) { openModal("settingsModal"); return; }
+    if (t.closest("#connectOpenSettingsBtn")) { openModal("settingsModal"); syncAutoLaunchSetting(); return; }
 
     // Policy buttons inside Settings & Home
     if (t.closest("#toggleNoExtraCostBtn")) {
@@ -1044,7 +1166,7 @@ function triggerFullRefresh() {
 }
 
 function init() {
-  if (isDesktopApp()) {
+  if (isDesktopApp() || (!isEmbeddedHost() && Boolean(getDesktopBridge()))) {
     document.documentElement.classList.add("is-desktop-app");
     var shellNode = document.querySelector(".cockpit-shell");
     if (shellNode) shellNode.classList.add("is-desktop-app");
@@ -1074,9 +1196,19 @@ function init() {
 
   bindEvents();
   initPaneResizers();
+  syncDesktopPickerVisibility();
+  syncAutoLaunchSetting();
+  enhanceCustomDirPicker();
+  if (hasDesktopPickDirectory() && typeof MutationObserver === "function" && $("desktopDiscoverBox")) {
+    try {
+      var discoverObs = new MutationObserver(function () { enhanceCustomDirPicker(); });
+      discoverObs.observe($("desktopDiscoverBox"), { childList: true, subtree: true });
+    } catch (e) {}
+  }
   applySpaceLayoutForKey(getActiveSpaceKey());
   window.__EXO_TRIGGER_REFRESH__ = triggerFullRefresh;
   setActiveView(initialView);
+  if (initialView === "local_apps") scanLocalAiDiscovery(false);
   renderAllVisible();
   syncRemoteWebUrlGate(false);
 

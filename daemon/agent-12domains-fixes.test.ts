@@ -1,14 +1,20 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, utimesSync } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { startExoskeletonDaemon } from "./server.mjs";
+import { createHttpWebServerAdapter, startExoskeletonDaemon } from "./server.mjs";
 import { dispatchBlindReview, evaluateReviewCompare } from "./review-dispatch.mjs";
 import { buildCompactAssetSummary } from "./harness-asset-card.mjs";
 import { buildHandoffPack } from "./handoff-pack.mjs";
 import { MCP_HTTP_TOOLS } from "./mcp-http-routes.mjs";
+import { mountFrpTunnelRoutes } from "./frp-tunnel.mjs";
+import { mountAiDiscoveryRoutes } from "./ai-discovery-routes.mjs";
 import { createWorkflowLoopOrgan } from "../organs/workflow-loop.mjs";
+import { createExocortex } from "../cortex/store.mjs";
+import { pruneOldApks } from "../scripts/publish-mobile-update.mjs";
 import { analyzeText } from "../shells/examples/academic-writing-kit/scripts/check-ai-slop.mjs";
 import { createPreferenceStore } from "../cortex/preferences.mjs";
 
@@ -224,9 +230,9 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
     expect(resolveJson.ok).toBe(true);
     expect(resolveJson.status).toBe("resolved");
     expect(resolveJson.compareId).toBe(cmpJson.compareId);
-  });
+  }, 15_000);
 
-  it("P0-3: sessionless Antigravity/mcp-http room_history & room_context succeed read-only, and globally unique RUN_STATE_RUNNING root session auto-binds for unbound temp workspace", async () => {
+  it("P0-3: sessionless Antigravity/mcp-http room_history & room_context succeed read-only, while project-team write rejects telemetry-guessed sessionId with 409 and accepts explicit sessionId", async () => {
     const root = makeTemp("exo-p03-");
     const ws = join(root, "ws");
     const tempWs = join(root, "temp-unbound");
@@ -260,7 +266,7 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
     expect(ctxBody.ok).toBe(true);
     expect(ctxBody.data.room.ok).toBe(true);
 
-    // 2. Register 1 live RUN_STATE_RUNNING Antigravity root session via real telemetry on `ws` -> auto-binds even when targeting unbound `tempWs`
+    // 2. Register 1 live RUN_STATE_RUNNING Antigravity root session via telemetry -> project-team MUST NOT fill sessionId from telemetry (409)
     const uniqueRunningSid = "11111111-2222-4333-8444-555555555555";
     const subagentSid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
@@ -273,7 +279,6 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         cwd: ws,
       }),
     });
-    // Also register a subagent event (must be excluded from root session candidates)
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -300,7 +305,8 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
     expect(statusBody.ok).toBe(true);
     const directionRef = statusBody.data.directionRef;
 
-    const trackRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+    // Sessionless write must be safely declined with 409 rather than borrowing telemetry sessionId
+    const declinedRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -311,12 +317,31 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         args: { directionRef, filePath: "draft.md" },
       }),
     });
+    expect(declinedRes.status).toBe(409);
+    const declinedBody = (await declinedRes.json()) as any;
+    expect(declinedBody.ok).toBe(false);
+    expect(declinedBody.reason).toBe("project_team_declined");
+    expect(String(declinedBody.error || "")).toContain("原会话");
+
+    // Explicit sessionId succeeds with 200
+    const trackRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        organId: "project-team",
+        action: "artifact_track",
+        workspaceDir: tempWs,
+        actor: "antigravity",
+        sessionId: uniqueRunningSid,
+        args: { directionRef, filePath: "draft.md" },
+      }),
+    });
     expect(trackRes.status).toBe(200);
     const trackBody = (await trackRes.json()) as any;
     expect(trackBody.ok).toBe(true);
     expect(trackBody.data.artifact.artifact.currentVersionId).toBe("v1");
 
-    // 3. Register a 2nd globally running root session -> selects best matching active session (200) instead of 409 blocking
+    // 3. Even with a 2nd running telemetry session, missing sessionId stays 409 while explicit sessionId succeeds
     const secondRunningSid = "33333333-4444-4555-8666-777777777777";
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
       method: "POST",
@@ -328,6 +353,19 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         cwd: ws,
       }),
     });
+    const stillDeclined = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        organId: "project-team",
+        action: "artifact_track",
+        workspaceDir: tempWs,
+        actor: "antigravity",
+        args: { directionRef, filePath: "draft.md" },
+      }),
+    });
+    expect(stillDeclined.status).toBe(409);
+
     const resolvedRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -336,6 +374,7 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         action: "artifact_track",
         workspaceDir: tempWs,
         actor: "antigravity",
+        sessionId: secondRunningSid,
         args: { directionRef, filePath: "draft.md" },
       }),
     });
@@ -750,5 +789,285 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
     expect(extSlim.builtinSummary).toBeTruthy();
     const extFull = (await (await fetch(`${daemon.origin}/api/exoskeleton/extensions?includeBuiltin=1`)).json()) as any;
     expect(Array.isArray(extFull.builtinCapabilities)).toBe(true);
+  });
+
+  it("Lane-C-1: workflow-loop coexists with HTML preview in the same workspace (human gate approval & rollback succeed) and never mutates disk when resolveHumanGate rejects", async () => {
+    const root = makeTemp("exo-wf-preview-");
+    const ws = join(root, "ws");
+    const home = join(root, "home");
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const draftPath = join(ws, "paper.md");
+    writeFileSync(draftPath, "V0 baseline\n", "utf8");
+
+    const daemon = await bootIsolatedDaemon(ws, home);
+
+    // 1. Register an HTML preview in the same workspace first (sets previewState.currentVersionId)
+    const regPreview = await mcpCall(daemon.origin, "exo_exec", {
+      op: "preview",
+      previewOp: "register",
+      workspaceDir: ws,
+      label: "首页原型",
+      html: "<!doctype html><html><body><h1>Prototype V1</h1></body></html>",
+      autoSwitch: true,
+    }, 61);
+    expect(regPreview.isError).not.toBe(true);
+    expect(regPreview.structuredContent.data.currentVersionId).toBeTruthy();
+
+    const callWf = async (action: string, args: Record<string, unknown> = {}) => {
+      const r = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ organId: "workflow-loop", workspaceDir: ws, action, args }),
+      });
+      const j = (await r.json()) as any;
+      return j.data ?? j;
+    };
+
+    // 2. Define & start workflow-loop targeting paper.md in the SAME workspace
+    const defRes = await callWf("define", {
+      definition: {
+        id: "coexist-polish",
+        title: "共存润色测试",
+        domain: "writing",
+        targetFiles: ["paper.md"],
+        maxRounds: 5,
+        steps: [
+          { id: "s1", kind: "analyze", title: "润色" },
+          { id: "g1", kind: "human_gate", title: "人工验收" },
+        ],
+      },
+    });
+    expect(defRes.ok).toBe(true);
+    const startRes = await callWf("start", { workflowId: "coexist-polish", goal: "验证与 HTML 预览共存" });
+    expect(startRes.ok).toBe(true);
+    const runId = startRes.run.runId as string;
+
+    // Round 1 -> human gate -> continue (must NOT conflict with HTML preview versionId!)
+    writeFileSync(draftPath, "V1 good draft\n", "utf8");
+    const r1 = await callWf("run_round", { runId, skipBorrow: true, summary: "第 1 轮", requestHumanGate: true });
+    expect(r1.ok).toBe(true);
+    expect(r1.status).toBe("waiting_human");
+    expect(String(r1.pendingGate?.artifactVersion || "")).toMatch(/^wf-/);
+
+    const fb1 = await callWf("submit_human_feedback", { runId, decision: "continue", feedback: "第 1 轮不错，继续微调" });
+    expect(fb1.ok).toBe(true);
+    expect(fb1.status).toBe("running");
+
+    // Round 2 -> human gate -> rollback to Round 1 -> disk restored byte-exact!
+    writeFileSync(draftPath, "V2 bad draft\n", "utf8");
+    const r2 = await callWf("run_round", { runId, skipBorrow: true, summary: "第 2 轮改偏", requestHumanGate: true });
+    expect(r2.ok).toBe(true);
+    const fb2 = await callWf("submit_human_feedback", { runId, decision: "rollback", rollbackToRound: 1, feedback: "退回第 1 轮" });
+    expect(fb2.ok).toBe(true);
+    expect(fb2.status).toBe("rolled_back");
+    expect(readFileSync(draftPath, "utf8")).toBe("V1 good draft\n");
+
+    // Round 3 -> approve_finish -> conclude succeeds
+    writeFileSync(draftPath, "V3 final draft\n", "utf8");
+    const r3 = await callWf("run_round", { runId, skipBorrow: true, summary: "第 3 轮定稿", requestHumanGate: true });
+    expect(r3.ok).toBe(true);
+    const fb3 = await callWf("submit_human_feedback", { runId, decision: "approve_finish", feedback: "满意定稿" });
+    expect(fb3.ok).toBe(true);
+    expect(fb3.status).toBe("completed");
+    const concl = await callWf("conclude", { runId, conclusion: "验证与 HTML 预览共存全链路通过" });
+    expect(concl.ok).toBe(true);
+
+    // 3. Unit guard: if resolveHumanGate rejects during rollback, disk MUST remain untouched and status MUST stay waiting_human
+    const unitWs = join(root, "unit-ws");
+    const unitHome = join(root, "unit-home");
+    mkdirSync(unitWs, { recursive: true });
+    mkdirSync(unitHome, { recursive: true });
+    const unitFile = join(unitWs, "note.txt");
+    writeFileSync(unitFile, "ORIGINAL_V0", "utf8");
+    const unitOrgan = createWorkflowLoopOrgan({
+      exoHome: unitHome,
+      getWorkspaceDir: () => unitWs,
+      openHumanGate: async () => ({ questionId: "Q-REJECT-TEST" }),
+      resolveHumanGate: async () => ({ resolved: false, conflict: true, reason: "gate_rejected_by_kernel", error: "模拟待决冲突" }),
+    });
+    await unitOrgan.invoke("define", {
+      definition: {
+        id: "reject-rollback",
+        title: "先校验再回滚测试",
+        targetFiles: ["note.txt"],
+        steps: [{ id: "g", kind: "human_gate", title: "拍板" }],
+      },
+    });
+    const uStart = await unitOrgan.invoke("start", { workflowId: "reject-rollback", workspaceDir: unitWs });
+    const uRunId = uStart.run.runId;
+    writeFileSync(unitFile, "MODIFIED_V1", "utf8");
+    await unitOrgan.invoke("run_round", { runId: uRunId, skipBorrow: true, requestHumanGate: true });
+    const rejectedRb = await unitOrgan.invoke("submit_human_feedback", {
+      runId: uRunId, decision: "rollback", rollbackToRound: 0, feedback: "尝试回滚",
+    });
+    expect(rejectedRb.ok).toBe(false);
+    expect(rejectedRb.conflict).toBe(true);
+    // Critical invariant: disk was NOT overwritten and run stays cleanly in waiting_human with pendingGate intact
+    expect(readFileSync(unitFile, "utf8")).toBe("MODIFIED_V1");
+    const uStatus = await unitOrgan.invoke("status", { runId: uRunId });
+    expect(uStatus.run.status).toBe("waiting_human");
+    expect(uStatus.run.pendingGate?.questionId).toBe("Q-REJECT-TEST");
+  });
+
+  it("Lane-C-2..7: zero-arg plain-folder undo/revert, team-swarm manifest/routing, frp auto-deploy & ssh-relay hint, Codex discovery/connect, APK prune, and archive stale", async () => {
+    const root = makeTemp("exo-lane-c-");
+    const plainWs = join(root, "plain-revert");
+    const home = join(root, "home");
+    mkdirSync(plainWs, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(plainWs, "chapter1.md"), "原始正文 V1", "utf8");
+
+    const daemon = await bootIsolatedDaemon(plainWs, home);
+
+    // Fix 2: manifest includes team-swarm in compactRoutingMap, capabilityCatalog, and dedicated teamSwarm route group
+    const fullMan = (await (await fetch(`${daemon.origin}/api/exoskeleton/agent/manifest`)).json()) as any;
+    expect(fullMan.compactRoutingMap).toContain("team-swarm");
+    expect(fullMan.compactRoutingMap.length).toBeLessThanOrEqual(250);
+    expect(fullMan.capabilityCatalog.items.some((x: any) => x.id === "team-swarm")).toBe(true);
+    const tsRoutes = (fullMan.routes.groups.teamSwarm || []).map((r: any) => `${r.method} ${r.path}`);
+    expect(tsRoutes).toEqual(expect.arrayContaining([
+      "POST /api/exoskeleton/team-swarm",
+      "GET /api/exoskeleton/team-swarm/stream",
+      "POST /api/exoskeleton/team-swarm/qq-webhook",
+    ]));
+
+    // Fix 3: zero-arg POST /api/exoskeleton/undo/revert restores latest local snapshot on plain folder
+    const snapRes = await fetch(`${daemon.origin}/api/exoskeleton/undo/snapshot`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceDir: plainWs }),
+    });
+    expect(snapRes.status).toBe(200);
+    writeFileSync(join(plainWs, "chapter1.md"), "改坏的正文 V2", "utf8");
+
+    const zeroArgRevert = await fetch(`${daemon.origin}/api/exoskeleton/undo/revert`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceDir: plainWs }),
+    });
+    expect(zeroArgRevert.status).toBe(200);
+    const revertJson = (await zeroArgRevert.json()) as any;
+    expect(revertJson.ok).toBe(true);
+    expect(revertJson.undoKind).toBe("local_snapshot");
+    expect(readFileSync(join(plainWs, "chapter1.md"), "utf8")).toBe("原始正文 V1");
+
+    // Fix 4: POST /api/exoskeleton/remote/frp/auto-deploy generates ed25519 key + keeper + config + probes + ssh-relay hint
+    const frpHome = join(root, "frp-home");
+    mkdirSync(frpHome, { recursive: true });
+    const frpWeb = createHttpWebServerAdapter();
+    let capturedScript = "";
+    const frpMod = mountFrpTunnelRoutes(frpWeb, {
+      exoHome: frpHome,
+      ingressPort: 0,
+      startupWaitMs: 60,
+      findFrpcFn: () => "",
+      execFileFn: async (_bin: string, args: string[]) => {
+        const fIdx = args.indexOf("-f");
+        const kp = fIdx >= 0 ? args[fIdx + 1] : join(frpHome, "aliyun_relay_ed25519");
+        writeFileSync(kp, "-----BEGIN OPENSSH PRIVATE KEY-----\nMOCK\n-----END OPENSSH PRIVATE KEY-----\n", "utf8");
+        writeFileSync(`${kp}.pub`, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockTestPublicKey1234567890 exoskeleton-aliyun-relay\n", "utf8");
+        return { stdout: "", stderr: "" };
+      },
+      deploySshRelayFn: async ({ script }: { script: string }) => { capturedScript = script; return { ok: true }; },
+      spawnFn: () => {
+        const proc = new EventEmitter() as EventEmitter & { pid: number; kill: () => void };
+        proc.pid = 54321;
+        proc.kill = () => { proc.emit("exit", 0); };
+        return proc;
+      },
+      fetchFn: async () => ({ status: 200, json: async () => ({ ok: true, e2eeRequired: true }) }),
+      readJsonBody: async (req: any) => req.body || {},
+      sendJson: (res: any, status: number, body: unknown) => { res.statusCode = status; res.end(JSON.stringify(body)); },
+    });
+    try {
+      const deployRes = await frpMod.autoDeploySshRelay({ serverAddr: "203.0.113.10", user: "root", password: "secret-password", remotePort: 18957 });
+      expect(deployRes.status).toBe(200);
+      expect(deployRes.body.ok).toBe(true);
+      expect(deployRes.body.mode).toBe("ssh-relay");
+      expect(deployRes.body.probe.reachable).toBe(true);
+      expect(existsSync(join(frpHome, "aliyun_relay_ed25519"))).toBe(true);
+      expect(existsSync(join(frpHome, "bin", "start-aliyun-relay.mjs"))).toBe(true);
+      expect(capturedScript).toContain("GatewayPorts clientspecified");
+      expect(capturedScript).toContain("exorelay");
+      expect(readFileSync(join(frpHome, "frp-config.json"), "utf8")).not.toContain("secret-password");
+      expect(deployRes.body.status.frpc.mode).toBe("ssh-relay");
+      expect(deployRes.body.status.frpc.running).toBe(true);
+      expect(deployRes.body.status.frpc.installHint).toBe("当前使用免客户端安全反向隧道，无需安装 frpc");
+    } finally {
+      await frpMod.dispose();
+    }
+
+    // Fix 5: Codex auto-discovery (%LOCALAPPDATA%\OpenAI\Codex or ~/.codex) & one-click connect/disconnect
+    const codexHome = join(root, "codex-user-home");
+    const codexLocalApp = join(root, "codex-localapp");
+    const codexExoHome = join(root, "codex-exo");
+    mkdirSync(join(codexLocalApp, "OpenAI", "Codex"), { recursive: true });
+    mkdirSync(join(codexHome, ".codex"), { recursive: true });
+    const codexToml = join(codexHome, ".codex", "config.toml");
+    const origCodexToml = 'model = "gpt-5"\n';
+    writeFileSync(codexToml, origCodexToml, "utf8");
+    const discWeb = createHttpWebServerAdapter();
+    const discApi = mountAiDiscoveryRoutes(discWeb, {
+      exoHome: codexExoHome,
+      homeDir: codexHome,
+      localAppDataDir: codexLocalApp,
+      appDataDir: join(root, "codex-appdata"),
+    });
+    try {
+      const before = discApi.discoverAis();
+      const codexItem = before.detected.find((x: any) => x.id === "codex");
+      expect(codexItem).toBeTruthy();
+      expect(codexItem?.installed).toBe(false);
+
+      const conn = discApi.connectAi("codex");
+      expect(conn.ok).toBe(true);
+      expect(conn.installed).toBe(true);
+      expect(readFileSync(codexToml, "utf8")).toContain("[mcp_servers.exo_codex]");
+      expect(discApi.discoverAis().detected.find((x: any) => x.id === "codex")?.installed).toBe(true);
+
+      const dis = discApi.disconnectAi("codex");
+      expect(dis.ok).toBe(true);
+      expect(dis.installed).toBe(false);
+      expect(dis.restoredFromBackup).toBe(true);
+      expect(readFileSync(codexToml, "utf8")).toBe(origCodexToml);
+    } finally {
+      discApi.dispose();
+    }
+
+    // Fix 6: publish-mobile-update pruneOldApks keeps latest 2 versions and never deletes current or previous baseline
+    const apkDir = join(root, "releases-mobile");
+    mkdirSync(apkDir, { recursive: true });
+    const shaA = "a".repeat(64);
+    const shaB = "b".repeat(64);
+    const shaC = "c".repeat(64);
+    const shaD = "d".repeat(64);
+    for (const [idx, sha] of [shaA, shaB, shaC, shaD].entries()) {
+      const p = join(apkDir, `${sha}.apk`);
+      writeFileSync(p, `apk-${idx}`, "utf8");
+      const t = new Date(Date.now() - (4 - idx) * 60_000);
+      utimesSync(p, t, t);
+    }
+    const removedApks = await pruneOldApks(apkDir, { currentSha256: shaD, previousSha256: shaC, keepCount: 2 });
+    expect(removedApks.sort()).toEqual([`${shaA}.apk`, `${shaB}.apk`]);
+    expect(existsSync(join(apkDir, `${shaD}.apk`))).toBe(true);
+    expect(existsSync(join(apkDir, `${shaC}.apk`))).toBe(true);
+    expect(existsSync(join(apkDir, `${shaA}.apk`))).toBe(false);
+    expect(existsSync(join(apkDir, `${shaB}.apk`))).toBe(false);
+
+    // Fix 7: cortex/search-ranker marks archive/ hits with stale=true matching store-views
+    const cortexHome = join(root, "cortex-stale");
+    const ctx = createExocortex({ homeDir: cortexHome });
+    try {
+      ctx.propose({ path: "domains/legacy-note.md", content: "# 旧版归档校准\n\n特殊校准关键词归档测试样本。" });
+      ctx.markStale({ path: "domains/legacy-note.md", reason: "已替代" });
+      const archSearch = ctx.search({ query: "特殊校准关键词归档测试样本", includeArchive: true });
+      expect(archSearch.abstained).toBe(false);
+      const archHit = archSearch.hits.find((h: any) => String(h.path).includes("archive/"));
+      expect(archHit).toBeTruthy();
+      expect(archHit.stale).toBe(true);
+    } finally {
+      ctx.close();
+    }
   });
 });

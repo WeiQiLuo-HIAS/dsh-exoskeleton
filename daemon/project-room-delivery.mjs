@@ -96,8 +96,25 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
     if (r?.ok===false && r.sessionId===p.sid && r.hostId==="codex" && r.reason==="codex_rejected" &&
         ["rejected","unavailable"].includes(r.wakeState)) return rejected("原会话未接受本次投递。");
     if (!r?.ok || r.sessionId!==p.sid || r.hostId!=="codex" || !r.deliveryId) return unknown();
-    if (r.wakeState==="inserted") return {status:"已读",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
-    return {status:r.queued?"已排队":"未确认",readConfirmed:false,deliveryId:r.deliveryId};
+    if (r.completed===true && r.deliveryStatus==="replied")
+      return {status:"已回复",deliveryState:"replied",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId,...(r.reply?{reply:r.reply}:{})};
+    if (r.partial===true || r.deliveryStatus==="in_progress")
+      return {status:"已读",deliveryState:"read_confirmed",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
+    if (r.readConfirmed===true)
+      return {status:"已读",deliveryState:"read_confirmed",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
+    if (r.wakeState==="inserted") {
+      // Never present an unconfirmed spawn/dispatch transport state (completed:false,
+      // deliveryStatus:"inserted"/"dispatched", exec_resume_started, or readConfirmed:false) as "已读".
+      const unconfirmedTransport = r.readConfirmed===false || r.completed===false
+        || r.deliveryStatus==="inserted" || r.deliveryStatus==="dispatched"
+        || r.wakeReason==="exec_resume_started";
+      if (unconfirmedTransport)
+        return {status:"已送达待读",deliveryState:"dispatched",readConfirmed:false,deliveryId:r.deliveryId};
+      return {status:"已读",deliveryState:"read_confirmed",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
+    }
+    if (r.wakeState==="dispatched" || r.deliveryStatus==="dispatched")
+      return {status:"已送达待读",deliveryState:"dispatched",readConfirmed:false,deliveryId:r.deliveryId};
+    return {status:r.queued?"已排队":"未确认",deliveryState:r.queued?"dispatched":"fetched",readConfirmed:false,deliveryId:r.deliveryId};
   }
   const r=await getRelay().sendToSession({targetHostId:p.hostId,targetSessionId:p.sid,
     workspaceDir:physical,fromHost:"project-room",mode:"existing",idempotencyKey:key,title:"项目群通知",

@@ -9,7 +9,7 @@
  *  - `cache/` (100% derived disposable index + tree + pending proposals)
  */
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "./chunker.mjs";
 import { compileTapeMemory, readCompiledWithDelta } from "./compiler.mjs";
@@ -22,7 +22,7 @@ import {
   readExternalizedBlob,
   runContextHygiene,
 } from "./context-hygiene.mjs";
-import { atomicWriteFile, atomicWriteJson, ensureGitRepo, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
+import { atomicWriteFile, atomicWriteJson, ensureGitRepo, estimateTokens, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
 import { createPreferenceStore } from "./preferences.mjs";
 import {
   filterSearchResultForBlindReview,
@@ -33,7 +33,7 @@ import {
   setBlindReviewState,
 } from "./probe-and-blind.mjs";
 import { createSearchSpine } from "./search-spine.mjs";
-import { buildCardsSnapshot, buildWorldMapFile, importLegacySnapshot, updateCardStaleness } from "./store-views.mjs";
+import { buildCardsSnapshot, buildWorldMapFile, firstSummaryLine, importLegacySnapshot, updateCardStaleness } from "./store-views.mjs";
 import { configureSync, getSyncStatus, restoreFromSync, runSync } from "./sync.mjs";
 import { extractQueryTerms } from "./tokenizer.mjs";
 
@@ -82,6 +82,128 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
 
   const spine = createSearchSpine({ homeDir: rootDir, cortexDir, tapeDir, cacheDir });
   const prefStore = createPreferenceStore(rootDir);
+  const indexPath = join(cortexDir, "00_INDEX.md");
+  const INDEX_SYNC_DEBOUNCE_MS = 60;
+  const INDEX_SYNC_MAX_WAIT_MS = 240;
+  let pendingSyncTimer = null;
+  let pendingSyncFirstAt = 0;
+  let worldMapEntries = null; // Map<relPath, summary> for O(1) incremental 00_INDEX.md updates
+  let lastWorldMapContent = "";
+
+  function clearPendingIndexSync() {
+    if (pendingSyncTimer) {
+      clearTimeout(pendingSyncTimer);
+      pendingSyncTimer = null;
+    }
+    pendingSyncFirstAt = 0;
+  }
+
+  /** Coalesce burst writes into a single async index sync (reads still auto-sync synchronously on dirty). */
+  function scheduleIndexSync() {
+    spine.markDirty();
+    const now = Date.now();
+    if (!pendingSyncFirstAt) pendingSyncFirstAt = now;
+    const remainingMax = Math.max(0, INDEX_SYNC_MAX_WAIT_MS - (now - pendingSyncFirstAt));
+    const delay = Math.min(INDEX_SYNC_DEBOUNCE_MS, remainingMax);
+    if (pendingSyncTimer) {
+      clearTimeout(pendingSyncTimer);
+      pendingSyncTimer = null;
+    }
+    pendingSyncTimer = setTimeout(() => {
+      pendingSyncTimer = null;
+      pendingSyncFirstAt = 0;
+      try { spine.syncIndex(false); } catch { /* read path retries synchronously */ }
+    }, delay);
+    pendingSyncTimer.unref?.();
+  }
+
+  function compareWorldMapRelPaths(a, b) {
+    const pa = a.split("/");
+    const pb = b.split("/");
+    const len = Math.min(pa.length, pb.length);
+    for (let i = 0; i < len; i += 1) {
+      const cmp = pa[i].localeCompare(pb[i]);
+      if (cmp !== 0) return cmp;
+    }
+    return pa.length - pb.length;
+  }
+
+  function hydrateWorldMapEntries() {
+    const files = listFilesRecursive(
+      cortexDir,
+      (rel) => /\.md$/i.test(rel) && rel !== "00_INDEX.md" && !rel.startsWith("archive/"),
+    );
+    const map = new Map();
+    for (const f of files) {
+      let summary = "";
+      try { summary = firstSummaryLine(readFileSync(f.absPath, "utf8")); } catch { summary = f.relPath; }
+      map.set(f.relPath, summary);
+    }
+    worldMapEntries = map;
+    return map;
+  }
+
+  function writeWorldMapFromEntries(entriesMap) {
+    const relPaths = [...entriesMap.keys()].sort(compareWorldMapRelPaths);
+    const canonList = relPaths.filter((r) => r.startsWith("canon/"));
+    const domainList = relPaths.filter((r) => r.startsWith("domains/"));
+    const playbookList = relPaths.filter((r) => r.startsWith("playbooks/"));
+    const otherList = relPaths.filter(
+      (r) => !r.startsWith("canon/") && !r.startsWith("domains/") && !r.startsWith("playbooks/"),
+    );
+
+    const lines = [
+      "# 我的记忆目录",
+      "",
+      "按需用 `exo_memory(search|tree|read)` 下钻，不整篇塞入上下文。",
+      "",
+    ];
+
+    const appendGroup = (heading, groupRels) => {
+      if (groupRels.length === 0) return;
+      lines.push(`## ${heading}`);
+      for (const relPath of groupRels) {
+        const summary = entriesMap.get(relPath) || relPath;
+        const candidate = `- \`${relPath}\`: ${summary}`;
+        if (estimateTokens([...lines, candidate].join("\n")) >= 380) {
+          lines.push(`- …其余 ${groupRels.length} 项请用目录树查看`);
+          return;
+        }
+        lines.push(candidate);
+      }
+      lines.push("");
+    };
+
+    appendGroup("核心铁律 (canon)", canonList);
+    appendGroup("我的记忆 (domains)", domainList);
+    appendGroup("参考剧本 (playbooks)", playbookList);
+    appendGroup("其他正面文档", otherList);
+
+    let out = `${lines.join("\n").trim()}\n`;
+    while (estimateTokens(out) >= 400 && lines.length > 3) {
+      lines.pop();
+      out = `${lines.join("\n").trim()}\n`;
+    }
+    if (out !== lastWorldMapContent || !existsSync(indexPath)) {
+      writeFileSync(indexPath, out, "utf8");
+      lastWorldMapContent = out;
+    }
+    spine.markDirty();
+    return { path: "cortex/00_INDEX.md", tokens: estimateTokens(out), content: out };
+  }
+
+  function updateWorldMapIncremental({ upsertRel = "", upsertContent = "", deleteRel = "" } = {}) {
+    if (!worldMapEntries || !existsSync(indexPath)) {
+      hydrateWorldMapEntries();
+    }
+    if (deleteRel) {
+      worldMapEntries.delete(deleteRel);
+    }
+    if (upsertRel && /\.md$/i.test(upsertRel) && upsertRel !== "00_INDEX.md" && !upsertRel.startsWith("archive/")) {
+      worldMapEntries.set(upsertRel, firstSummaryLine(upsertContent));
+    }
+    return writeWorldMapFromEntries(worldMapEntries);
+  }
 
   function readProposals() {
     if (!existsSync(proposalsPath)) return [];
@@ -99,12 +221,14 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
   }
 
   function rebuildWorldMap() {
+    worldMapEntries = null;
     const res = buildWorldMapFile(cortexDir);
+    lastWorldMapContent = res.content;
     spine.markDirty();
     return res;
   }
 
-  if (!existsSync(join(cortexDir, "00_INDEX.md"))) {
+  if (!existsSync(indexPath)) {
     rebuildWorldMap();
   }
 
@@ -192,10 +316,10 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     }
 
     atomicWriteFile(absPath, nextContent);
-    rebuildWorldMap();
+    updateWorldMapIncremental({ upsertRel: relInside, upsertContent: nextContent });
     ensureGitRepo(cortexDir);
     const git = tryGitAutoCommit(cortexDir, `cortex(${mode}): ${relInside}`, [relInside, "00_INDEX.md"]);
-    spine.syncIndex(false);
+    scheduleIndexSync();
     return { ok: true, status: "applied", path: fullRel, mode, git };
   }
 
@@ -249,7 +373,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
         rebuildWorldMap();
         ensureGitRepo(cortexDir);
         const git = tryGitAutoCommit(cortexDir, msg, relPaths);
-        spine.syncIndex(false);
+        scheduleIndexSync();
         return git;
       },
     });
@@ -283,7 +407,13 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     return importLegacySnapshot({
       cortexDir,
       legacyDir,
-      onImported: () => { spine.markDirty(); spine.syncIndex(false); },
+      onImported: () => {
+        worldMapEntries = null;
+        lastWorldMapContent = "";
+        clearPendingIndexSync();
+        spine.markDirty();
+        spine.syncIndex(false);
+      },
     });
   }
 
@@ -296,6 +426,7 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
       pendingProposals: blind.active ? [] : readProposals().filter((p) => p.status === "pending"),
       envFingerprint: opts.envFingerprint,
     });
+    clearPendingIndexSync();
     if (!blind.active) return { ...snap, blindReview: false };
     const allow = (c) => isAllowedInBlindReview(c?.path || c?.id || "", blind.whitelist);
     const cards = (snap.cards || []).filter(allow);
@@ -362,9 +493,12 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
   function searchMemory(opts = {}) {
     const blind = resolveBlindPolicy(rootDir, opts);
     if (blind.active) {
-      return filterSearchResultForBlindReview(spine.search({ ...opts, includeTape: false, includeArchive: false }), blind);
+      const res = filterSearchResultForBlindReview(spine.search({ ...opts, includeTape: false, includeArchive: false }), blind);
+      clearPendingIndexSync();
+      return res;
     }
     const base = spine.search(opts);
+    clearPendingIndexSync();
     const topK = Math.max(1, Math.min(50, Number(opts.topK) || 10));
     const qTerms = [...new Set([opts.query, ...(Array.isArray(opts.queries) ? opts.queries : [])].filter(Boolean).flatMap(extractQueryTerms).map((t) => t.toLowerCase()))];
     const prefCards = searchPreferences(opts, qTerms);
@@ -427,8 +561,13 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
 
   function getMemoryTree(opts = {}) {
     const blind = resolveBlindPolicy(rootDir, opts);
-    if (!blind.active) return spine.getTree(opts);
+    if (!blind.active) {
+      const res = spine.getTree(opts);
+      clearPendingIndexSync();
+      return res;
+    }
     const raw = spine.getTree({ ...opts, includeArchive: false, includeTape: false });
+    clearPendingIndexSync();
     const allow = (d) => isAllowedInBlindReview(d?.path || d?.locator || "", blind.whitelist);
     return {
       ...raw,
@@ -474,10 +613,23 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     saveEphemeralFacts: (o) => prefStore.saveEphemeralFacts(o),
     recallRecipe: (o) => prefStore.recallRecipe(o),
     recordFeedback: (loc, outcome) => spine.recordFeedback(loc, outcome),
-    syncIndex: (force) => spine.syncIndex(force),
-    rebuildCache: () => spine.rebuildCache(),
-    getStats: () => spine.getStats(),
-    close: () => spine.close(),
+    syncIndex: (force) => {
+      clearPendingIndexSync();
+      return spine.syncIndex(force);
+    },
+    rebuildCache: () => {
+      clearPendingIndexSync();
+      return spine.rebuildCache();
+    },
+    getStats: () => {
+      const stats = spine.getStats();
+      clearPendingIndexSync();
+      return stats;
+    },
+    close: () => {
+      clearPendingIndexSync();
+      return spine.close();
+    },
     externalizeLargeOutput: (o) => externalizeLargeOutput({ homeDir: rootDir, ...o }),
     readExternalizedBlob: (o) => readExternalizedBlob({ homeDir: rootDir, ...o }),
     clearOldThinking,

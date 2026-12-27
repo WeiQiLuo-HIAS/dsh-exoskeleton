@@ -39,7 +39,7 @@ function runGit(cwd, args, timeoutMs = 12000) {
   try {
     const stdout = execFileSync("git", args, {
       cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: timeoutMs,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
     });
     return { ok: true, stdout: stdout.trim(), stderr: "" };
   } catch (err) {
@@ -149,7 +149,7 @@ export function createAdaptiveSwarmOrgan(opts = {}) {
     }
     const allocatedSlots = maxSafe === 0 ? 0 : Math.min(desiredSlots, maxSafe);
     if (allocatedSlots <= 1 && tier !== "solo" && maxSafe <= 1) { tier = "solo"; reason = "当前资源或保护水位吃紧，已自动降级为单路模式。"; }
-    return { ok: true, tier, desiredSlots, allocatedSlots, concurrencyCap: cap, reason };
+    return { ok: true, tier, desiredSlots, allocatedSlots, suggestedWorkers: cap?.suggestedWorkers ?? 2, ...(cap?.envShaping ? { envShaping: cap.envShaping } : {}), concurrencyCap: cap, reason };
   }
 
   async function runPreviewMerge(args = {}) {
@@ -273,7 +273,7 @@ export function createAdaptiveSwarmOrgan(opts = {}) {
       mkdirSync(tmpDir, { recursive: true });
       const slot = { slotId, mode: entry.mode, repoDir, workDir: entry.workDir, tmpDir, port, reused, poolEntry: entry, acquiredAt: new Date(now).toISOString() };
       activeSlots.set(slotKey(slotId), { ...slot, scope });
-      return { ok: true, slot: { slotId, mode: slot.mode, workDir: slot.workDir, tmpDir, port, reused, acquiredAt: slot.acquiredAt } };
+      return { ok: true, slot: { slotId, mode: slot.mode, workDir: slot.workDir, tmpDir, port, reused, acquiredAt: slot.acquiredAt, suggestedWorkers: cap?.suggestedWorkers ?? 2, ...(cap?.envShaping ? { envShaping: cap.envShaping } : {}) } };
     }
 
     if (action === "release_slot") {

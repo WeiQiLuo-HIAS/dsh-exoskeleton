@@ -3,9 +3,9 @@
  * extracted from `daemon/server.mjs` (`daemon/server-helpers.mjs`).
  */
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeShellHash, resolveWorkbenchHome } from "../loader/host-config.js";
@@ -69,11 +69,20 @@ export function resolveDaemonIsolation(options = {}, env = process.env) {
   const isIsolated = Boolean(
     options?.isolated === true || hasNonDefaultHome || hasNonDefaultRuntime || hasNonDefaultEnvHome,
   );
-  const exoHome = isIsolated
-    ? (explicitHome || (explicitRuntime ? dirname(explicitRuntime) : (envHome || defaultExoHome)))
-    : defaultExoHome;
+  let exoHome = defaultExoHome;
+  if (isIsolated) {
+    if (hasNonDefaultHome) {
+      exoHome = explicitHome;
+    } else if (hasNonDefaultRuntime && !isSameFsPath(dirname(explicitRuntime), defaultExoHome)) {
+      exoHome = dirname(explicitRuntime);
+    } else if (hasNonDefaultEnvHome) {
+      exoHome = envHome;
+    } else {
+      exoHome = resolve(mkdtempSync(join(tmpdir(), "exo-isolated-")));
+    }
+  }
   const runtimeFilePath = isIsolated
-    ? (explicitRuntime || join(exoHome, "runtime.json"))
+    ? (hasNonDefaultRuntime ? explicitRuntime : join(exoHome, "runtime.json"))
     : defaultRuntimeFile;
   const workbenchHome = isIsolated ? join(exoHome, "workbench-v2") : resolveWorkbenchHome(undefined, env);
   return { isIsolated, exoHome, runtimeFilePath, workbenchHome };

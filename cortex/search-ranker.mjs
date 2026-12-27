@@ -53,14 +53,26 @@ export function rankAndFormatCandidates({
     const ch = c.chunk;
     const utilityQ = utilityMap.get(ch.chunk_id) ?? utilityMap.get(ch.path) ?? 0.5;
     const hasDocEnv = Boolean(ch.env_fingerprint);
-    const stale = Boolean(activeEnvFp && hasDocEnv && ch.env_fingerprint !== activeEnvFp);
+    const envStale = Boolean(activeEnvFp && hasDocEnv && ch.env_fingerprint !== activeEnvFp);
+    const normPath = String(ch.path || "").replace(/\\/g, "/");
+    const isArchivedOrStale = Boolean(
+      ch.bucket === "archive"
+      || ch.status === "archived"
+      || ch.status === "stale"
+      || normPath.startsWith("cortex/archive/")
+      || normPath.startsWith("archive/"),
+    );
+    const stale = envStale || isArchivedOrStale;
+    const staleReason = envStale
+      ? `envFingerprint mismatch (doc=${ch.env_fingerprint}, current=${activeEnvFp})`
+      : (isArchivedOrStale ? "archived" : "");
     const bucketWeight = ch.bucket === "cortex"
       ? (ch.path.startsWith("cortex/canon/") ? 1.48 : 1.35)
       : ch.bucket === "archive"
         ? 0.48
         : 0.72;
     const utilityFactor = 0.7 + 0.6 * utilityQ;
-    const staleFactor = stale ? 0.22 : 1.0;
+    const staleFactor = envStale ? 0.22 : 1.0;
     const untrustedFactor = ch.untrusted ? 0.8 : 1.0;
     const finalScore = c.rrf * bucketWeight * utilityFactor * staleFactor * untrustedFactor;
 
@@ -74,7 +86,7 @@ export function rankAndFormatCandidates({
       status: ch.status,
       domain: ch.domain,
       stale,
-      ...(stale ? { staleReason: `envFingerprint mismatch (doc=${ch.env_fingerprint}, current=${activeEnvFp})` } : {}),
+      ...(staleReason ? { staleReason } : {}),
       ...(hasDocEnv ? { envFingerprint: ch.env_fingerprint } : {}),
       utilityQ: Number(utilityQ.toFixed(4)),
       snippet: buildCompactSnippet(ch.text, allTerms),

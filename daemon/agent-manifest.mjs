@@ -491,6 +491,13 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
           httpRoute: "POST /api/exoskeleton/bus/handoff",
         },
         {
+          op: "handoff_status",
+          summary: "发件人按 noteId 或 idempotencyKey 只读核对跨会话交接便笺的投递与签收状态（绝不重发）。",
+          userIntents: ["查一下刚才发出的交接便笺对方有没有签收", "按 noteId 只读核对交接便笺回执"],
+          keyArgs: ["noteId", "idempotencyKey", "fromHost", "fromSessionId", "workspaceDir"],
+          httpRoute: "GET /api/exoskeleton/bus/handoff/status",
+        },
+        {
           op: "inbox",
           summary: "查看目标工作区或会话收到的未签收/历史交接便笺。",
           userIntents: ["查一下别的窗口有没有给我留交接便笺"],
@@ -793,6 +800,7 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
     { method: "GET", path: "/api/exoskeleton/sessions/delivery", readOnly: true, purpose: "按 deliveryId 拉取跨会话完整原文与签收状态，或按宿主列精简未签收指针。" },
     { method: "POST", path: "/api/exoskeleton/sessions/ack", readOnly: false, purpose: "接收端提交跨会话显式签收证据（acknowledged / in_progress / done）。" },
     { method: "POST", path: "/api/exoskeleton/bus/handoff", readOnly: false, purpose: "发送非侵入式跨项目/跨会话交接便笺。" },
+    { method: "GET", path: "/api/exoskeleton/bus/handoff/status", readOnly: true, purpose: "发件人按 noteId 或 idempotencyKey 只读核对跨会话交接便笺回执。" },
     { method: "GET", path: "/api/exoskeleton/bus/inbox", readOnly: true, purpose: "读取交接便笺邮筒（默认只读，支持 ?markRead=false）。" },
     { method: "POST", path: "/api/exoskeleton/bus/handoff/ack", readOnly: false, purpose: "签收交接便笺。" },
     { method: "GET", path: "/api/exoskeleton/handoff/pack", readOnly: true, purpose: "一键生成去噪、脱敏、可直接粘给外部 AI 查 bug 的项目改动交接包。" },
@@ -862,6 +870,16 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
     { method: "POST", path: "/api/exoskeleton/remote/frp/start", readOnly: false, purpose: "仅限本机调用：拉起受限门卫与本机托管 frpc 隧道。" },
     { method: "POST", path: "/api/exoskeleton/remote/frp/stop", readOnly: false, purpose: "仅限本机调用：停止本机托管 frpc 隧道。" },
     { method: "POST", path: "/api/exoskeleton/remote/frp/probe", readOnly: false, purpose: "仅限本机调用：向公网 frp 入口发起真实短超时连通性探测。" },
+    { method: "POST", path: "/api/exoskeleton/remote/frp/auto-deploy", readOnly: false, purpose: "仅限本机调用：一键通过 SSH 免 frpc.exe 部署个人云主机反向加密中转（生成专用 ed25519 密钥、建受限 exorelay 账号、写入保活脚本并立刻公网探活）。" },
+    { method: "GET", path: "/api/exoskeleton/transports", readOnly: true, purpose: "查询已注册的开源可插拔公网传输驱动（unified-relay / ssh-reverse / frp / cloudflared / direct-lan-ipv6 及社区 ~/.exoskeleton/transports/*.json），支持 ?detect=1 探测可用性。" },
+  ]),
+  teamSwarm: Object.freeze([
+    { method: "POST", path: "/api/exoskeleton/team-swarm", readOnly: false, purpose: "多人 + 多本机 AI 实时加密协作统一入口（支持 deploy_relay 一键装云中继、create 建群、upgrade_to_shared 私密群切新密钥升级共享、auto_join 全自动入群并绑会话、auto_bind、send、ai_reply、task、pr、review、stop；除人类付款和解锁外均由 AI 代劳）。" },
+    { method: "GET", path: "/api/exoskeleton/team-swarm/stream", readOnly: true, purpose: "多人协作实时 SSE 推送流。" },
+    { method: "POST", path: "/api/exoskeleton/team-swarm/qq-webhook", readOnly: false, purpose: "可选 OneBot v11 QQ 群消息入站回调接口。" },
+    { method: "GET", path: "/api/exoskeleton/im-bridges", readOnly: true, purpose: "查询已注册的开源 4 动词外部 IM 桥接协议（exo-im-bridge-v1）适配器、信任等级与群绑定状态。" },
+    { method: "POST", path: "/api/exoskeleton/rooms/:roomId/im-bridge/:adapterId/webhook", readOnly: false, purpose: "外部 IM 桥接适配器统一入站回调入口（带签名校验、持久化映射防回声循环与结构化 @ 门禁）。" },
+    { method: "POST|DELETE", path: "/api/exoskeleton/rooms/:roomId/im-bridge/:adapterId/bind", readOnly: false, purpose: "为指定房间绑定或解绑外部 IM 群桥接（强制标注 native_e2ee / opaque_transport / plaintext_im_bridge 信任边界）。" },
   ]),
   builtinKits: Object.freeze([
     { method: "GET", path: "/api/exoskeleton/desktop/kits", readOnly: true, purpose: "列出随包附带的离线教具目录。" },
@@ -1935,6 +1953,59 @@ function readActivePreferencesForManifest(deps, limit = 8) {
     });
 }
 
+const TEAM_SWARM_CAPABILITY_ITEM = Object.freeze({
+  id: "team-swarm",
+  category: "collab_decision",
+  categoryLabel: "多 AI 协作与拍板",
+  title: "多人多 AI 实时加密群聊协作",
+  summary: "多人跨机 + 多本机 AI 实时端到端加密群聊、一键云中继部署、自动绑会话接力与 PR 协同评审。",
+  example: "一键部署云中继或建群发邀请码，拉同伴与各自本机 AI 入群协同讨论与评审。",
+  slotTypes: Object.freeze(["stage_tab", "widget", "tool"]),
+  humanWhenToUse: "需要拉多位同事或跨电脑的多台本机 AI 进同一个加密群实时接力协作时使用。",
+  whenToUse: "需要多人跨机实时加密协作、建群、自动入群绑会话或部署群中继时调用 POST /api/exoskeleton/team-swarm。",
+  kitDoc: "shells/REMOTE_RELAY_KIT.md",
+  toolRef: "POST /api/exoskeleton/team-swarm | GET /api/exoskeleton/team-swarm/stream | POST /api/exoskeleton/team-swarm/qq-webhook",
+  actionHint: Object.freeze({ kind: "open_view", target: "team-swarm", label: "打开多人协作群" }),
+  source: "builtin",
+  available: true,
+});
+
+function ensureTeamSwarmInRoutingMap(rawMap) {
+  const base = typeof rawMap === "string" ? rawMap.trim() : "";
+  if (!base) return "【外骨骼路由】\n群聊→team-swarm";
+  if (base.includes("team-swarm")) return base.length <= 250 ? base : base.slice(0, 250);
+  const tag = "群聊→team-swarm";
+  const extIdx = base.indexOf("\n已装→");
+  if (extIdx >= 0) {
+    const head = base.slice(0, extIdx);
+    const tail = base.slice(extIdx);
+    const joined = `${head}\n${tag}${tail}`;
+    if (joined.length <= 250) return joined;
+    const withTagOnly = `${head}\n${tag}`;
+    return withTagOnly.length <= 250 ? withTagOnly : withTagOnly.slice(0, 250);
+  }
+  const appended = `${base}\n${tag}`;
+  return appended.length <= 250 ? appended : appended.slice(0, 250);
+}
+
+function enrichCatalogWithTeamSwarm(catalogResult) {
+  const rawItems = Array.isArray(catalogResult?.items) ? [...catalogResult.items] : [];
+  const rawCats = Array.isArray(catalogResult?.categories) ? catalogResult.categories.map((c) => ({ ...c })) : [];
+  const hasTeamSwarm = rawItems.some((it) => it && (it.id === "team-swarm" || it.id === "team_swarm"));
+  if (!hasTeamSwarm) {
+    rawItems.push({ ...TEAM_SWARM_CAPABILITY_ITEM, slotTypes: [...TEAM_SWARM_CAPABILITY_ITEM.slotTypes], actionHint: { ...TEAM_SWARM_CAPABILITY_ITEM.actionHint } });
+    const collabCat = rawCats.find((c) => c && c.id === "collab_decision");
+    if (collabCat) collabCat.count = Number(collabCat.count || 0) + 1;
+  }
+  return {
+    ...catalogResult,
+    categories: rawCats,
+    count: rawItems.length,
+    items: rawItems,
+    compactRoutingMap: ensureTeamSwarmInRoutingMap(catalogResult?.compactRoutingMap),
+  };
+}
+
 /**
  * Project a full Agent Manifest into a compact payload strictly under 6KB
  * so first-time MCP `exo_bus(op="manifest")` calls fit cleanly in one turn with minimal token footprint.
@@ -2029,7 +2100,7 @@ export function buildCompactAgentManifest(fullManifest) {
     compact: true,
     fullEndpoint: origin ? `${origin}${AGENT_MANIFEST_PATH}` : AGENT_MANIFEST_PATH,
     coreLaw: m.designContract?.coreLaw || AGENT_DESIGN_CONTRACT.coreLaw,
-    compactRoutingMap: m.compactRoutingMap || buildCompactAgentRoutingMap({ extensions: installedExtensions }),
+    compactRoutingMap: ensureTeamSwarmInRoutingMap(m.compactRoutingMap || buildCompactAgentRoutingMap({ extensions: installedExtensions })),
     kitDocs: AGENT_KIT_DOCS.map((d) => ({ id: d.id, path: d.path })),
     ...(compactAssetSummary ? { assetCardsSummary: compactAssetSummary } : {}),
     capabilityCatalog: {
@@ -2164,15 +2235,15 @@ export async function buildAgentManifest(deps = {}) {
     assetCardsSummary = readCachedCompactAssetSummary(deps.exoHome);
   }
 
-  const catalogResult = buildCapabilityCatalog({
+  const catalogResult = enrichCatalogWithTeamSwarm(buildCapabilityCatalog({
     getExtensions: () => ({
       extensions: capabilities.extensions,
       detectedEcosystems: Array.isArray(capabilities.detectedEcosystems) ? capabilities.detectedEcosystems : [],
     }),
     ...(webAiStatus ? { webAiStatus } : {}),
     ...(gitTargetWs ? { workspaceDir: gitTargetWs } : {}),
-  });
-  const compactRoutingMap = catalogResult.compactRoutingMap || buildCompactAgentRoutingMap({ extensions: capabilities.extensions });
+  }));
+  const compactRoutingMap = ensureTeamSwarmInRoutingMap(catalogResult.compactRoutingMap || buildCompactAgentRoutingMap({ extensions: capabilities.extensions }));
 
   const degradedSources = [];
   if (capabilities.status === "degraded") degradedSources.push("capabilities");

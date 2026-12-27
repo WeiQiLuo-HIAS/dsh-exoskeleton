@@ -379,7 +379,23 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
   });
   chassis.signal.addEventListener("abort", offSessionTurn, { once: true });
 
+  const stateCacheInTest = Boolean(
+    process.env?.VITEST
+    || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test"
+    || process.env?.NODE_TEST_CONTEXT,
+  );
+  const STATE_CACHE_TTL_MS = stateCacheInTest ? 0 : 750;
+  let cachedStateSnap: { at: number; value: Record<string, unknown> } | null = null;
+  const invalidateStateCache = (): void => { cachedStateSnap = null; };
+  if (STATE_CACHE_TTL_MS > 0) {
+    const invOffs = BRIDGE_EVENTS.map((ev) => chassis.on(ev, invalidateStateCache));
+    chassis.signal.addEventListener("abort", () => { for (const off of invOffs) off(); }, { once: true });
+  }
+
   const getState = (): Record<string, unknown> => {
+    if (STATE_CACHE_TTL_MS > 0 && cachedStateSnap && Date.now() - cachedStateSnap.at < STATE_CACHE_TTL_MS) {
+      return cachedStateSnap.value;
+    }
     const contributed: Record<string, unknown> = {};
     for (const [key, fn] of Object.entries(chassis.getStateContributions?.() ?? {})) {
       try {
@@ -388,7 +404,7 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         // Isolate individual part state failures.
       }
     }
-    return {
+    const stateValue: Record<string, unknown> = {
       ...contributed,
       workspaceDir: opts.workspaceDir,
       panels: chassis.getPanels().map((p) => {
@@ -437,6 +453,10 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         ? structuredClone(chassis.timeline.readView().slice(-40))
         : chassis.timeline.readAll().slice(-40),
     };
+    if (STATE_CACHE_TTL_MS > 0) {
+      cachedStateSnap = { at: Date.now(), value: stateValue };
+    }
+    return stateValue;
   };
 
   const subscribeBridgeEvents = (listener: (event: string, payload: unknown) => void): (() => void) => {
@@ -495,10 +515,15 @@ export async function bootKernel(opts: BootKernelOptions): Promise<WorkbenchKern
         ok = false;
         throw err;
       } finally {
+        invalidateStateCache();
         recordToolActivity("end", { sessionId: sid, roleId, ticketId, toolName: name, summary: ok ? `完成 ${name}` : `失败 ${name}`, ok });
       }
     }
-    return kernel.handleTool(name, args, callCtx);
+    try {
+      return await kernel.handleTool(name, args, callCtx);
+    } finally {
+      invalidateStateCache();
+    }
   };
 
   return {

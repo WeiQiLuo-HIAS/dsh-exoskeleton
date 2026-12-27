@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { networkInterfaces as osNetworkInterfaces } from "node:os";
 import { join, delimiter } from "node:path";
 import { atomicWriteJson } from "../core/shared-fs.mjs";
 import { headerValue } from "../core/shared-http.mjs";
@@ -111,12 +112,33 @@ export function findCloudflaredBinary(env = process.env) {
   return "";
 }
 
+let cachedOsInterfaces = { at: 0, value: null };
+const OS_INTERFACES_TTL_MS = 10_000;
+
+function readInterfacesCached(netIfFn) {
+  const inTest = Boolean(
+    process.env?.VITEST
+    || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test"
+    || process.env?.NODE_TEST_CONTEXT,
+  );
+  if (!inTest && netIfFn === osNetworkInterfaces) {
+    const now = Date.now();
+    if (cachedOsInterfaces.value && now - cachedOsInterfaces.at < OS_INTERFACES_TTL_MS) {
+      return cachedOsInterfaces.value;
+    }
+    const value = osNetworkInterfaces() || {};
+    cachedOsInterfaces = { at: Date.now(), value };
+    return value;
+  }
+  return netIfFn() || {};
+}
+
 export function scanInterfaceEndpoints(netIfFn, lanPort, candidateUrls = []) {
   const lanRanked = [], tailscaleUrls = [], ipv6Urls = [];
   const validPort = typeof lanPort === "number" && Number.isInteger(lanPort) && lanPort > 0 ? lanPort : 0;
   try {
     if (validPort > 0) {
-      for (const [name, entries] of Object.entries(netIfFn() || {})) {
+      for (const [name, entries] of Object.entries(readInterfacesCached(netIfFn))) {
         if (!Array.isArray(entries)) continue;
         const isVirt = VIRTUAL_NIC_RE.test(name), isWifi = /wi-?fi|wlan|wireless|无线/i.test(name), isEth = /ethernet|eth|en\d|以太网/i.test(name);
         for (const item of entries) {

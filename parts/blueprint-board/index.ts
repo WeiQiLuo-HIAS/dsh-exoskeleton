@@ -3,7 +3,7 @@ import { BlueprintStore } from "./blueprint.ts";
 import { executePlanAction, optional, raw, text } from "./plan-actions.ts";
 import { collectOpenDrafts, createPreviewRouteHandler } from "./preview-route.ts";
 import { checkpointTicketBatch, planTicketBatches, type TicketBatchStatus } from "./ticket-batches.ts";
-import { deferQuestion, handleSyncQuestionEvent, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
+import { deferQuestion, findQuestionHistory, handleSyncQuestionEvent, projectPendingQuestions, resolveQuestion } from "./ticket-questions.ts";
 import { createTicketDetailHandler } from "./ticket-route.ts";
 import { TicketBoard, compileWorkerPacket } from "./tickets.ts";
 
@@ -248,12 +248,36 @@ const blueprintBoardMount = (chassis: WorkbenchChassis, env: PartEnv): void => {
         });
       }
       if (action === "resolve_question") {
+        const qid = typeof args.questionId === "string" ? args.questionId.trim() : "";
+        const qRecord = qid ? findQuestionHistory(chassis.timeline, qid)?.question : undefined;
         const previewState = blueprint.loadPreview();
+        const previewVersionIds = new Set(
+          [
+            previewState.currentVersionId,
+            previewState.approvedVersionId,
+            ...previewState.versions.map((v) => v.versionId),
+          ].filter((v): v is string => typeof v === "string" && v.trim().length > 0),
+        );
+        const qArtifactVer = typeof qRecord?.artifactVersion === "string" ? qRecord.artifactVersion.trim() : "";
+        const isBoundPreviewVersion = Boolean(qArtifactVer && previewVersionIds.has(qArtifactVer));
+        const isWorkflowQuestion = Boolean(
+          qRecord
+          && !isBoundPreviewVersion
+          && (
+            qRecord.runId
+            || qRecord.workflowId
+            || qRecord.askedBy === "workflow-loop"
+            || qRecord.actor === "workflow-loop"
+            || qRecord.topic.startsWith("workflow:")
+            || qArtifactVer.startsWith("wf-")
+          ),
+        );
         const latestRegistered = previewState.versions.length > 0
           ? previewState.versions[previewState.versions.length - 1]?.versionId
           : undefined;
-        const authoritativeArtifactVersion =
-          previewState.currentVersionId || latestRegistered || previewState.approvedVersionId || undefined;
+        const authoritativeArtifactVersion = isWorkflowQuestion
+          ? (qArtifactVer || undefined)
+          : (previewState.currentVersionId || latestRegistered || previewState.approvedVersionId || undefined);
         return resolveQuestion(chassis.timeline, chassis.emit, {
           questionId: args.questionId,
           answer: raw(args, "answer") || raw(args, "text"),

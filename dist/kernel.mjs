@@ -7079,9 +7079,23 @@ var blueprintBoardMount = (chassis, env) => {
         });
       }
       if (action === "resolve_question") {
+        const qid = typeof args.questionId === "string" ? args.questionId.trim() : "";
+        const qRecord = qid ? findQuestionHistory(chassis.timeline, qid)?.question : void 0;
         const previewState = blueprint.loadPreview();
+        const previewVersionIds = new Set(
+          [
+            previewState.currentVersionId,
+            previewState.approvedVersionId,
+            ...previewState.versions.map((v) => v.versionId)
+          ].filter((v) => typeof v === "string" && v.trim().length > 0)
+        );
+        const qArtifactVer = typeof qRecord?.artifactVersion === "string" ? qRecord.artifactVersion.trim() : "";
+        const isBoundPreviewVersion = Boolean(qArtifactVer && previewVersionIds.has(qArtifactVer));
+        const isWorkflowQuestion = Boolean(
+          qRecord && !isBoundPreviewVersion && (qRecord.runId || qRecord.workflowId || qRecord.askedBy === "workflow-loop" || qRecord.actor === "workflow-loop" || qRecord.topic.startsWith("workflow:") || qArtifactVer.startsWith("wf-"))
+        );
         const latestRegistered = previewState.versions.length > 0 ? previewState.versions[previewState.versions.length - 1]?.versionId : void 0;
-        const authoritativeArtifactVersion = previewState.currentVersionId || latestRegistered || previewState.approvedVersionId || void 0;
+        const authoritativeArtifactVersion = isWorkflowQuestion ? qArtifactVer || void 0 : previewState.currentVersionId || latestRegistered || previewState.approvedVersionId || void 0;
         return resolveQuestion(chassis.timeline, chassis.emit, {
           questionId: args.questionId,
           answer: raw(args, "answer") || raw(args, "text"),
@@ -19690,7 +19704,35 @@ import { join as join60 } from "node:path";
 
 // parts/remote-commander/guide.ts
 import { existsSync as existsSync53, mkdirSync as mkdirSync26, readFileSync as readFileSync31, writeFileSync as writeFileSync25 } from "node:fs";
+
+// parts/remote-commander/net-cache.ts
 import { networkInterfaces } from "node:os";
+var NET_CACHE_TTL_MS = 1e4;
+var cachedIfaces = null;
+var cachedTunnels = null;
+function isTestRuntime() {
+  return Boolean(
+    process.env?.VITEST || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test" || process.env?.NODE_TEST_CONTEXT
+  );
+}
+function getCachedNetworkInterfaces() {
+  if (!isTestRuntime() && cachedIfaces && Date.now() - cachedIfaces.at < NET_CACHE_TTL_MS) {
+    return cachedIfaces.value;
+  }
+  const value = networkInterfaces();
+  if (!isTestRuntime()) cachedIfaces = { at: Date.now(), value };
+  return value;
+}
+function getCachedPathProbe(key, probe) {
+  if (!isTestRuntime() && cachedTunnels && cachedTunnels.key === key && Date.now() - cachedTunnels.at < NET_CACHE_TTL_MS) {
+    return cachedTunnels.value;
+  }
+  const value = probe();
+  if (!isTestRuntime()) cachedTunnels = { at: Date.now(), key, value };
+  return value;
+}
+
+// parts/remote-commander/guide.ts
 import { dirname as dirname20, join as join59, resolve as resolve27 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var PUSH_TEMPLATE = `/**
@@ -19772,7 +19814,7 @@ function probeLocalEnvironment(opts) {
   const apiBase = (opts.getApiBase() || "/api/workbench-v2").replace(/\/+$/, "");
   const lanAddresses = [];
   try {
-    const ifaces = networkInterfaces();
+    const ifaces = getCachedNetworkInterfaces();
     for (const entries of Object.values(ifaces)) {
       for (const info of entries ?? []) {
         if (!info || info.internal || info.family !== "IPv4") continue;
@@ -19790,7 +19832,7 @@ function probeLocalEnvironment(opts) {
     imAvailable,
     apiBase,
     lanAddresses,
-    detectedTunnels: scanPathBinaries(["tailscale", "cloudflared", "ngrok"]),
+    detectedTunnels: getCachedPathProbe("tunnels", () => scanPathBinaries(["tailscale", "cloudflared", "ngrok"])),
     globalPartsDir: join59(opts.homeDir, "parts"),
     workspacePartsDir: join59(opts.workspaceDir, ".workbench", "parts")
   };
@@ -22318,7 +22360,7 @@ function registerRemoteRoutes(deps) {
 
 // parts/remote-commander/mobile-pass.ts
 import { randomInt } from "node:crypto";
-import { hostname, networkInterfaces as networkInterfaces2 } from "node:os";
+import { hostname } from "node:os";
 import { dirname as dirname22, join as join64 } from "node:path";
 
 // parts/remote-commander/pair-code-file.ts
@@ -22500,7 +22542,7 @@ function isPrivateLanIpv4(ip) {
 function findBestPrivateIpv4() {
   try {
     const ranked = [];
-    for (const [name, entries] of Object.entries(networkInterfaces2())) {
+    for (const [name, entries] of Object.entries(getCachedNetworkInterfaces())) {
       if (!Array.isArray(entries)) continue;
       const isVirtual = VIRTUAL_NIC_RE.test(name);
       const isWifi = /wi-?fi|wlan|wireless|无线/i.test(name);
@@ -23772,7 +23814,24 @@ async function bootKernel(opts) {
     }
   });
   chassis.signal.addEventListener("abort", offSessionTurn, { once: true });
+  const stateCacheInTest = Boolean(
+    process.env?.VITEST || String(process.env?.NODE_ENV || "").trim().toLowerCase() === "test" || process.env?.NODE_TEST_CONTEXT
+  );
+  const STATE_CACHE_TTL_MS = stateCacheInTest ? 0 : 750;
+  let cachedStateSnap = null;
+  const invalidateStateCache = () => {
+    cachedStateSnap = null;
+  };
+  if (STATE_CACHE_TTL_MS > 0) {
+    const invOffs = BRIDGE_EVENTS.map((ev) => chassis.on(ev, invalidateStateCache));
+    chassis.signal.addEventListener("abort", () => {
+      for (const off of invOffs) off();
+    }, { once: true });
+  }
   const getState = () => {
+    if (STATE_CACHE_TTL_MS > 0 && cachedStateSnap && Date.now() - cachedStateSnap.at < STATE_CACHE_TTL_MS) {
+      return cachedStateSnap.value;
+    }
     const contributed = {};
     for (const [key, fn] of Object.entries(chassis.getStateContributions?.() ?? {})) {
       try {
@@ -23780,7 +23839,7 @@ async function bootKernel(opts) {
       } catch {
       }
     }
-    return {
+    const stateValue = {
       ...contributed,
       workspaceDir: opts.workspaceDir,
       panels: chassis.getPanels().map((p) => {
@@ -23827,6 +23886,10 @@ async function bootKernel(opts) {
       coordinatorSessionId: orchestrator?.snapshot().hostSessionId ?? null,
       timelineTail: chassis.timeline.readView ? structuredClone(chassis.timeline.readView().slice(-40)) : chassis.timeline.readAll().slice(-40)
     };
+    if (STATE_CACHE_TTL_MS > 0) {
+      cachedStateSnap = { at: Date.now(), value: stateValue };
+    }
+    return stateValue;
   };
   const subscribeBridgeEvents = (listener) => {
     const offs = BRIDGE_EVENTS.map((ev) => chassis.on(ev, (payload) => listener(ev, payload)));
@@ -23871,10 +23934,15 @@ async function bootKernel(opts) {
         ok = false;
         throw err;
       } finally {
+        invalidateStateCache();
         recordToolActivity("end", { sessionId: sid, roleId, ticketId, toolName: name, summary: ok ? `\u5B8C\u6210 ${name}` : `\u5931\u8D25 ${name}`, ok });
       }
     }
-    return kernel.handleTool(name, args, callCtx);
+    try {
+      return await kernel.handleTool(name, args, callCtx);
+    } finally {
+      invalidateStateCache();
+    }
   };
   return {
     ...kernel,

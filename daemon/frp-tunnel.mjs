@@ -3,18 +3,23 @@
  * and loopback-confined E2EE-only FRP ingress guard (`daemon/frp-tunnel.mjs`).
  * Pure Node ESM, zero external dependencies, strictly <= 320 LOC.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { atomicWriteJson, headerValue } from "./e2ee-codec.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_SERVER_PORT = 7000, DEFAULT_REMOTE_PORT = 18957, DEFAULT_INGRESS_PORT = 18958, DEFAULT_FRP_VERSION = "0.61.1";
 const E2EE_426_ERROR = "远程访问必须使用端到端加密通道（exo-e2ee-v1）";
 const E2EE_426_HINT = "这是外骨骼公网加密安全门卫，不支持浏览器明文直接打开。请在电脑端外骨骼点击「手机配对」，把配对链接或 6 位连接码粘贴到手机 ShellMind App 中使用。";
 const FRPC_INSTALL_HINT = "请下载官方 frp（github.com/fatedier/frp/releases）并将 frpc.exe 放入 PATH 或在配置中填写 frpcBinPath";
-const SAFE_HOST_RE = /^[a-zA-Z0-9._:\[\]-]{1,120}$/, SAFE_DOMAIN_RE = /^[a-zA-Z0-9.-]{1,120}$/, SAFE_TOKEN_RE = /^[a-zA-Z0-9._-]{16,128}$/;
+const SSH_RELAY_RUNNING_HINT = "当前使用免客户端安全反向隧道，无需安装 frpc";
+const SAFE_HOST_RE = /^[a-zA-Z0-9._:\[\]-]{1,120}$/, SAFE_DOMAIN_RE = /^[a-zA-Z0-9.-]{1,120}$/, SAFE_TOKEN_RE = /^[a-zA-Z0-9._-]{16,128}$/, SAFE_USER_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
 const clampPort = (v, fb) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fb; };
 const genStrongToken = () => randomBytes(32).toString("hex");
@@ -46,6 +51,9 @@ export function normalizeFrpConfig(raw = {}, existing = null) {
     authToken = c;
   }
   const frpcBinPath = inp.frpcBinPath !== undefined ? String(inp.frpcBinPath || "").trim().slice(0, 320) : String(prev.frpcBinPath || "").trim().slice(0, 320);
+  const rawMode = inp.transportMode !== undefined ? String(inp.transportMode || "").trim().toLowerCase() : String(prev.transportMode || "").trim().toLowerCase();
+  const transportMode = rawMode === "ssh-relay" || rawMode === "frpc" ? rawMode : "";
+  const sshPort = inp.sshPort !== undefined ? clampPort(inp.sshPort, 22) : clampPort(prev.sshPort, 22);
   let publicBaseUrl = derivePublicBaseUrl({ serverAddr, remotePort, customDomain });
   if (typeof inp.publicBaseUrl === "string" && inp.publicBaseUrl.trim()) {
     let parsed; try { parsed = new URL(inp.publicBaseUrl.trim()); } catch { throw new Error("publicBaseUrl 不是合法的 http/https 地址"); }
@@ -54,7 +62,7 @@ export function normalizeFrpConfig(raw = {}, existing = null) {
   } else if (inp.serverAddr === undefined && inp.remotePort === undefined && inp.customDomain === undefined && typeof prev.publicBaseUrl === "string" && prev.publicBaseUrl.trim()) {
     publicBaseUrl = prev.publicBaseUrl.trim().replace(/\/+$/, "");
   }
-  return { version: 1, enabled, serverAddr, serverPort, authToken, remotePort, localIngressPort, customDomain, useTls, publicBaseUrl, frpcBinPath, updatedAt: new Date().toISOString() };
+  return { version: 1, enabled, serverAddr, serverPort, authToken, remotePort, localIngressPort, customDomain, useTls, publicBaseUrl, frpcBinPath, ...(transportMode ? { transportMode } : {}), ...(sshPort !== 22 ? { sshPort } : {}), updatedAt: new Date().toISOString() };
 }
 
 export function buildFrpcToml(config, opts = {}) {
@@ -98,6 +106,190 @@ export function buildAliyunFrpsInstallScript(config, opts = {}) {
   ].join("\n");
 }
 
+export function resolveSshBin() {
+  if (process.platform === "win32") {
+    const winSsh = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+    if (existsSync(winSsh)) return winSsh;
+  }
+  return "ssh";
+}
+
+export function resolveSshKeygenBin() {
+  if (process.platform === "win32") {
+    const winKeygen = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
+    if (existsSync(winKeygen)) return winKeygen;
+  }
+  return "ssh-keygen";
+}
+
+export function buildSshRelayServerSetupScript({ publicKey, remotePort = DEFAULT_REMOTE_PORT, relayUser = "exorelay" }) {
+  const pub = String(publicKey || "").trim().replace(/[\r\n]+/g, "");
+  if (!/^ssh-ed25519\s+[A-Za-z0-9+/=]+(?:\s+[^\r\n]*)?$/.test(pub)) {
+    throw new Error("生成的 ed25519 公钥格式无效");
+  }
+  const port = clampPort(remotePort, DEFAULT_REMOTE_PORT);
+  const user = SAFE_USER_RE.test(String(relayUser || "")) ? String(relayUser) : "exorelay";
+  const authLine = `no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc,command="/bin/false" ${pub}`;
+  return [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    `RELAY_USER="${user}"`,
+    `REMOTE_PORT="${port}"`,
+    'if [ "$(id -u)" -ne 0 ]; then echo "EXO_RELAY_ERR: 需要 root 权限（请使用 root 或免密 sudo 用户登录）" >&2; exit 1; fi',
+    'if ! id -u "$RELAY_USER" >/dev/null 2>&1; then',
+    '  useradd -m -s /bin/sh "$RELAY_USER" 2>/dev/null || adduser --disabled-password --gecos "" --shell /bin/sh "$RELAY_USER"',
+    '  passwd -l "$RELAY_USER" >/dev/null 2>&1 || true',
+    "fi",
+    'RELAY_HOME="$(eval echo "~$RELAY_USER")"',
+    'install -d -m 700 -o "$RELAY_USER" -g "$RELAY_USER" "$RELAY_HOME/.ssh"',
+    'AUTH_FILE="$RELAY_HOME/.ssh/authorized_keys"',
+    'touch "$AUTH_FILE"',
+    "AUTH_LINE=$(cat <<'EOF_EXO_AUTH'",
+    authLine,
+    "EOF_EXO_AUTH",
+    ")",
+    'grep -Fq "$AUTH_LINE" "$AUTH_FILE" || printf "%s\\n" "$AUTH_LINE" >> "$AUTH_FILE"',
+    'chown "$RELAY_USER:$RELAY_USER" "$AUTH_FILE" && chmod 600 "$AUTH_FILE"',
+    'SSHD_CFG="/etc/ssh/sshd_config"',
+    'BACKUP_CFG="/etc/ssh/sshd_config.exo-bak-$(date +%s)"',
+    'cp -a "$SSHD_CFG" "$BACKUP_CFG"',
+    'if grep -q "# BEGIN EXOSKELETON RELAY" "$SSHD_CFG"; then',
+    '  awk \'/# BEGIN EXOSKELETON RELAY/{skip=1;next}/# END EXOSKELETON RELAY/{skip=0;next}!skip\' "$SSHD_CFG" > "${SSHD_CFG}.exo.tmp" && mv "${SSHD_CFG}.exo.tmp" "$SSHD_CFG"',
+    "fi",
+    "cat >> \"$SSHD_CFG\" <<'EOF_EXO_RELAY'",
+    "",
+    "# BEGIN EXOSKELETON RELAY",
+    `Match User ${user}`,
+    "  AllowTcpForwarding remote",
+    "  GatewayPorts clientspecified",
+    "  PermitTunnel no",
+    "  X11Forwarding no",
+    "  AllowAgentForwarding no",
+    "  PermitTTY no",
+    "  ForceCommand /bin/false",
+    "  ClientAliveInterval 15",
+    "  ClientAliveCountMax 3",
+    "# END EXOSKELETON RELAY",
+    "EOF_EXO_RELAY",
+    'if ! sshd -t 2>/tmp/exo-sshd-check.err; then',
+    '  mv "$BACKUP_CFG" "$SSHD_CFG"',
+    '  echo "EXO_RELAY_ERR: sshd 配置校验失败，已自动回滚原配置：$(cat /tmp/exo-sshd-check.err)" >&2',
+    "  exit 1",
+    "fi",
+    'rm -f "$BACKUP_CFG" /tmp/exo-sshd-check.err',
+    "systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service sshd reload 2>/dev/null || service ssh reload 2>/dev/null || true",
+    'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then ufw allow "${REMOTE_PORT}/tcp" >/dev/null 2>&1 || true; fi',
+    'if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --permanent --add-port="${REMOTE_PORT}/tcp" >/dev/null 2>&1 || true; firewall-cmd --reload >/dev/null 2>&1 || true; fi',
+    'echo "EXO_RELAY_READY ${RELAY_USER} ${REMOTE_PORT}"',
+    "",
+  ].join("\n");
+}
+
+export function buildSshRelayKeeperScript({
+  serverAddr,
+  sshPort = 22,
+  remotePort = DEFAULT_REMOTE_PORT,
+  localIngressPort = DEFAULT_INGRESS_PORT,
+  relayUser = "exorelay",
+} = {}) {
+  const host = stripHostInput(serverAddr || "");
+  const sPort = clampPort(sshPort, 22);
+  const rPort = clampPort(remotePort, DEFAULT_REMOTE_PORT);
+  const lPort = clampPort(localIngressPort, DEFAULT_INGRESS_PORT);
+  const user = SAFE_USER_RE.test(String(relayUser || "")) ? String(relayUser) : "exorelay";
+  return [
+    "#!/usr/bin/env node",
+    "/**",
+    " * Persistent zero-frpc OpenSSH reverse tunnel keeper for Exoskeleton.",
+    ` * Maps local restricted E2EE ingress (127.0.0.1:${lPort}) -> ${host}:${rPort}.`,
+    " * Pure Node ESM, zero external dependencies.",
+    " */",
+    'import { spawn } from "node:child_process";',
+    'import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";',
+    'import { homedir } from "node:os";',
+    'import { join } from "node:path";',
+    "",
+    'const EXO_HOME = process.env.EXOSKELETON_HOME || join(homedir(), ".exoskeleton");',
+    'const PID_FILE = join(EXO_HOME, "aliyun-relay.pid");',
+    'const LOG_FILE = join(EXO_HOME, "aliyun-relay.log");',
+    'const KEY_FILE = process.env.EXO_RELAY_KEY_FILE || join(EXO_HOME, "aliyun_relay_ed25519");',
+    `const REMOTE_HOST = process.env.EXO_RELAY_HOST || ${JSON.stringify(host)};`,
+    `const REMOTE_USER = process.env.EXO_RELAY_USER || ${JSON.stringify(user)};`,
+    `const SSH_PORT = Number(process.env.EXO_RELAY_SSH_PORT || ${sPort});`,
+    `const REMOTE_PORT = Number(process.env.EXO_RELAY_REMOTE_PORT || ${rPort});`,
+    `const LOCAL_INGRESS_PORT = Number(process.env.EXO_RELAY_LOCAL_PORT || ${lPort});`,
+    'const SSH_BIN = process.platform === "win32" ? "C:\\\\Windows\\\\System32\\\\OpenSSH\\\\ssh.exe" : "ssh";',
+    "",
+    "mkdirSync(EXO_HOME, { recursive: true });",
+    "const log = (msg) => {",
+    '  const line = `[${new Date().toISOString()}] ${msg}\\n`;',
+    '  try { appendFileSync(LOG_FILE, line, "utf8"); } catch {}',
+    "};",
+    "",
+    "if (existsSync(PID_FILE)) {",
+    "  try {",
+    '    const oldPid = Number(readFileSync(PID_FILE, "utf8").trim());',
+    "    if (Number.isInteger(oldPid) && oldPid > 0 && oldPid !== process.pid) {",
+    "      process.kill(oldPid, 0);",
+    "      log(`Keeper already running (pid=${oldPid}), exiting duplicate.`);",
+    "      process.exit(0);",
+    "    }",
+    "  } catch { /* stale pid */ }",
+    "}",
+    'writeFileSync(PID_FILE, `${process.pid}\\n`, "utf8");',
+    "",
+    "let child = null;",
+    "let stopping = false;",
+    "let backoffMs = 2000;",
+    "",
+    "function cleanup() {",
+    "  stopping = true;",
+    "  if (child && !child.killed) { try { child.kill(); } catch {} }",
+    "  try {",
+    '    const cur = Number(readFileSync(PID_FILE, "utf8").trim());',
+    "    if (cur === process.pid) unlinkSync(PID_FILE);",
+    "  } catch {}",
+    "  process.exit(0);",
+    "}",
+    "",
+    'process.on("SIGINT", cleanup);',
+    'process.on("SIGTERM", cleanup);',
+    "",
+    "function launch() {",
+    "  if (stopping) return;",
+    "  const args = [",
+    '    "-N", "-T",',
+    '    "-o", "BatchMode=yes",',
+    '    "-o", "StrictHostKeyChecking=accept-new",',
+    '    "-o", "ServerAliveInterval=15",',
+    '    "-o", "ServerAliveCountMax=3",',
+    '    "-o", "ExitOnForwardFailure=yes",',
+    '    "-o", "ConnectTimeout=12",',
+    '    "-p", String(SSH_PORT),',
+    '    "-i", KEY_FILE,',
+    '    "-R", `0.0.0.0:${REMOTE_PORT}:127.0.0.1:${LOCAL_INGRESS_PORT}`,',
+    "    `${REMOTE_USER}@${REMOTE_HOST}`,",
+    "  ];",
+    "  log(`Starting OpenSSH reverse tunnel -> ${REMOTE_HOST}:${REMOTE_PORT} => 127.0.0.1:${LOCAL_INGRESS_PORT}`);",
+    "  const startedAt = Date.now();",
+    '  child = spawn(SSH_BIN, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });',
+    '  child.stderr?.on("data", (buf) => { const t = buf.toString("utf8").trim(); if (t) log(`[ssh stderr] ${t.slice(0, 300)}`); });',
+    '  child.on("exit", (code, sig) => {',
+    "    const ranMs = Date.now() - startedAt;",
+    "    log(`ssh exited (code=${code}, sig=${sig}, ranMs=${ranMs})`);",
+    "    child = null;",
+    "    if (stopping) return;",
+    "    backoffMs = ranMs > 30000 ? 2000 : Math.min(30000, backoffMs * 2);",
+    "    setTimeout(launch, backoffMs);",
+    "  });",
+    '  child.on("error", (err) => { log(`ssh spawn error: ${err.message}`); });',
+    "}",
+    "",
+    "launch();",
+    "",
+  ].join("\n");
+}
+
 export function findFrpcBinary(env = process.env) {
   const dirs = String(env.PATH || env.Path || "").split(delimiter).filter(Boolean);
   const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
@@ -118,8 +310,11 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   const findFrpcFn = typeof opts.findFrpcFn === "function" ? opts.findFrpcFn : findFrpcBinary;
   const spawnFn = typeof opts.spawnFn === "function" ? opts.spawnFn : spawn;
   const fetchFn = typeof opts.fetchFn === "function" ? opts.fetchFn : globalThis.fetch;
+  const execFileFn = typeof opts.execFileFn === "function" ? opts.execFileFn : execFileAsync;
+  const deploySshRelayFn = typeof opts.deploySshRelayFn === "function" ? opts.deploySshRelayFn : null;
   const startupWaitMs = Math.max(50, Math.min(8000, Number(opts.startupWaitMs) || 1200));
   const exoHome = typeof opts.exoHome === "string" && opts.exoHome.trim() ? opts.exoHome.trim() : "";
+  const effectiveHome = exoHome || (typeof opts.configPath === "string" && opts.configPath.trim() ? dirname(opts.configPath.trim()) : join(homedir(), ".exoskeleton"));
   const configPath = typeof opts.configPath === "string" && opts.configPath.trim() ? opts.configPath.trim() : (exoHome ? join(exoHome, "frp-config.json") : "");
   const runtimeTomlPath = exoHome ? join(exoHome, "frpc.runtime.toml") : (configPath ? join(dirname(configPath), "frpc.runtime.toml") : "");
   const { readJsonBody, sendJson } = opts;
@@ -135,7 +330,8 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   const sanitizeConfig = (c = cfg) => ({
     enabled: c.enabled, serverAddr: c.serverAddr, serverPort: c.serverPort, remotePort: c.remotePort,
     localIngressPort: c.localIngressPort, customDomain: c.customDomain, useTls: c.useTls, publicBaseUrl: c.publicBaseUrl,
-    frpcBinPath: c.frpcBinPath, hasAuthToken: Boolean(c.authToken), authTokenPreview: maskAuthToken(c.authToken), updatedAt: c.updatedAt,
+    frpcBinPath: c.frpcBinPath, ...(c.transportMode ? { transportMode: c.transportMode } : {}),
+    hasAuthToken: Boolean(c.authToken), authTokenPreview: maskAuthToken(c.authToken), updatedAt: c.updatedAt,
   });
   const resolveFrpcBin = () => (cfg.frpcBinPath ? (existsSync(cfg.frpcBinPath) ? cfg.frpcBinPath : "") : (findFrpcFn() || ""));
   const resolveRelayKeeper = () => {
@@ -157,13 +353,16 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
 
   function getStatus() {
     const binPath = resolveFrpcBin();
-    const relayKeeper = binPath ? "" : resolveRelayKeeper();
-    const externalRelayPid = !procState.running && relayKeeper ? readLiveRelayPid() : 0;
+    const relayKeeper = resolveRelayKeeper();
+    const preferRelay = Boolean(relayKeeper && (cfg.transportMode === "ssh-relay" || !binPath));
+    const mode = preferRelay ? "ssh-relay" : (binPath ? "frpc" : "none");
+    const externalRelayPid = !procState.running && mode === "ssh-relay" ? readLiveRelayPid() : 0;
     const effectiveRunning = procState.running || externalRelayPid > 0;
     const effectivePid = procState.running ? procState.pid : externalRelayPid;
+    const installHint = mode === "ssh-relay" && effectiveRunning ? SSH_RELAY_RUNNING_HINT : FRPC_INSTALL_HINT;
     return {
       ok: true, config: sanitizeConfig(cfg),
-      frpc: { installed: Boolean(binPath || relayKeeper), binPath: binPath || relayKeeper, mode: binPath ? "frpc" : (relayKeeper ? "ssh-relay" : "none"), running: effectiveRunning, pid: effectivePid, startedAt: procState.startedAt, lastExitCode: procState.lastExitCode, error: procState.error, logTail: procState.logTail, installHint: FRPC_INSTALL_HINT },
+      frpc: { installed: mode !== "none", binPath: mode === "ssh-relay" ? relayKeeper : binPath, mode, running: effectiveRunning, pid: effectivePid, startedAt: procState.startedAt, lastExitCode: procState.lastExitCode, error: procState.error, logTail: procState.logTail, installHint },
       ingress: { listening: Boolean(ingress.server && ingress.port > 0), port: ingress.port, error: ingress.error },
       probe: { ...lastProbe },
     };
@@ -218,13 +417,14 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   async function startFrpc() {
     if (!cfg.serverAddr) return { status: 400, body: { ...getStatus(), ok: false, error: "请先填写个人中转服务器的公网 IP 或域名" } };
     const bin = resolveFrpcBin();
-    const relayKeeper = bin ? "" : resolveRelayKeeper();
+    const relayKeeper = resolveRelayKeeper();
+    const useRelay = Boolean(relayKeeper && (cfg.transportMode === "ssh-relay" || !bin));
     if (!bin && !relayKeeper) return { status: 200, body: { ...getStatus(), ok: false, error: `本机未检测到 frpc 客户端。${FRPC_INSTALL_HINT}` } };
     if (procState.running && procState.proc) return { status: 200, body: getStatus() };
     stopFrpc();
     let activePort = cfg.localIngressPort;
     try { activePort = await ensureIngressListening(); } catch (err) { return { status: 500, body: { ...getStatus(), ok: false, error: `本地受限入口监听失败：${err.message}` } }; }
-    if (relayKeeper) {
+    if (useRelay) {
       const livePid = readLiveRelayPid();
       if (livePid > 0) {
         onPublicUrlChanged(cfg.publicBaseUrl, cfg);
@@ -235,7 +435,7 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
       const relayProc = spawnFn(process.execPath, [relayKeeper], {
         stdio: "ignore",
         windowsHide: true,
-        env: { ...process.env, EXOSKELETON_HOME: exoHome, EXO_RELAY_HOST: cfg.serverAddr, EXO_RELAY_REMOTE_PORT: String(cfg.remotePort), EXO_RELAY_LOCAL_PORT: String(activePort) },
+        env: { ...process.env, EXOSKELETON_HOME: effectiveHome, EXO_RELAY_HOST: cfg.serverAddr, EXO_RELAY_SSH_PORT: String(cfg.sshPort || 22), EXO_RELAY_REMOTE_PORT: String(cfg.remotePort), EXO_RELAY_LOCAL_PORT: String(activePort) },
       });
       procState.proc = relayProc; procState.running = true; procState.pid = Number(relayProc?.pid || 0); procState.startedAt = new Date().toISOString();
       relayProc.once("error", (e) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.error = e.message; });
@@ -301,6 +501,188 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     return lastProbe;
   }
 
+  async function ensureRelayEd25519Keypair({ regenerate = false } = {}) {
+    mkdirSync(effectiveHome, { recursive: true });
+    const keyPath = join(effectiveHome, "aliyun_relay_ed25519");
+    const pubPath = `${keyPath}.pub`;
+    if (regenerate) {
+      rmSync(keyPath, { force: true });
+      rmSync(pubPath, { force: true });
+    }
+    if (!existsSync(keyPath) || !existsSync(pubPath)) {
+      rmSync(keyPath, { force: true });
+      rmSync(pubPath, { force: true });
+      await execFileFn(resolveSshKeygenBin(), ["-t", "ed25519", "-N", "", "-C", "exoskeleton-aliyun-relay", "-f", keyPath], { windowsHide: true, timeout: 15_000 });
+      try { chmodSync(keyPath, 0o600); } catch {}
+    }
+    if (!existsSync(pubPath)) throw new Error("未能生成专用 ed25519 隧道公钥，请确认本机已安装 OpenSSH 客户端");
+    const publicKey = readFileSync(pubPath, "utf8").trim();
+    return { keyPath, pubPath, publicKey };
+  }
+
+  async function runSshRemoteSetup({ host, user, sshPort, keyPath, privateKey, password, script, timeoutMs = 45_000 }) {
+    const tmpFiles = [];
+    try {
+      let effectiveKey = keyPath;
+      if (!effectiveKey && privateKey) {
+        const tmpKey = join(tmpdir(), `exo-ssh-key-${randomBytes(8).toString("hex")}`);
+        writeFileSync(tmpKey, `${privateKey.replace(/\r\n/g, "\n").trim()}\n`, { encoding: "utf8", mode: 0o600 });
+        try { chmodSync(tmpKey, 0o600); } catch {}
+        tmpFiles.push(tmpKey);
+        effectiveKey = tmpKey;
+      }
+      const args = ["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15", "-p", String(sshPort)];
+      const env = { ...process.env };
+      if (effectiveKey) {
+        args.push("-o", "BatchMode=yes", "-i", effectiveKey);
+      } else if (password) {
+        const isWin = process.platform === "win32";
+        const askpassPath = join(tmpdir(), `exo-askpass-${randomBytes(8).toString("hex")}${isWin ? ".cmd" : ".sh"}`);
+        const askpassBody = isWin
+          ? `@echo off\r\n"${process.execPath}" -e "process.stdout.write(process.env.EXO_SSH_PASS || '')" \r\n`
+          : '#!/bin/sh\nprintf "%s\\n" "$EXO_SSH_PASS"\n';
+        writeFileSync(askpassPath, askpassBody, { encoding: "utf8", mode: 0o700 });
+        try { chmodSync(askpassPath, 0o700); } catch {}
+        tmpFiles.push(askpassPath);
+        env.SSH_ASKPASS = askpassPath;
+        env.SSH_ASKPASS_REQUIRE = "force";
+        env.DISPLAY = "exo:0";
+        env.EXO_SSH_PASS = password;
+        args.push("-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive");
+      } else {
+        args.push("-o", "BatchMode=yes");
+      }
+      const remoteCmd = user === "root" ? "bash -s" : "sudo -n bash -s";
+      args.push(`${user}@${host}`, remoteCmd);
+
+      return await new Promise((resolveRun, rejectRun) => {
+        const child = spawnFn(resolveSshBin(), args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env });
+        let stdout = "", stderr = "", done = false;
+        const finish = (err, val) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (err) rejectRun(err);
+          else resolveRun(val);
+        };
+        const timer = setTimeout(() => { try { child.kill(); } catch {} finish(new Error("SSH 自动部署超时，请检查服务器网络与登录凭据")); }, timeoutMs);
+        timer.unref?.();
+        child.stdout?.on("data", (c) => { stdout = `${stdout}${String(c)}`.slice(-8000); });
+        child.stderr?.on("data", (c) => { stderr = `${stderr}${String(c)}`.slice(-8000); });
+        child.once("error", (err) => finish(new Error(`无法启动本机 SSH 客户端：${err.message}`)));
+        child.once("close", (code) => {
+          if (code === 0) finish(null, { stdout, stderr });
+          else {
+            const detail = stderr.trim() || stdout.trim() || `SSH 退出码 ${code}`;
+            const msg = /permission denied|publickey|authentication failed/i.test(detail)
+              ? "SSH 登录认证未通过，请检查服务器 IP、登录名及私钥或密码是否正确"
+              : detail.slice(-500);
+            finish(new Error(msg));
+          }
+        });
+        child.stdin?.end(script, "utf8");
+      });
+    } finally {
+      for (const f of tmpFiles) { try { rmSync(f, { force: true }); } catch {} }
+    }
+  }
+
+  async function autoDeploySshRelay(body = {}) {
+    const serverAddr = stripHostInput(body.serverAddr || body.host || "");
+    if (!serverAddr || !SAFE_HOST_RE.test(serverAddr)) {
+      return { status: 400, body: { ok: false, error: "请填写有效的服务器公网 IP 或域名" } };
+    }
+    const user = String(body.user || body.sshUser || "root").trim() || "root";
+    if (!SAFE_USER_RE.test(user)) {
+      return { status: 400, body: { ok: false, error: "SSH 登录名格式无效" } };
+    }
+    const sshPort = clampPort(body.sshPort, 22);
+    const remotePort = clampPort(body.remotePort, cfg.remotePort || DEFAULT_REMOTE_PORT);
+    const localIngressPort = clampPort(body.localIngressPort, cfg.localIngressPort || DEFAULT_INGRESS_PORT);
+    const customDomain = body.customDomain !== undefined ? stripHostInput(body.customDomain).toLowerCase() : cfg.customDomain;
+    const keyPath = typeof (body.keyPath || body.privateKeyPath) === "string" ? String(body.keyPath || body.privateKeyPath).trim() : "";
+    const privateKey = typeof body.privateKey === "string" ? body.privateKey.trim() : "";
+    const password = typeof body.password === "string" ? body.password : "";
+    if (keyPath && !existsSync(keyPath)) {
+      return { status: 400, body: { ok: false, error: `未找到指定的 SSH 私钥文件：${keyPath}` } };
+    }
+
+    let keypair;
+    try {
+      keypair = await ensureRelayEd25519Keypair({ regenerate: body.regenerateKey === true });
+    } catch (err) {
+      return { status: 500, body: { ok: false, error: `生成专用隧道密钥失败：${err instanceof Error ? err.message : String(err)}` } };
+    }
+
+    const setupScript = buildSshRelayServerSetupScript({ publicKey: keypair.publicKey, remotePort, relayUser: "exorelay" });
+    try {
+      if (deploySshRelayFn) {
+        await deploySshRelayFn({ host: serverAddr, user, sshPort, keyPath, hasPrivateKey: Boolean(privateKey), hasPassword: Boolean(password), remotePort, publicKey: keypair.publicKey, script: setupScript });
+      } else {
+        await runSshRemoteSetup({ host: serverAddr, user, sshPort, keyPath, privateKey, password, script: setupScript });
+      }
+    } catch (err) {
+      return { status: 502, body: { ok: false, error: err instanceof Error ? err.message : String(err), keyPath: keypair.keyPath } };
+    }
+
+    const keeperPath = join(effectiveHome, "bin", "start-aliyun-relay.mjs");
+    mkdirSync(dirname(keeperPath), { recursive: true });
+    writeFileSync(keeperPath, buildSshRelayKeeperScript({ serverAddr, sshPort, remotePort, localIngressPort, relayUser: "exorelay" }), { encoding: "utf8", mode: 0o700 });
+
+    const oldExternalPid = readLiveRelayPid();
+    stopFrpc();
+    if (oldExternalPid > 0) {
+      try { process.kill(oldExternalPid); } catch {}
+      try { rmSync(join(effectiveHome, "aliyun-relay.pid"), { force: true }); } catch {}
+    }
+
+    try {
+      cfg = normalizeFrpConfig({
+        enabled: true,
+        serverAddr,
+        sshPort,
+        remotePort,
+        localIngressPort,
+        customDomain,
+        transportMode: "ssh-relay",
+      }, cfg);
+    } catch (err) {
+      return { status: 400, body: { ok: false, error: err instanceof Error ? err.message : String(err) } };
+    }
+    if (configPath) atomicWriteJson(configPath, cfg);
+    emitEvent("frp.config.updated", { enabled: cfg.enabled, publicBaseUrl: cfg.publicBaseUrl, serverAddr: cfg.serverAddr, remotePort: cfg.remotePort, mode: "ssh-relay" });
+
+    const started = await startFrpc();
+    if (started.status >= 400 || started.body?.ok === false) {
+      return { status: started.status, body: { ...started.body, keyPath: keypair.keyPath, keeperPath } };
+    }
+
+    const probeWaitMs = Math.min(1200, startupWaitMs);
+    await new Promise((r) => setTimeout(r, Math.min(250, probeWaitMs)));
+    let probe = await probePublicEndpoint(cfg.publicBaseUrl, Math.min(4000, Number(body.timeoutMs) || 3500));
+    if (!probe.reachable && !deploySshRelayFn) {
+      await new Promise((r) => setTimeout(r, 900));
+      probe = await probePublicEndpoint(cfg.publicBaseUrl, Math.min(4000, Number(body.timeoutMs) || 3500));
+    }
+
+    const status = getStatus();
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        mode: "ssh-relay",
+        keyPath: keypair.keyPath,
+        keeperPath,
+        publicBaseUrl: cfg.publicBaseUrl,
+        probe,
+        status,
+        summary: probe.reachable
+          ? `免 frpc 安全反向隧道已自动部署并公网探活通过（${cfg.publicBaseUrl}，延迟 ${probe.latencyMs}ms）。`
+          : `服务器受限隧道账号与本机保活脚本均已部署启动，但公网探活暂未连通 ${cfg.publicBaseUrl}（${probe.error || "请检查云服务器安全组是否放行 TCP " + cfg.remotePort}）。`,
+      },
+    };
+  }
+
   const regLocal = (path, method, fn) => webServer.register({
     kind: "exact", path, auth: "anonymous",
     handler: async (req, res) => {
@@ -351,6 +733,11 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     regLocal("/api/exoskeleton/remote/frp/start", "POST", async (_req, res) => { const r = await startFrpc(); sendJson(res, r.status, r.body); }),
     regLocal("/api/exoskeleton/remote/frp/stop", "POST", (_req, res) => sendJson(res, 200, stopFrpc())),
     regLocal("/api/exoskeleton/remote/frp/probe", "POST", async (req, res) => { let body = {}; try { body = await readJsonBody(req); } catch {} const probe = await probePublicEndpoint(body.url, body.timeoutMs); sendJson(res, 200, { ...probe, status: getStatus() }); }),
+    regLocal("/api/exoskeleton/remote/frp/auto-deploy", "POST", async (req, res) => {
+      let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+      const r = await autoDeploySshRelay(body);
+      sendJson(res, r.status, r.body);
+    }),
   ];
 
   if (cfg.enabled && opts.autoStartIngress !== false) {
@@ -365,7 +752,7 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
 
   return {
     getConfig: () => sanitizeConfig(cfg), getPublicBaseUrl: () => (cfg.enabled && cfg.publicBaseUrl ? cfg.publicBaseUrl : ""),
-    getStatus, getIngressPort: () => ingress.port, ensureIngressListening, startFrpc, stopFrpc, probePublicEndpoint,
+    getStatus, getIngressPort: () => ingress.port, ensureIngressListening, startFrpc, stopFrpc, probePublicEndpoint, autoDeploySshRelay,
     async dispose() { stopFrpc(); await closeIngress(); while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
   };
 }

@@ -625,17 +625,17 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         !body.targetSessionId || !body.fromSessionId || !body.workspaceDir || body.mode !== "existing")
       return { ok: false, status: 400, error: "需要来自已参与项目的明确原会话。" };
     if (body.targetHostId === "antigravity") {
-      return sendToSession({ ...body, wake: "existing", queueOnly: false }, ticketLink, "", false, seatPlanId);
+      return sendToSession({ ...body, mode: "existing", wake: "existing", queueOnly: false }, ticketLink, "", false, seatPlanId);
     }
     if (body.targetHostId === "codex") {
       const key = body.idempotencyKey;
       if (pendingProjects.has(key)) return { ok: false, status: 409, error: "正在处理原投递，请按原请求号回读。" };
       pendingProjects.add(key);
       try {
-        return await sendToSession({ ...body, queueOnly: true, wake: undefined, bypassPolicy: false }, ticketLink, "", true, seatPlanId);
+        return await sendToSession({ ...body, mode: "existing", wake: "existing", queueOnly: false, bypassPolicy: false }, ticketLink, "", true, seatPlanId);
       } finally { pendingProjects.delete(key); }
     }
-    return sendToSession({ ...body, queueOnly: false }, ticketLink, "", false, seatPlanId);
+    return sendToSession({ ...body, mode: "existing", queueOnly: false }, ticketLink, "", false, seatPlanId);
   }
   // A native thread may have a different cwd. Resolve only an exact address,
   // never a project peer, a recent thread or the first connected host.
@@ -762,8 +762,8 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         error:"未能唯一匹配原会话，请从会话列表带上 targetHostId 与 targetSessionId，未投递。"};
     }
     if (body.wake !== undefined && (!["existing", "queue"].includes(body.wake) ||
-        targetHostId !== "antigravity" || !targetSessionId || (body.wake === "existing" && body.queueOnly === true))) {
-      return { ok: false, status: 400, reason: "invalid_wake", error: "请明确反重力已有会话，选择 existing 请求提示或 queue 仅留信。" };
+        !["antigravity", "codex"].includes(targetHostId) || !targetSessionId || (body.wake === "existing" && body.queueOnly === true))) {
+      return { ok: false, status: 400, reason: "invalid_wake", error: "请明确反重力或 Codex 已有会话，选择 existing 请求直接唤醒或 queue 仅留信。" };
     }
     const isDirectMobileAg = Boolean(
       targetSessionId &&
@@ -1706,8 +1706,8 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         title: "原任务的协作回信",
         mode: "existing",
         message: message.trim(),
-        queueOnly: targetIsCodex,
-        ...(targetIsAg ? { wake: effectiveWake } : {}),
+        queueOnly: false,
+        ...(targetIsAg || targetIsCodex ? { wake: effectiveWake } : {}),
         idempotencyKey: "return-" + key,
         artifactVersion: original.artifactVersion,
       }, null, deliveryId, false, "", null, {key, requestId, mode:effectiveWake, original});

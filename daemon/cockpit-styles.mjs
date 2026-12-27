@@ -3443,6 +3443,7 @@ export function renderCockpitStyles() {
     overflow: hidden;
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
   }
   .wb-widget.is-pinned {
     border-color: var(--exo-ok-border);

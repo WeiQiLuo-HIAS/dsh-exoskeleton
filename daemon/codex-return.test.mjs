@@ -263,3 +263,15 @@ test("假进程中断后保留可读原信，重启只回放已有记录", () =>
   assert.equal(list.length, 1);
   assert.equal(list[0].replyTo, c.original.deliveryId);
 }));
+
+test("回信与项目发信走 Codex 直接唤醒路径（inserted / exec_resume_started），不强行降级 queueOnly", () => isolated(async c => {
+  c.respond = () => ({ state: "inserted", reason: "exec_resume_started", steerFallbackReason: "codex_control_socket_offline" });
+  const r = await c.reply({ requestId: "direct-exec-resume", message: "直接通过 exec resume 唤醒原会话" });
+  assert.equal(r.ok, true);
+  assert.equal(r.wake.mode, "existing");
+  assert.equal(r.wake.state, "inserted");
+  assert.equal(r.wake.reason, "exec_resume_started");
+  assert.equal(c.calls.length, 1);
+  assert.equal(c.calls[0].targetHostId, "codex");
+  assert.equal(c.calls[0].targetSessionId, c.sender);
+}));

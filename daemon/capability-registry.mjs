@@ -114,6 +114,19 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
     toolRef: 'exo_bus(op="handoff_pack") | GET /api/exoskeleton/handoff/pack',
     actionHint: { kind: "trigger_action", target: "handoff_pack", label: "生成交接包" },
   }),
+  freezeCap({
+    id: "team-swarm",
+    category: "collab_decision",
+    title: "多人协作加密群与跨机接力",
+    summary: "拉多位同事和跨电脑的多台本机 AI 进同一加密群，日常讨论零额度消耗，按需点名直插唤醒并支持私密群切新密钥升级共享。",
+    example: "和同门一起开发时建加密协作群或接入外部 IM 桥，随时 @ 队友电脑上的 AI 接力与交叉验收 PR。",
+    slotTypes: ["stage_tab", "widget", "tool"],
+    humanWhenToUse: "需要拉多位同事或跨电脑的多台本机 AI 进同一个加密群实时接力协作时使用。",
+    whenToUse: "需要多人跨机实时加密协作、建群、私密群升级共享、自动入群绑会话或部署统一云节点时调用 POST /api/exoskeleton/team-swarm。",
+    kitDoc: "shells/REMOTE_RELAY_KIT.md",
+    toolRef: "POST /api/exoskeleton/team-swarm | GET /api/exoskeleton/team-swarm/stream | GET /api/exoskeleton/im-bridges",
+    actionHint: { kind: "open_view", target: "team-swarm", label: "打开多人协作群" },
+  }),
 
   // 2. files_preview
   freezeCap({
@@ -534,6 +547,7 @@ export function buildCompactAgentRoutingMap(opts = {}) {
     "照上次→recall_recipe｜续项→project_resume",
     "扩展→EXTENSION_KIT｜去AI味→ACADEMIC_KIT",
     "循环→workflow-loop｜手机→mobile",
+    "群聊→team-swarm",
   ];
   let text = baseLines.join("\n");
 

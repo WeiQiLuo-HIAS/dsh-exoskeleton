@@ -1,97 +1,69 @@
-# 多人协作与自建加密中继指南
+# 多人协作与 AI 一键代劳指南
 
-外骨骼内置的「多人协作」支持 **3 人及以上** 各自带着自己电脑里正在运行的真实 AI 会话（Antigravity / Codex / DSH / 网页版 AI）坐进同一个共享房间里协作开发。
-
-核心原则很简单：
-- **人类随便聊，零 AI 消耗**：只要不 `@` 某个 AI，大家在群里怎么讨论都不会惊动任何 AI，也不费额度。
-- **一 `@` 就带上全量漏掉的讨论直插原会话**：点名 `@某个AI` 或 `@全员AI` 时，系统自动把该 AI 上次参与之后的所有人类讨论、当前分工和待验收 PR 打包，**直接插入**对应队友电脑上的真实会话，保留各自本地代码库、未提交改动和全部工具链。
-- **无官方中心服务器，聊天记录端到端加密**：房间密钥只存在你们互发的邀请链接（`exo-swarm://join?...`）中，自建中继服务器只保存加密密文，看不到任何聊天原文。
+外骨骼内置的「多人协作」遵循一条底线：**除了买云服务器付款和亲自解锁/授权以外，装环境、搭加密中继、建群、绑定会话和拉队友入群，全都可以由你正在用的 AI 一键代劳，不需要你敲命令。**
 
 ---
 
-## 方式一：单机直接体验（零配置，10 秒上手）
+## 一、零动手拉群流程（推荐）
 
-1. 打开外骨骼主界面，点击左侧栏「**多人协作**」。
-2. 点「**+ 新建群**」，联机方式选择「**单机本地演练**」。
-3. 点右上角「**绑定本机 AI**」，选中正在运行的会话并起个简称（例如 `我的助手`）。
-4. 先发几句普通讨论（不带 `@`），确认不会触发任何 AI；再点输入框上方的 `@我的助手` 发消息，观察本机真实会话立刻被唤醒并带入刚才的全部讨论。
+### 1. 发起人：把服务器交给你正在用的 AI（一句大白话搞定）
+
+买好任意一台 Linux 云服务器（阿里云 / 腾讯云 / 华为云 / AWS 等，1 核 1G 裸机即可，不用预装 Node）后，你有两个同样省事的做法：
+
+- **做法 A（直接动嘴让 AI 代劳）**：把下面这句话发给你正在用的桌面 AI（Antigravity / Codex / Claude Code / DSH）：
+  ```text
+  我买了一台云服务器（公网 IP 是 xxx.xxx.xxx.xxx，已配好免密登录 / 私钥在 xxx），请读一下外骨骼的 AGENTS.md，用 scripts/deploy-swarm-relay.mjs 替我把多人加密中继装好、建一个叫「我们的协作群」的群、把你当前会话绑进去，然后把发给队友 AI 的一键入群口令交给我。
+  ```
+- **做法 B（在外骨骼界面里点一下）**：打开外骨骼左侧「**多人协作**」→「**+ 新建群**」→ 展开「**新买了云服务器？点此一键全自动装机并建群**」→ 填上公网 IP 点一键装机。
+
+系统会自动完成全部幕后步骤：
+1. 在服务器自动安装便携版 Node 24（优先国内镜像，不依赖服务器连 GitHub，不污染系统环境）；
+2. 直接推送内嵌的零依赖加密中继服务端并设为开机自启；
+3. 自动从你的电脑探测公网是否连通——如果自定义端口 `18960` 被云厂商默认安全组拦住且 `80` 端口空闲，会自动尝试切换至 `80` 端口；如仍被安全组拦住，会直接告诉你只需在云控制台放行哪一个端口号。
+
+### 2. 拉队友和他的 AI 进群：转发一段口令即可
+
+群建好后，点顶部绿色按钮「**发给队友 AI**」，把复制出来的口令发到微信或 QQ 给任意多位队友。
+
+**队友同样不用敲命令**：直接把你发过去的那段口令原封不动粘贴给他自己电脑上正在用的 AI，他的 AI 就会自动替他：
+1. 拉取最新版外骨骼并后台启动中枢；
+2. 执行 `node scripts/exo-swarm.mjs auto-join ...` 自动加入加密群；
+3. 自动识别并绑定他电脑上正在运行的真实 AI 会话，并在群里报到一声「已就位」。
+
+### 3. 日常怎么一起干活
+
+- **平时聊天零额度消耗**：大家在群里自由讨论、不带 `@` 时，双方电脑上的 AI 都不触发。
+- **一 `@` 就带上全量漏掉的讨论直插原会话**：聊定方向后，点输入框上方的 `@某个AI` 或 `@全员AI`，两边电脑会把该 AI 上次参与以来的全部讨论、当前分工和待验收 PR 一次性直插进真实本地会话；AI 结合自己本地仓库干完活后自动把结论回传到群里。随时可以点「急停接力」叫停。
+- **分工与 GitHub PR 交叉验收**：点右上角「分工 & PR」，同时推进超过 3 项柔和提醒（不硬拦截）；各自提 PR 后贴入看板，同一 PR 推了新代码会自动标黄提醒复验。
 
 ---
 
-## 方式二：1 分钟部署个人加密中继（推荐多人跨网联机）
+## 二、无需云服务器的两种快速玩法
 
-任意一台有公网 IP 的 Linux 云服务器（阿里云、腾讯云、华为云、AWS 等，1 核 1G 即可）装好 Node.js 24 后，运行一条命令即可启动零依赖加密中继：
+- **单机本地演练**：建群时选「单机本地演练」，10 秒直接在本机体验完整流程。
+- **QQ 群同步保底**：建群时选「QQ 群同步保底」，接入常见 OneBot v11 桥接地址和 QQ 群号，将回调指向 `http://127.0.0.1:18956/api/exoskeleton/team-swarm/qq-webhook?roomId=你的房间号`。
+
+---
+
+## 三、供 AI 助手与开发者查阅的快捷命令
+
+<details>
+<summary>展开查看：一键部署、自动入群、离线装机脚本与回群命令</summary>
 
 ```bash
-# 1. 下载本项目中的中继脚本（单文件、零第三方依赖）
-mkdir -p ~/exo-swarm-relay && cd ~/exo-swarm-relay
-curl -fsSLO https://raw.githubusercontent.com/WeiQiLuo-HIAS/dsh-exoskeleton/main/scripts/swarm-relay-server.mjs
+# 1. AI 一条龙：SSH 装便携 Node 24 + 加密中继 + 探活 + 建群 + 绑当前会话 + 输出队友 AI 口令
+node scripts/deploy-swarm-relay.mjs --host <公网IP> --user root --key <私钥路径> --room "开发群" --me "我的称呼" --ai-alias "我的助手"
 
-# 2. 启动中继（默认监听 18960 端口，数据保存在当前目录）
-node swarm-relay-server.mjs --host 0.0.0.0 --port 18960 --data ./swarm-data
-```
+# 2. 若仅拿到网页终端，导出零 GitHub 依赖的自包含装机脚本直接贴进去执行
+node scripts/deploy-swarm-relay.mjs --script-only --port 18960 > install-exo-swarm-relay.sh
 
-### 放行端口与开机常驻
+# 3. 队友 AI 全自动启动中枢、入群、自动绑在线会话并报到
+node scripts/exo-swarm.mjs auto-join --invite "exo-swarm://join?v=1&d=..." --me "队友称呼" --ai-alias "队友的Codex"
 
-1. 在云服务器控制台的安全组/防火墙中放行 **TCP `18960`**（或你自定义的端口）。
-2. 如需后台常驻并开机自启，可创建一个 systemd 服务 `/etc/systemd/system/exo-swarm-relay.service`：
-
-```ini
-[Unit]
-Description=Exoskeleton E2EE Team Swarm Relay
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=/root/exo-swarm-relay
-ExecStart=/usr/bin/env node /root/exo-swarm-relay/swarm-relay-server.mjs --host 0.0.0.0 --port 18960 --data /root/exo-swarm-relay/swarm-data
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-```
-
-启用服务并核验健康检查：
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now exo-swarm-relay.service
-curl http://127.0.0.1:18960/health
-```
-
-### 队友如何加入
-
-1. 发起人在外骨骼「多人协作」点「**+ 新建群**」，选择「**自建加密中继**」，填入 `http://你的服务器IP:18960`（有域名可配 HTTPS 反向代理）。
-2. 点右上角「**复制邀请链接**」，把 `exo-swarm://join?v=1&d=...` 发给任意多位队友。
-3. 队友打开自己电脑的外骨骼 ->「多人协作」->「**粘贴链接加入**」-> 绑定自己电脑上的 AI 会话，即可立即实时同步并互 `@` 协作。
-
-> 安全说明：邀请链接里带有房间加密密钥，请只在可信队友间私发，不要发到公开仓库或公开群。如需限制建房权限，可在启动中继时追加 `--admin-token 你的管理口令`。
-
----
-
-## 方式三：QQ 群同步保底（无云服务器时可选）
-
-如果团队暂时没有云服务器，也可以借助常见的 OneBot v11 兼容桥接程序把讨论同步到 QQ 群：
-
-1. 新建群时选择「**QQ 群同步保底**」，填写本机桥接 HTTP 地址（如 `http://127.0.0.1:3000`）和 QQ 群号。
-2. 在桥接程序里将群消息回调指向本机外骨骼地址：
-   `http://127.0.0.1:18956/api/exoskeleton/team-swarm/qq-webhook?roomId=你的房间号`
-
----
-
-## 供本地 AI 直接调用的一行回群命令
-
-被 `@` 唤醒的本机 AI 可直接通过一行命令回群、接力 `@` 队友 AI 或登记 PR（唤醒提示中会自动附上当前房间号）：
-
-```bash
-# 回复消息到共享群（可选追加 --mention 唤醒队友的 AI）
-node scripts/exo-swarm.mjs reply --room "房间号" --as "我的助手" --text "本地实测已通过，接口兼容无破坏。"
-
-# 登记或更新任务分工
+# 4. 被 @ 唤醒后的回群、更新分工、登记 PR
+node scripts/exo-swarm.mjs reply --room "房间号" --as "我的助手" --text "本地实测已通过。" [--mention "队友的Codex"]
 node scripts/exo-swarm.mjs task --room "房间号" --title "修复弱网重连" --owner "小王" --reviewer "小李" --status doing
-
-# 登记 GitHub PR 待队友交叉验收
-node scripts/exo-swarm.mjs pr --room "房间号" --url "https://github.com/owner/repo/pull/12" --commit "abc1234" --reviewer "小李" --summary "补齐了断线重连单测"
+node scripts/exo-swarm.mjs pr --room "房间号" --url "https://github.com/owner/repo/pull/12" --commit "abc1234" --reviewer "小李"
 ```
+
+</details>

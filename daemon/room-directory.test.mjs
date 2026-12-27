@@ -309,7 +309,10 @@ sample("末页第十七个闲置会话只能由机主按原号单独邀请，重
   assert.equal((await f.me("join",args,rows[0].id)).ok,false);
   assert.equal(f.pushed.length,0);
   const sent=await f.run("join",args);
-  assert.ok(sent.ok);assert.equal(sent.message.targets[0].readConfirmed,true);
+  assert.ok(sent.ok);
+  assert.ok(sent.message.targets[0].deliveryId);
+  assert.equal(sent.message.targets[0].status,"已送达待读");
+  assert.equal(sent.message.targets[0].readConfirmed,false);
   assert.equal((await f.run("join",args)).replay,true);
   assert.equal(f.pushed.length,1);
   assert.equal(f.pushed[0].sessionId,last.id);

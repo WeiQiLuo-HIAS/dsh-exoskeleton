@@ -4,13 +4,30 @@
 
 ---
 
-## v0.8.0 多人协作与桌面自愈更新 (2026-12-27)
+## v0.8.0 全量架构升级与碳基零动手版 (2026-12-28)
+
+> 升级提示：本次围绕「除了付钱与解锁外，一切可一键代劳」与「零厂商锁定、零假状态」原则，完成 Codex 四级诚实控制架构、单端口统一云节点与开源可插拔传输/IM 桥、统一群模型与私密升级密码学隔离、以及中枢热路径毫秒级性能重构。重启本机核心或覆盖安装桌面端后即刻生效。
+
+- **Codex 四级诚实控制链与透明多路复用桥**：
+  - 新增零依赖透明 Stdio JSON-RPC 多路复用桥（`shells/codex/codex-mux-bridge.mjs` + Windows 原生启动器编译工具 `shells/codex/codex-mux-setup.mjs`），在同 `app-server` 下实现活跃轮实时 `turn/steer`、空闲轮 `thread/resume + turn/start`、独立单轮急停 `turn/interrupt` 与 Persistent 目标暂停 `thread/goal/set(paused)`，轮次切换遇竞态诚实回报 `turn_changed` 不盲目重投。
+  - 零配置离线态走官方 `codex queue --resume` 配合静默 `codex://threads/wake/<id>` 深链唤醒并诚实标注排队态，搭配 `PreToolUse` + `PostToolUse` 双钩子（`shells/codex/hooks/live-steer.mjs`）在长跑工具调用间隙实时注入未读群消息。
+- **单端口统一云节点 + 开源可插拔公网传输与外部 IM 桥协议**：
+  - 将个人手机 5G 中转与多人 E2EE 协作群合并为单一端口零依赖云节点（`scripts/unified-relay-server.mjs` + `daemon/unified-relay-client.mjs`），双车道控制/大文件分离防阻塞、`v2` 零知识密文信封、纵深隧道路径与方法白名单。
+  - 新增 5 款平等内置公网传输驱动（`unified-relay` / `ssh-reverse` / `frp` / `cloudflared` / `direct-lan-ipv6`）及零代码社区驱动插槽（`~/.exoskeleton/transports/*.json`）；新增 4 动词外部 IM 桥协议 `exo-im-bridge-v1`（`daemon/im-bridge-adapter.mjs`）与 OneBot QQ / 通用 Webhook 参考模板，内置持久化映射防回声循环、结构化 `@` 防误唤醒与明文边界诚实提示。
+- **统一群模型、私密升级密钥隔离与真实已读门禁**：
+  - 落地统一群投影（`daemon/unified-room-projection.mjs`）：私密单人多 AI 群一键升级多人共享时强制签发全新 E2EE 密钥与全新共享段，历史私聊零泄露；修复并发 `@` 触发丢单、500+ 历史消息翻页截断及未确认投递提前标已读等回归缺陷，默认折叠低频看板还给聊天区安静专注。
+- **中枢事件循环毫秒级提速与「碳基零动手」闭环**：
+  - 根治高频心跳重复写盘、标题缓存无差别落盘、`os.networkInterfaces()` 频繁同步枚举、`kernel.getState()` 重复扫盘与记忆库同步重建索引阻塞，实测活体中枢 `/health`、`/workspaces`、`/onboarding/detect`、`/sessions`、`/team-swarm` 响应全部降至个位数至几十毫秒级。
+  - 5G 远程中转支持 SSH 一键自动部署加密中转，多人协作建群支持 SSH 密码直连与离线自装脚本，桌面端补齐开机自启开关、原生文件选择框、已归档记忆一键恢复、本机 AI 自动发现与手机开发者测试包旧版本自动清理（保留最新 2 版）。
+
+---
 
 > 升级提示：本次新增「多人协作」跨电脑同群加密协作能力，并修复桌面端冷启动随机端口与远程中转未自启问题。重打或覆盖安装桌面端后重启核心即可生效。
 
 - **多人 + 多本机 AI 实时加密同群协作（`/swarm`）**：
   - 支持 3 人及以上通过 `exo-swarm://join?...` 邀请链接加入同一共享群，内置单机本地演练、自建零依赖加密中继（`scripts/swarm-relay-server.mjs`，服务端只见密文）与 QQ 群同步保底（OneBot v11）三条通道。
   - 人类自由讨论零 AI 触发、零额度消耗；点名 `@某个AI` 或 `@全员AI` 时，自动打包自该 AI 上次参与以来的全部漏掉讨论、当前分工与待验收 PR，直接插入队友电脑上的真实 Antigravity / Codex / DSH 会话，并附一行回群命令（`scripts/exo-swarm.mjs`），内置 AI 互 `@` 上限刹车与人类一键急停。
+  - 新增「碳基零动手」一键代劳链路：提供零 GitHub 外网依赖的自包含便携 Node 24 + 加密中继一键装机与 SSH 远程自动部署器（`scripts/deploy-swarm-relay.mjs` + 界面建群弹窗直连，端口被安全组拦住自动尝试默认 80 端口），以及一键复制「发给队友 AI 的入群口令」+ `exo-swarm.mjs auto-join` 全自动起中枢、入群、绑会话并报到。
   - 右侧自带轻量「当前分工」（同时推进超过 3 项柔和提醒，不硬卡死）与「GitHub PR 交叉验收」（提交号更新自动标记旧验收失效待复验）看板。
 - **修复桌面端随机端口与远程中转自启**：
   - 修复桌面端 [core-manager.mjs](apps/desktop/src/core-manager.mjs) 冷启动时默认传 `--port 0` 导致覆盖固定 `18956` 端口的问题，改为正式模式优先固定绑定 `18956`（仅碰撞时自动回退）。

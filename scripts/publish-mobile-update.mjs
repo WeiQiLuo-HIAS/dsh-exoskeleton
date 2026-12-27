@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { createMobileUpdate, hashApk, maxApkBytes, minVersionCode, packageName, readRelease, releaseDir } from "../daemon/mobile-update.mjs";
 const exec = promisify(execFile);
@@ -45,6 +46,36 @@ async function inspect(path, tools) {
   need((await fileInfo(path)).sha256 === info.sha256, "校验时文件发生变化。");
   return { packageName, versionCode: Number(pkg[2]), versionName: pkg[3], certificateSha256: certificates[0][1].toLowerCase(),
     signatureVerified: true, abis, ...info };
+}
+const APK_SHA_RE = /^[0-9a-f]{64}\.apk$/i;
+export async function pruneOldApks(dir, { currentSha256, previousSha256 = "", keepCount = 2 } = {}) {
+  const keep = new Set();
+  if (currentSha256) keep.add(`${currentSha256.toLowerCase()}.apk`);
+  if (previousSha256) keep.add(`${previousSha256.toLowerCase()}.apk`);
+  const entries = [];
+  for (const name of await readdir(dir)) {
+    if (!APK_SHA_RE.test(name)) continue;
+    const lower = name.toLowerCase();
+    try {
+      const st = await lstat(join(dir, name));
+      if (!st.isFile()) continue;
+      entries.push({ name, lower, mtimeMs: st.mtimeMs || 0 });
+    } catch { /* ignore disappearing file */ }
+  }
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  for (const e of entries) {
+    if (keep.size >= keepCount) break;
+    keep.add(e.lower);
+  }
+  const removed = [];
+  for (const e of entries) {
+    if (keep.has(e.lower)) continue;
+    try {
+      await unlink(join(dir, e.name));
+      removed.push(e.name);
+    } catch { /* best-effort cleanup */ }
+  }
+  return removed;
 }
 async function publish() {
   const { values: v } = parseArgs({ options: {
@@ -102,13 +133,24 @@ async function publish() {
     await rename(tmpMeta, join(dir, "current.json"));
     const result = await createMobileUpdate({ exoHome: home }).run({ action: "check" });
     need(result.ok && result.sha256 === fresh.sha256, "未通过发布后回读。");
+    await pruneOldApks(dir, {
+      currentSha256: fresh.sha256,
+      previousSha256: previous?.sha256 || "",
+      keepCount: 2,
+    });
     console.log(JSON.stringify(result));
   } finally {
     await guard.close();
     for (const f of [tmp, tmpMeta, lock]) await unlink(f).catch(() => {});
   }
 }
-publish().catch(err => {
-  console.error(err.cmd ? "Android 签名或安装包信息核验失败。" : err.message);
-  process.exitCode = 1;
-});
+const isDirectRun = Boolean(
+  process.argv[1]
+  && resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase(),
+);
+if (isDirectRun) {
+  publish().catch(err => {
+    console.error(err.cmd ? "Android 签名或安装包信息核验失败。" : err.message);
+    process.exitCode = 1;
+  });
+}

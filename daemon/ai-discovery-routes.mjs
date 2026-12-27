@@ -8,14 +8,14 @@ import { readJsonBody as readJsonBodyShared, sendJson as sendJsonDefault } from 
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicWriteText, buildLocalEndpointInfo, copyDirFiltered, detectAntigravityInstallation, detectDshInstallation, installDshPlugin, readJsonObjSafe, resolveAntigravityTargetDir, uninstallDshPlugin } from "./dsh-installer.mjs";
 
 const DEFAULT_PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_BODY_BYTES = 1024 * 1024;
 const SKIP_COPY_DIRS = new Set(["ui-src", "node_modules", ".shots"]);
-const ALLOWED_CONNECT_IDS = new Set(["antigravity", "dsh", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
+const ALLOWED_CONNECT_IDS = new Set(["antigravity", "dsh", "codex", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
 const LOOPBACK_CB_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
 const isShellDispatchable = (shell) => Boolean(shell && shell.connected !== false && (shell.callable === true || (typeof shell.callbackUrl === "string" && LOOPBACK_CB_RE.test(shell.callbackUrl.trim()))));
 const PROVIDER_PRESETS = {
@@ -36,6 +36,63 @@ const readJsonDefault = (req) => readJsonBodyShared(req, MAX_BODY_BYTES);
 function hasExoMcpEntry(filePath) {
   const servers = readJsonObjSafe(filePath)?.mcpServers;
   return Boolean(servers && typeof servers === "object" && !Array.isArray(servers) && Object.keys(servers).some((k) => k.toLowerCase().includes("exoskeleton")));
+}
+function findCmdInEnvPath(cmdName, envObj, platformName) {
+  const rawPath = String(envObj?.PATH || envObj?.Path || "");
+  if (!rawPath) return "";
+  const isWin = platformName === "win32";
+  const suffixes = isWin ? [".exe", ".cmd", ".ps1", ".bat", ""] : [""];
+  for (const dir of rawPath.split(delimiter).map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean)) {
+    for (const ext of suffixes) {
+      const cand = join(dir, `${cmdName}${ext}`);
+      try { if (existsSync(cand) && statSync(cand).isFile()) return cand; } catch {}
+    }
+  }
+  return "";
+}
+function parseCodexExoState(filePath) {
+  const state = { pluginEnabled: false, directMcpConfigured: false };
+  if (!filePath || !existsSync(filePath)) return state;
+  let text = "";
+  try { text = readFileSync(filePath, "utf8"); } catch { return state; }
+  let section = "";
+  let inExoMcp = false;
+  let exoMcpDisabled = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const secMatch = line.match(/^\[(.+)\]$/);
+    if (secMatch) {
+      if (inExoMcp && !exoMcpDisabled) state.directMcpConfigured = true;
+      section = secMatch[1].trim();
+      inExoMcp = /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(section);
+      exoMcpDisabled = false;
+      continue;
+    }
+    if (inExoMcp && /^enabled\s*=\s*false\s*$/i.test(line)) {
+      exoMcpDisabled = true;
+    }
+    if (/^plugins\.(?:"exoskeleton-codex(?:@[^"]+)?"|'exoskeleton-codex(?:@[^']+)?'|exoskeleton-codex)$/i.test(section) && /^enabled\s*=\s*true\s*$/i.test(line)) {
+      state.pluginEnabled = true;
+    }
+  }
+  if (inExoMcp && !exoMcpDisabled) state.directMcpConfigured = true;
+  return state;
+}
+function removeTomlSections(rawText, sectionMatcher) {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    const trimmed = line.replace(/#.*$/, "").trim();
+    const secMatch = trimmed.match(/^\[(.+)\]$/);
+    if (secMatch) {
+      skipping = sectionMatcher(secMatch[1].trim());
+      if (skipping) continue;
+    }
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 export function maskApiKey(rawKey) {
   const k = typeof rawKey === "string" ? rawKey.trim() : "";
@@ -95,6 +152,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
   const backupsIndexPath = join(exoHome, "desktop-ai-backups.json");
   const brainConfigPath = join(exoHome, "desktop-brain.json");
   const bridgeScriptPath = join(pkgRoot, "scripts", "mcp-bridge.mjs");
+  const codexEntryScriptPath = join(pkgRoot, "shells", "codex", "index.mjs");
   const agySourceDir = join(pkgRoot, "shells", "antigravity");
 
   const readBackupsIndex = () => readJsonObjSafe(backupsIndexPath) || {};
@@ -119,9 +177,18 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const cursorDir = join(homeDir, ".cursor"), claudeDir = join(appDataDir, "Claude");
     const claudeCodeJson = join(homeDir, ".claude.json"), claudeCodeDir = join(homeDir, ".claude");
     const geminiSettings = join(homeDir, ".gemini", "settings.json");
+    const codexHome = typeof env?.CODEX_HOME === "string" && env.CODEX_HOME.trim() ? resolve(env.CODEX_HOME.trim()) : join(homeDir, ".codex");
+    const codexConfigToml = join(codexHome, "config.toml");
+    const codexLocalAppDir = join(localAppDataDir, "OpenAI", "Codex");
+    const codexCliPath = findCmdInEnvPath("codex", env, platform);
     return [
       { id: "antigravity", name: "Antigravity", tier: "primary", mode: "plugin", configPath: agyInfo.targetDir, canAutoConnect: agyInfo.canAutoConnect, exists: () => agyInfo.detected, installed: () => agyInfo.installed },
       { id: "dsh", name: "DeepSeek Harness (DSH)", tier: "primary", mode: "plugin", dshDir: dshInfo.dshDir, configPath: dshInfo.configPath, canAutoConnect: dshInfo.canAutoConnect, exists: () => dshInfo.detected, installed: () => dshInfo.installed },
+      {
+        id: "codex", name: "Codex", tier: "primary", mode: "mcp", configPath: codexConfigToml, canAutoConnect: true,
+        exists: () => existsSync(codexLocalAppDir) || existsSync(codexHome) || Boolean(codexCliPath),
+        installed: () => { const st = parseCodexExoState(codexConfigToml); return st.pluginEnabled || st.directMcpConfigured; },
+      },
       { id: "cursor", name: "Cursor", tier: "community", mode: "mcp", configPath: join(cursorDir, "mcp.json"), canAutoConnect: true, exists: () => existsSync(cursorDir), installed: () => hasExoMcpEntry(join(cursorDir, "mcp.json")) },
       { id: "claude-desktop", name: "Claude Desktop", tier: "community", mode: "mcp", configPath: join(claudeDir, "claude_desktop_config.json"), canAutoConnect: true, exists: () => existsSync(claudeDir), installed: () => hasExoMcpEntry(join(claudeDir, "claude_desktop_config.json")) },
       { id: "claude-code", name: "Claude Code", tier: "community", mode: "mcp", configPath: claudeCodeJson, canAutoConnect: true, exists: () => existsSync(claudeCodeJson) || existsSync(claudeCodeDir), installed: () => hasExoMcpEntry(claudeCodeJson) || hasExoMcpEntry(join(claudeCodeDir, "settings.json")) },
@@ -168,6 +235,28 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       copyDirFiltered(agySourceDir, targetDir, SKIP_COPY_DIRS);
       return { ok: true, id, name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: targetDir, backupPath, message: `已将外骨骼插件装入 ${target.name}（原有配置已自动留存备份），重启或刷新插件后即可连上。` };
     }
+    if (id === "codex") {
+      const cfgPath = target.configPath;
+      const existedBefore = existsSync(cfgPath);
+      const rawOrig = existedBefore ? readFileSync(cfgPath, "utf8") : "";
+      const codexState = parseCodexExoState(cfgPath);
+      const backupPath = join(dirname(cfgPath), `${basename(cfgPath)}.exo-backup-${ts}.toml`);
+      atomicWriteText(backupPath, rawOrig);
+      saveBackupRecord(id, { id, configPath: cfgPath, backupPath, existedBefore });
+      if (!codexState.pluginEnabled) {
+        const entryScript = existsSync(codexEntryScriptPath) ? codexEntryScriptPath : bridgeScriptPath;
+        const cleaned = removeTomlSections(rawOrig, (sec) => /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(sec));
+        const block = `[mcp_servers.exo_codex]\ncommand = ${JSON.stringify(execPath)}\nargs = [${JSON.stringify(entryScript)}]\n`;
+        const nextText = cleaned ? `${cleaned}\n\n${block}` : block;
+        atomicWriteText(cfgPath, nextText);
+      }
+      return {
+        ok: true, id: "codex", name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: cfgPath, backupPath,
+        message: codexState.pluginEnabled
+          ? `检测到 ${target.name} 已启用外骨骼本地插件（原有配置已备份）。`
+          : (live ? `已连上 ${target.name}，原有配置已自动留存备份。` : `已写入 ${target.name} 配置并保留备份，重启或新开会话后即可生效。`),
+      };
+    }
     const cfgPath = target.configPath, existedBefore = existsSync(cfgPath);
     let existingObj = {}, rawOrig = "{}\n";
     if (existedBefore) {
@@ -198,6 +287,28 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       const rmTarget = rec?.configPath && existsSync(rec.configPath) ? rec.configPath : target.configPath;
       if (existsSync(rmTarget)) rmSync(rmTarget, { recursive: true, force: true });
       return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: Boolean(rec), message: `已安全断开 ${target.name}，未影响其他插件。` };
+    }
+    if (id === "codex") {
+      const cfgPath = target.configPath;
+      if (!existsSync(cfgPath)) return { ok: true, id: "codex", name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
+      const curRaw = readFileSync(cfgPath, "utf8");
+      const cleaned = removeTomlSections(curRaw, (sec) => /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(sec));
+      let restoredFromBackup = false;
+      if (rec?.existedBefore === false && !cleaned) {
+        rmSync(cfgPath, { force: true });
+        restoredFromBackup = true;
+      } else if (rec?.backupPath && existsSync(rec.backupPath)) {
+        const origRaw = readFileSync(rec.backupPath, "utf8");
+        if (cleaned === origRaw.replace(/\r\n/g, "\n").trim()) {
+          atomicWriteText(cfgPath, origRaw);
+          restoredFromBackup = true;
+        } else {
+          atomicWriteText(cfgPath, cleaned ? `${cleaned}\n` : "");
+        }
+      } else {
+        atomicWriteText(cfgPath, cleaned ? `${cleaned}\n` : "");
+      }
+      return { ok: true, id: "codex", name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
     }
     const cfgPath = target.configPath;
     if (!existsSync(cfgPath)) return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };

@@ -37,7 +37,7 @@ const WORKFLOW_LOOP_HELP = Object.freeze({
     stop_all: "立即中止所有运行中的循环工作流。",
   },
   examples: {
-    define: { action: "define", args: { definition: { id: "paper-polish", title: "论文去 AI 味循环", domain: "writing", targetFiles: ["draft.md"], maxRounds: 5, steps: [] } } },
+    define: { action: "define", args: { definition: { id: "paper-polish", title: "论文去 AI 味循环", domain: "writing", targetFiles: ["draft.md"], maxRounds: 5, steps: [{ id: "polish", title: "润色一遍" }] } } },
     start: { action: "start", args: { workflowId: "paper-polish", goal: "把第 2 章润色自然" } },
     run_round: { action: "run_round", args: { runId: "wf-...", skipBorrow: true, summary: "删去 6 处套话", metrics: { issueCount: 2 } } },
     status: { action: "status", args: { runId: "wf-..." } },

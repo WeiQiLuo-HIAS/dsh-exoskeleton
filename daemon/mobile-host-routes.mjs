@@ -374,6 +374,7 @@ export function isTestRuntimeEnv(env = process.env) {
 export function isLiveHostDiscoveryBlocked(opts = {}, env = process.env) {
   if (opts?.disableHostProcessDiscovery === true) return true;
   if (opts?.allowLiveHostDiscovery === true) return false;
+  if (opts?.isolated === true) return true;
   if (String(env?.EXOSKELETON_DISABLE_LIVE_HOST_DISCOVERY || "").trim() === "1") return true;
   return isTestRuntimeEnv(env);
 }
@@ -612,6 +613,14 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   const exoHome = typeof opts.exoHome === "string" && opts.exoHome.trim() ? opts.exoHome.trim() : "";
   const liveHostDiscoveryBlocked = isLiveHostDiscoveryBlocked(opts, process.env);
   const inTestRuntime = isTestRuntimeEnv(process.env);
+  const hostsCacheTtlMs = typeof opts.hostsCacheTtlMs === "number"
+    && Number.isFinite(opts.hostsCacheTtlMs)
+    && opts.hostsCacheTtlMs >= 0
+    ? opts.hostsCacheTtlMs
+    : (inTestRuntime ? 0 : 3000);
+  const remoteStatusTtlMs = hostsCacheTtlMs > 0 ? Math.max(hostsCacheTtlMs, 5000) : 0;
+  const mobileUpdateTtlMs = hostsCacheTtlMs > 0 ? Math.max(hostsCacheTtlMs, 5000) : 0;
+  const brainScanTtlMs = hostsCacheTtlMs;
   const explicitBrainDir = typeof opts.antigravityBrainDir === "string" && opts.antigravityBrainDir.trim()
     ? opts.antigravityBrainDir.trim()
     : "";
@@ -649,6 +658,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
 
   // Memory-only Antigravity LS credentials (never persisted to disk, logs, or runtime.json)
   let agyCreds = null;
+  const pairedHostsCache = new Map();
+  let remoteStatusCache = { at: 0, value: null };
+  let mobileUpdateCache = { at: 0, value: null, inFlight: null };
+  let brainScanCache = { at: 0, value: null };
   const agyActivities = [], approvalHistory = [], localResolvedApprovals = [];
   const titleCachePath = exoHome ? join(exoHome, "cache", "antigravity-titles.json") : "";
   const titleCacheMap = new Map();
@@ -711,6 +724,9 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     } catch { /* non-fatal cache read */ }
   }
 
+  let lastTitleCacheSig = "";
+  let agySessionsCache = { at: 0, value: null, inFlight: null };
+
   function persistTitleCacheToDisk() {
     if (!titleCachePath) return;
     try {
@@ -725,6 +741,8 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           workspaceDir: e.workspaceDir,
         }));
       const subagentIds = [...knownSubagentIds].slice(-MAX_KNOWN_SUBAGENT_IDS);
+      const stableSig = JSON.stringify({ entries: sorted, subagentIds });
+      if (stableSig === lastTitleCacheSig) return;
       let entries = sorted;
       let payload = JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(), entries, subagentIds });
       while (Buffer.byteLength(payload, "utf8") > MAX_TITLE_CACHE_BYTES && entries.length > 1) {
@@ -738,6 +756,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       try { renameSync(tmp, titleCachePath); } catch {
         try { writeFileSync(titleCachePath, `${payload}\n`, "utf8"); } finally { try { rmSync(tmp, { force: true }); } catch {} }
       }
+      lastTitleCacheSig = stableSig;
     } catch { /* non-fatal cache write */ }
   }
 
@@ -818,6 +837,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         const changed = !agyCreds || agyCreds.lsAddress !== target.address || agyCreds.csrfToken !== csrfToken;
         agyCreds = { lsAddress: target.address, csrfToken, updatedAt: new Date().toISOString() };
         credsUpdated = changed;
+        if (changed) {
+          pairedHostsCache.clear();
+          agySessionsCache = { at: 0, value: null, inFlight: null };
+        }
       }
     }
     loadTitleCacheFromDisk();
@@ -944,7 +967,20 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     return [...byId.values()];
   }
 
-  function buildCachedFallbackSessions() {
+  function getCachedBrainScan(forceRefresh = false) {
+    if (!effectiveBrainDir) return null;
+    const now = Date.now();
+    if (!forceRefresh && brainScanTtlMs > 0 && brainScanCache.value && now - brainScanCache.at < brainScanTtlMs) {
+      return brainScanCache.value;
+    }
+    const value = scanAntigravityBrainSessions(effectiveBrainDir, { knownSubagentIds });
+    if (brainScanTtlMs > 0) {
+      brainScanCache = { at: Date.now(), value };
+    }
+    return value;
+  }
+
+  function buildCachedFallbackSessions({ forceRefresh = false } = {}) {
     loadTitleCacheFromDisk();
     const byId = new Map();
     let hasBrainLive = false;
@@ -952,7 +988,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
 
     // 1. Live read-only projection from official local Antigravity brain transcripts (never writes transcript text to disk)
     if (effectiveBrainDir) {
-      const scan = scanAntigravityBrainSessions(effectiveBrainDir, { knownSubagentIds });
+      const scan = getCachedBrainScan(forceRefresh);
       for (const sid of scan.subagentIds) {
         rememberSubagentId(sid);
       }
@@ -1047,10 +1083,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     return { sessions: sortSessionsByActivity([...byId.values()]), hasBrainLive, hasCachedEntries };
   }
 
-  async function queryAntigravitySessions() {
+  async function queryAntigravitySessionsUncached({ forceRefresh = false } = {}) {
     loadTitleCacheFromDisk();
     if (liveHostDiscoveryBlocked || !agyCreds || isBlockedAgyChannel(agyCreds.lsAddress, agyCreds.csrfToken)) {
-      const fb = buildCachedFallbackSessions();
+      const fb = buildCachedFallbackSessions({ forceRefresh });
       return {
         hostId: "antigravity",
         hostName: "Antigravity",
@@ -1108,12 +1144,37 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         persistTitleCacheToDisk();
         return { hostId: "antigravity", hostName: "Antigravity", source: "conversation_service", hasLsCredentials: true, sessions: sortedSessions };
       }
-      const fb = buildCachedFallbackSessions();
+      const fb = buildCachedFallbackSessions({ forceRefresh });
       return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: true, warning: `Antigravity 返回 HTTP ${res.status}`, sessions: fb.sessions };
     } catch (err) {
-      const fb = buildCachedFallbackSessions();
+      const fb = buildCachedFallbackSessions({ forceRefresh });
       return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: true, warning: err instanceof Error ? err.message : String(err), sessions: fb.sessions };
     }
+  }
+
+  async function queryAntigravitySessions({ forceRefresh = false } = {}) {
+    const now = Date.now();
+    if (!forceRefresh) {
+      if (agySessionsCache.inFlight) return agySessionsCache.inFlight;
+      if (hostsCacheTtlMs > 0 && agySessionsCache.value && now - agySessionsCache.at < hostsCacheTtlMs) {
+        return agySessionsCache.value;
+      }
+    }
+    const p = queryAntigravitySessionsUncached({ forceRefresh }).then((value) => {
+      if (hostsCacheTtlMs > 0) {
+        agySessionsCache = { at: Date.now(), value, inFlight: null };
+      } else if (agySessionsCache.inFlight === p) {
+        agySessionsCache = { at: 0, value: null, inFlight: null };
+      }
+      return value;
+    }, (err) => {
+      if (agySessionsCache.inFlight === p) {
+        agySessionsCache = { at: agySessionsCache.at, value: agySessionsCache.value, inFlight: null };
+      }
+      throw err;
+    });
+    agySessionsCache = { at: agySessionsCache.at, value: agySessionsCache.value, inFlight: p };
+    return p;
   }
 
   const reg = (path, method, fn) => webServer.register({
@@ -1127,9 +1188,32 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     },
   });
 
-  const pairedHosts = async (req, snap) => {
+  function isRefreshRequested(req) {
+    if (!req || typeof req.url !== "string" || !req.url.includes("refresh")) return false;
+    try {
+      const raw = new URL(req.url, "http://127.0.0.1").searchParams.get("refresh");
+      const v = String(raw || "").trim().toLowerCase();
+      return v === "1" || v === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  function getCachedRemoteStatus(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && remoteStatusTtlMs > 0 && remoteStatusCache.value && now - remoteStatusCache.at < remoteStatusTtlMs) {
+      return remoteStatusCache.value;
+    }
+    const value = getRemoteStatus() || {};
+    if (remoteStatusTtlMs > 0) {
+      remoteStatusCache = { at: Date.now(), value };
+    }
+    return value;
+  }
+
+  const pairedHostsUncached = async (isPaired, snap) => {
     const hosts = buildHostsList(snap);
-    if (!pairedPhone(req)) return hosts;
+    if (!isPaired) return hosts;
     const [listed, receiver] = await Promise.all([
       opts.codexMobile ? listMobileCodex(opts.codexMobile) : null, mobileReceiver(opts.projectReceiver),
     ]);
@@ -1143,8 +1227,77 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     const { sessions, ...host } = codexHost(listed.sessions);
     return [host, ...hosts.filter(h => h.hostId !== "codex")];
   };
+
+  const pairedHosts = async (req, snap, { forceRefresh = isRefreshRequested(req) } = {}) => {
+    const isPaired = Boolean(pairedPhone(req));
+    const key = isPaired ? "paired" : "local";
+    const now = Date.now();
+    const cur = pairedHostsCache.get(key);
+    if (!forceRefresh) {
+      if (cur?.inFlight) return cur.inFlight;
+      if (hostsCacheTtlMs > 0 && cur?.value && now - cur.at < hostsCacheTtlMs) return cur.value;
+    }
+    const p = Promise.resolve().then(() => pairedHostsUncached(isPaired, snap)).then((value) => {
+      if (hostsCacheTtlMs > 0) {
+        pairedHostsCache.set(key, { at: Date.now(), value, inFlight: null });
+      } else {
+        const latest = pairedHostsCache.get(key);
+        if (latest?.inFlight === p) pairedHostsCache.delete(key);
+      }
+      return value;
+    }, (err) => {
+      const latest = pairedHostsCache.get(key);
+      if (latest?.inFlight === p) pairedHostsCache.delete(key);
+      throw err;
+    });
+    pairedHostsCache.set(key, { at: cur?.at || 0, value: cur?.value || null, inFlight: p });
+    return p;
+  };
+
+  const cachedMobileUpdateSummary = async (forceRefresh = false) => {
+    if (typeof opts.mobileUpdate !== "function") return null;
+    const now = Date.now();
+    if (!forceRefresh) {
+      if (mobileUpdateCache.inFlight) return mobileUpdateCache.inFlight;
+      if (mobileUpdateTtlMs > 0 && mobileUpdateCache.at > 0 && now - mobileUpdateCache.at < mobileUpdateTtlMs) {
+        return mobileUpdateCache.value;
+      }
+    }
+    const p = Promise.resolve().then(async () => {
+      try {
+        const checkRes = await opts.mobileUpdate({ action: "check" });
+        if (checkRes?.ok === true && checkRes.packageName === "io.github.shellmind" && Number.isSafeInteger(checkRes.versionCode)) {
+          return {
+            available: true,
+            packageName: checkRes.packageName,
+            versionCode: checkRes.versionCode,
+            versionName: checkRes.versionName,
+            size: checkRes.size,
+            sha256: checkRes.sha256,
+          };
+        }
+      } catch {}
+      return null;
+    }).then((value) => {
+      if (mobileUpdateTtlMs > 0) {
+        mobileUpdateCache = { at: Date.now(), value, inFlight: null };
+      } else if (mobileUpdateCache.inFlight === p) {
+        mobileUpdateCache = { at: 0, value: null, inFlight: null };
+      }
+      return value;
+    }, () => {
+      if (mobileUpdateCache.inFlight === p) {
+        mobileUpdateCache = { at: 0, value: null, inFlight: null };
+      }
+      return null;
+    });
+    mobileUpdateCache.inFlight = p;
+    return p;
+  };
+
   const disposers = [
     reg("/api/exoskeleton/mobile/status", "GET", async (req, res) => {
+      const forceRefresh = isRefreshRequested(req);
       let questions = [];
       let primary;
       if (statusSnapshots) {
@@ -1161,34 +1314,23 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         primary = primarySnapshot();
         questions = extractQuestions(primary, "", exoHome);
       }
-      const remote = getRemoteStatus() || {};
-      let mobileUpdateSummary = null;
-      if (pairedPhone(req) && typeof opts.mobileUpdate === "function") {
-        try {
-          const checkRes = await opts.mobileUpdate({ action: "check" });
-          if (checkRes?.ok === true && checkRes.packageName === "io.github.shellmind" && Number.isSafeInteger(checkRes.versionCode)) {
-            mobileUpdateSummary = {
-              available: true,
-              packageName: checkRes.packageName,
-              versionCode: checkRes.versionCode,
-              versionName: checkRes.versionName,
-              size: checkRes.size,
-              sha256: checkRes.sha256,
-            };
-          }
-        } catch {}
-      }
+      const remote = getCachedRemoteStatus(forceRefresh);
+      const mobileUpdateSummary = pairedPhone(req) ? await cachedMobileUpdateSummary(forceRefresh) : null;
       sendJson(res, 200, {
         ok: true, hostId: remote.hostId || "pc-local", hostName: remote.hostName || "Exoskeleton-PC",
         version, uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 100) / 10),
-        hosts: await pairedHosts(req, primary), taskGlass: getTaskGlass() || null, questions,
+        hosts: await pairedHosts(req, primary, { forceRefresh }), taskGlass: getTaskGlass() || null, questions,
         recentlyResolvedApprovals: listRecentlyResolved(),
         ...(mobileUpdateSummary ? { mobileUpdate: mobileUpdateSummary } : {}),
         remote: { lanUrls: remote.lanUrls || [], usbUrl: remote.usbUrl || "", remoteUrls: remote.remoteUrls || [], e2eeEnabled: true, keyId: remote.e2ee?.keyId || "", cloudflareRunning: Boolean(remote.cloudflare?.running) },
       });
     }),
-    reg("/api/exoskeleton/mobile/hosts", "GET", async (req, res) => sendJson(res, 200, { ok: true, hosts: await pairedHosts(req) })),
+    reg("/api/exoskeleton/mobile/hosts", "GET", async (req, res) => {
+      const forceRefresh = isRefreshRequested(req);
+      sendJson(res, 200, { ok: true, hosts: await pairedHosts(req, undefined, { forceRefresh }) });
+    }),
     reg("/api/exoskeleton/mobile/sessions", "GET", async (req, res) => {
+      const forceRefresh = isRefreshRequested(req);
       const filterHost = cleanStr(new URL(req.url || "/", "http://127.0.0.1").searchParams.get("hostId") || "", 80);
       const groups = [];
       const paired = pairedCodex(req);
@@ -1204,7 +1346,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         else if (filterHost === "codex") { sendJson(res, listed.status, listed); return; }
       }
       if (!filterHost || filterHost === "antigravity") {
-        const [legacy, receiver] = await Promise.all([displayAntigravitySessions(), pairedPhone(req) ? mobileReceiver(opts.projectReceiver) : null]);
+        const [legacy, receiver] = await Promise.all([
+          forceRefresh ? queryAntigravitySessions({ forceRefresh: true }) : displayAntigravitySessions(),
+          pairedPhone(req) ? mobileReceiver(opts.projectReceiver) : null,
+        ]);
         groups.push(receiverHost(legacy, receiver, !!legacy.hasLsCredentials));
       }
       for (const h of hosts) {

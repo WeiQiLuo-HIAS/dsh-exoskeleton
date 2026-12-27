@@ -215,15 +215,30 @@ function shouldReportTokenSample(exoHome, convId, fingerprint) {
   return true;
 }
 
-function postTelemetry(runtime, body, timeoutMs = TELEMETRY_TIMEOUT_MS) {
+function shouldEmitResourceNotice(exoHome, notice, nowMs = Date.now()) {
+  if (!notice || typeof notice !== "string" || !notice.trim()) return false;
+  try {
+    const cacheDir = join(exoHome, "cache");
+    const file = join(cacheDir, "resource-notice-throttle.json");
+    if (existsSync(file)) {
+      const prev = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof prev?.at === "number" && nowMs - prev.at < 60_000) return false;
+    }
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(file, JSON.stringify({ at: nowMs }), "utf8");
+  } catch { /* non-fatal */ }
+  return true;
+}
+
+function postTelemetry(runtime, body, timeoutMs = TELEMETRY_TIMEOUT_MS, parseBody = false) {
   return new Promise((resolveDone) => {
     const data = JSON.stringify(body);
     let settled = false;
-    const finish = (ok) => {
+    const finish = (val) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveDone(ok);
+      resolveDone(val);
     };
     const req = http.request(
       {
@@ -239,16 +254,31 @@ function postTelemetry(runtime, body, timeoutMs = TELEMETRY_TIMEOUT_MS) {
         agent: false,
       },
       (res) => {
-        res.resume();
-        finish((res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300);
+        const ok = (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300;
+        if (!parseBody) {
+          res.resume();
+          finish(ok);
+          return;
+        }
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { if (raw.length < 16384) raw += c; });
+        res.on("end", () => {
+          let resourceNotice = "";
+          try {
+            const parsed = raw.trim() ? JSON.parse(raw) : null;
+            if (typeof parsed?.resourceNotice === "string") resourceNotice = parsed.resourceNotice.trim();
+          } catch { /* ignore */ }
+          finish({ ok, resourceNotice });
+        });
       },
     );
     const timer = setTimeout(() => {
       req.destroy();
-      finish(false);
+      finish(parseBody ? { ok: false, resourceNotice: "" } : false);
     }, timeoutMs);
     timer.unref?.();
-    req.on("error", () => finish(false));
+    req.on("error", () => finish(parseBody ? { ok: false, resourceNotice: "" } : false));
     req.end(data);
   });
 }
@@ -1888,14 +1918,21 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
     let relayBlock = "";
     let teamText = "";
     let fallbackProjectNotice = "";
+    let resourceNotice = "";
     if (runtimeAlive) {
-      const [, pullResult] = await Promise.all([
-        postTelemetry(runtime, body).catch(() => false),
+      const [telResult, pullResult] = await Promise.all([
+        postTelemetry(runtime, body, TELEMETRY_TIMEOUT_MS, true).catch(() => ({ ok: false, resourceNotice: "" })),
         pullPlainRelayMessages(runtime, {
           conversationId: trustedConvId,
           cwd: telemetryCwd,
         }).catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false })),
       ]);
+      const rawNotice = typeof telResult === "object" && typeof telResult?.resourceNotice === "string"
+        ? telResult.resourceNotice.trim()
+        : "";
+      if (rawNotice && shouldEmitResourceNotice(exoHome, rawNotice)) {
+        resourceNotice = rawNotice;
+      }
       const { plainMessages, leakedProjectMessages, mixedUnconsumed } = pullResult;
       const plainPulledIds = new Set(plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")).filter(Boolean));
       relayBlock = formatInjectedRelayBlock(plainMessages, { unconsumed: mixedUnconsumed });
@@ -1911,7 +1948,7 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       payload,
       validTranscriptPath: history.validTranscriptPath,
     });
-    const combined = [relayBlock, teamText, fallbackProjectNotice, guardrailNotice].filter(Boolean).join("\n\n");
+    const combined = [relayBlock, teamText, fallbackProjectNotice, guardrailNotice, resourceNotice].filter(Boolean).join("\n\n");
     if (combined) {
       return {
         injectSteps: [

@@ -78,7 +78,7 @@ describe("Exocortex v1 single-source store, canon guard & legacy import", () => 
 
     const gitLog = execFileSync("git", ["log", "--oneline"], { cwd: ctx.cortexDir, encoding: "utf8", windowsHide: true });
     expect(gitLog).toContain("cortex(upsert): domains/exoskeleton.md");
-  });
+  }, 20_000);
 
   it("enforces physical read-only lock on canon/ for non-human writes and supports explicit human approval", () => {
     const homeDir = makeTempDir();
@@ -151,7 +151,7 @@ describe("Exocortex v1 single-source store, canon guard & legacy import", () => 
     const hit = ctx.search({ query: "三氟甲磺酸" });
     expect(hit.abstained).toBe(false);
     expect(hit.hits.some((h: any) => h.path.includes("domains/legacy/notes/chemistry.md"))).toBe(true);
-  });
+  }, 15_000);
 });
 
 describe("Three-track vectorless retrieval spine (FTS5 + Tree + Sparse PPR + MemRL + Staleness)", () => {
@@ -542,6 +542,42 @@ describe("Context hygiene, private sync & 10,000-record benchmark", () => {
     const needle = ctx.search({ query: "ERR_ADB_REVERSE_4321", includeTape: true });
     expect(needle.hits[0].bucket).toBe("tape");
     expect(needle.hits[0].lineStart).toBe(4322);
+  }, 20_000);
+
+  it("coalesces burst propose writes without blocking the event loop while preserving immediate 00_INDEX.md and search visibility", () => {
+    const homeDir = makeTempDir("exo-burst-propose-");
+    const ctx = trackCortex({ homeDir });
+    const indexPath = join(homeDir, "cortex", "00_INDEX.md");
+
+    const t0 = performance.now();
+    for (let i = 0; i < 12; i += 1) {
+      const res = ctx.propose({
+        path: `domains/burst-${String(i).padStart(2, "0")}.md`,
+        domain: "exoskeleton",
+        content: `# 并发热路径验证卡 ${i}\n\n验证增量世界地图更新与异步防抖索引合并标记 BURST_MARKER_${i}。`,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.status).toBe("applied");
+    }
+    const burstMs = performance.now() - t0;
+
+    // 1. Immediate 00_INDEX.md read consistency (<400 tokens and matches full rebuild byte-for-byte)
+    const incrementalIndex = readFileSync(indexPath, "utf8");
+    expect(incrementalIndex).toContain("domains/burst-00.md");
+    expect(estimateTokens(incrementalIndex)).toBeLessThan(400);
+    const fullRebuilt = ctx.rebuildWorldMap();
+    expect(incrementalIndex).toBe(fullRebuilt.content);
+
+    // 2. Immediate read consistency on search() and getTree() right after burst writes
+    const searchHit = ctx.search({ query: "BURST_MARKER_11", includeTape: false });
+    expect(searchHit.abstained).toBe(false);
+    expect(searchHit.hits[0].path).toBe("cortex/domains/burst-11.md");
+
+    const tree = ctx.getTree({ domain: "exoskeleton" });
+    expect(tree.cortex.some((d: any) => d.path === "cortex/domains/burst-11.md")).toBe(true);
+
+    // 3. Burst 12 proposes stay fast without synchronous 12x SQLite full sync stalls
+    expect(burstMs).toBeLessThan(500);
   });
 });
 

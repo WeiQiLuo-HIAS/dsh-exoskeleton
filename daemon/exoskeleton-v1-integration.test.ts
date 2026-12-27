@@ -283,6 +283,14 @@ describe("Exoskeleton v1.0 closed-loop integration: :8952 cortex gateway, bg_scr
       homeDir: exoHome,
       workspaceDir: wsDir,
       runtimeFilePath,
+      systemMetricsFn: () => ({
+        cpuCount: 12,
+        physicalCoresEst: 6,
+        totalMemBytes: 32 * 1024 ** 3,
+        freeMemBytes: 16 * 1024 ** 3,
+        cpuBusyPct: 18,
+        sysPct: 4,
+      }),
     });
     liveDaemons.push(daemon);
 

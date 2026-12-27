@@ -67,7 +67,9 @@ export function createShellRegistry(ctx) {
     };
   }
 
-  function syncRuntimeFiles(precomputedSnap = null) {
+  let lastRuntimeSig = "";
+
+  function syncRuntimeFiles(precomputedSnap = null, { force = false } = {}) {
     const origin = getOrigin();
     const apiBase = getApiBase();
     if (!origin || !apiBase || isClosed()) return;
@@ -75,6 +77,35 @@ export function createShellRegistry(ctx) {
     const pool = getPool();
     const workspaces = pool?.listWorkspaces?.() ?? [initialWorkspaceDir];
     const activeWorkspaceDir = pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir;
+    const stableShells = {};
+    for (const [k, s] of Object.entries(snap.shells || {})) {
+      if (!s || typeof s !== "object") continue;
+      stableShells[k] = {
+        hostId: s.hostId,
+        hostName: s.hostName,
+        connected: s.connected,
+        pid: s.pid,
+        capabilities: s.capabilities,
+        provides: s.provides,
+        callable: s.callable,
+        ...(s.callbackUrl ? { callbackUrl: s.callbackUrl } : {}),
+      };
+    }
+    const runtimeSig = JSON.stringify({
+      pid: process.pid,
+      host: getHost(),
+      port: getPort(),
+      origin,
+      apiBase,
+      uiUrl: getUiUrl(),
+      startedAt,
+      uiBuildId,
+      workspaces,
+      activeWorkspaceDir,
+      shells: stableShells,
+    });
+    if (!force && runtimeSig === lastRuntimeSig) return;
+    lastRuntimeSig = runtimeSig;
     const runtimePayload = {
       version: 1,
       pid: process.pid,

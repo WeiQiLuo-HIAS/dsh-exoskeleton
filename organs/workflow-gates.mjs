@@ -16,7 +16,7 @@ export function createWorkflowGates({ nowFn, openHumanGate, resolveHumanGate, co
     const mLine = formatMetricsLine(latest?.metrics, latest?.deltaFromPrev);
     const question = cleanStr(args.question, 500) || `【${run.title} · 第 ${run.currentRound}/${run.maxRounds} 轮】${summary}${mLine ? `｜指标：${mLine}` : ""}`;
     const fingerprint = computeArtifactFingerprint(run);
-    const artifactVersion = cleanStr(args.artifactVersion, 80) || fingerprint;
+    const artifactVersion = cleanStr(args.artifactVersion, 80) || (fingerprint.startsWith("wf-") ? fingerprint : `wf-${fingerprint}`);
     let questionId = `WFG-${nowFn().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, queuedInKernel = false;
     if (openHumanGate) {
       try {
@@ -109,25 +109,37 @@ export function createWorkflowGates({ nowFn, openHumanGate, resolveHumanGate, co
       };
     }
     const prevGateQid = run.pendingGate?.questionId || reqQid || existingRec?.questionId || "";
-    let rollbackResult = null;
+    const rawTarget = args.rollbackToRound ?? args.toRound;
     if (decision === "rollback") {
-      rollbackResult = applyRollback(run, args.rollbackToRound ?? args.toRound, feedback || "人类验收门禁要求回退", actor, nowIso);
-      if (!rollbackResult.ok) return rollbackResult;
-    } else { run.status = decision === "approve_finish" ? "completed" : "running"; if (decision === "approve_finish") run.completedAt = nowIso; run.pendingGate = null; }
+      const toRound = rawTarget === "best"
+        ? (pickBestRound(run) ?? 0)
+        : (rawTarget !== undefined && Number.isInteger(Number(rawTarget)) ? Number(rawTarget) : Math.max(0, run.currentRound - 1));
+      const hasSnap = (run.snapshots || []).some((s) => s.tag === `round-${toRound}`);
+      if (!hasSnap) return { ok: false, reason: "snapshot_not_found", error: `未找到第 ${toRound} 轮的文件快照` };
+    }
     if (prevGateQid && resolveHumanGate && args.skipKernelResolve !== true) {
       try {
+        const gateCurrentVersion = run.pendingGate?.artifactVersion
+          || (currentVersion ? (currentVersion.startsWith("wf-") ? currentVersion : `wf-${currentVersion}`) : undefined);
         const resolved = await resolveHumanGate({
           workspaceDir: run.workspaceDir,
           questionId: prevGateQid,
           answer: feedback || decision,
           actor,
           override: args.override === true,
+          ...(gateCurrentVersion ? { currentArtifactVersion: gateCurrentVersion } : {}),
+          ...(args.confirmVersionChange === true ? { confirmVersionChange: true } : {}),
         });
         if (resolved?.conflict || resolved?.versionChanged || resolved?.resolved === false || resolved?.error) {
           return { ok: false, conflict: true, reason: resolved.reason || "gate_conflict", error: resolved.error || "待决队列未确认这次答复，请重新核对。" };
         }
       } catch (err) { return { ok: false, reason: "gate_not_resolved", error: String(err.message || err) }; }
     }
+    let rollbackResult = null;
+    if (decision === "rollback") {
+      rollbackResult = applyRollback(run, rawTarget, feedback || "人类验收门禁要求回退", actor, nowIso);
+      if (!rollbackResult.ok) return rollbackResult;
+    } else { run.status = decision === "approve_finish" ? "completed" : "running"; if (decision === "approve_finish") run.completedAt = nowIso; run.pendingGate = null; }
     const latest = (run.rounds || []).at(-1);
     if (latest) latest.humanFeedback = { decision, feedback, actor, artifactVersion: currentVersion || expectedVersion, at: nowIso };
     history.push({

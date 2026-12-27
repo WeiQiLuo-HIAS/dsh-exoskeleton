@@ -11,13 +11,16 @@
  *    POST `/api/exoskeleton/handoff/emit-ready`, GET `/api/exoskeleton/handoff/ready`,
  *    and POST `/api/exoskeleton/handoff/ack-ready`
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { atomicWriteJson, readJsonSafe as readJsonSafeRaw } from "../core/shared-fs.mjs";
 import { readJsonBody as readJsonBodyShared, sendJson as sendJsonDefault } from "../core/shared-http.mjs";
 import { isReviewComparePending } from "./review-dispatch.mjs";
 import { isNoiseProjectLabel, resolveHumanProjectName } from "./workspace-display.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_MAX_DIFF_LINES = 80;
 const HARD_MAX_DIFF_LINES = 180;
@@ -519,6 +522,17 @@ export function isResolutionEvent(rawEvent) {
   return { resolved: false, ids: [], kind: "" };
 }
 
+async function defaultGitRunnerAsync(args, cwd) {
+  const { stdout } = await execFileAsync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 4000,
+    maxBuffer: 2 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return typeof stdout === "string" ? stdout : String(stdout ?? "");
+}
+
 function defaultGitRunner(args, cwd) {
   return execFileSync("git", args, {
     cwd,
@@ -528,6 +542,15 @@ function defaultGitRunner(args, cwd) {
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+}
+
+async function runGitSafeAsync(gitRunner, args, cwd) {
+  try {
+    const out = await gitRunner(args, cwd);
+    return { ok: true, stdout: typeof out === "string" ? out : String(out ?? "") };
+  } catch {
+    return { ok: false, stdout: "" };
+  }
 }
 
 function runGitSafe(gitRunner, args, cwd) {
@@ -592,6 +615,99 @@ function trimDiffToBudget(rawDiff, maxLines, maxChars) {
   };
 }
 
+function finalizeGitContext({ branchRes, headRes, logRes, statusRes, diffSource, diffStat, rawDiff, maxDiffLines }) {
+  const recentCommits = logRes.ok
+    ? logRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3)
+    : [];
+  const allChanged = statusRes.ok ? parsePorcelainStatus(statusRes.stdout) : [];
+  const shownChanged = allChanged.slice(0, MAX_CHANGED_FILES_DISPLAY);
+  const truncatedFilesCount = Math.max(0, allChanged.length - shownChanged.length);
+
+  let finalDiffStat = diffStat;
+  // Keep diffStat readable (cap to 28 lines)
+  const statLines = finalDiffStat ? finalDiffStat.split(/\r?\n/) : [];
+  if (statLines.length > 28) {
+    finalDiffStat = [...statLines.slice(0, 26), `…（共 ${statLines.length} 行统计，已精简）`, statLines[statLines.length - 1]].join("\n");
+  }
+
+  const trimmed = trimDiffToBudget(rawDiff, maxDiffLines, DEFAULT_MAX_DIFF_CHARS);
+
+  return {
+    isGitRepo: true,
+    branch: branchRes.ok ? branchRes.stdout.trim() : "",
+    headShort: headRes.ok ? headRes.stdout.trim() : "",
+    recentCommits,
+    changedFiles: shownChanged,
+    changedFilesCount: allChanged.length,
+    truncatedFilesCount,
+    diffSource,
+    diffStat: finalDiffStat,
+    diffSnippet: trimmed.snippet,
+    diffTruncated: trimmed.truncated,
+  };
+}
+
+async function collectGitContextAsync(workspaceDir, gitRunner, maxDiffLines) {
+  const empty = {
+    isGitRepo: false,
+    branch: "",
+    headShort: "",
+    recentCommits: [],
+    changedFiles: [],
+    changedFilesCount: 0,
+    truncatedFilesCount: 0,
+    diffSource: "none",
+    diffStat: "",
+    diffSnippet: "",
+    diffTruncated: false,
+  };
+  if (!workspaceDir || !existsSync(workspaceDir)) return empty;
+
+  const inside = await runGitSafeAsync(gitRunner, ["rev-parse", "--is-inside-work-tree"], workspaceDir);
+  if (!inside.ok || inside.stdout.trim() !== "true") return empty;
+
+  const [branchRes, headRes, logRes, statusRes] = await Promise.all([
+    runGitSafeAsync(gitRunner, ["rev-parse", "--abbrev-ref", "HEAD"], workspaceDir),
+    runGitSafeAsync(gitRunner, ["rev-parse", "--short", "HEAD"], workspaceDir),
+    runGitSafeAsync(gitRunner, ["log", "-n", "3", "--oneline"], workspaceDir),
+    runGitSafeAsync(gitRunner, ["status", "--porcelain=v1", "-uall"], workspaceDir),
+  ]);
+
+  const recentCommits = logRes.ok
+    ? logRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3)
+    : [];
+  const allChanged = statusRes.ok ? parsePorcelainStatus(statusRes.stdout) : [];
+
+  let diffSource = "none";
+  let diffStat = "";
+  let rawDiff = "";
+
+  if (allChanged.length > 0) {
+    diffSource = "working_tree";
+    const [unstagedStat, stagedStat, unstagedDiff, stagedDiff] = await Promise.all([
+      runGitSafeAsync(gitRunner, ["diff", "--stat=96"], workspaceDir),
+      runGitSafeAsync(gitRunner, ["diff", "--cached", "--stat=96"], workspaceDir),
+      runGitSafeAsync(gitRunner, ["diff", "-U2", "--no-color"], workspaceDir),
+      runGitSafeAsync(gitRunner, ["diff", "--cached", "-U2", "--no-color"], workspaceDir),
+    ]);
+    const statParts = [];
+    if (stagedStat.ok && stagedStat.stdout.trim()) statParts.push(`[已暂存]\n${stagedStat.stdout.trim()}`);
+    if (unstagedStat.ok && unstagedStat.stdout.trim()) statParts.push(`[未暂存]\n${unstagedStat.stdout.trim()}`);
+    diffStat = statParts.join("\n").trim();
+    rawDiff = [stagedDiff.ok ? stagedDiff.stdout : "", unstagedDiff.ok ? unstagedDiff.stdout : ""].filter(Boolean).join("\n");
+  } else if (recentCommits.length > 0) {
+    diffSource = "last_commit";
+    const [lastStat, lastDiff] = await Promise.all([
+      runGitSafeAsync(gitRunner, ["show", "--stat=96", "--format="], workspaceDir),
+      runGitSafeAsync(gitRunner, ["show", "-U2", "--no-color", "--format="], workspaceDir),
+    ]);
+    diffStat = lastStat.ok ? lastStat.stdout.trim() : "";
+    rawDiff = lastDiff.ok ? lastDiff.stdout : "";
+  }
+
+  return finalizeGitContext({ branchRes, headRes, logRes, statusRes, diffSource, diffStat, rawDiff, maxDiffLines });
+}
+
 function collectGitContext(workspaceDir, gitRunner, maxDiffLines) {
   const empty = {
     isGitRepo: false,
@@ -620,8 +736,6 @@ function collectGitContext(workspaceDir, gitRunner, maxDiffLines) {
     ? logRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3)
     : [];
   const allChanged = statusRes.ok ? parsePorcelainStatus(statusRes.stdout) : [];
-  const shownChanged = allChanged.slice(0, MAX_CHANGED_FILES_DISPLAY);
-  const truncatedFilesCount = Math.max(0, allChanged.length - shownChanged.length);
 
   let diffSource = "none";
   let diffStat = "";
@@ -647,27 +761,7 @@ function collectGitContext(workspaceDir, gitRunner, maxDiffLines) {
     rawDiff = lastDiff.ok ? lastDiff.stdout : "";
   }
 
-  // Keep diffStat readable (cap to 28 lines)
-  const statLines = diffStat ? diffStat.split(/\r?\n/) : [];
-  if (statLines.length > 28) {
-    diffStat = [...statLines.slice(0, 26), `…（共 ${statLines.length} 行统计，已精简）`, statLines[statLines.length - 1]].join("\n");
-  }
-
-  const trimmed = trimDiffToBudget(rawDiff, maxDiffLines, DEFAULT_MAX_DIFF_CHARS);
-
-  return {
-    isGitRepo: true,
-    branch: branchRes.ok ? branchRes.stdout.trim() : "",
-    headShort: headRes.ok ? headRes.stdout.trim() : "",
-    recentCommits,
-    changedFiles: shownChanged,
-    changedFilesCount: allChanged.length,
-    truncatedFilesCount,
-    diffSource,
-    diffStat,
-    diffSnippet: trimmed.snippet,
-    diffTruncated: trimmed.truncated,
-  };
+  return finalizeGitContext({ branchRes, headRes, logRes, statusRes, diffSource, diffStat, rawDiff, maxDiffLines });
 }
 
 function collectBlueprintSummary(workspaceDir, stateSnapshot) {
@@ -776,10 +870,7 @@ function collectPendingBlockers(stateSnapshot) {
   return out.slice(0, 8);
 }
 
-/**
- * Build a structured + paste-ready external-AI handoff pack for a workspace.
- */
-export function buildHandoffPack(opts = {}) {
+function resolveHandoffPackInputs(opts = {}) {
   const workspaceDir = typeof opts.workspaceDir === "string" && opts.workspaceDir.trim()
     ? resolve(opts.workspaceDir.trim())
     : process.cwd();
@@ -799,11 +890,12 @@ export function buildHandoffPack(opts = {}) {
     20_000,
     Math.max(1200, Math.floor(Number(opts.maxCopyChars) || DEFAULT_MAX_COPY_CHARS)),
   );
-  const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : defaultGitRunner;
   const nowIso = new Date(typeof opts.nowFn === "function" ? opts.nowFn() : Date.now()).toISOString();
   const focusHint = clean(opts.focusHint || opts.focus || "", 200);
+  return { workspaceDir, projectName, maxDiffLines, maxCopyChars, nowIso, focusHint };
+}
 
-  const rawGit = collectGitContext(workspaceDir, gitRunner, maxDiffLines);
+function assembleHandoffPack({ opts, workspaceDir, projectName, maxCopyChars, nowIso, focusHint, rawGit }) {
   const rawBlueprint = collectBlueprintSummary(workspaceDir, opts.stateSnapshot);
   const rawVerification = collectVerificationSummary(opts.stateSnapshot, opts.reviewCompares);
   const rawBlockers = collectPendingBlockers(opts.stateSnapshot);
@@ -963,6 +1055,28 @@ export function buildHandoffPack(opts = {}) {
 }
 
 /**
+ * Non-blocking async builder for external-AI handoff packs (uses async `execFile("git", ...)`
+ * with parallelized git queries so the daemon event loop is never blocked).
+ */
+export async function buildHandoffPackAsync(opts = {}) {
+  const inputs = resolveHandoffPackInputs(opts);
+  const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : defaultGitRunnerAsync;
+  const rawGit = await collectGitContextAsync(inputs.workspaceDir, gitRunner, inputs.maxDiffLines);
+  return assembleHandoffPack({ opts, ...inputs, rawGit });
+}
+
+/**
+ * Synchronous compatibility wrapper for external-AI handoff pack generation.
+ * Live daemon routes use `buildHandoffPackAsync` to avoid blocking the event loop.
+ */
+export function buildHandoffPack(opts = {}) {
+  const inputs = resolveHandoffPackInputs(opts);
+  const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : defaultGitRunner;
+  const rawGit = collectGitContext(inputs.workspaceDir, gitRunner, inputs.maxDiffLines);
+  return assembleHandoffPack({ opts, ...inputs, rawGit });
+}
+
+/**
  * Mount external-AI handoff pack & high-signal handoff-ready notification routes onto Exoskeleton WebServer.
  */
 export function mountHandoffPackRoutes(webServer, opts = {}) {
@@ -1032,7 +1146,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     let reviewCompares = [];
     try { reviewCompares = getReviewCompares(targetWs) || []; } catch { /* ignore */ }
 
-    const pack = buildHandoffPack({
+    const pack = await buildHandoffPackAsync({
       workspaceDir: targetWs,
       exoHome,
       projectName: clean(query.projectName, 80) || undefined,

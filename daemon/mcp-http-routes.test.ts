@@ -159,10 +159,15 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
       }),
     });
     expect(propRes.status).toBe(200);
-    const propBody = (await propRes.json()) as { ok: boolean; git?: { committed?: boolean } };
+    const propBody = (await propRes.json()) as { ok: boolean; git?: { committed?: boolean; queued?: boolean } };
     expect(propBody.ok).toBe(true);
-    expect(existsSync(join(exoHome, "cortex", ".git"))).toBe(true);
-    expect(propBody.git?.committed).toBe(true);
+    expect(Boolean(propBody.git?.committed || propBody.git?.queued)).toBe(true);
+    const gitDir = join(exoHome, "cortex", ".git");
+    const deadline = Date.now() + 5000;
+    while (!existsSync(gitDir) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    expect(existsSync(gitDir)).toBe(true);
 
     // B1: POST /api/exoskeleton/memory/hygiene exercises Stage 1 + Stage 2 + Stage 3
     const hugeToolText = Array.from({ length: 180 }, (_, i) => `line-${i + 1}: 详细编译输出日志内容示例 payload_token_${i}`).join("\n");

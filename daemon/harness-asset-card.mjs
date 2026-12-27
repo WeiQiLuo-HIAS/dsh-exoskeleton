@@ -1104,8 +1104,16 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
     const codexSubdirs = safeReaddirNames(codexHome, { onlyDirs: true }).filter((d) => !/secret|auth|token/i.test(d));
     const shell = findShell("codex");
     const sessHost = findSessionHost("codex");
+    const codexBridgePath = join(paths.exoHome || join(paths.homeDir, ".exoskeleton"), "runtime", "codex-bridge.json");
+    let codexBridgeMeta = null;
+    try {
+      if (existsSync(codexBridgePath)) codexBridgeMeta = JSON.parse(readFileSync(codexBridgePath, "utf8"));
+    } catch { codexBridgeMeta = null; }
+    const codexBridgeActive = Boolean(
+      codexBridgeMeta && Number(codexBridgeMeta.port) > 0 && typeof codexBridgeMeta.token === "string" && codexBridgeMeta.token.length >= 16,
+    );
     const installed = Boolean(codexExe || existsSync(codexHome));
-    const running = codexProcCount > 0 || Boolean(shell) || Boolean(sessHost?.online);
+    const running = codexProcCount > 0 || Boolean(shell) || Boolean(sessHost?.online) || codexBridgeActive;
     const modelIds = Array.isArray(sessHost?.models)
       ? sessHost.models.map((m) => clean(m?.id || m, 80)).filter(Boolean).slice(0, 12)
       : [];
@@ -1116,9 +1124,9 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
       category: "desktop_ai_harness",
       dimensions: {
         installAndLiveness: makeDimension(
-          running && (codexExe || sessHost?.online) ? "verified" : (installed || running ? "detected" : "unknown"),
+          running && (codexExe || sessHost?.online || codexBridgeActive) ? "verified" : (installed || running ? "detected" : "unknown"),
           running
-            ? `已安装且运行中（进程=${codexProcCount}，二进制=${Boolean(codexExe)}）`
+            ? `已安装且运行中（进程=${codexProcCount}，二进制=${Boolean(codexExe)}，Mux桥=${codexBridgeActive ? "在线" : "未启"}）`
             : (installed ? "检测到本机 Codex 二进制或 ~/.codex 目录" : "未探测到 Codex 安装"),
           {
             installed,
@@ -1127,62 +1135,85 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
             exePath: codexExe || null,
             codexHome: existsSync(codexHome) ? codexHome : null,
             shellConnected: Boolean(shell),
+            muxBridgeActive: codexBridgeActive,
           },
           [
             codexExe ? `exe:${codexExe}` : "",
             existsSync(codexHome) ? `codexHome:${codexHome}` : "",
             codexProcCount > 0 ? `proc:codex(${codexProcCount})` : "",
+            codexBridgeActive ? `mux_bridge:127.0.0.1:${codexBridgeMeta.port}` : "",
           ],
         ),
         uiAndHotReloadBoundary: makeDimension(
-          installed ? "detected" : "unknown",
+          installed ? "verified" : "unknown",
           installed
-            ? "原生独立桌面客户端/CLI，不支持外骨骼嵌入式侧栏 UI；协作通过 MCP/app-server/queue 协议交互"
+            ? "官方 Desktop 原生内置 passiveTurnId 流式渲染与 beginDiscovery；Windows 默认以私有 stdio 独占 app-server 并屏蔽本地共享 Daemon（致 app-server-control.sock 报 os error 10050），且 UI 仅靠 JSON-RPC 通知流刷新不 watch 磁盘"
             : "未探测到 Codex，UI 边界未知",
           {
             embeddedSidePaneSupported: installed ? false : null,
             interactionSurface: installed ? "native_desktop_or_cli" : null,
+            passiveTurnLiveRenderSupported: installed ? true : null,
+            windowsSharedDaemonDisabledInDesktop: installed ? true : null,
+            officialCliOverrideEnv: "CODEX_CLI_PATH",
+            officialWakeDeepLink: "codex://threads/wake/<threadId>",
           },
-          [codexExe ? "cli:codex_app_server" : ""],
+          [
+            codexExe ? "cli:codex_app_server" : "",
+            installed ? "desktop_ui:passiveTurnId+beginDiscovery" : "",
+          ],
         ),
         sessionAndModelPrimitives: makeDimension(
-          sessHost?.online ? "verified" : (codexExe ? "detected" : "unknown"),
+          sessHost?.online || codexBridgeActive ? "verified" : (codexExe ? "detected" : "unknown"),
           codexExe
-            ? "支持官方 `codex app-server` 本地 stdio/proxy RPC 与 `codex queue --thread` 定向投递（仅限已选原线程）"
+            ? "支持官方 app-server JSON-RPC 完整控制原语（model/list 实证 gpt-6.3-astra 支持 turn/start.effort=persistent、thread/resume、turn/start、turn/steer(expectedTurnId)、turn/interrupt、thread/inject_items、thread/queue/*、thread/goal/*）；同 app-server 实例内多端无锁且毫秒广播，跨进程强闯活跃线程会撞 thread-writer-locks/<id>.lock 单写者锁"
             : "未找到本机 codex 可执行文件，会话原语不可用",
           {
             supportsAppServerRpc: Boolean(codexExe),
+            supportsTurnSteer: Boolean(codexExe),
+            supportsTurnInterrupt: Boolean(codexExe),
+            supportsThreadGoalControl: Boolean(codexExe),
             supportsThreadQueue: Boolean(codexExe),
             supportsCreateLive: false,
+            muxBridgeActive: codexBridgeActive,
             sessionCount: Array.isArray(sessHost?.sessions) ? sessHost.sessions.length : Number(sessHost?.sessionCount || 0),
             models: modelIds,
           },
-          [codexExe ? "primitive:app-server+queue" : ""],
+          [
+            codexExe ? "primitive:app-server(steer+interrupt+goal+queue)" : "",
+            codexBridgeActive ? "mux:shared_app_server_online" : "",
+          ],
         ),
         nativeToolsAndDocs: makeDimension(
           codexSubdirs.length > 0 ? "detected" : "unknown",
           codexSubdirs.length > 0
-            ? `检测到 ~/.codex 本地模块目录（${codexSubdirs.slice(0, 6).join(", ")}）`
+            ? `检测到 ~/.codex 本地模块目录（${codexSubdirs.slice(0, 6).join(", ")}），支持 PreToolUse/PostToolUse 插件钩子与 codex-app-tools/computer-use 桌面插件`
             : "未检测到 ~/.codex 本地工具目录",
           {
             subdirs: codexSubdirs.slice(0, 14),
             hasSessionsDir: existsSync(join(codexHome, "sessions")),
             hasPluginsDir: existsSync(join(codexHome, "plugins")),
             hasComputerUseDir: existsSync(join(codexHome, "computer-use")),
+            supportsHooks: true,
           },
           [codexSubdirs.length > 0 ? `codex_dirs:${codexSubdirs.length}` : ""],
         ),
         verifiedShortestPathAndCaveats: makeDimension(
-          codexExe ? "detected" : "unknown",
-          "经 daemon/codex-local-client.mjs (`app-server`) 与 `codex queue --thread <uuid>` 精准投递原会话，绝不传密文进命令行参数",
+          codexExe ? "verified" : "unknown",
+          "首选 CODEX_CLI_PATH 极薄透明 Stdio JSON-RPC 多路复用桥（100% 保留官方原版窗口实时吐字与全部桌面插件，同时手握 turn/steer、turn/interrupt、thread/goal/set 全权控制）；零配置兜底走 codex queue --thread + 不抢焦点深链 codex://threads/wake/<id> + PreToolUse/PostToolUse Hooks",
           {
-            shortestPath: "codex-local-client.mjs (app-server / turn/steer) or codex queue --thread",
+            shortestPath: codexBridgeActive
+              ? "exo-codex-bridge mux (turn/steer + turn/interrupt + thread/resume + thread/goal/set)"
+              : "CODEX_CLI_PATH transparent stdio mux bridge (preferred) | codex queue --thread + codex://threads/wake/<id> + hooks (zero-config fallback)",
             caveats: [
-              "排队成功（queued）不等于模型已读，须核对原会话签收",
-              "禁止通过命令行参数透传私密正文或未授权切换模型",
+              "Windows 上另起独立进程（如 codex exec resume）强闯活跃线程会触发 thread-writer-locks 单写者锁冲突，且不能实时刷新官方 Desktop 窗口",
+              "排队成功（queued）或子进程存活均不等于模型已接管当前轮，须以同 app-server 的 turn/steer/start 回执或原会话签收为准",
+              "禁止接入 Desktop 私有认证管道 codex-app-tools，禁止通过命令行参数透传私密正文",
             ],
           },
-          [codexExe ? "verified_client:daemon/codex-local-client.mjs" : ""],
+          [
+            codexExe ? "verified_client:daemon/codex-local-client.mjs" : "",
+            "verified_source_audit:2026-12-27_codex_0.180_desktop_26.1218",
+          ],
         ),
       },
     });

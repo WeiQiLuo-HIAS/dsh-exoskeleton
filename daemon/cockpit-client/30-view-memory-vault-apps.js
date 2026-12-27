@@ -216,6 +216,7 @@ function renderMemoryStage() {
     '</section>';
 
   box.innerHTML = canonHtml + longHtml + ephemHtml;
+  if (typeof syncMemSyncDirPickerVisibility === "function") syncMemSyncDirPickerVisibility();
 }
 
 /* ===== View 6: Snapshots & Open Extension Slots ===== */
@@ -353,9 +354,162 @@ function formatProjectStackLabel(rawStack) {
   return sanitizePlainCopy(s);
 }
 
+function normalizeLocalAiScanItems(scanData) {
+  var presets = [
+    { id: "antigravity", name: "Antigravity" },
+    { id: "codex", name: "Codex" },
+    { id: "dsh", name: "DSH" },
+    { id: "cursor", name: "Cursor" },
+    { id: "claude-code", name: "Claude Code" }
+  ];
+  var rawList = [];
+  if (scanData && Array.isArray(scanData.detected)) rawList = scanData.detected;
+  else if (scanData && Array.isArray(scanData.clients)) rawList = scanData.clients;
+  else if (scanData && Array.isArray(scanData.items)) rawList = scanData.items;
+  else if (scanData && Array.isArray(scanData.ais)) rawList = scanData.ais;
+
+  var liveHostSet = {};
+  var unifiedHosts = getUnifiedHostsList();
+  for (var hi = 0; hi < unifiedHosts.length; hi += 1) {
+    if (unifiedHosts[hi] && unifiedHosts[hi].online && !unifiedHosts[hi].isMobile && unifiedHosts[hi].hostId) {
+      liveHostSet[String(unifiedHosts[hi].hostId).toLowerCase()] = true;
+    }
+  }
+
+  var byId = {};
+  var ordered = [];
+  for (var i = 0; i < rawList.length; i += 1) {
+    var it = rawList[i];
+    if (!it || !it.id) continue;
+    var cid = String(it.id).trim().toLowerCase();
+    var isLive = Boolean(it.live || liveHostSet[cid]);
+    var isInstalled = Boolean(it.installed || it.pluginInstalled || it.configured || isLive);
+    var rec = {
+      id: cid,
+      name: sanitizePlainCopy(it.name || it.displayName || friendlyHostName(cid, cid)),
+      detected: it.detected !== false,
+      installed: isInstalled,
+      live: isLive,
+      canAutoConnect: it.canAutoConnect !== false,
+      needsRestart: Boolean(it.needsRestart || (isInstalled && !isLive)),
+      summary: sanitizePlainCopy(it.summary || it.statusText || "")
+    };
+    byId[cid] = rec;
+    ordered.push(rec);
+  }
+
+  for (var pi = 0; pi < presets.length; pi += 1) {
+    var p = presets[pi];
+    if (!byId[p.id]) {
+      var pLive = Boolean(liveHostSet[p.id]);
+      var pRec = {
+        id: p.id,
+        name: p.name,
+        detected: pLive,
+        installed: pLive,
+        live: pLive,
+        canAutoConnect: true,
+        needsRestart: false,
+        summary: ""
+      };
+      byId[p.id] = pRec;
+      ordered.push(pRec);
+    }
+  }
+
+  return ordered;
+}
+
+function renderLocalAiDiscoveryCardHtml() {
+  var scanData = state.localAiScanResult || state.desktopDiscovery || null;
+  var items = normalizeLocalAiScanItems(scanData);
+  var scanning = Boolean(state.localAiScanning);
+  var connectingId = String(state.localAiConnectingId || "");
+  var canPickDir = typeof hasDesktopPickDirectory === "function" && hasDesktopPickDirectory();
+
+  var primaryUsed = 0;
+  var rowsHtml = items.map(function (it) {
+    var busy = Boolean(connectingId && connectingId === it.id);
+    var statusLabel = it.live
+      ? "已在线连通"
+      : (it.installed
+        ? "已接入 · 重启软件生效"
+        : (it.detected ? "已检测到 · 未接入" : "未自动检测到"));
+    var statusCls = it.live ? "ok" : (it.installed ? "amber" : "");
+    var desc = it.summary || (
+      it.live
+        ? "已与本机外骨骼连通，可随时跨软件协作。"
+        : (it.installed
+          ? "外骨骼连接配置已写入（原有配置已备份），重启或刷新该软件即可上线。"
+          : (it.detected
+            ? "已检测到本机安装，写入前自动备份原配置，点击即可一键接入。"
+            : "暂未在默认目录搜到，如已安装到自定义位置可在下方选择目录接入。"))
+    );
+    var btnHtml = "";
+    if (it.live) {
+      btnHtml = '<button type="button" class="btn-mini" data-open-host-peek="' + escapeHtml(it.id) + '">直连会话</button>';
+    } else if (it.installed) {
+      btnHtml = '<button type="button" class="btn-mini" data-local-ai-connect="' + escapeHtml(it.id) + '"' + (busy || scanning ? ' disabled' : '') + '>' + (busy ? '接入中…' : '重新写入') + '</button>';
+    } else if (it.detected && it.canAutoConnect) {
+      var cls = primaryUsed === 0 ? "btn-mini primary" : "btn-mini";
+      primaryUsed += 1;
+      btnHtml = '<button type="button" class="' + cls + '" data-local-ai-connect="' + escapeHtml(it.id) + '"' + (busy || scanning ? ' disabled' : '') + '>' + (busy ? '接入中…' : ('一键接入 ' + escapeHtml(it.name))) + '</button>';
+    } else {
+      btnHtml = '<button type="button" class="btn-mini" data-local-ai-connect="' + escapeHtml(it.id) + '"' + (busy || scanning ? ' disabled' : '') + '>' + (busy ? '接入中…' : '尝试接入') + '</button>';
+    }
+    return '<article class="asset-card">' +
+      '<div class="asset-head">' +
+        '<strong style="font-size:13.5px;color:var(--exo-ink-primary)">' + escapeHtml(it.name) + '</strong>' +
+        '<span class="pill-chip ' + statusCls + '">' + escapeHtml(statusLabel) + '</span>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--exo-ink-secondary);line-height:1.5">' + escapeHtml(desc) + '</div>' +
+      '<div style="display:flex;gap:6px;margin-top:2px;flex-wrap:wrap">' + btnHtml + '</div>' +
+    '</article>';
+  }).join("");
+
+  var customDirValue = state.localAppsCustomDirDraft || "";
+  var customHostValue = state.localAppsCustomDirHost || "";
+  var hostChoices = [
+    { id: "antigravity", label: "Antigravity" },
+    { id: "codex", label: "Codex" },
+    { id: "dsh", label: "DSH" },
+    { id: "cursor", label: "Cursor" },
+    { id: "claude-code", label: "Claude Code" }
+  ];
+  var hostOptionsHtml = '<option value="">选择 AI 软件</option>' + hostChoices.map(function (c) {
+    return '<option value="' + escapeHtml(c.id) + '"' + (customHostValue === c.id ? ' selected' : '') + '>' + escapeHtml(c.label) + '</option>';
+  }).join("");
+
+  return '<div class="panel-card" id="localAppsAiDiscoveryCard">' +
+    '<div class="section-head">' +
+      '<div>' +
+        '<div class="section-title" style="font-size:14px">检测并一键接入本机 AI（Antigravity / Codex / DSH / Cursor / Claude Code）</div>' +
+        '<div class="section-sub">已接通 1 款 AI 后也能随时在此继续接入更多本机 AI，写入前自动备份原配置。</div>' +
+      '</div>' +
+      '<button type="button" class="btn-mini primary" id="localAppsAiScanBtn" data-local-ai-scan="1"' + (scanning ? ' disabled' : '') + '>' + (scanning ? '扫描中…' : '扫描本机 AI') + '</button>' +
+    '</div>' +
+    '<div class="assets-grid">' + rowsHtml + '</div>' +
+    '<details style="margin-top:4px;font-size:12px;color:var(--exo-ink-secondary)">' +
+      '<summary style="cursor:pointer;user-select:none">软件装在自定义位置？手动选择软件目录接入</summary>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">' +
+        '<select class="exo-select" id="localAppsCustomDirHost" aria-label="选择 AI 软件">' + hostOptionsHtml + '</select>' +
+        '<input type="text" class="exo-input" id="localAppsCustomDirInput" style="flex:1;min-width:200px" value="' + escapeHtml(customDirValue) + '" placeholder="填写或选择该 AI 软件的安装或配置目录" autocomplete="off" />' +
+        (canPickDir ? '<button type="button" class="btn-mini" id="pickLocalAppsCustomDirBtn" data-pick-dir-for="localAppsCustomDirInput" data-pick-title="选择 AI 软件目录">选择文件夹</button>' : '') +
+        '<button type="button" class="btn-mini" id="localAppsConnectCustomBtn" data-local-ai-connect-custom="1"' + (connectingId ? ' disabled' : '') + '>接入该目录</button>' +
+      '</div>' +
+    '</details>' +
+  '</div>';
+}
+
 function renderLocalAppsStage() {
   var box = $("localAppsContent");
   if (!box) return;
+  if (!state.localAiScanResult && !state.localAiScanning && !state.localAiAutoScannedOnce && typeof scanLocalAiDiscovery === "function") {
+    state.localAiAutoScannedOnce = true;
+    setTimeout(function () { scanLocalAiDiscovery(false); }, 0);
+  }
+  if ($("localAppsCustomDirInput")) state.localAppsCustomDirDraft = $("localAppsCustomDirInput").value;
+  if ($("localAppsCustomDirHost")) state.localAppsCustomDirHost = $("localAppsCustomDirHost").value;
   var assets = state.localAssets || null;
   var hosts = getUnifiedHostsList();
   var harnesses = (assets && Array.isArray(assets.harnesses)) ? assets.harnesses : [];
@@ -483,6 +637,7 @@ function renderLocalAppsStage() {
         '<button type="button" class="btn-mini primary" id="refreshLocalAssetsBtn"' + (state.assetsRefreshing ? ' disabled' : '') + '>' + (state.assetsRefreshing ? '检测中…' : '重新检测') + '</button>' +
       '</div>' +
     '</div>' +
+    renderLocalAiDiscoveryCardHtml() +
     '<div class="panel-card">' +
       '<div class="section-title" style="font-size:14px">已连接与已安装的 AI 软件</div>' +
       '<div class="assets-grid">' + swCardsHtml + '</div>' +

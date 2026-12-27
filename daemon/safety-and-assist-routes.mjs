@@ -6,14 +6,12 @@
  * Pure Node ESM, zero external dependencies, strictly <= 340 LOC.
  */
 import { existsSync, mkdirSync } from "node:fs";
-import { cpus, freemem, totalmem } from "node:os";
 import { join } from "node:path";
 import { atomicWriteJson, readJsonSafe as readJsonSafeRaw } from "../core/shared-fs.mjs";
 import { extractQueryTerms } from "../cortex/tokenizer.mjs";
+import { evaluateResourceCap } from "./resource-governor.mjs";
 
 const DEFAULT_FAST_MODEL_TIMEOUT_MS = 5000;
-const MIN_CONCURRENCY = 1;
-const MAX_CONCURRENCY = 8;
 
 const CONCEPT_SYNONYMS = [
   ["手机", "移动", "壳脑", "shellmind", "mobile", "companion", "配对", "无线"],
@@ -38,19 +36,7 @@ const readJsonSafe = (filePath, fallback) => {
 };
 
 export function computeResourceConcurrencyCap(metrics = null, blocked = false) {
-  const cpuCount = Math.max(1, Number(metrics?.cpuCount) || cpus().length || 2);
-  const totalBytes = Math.max(1, Number(metrics?.totalMemBytes) || totalmem());
-  const rawFree = metrics?.freeMemBytes;
-  const freeBytes = Math.max(0, typeof rawFree === "number" && Number.isFinite(rawFree) ? rawFree : freemem());
-  const totalMemMb = Math.round(totalBytes / 1048576);
-  const freeMemMb = Math.round(freeBytes / 1048576);
-  const freeRatio = Number((freeBytes / totalBytes).toFixed(3));
-  let recommended = Math.max(4, Math.min(MAX_CONCURRENCY, Math.floor(cpuCount / 2) || 4));
-  let level = "healthy";
-  if (freeRatio < 0.15 || freeMemMb < 1536) { recommended = Math.min(recommended, 2); level = "critical"; }
-  else if (freeRatio < 0.25 || freeMemMb < 3072) { recommended = Math.min(recommended, 4); level = "tight"; }
-  recommended = blocked ? 0 : Math.max(MIN_CONCURRENCY, Math.min(MAX_CONCURRENCY, recommended));
-  return { cpuCount, freeMemMb, totalMemMb, freeRatio, level, recommended, min: MIN_CONCURRENCY, max: MAX_CONCURRENCY };
+  return evaluateResourceCap(metrics, blocked);
 }
 
 /** Deterministic bilingual synonym + PageIndex tree fallback query expansion (3–5 terms). */
