@@ -16,6 +16,21 @@ function sharedFields(row,ws) {
       (text(row.workspaceDir) && same(ws,row.workspaceDir)));
 }
 export const sharedRoomRow=(row,ws)=>sharedFields(row,ws) && (row.metadata==null || sharedFields(row.metadata,ws));
+// The project timeline contains sender hashes, never the sender's raw request ID.
+// Reading these pointers must not open a conversation or mark a peer's post read.
+export function roomRequestIndex({actor,sessionId,ws}, groups) {
+  const me=id(actor,sessionId);
+  const byKey=new Map(Array.from(groups,([key,rows])=>[hash([me,"",ws,key]),rows]));
+  return event=>{
+    const d=event.data, m=d?.message;
+    const rows=byKey.get(d?.request);
+    if (!rows || d.protocol!=="exo.project-room.v1" || event.actor!==actor ||
+        d.sender?.hostId!==actor || d.sender.sid!==sessionId || d.sender.id!==me ||
+        m?.kind!=="group" || m.fromId!==me || !roomMessageId(m.id) ||
+        ![event,d,m].every(row=>sharedRoomRow(row,ws))) return;
+    rows.push({kind:"room",operation:"room_send",receiptId:m.id,messageId:m.id,at:m.at});
+  };
+}
 const closed=t=>t.readConfirmed===true || (t.retryAllowed===true && t.status==="发送失败");
 
 // A signed, injected AG letter may precede its room acknowledgement. Match

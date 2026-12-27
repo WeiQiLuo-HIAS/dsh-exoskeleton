@@ -51,21 +51,37 @@ async function run() {
     core = await boot();
     const c = await open(false, from), ag = await open(true, to);
     const outsider = await open(false, randomUUID()), other = await open(true, randomUUID());
-    assert.equal((await c.invoke("exo_state", { view: "discover" })).codexReturn.available, false);
+    const { codexReturn } = await c.invoke("exo_state", { view: "discover" });
+    assert.equal(codexReturn.available, false);
+    assert.equal(codexReturn.replyDefault, "existing");
     assert.equal(c.tools.find(t => t.name === "exo_send").inputSchema.properties.allowReply.type, "boolean");
     const directionRef = (await team(ag, "status")).directionRef;
-    const send = { targetSessionId: to, workspaceDir: a, message: "请按说明复核甲", requestId: "return-1", allowReply: true };
+    const plain = { targetSessionId: to, workspaceDir: a, message: "请按说明复核甲" };
+    const send = { ...plain, requestId: "return-1", allowReply: true };
     const letter = await c.invoke("exo_send", send);
     assert.equal(letter.allowReply, true);
     assert.equal(letter.readConfirmed, false);
     const { deliveryId } = letter;
     assert.equal((await team(ag, "status")).unread.find(d => d.deliveryId === deliveryId).allowReply, true);
     const request = { directionRef, deliveryId, message: "已经复核，仅合成回信", requestId: "return-ag-1" };
-    // Unapproved ordinary letter also allows direct reply without prior ack or permit file
-    const unapproved = await c.invoke("exo_send", { ...send, requestId: "ordinary", allowReply: false });
-    const unapprovedReply = await team(ag, "reply", { ...request, deliveryId: unapproved.deliveryId, requestId: "ordinary-reply-1" });
-    assert.equal(unapprovedReply.ok, true);
-    assert.equal(unapprovedReply.replyTo, unapproved.deliveryId);
+    // A desktop letter without the legacy marker can receive a reply before ack.
+    const ordinary = await c.invoke("exo_send", { ...plain, requestId: "ordinary" });
+    const ordinaryReply = await team(ag, "reply", { deliveryId: ordinary.deliveryId, requestId: "ordinary-reply-1",
+      message: "兼容旧 queue 传参也统一走直插唤醒", wake: "queue" });
+    assert.equal(ordinaryReply.ok, true);
+    assert.equal(ordinaryReply.wake.mode, "existing");
+    assert.equal(ordinaryReply.replyTo, ordinary.deliveryId);
+    const ordinaryReceipt = await c.invoke("exo_receipt", { deliveryId: ordinary.deliveryId, targetSessionId: to });
+    assert.equal(ordinaryReceipt.replyDeliveryId, ordinaryReply.deliveryId);
+    assert.equal(ordinaryReceipt.readConfirmed, false);
+    const otherLetter = await team(c, "send", { targetHostId: "antigravity", targetSessionId: to,
+      requestId: "project-send", message: "合成项目来信", allowReply: true });
+    assert.equal(otherLetter.allowReply, true);
+    const files = await readdir(join(home, "cache", "codex-return")).catch(error => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    assert.deepEqual(files.filter(name => name.endsWith(".request")), []);
     await assert.rejects(team(other, "inbox", { deliveryId }));
     const read = await ack(ag, deliveryId);
     assert.equal(read.message, send.message);
@@ -75,7 +91,7 @@ async function run() {
     const reply = await team(ag, "reply", request);
     assert.equal(reply.replyTo, deliveryId);
     assert.equal(reply.readConfirmed, false);
-    assert.equal(reply.wake.mode, "existing");
+    assert.equal(reply.wake.mode, codexReturn.replyDefault);
     assert.equal(reply.wake.state, "unavailable");
     assert.equal(reply.wake.reason, "codex_missing");
     const receipt = await c.invoke("exo_receipt", { deliveryId, targetSessionId: to });
@@ -94,6 +110,8 @@ async function run() {
     assert.equal(repeat.replay, true);
     assert.equal(repeat.deliveryId, reply.deliveryId);
     await assert.rejects(team(next, "reply", { ...request, message: "替换内容" }));
+    assert.equal((await team(next, "reply", { ...request, wake: "existing" })).deliveryId, reply.deliveryId);
+    assert.equal((await team(next, "reply", { ...request, wake: "queue" })).deliveryId, reply.deliveryId);
     await assert.rejects(team(next, "reply", { ...request, wake: "new" }));
     // Fresh requestId allows follow-up reply on the same original delivery
     const secondReply = await team(next, "reply", { ...request, requestId: "another", message: "二次补充回信" });
@@ -120,6 +138,6 @@ async function run() {
   }
 }
 
-const label = "双端 stdio：原会话签收后仅能回传一次，隔离其他项目和会话，重启后不重复且可确认已读";
+const label = "双端 stdio 的桌面回信无需许可文件，区分默认插入与显式排队，隔离项目和会话，重启后原号回放";
 if (process.env.VITEST) test(label, run, 45000);
 else test(label, { timeout: 45000 }, run);

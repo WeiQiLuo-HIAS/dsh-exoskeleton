@@ -310,16 +310,22 @@ describe("Cross-Harness Session Directory, Targeted Messaging, Model Routing, an
     // Hook injection auto-marks read so agents never need a redundant manual read-receipt step
     expect(stAfterHook.delivery?.ackStatus).toBe("acknowledged");
 
-    // Explicit ack smoothly upgrades ackSummary while keeping acknowledged status
-    const ackRes = (await mcpCall(origin, "exo_bus", {
-      op: "ack_delivery",
-      deliveryId: toExistingAgy.deliveryId,
-      status: "acknowledged",
-      actor: "antigravity",
-      summary: "已收到并保留用户手改分子编号",
-    })).structuredContent;
+    // The original session can add evidence. A host label alone cannot sign.
+    const ack = {
+      op: "ack_delivery", deliveryId: toExistingAgy.deliveryId, status: "acknowledged",
+      actor: "antigravity", summary: "已收到并保留用户手改分子编号",
+    };
+    for (const absentOrOther of [{},{sessionId:"conv-unrelated"}]) {
+      const denied = await mcpCall(origin,"exo_bus",{...ack,...absentOrOther});
+      expect(denied.isError).toBe(true);
+      expect(denied.structuredContent?.ok).toBe(false);
+    }
+    const ackRes=(await mcpCall(origin,"exo_bus",{...ack,sessionId:"conv-existing-chemsmith"})).structuredContent;
     expect(ackRes.ok).toBe(true);
     expect(ackRes.ackStatus).toBe("acknowledged");
+    const checked=(await mcpCall(origin,"exo_bus",{op:"session_status",deliveryId:ack.deliveryId})).structuredContent;
+    expect(checked.delivery?.ackEvidence).toBe(ack.summary);
+    expect(checked.delivery?.ackedSessionId).toBe("conv-existing-chemsmith");
 
     // 2nd PreInvocation hook MUST NOT duplicate the already-injected message
     const hookRun2 = await runHookAsync(

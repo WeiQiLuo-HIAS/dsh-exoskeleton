@@ -5,8 +5,8 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { permitReturn, projectKey } from "../shells/codex/runtime.mjs";
-import { queueCodex, replyPermit } from "./codex-return.mjs";
+import { projectKey } from "../shells/codex/runtime.mjs";
+import { describeCodexReturn, queueCodex, replyPermit } from "./codex-return.mjs";
 import { mountSessionRelayRoutes } from "./session-relay.mjs";
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 
@@ -57,12 +57,15 @@ test("模拟 Codex 进程经 shell:false 透传正文、工作区、投递和项
   for (const field of [body.deliveryId, body.replyTo, projectKey(body.workspaceDir), body.workspaceDir, body.message]) {
     assert.ok(args[4].includes(field), "missing field in wake message: " + field);
   }
-  // Long body truncates to <= 4000 chars and includes read_delivery/inbox hint
+  // A truncated message must point to the full original through tools available in Codex.
   const longMsg = "长正文".repeat(2000);
   const longFake = simulate();
   assert.deepEqual(await longFake.queue({ ...body, message: longMsg }), { state: "queued", reason: "queue_exit_0" });
   const longArg = longFake.calls[0][1][4];
-  assert.ok(longArg.includes("read_delivery") && longArg.includes("inbox"));
+  for (const field of [body.deliveryId, "exo_inbox", "project-team inbox", String(longMsg.length), longMsg.slice(0, 4000)]) {
+    assert.ok(longArg.includes(field));
+  }
+  assert.ok(!longArg.includes("exo_bus"));
   assert.ok(!longArg.includes(longMsg));
 });
 
@@ -137,9 +140,11 @@ async function isolated(verify) {
   }
 }
 
-test("回信默认走直插唤醒、旧 queue 传参自动升级为直插、无需先 ack、支持多次新 requestId 回信且同号同参幂等不重复", () => isolated(async c => {
+test("桌面回信统一直接插入唤醒、旧 queue 传参自动升级为直插、无需先 ack、支持多次新 requestId 回信且同号同参幂等不重复", () => isolated(async c => {
   const first = await c.reply({ wake: undefined });
   assert.equal(first.wake.mode, "existing");
+  assert.equal(describeCodexReturn("installed").replyDefault, first.wake.mode);
+  assert.deepEqual(describeCodexReturn("installed").replyChoices, ["existing"]);
   assert.equal(first.wake.state, "queued");
   assert.equal(first.readConfirmed, false);
   assert.deepEqual(c.modes, ["existing"]);
@@ -147,12 +152,11 @@ test("回信默认走直插唤醒、旧 queue 传参自动升级为直插、无�
   const repeat = await c.reply({ wake: "existing" });
   assert.equal(repeat.replay, true);
   assert.equal(repeat.deliveryId, first.deliveryId);
-  // Desktop AI replies unify on direct-insert (existing); legacy wake:"queue" normalizes to existing
-  const normalizedRepeat = await c.reply({ wake: "queue" });
-  assert.equal(normalizedRepeat.ok, true);
-  assert.equal(normalizedRepeat.replay, true);
-  assert.equal(normalizedRepeat.deliveryId, first.deliveryId);
-  // Same requestId with different content still conflicts, while a fresh requestId allows follow-up replies
+  // Legacy wake="queue" normalizes to direct-insert ("existing"); different message still conflicts
+  const normalizedReplay = await c.reply({ wake: "queue" });
+  assert.equal(normalizedReplay.ok, true);
+  assert.equal(normalizedReplay.replay, true);
+  assert.equal(normalizedReplay.deliveryId, first.deliveryId);
   assert.equal((await c.reply({ message: "篡改内容" })).ok, false);
   const followUp = await c.reply({ requestId: "result-2", wake: "queue", message: "补充第二条回信" });
   assert.equal(followUp.ok, true);
@@ -193,7 +197,45 @@ test("同一原信同号并发回传、排队警告、异步完成再重启均�
   assert.equal(c.calls.length, 1);
 }));
 
-test("暂停、策略、原项目、授权和换号拦截，回信入箱后临时暂停也不启动命令", () => isolated(async c => {
+test("定向桌面回信缺少原会话或项目时，不能借原信补齐调用者身份", () => isolated(async c => {
+  for (const bad of [{ sessionId: undefined }, { sessionId: "" }, { workspaceDir: undefined }, { workspaceDir: "" }]) {
+    assert.equal((await c.reply(bad)).ok, false);
+  }
+  assert.equal(c.calls.length, 0);
+  assert.equal(c.inbox.length, 1);
+  assert.equal(c.original.replyDeliveryId, undefined);
+}));
+
+test("配对手机原信须本人先签收，默认仅排队，同一回信可回读但不能追加第二份", () => isolated(async c => {
+  const deviceId = randomUUID();
+  const who = { actor: "antigravity", sessionId: c.sid, workspaceDir: c.workspaceDir };
+  const request = { targetHostId: who.actor, sessionId: c.sid, workspaceDir: c.workspaceDir,
+    idempotencyKey: "phone-1", message: "合成手机来信", mode: "existing", queueOnly: true };
+  const original = await c.relay.sendMobile(request, deviceId);
+  assert.equal(original.ok, true);
+  assert.equal(original.readConfirmed, false);
+  const { deliveryId } = original;
+  const reply = { ...who, deliveryId, message: "合成手机答复", requestId: "result" };
+  assert.equal((await c.relay.replyDelivery(reply)).ok, false);
+  assert.equal(c.relay.ackDelivery({ ...who, deliveryId, summary: "已核对合成手机原信" }).ok, true);
+  assert.equal((await c.relay.replyDelivery({ ...reply, wake: "existing" })).ok, false);
+  const saved = await c.relay.replyDelivery(reply);
+  assert.equal(saved.channel, "paired_mobile");
+  assert.equal(saved.wake.mode, "queue");
+  assert.equal(saved.wake.state, "not_requested");
+  assert.equal(saved.readConfirmed, false);
+  const replay = await c.relay.replyDelivery({ ...reply, wake: "queue" });
+  assert.ok(replay.replay);
+  assert.equal(replay.deliveryId, saved.deliveryId);
+  assert.equal((await c.relay.replyDelivery({ ...reply, requestId: "another", message: "补充" })).ok, false);
+  const read = c.relay.readMobile({ hostId: who.actor, sessionId: c.sid, workspaceDir: c.workspaceDir,
+    requestId: request.idempotencyKey, deviceId, deliveryId });
+  assert.equal(read.state, "replied");
+  assert.equal(read.reply, reply.message);
+  assert.equal(c.calls.length, 0);
+}));
+
+test("暂停、策略、原项目和换号拦截，回信入箱后临时暂停也不启动命令", () => isolated(async c => {
   for (const d of [{ actor: "codex" }, { sessionId: randomUUID() }, { workspaceDir: c.home },
     { wake: "new" }, { message: " " }, { requestId: " " }]) assert.equal((await c.reply(d)).ok, false);
   c.paused = true;

@@ -77,7 +77,7 @@ async function exercise(){
     for(const client of [codex,ag]){
       const guidance=await client("help");
       assert.match(guidance.assist,/exo-assist\.mjs.*assist_check/);
-      assert.match(guidance.rooms,/participants\[\]\.address.*notify=.*一至四位.*回复默认不唤醒/);
+      assert.match(guidance.rooms,/notify=.*participants\[\]\.address.*直接点名唤醒/);
     }
     await assert.rejects(cli(null,"plan","bad"),/JSON/);
     await assert.rejects(cli(null,"plan",Buffer.from([34,255,34])),/UTF-8/);

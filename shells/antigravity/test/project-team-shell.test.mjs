@@ -337,6 +337,71 @@ test("project-team MCP call fixes outer actor=antigravity, binds trusted session
   }
 });
 
+test("AG delivery bridge separates recipient filters from sender identity and offers a sessionless recovery path", async () => {
+  const mock = await startMockCoreDaemon();
+  const box = createIsolatedEnv(mock);
+  const sender = "11111111-aaaa-4111-b111-111111111111";
+  const target = "22222222-bbbb-4222-8222-222222222222";
+  const options = { EXOSKELETON_HOME: box.exoHome, EXOSKELETON_RUNTIME_FILE: box.runtimeFile };
+  const c = new IsolatedMcpClient({ ...options, ANTIGRAVITY_CONVERSATION_ID: sender });
+  const shared = new IsolatedMcpClient(options);
+  const ws = box.projectDir;
+  const send = { op: "send_session", workspaceDir: ws, hostId: "codex", sessionId: target, mode: "existing",
+    idempotencyKey: "synthetic-1", message: "合成测试" };
+  const team = { op: "call", organId: "project-team", workspaceDir: ws };
+  try {
+    await c.init();
+    await shared.init();
+    mock.clearRequests();
+    const out = await c.callTool("exo_bus", send);
+    assert.deepEqual(out.structuredContent.echo, { ...send, fromHost: "antigravity", fromSessionId: sender });
+    const list = await c.callTool("exo_bus", { op: "read_delivery", workspaceDir: ws });
+    assert.deepEqual(list.structuredContent.echo, { op: "read_delivery", workspaceDir: ws, forHost: "antigravity",
+      forSessionId: sender, includeAcked: false });
+    const explicit = { op: "read_delivery", forHost: "codex", forSessionId: target, includeAcked: true };
+    assert.deepEqual((await c.callTool("exo_bus", explicit)).structuredContent.echo, explicit);
+    const ordinary = await shared.callTool("exo_bus", send);
+    assert.equal(ordinary.structuredContent.echo.sessionId, target);
+    assert.equal(ordinary.structuredContent.echo.fromSessionId, undefined);
+    assert.match(ordinary.structuredContent.replyHint, /无法.*回信/);
+    const read = await shared.callTool("exo_organ", { ...team, action: "status", args: {} });
+    assert.equal(read.isError, undefined);
+    const host = mock.requests.find(r => r.path === "/api/exoskeleton/organ/call").body;
+    assert.equal(host.actor, "antigravity");
+    assert.equal(Object.hasOwn(host, "sessionId"), false);
+    mock.clearRequests();
+    for (const change of [{ fromSessionId: target }, { fromHost: "codex" }, { actor: "human" }]) {
+      assert.equal((await c.callTool("exo_bus", { ...send, ...change })).isError, true);
+    }
+    assert.equal((await shared.callTool("exo_bus", { ...send, fromSessionId: sender })).isError, true);
+    for (const action of ["ack", "reply"]) {
+      const res = await shared.callTool("exo_organ", { ...team, action, args: { deliveryId: "SD-test-1" } });
+      assert.equal(res.isError, true);
+      assert.match(res.structuredContent.error, /projectAccess.client/);
+    }
+    const ack = await shared.callTool("exo_bus", { op: "ack_delivery", deliveryId: "SD-test-1", summary: "合成签收" });
+    assert.equal(ack.structuredContent.reason, "session_required");
+    assert.equal(mock.requests.filter(r => ["/api/exoskeleton/mcp", "/api/exoskeleton/organ/call"].includes(r.path)).length, 0);
+    mock.setOrganHandler(body => ({ statusCode: 200, body: { ok: true, organId: body.organId, action: body.action,
+      workspaceDir: box.scratchDir, data: { ok: true } } }));
+    const wrong = await c.callTool("exo_organ", { ...team, action: "status", args: {} });
+    assert.equal(wrong.structuredContent.reason, "project_result_mismatch");
+    mock.setOrganHandler(body => ({ statusCode: 200, body: { ok: true, organId: body.organId, action: body.action,
+      workspaceDir: body.workspaceDir, data: { ok: true, replyTo: body.args.deliveryId } } }));
+    const reply = { deliveryId: "SD-test-1", message: "仅合成回信", requestId: "reply-1", wake: "queue" };
+    const replied = await c.callTool("exo_organ", { ...team, action: "reply", args: reply });
+    assert.equal(replied.structuredContent.data.replyTo, reply.deliveryId);
+    const request = mock.requests.findLast(r => r.path === "/api/exoskeleton/organ/call").body;
+    assert.deepEqual(request, { organId: "project-team", action: "reply", workspaceDir: resolve(ws),
+      actor: "antigravity", sessionId: sender, args: reply });
+  } finally {
+    await c.close();
+    await shared.close();
+    await mock.close();
+    box.cleanup();
+  }
+});
+
 test("project-team MCP call rejects actor/session spoofing and invalid/implicit workspaceDir with zero upstream calls", async () => {
   const mock = await startMockCoreDaemon();
   const envBox = createIsolatedEnv(mock);
@@ -1010,7 +1075,8 @@ test("legacy daemon compat & anti-suppression: project-bound invites (ticketLink
     assert.equal(hs.code, 0);
     const pullReqs1 = mock.requests.filter((r) => r.path === "/api/exoskeleton/sessions/pull");
     assert.ok(pullReqs1.length >= 1);
-    assert.equal(pullReqs1.some((r) => r.body?.consume === true), true, "unified single-track hook pull consumes directly");
+    assert.ok(pullReqs1.every(r=>r.body?.consume===false),"legacy responses do not establish complete output");
+    assert.equal(pullReqs1[0].body.hookBatch.phase,"open");
     const msgS = hs.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
     assert.match(msgS, /SD-legacy-ticket/);
     assert.match(msgS, /工单邀请/);
@@ -1120,8 +1186,7 @@ test("legacy daemon compat & anti-suppression: project-bound invites (ticketLink
     assert.equal(spoof3.isError, true);
     assert.equal(mock.requests.filter((r) => r.path === "/api/exoskeleton/mcp").length, 0);
 
-    // 4. Shared Antigravity MCP without env ANTIGRAVITY_CONVERSATION_ID accepts caller's valid UUID sessionId
-    //    so concurrent multi-window sessions never get blocked by server-side guessing.
+    // 4. An argument shaped like a UUID cannot bind an unscoped shared MCP process.
     const ackWithExplicitUuid = await cNoSid.callTool("exo_bus", {
       op: "ack_delivery",
       deliveryId: "SD-mixed-plain",
@@ -1129,13 +1194,11 @@ test("legacy daemon compat & anti-suppression: project-bound invites (ticketLink
       sessionId: convId,
       messageSha256: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
       status: "acknowledged",
-      summary: "共享 MCP 显式携带自身 UUID 签收",
+      summary: "合成手填身份尝试",
     });
-    assert.equal(ackWithExplicitUuid.isError, undefined);
-    const ackExplicitReq = mock.requests.find((r) => r.path === "/api/exoskeleton/mcp");
-    assert.ok(ackExplicitReq);
-    assert.equal(ackExplicitReq.body.params.arguments.actor, "antigravity");
-    assert.equal(ackExplicitReq.body.params.arguments.sessionId, convId);
+    assert.equal(ackWithExplicitUuid.isError, true);
+    assert.equal(ackWithExplicitUuid.structuredContent.reason, "session_spoofing_rejected");
+    assert.equal(mock.requests.filter(r => r.path === "/api/exoskeleton/mcp").length, 0);
 
     mock.clearRequests();
     const teamWithExplicitUuid = await cNoSid.callTool("exo_organ", {
@@ -1146,11 +1209,9 @@ test("legacy daemon compat & anti-suppression: project-bound invites (ticketLink
       sessionId: convId,
       args: {},
     });
-    assert.equal(teamWithExplicitUuid.isError, undefined);
-    const teamExplicitReq = mock.requests.find((r) => r.path === "/api/exoskeleton/organ/call");
-    assert.ok(teamExplicitReq);
-    assert.equal(teamExplicitReq.body.actor, "antigravity");
-    assert.equal(teamExplicitReq.body.sessionId, convId);
+    assert.equal(teamWithExplicitUuid.isError, true);
+    assert.equal(teamWithExplicitUuid.structuredContent.reason, "session_spoofing_rejected");
+    assert.equal(mock.requests.filter(r => r.path === "/api/exoskeleton/organ/call").length, 0);
   } finally {
     for (const c of clients) await c.close();
     await mock.close();

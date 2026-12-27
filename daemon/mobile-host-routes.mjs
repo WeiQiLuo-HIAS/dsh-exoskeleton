@@ -14,8 +14,8 @@ import { dirname, join } from "node:path";
 import { mobileReceiver, receiverHost, mergeMobileSessions, originalRequired, selectedMobileHistory } from "./mobile-project-receiver.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { sendMaterialOnce } from "./session-material.mjs";
-import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobileCodexHistory, mobileCodexTurn } from "./mobile-codex-target.mjs";
-import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject } from "./mobile-session-target.mjs";
+import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobileCodexHistory, mobileCodexTurn, preflightCodexMaterial } from "./mobile-codex-target.mjs";
+import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, standaloneAg } from "./mobile-session-target.mjs";
 import { historyTurnReader, mobileTurnIdentity, readMobileTurn, sendMobileTurn, supportsMobileTurns, unavailableTurn } from "./mobile-turn-route.mjs";
 import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 import { cleanStr as cleanStrShared, sameWorkspace } from "../core/shared-text-ws.mjs";
@@ -1393,31 +1393,6 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       const supported=supportsMobileTurns(relay,requested);
       if (identity.scoped && !supported) {sendJson(res,409,unavailableTurn());return;}
       if (body.action==="receipt" && requested!=="codex") {
-        if (requested === "antigravity" && !body.workspaceDir && UUID_RE.test(explicitSessionId) &&
-            typeof body.deliveryId === "string" && body.deliveryId.trim() &&
-            typeof body.requestId === "string" && body.requestId.trim() &&
-            typeof relay?.getDeliveryStatus === "function" && identity.deviceId) {
-          const st = await relay.getDeliveryStatus({ deliveryId: body.deliveryId.trim(), conversationId: explicitSessionId, hostId: "antigravity" }).catch(() => null);
-          const d = st?.delivery;
-          if (st?.ok && d && d.targetHostId === "antigravity" && d.targetSessionId === explicitSessionId && !d.workspaceDir &&
-              d.idempotencyKey === body.requestId.trim()) {
-            const signed = Boolean(d.ackedAt && cleanStr(d.ackEvidence) && d.ackedBy === "antigravity" &&
-              (d.ackedSessionId || d.deliveredToSessionId) === explicitSessionId);
-            const stState = d.reply && signed ? "replied"
-              : signed ? (["done", "in_progress"].includes(d.ackStatus) ? d.ackStatus : "acknowledged")
-              : (d.deliveredAt || d.deliveryStatus === "sent_live" ? "delivered" : (d.wake?.state === "accepted" ? "accepted" : "queued"));
-            const { detail } = mobileReceipt({ ...d, ok: true });
-            sendJson(res, 200, {
-              ok: true, hostId: "antigravity", sessionId: explicitSessionId, conversationId: explicitSessionId,
-              workspaceDir: "", requestId: body.requestId.trim(), receiptSupported: true,
-              ...detail, state: stState, completed: stState === "replied", partial: false, readConfirmed: signed,
-              activatedLive: !detail.queued && d.deliveryStatus === "sent_live",
-              ...(signed ? { ackedAt: d.ackedAt } : {}),
-              ...(stState === "replied" && d.reply ? { reply: d.reply } : {}),
-            });
-            return;
-          }
-        }
         const result=await readMobileTurn(relay,identity.deviceId,{...body,hostId:requested,sessionId:explicitSessionId});
         sendJson(res,result.ok?200:result.status||409,result);return;
       }
@@ -1446,14 +1421,18 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
             (body.requestId && body.idempotencyKey && body.requestId !== body.idempotencyKey)) {
           sendJson(res, 400, { ok: false, error: "附件需要明确指定已配对的原会话和本次请求。" }); return;
         }
+      }
+      function stageAttachments() {
+        if (!body.attachments?.length) return true;
         try {
           material = opts.materialStore.prepare({ requestId:body.requestId ?? body.idempotencyKey, uploadId:body.uploadId,
             deviceId:identity.deviceId,
             hostId:requested, sessionId:explicitSessionId, workspaceDir:body.workspaceDir,
             attachments: body.attachments, text });
           text = material.message;
+          return true;
         } catch (e) {
-          sendJson(res, 400, { ok:false, error:e?.code ? "无法核对暂存附件，本次未发送。" : e.message }); return;
+          sendJson(res, 400, { ok:false, error:e?.code ? "无法核对暂存附件，本次未发送。" : e.message }); return false;
         }
       }
       if (body.action === "history" && requested !== "codex") {
@@ -1473,7 +1452,13 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
             workspaceDir: body.workspaceDir, mode: body.mode, cursor: body.cursor });
           sendJson(res, history.ok ? 200 : history.status || 409, history); return;
         }
-        const read = body.action === "receipt" || codexReadCommand(text);
+        if (body.attachments?.length) {
+          const checked=await preflightCodexMaterial(paired.api,{deviceId:paired.deviceId,sessionId:explicitSessionId,
+            workspaceDir:body.workspaceDir,mode:body.mode});
+          if (!checked.ok) { sendJson(res,checked.status || 409,checked);return; }
+          if (!stageAttachments()) return;
+        }
+        const read = body.action === "receipt" || (!material && codexReadCommand(text));
         if ((body.action && !["receipt", "send"].includes(body.action))
             || (body.requestId && body.idempotencyKey && body.requestId !== body.idempotencyKey)) {
           sendJson(res, 400, { ok: false, error: "请求动作或编号不一致，未发送。" }); return;
@@ -1486,7 +1471,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         });
         sendJson(res, turn.ok ? 200 : turn.status || 409, turn.ok && material ? { ...turn, ...material.receipt } : turn); return;
       }
-      if (!text) { sendJson(res, 400, { ok: false, error: "请输入需要发送的内容。" }); return; }
+      if (!text && !body.attachments?.length) { sendJson(res, 400, { ok: false, error: "请输入需要发送的内容。" }); return; }
       const receiver = pairedPhone(req) && (requested === "antigravity" || requested === "auto") ?
         await mobileReceiver(opts.projectReceiver) : null;
       if (receiver && requested === "antigravity" && !explicitSessionId && (!agyCreds || body.mode !== "new")) {
@@ -1500,7 +1485,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       const target = resolveMobileTarget({ hostId: requested, sessionId: explicitSessionId,
         mode: body.mode, workspaceDir: body.workspaceDir }, mergeMobileSessions(sessions, receiver));
       if (!target.ok) { sendJson(res, target.status, target); return; }
-      if (material && !target.picked) {
+      if (body.attachments?.length && !target.picked) {
         sendJson(res,409,{ok:false,reason:"material_target_not_found",error:"无法核实所选原会话，附件未投递。请刷新对话列表。"}); return;
       }
       const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS)));
@@ -1510,6 +1495,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         || hosts.find((h) => h.hostId !== "antigravity" && h.callable);
       const targetHost = target.hostId || pickCallable()?.hostId || (agyCreds ? "antigravity" : "");
       if (targetHost === "codex") { sendJson(res, 409, { ok: false, error: "请明确选择 Codex 原对话。" }); return; }
+      if (!stageAttachments()) return;
       const memoryRefs = matchMemoryRefs(text);
       // A targeted failure is terminal. Neither a new conversation nor the general timeline is a receipt.
       if (target.sessionId) {
@@ -1526,7 +1512,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           ...(body.queueOnly === true ? { queueOnly: true } : {}),
           fromHost: "shellmind:http", timeoutMs,
         };
-        if (supported && explicitSessionId && target.workspaceDir) {
+        if (supported && explicitSessionId && (target.workspaceDir || standaloneAg(targetHost,target.sessionId,target.workspaceDir))) {
           const turn=await sendMobileTurn(relay,identity.deviceId,target,payload,{material,legacyHint:!identity.scoped});
           sendJson(res,turn.ok?200:turn.status||409,turn.ok ? {
             ...turn,activatedLive:!turn.queued && turn.deliveryStatus==="sent_live",sourceSessionId:target.sessionId,

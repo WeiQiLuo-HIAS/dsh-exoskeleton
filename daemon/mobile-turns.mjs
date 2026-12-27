@@ -4,12 +4,39 @@ import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync, lstatSync, renameSync, realpathSync, unlinkSync } from "node:fs";
 import { dshEvidence } from "./dsh-delivery.mjs";
+import { standaloneAg } from "./mobile-session-target.mjs";
 
 const hash = v => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const plain = (s,n) => typeof s === "string" && !!s && s.length <= n && s.trim() === s && !/[\u0000-\u001f\u007f]/.test(s);
 const hex = s=>typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 const norm = dir => process.platform === "win32" ? resolve(dir).toLowerCase() : resolve(dir);
 const validWs = dir => plain(dir,400) && isAbsolute(dir) && !dir.split(/[\\/]/).includes("..");
+// A standalone Antigravity UUID has an explicitly empty project. Never turn
+// the empty value into the daemon's current directory, even after a restart.
+const workspace = (host, sid, dir) => validWs(dir) ? norm(dir) :
+  standaloneAg(host,sid,dir) ? "" : null;
+
+// Only verified project references and material receipts belong in the
+// reservation. The relay already stores the text and the actual reply.
+export function mobileDelegateFields(value) {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fields = {};
+  for (const key of ["refMessageId", "refVersionId", "uploadId"]) {
+    if (value[key] === undefined) continue;
+    if (!plain(value[key],120)) return null;
+    fields[key] = value[key];
+  }
+  if (fields.refVersionId && !fields.refMessageId) return null;
+  if (fields.uploadId || value.attachmentsAccepted != null || value.acceptedAttachmentCount != null) {
+    if (!fields.uploadId || value.attachmentsAccepted !== true || !Number.isSafeInteger(value.acceptedAttachmentCount) ||
+        value.acceptedAttachmentCount < 1 || value.acceptedAttachmentCount > 8) return null;
+    fields.attachmentsAccepted = true;
+    fields.acceptedAttachmentCount = value.acceptedAttachmentCount;
+  }
+  return Object.keys(fields).length ? fields : null;
+}
+
 const fail = (status,reason,error) => ({ok:false,status,reason,error});
 const invalid = ()=>fail(400,"invalid_target","请从原手机选择原项目和原会话，保留本次请求号。");
 const missing = ()=>fail(404,"not_found","在该设备和原会话没有核对到这条投递。不会自动重发。");
@@ -32,23 +59,26 @@ export function mobileDshEvidence(e) {
   return dshEvidence(e.requestedModel,e.requestedProvider,choice);
 }
 const receipt = (r,caller) => {
-  const {hostId,sessionId,workspaceDir,requestId} = caller;
+  const {hostId,sessionId,workspaceDir = "",requestId} = caller;
   const base = {hostId,sessionId,conversationId:sessionId,targetHostId:hostId,targetSessionId:sessionId,
     workspaceDir,requestId,receiptSupported:true,deliveryId:r.deliveryId};
-  const signed = !!(r.ackedAt && r.ackEvidence?.trim() && r.ackedBy === hostId && r.ackedSessionId === sessionId &&
+  const signed = !!(["acknowledged","in_progress","done"].includes(r.ackStatus) &&
+    Number.isFinite(Date.parse(r.ackedAt)) && (!r.createdAt || Date.parse(r.ackedAt)>=Date.parse(r.createdAt)) && r.ackEvidence?.trim() && r.ackedBy === hostId && r.ackedSessionId === sessionId &&
     (!r.deliveredToSessionId || r.deliveredToSessionId === sessionId));
   const direct = !!(hostId === "dsh" && r.mobileDirect === true && r.transportStatus === "sent_live");
   const execution = hostId==="dsh" && r.transportStatus==="sent_live" && mobileDshEvidence(r.execution);
   const reply = (direct || (signed && r.mobileReply?.id)) && typeof r.reply === "string" ? r.reply.trim() : "";
   const status = r.deliveryStatus;
   const state = reply ? "replied" : signed ? (["done","in_progress"].includes(r.ackStatus) ? r.ackStatus : "acknowledged") :
+    hostId==="antigravity" && r.wake?.state==="accepted" && !r.pulledAt ? "accepted" :
     r.deliveredAt || r.pulledAt || status === "sent_live" ? "delivered" :
     r.wake?.state === "accepted" ? "accepted" : status?.startsWith("queued_") ? "queued" : "unknown";
   const wake = r.wake && {state:r.wake.state,reason:r.wake.reason,...(r.wake.detail?{detail:r.wake.detail}:{})};
   return {ok:true,...base,deliveryStatus:status,state,completed:state==="replied",readConfirmed:signed,
     ...(execution ? {execution} : {}),
     queued:!!(status?.startsWith("queued_") && !signed && !reply),partial:false,
-    ackStatus:signed ? r.ackStatus : "unacked",...(signed ? {ackedAt:r.ackedAt} : {}),
+    ackStatus:signed ? r.ackStatus : "unacked",...(signed ? {ackedAt:r.ackedAt,
+      autoRead:r.autoRead===true || (r.autoRead!==false && r.ackEvidence==="已送入对话上下文自动已读")} : {}),
     ...(wake ? {wake} : {}),...(reply ? {reply} : {}),...(r.mobileReply?.id ? {replyDeliveryId:r.mobileReply.id} : {})};
 };
 
@@ -64,10 +94,14 @@ function storage(home) {
     get(key) {
       try {
         const name = path(key), stat=lstatSync(name);
-        if (!stat.isFile() || stat.nlink!==1 || stat.size>1024) throw Error("invalid reservation");
+        if (!stat.isFile() || stat.nlink!==1 || stat.size>4096) throw Error("invalid reservation");
         const row=JSON.parse(readFileSync(name,"utf8"));
         if (row.v!==1 || row.token!==key || !hex(row.fp) || !hex(row.target) || !plain(row.id,100) ||
             !["reserved","sent","failed","unknown"].includes(row.status)) throw Error("invalid reservation");
+        if (row.delegateReceipt !== undefined) {
+          row.delegateReceipt = mobileDelegateFields(row.delegateReceipt);
+          if (!row.delegateReceipt) throw Error("invalid delegation receipt");
+        }
         return row;
       } catch(e) { if(e.code==="ENOENT") return null; throw e; }
     },
@@ -82,9 +116,10 @@ function storage(home) {
   };
 }
 function identity({hostId,sessionId,workspaceDir,requestId,deviceId}) {
+  const dir = workspace(hostId, sessionId, workspaceDir);
   if (!["antigravity","dsh"].includes(hostId) || !plain(sessionId,120) || /^(ws:|strm_)/i.test(sessionId) ||
-      !validWs(workspaceDir) || !plain(requestId,120) || !plain(deviceId,256)) return null;
-  return {token:hash(["paired-turn-v1",deviceId,requestId]),target:hash([hostId,sessionId,norm(workspaceDir)])};
+      dir === null || !plain(requestId,120) || !plain(deviceId,256)) return null;
+  return {token:hash(["paired-turn-v1",deviceId,requestId]),target:hash([hostId,sessionId,dir])};
 }
 
 export function createMobileTurns({exoHome, records, dispatch, save, permitted}) {
@@ -104,10 +139,14 @@ export function createMobileTurns({exoHome, records, dispatch, save, permitted})
         row.status==="failed"?"本次投递未获接受，请核对原项目及会话。":"原回执已超出近期记录范围，请回看原会话。不会重新投递。");
       return uncertain();
     }
-    if (live.targetHostId!==input.hostId || live.targetSessionId!==input.sessionId || !validWs(live.workspaceDir) ||
-        norm(live.workspaceDir)!==norm(input.workspaceDir) || live.fromHost!=="shellmind" ||
+    if (live.targetHostId!==input.hostId || live.targetSessionId!==input.sessionId || live.fromHost!=="shellmind" ||
+        workspace(live.targetHostId,live.targetSessionId,live.workspaceDir)!==workspace(input.hostId,input.sessionId,input.workspaceDir) ||
+        (live.idempotencyKey && live.idempotencyKey!=="phone-"+row.token) ||
+        (row.delegateReceipt?.refVersionId && live.artifactVersion!==row.delegateReceipt.refVersionId) ||
         !plain(live.deliveryStatus,64) || live.deliveryStatus.startsWith("created_")) return missing();
-    return receipt(live,input);
+    const result=receipt(live,input);
+    if (row.delegateReceipt) result.delegateReceipt=row.delegateReceipt;
+    return result;
   }
 
   async function sendMobile(body={},deviceId) {
@@ -119,7 +158,10 @@ export function createMobileTurns({exoHome, records, dispatch, save, permitted})
         (body.hostId && body.hostId!==hostId) || (
           typeof body.message!=="string" || !body.message.trim() || body.message.length>100000 || body.message.includes("\0"))) return invalid();
     const text=body.message.trim(), queueOnly=body.queueOnly===true, activate=!queueOnly && body.autoActivateIdle!==false;
-    const fp=hash([id.target,text,queueOnly,activate,model||"",provider||""]);
+    const delegateReceipt=mobileDelegateFields(body.delegateReceipt);
+    if (delegateReceipt===null) return invalid();
+    // Do not change the fingerprint of an existing ordinary mobile chat.
+    const fp=hash([id.target,text,queueOnly,activate,model||"",provider||"",...(delegateReceipt?[delegateReceipt]:[])]);
     const current=busy.get(id.token);
     if (current) {
       if (current.fp!==fp) return conflict();
@@ -134,10 +176,11 @@ export function createMobileTurns({exoHome, records, dispatch, save, permitted})
     if (records().some(d=>!d.mobileTurn && d.idempotencyKey===requestId && /^shellmind(?::|$)/.test(d.fromHost))) return conflict();
     if (permitted && !permitted()) return fail(403,"paused","电脑已暂停接收发信操作，未发送。");
     const row={v:1,...id,id:"SD-"+Date.now().toString(36)+"-"+randomUUID().replaceAll("-","").slice(0,12),
-      fp,status:"reserved",at:Date.now()};
+      fp,status:"reserved",at:Date.now(),...(delegateReceipt?{delegateReceipt}:{})};
     try { db.reserve(row); } catch { return uncertain(); }
     const payload={targetHostId:hostId,sessionId,workspaceDir,mode:"existing",message:text,
       waitForReply:true,autoActivateIdle:activate,queueOnly,fromHost:"shellmind",
+      ...(delegateReceipt?.refVersionId?{artifactVersion:delegateReceipt.refVersionId}:{}),
       ...(model?{model}:{}),...(provider?{provider}:{}),timeoutMs:body.timeoutMs,
       idempotencyKey:"phone-"+id.token};
     const job=Promise.resolve().then(async()=>{
@@ -171,8 +214,9 @@ export function createMobileTurns({exoHome, records, dispatch, save, permitted})
   }
 
   function replyMobile(rec,{actor,sessionId,workspaceDir,requestId,message,wake}) {
-    if (!hex(rec.mobileTurn) || rec.fromHost!=="shellmind" || !validWs(workspaceDir) || !validWs(rec.workspaceDir) ||
-        norm(workspaceDir)!==norm(rec.workspaceDir) || !["dsh","antigravity"].includes(actor) ||
+    const dir=workspace(actor,sessionId,workspaceDir);
+    if (!hex(rec.mobileTurn) || rec.fromHost!=="shellmind" || dir===null ||
+        dir!==workspace(rec.targetHostId,rec.targetSessionId,rec.workspaceDir) || !["dsh","antigravity"].includes(actor) ||
         !plain(sessionId,120) || rec.targetSessionId!==sessionId || rec.targetHostId!==actor || rec.ackedBy!==actor ||
         rec.ackedSessionId!==sessionId || !rec.ackedAt || !rec.ackEvidence?.trim() ||
         rec.deliveredToSessionId && rec.deliveredToSessionId!==sessionId || rec.mobileDirect) {
@@ -183,7 +227,7 @@ export function createMobileTurns({exoHome, records, dispatch, save, permitted})
       return fail(400,"invalid_reply","手机回信请保留默认排队，提供稳定请求号和不超过 8000 字的正文。");
     let row;
     try { row=db.get(rec.mobileTurn); } catch { return uncertain(); }
-    if (row?.id!==rec.deliveryId || row?.target!==hash([actor,sessionId,norm(workspaceDir)])) return missing();
+    if (row?.id!==rec.deliveryId || row?.target!==hash([actor,sessionId,dir])) return missing();
     const body=message.trim(),fingerprint=hash([requestId,body]), prior=rec.mobileReply;
     if (prior && (prior.fp!==fingerprint || body!==rec.reply)) return conflict();
     if (!prior) {

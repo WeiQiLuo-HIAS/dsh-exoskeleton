@@ -63,14 +63,17 @@ export function letterReceipt(d) {
       || (d.targetHostId === "codex" && d.wake?.state === "inserted")
     ),
   );
-  if (signed) status=d.replyDeliveryId?"已回复": d.ackStatus==="done"?"已完成":d.ackStatus==="in_progress"?"处理中":automaticReads.has(d.ackEvidence)?"已读":"已签收";
+  const automatic = d.autoRead===true || (d.autoRead!==false && automaticReads.has(d.ackEvidence));
+  if (signed) status=d.replyDeliveryId?"已回复": d.ackStatus==="done"?"已完成":d.ackStatus==="in_progress"?"处理中":automatic?"已读":"已签收";
   else if (autoRead) status="已读";
   else if (["unknown","unavailable","rejected","skipped"].includes(d.wake?.state)) status="已排队，未确认唤醒";
   else if (d.deliveryStatus==="sent_live") status="已送达";
   const readConfirmed = Boolean(signed || autoRead);
   return {status,readConfirmed,deliveryId:d.deliveryId,
+    ...(d.wake?.state ? {wakeState:d.wake.state,...(d.wake.reason ? {wakeReason:d.wake.reason} : {})} : {}),
     ...(readConfirmed && {at:d.ackUpdatedAt || d.ackedAt || d.pulledAt || d.wake?.finishedAt || d.deliveredAt || d.createdAt}),
-    ...(signed && !automaticReads.has(d.ackEvidence) && {ackSummary:d.ackEvidence})};
+    ...(readConfirmed && {autoRead:status==="已读"}),
+    ...(signed && !automatic && {ackSummary:d.ackEvidence})};
 }
 const kinds = {direction:"机主方向",align:"对齐方向",claim:"认领",release:"交还",propose:"提议",respond:"答复",discuss:"讨论"};
 // The original recipient may finish before the transport returns its first receipt.
@@ -82,7 +85,11 @@ function mergeReceipt(slot, receipt) {
     return;
   }
   Object.assign(slot, receipt);
-  if (slot.readConfirmed) delete slot.error;
+  if (slot.readConfirmed) {
+    delete slot.error;
+    // This flag describes current evidence. Earlier reads remain in the timeline.
+    if (rank(slot)>1) slot.autoRead=false;
+  }
 }
 
 export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {

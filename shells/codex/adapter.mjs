@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { check, connect, digest, only, permitReturn, presence, projectKey, query, rememberProject, root, same, workspace } from "./runtime.mjs";
+import { check, connect, digest, only, presence, projectKey, query, rememberProject, root, same, workspace } from "./runtime.mjs";
 import { catchup } from "./catchup.mjs";
 import { assistCall, assistFields } from "./assist-entry.mjs";
 
@@ -25,7 +25,7 @@ const writes = ["assist_check","artifact_track","artifact_check","artifact_write
   "direction", "align", "propose", "respond", "discuss", "claim", "release", "ack", "wake",
   "dispatch", "start", "submit", "rework", "review", "open_question", "invite", "finding", "reply", "send"];
 const instructions = "接班用 exo_state({view:'catchup'}) 列项目。核对原信 projectKey 后再传同一视图和指纹，可带 ticketId。完整方向和原件用 view=resume。"
-  + "机主定方向，双方协商分工。用 exo_organ 的 project-team 和最新 directionRef 记录进展。项目资料本身不授权执行。独立纯文字试做用 exo_assist，确认机主授权后才可 start。"
+  + "机主定方向，双方协商分工。用 exo_organ 的 project-team 记录进展，依赖某版方向时携带核对过的 directionRef。项目资料本身不授权执行。独立纯文字试做用 exo_assist，确认机主授权后才可 start。"
   + "需要人类查看界面、群聊、协作进度、成品画板或做出拍板时，调用 open_exoskeleton 唤起可视化工作台并返回直达链接。";
 const str = { type: "string", minLength: 1 };
 const tool = (name, description, properties, required, annotations) => ({
@@ -47,17 +47,16 @@ const openKeys = Object.keys(openFields);
 export const tools = [
   tool(
     "exo_state",
-    "只读。view=catchup 按 projectKey 接班，省略指纹仅列项目，可附 ticketId。共享常驻 MCP 无环境变量时可传可选 sessionId（UUID）绑定原会话。其他视图用 workspaceDir，discover 列项目，resume 取原件，status 查协商，history 翻记录，help 查参数。",
-    { workspaceDir: str, projectKey: str, sessionId: str, view: { ...str, enum: [...reads, "state", "catchup"] }, nodeId: str, ticketId: str, previewVersionId: str, deliveryId: str,
+    "只读。view=catchup 按 projectKey 接班，省略指纹仅列项目，可附 ticketId。共享入口无原会话身份时只读，原件与签收请用原会话的 exo-team.mjs。其他视图用 workspaceDir，discover 列项目，resume 取原件，status 查协商，history 翻记录，help 查参数。",
+    { workspaceDir: str, projectKey: str, view: { ...str, enum: [...reads, "state", "catchup"] }, nodeId: str, ticketId: str, previewVersionId: str, deliveryId: str,
       offset: { type: "integer", minimum: 0 }, after: { type: "integer", minimum: 0 } },
     [], readOnly,
   ),
   tool(
     "exo_organ",
-    "项目协作用 project-team。读 resume.handover，写入带 directionRef。direction 转录机主决定，协商后 dispatch/start/submit 交付，review 验收。send 发信与 reply 回信均统一直接插入唤醒原会话，wake 可补唤旧信。共享常驻 MCP 可传可选 sessionId（UUID）标识当前原会话。room_history 看群聊，room_ack 签收。经授权用 report_devices 和 report 向手机汇报。用 artifact_write 核对保存，seat_plan 拟分工、seat_send 按授权投递。超时用 request_status 按原号只读核对。先读 help。",
+    "项目协作用 project-team。先读 help 和 resume.handover。依赖特定方向时带 directionRef。direction 转录机主决定，dispatch/start/submit 交付，review 验收。workspaceDir 和 action 放顶层，其余放 args。inbox 不带编号列指针，args.deliveryId 读原文。send 发信，wake 提示旧信。桌面 send 与 reply 统一直接插入唤醒（existing），取消桌面静默排队；paired_mobile 手机回信仍回存手机信箱。项目群先 align 入群，room_history 取 participants[].address；交卷或需要同伴接力复核时，room_send 请带 notify={mode: insert, recipients: [完整的 address]} 直接唤醒对方原会话（仅纯旁白记录才不点名）。room_ack 签收。经授权用 report_devices 和 report 向手机汇报。用 artifact_write 核对保存，seat_plan 拟分工、seat_send 按授权投递。工单等操作超时用 request_status 核对。",
     {
       workspaceDir: str,
-      sessionId: str,
       action: { ...str, enum: [...reads, ...plans, ...writes, ...channels] },
       args: { type: "object" },
       op: { const: "call", type: "string" },
@@ -73,13 +72,12 @@ export const tools = [
   ),
   tool(
     "exo_send",
-    "仅向用户授权的反重力原会话发信。新发信与回信均统一直接插入唤醒指定原会话，不再走静默排队。原号查回执，区分受理、签收和验收。",
+    "向授权的反重力原会话发信。桌面新信与跨会话回信统一直接插入唤醒原会话，不再走静默排队。按投递编号查回执，区分受理、签收和验收。",
     {
       workspaceDir: str,
-      sessionId: str,
       targetSessionId: str,
       wake: { ...str, enum: ["existing"] },
-      allowReply: { type: "boolean", description: "允许该原收件会话签收后直接插话回传结果。" },
+      allowReply: { type: "boolean", description: "兼容旧客户端的回信意愿标记。桌面回信无需此标记，省略或设为 false 也不会禁止回信。" },
       message: { ...str, maxLength: 16000 },
       requestId: str,
     },
@@ -100,14 +98,14 @@ export const tools = [
   ),
   tool(
     "exo_receipt",
-    "按投递编号和收件会话查原始提示结果、时间和签收证据。提示超时无法推断忙闲。readConfirmed 仅表示已读，独立验收另查工单。",
+    "按 deliveryId 和收件会话 targetSessionId 查发出的信或本会话收到的回信。readConfirmed 只表示已读。拿到 replyDeliveryId 后用 exo_inbox({deliveryId:replyDeliveryId}) 读回信，验收另查工单。",
     { deliveryId: str, targetSessionId: str },
     ["deliveryId", "targetSessionId"],
     readOnly,
   ),
   tool(
     "exo_inbox",
-    "读取发给 codex 的最新回执指针，或按 deliveryId 直取完整原文与签收证据。",
+    "查询当前会话的信件指针，或按 deliveryId 直取完整原文与签收证据。读回信时传原回执中的 replyDeliveryId。签收用 project-team.ack。",
     { deliveryId: { type: "string" } },
     [],
     readOnly,
@@ -279,19 +277,33 @@ async function openSession(name, a, ws, spec, api) {
   return result;
 }
 
-const UUID_RE = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-function resolveCodexSessionId(explicit) {
-  const envSid = process.env.CODEX_THREAD_ID?.trim();
-  if (envSid && UUID_RE.test(envSid)) return envSid;
-  const given = typeof explicit === "string" ? explicit.trim() : "";
-  if (given) {
-    check(UUID_RE.test(given), "sessionId 必须为完整的会话 UUID");
-    return given;
-  }
-  return envSid || "";
+// This adapter is also distributed without the daemon sources. Older cores
+// drop unknown fields and would post to or mark read the default room.
+async function confirmRoomRoute(action, params, help) {
+  if (!action.startsWith("room_")) return;
+  const has=k=>Object.hasOwn(params,k);
+  const selectors=["targets","targetIds","participantId","mentionSessionIds","mentions","mentionIds","recipients","recipientRefs","requireAddressed","broadcast","targetHostId","targetSessionId"];
+  if (selectors.some(has)) throw new Error("点名未发送。请先用 room_history 取本群 participants[].address，再把选中的完整对象放进 notify.recipients，指定 notify.mode=insert。");
+  if (action==="room_send" && !has("text")) throw new Error("room_send 需 text 和 requestId。正文写名字不会点名。");
+  if (has("roomId")) throw new Error("project-team 自建群请用 args.groupId，未打开默认群。");
+  if (has("args") || has("payload") || (action==="room_history" && has("requestId")))
+    throw new Error("群参数放在一层 args。按本人原请求号查询请传 sentRequestId。");
+  const fields={groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
+  const keys=Object.keys(fields).filter(has);
+  if (!keys.length) return;
+  const protocol=(await help())?.roomProtocol;
+  for(const k of keys) if(protocol?.[fields[k]]!==true)
+    throw new Error("中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
 }
 
-async function projectCall(api, ws, action, args, bind = true, explicitSessionId = "") {
+function confirmSentOriginal(action, params, data) {
+  if (action!=="room_history" || !params.sentRequestId) return;
+  const page=data?.room;
+  if (page?.sentRequestId!==params.sentRequestId || page.messages?.length!==1 || page.messages[0]?.self!==true)
+    throw new Error("没有核对到本人在本群的该条原请求，请查原会话与请求号。");
+}
+
+async function projectCall(api, ws, action, args, bind = true) {
   if (action === "state") {
     only(args, []);
     const s = await api(root + "/state" + query(ws));
@@ -299,16 +311,11 @@ async function projectCall(api, ws, action, args, bind = true, explicitSessionId
     return { workspaceDir: ws, blueprint: s.blueprint, previews: s.previews };
   }
   check(ws || action === "discover" || action === "help", "请指定绝对 workspaceDir，先用 discover 查看可选项目");
-  const sessionId = resolveCodexSessionId(explicitSessionId);
+  const sessionId = process.env.CODEX_THREAD_ID?.trim();
   const to = action === "invite" || action === "send" || action === "seat_send" ? args : action === "submit" ? args.invite : null;
   if (to) check(to.wake === undefined || to.wake === "existing",
     "初次发信需授权插入，未将旧的 queue 请求升级。仅记录讨论可用 discuss。");
-  if (to?.allowReply === true) {
-    check(to.targetHostId === "antigravity" && typeof to.requestId === "string" &&
-      /^[A-Za-z0-9._-]{1,100}$/.test(to.requestId), "只可向明确获准的反重力会话开放一次回传");
-    await permitReturn(api, ws, to.targetSessionId, (action === "send" || action === "seat_send" ? "project-" : "review-") +
-      digest(JSON.stringify([ws, "codex", sessionId, action === "seat_send" ? "seat-" + to.requestId : to.requestId])));
-  }
+  await confirmRoomRoute(action,args,()=>projectCall(api,ws,"help",{},false));
   const r = await api("/api/exoskeleton/organ/call", {
     ...(ws ? { workspaceDir: ws } : {}), actor: "codex",
     ...(sessionId && ws ? { sessionId } : {}), organId: "project-team", action, args,
@@ -316,6 +323,7 @@ async function projectCall(api, ws, action, args, bind = true, explicitSessionId
   check(r?.ok === true && r.via === "hot_organ" && r.organId === "project-team" && r.action === action && r.data &&
     (!ws || (same(r.workspaceDir, ws) && (!r.data.workspaceDir || same(r.data.workspaceDir, ws)))),
     "未确认对应项目结果，请检查中枢是否已加载 project-team");
+  confirmSentOriginal(action,args,r.data);
   if (bind && action === "resume" && ws && sessionId && r.data.actor === "codex" && r.data.alignmentScope === "session") {
     await rememberProject(api.bindings, sessionId, ws).catch(() => {});
   }
@@ -343,11 +351,15 @@ function receiptDiagnostic(d, readConfirmed) {
   const ackDelayMs = readConfirmed ? span(d.createdAt, d.ackedAt) : undefined;
   const afterWakeMs = readConfirmed ? span(finishedAt, d.ackedAt) : undefined;
   const lag = timeout && afterWakeMs >= 1000 ? "（提示超时后约 " + Math.round(afterWakeMs / 1000) + " 秒）" : "";
-  const receiptSummary = readConfirmed
+  const automatic = readConfirmed && (d.autoRead === true || (d.autoRead !== false &&
+    d.ackStatus==="acknowledged" && d.ackEvidence==="已送入对话上下文自动已读"));
+  const receiptSummary = automatic
+    ? "完整原文已由原会话入口输出" + lag + "，自动标为已读。尚无本人主动签收或验收结论。"
+    : readConfirmed
     ? "指定原会话已签收" + lag + "。" + detail + "签收只确认已读，独立验收请另查工单。"
     : "尚未确认指定原会话签收。" + detail + "请按原投递号核对，不自动重发。";
   return {
-    receiptSummary, readConfirmed, ...(d.createdAt ? { createdAt: d.createdAt } : {}),
+    receiptSummary, readConfirmed, ...(automatic ? {autoRead:true} : {}), ...(d.createdAt ? { createdAt: d.createdAt } : {}),
     wake: { state, reason, detail, ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}),
       ...(elapsedMs != null ? { elapsedMs } : {}) },
     ...(readConfirmed ? { ackEvidence: d.ackEvidence, ackedAt: d.ackedAt,
@@ -361,6 +373,10 @@ export async function call(name, a = {}, api, signal) {
   check(spec && a && spec.required.every(k => typeof a[k] === "string" && a[k].trim()), "缺少必填字段");
   if (name === "exo_send") check(Object.keys(a).every(k => Object.hasOwn(spec.properties, k)),
     "已有会话留信不能指定其他目标或模式，请使用 exo_open");
+  if (name==="exo_organ") {
+    const misplaced=Object.keys(a).find(k=>!Object.hasOwn(spec.properties,k));
+    if (misplaced) throw new Error("不支持的参数 "+misplaced+"。请把业务字段放进 args，workspaceDir 和 action 放顶层。");
+  }
   only(a, Object.keys(spec.properties));
   for (const [key, value] of Object.entries(a)) {
     const field = spec.properties[key];
@@ -375,24 +391,24 @@ export async function call(name, a = {}, api, signal) {
   if (name==="exo_assist") return assistCall(a,
     async ({workspaceDir:ws,...args}) => projectCall(api || await connect(), ws, "assist_check", args, false), signal);
   if (name==="exo_state" && a.view==="catchup") {
-    const { view, sessionId: explicitSid, ...choice }=a;
-    const thread=resolveCodexSessionId(explicitSid);
+    const { view, ...choice }=a;
+    const thread=process.env.CODEX_THREAD_ID?.trim();
     const ag=process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
     check(!ag,"当前不具备唯一 Codex 会话身份，请从原会话调用。");
     api ??=await connect();
     return catchup(async (key,args,dir)=>{
       const target=dir?await workspace(dir):undefined;
-      return projectCall(api,target,key,args,false,thread);
-    },choice,"codex",{ hasSession: Boolean(thread) });
+      return projectCall(api,target,key,args,false);
+    },choice,"codex",{hasSession:Boolean(thread)});
   }
   if (name==="exo_state") check(a.projectKey===undefined,"projectKey 只用于接班视图 catchup。");
   const ws = a.workspaceDir ? await workspace(a.workspaceDir) : undefined;
   if (name === "exo_state" || name === "exo_organ") {
-    const { view, workspaceDir, sessionId: explicitSid, ...filters } = a;
+    const { view, workspaceDir, ...filters } = a;
     const action = name === "exo_state" ? view || (ws ? "state" : "discover") : a.action;
     if (a.organId === "wb_plan") check(plans.includes(action), "wb_plan 不支持此操作");
     check(ws || ["discover", "help"].includes(action), "缺少 workspaceDir");
-    return projectCall(api || await connect(), ws, action, name === "exo_state" ? filters : a.args || {}, true, explicitSid);
+    return projectCall(api || await connect(), ws, action, name === "exo_state" ? filters : a.args || {});
   }
   api ??= await connect();
   if (name === "open_exoskeleton") {
@@ -434,10 +450,12 @@ export async function call(name, a = {}, api, signal) {
   const base = "/api/exoskeleton/sessions/";
   if (name === "exo_inbox") {
     const did = typeof a.deliveryId === "string" ? a.deliveryId.trim() : "";
-    const qs = did ? ("delivery?deliveryId=" + encodeURIComponent(did)) : "delivery?forHost=codex";
+    const sender = process.env.CODEX_THREAD_ID?.trim();
+    const query = new URLSearchParams({forHost:"codex",...(sender ? {forSessionId:sender} : {}),...(did ? {deliveryId:did} : {})});
+    const qs = "delivery?" + query;
     const result = await api(base + qs);
     const belongs = d => (d?.fromHost === "codex" &&
-      (!d.allowReply || (!!d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID))) || (d?.targetHostId === "codex" &&
+      (d.fromSessionId ? d.fromSessionId===sender : !d.allowReply && !sender)) || (d?.targetHostId === "codex" &&
       (!d.targetSessionId || d.targetSessionId === process.env.CODEX_THREAD_ID));
     if (did) check(result.delivery?.deliveryId === did && belongs(result.delivery), "没有与 Codex 相关的这条投递");
     else if (result.pointers) {
@@ -448,17 +466,18 @@ export async function call(name, a = {}, api, signal) {
   }
 
   const sid = a.targetSessionId;
-  check(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sid), "需要完整会话 UUID");
+  const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+  check(uuid.test(sid), "需要完整会话 UUID");
   let id = a.deliveryId;
   if (name === "exo_send") {
     const message = a.message.trim();
     check(message.length <= 16000, "正文超过 16000，请先精简或附文件路径");
     const key = "codex-" + digest(JSON.stringify([ws, sid, a.requestId]));
-    if (a.allowReply === true) await permitReturn(api, ws, sid, key);
-    const fromSid = resolveCodexSessionId(a.sessionId);
+    if (a.allowReply === true) check(uuid.test(process.env.CODEX_THREAD_ID || ""),
+      "请求回信需从原 Codex 会话发起。");
     const sent = await api(base + "send", {
       fromHost: "codex",
-      ...(fromSid ? { fromSessionId: fromSid } : {}),
+      ...(process.env.CODEX_THREAD_ID ? { fromSessionId: process.env.CODEX_THREAD_ID } : {}),
       workspaceDir: ws,
       targetHostId: "antigravity",
       targetSessionId: sid,
@@ -469,7 +488,8 @@ export async function call(name, a = {}, api, signal) {
     });
     id = sent.deliveryId;
     check(sent.targetSessionId === sid && id, "未确认目标，不自动重发");
-    check(sent.delivery?.message === message, "正文或请求编号冲突，检查投递 " + id);
+    check(sent.delivery?.message === message && (sent.delivery.fromSessionId || "") === (process.env.CODEX_THREAD_ID || ""),
+      "发件会话、正文或请求编号冲突，检查投递 " + id);
   }
   check(id.length <= 100, "投递编号过长");
   let d;
@@ -478,8 +498,20 @@ export async function call(name, a = {}, api, signal) {
   } catch (e) {
     throw Error("尚未核实 " + id + "，请查询回执。" + e.message);
   }
-  check(d?.deliveryId === id && d.fromHost === "codex" && d.targetHostId === "antigravity" && d.targetSessionId === sid, "回执不匹配 " + id);
-  if (d.allowReply) check(d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID, "请在允许回信的原发件会话核对回执");
+  const self = process.env.CODEX_THREAD_ID?.trim();
+  if (name === "exo_receipt" && d?.deliveryId === id && d.targetHostId === "codex" &&
+      self && d.targetSessionId === self && sid === self) {
+    const confirmed = ["acknowledged","in_progress","done"].includes(d.ackStatus) &&
+        d.ackedBy === "codex" && timestamp(d.ackedAt) &&
+        (!d.createdAt || Date.parse(d.ackedAt) >= Date.parse(d.createdAt)) &&
+        typeof d.ackEvidence === "string" && !!d.ackEvidence.trim() &&
+        (d.ackedSessionId || d.deliveredToSessionId) === self && (!d.deliveredToSessionId || d.deliveredToSessionId === self);
+    return { deliveryId:id, targetSessionId:self, deliveryStatus:d.deliveryStatus, fromHost:d.fromHost,
+      ...(d.replyTo ? {replyTo:d.replyTo} : {}), ...receiptDiagnostic(d, confirmed),
+      readOriginal: {tool:"exo_inbox", arguments:{deliveryId:id}} };
+  }
+  check(d?.deliveryId === id && d.fromHost === "codex" && d.targetHostId === "antigravity" && d.targetSessionId === sid, "回执不匹配 " + id + "。请核对原收件会话。若是给本会话的回信，请用 exo_inbox 并传 deliveryId。");
+  if (d.allowReply || d.fromSessionId) check(d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID, "请在原发件会话核对回执");
   if (ws) check(same(d.workspaceDir, ws) && d.message === a.message.trim(), "回执内容不一致 " + id);
   const ackSt = String(d.ackStatus || "").toLowerCase();
   const readConfirmed = !!(["acknowledged", "in_progress", "done"].includes(ackSt) &&
@@ -491,7 +523,9 @@ export async function call(name, a = {}, api, signal) {
     targetSessionId: sid,
     deliveryStatus: d.deliveryStatus,
     handoffNoteId: d.handoffNoteId,
-    ...(d.allowReply ? { allowReply: true, replyDeliveryId: d.replyDeliveryId } : {}),
+    ...(d.allowReply ? { allowReply: true } : {}),
+    ...(d.replyDeliveryId && d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID
+      ? { replyDeliveryId: d.replyDeliveryId, readReply:{tool:"exo_inbox", arguments:{deliveryId:d.replyDeliveryId}} } : {}),
     ...receiptDiagnostic(d, readConfirmed),
   };
 }

@@ -13,7 +13,7 @@ description: 通过本机外骨骼与 Codex、Antigravity 或其他已接入的�
 
 ## 双向协作
 
-通过 `exo_organ(op="call",organId="project-team",workspaceDir=目录,action=动作,args=参数)` 操作。写入时携带刚读到的 `directionRef`。协商动作使用稳定的 `requestId`。超时先核对记录，旧方向冲突时回读并重新判断。
+通过 `exo_organ(op="call",organId="project-team",workspaceDir=目录,action=动作,args=参数)` 操作。`wake` 和 `artifact_track`、`artifact_check`、`artifact_write` 传已核对的 `directionRef`。其他操作可省略，依赖某版方向时建议携带原值。若方向冲突，回读后重新判断，不自动套用新版。协商动作使用稳定的 `requestId`。
 
 - 若写前健康检查失败或被取消，本次业务还没有发出。若写入后断线或超时，保留原号。先从同一项目、同一原会话只读调用 `request_status`，只传原写入的 `requestId`、`operation`，例如 `{"operation":"rework","requestId":"revise-17"}`。返回 `recorded` 只证明历史落盘，继续 `resume` 核对当前版本。旧回执或缺记录都不能证明写入失败，不要另起编号重发。
 - 投递、开窗、手机汇报和保存成品各有独立回读路径，分别用 `exo_receipt`、`exo_open_status`、`report_status`、`artifact_check`。来信按原件签收，不能依据写入回执认定对方已读。
@@ -25,14 +25,16 @@ description: 通过本机外骨骼与 Codex、Antigravity 或其他已接入的�
 
 ## 接班、交卷与回信
 
-- 先看 `status.handoverSummary` 和 `resume.handover`，检查版本、未解阻塞、下一步和原件。判断项目变化看 `activityRef`，`lastSeq` 仅用于翻协商历史。旧工具只显示少量动作或来源是 `mcp-http` 时，从 `projectAccess` 找到插件的 `scripts/exo-team.mjs`。在原会话内经标准输入送入含真实项目绝对目录的 JSON，不能手填身份。
+- 先看 `status.handoverSummary` 和 `resume.handover`，检查版本、未解阻塞、下一步和原件。判断项目变化看 `activityRef`，`lastSeq` 仅用于翻协商历史。旧工具只显示少量动作、来源是 `mcp-http` 或 `alignmentScope="host"` 时，从 `projectAccess.client` 找到 `scripts/exo-team.mjs`。在原会话内经标准输入送入含真实项目绝对目录的 JSON，先用 `resume` 核对 `actor` 和 `alignmentScope="session"`，不能手填身份。
 - 交卷可附 `preview` 绑定版本，不切换机主的当前预览。单内必验写 `requiredScope`。遇到阻塞先用 `finding` 回传。正式复验将单内未验写入 `uncoveredScope`，单外另验写 `outsideScope` 并在报告说明依据。证据用相对路径或版本号，外部原件留本地。分享前脱敏，排除 `.workbench`。
-- 经授权联系指定反重力会话可用 `exo_send`，或在交卷附 `invite`。新发信请求插入，必须先有对应授权。只留讨论用 `discuss`。原信已排队时按编号调用 `project-team.wake`，不重复发正文。收到请求按 `unread` 的编号调 `inbox`，核对原文后用 `ack` 带 `messageSha256` 和签收说明。回执用 `exo_receipt` 核实，排队、命令受理、签收与完成分开报告。
-- 如需接收回信，发送时传 `allowReply=true`。桌面跨软件发信与回信统一只走直接插入唤醒原会话（`wake="existing"`），不再走静默排队等待机主手工唤醒。唤醒超时可能晚些才签收，按原投递查验。即使收到回复也要独立核对原件。指定模型和模式的新会话走 `exo_open` 并查询 `exo_open_status`，未就绪时保留阻塞。
+- 经授权联系指定原会话可用 `project-team.send`，联系反重力也可用 `exo_send`，交卷时可附 `invite`。新发信请求插入原会话。只留讨论用 `discuss`。已排队的反重力原信可经授权用 `wake` 按投递编号提示，无需重发。收信按 `unread` 的编号调 `inbox` 核对原文，`ack` 可只传 `deliveryId`，建议附 `messageSha256` 和签收说明。`exo_receipt` 按反重力原会话号与投递编号核实。排队、命令受理、已读、本人签收与完成分开报告。
+- 桌面回信在原收件会话调用 `reply(deliveryId,message,requestId)`。桌面发信与回信统一只走直接插入唤醒（`existing`），取消桌面静默排队，不再让机主手工唤醒传话。桌面回信无需 `allowReply` 或先签收。确有新的补充才使用新请求号，重试沿用原号与原文；无新进展的纯礼貌确认勿反复来回互发。
+- `replyChannel="paired_mobile"` 是配对手机来信。原收件会话签收后可回一封，回存手机信箱供原手机刷新查收。`allowReply=false` 时无需重复答复。
+- 唤醒超时可能晚些才签收，按原投递查验。即使收到回复也要独立核对原件。指定模型和模式的新会话走 `exo_open` 并查询 `exo_open_status`，未就绪时保留阻塞。
 
 ## 群聊、席位、成品与汇报
 
-- 用 `room_context` 接手群内上下文，`room_history` 读原件，`room_ack` 按本人看到的内容签收。`room_send` 只以当前身份讨论。项目群和 `global=true` 总群分开，勿跨群转录未经允许的内容。
+- 用 `room_context` 接手群内上下文，`room_history` 读原件，`room_ack` 按本人看到的内容签收。在项目群或自建群交卷、请求复核或需要同伴接力时，务必先用 `room_history` 取 `participants[].address`，在 `room_send` 传 `notify={mode:"insert",recipients:[...]}` 直接唤醒对方原会话（或直接用 `reply`/`send` 唤醒），不要只发无唤醒讨论让机主手动截屏传话；只有纯旁白记录才不点名。项目群和 `global=true` 总群分开。自建群用 `scripts/exo-room.mjs projects` 返回的 `group-` 群编号作为 `workspaceDir`。勿跨群转录未经允许的内容。
 - 只需缩小当前项目的占用时，用 `claim` 的 `replacesClaimId`。同一原会话将工作按 `seat_plan` 预览后，获准时用 `seat_send` 明确发出一次。用 `seat_receipt` 查原编号。普通本地路由事件无法证明对方已收件。
 - 保存已登记的 UTF-8 成品用 `artifact_write`，同时带原 `expectedVersion`、`expectedSha256`、`requestId` 和 `content`。外部有改动则停下回读再合并。不可使用过期的单独检查代替本次核对。
 - 经机主要求向已配对手机汇报时，`report_devices` 核实设备，`report` 传设备指针、稳定汇报号、标题与正文。以 `report_status` 看待送、已落盘、已通知、已打开。`report_cancel` 仅撤销未发项。不能把待送说成已读。

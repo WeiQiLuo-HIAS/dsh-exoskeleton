@@ -85,7 +85,7 @@ scenario("探测和旧底层留信不启动原会话，正式发信拒绝只留�
   assert.equal(c.calls[0].d.message, c.body.message);
 });
 
-scenario("统一单轨钩子拉取：定向发给当前会话的普通信、工单邀请、可回信与回信均可直接拉取并标记送达", async c => {
+scenario("旧版取信只证明领取，普通信、工单邀请和回信重启后仍可签收", async c => {
   const send = (idempotencyKey, link) => c.relay.sendToSession({ ...c.body, wake: "queue", idempotencyKey }, link);
   const normal = await send("plain");
   const ticket = await send("review", { ticketId: "T-1000", deliveryVersion: "r1" });
@@ -107,19 +107,23 @@ scenario("统一单轨钩子拉取：定向发给当前会话的普通信、工�
   assert.deepEqual(pull({ consume: true }), allIds);
   assert.deepEqual(pull({}), []);
   c.restart();
-  // Auto-read on hook injection: unread inbox is cleared, while each full letter remains readable by deliveryId.
+  // A legacy pull has no evidence of complete output. The originals stay in the recipient's inbox.
   const unread = c.relay.projectInbox({ ...target, actor: "antigravity" });
-  assert.equal(unread.length, 0);
+  assert.equal(unread.length, allIds.length);
   for (const d of [normal, ticket, question, answer]) {
     const full = c.relay.getFullDelivery({ deliveryId: d.deliveryId });
     assert.equal(full.ok, true);
-    assert.equal(full.delivery.deliveryStatus, "injected_via_hook");
-    assert.equal(full.delivery.ackStatus, "acknowledged");
-    assert.ok(full.delivery.ackedAt);
+    assert.equal(full.delivery.deliveryStatus, "notified");
+    assert.equal(full.delivery.transportStatus, "legacy_hook_pickup");
+    assert.equal(full.delivery.ackStatus, "unacked");
+    assert.ok(!full.delivery.ackedAt);
+    const receipt={deliveryId:d.deliveryId,actor:"antigravity",summary:"读到原文"};
+    assert.equal(c.relay.ackDelivery(receipt).ok,false);
+    assert.equal(c.relay.ackDelivery({...receipt,sessionId:c.sid}).ok,true);
   }
 });
 
-scenario("真实回环管道直接透传投递编号、工作区与正文，钩子注入自动已读且显式签收幂等兼容", async c => {
+scenario("真实回环管道直接透传投递编号、工作区与正文，旧端拉取仍未读，原会话确认后才可见签收", async c => {
   await c.start();
   const sent = await c.codex({ wake: "existing" });
   const { deliveryId } = sent;
@@ -132,8 +136,7 @@ scenario("真实回环管道直接透传投递编号、工作区与正文，钩�
   assert.equal(c.calls[0].d.message, c.body.message);
   assert.equal(c.calls[0].d.workspaceDir, c.a);
   assert.equal(c.relay.pullPendingForHook({ sessionId: c.sid, workspaceDir: c.a }).count, 1);
-  // Hook injection automatically marks delivery read without requiring manual double-ack.
-  assert.equal((await c.check(deliveryId)).readConfirmed, true);
+  assert.equal((await c.check(deliveryId)).readConfirmed, false);
   const ack = c.relay.ackDelivery({ deliveryId, sessionId: c.sid, actor: "antigravity", summary: "已读原稿" });
   assert.equal(ack.ok, true);
   assert.equal((await c.check(deliveryId)).readConfirmed, true);
@@ -292,7 +295,7 @@ scenario("旧信没有发件会话时按正文校验值唤醒一次，重开也�
   assert.equal(c.calls.length, 1);
 });
 
-scenario("已签收或已注入的旧信不重复唤醒，错误发件会话不能借用正文校验值", async c => {
+scenario("已签收或已由旧端取走的信不重复唤醒，错误发件会话不能借用正文校验值", async c => {
   await c.start();
   const fromSessionId = randomUUID();
   for (const action of ["ack", "pull"]) {
@@ -305,7 +308,7 @@ scenario("已签收或已注入的旧信不重复唤醒，错误发件会话不�
     else c.relay.pullPendingForHook({ sessionId: c.sid, workspaceDir: c.a });
     c.restart();
     const outcome = await c.relay.wakeDelivery(request);
-    assert.equal(outcome.readConfirmed, true);
+    assert.equal(outcome.readConfirmed, action==="ack");
     assert.equal(outcome.replay, true);
   }
   assert.equal(c.calls.length, 0);
@@ -352,7 +355,9 @@ scenario("无工作区独立反重力会话可经真实回环管道以 --as-user
   assert.equal(sent.activatedLive, true);
   assert.equal(sent.queued, false);
   assert.equal(sent.wake.state, "accepted");
-  assert.equal(sent.message, "已直接送达反重力原会话并触发回复。");
+  assert.match(sent.message,/命令已受理/);
+  assert.doesNotMatch(sent.message,/已读|已触发|已签收|已直接送达/);
+  assert.equal(sent.ackStatus,"unacked");
   assert.equal(c.calls.length, 1);
   assert.deepEqual(c.calls[0], {
     cmd: c.command,

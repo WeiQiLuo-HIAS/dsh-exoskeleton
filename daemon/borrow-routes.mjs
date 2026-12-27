@@ -249,6 +249,16 @@ export function mountBorrowRoutes(webServer, opts = {}) {
           sendJson(res, 200, { ok: false, borrowed: false, reason: "not_callable", capability: match.capability, targetHostId: provider.hostId, onlineHosts: directory.hosts, ecosystemGuide: findEcosystemGuide(directory.ecosystemGuides, match.capability), message: "目标回环地址无效，已拒绝转发。" });
           return;
         }
+        const messaging = ["session.sendMessage","session.sendSelected","chat.sendMessage"].includes(match.capability);
+        const addressed = args.sessionId || args.targetSessionId || args.conversationId ||
+          body.sessionId || body.targetSessionId || body.conversationId;
+        if (messaging && (match.mode !== "rpc" || (addressed && (!targetHostId ||
+            !args.sessionId || [args.targetSessionId, args.conversationId, body.sessionId, body.targetSessionId,
+              body.conversationId].some(id => id && id !== args.sessionId))))) {
+          sendJson(res,422,{ok:false,borrowed:false,reason:"target_not_forwardable",retrySafe:false,
+            error:"这条借用路径无法保留指定的宿主与会话。请用 send_session 并提供 targetHostId 和 targetSessionId。"});
+          return;
+        }
         if (hasSelection(body) || (match.mode!=="rpc" && hasSelection(args))) {
           sendJson(res,422,{ok:false,borrowed:false,reason:"selection_unsupported",retrySafe:false,
             error:"这项借用能力未声明顶层模型或思考档位选择，未调用接收端。"});
@@ -258,7 +268,7 @@ export function mountBorrowRoutes(webServer, opts = {}) {
           sendJson(res, 200, { ok: true, borrowed: false, dryRun: true, capability: match.capability, provider, mode: match.mode, targetUrl: safeTargetUrl, idempotent, retrySafe: idempotent });
           return;
         }
-        const safetyGate = checkExecutionAllowed({ readOnly: idempotent });
+        const safetyGate = checkExecutionAllowed({ readOnly: !messaging && idempotent });
         if (!safetyGate.allowed) {
           emitEvent("bus.borrow", { ok: false, borrowed: false, blocked: true, reason: safetyGate.reason, capability: match.capability, providerHostId: provider.hostId, fromHost: fromHost || "exoskeleton", at: new Date().toISOString() });
           sendJson(res, 200, { ok: false, borrowed: false, blocked: true, reason: safetyGate.reason, retrySafe: false, capability: match.capability, provider, mode: match.mode, error: safetyGate.message, message: safetyGate.message });

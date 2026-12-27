@@ -42,11 +42,14 @@ const longFull = await call("exo_inbox", { deliveryId: longOk.deliveryId }, api)
 assert.equal(longFull.delivery.message.length, 2000);
 const receiptArgs = { deliveryId: first.deliveryId, targetSessionId: first.targetSessionId };
 const afterInject = await call("exo_receipt", receiptArgs, api);
-assert.equal(afterInject.deliveryStatus, "injected_via_hook");
+assert.equal(afterInject.deliveryStatus, "notified");
 assert.equal(afterInject.readConfirmed, false);
 
 // Explicit recipient ack with evidence upgrades readConfirmed = true
-relay.ackDelivery({ deliveryId: first.deliveryId, status: "acknowledged", actor: "antigravity", summary: "已读完两份审查文件" });
+const acknowledgment={ deliveryId:first.deliveryId,status:"acknowledged",actor:"antigravity",summary:"已读完两份审查文件" };
+assert.equal(relay.ackDelivery(acknowledgment).ok,false);
+assert.equal((await call("exo_receipt",receiptArgs,api)).readConfirmed,false);
+assert.equal(relay.ackDelivery({...acknowledgment,sessionId:a.targetSessionId}).ok,true);
 const afterAck = await call("exo_receipt", receiptArgs, api);
 assert.equal(afterAck.readConfirmed, true);
 assert.equal(afterAck.ackEvidence, "已读完两份审查文件");

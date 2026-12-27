@@ -10,11 +10,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 const script = fileURLToPath(new URL("./exo-room.mjs", import.meta.url));
+const teamScript = fileURLToPath(new URL("./exo-team.mjs", import.meta.url));
 
 async function check() {
   const root = await realpath(tmpdir()), home = await mkdtemp(join(root, "exo-room-cli-"));
   const runtime = join(home, "runtime.json"), codex = randomUUID(), ag = randomUUID(), seen = [];
-  let origin;
+  const supported = {customGroupId:true,sentRequestId:true,projectAddresses:true};
+  let origin, protocol = supported;
   const server = createServer(async (req, res) => {
     const send = x => res.end(JSON.stringify(x));
     if (req.url === "/health" && req.method === "GET") return send({ ok: true, pid: process.pid, origin });
@@ -22,18 +24,26 @@ async function check() {
     for await (const chunk of req) raw += chunk;
     const d = JSON.parse(raw);
     seen.push({ method: req.method, path: req.url, ...d });
-    if (d.cursor === "wrong") return send({ ok: true, workspaceDir: "@all", messages: [] });
-    if (d.cursor === "denied") { res.statusCode = 403; return send({ ok: false, error: "非成员" }); }
-    if (d.messageId && d.action === "history")
-      return send({ok:true,workspaceDir:d.workspaceDir,messages:[{id:d.messageId==="wrong-id"?"else":d.messageId}]});
-    send({ ok: true, workspaceDir: d.workspaceDir, id: "m123" });
+    const team = req.url==="/api/exoskeleton/organ/call";
+    if (team && d.action==="help") return send({ok:true,via:"hot_organ",organId:d.organId,action:d.action,
+      workspaceDir:d.workspaceDir,data:{roomProtocol:protocol}});
+    const args = team ? d.args : d;
+    if (args.cursor === "denied") { res.statusCode = 403; return send({ ok: false, error: "非成员" }); }
+    const workspaceDir = args.cursor==="wrong" ? "@all" : args.groupId || d.workspaceDir;
+    const targetIds = args.notify?.recipients.map(r=>({id:r.id})) || [];
+    const room = {ok:true,workspaceDir,message:{id:"m123",targets:targetIds},
+      ...(args.messageId?{messages:[{id:args.messageId==="wrong-id"?"else":args.messageId}]}:{}),
+      ...(args.sentRequestId?{sentRequestId:args.sentRequestId,messages:[{id:"m123",self:args.sentRequestId!=="wrong-sender"}]}:{})};
+    send(team ? {ok:true,via:"hot_organ",organId:d.organId,action:d.action,workspaceDir:d.workspaceDir,
+      data:{actor:d.actor,workspaceDir:d.workspaceDir,room}} : room);
   });
   const base = { HOME: home, USERPROFILE: home, EXOSKELETON_HOME: home, CODEX_HOME: join(home, "codex"),
     EXOSKELETON_WORKSPACE: home, EXOSKELETON_RUNTIME_FILE: runtime,
     EXOSKELETON_ALLOW_LIVE_HOST_DISCOVERY: "0", EXOSKELETON_DISABLE_LIVE_HOST_DISCOVERY: "1" };
   for (const k of ["SystemRoot", "COMSPEC", "Path", "TEMP", "TMP"]) if (process.env[k]) base[k] = process.env[k];
   const cli = (cmd, body, env = { CODEX_THREAD_ID: codex }) => new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [script, cmd], { env: { ...base, ...env }, cwd: root, windowsHide: true,
+    const entry=cmd.startsWith("room_") ? teamScript : script;
+    const proc = spawn(process.execPath, [entry, cmd], { env: { ...base, ...env }, cwd: root, windowsHide: true,
       shell: false, stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     proc.stdout.on("data", c => { out += c; });
@@ -49,26 +59,74 @@ async function check() {
     await writeFile(runtime, JSON.stringify({ pid: process.pid, origin }));
     const read = { workspaceDir: home };
     const write = { ...read, text: "群讨论\n    代码", requestId: "r1" };
+    const address = {id:"p-"+"a".repeat(22),ref:"f".repeat(32)};
+    const notify = {mode:"insert",recipients:[address]};
+    const custom = {workspaceDir:"group-ab12cd34",projectDir:home};
     for (const [cmd, body, env] of [
       ["history", read, {}], ["history", read, { CODEX_THREAD_ID: codex, ANTIGRAVITY_CONVERSATION_ID: ag }],
       ["history", {}], ["send", { ...write, actor: "human" }], ["projects", { sessionId: ag }],
       ["history",{...read,messageId:""}], ["history",{...read,messageId:"m1",cursor:"p1"}],
+      ["history",{...read,sentRequestId:"r1",cursor:"p1"}], ["history",{...read,sentRequestId:"r1",messageId:"m1"}],
+      ["room_history",{...read,roomId:custom.workspaceDir}], ["room_send",{...write,roomId:custom.workspaceDir}],
+      ["room_history",{...read,sentRequestId:"r1",messageId:"m1"}], ["room_send",{...write,sentRequestId:"r1"}],
+      ["send",{...write,sessionId:ag,notify}], ["send",{...write,notify:{...notify,recipients:[{...address,sessionId:ag}]}}],
+      ["send",{...write,workspaceDir:"@all",notify}], ["send",{...write,workspaceDir:custom.workspaceDir,notify}],
+      ["send",{...write,projectDir:home,notify}], ["send",{...write,notify:{mode:"queue",recipients:[address]}}],
       ["join", { ...read, participantId: "member1" }], ["send", { ...write, targets: ["a"] }],
       ["reply", write], ["ack", { ...read, summary: "x" }], ["send", { ...write, text: "a".repeat(6001) }],
     ]) assert.notEqual((await cli(cmd, body, env)).code, 0, cmd);
     assert.equal(seen.length, 0);
+    // No room call is safe after a missing capability. The old project-team
+    // implementation silently substituted the default room or the first page.
+    for (const [cmd,body,available,missing] of [
+      ["send",{...write,...custom,notify},undefined,"groupId"],
+      ["history",{...read,sentRequestId:"r1"},undefined,"sentRequestId"],
+      ["room_history",{...read,sentRequestId:"r1"},undefined,"sentRequestId"],
+      ["room_send",{...write,groupId:custom.workspaceDir},{customGroupId:"true"},"groupId"],
+      ["history",{...custom,sentRequestId:"r1"},{customGroupId:true},"sentRequestId"],
+      ["send",{...write,...custom,notify},{customGroupId:true},"notify"],
+      ["send",{...write,notify},{...supported,projectAddresses:false},"notify"],
+    ]) {
+      protocol=available;
+      const before=seen.length;
+      const refused=await cli(cmd,body);
+      assert.notEqual(refused.code,0);
+      assert.match(refused.err,new RegExp(missing));
+      assert.deepEqual(seen.slice(before).map(r=>r.action),["help"]);
+    }
+    protocol=supported;
+    const original=await cli("room_history",{...read,groupId:custom.workspaceDir,sentRequestId:"r1"});
+    assert.equal(original.code,0,original.err);
+    assert.equal(JSON.parse(original.out).room.sentRequestId,"r1");
+    assert.deepEqual(seen.at(-1).args,{groupId:custom.workspaceDir,sentRequestId:"r1"});
+    assert.notEqual((await cli("room_history",{...read,sentRequestId:"wrong-sender"})).code,0);
+    const help=JSON.parse((await cli("--help",{})).out);
+    assert.match(help.scope,/group-/);
+    assert.match(help.enter,/align/);
+    assert.match(help.notify,/notify.mode=insert/);
     for (const [cmd, body] of [["projects", {}], ["history", { workspaceDir: "@all", cursor: "c10" }],
+      ["history",{workspaceDir:"group-ab12cd34",messageId:"m2"}],
+      ["reply",{...write,workspaceDir:"group-ab12cd34",replyTo:"m2",requestId:"custom-reply"}],
+      ["history",custom], ["send",{...write,...custom,notify}], ["history",{...custom,sentRequestId:"r1"}],
+      ["history",{...read,sentRequestId:"r1"}], ["send",{...write,notify,directionRef:"verified"}],
+      ["reply",{...write,notify,replyTo:"m1",requestId:"r-addressed-reply"}],
       ["history",{...read,messageId:"m1"}], ["context", read], ["send", write], ["reply", { ...write, replyTo: "m1", requestId: "r2" }],
       ["ack", { ...read, messageId: "m1", summary: "已核对", requestId: "r3" }]]) {
       const byAg = cmd === "reply" || cmd === "ack";
       const r = await cli(cmd, body, byAg ? { ANTIGRAVITY_CONVERSATION_ID: ag } : { CODEX_THREAD_ID: codex });
       assert.equal(r.code, 0, r.err);
       assert.ok(JSON.parse(r.out).ok);
-      assert.deepEqual(seen.at(-1), { method: "POST", path: "/api/exoskeleton/project-room", ...body,
-        action: cmd === "reply" ? "send" : cmd, actor: byAg ? "antigravity" : "codex", sessionId: byAg ? ag : codex });
+      const identity={actor:byAg?"antigravity":"codex",sessionId:byAg?ag:codex};
+      const action=cmd==="reply"?"send":cmd;
+      if(body.workspaceDir===home || body.projectDir) {
+        const {workspaceDir,projectDir,...args}=body;
+        assert.deepEqual(seen.at(-1),{method:"POST",path:"/api/exoskeleton/organ/call",...identity,
+          workspaceDir:home,organId:"project-team",action:"room_"+action,args:projectDir?{...args,groupId:workspaceDir}:args});
+      } else assert.deepEqual(seen.at(-1), {method:"POST",path:"/api/exoskeleton/project-room",...body,action,...identity});
     }
     assert.notEqual((await cli("history", { ...read, cursor: "wrong" })).code, 0);
     assert.notEqual((await cli("history", { ...read, messageId: "wrong-id" })).code, 0);
+    assert.notEqual((await cli("history", { ...read, sentRequestId:"wrong-sender" })).code, 0);
     assert.match((await cli("history", { ...read, cursor: "denied" })).err, /非成员/);
   } finally {
     server.closeAllConnections();

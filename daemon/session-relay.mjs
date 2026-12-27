@@ -16,11 +16,11 @@ import { createMobileTurns } from "./mobile-turns.mjs";
 import { roomDshResult } from "./project-room-dsh.mjs";
 import { validateHostSelection, requestedExecution, publicExecution, uncertainCreation, confirmedNewReply, explicitHostReply } from "./host-execution.mjs";
 import { validateDshIntent, confirmedDsh, dshEvidence, dshAttempt, rejectDsh, dshFailure } from "./dsh-delivery.mjs";
-import { beginWake, explainWake, probeReceiver, requestWake } from "./session-wake.mjs";
+import { beginWake, explainWake, probeReceiver, requestWake, DIRECT_BODY_LIMIT } from "./session-wake.mjs";
 import { describeCodexReturn, installedCodex, queueCodex, insertProjectCodex, replyPermit } from "./codex-return.mjs";
 import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 import http from "node:http";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { atomicWriteJson } from "../core/shared-fs.mjs";
@@ -233,14 +233,39 @@ function loopbackJsonRequest(urlStr, method = "GET", bodyObj = undefined, timeou
   });
 }
 
-function readDeliveriesSafe(filePath) {
-  if (!existsSync(filePath)) return [];
+function readDeliveryStore(filePath) {
   try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
-    return Array.isArray(parsed?.deliveries) ? parsed.deliveries.filter((x) => x && typeof x === "object") : [];
-  } catch {
-    return [];
+    const {deliveries, retired = []} = JSON.parse(readFileSync(filePath,"utf8"));
+    if (!Array.isArray(deliveries) || deliveries.some(d => !d || typeof d.deliveryId!=="string" || !d.deliveryId) ||
+        !Array.isArray(retired) || retired.some(hash => typeof hash!=="string" || !/^[a-f0-9]{64}$/.test(hash)))
+      throw new Error("invalid delivery store");
+    return {deliveries, retired:new Set(retired)};
+  } catch (e) {
+    return {deliveries:[],retired:new Set(),locked:e?.code!=="ENOENT"};
   }
+}
+
+const storeProblem = () => ({ok:false,status:503,reason:"delivery_store_unavailable",
+  error:"本机投递记录无法读写。保留原件与请求号，检查本机存档后再查回执，勿重发。"});
+// Retire only closed exchanges. A long session can have more than 240 unread
+// messages or pending calls. Team and room receipts retain their original links.
+// Initial delivery and same-key replay must expose the same route and answer fields.
+function codexReceiptFields(d) {
+  if (!d.codexRequestId || d.targetHostId!=="codex") return {};
+  return {
+    ...(d.workspaceDir ? {workspaceDir:d.workspaceDir} : {}),
+    ...(d.nativeWorkspaceDir ? {nativeWorkspaceDir:d.nativeWorkspaceDir} : {}),
+    completed:d.deliveryStatus==="replied" && !!d.reply,
+    partial:d.deliveryStatus==="in_progress" && !!d.reply,
+    queued:["queued_codex","queued_warning"].includes(d.deliveryStatus),
+  };
+}
+function retireable(d) {
+  if (d.mobileTurn || d.ticketLink || d.seatPlanId || d.replyTo || d.replyDeliveryId ||
+      d.projectDispatch || d.idempotencyKey?.startsWith("note-") || d.fromHost==="project-room" ||
+      d.fromHost?.startsWith("room:") || d.wake?.state==="attempting") return false;
+  return (d.ackStatus==="done" && !!d.ackedAt && !!d.ackEvidence) ||
+    (d.deliveryStatus==="replied" && !!d.reply);
 }
 
 function findProvideEndpoint(shell, capId) {
@@ -265,10 +290,24 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   const emitEvent = typeof opts.emitEvent === "function" ? opts.emitEvent : () => {};
   const { readJsonBody, sendJson } = opts;
 
-  let deliveries = readDeliveriesSafe(storePath);
+  const tape = readDeliveryStore(storePath);
+  let deliveries = tape.deliveries;
   const save = () => {
-    if (deliveries.length > MAX_DELIVERIES) deliveries = deliveries.slice(-MAX_DELIVERIES);
-    atomicWriteJson(storePath, { schemaVersion: 1, updatedAt: new Date().toISOString(), deliveries });
+    if (tape.locked) throw new Error(storeProblem().error);
+    const cutoff=deliveries.length - MAX_DELIVERIES;
+    if (cutoff>0) deliveries=deliveries.filter((d,i)=>{
+      if (i>=cutoff || !retireable(d)) return true;
+      if (typeof d.idempotencyKey==="string" && d.idempotencyKey) tape.retired.add(sha256Hex(d.idempotencyKey));
+      return false;
+    });
+    try {
+      tape.deliveries=deliveries;
+      atomicWriteJson(storePath,{schemaVersion:1,updatedAt:new Date().toISOString(),deliveries,
+        ...(tape.retired.size ? {retired:[...tape.retired]} : {})});
+    } catch (e) {
+      tape.locked=true;
+      throw e;
+    }
   };
 
   // A crash after submission cannot prove that a native turn was never started.
@@ -598,7 +637,82 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     }
     return sendToSession({ ...body, queueOnly: false }, ticketLink, "", false, seatPlanId);
   }
-  async function sendToSession(body = {}, ticketLink = null, replyTo = "", projectDispatch = false, seatPlanId = "", phone = null) {
+  // A native thread may have a different cwd. Resolve only an exact address,
+  // never a project peer, a recent thread or the first connected host.
+  async function existingHost(sid, key) {
+    const saved = key && deliveries.find(d => d.idempotencyKey === key && d.targetSessionId === sid);
+    if (saved?.targetHostId) return saved.targetHostId;
+    const { sessions } = await listAllSessions({ roomLookup: true });
+    const matches = new Set(sessions.filter(s =>
+      (s.sessionId || s.id) === sid && (!s.id || s.id === sid) &&
+      (!s.conversationId || s.conversationId === sid) && s.hostId
+    ).map(s => s.hostId));
+    return matches.size === 1 ? [...matches][0] : "";
+  }
+
+  async function sendHandoffToSession(note) {
+    const sid = note.targetSessionId;
+    if (!sid) return { delivered:false, reason:"便笺已入项目收件箱。没有指定收件会话，未向其他会话直发。" };
+    const hostId = note.targetHostId || await existingHost(sid);
+    if (!hostId) return { delivered:false, reason:"会话目录未匹配到唯一宿主，原便笺已留在收件箱。" };
+    if (opts.allowWake && opts.allowWake()?.allowed !== true)
+      return { delivered:false, reason:"当前暂停，原便笺已入箱，未尝试直发。" };
+    const target = { hostId, sessionId:sid, workspaceDir:note.targetWorkspaceDir, noteId:note.noteId };
+    const letter = await sendToSession({
+      targetHostId:hostId, targetSessionId:sid, mode:"existing", workspaceDir:note.targetWorkspaceDir,
+      fromHost:note.fromHost, fromSessionId:note.fromSessionId, title:note.title,
+      message:note.copyableSummary, artifactVersion:note.artifactVersion,
+      idempotencyKey:"note-" + note.noteId,
+      ...(hostId === "antigravity" ? { wake:"existing" } : {}),
+    }, null, "", false, "", null, {handoffNoteId:note.noteId});
+    if (!letter.ok) return { ...target, delivered:false, reason:letter.error || "未确认直投，保留原件。" };
+    const row = letter.delivery;
+    if (!row || !row.deliveryId || row.targetHostId !== hostId || row.targetSessionId !== sid ||
+        row.handoffNoteId !== note.noteId || row.deliveryId !== letter.deliveryId)
+      return { ...target, reason:"未取得与原便笺匹配的投递回执。请按原编号回查。" };
+    const delivered = row.deliveryStatus === "replied" || row.deliveryStatus === "inserted" ||
+      (row.deliveryStatus === "sent_live" && row.confirmedTarget === true);
+    return { ...target, deliveryId:row.deliveryId, delivered,
+      accepted:row.wake?.state === "accepted" || row.wake?.state === "queued" || row.deliveryStatus === "sent_live",
+      reason:delivered ? "已送至指定会话，签收另查。" : "原便笺已入箱，直投尚未确认。请按原号查收。" };
+  }
+
+  const writingLetters = new Map();
+  async function sendToSession(body = {}, ticketLink = null, replyTo = "", projectDispatch = false, seatPlanId = "", phone = null, replyMeta = null) {
+    if (tape.locked) return storeProblem();
+    // Existing-session transports can await the host before they have a delivery row.
+    // Serialize one intent, with no second submit on a concurrent retry.
+    const key = body.idempotencyKey;
+    if (!key || typeof key !== "string") return sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+    if (key.length > 120 || key.trim() !== key)
+      return {ok:false,status:400,reason:"invalid_request_id",error:"原请求号需为不超过 120 字的非空文本，不能含首尾空格。"};
+    // A durable in-flight row can answer immediately, even while the native
+    // notifier is waiting. sendOnce validates ownership before replaying it.
+    if (deliveries.some(d=>d.idempotencyKey===key))
+      return sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+    const pending = writingLetters.get(key);
+    const binding = sha256Hex(JSON.stringify([body, ticketLink, replyTo, projectDispatch, seatPlanId, phone?.token]));
+    if (pending) {
+      if (pending.binding !== binding)
+        return {ok:false,status:409,reason:"inflight_conflict",error:"同号投递仍在进行，参数不同。请按原号核对，不要重发。"};
+      const result = await pending.job;
+      return result.ok ? { ...result, idempotent:true } : result;
+    }
+    const job=sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+    writingLetters.set(key,{job,binding});
+    try { return await job; } finally { writingLetters.delete(key); }
+  }
+
+  async function sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta) {
+    function bindReply(row) {
+      if (replyMeta?.handoffNoteId) row.handoffNoteId = replyMeta.handoffNoteId;
+      if (!replyTo || !replyMeta) return;
+      row.replyTo = replyTo;
+      row.replyKey = replyMeta.key;
+      row.replyRequestId = replyMeta.requestId;
+      row.wake = { state:"not_requested", ...row.wake, mode:replyMeta.mode };
+      replyMeta.original.replyDeliveryId = row.deliveryId;
+    }
     if (body?.sessionMode !== undefined || body?.accountScope !== undefined) {
       return { ok: false, status: 400, reason: "use_verified_open", error: "指定账号范围或运行模式时，请使用专用的新建会话入口。" };
     }
@@ -617,10 +731,12 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const message = rawMsg;
     const messageSha256 = sha256Hex(message);
 
-    const targetHostId = clean(body.targetHostId || body.hostId, 80);
+    let targetHostId = clean(body.targetHostId || body.hostId, 80);
     const targetSessionId = clean(body.sessionId || body.targetSessionId || body.conversationId, 120);
     const workspaceDir = clean(body.workspaceDir || body.targetWorkspaceDir, 400);
-    const artifactVersion = clean(body.artifactVersion, 80);
+    const artifactVersion = clean(body.artifactVersion, 120);
+    if (body.artifactVersion != null && (typeof body.artifactVersion !== "string" || artifactVersion !== body.artifactVersion.trim()))
+      return {ok:false,status:400,reason:"invalid_artifact_version",error:"请保留完整的版本号，最多 120 字。未投递。"};
     const projectId = clean(body.projectId, 120);
     const title = clean(body.title, 140);
     const model = clean(body.model, 100);
@@ -634,9 +750,16 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(2000, Math.floor(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS)));
     const idemKey = clean(body.idempotencyKey, 120);
     const aliases = [body.sessionId, body.targetSessionId, body.conversationId].filter(Boolean);
-    if (aliases.some(id => typeof id !== "string" || id.trim() !== targetSessionId) ||
+    if ([body.targetHostId,body.hostId].some(v => v != null && v !== "" && (typeof v !== "string" || !targetHostId || v.trim() !== targetHostId)) ||
+        [body.workspaceDir,body.targetWorkspaceDir].some(v => v != null && v !== "" && (typeof v !== "string" || !workspaceDir || normWs(v) !== normWs(workspaceDir))) ||
+        aliases.some(id => typeof id !== "string" || id.trim() !== targetSessionId) ||
         (mode === "new" && targetSessionId) || (mode === "existing" && !targetSessionId)) {
       return { ok: false, status: 400, reason: "target_mismatch", error: "需指定唯一的原会话，新建时不能携带旧会话编号。" };
+    }
+    if (targetSessionId && !targetHostId) {
+      targetHostId = await existingHost(targetSessionId, idemKey);
+      if (!targetHostId) return {ok:false,status:409,reason:"target_host_required",
+        error:"未能唯一匹配原会话，请从会话列表带上 targetHostId 与 targetSessionId，未投递。"};
     }
     if (body.wake !== undefined && (!["existing", "queue"].includes(body.wake) ||
         targetHostId !== "antigravity" || !targetSessionId || (body.wake === "existing" && body.queueOnly === true))) {
@@ -689,7 +812,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     }
     const dshBinding=isDsh ? sha256Hex(JSON.stringify([fromHost,fromSessionId,projectId,title,model,provider,mode,
       body.role || "",body.queueOnly===true])) : "";
-    const creationBinding=newAg ? sha256Hex(JSON.stringify([fromHost,fromSessionId,projectId,title,model,provider,body.requireNativeCreation===true])) : "";
+    const creationBinding=newAg ? sha256Hex(JSON.stringify([fromHost,model,provider,body.requireNativeCreation===true])) : "";
     if (body.requireNativeCreation !== undefined && (body.requireNativeCreation !== true ||
         !newAg || targetHostId!=="antigravity" || mode!=="new" || !idemKey || idemKey!==body.idempotencyKey))
       return {ok:false,status:400,reason:"native_creation_fields",
@@ -701,18 +824,36 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     );
 
     if (idemKey) {
+      if (tape.retired.has(sha256Hex(idemKey))) return {ok:false,status:409,reason:"receipt_expired",
+        idempotent:true,error:"该编号已使用，早期回执已归档。未再次投递，请核对原会话。"};
       const prev = publicExecution(deliveries.find((d) => d.idempotencyKey === idemKey));
       if (prev) {
-        if (prev.deliveryStatus === "creation_unconfirmed") return uncertainCreation(prev);
-        if (dshAttempt(prev)) return dshFailure(prev);
+        if (prev.fromHost !== fromHost || (prev.fromSessionId || "") !== fromSessionId ||
+            Boolean(prev.projectDispatch) !== projectDispatch || (prev.replyTo || "") !== replyTo ||
+            (prev.seatPlanId || "") !== seatPlanId ||
+            JSON.stringify(prev.ticketLink || null) !== JSON.stringify(ticketLink || null)) {
+          return {ok:false,status:409,reason:"request_conflict",error:"此编号已用于其他发件会话、工单或通道，请在原会话回查。"};
+        }
         if ((prev.mobileTurn || "") !== (phone?.token || "")) {
           return { ok: false, status: 409, reason: "request_conflict", error: "此编号已由另一个投递渠道使用。" };
         }
         const sameTarget = String(prev.targetHostId || "").toLowerCase() === effectiveHostId.toLowerCase()
           && (clean(prev.targetSessionId, 120) === targetSessionId || (!targetSessionId && (prev.transportStatus === "created_live" || prev.deliveryStatus === "created_live")))
-          && (!prev.workspaceDir || !workspaceDir || normWs(prev.workspaceDir) === normWs(workspaceDir))
+          && (normWs(prev.workspaceDir) === normWs(workspaceDir) ||
+            (!workspaceDir && prev.nativeWorkspaceDir && !prev.projectWorkspaceDir && normWs(prev.workspaceDir) === normWs(prev.nativeWorkspaceDir)) ||
+            (!workspaceDir && prev.dshBinding && prev.dshBinding === dshBinding))
+          && (!newAg || !prev.creationBinding || prev.creationBinding===creationBinding)
+          && (!isDsh || !prev.dshBinding || prev.dshBinding===dshBinding)
           && (!newAg || (prev.execution?.requestedModel || "") === (model || ""));
-        const sameBody = (prev.messageSha256 || sha256Hex(prev.message || "")) === messageSha256;
+        // Before the host creates a session there is no target directory or
+        // session to compare. Bind retries to the reserved intent, not a guessed cwd.
+        if (newAg && prev.deliveryStatus==="creation_unconfirmed" &&
+            prev.targetHostId===effectiveHostId && prev.creationBinding===creationBinding &&
+            prev.intentFingerprint===intentFingerprint) return uncertainCreation(prev);
+        if (isDsh && dshAttempt(prev) && prev.dshBinding===dshBinding && prev.intentFingerprint===intentFingerprint)
+          return dshFailure(prev);
+        const sameBody = (prev.messageSha256 || sha256Hex(prev.message || "")) === messageSha256 &&
+          (prev.artifactVersion || "") === artifactVersion;
         if (!sameTarget || !sameBody) {
           return {
             ok: false,
@@ -740,10 +881,14 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           ackStatus: prev.ackStatus || (prev.ackedAt ? "acknowledged" : "unacked"),
           targetHostId: prev.targetHostId,
           targetSessionId: prev.targetSessionId,
+          ...codexReceiptFields(prev),
           ...(prev.reply ? { reply: prev.reply } : {}),
           delivery: prev,
           ...(prev.wake ? { wake: prev.wake } : {}),
-          message: `该跨会话消息已投递过（当前状态：${prev.deliveryStatus}），返回同一回执，未重复发送。`,
+          ...(prev.deliveryStatus==="unconfirmed" ? {queued:false,completed:false} : {}),
+          message: prev.deliveryStatus==="unconfirmed"
+            ? "已找到原请求，尚未核实宿主是否收到。未重发，请查原会话。"
+            : `该跨会话消息已投递过（当前状态：${prev.deliveryStatus}），返回同一回执，未重复发送。`,
         };
       }
     }
@@ -807,18 +952,24 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const pending={deliveryId,fromHost,...(fromSessionId?{fromSessionId}:{}),targetHostId:"antigravity",
       deliveryStatus:"creation_unconfirmed",transportStatus:"creation_unconfirmed",ackStatus:"unacked",
       idempotencyKey:idemKey,intentFingerprint,createdAt:nowIso,creationBinding,execution:requestedExecution(model)};
+    if (isDsh && !selectedDsh) {
+      delete pending.creationBinding;
+      delete pending.execution;
+      Object.assign(pending,{targetHostId:"dsh",dshBinding,
+        deliveryStatus:"dsh_unconfirmed",transportStatus:"dsh_unconfirmed"});
+    }
     if (selectedDsh) {
       delete pending.creationBinding;
       Object.assign(pending,{targetHostId:"dsh",dshBinding,execution:dshEvidence(model,provider),
         deliveryStatus:"selection_unconfirmed",transportStatus:"selection_unconfirmed"});
     }
     const reserveCreation=()=>{
-      if ((!newAg && !selectedDsh) || !idemKey) return;
+      if ((!newAg && !isDsh) || !idemKey) return;
       deliveries.push(pending);
       save();
     };
     const confirmDelivery=rec=>{
-      const i=(newAg || selectedDsh) && idemKey ? deliveries.indexOf(pending) : -1;
+      const i=(newAg || isDsh) && idemKey ? deliveries.indexOf(pending) : -1;
       if (i<0) deliveries.push(rec); else deliveries[i]=rec;
       save();
     };
@@ -826,7 +977,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
 
 
     // Path 1: Host exposes standard `session.sendMessage` RPC endpoint (DSH & 3rd-party bridges)
-    if (sendRpcEp && !body.requireNativeCreation && !(effectiveHostId === "antigravity" && targetSessionId) && !ticketLink && !replyTo && !projectDispatch) {
+    if (sendRpcEp && body.queueOnly !== true && !body.requireNativeCreation && !(effectiveHostId === "antigravity" && targetSessionId) && !ticketLink && !replyTo && !projectDispatch) {
       const resolvedModel = model;
       const resolvedProvider = provider;
       try {
@@ -869,6 +1020,10 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           if (idemKey) save();
           return dshFailure(pending,false);
         }
+        if (isDsh && !selectedDsh && (rpcRes.status<200 || rpcRes.status>=300 || d.ok!==true ||
+            !validNewId(d.sessionId) || (!targetSessionId && d.created!==true))) {
+          return dshFailure(pending,false);
+        }
         if (rpcRes.status >= 200 && rpcRes.status < 300 && d.ok !== false) {
           if (newAg && (d.created!==true || !validNewId(d.sessionId) ||
               (d.deliveryId && d.deliveryId!==deliveryId) || (d.hostId && d.hostId!==effectiveHostId) ||
@@ -880,7 +1035,10 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
               d.deliveryId && d.deliveryId !== deliveryId)) {
             return {ok:false,status:502,reason:"unexpected_session",error:"原会话未确认本条请求的确切目标，未重投。"};
           }
-          if (targetSessionId && (d.created || (d.sessionId && d.sessionId !== targetSessionId))) {
+          if (targetSessionId && (d.created || (d.sessionId && d.sessionId !== targetSessionId) ||
+              (d.targetSessionId && d.targetSessionId !== targetSessionId) ||
+              (d.conversationId && d.conversationId !== targetSessionId) ||
+              (d.hostId && d.hostId !== effectiveHostId) || (d.deliveryId && d.deliveryId !== deliveryId))) {
             return { ok: false, status: 502, reason: "unexpected_session", error: "宿主返回的会话与指定目标不一致，状态未知，不自动重投。" };
           }
           const deliveryStatus = d.created ? "created_live" : "sent_live";
@@ -916,6 +1074,8 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
             deliveredAt: nowIso,
             touchedTargetFiles: false,
           };
+          bindReply(rec);
+          if (targetSessionId && d.sessionId === targetSessionId && d.ok === true) rec.confirmedTarget = true;
           confirmDelivery(rec);
           emitEvent("session.message_sent", rec);
           return {
@@ -946,7 +1106,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         };
       } catch (err) {
         if (newAg) return uncertainCreation(pending,false);
-        if (selectedDsh) return dshFailure(pending,false);
+        if (isDsh) return dshFailure(pending,false);
         return {
           ok: false,
           status: 200,
@@ -998,8 +1158,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         codexRes = await codexMobile.sendCodexMobile({
           deviceId,
           sessionId: targetSessionId,
-          ...(workspaceDir ? { workspaceDir } : {}),
-          allowCrossWorkspace: true,
+          ...(workspaceDir ? { projectWorkspaceDir: workspaceDir } : {}),
           requestId: reqKey,
           text: message,
           timeoutMs: waitForReply ? timeoutMs : 0,
@@ -1025,24 +1184,36 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           error: codexRes?.error || "向 Codex 原会话发送未确认成功，请检查 Codex 桌面端状态。",
         };
       }
-      const actualDeliveryId = clean(codexRes.deliveryId, 120) || deliveryId;
-      const actualWs = clean(codexRes.workspaceDir || workspaceDir, 400);
-      const deliveryStatus = codexRes.completed
-        ? "replied"
-        : clean(codexRes.deliveryStatus || (codexRes.wakeState === "inserted" ? "inserted" : "queued_codex"), 40);
+      const actualDeliveryId = clean(codexRes.deliveryId, 120);
+      const nativeWorkspaceDir = clean(codexRes.workspaceDir, 400);
+      const actualWs = workspaceDir || nativeWorkspaceDir;
+      if (!actualDeliveryId || codexRes.sessionId !== targetSessionId || codexRes.hostId !== "codex" ||
+          codexRes.requestId !== reqKey ||
+          (codexRes.projectWorkspaceDir && normWs(codexRes.projectWorkspaceDir)!==normWs(workspaceDir))) {
+        return {ok:false,status:502,reason:"codex_receipt_mismatch",targetHostId:"codex",targetSessionId,
+          error:"未核对到原会话本次投递的回执，请按原号回查，不要重发。"};
+      }
       const hasRealReply = Boolean(
-        (codexRes.completed === true || codexRes.partial === true)
-        && typeof codexRes.reply === "string"
-        && codexRes.reply.trim(),
+        (codexRes.completed === true || codexRes.partial === true) &&
+        typeof codexRes.reply === "string" && codexRes.reply.trim()
       );
+      const completed = hasRealReply && codexRes.completed === true && codexRes.partial !== true;
+      const deliveryStatus = completed ? "replied" : hasRealReply ? "in_progress" :
+        (codexRes.wakeState === "inserted" ? "inserted" :
+          (["queued_codex","queued_warning","inserted","in_progress","unconfirmed"].includes(codexRes.deliveryStatus)
+            ? codexRes.deliveryStatus : codexRes.queued===true ? "queued_codex" : "unconfirmed"));
       const rec = {
         deliveryId: actualDeliveryId,
+        ...(replyMeta?.handoffNoteId ? {handoffNoteId:replyMeta.handoffNoteId} : {}),
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
         fromHost,
         ...(fromSessionId ? { fromSessionId } : {}),
         targetHostId: "codex",
         targetSessionId,
         ...(actualWs ? { workspaceDir: actualWs } : {}),
+        ...(nativeWorkspaceDir ? { nativeWorkspaceDir } : {}),
+        codexRequestId: reqKey,
+        ...(workspaceDir ? { projectWorkspaceDir: workspaceDir } : {}),
         ...(title ? { title } : {}),
         message,
         messageLength: message.length,
@@ -1056,7 +1227,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         ...(codexRes.wakeState ? { wake: { state: codexRes.wakeState } } : {}),
         ...(hasRealReply ? { reply: String(codexRes.reply) } : {}),
         createdAt: nowIso,
-        deliveredAt: nowIso,
+        ...(hasRealReply || codexRes.wakeState==="inserted" ? {deliveredAt:nowIso} : {}),
         touchedTargetFiles: false,
       };
       deliveries.push(rec);
@@ -1071,15 +1242,14 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         ackStatus: "unacked",
         targetHostId: "codex",
         targetSessionId,
-        ...(actualWs ? { workspaceDir: actualWs } : {}),
-        completed: Boolean(codexRes.completed),
-        queued: Boolean(codexRes.queued),
+        ...codexReceiptFields(rec),
         ...(rec.wake ? { wake: rec.wake } : {}),
         ...(rec.reply ? { reply: rec.reply } : {}),
         delivery: rec,
-        message: codexRes.completed
+        message: deliveryStatus==="unconfirmed"
+          ? "已记录原请求号，尚未确认 Codex 收到消息。请按原号查回执，勿重发。" : completed
           ? `已向 Codex 会话 ${targetSessionId} 发送并收到回复。`
-          : (clean(codexRes.reply, 200) || `已投递到 Codex 会话 ${targetSessionId}（状态：${deliveryStatus}）。`),
+          : (hasRealReply && clean(codexRes.reply, 200) || `已投递到 Codex 会话 ${targetSessionId}（状态：${deliveryStatus}）。`),
       };
     }
 
@@ -1250,13 +1420,14 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       if (body.allowReply === true) rec.allowReply = true;
       if (ticketLink) rec.ticketLink = ticketLink;
       rec.wake = wantsWake ? beginWake(rec) : { state: "not_requested", reason: "queue_only" };
+      bindReply(rec);
       deliveries.push(rec);
       save();
       emitEvent("session.message_queued", rec);
-      if (handoffInbox && workspaceDir) {
+      if (handoffInbox && workspaceDir && !rec.handoffNoteId) {
         try {
           const h = await handoffInbox.sendHandoff({
-            targetWorkspaceDir: workspaceDir, targetSessionId, fromHost, fromSessionId,
+            targetWorkspaceDir: workspaceDir, targetHostId:effectiveHostId, targetSessionId, fromHost, fromSessionId,
             title: formattedTitle, message, idempotencyKey: idemKey ? `relay:${idemKey}` : undefined,
             tryLiveWake: false,
           });
@@ -1273,12 +1444,18 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         }
         rec.wake = { ...rec.wake, ...outcome, finishedAt: new Date().toISOString() };
       }
-      const sentDirectLive = Boolean(rec.directAsUser && rec.wake?.state === "accepted");
-      if (sentDirectLive) {
+      const accepted = Boolean(rec.directAsUser && rec.wake?.state === "accepted" && !rec.ackedAt);
+      const sentDirectLive = accepted && message.length<=DIRECT_BODY_LIMIT;
+      if (accepted && !sentDirectLive) {
+        rec.deliveryStatus="notified";
+        rec.transportStatus="notice_sent";
+        rec.noticeAt=new Date().toISOString();
+        rec.wake.detail="长信原件入口已交给宿主。尚未确认原会话读到全文。";
+      } else if (sentDirectLive) {
         rec.deliveryStatus = "sent_live";
         rec.transportStatus = "sent_live";
         rec.deliveredAt = new Date().toISOString();
-        rec.wake.detail = "已直接送达反重力原会话并触发回复。";
+        rec.wake.detail = "反重力命令已受理，等待原会话实际阅读或回复。";
       } else {
         rec.wake.detail = explainWake(rec.wake);
       }
@@ -1294,7 +1471,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         ...(rec.handoffNoteId ? { handoffNoteId: rec.handoffNoteId } : {}),
         canCreateNewConversation: rec.canCreateNewConversation,
         copyableSummary, delivery: rec,
-        message: sentDirectLive ? "已直接送达反重力原会话并触发回复。" : `已记录投递 ${deliveryId}。${rec.wake.detail}`,
+        message: sentDirectLive ? rec.wake.detail : `已记录投递 ${deliveryId}。${rec.wake.detail}`,
       };
     }
 
@@ -1328,8 +1505,8 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     }
     let handoffRes = null;
     try {
-      handoffRes = await handoffInbox.sendHandoff({
-        targetWorkspaceDir: workspaceDir,
+      handoffRes = replyMeta?.handoffNoteId ? {ok:true,noteId:replyMeta.handoffNoteId} : await handoffInbox.sendHandoff({
+        targetWorkspaceDir: workspaceDir, targetHostId:effectiveHostId,
         targetSessionId,
         fromHost,
         fromSessionId,
@@ -1394,6 +1571,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       deliveredAt: null,
       touchedTargetFiles: false,
     };
+    bindReply(rec);
     deliveries.push(rec);
     save();
     emitEvent("session.message_queued", rec);
@@ -1431,6 +1609,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   // another handoff note or another copy of the message. Never resubmit on
   // positive or ambiguous host results, even with a new request identifier.
   async function wakeDelivery({ actor, sessionId, workspaceDir, targetSessionId, deliveryId, messageSha256, requestId }) {
+    if (tape.locked) return storeProblem();
     const rec = deliveries.find(d => d.deliveryId === deliveryId);
     const fail = error => ({ ok: false, error });
     if (!rec || rec.fromHost !== actor || !actor || !workspaceDir || normWs(rec.workspaceDir) !== normWs(workspaceDir) ||
@@ -1472,34 +1651,45 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   // No .request permit file, no pre-ack hard lock, and no one-reply-only hard lock.
   const returning = new Set();
   async function replyDelivery({ actor, sessionId, workspaceDir, deliveryId, message, wake, requestId }) {
+    if (tape.locked) return storeProblem();
     const fail = error => ({ ok: false, error });
     const original = deliveries.find(d => d.deliveryId === deliveryId);
     if (original?.mobileTurn) return phoneTurns.replyMobile(original,
       {actor,sessionId,workspaceDir,requestId,message,wake: wake || "queue"});
-    if (wake !== undefined && !["queue", "existing"].includes(wake)) {
-      return fail("需简短回信、有效 wake 和稳定 requestId");
-    }
-    // Desktop AI-to-AI collaboration always uses direct insert/wake ("existing") so replies never stall waiting for manual owner poke.
+    if (wake !== undefined && !["queue", "existing"].includes(wake))
+      return fail("桌面回信统一走直接插入唤醒（existing），不支持该 wake 参数。");
+    // Desktop AI-to-AI replies always wake/insert directly into the sender's session;
+    // legacy wake="queue" calls upgrade to "existing" so owners never have to hand-wake.
     const effectiveWake = "existing";
     if (!original || !original.fromHost || !original.fromSessionId ||
-        !actor || original.targetHostId !== actor ||
-        (original.targetSessionId && sessionId && original.targetSessionId !== sessionId) ||
-        (original.workspaceDir && workspaceDir && normWs(original.workspaceDir) !== normWs(workspaceDir))) {
+        !actor || original.targetHostId !== actor || !sessionId ||
+        (original.targetSessionId && original.targetSessionId !== sessionId) ||
+        (original.workspaceDir && (!workspaceDir || normWs(original.workspaceDir) !== normWs(workspaceDir)))) {
       return fail("仅允许原收件会话在对应项目回复该投递的原发件会话。");
     }
-    if (typeof message !== "string" || !message.trim() || message.length > 8000 ||
-      typeof requestId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(requestId))
-      return fail("需简短回信、有效 wake 和稳定 requestId");
-    const effectiveSessionId = sessionId || original.targetSessionId || "";
+    if (typeof message !== "string" || !message.trim() || message.length > 8000)
+      return fail("回信请提供 message 正文，最多 8000 字。");
+    if (typeof requestId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(requestId))
+      return fail("回信需稳定的 requestId，1 至 100 位字母、数字、下划线、点或短横线。原号重试需保留相同正文与选项。");
+    const effectiveSessionId = sessionId;
     const effectiveWorkspaceDir = workspaceDir || original.workspaceDir || "";
     const key = sha256Hex(JSON.stringify([deliveryId, message.trim(), effectiveWake, requestId]));
     const done = (r, replay) => ({ ok: true, replyTo: deliveryId, deliveryId: r.deliveryId,
       deliveryStatus: r.deliveryStatus, wake: r.wake, replay,
-      readConfirmed: !!(r.ackedBy === original.fromHost && r.ackedSessionId === original.fromSessionId && r.ackedAt && r.ackEvidence) });
-    const prior = deliveries.find(d => d.replyTo === deliveryId && d.replyKey === key);
-    if (prior) return done(prior, true);
-    const sameReq = deliveries.find(d => d.replyTo === deliveryId && d.replyRequestId === requestId);
-    if (sameReq) return fail("该 requestId 已用于其他回信内容，请更换 requestId 再发。");
+      readConfirmed: !!(r.ackedBy === original.fromHost && r.ackedSessionId === original.fromSessionId &&
+        (!r.deliveredToSessionId || r.deliveredToSessionId===original.fromSessionId) && r.ackedAt && r.ackEvidence) });
+    // Before durable reply metadata, sendToSession could persist a return key
+    // and stop before setting replyRequestId. Recognise either legacy default.
+    const keys = ["queue","existing"].map(mode => sha256Hex(JSON.stringify([deliveryId,message.trim(),mode,requestId])));
+    const prior = deliveries.find(d => d.replyTo===deliveryId &&
+      (d.replyRequestId===requestId || keys.includes(d.replyKey) || keys.some(k=>d.idempotencyKey==="return-"+k)));
+    if (prior) {
+      if (prior.fromHost!==actor || prior.fromSessionId!==sessionId || prior.targetHostId!==original.fromHost ||
+          prior.targetSessionId!==original.fromSessionId || normWs(prior.workspaceDir)!==normWs(effectiveWorkspaceDir) ||
+          prior.message!==message.trim())
+        return fail("同号回信的正文或对象与原件不符。请回查原件，勿更号重发。");
+      return done(prior,true);
+    }
     const inflightKey = `${deliveryId}:${requestId}`;
     if (returning.has(inflightKey)) return fail("回传进行中，请稍后查原投递。");
     if (opts.allowWake && opts.allowWake()?.allowed !== true) return fail("当前暂停，未发回信。");
@@ -1516,11 +1706,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         title: "原任务的协作回信",
         mode: "existing",
         message: message.trim(),
-        queueOnly: targetIsCodex || (targetIsAg && effectiveWake === "queue"),
+        queueOnly: targetIsCodex,
         ...(targetIsAg ? { wake: effectiveWake } : {}),
         idempotencyKey: "return-" + key,
         artifactVersion: original.artifactVersion,
-      }, null, deliveryId);
+      }, null, deliveryId, false, "", null, {key, requestId, mode:effectiveWake, original});
       const rec = result.delivery;
       if (!result.ok || rec?.replyTo !== deliveryId) return fail(result.error || "未确认回信，请先回读。");
       if (result.idempotent) return done(rec, true);
@@ -1546,28 +1736,73 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     } finally { returning.delete(inflightKey); }
   }
 
-  function pullPendingForHook(body = {}) {
+  // One short lease per pending original prevents overlapping hooks from presenting
+  // the same item. No persistent transition until the host pipe has received the output.
+  const staged = new Map();
+  function pullPendingForHook(body = {}, response) {
+    if (tape.locked) return {...storeProblem(),messages:[]};
     const hostId = clean(body.hostId || "antigravity", 80).toLowerCase();
     const sessionId = clean(body.sessionId || body.conversationId, 120);
-    const wsNorm = normWs(body.workspaceDir || body.cwd);
-    const consume = body.consume !== false;
+    const wsNorm = normWs(body.workspaceDir || body.cwd || body.nativeWorkspaceDir);
+    if ((body.sessionId && body.conversationId && body.sessionId !== body.conversationId) ||
+        (body.sessionId || body.conversationId || "") !== sessionId)
+      return {ok:false,status:400,reason:"recipient_mismatch",messages:[],error:"请核对唯一原会话编号。"};
+    const batch=body.hookBatch;
+    if (batch && (typeof batch.id!=="string" || !/^[a-f0-9-]{36}$/i.test(batch.id) ||
+        !["open","commit"].includes(batch.phase) || !sessionId || hostId!=="antigravity" ||
+        (batch.phase==="commit" && !Array.isArray(batch.receipts)))) {
+      return {ok:false,status:400,reason:"invalid_hook_batch",messages:[],error:"需指定原会话和本批已输出的原件。"};
+    }
+    const consume = batch ? batch.phase==="commit" : body.consume !== false;
     const nowIso = new Date().toISOString();
     const matched = [];
+    const when=Date.now();
+    for(const [key,l] of staged) if(l.until<=when) staged.delete(key);
+    let budget=15000;
 
     for (const d of deliveries) {
       if (d.deliveryStatus !== "queued_for_hook_inject") continue;
       if (hostId && String(d.targetHostId || "").toLowerCase() !== hostId) continue;
       if (d.targetSessionId) {
         if (!sessionId || d.targetSessionId !== sessionId) continue;
-        if (wsNorm && d.workspaceDir && normWs(d.workspaceDir) !== wsNorm) continue;
+        // A project address is not the native cwd of a UUID-addressed thread.
+        // Legacy non-UUID identifiers and workspace-only mail retain directory scoping.
+        if (wsNorm && d.workspaceDir && normWs(d.workspaceDir) !== wsNorm &&
+            !(batch && !body.workspaceDir && !body.cwd && hostId==="antigravity" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(sessionId))) continue;
       } else if (d.workspaceDir) {
         if (!wsNorm || normWs(d.workspaceDir) !== wsNorm) continue;
       } else {
         continue;
       }
+      const lease=staged.get(d.deliveryId);
+      if (batch && !consume) {
+        if(lease || (d.directAsUser && d.wake?.state==="attempting")) continue;
+        const notice=d.message.length>7000;
+        const item={deliveryId:d.deliveryId, title:d.title, fromHost:d.fromHost,
+          workspaceDir:d.workspaceDir,handoffNoteId:d.handoffNoteId,messageSha256:d.messageSha256,
+          messageLength:d.message.length,...(notice ? {noticeOnly:true} : {message:d.message})};
+        const size=JSON.stringify(item).length;
+        if (matched.length && (size>budget || matched.length===10)) break;
+        staged.set(d.deliveryId,{batch:batch.id,sessionId,notice,until:when+15000});
+        budget-=size;matched.push(item);
+        continue;
+      }
+      if (batch) {
+        if(lease?.batch!==batch.id || lease.sessionId!==sessionId) continue;
+        staged.delete(d.deliveryId);
+        const proof=batch.receipts.find(row=>row?.deliveryId===d.deliveryId);
+        if (!proof || proof.sha256!==d.messageSha256 || d.messageSha256!==sha256Hex(d.message) ||
+            proof.full!==!lease.notice) continue;
+        if (lease.notice) {
+          d.deliveryStatus="notified"; d.transportStatus="notice_sent";
+          d.noticeAt=nowIso;d.notifiedSessionId=sessionId;matched.push(d);
+          continue;
+        }
+      } else if(lease && consume) continue;
       matched.push(d);
-      if (consume) {
-        // Message entered recipient context -> automatically mark read (like human IM apps).
+      if (batch && consume) {
+        d.autoRead=true;
+        d.readAt=nowIso;
         d.deliveryStatus = "injected_via_hook";
         d.transportStatus = "injected";
         d.pulledAt = nowIso;
@@ -1585,9 +1820,30 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         }
       }
     }
-    if (consume && matched.length > 0) {
+    // Old hooks cannot confirm how much of stdout reached the model. Closing
+    // an HTTP response only confirms pickup, never a read or a signed receipt.
+    if (!batch && consume && matched.length) {
+      const pickedUp=()=>{
+        let changed=false;
+        for (const d of matched) {
+          if (d.ackedAt || d.deliveryStatus!=="queued_for_hook_inject" || staged.has(d.deliveryId)) continue;
+          d.pulledAt=nowIso;
+          d.transportStatus="legacy_hook_pickup";
+          d.deliveryStatus="notified";
+          if (sessionId) d.notifiedSessionId=sessionId;
+          changed=true;
+        }
+        if (changed) {
+          try { save(); } catch { emitEvent("session.store_unavailable",storeProblem()); }
+        }
+      };
+      if (response?.once) response.once("finish", pickedUp);
+      else pickedUp();
+    }
+    if (batch && consume && matched.length > 0) {
       save();
       for (const m of matched) {
+        if(m.transportStatus==="notice_sent") continue;
         emitEvent("session.message_injected", {
           deliveryId: m.deliveryId,
           targetHostId: m.targetHostId,
@@ -1605,10 +1861,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         });
       }
     }
-    return { ok: true, count: matched.length, messages: matched };
+    return { ok: true, count: matched.length, ...(batch ? {hookBatchId:batch.id} : {}), messages: batch && consume ? [] : matched };
   }
 
   function ackDelivery(body = {}) {
+    if (tape.locked) return storeProblem();
     const did = clean(body.deliveryId || body.id, 100);
     if (!did) return { ok: false, status: 400, reason: "missing_delivery_id", error: "请提供需要签收的 deliveryId" };
     const rec = deliveries.find((d) => d.deliveryId === did);
@@ -1625,18 +1882,16 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const target = rec.targetSessionId || rec.deliveredToSessionId;
     if (rec.mobileTurn && (!target || target!==sid || actor!==rec.targetHostId || body.reply))
       return {ok:false,status:403,reason:"mobile_identity",error:"请由收信原会话实名签收。答复通过原投递单独回传。"};
-    if (target) {
-      // Legacy hooks may omit their identifier only after the exact target pulled the letter.
-      // The public MCP primitive must always name a recipient for UUID-addressed letters.
-      const needsId = body.requireSessionId === true && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(target);
-      const pulled = Boolean(rec.pulledAt && rec.deliveredToSessionId === target);
-      if (actor !== rec.targetHostId || (sid ? sid !== target : needsId || !pulled) ||
-          (rec.deliveredToSessionId && rec.deliveredToSessionId !== target) ||
-          (body.workspaceDir && rec.workspaceDir && normWs(body.workspaceDir) !== normWs(rec.workspaceDir))) {
-        return { ok: false, status: 409, reason: "recipient_mismatch", error: "请由收件宿主在原项目和原会话签收，核对 actor、sessionId 和 workspaceDir。" };
-      }
-      if (!evidence) return { ok: false, status: 400, reason: "ack_evidence_required", error: "请先阅读原文，再提供非空签收摘要或证据。" };
+    if (!actor || actor!==rec.targetHostId || (body.ackedBy && body.ackedBy!==actor) ||
+        !sid || body.sessionId!==sid || (target && sid!==target) ||
+        (rec.deliveredToSessionId && rec.deliveredToSessionId!==sid) ||
+        (!target && (rec.notifiedSessionId ? rec.notifiedSessionId!==sid :
+          !rec.workspaceDir || !body.workspaceDir)) ||
+        (body.workspaceDir && (!rec.workspaceDir || normWs(body.workspaceDir)!==normWs(rec.workspaceDir)))) {
+      return {ok:false,status:409,reason:"recipient_mismatch",
+        error:"请由收件宿主在原项目和原会话签收，核对 actor、sessionId 和 workspaceDir。旧入口可在原会话用 exo-team.mjs inbox 按原号回读后签收。"};
     }
+    if (!evidence) return {ok:false,status:400,reason:"ack_evidence_required",error:"请先阅读原文，再提供非空签收摘要或证据。"};
     if (body.messageSha256 && body.messageSha256 !== (rec.messageSha256 || sha256Hex(rec.message))) {
       return { ok: false, status: 409, reason: "message_changed", error: "投递正文与所读版本不一致，请回读后再签收。" };
     }
@@ -1644,14 +1899,23 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       return { ok: false, status: 409, reason: "stale_ack", error: "签收进度已更新，请读取当前回执。" };
     }
     const nowIso = new Date().toISOString();
+    if (body.autoRead===true && nextStatus==="acknowledged") rec.autoRead=true;
+    else if (rec.autoRead) {
+      rec.autoRead=false;
+      rec.explicitAckAt=nowIso;
+    }
     rec.ackStatus = nextStatus;
-    rec.deliveryStatus = nextStatus;
+    // A receipt can arrive after the native thread has already answered.
+    const nativeAnswer = rec.codexRequestId && rec.reply &&
+      (rec.deliveryStatus==="replied" || rec.deliveryStatus==="in_progress");
+    if (!nativeAnswer) rec.deliveryStatus = nextStatus;
     rec.ackedAt = rec.ackedAt || nowIso;
     rec.ackUpdatedAt = nowIso;
     rec.ackedBy = actor || rec.targetHostId || "recipient";
-    if (sid) rec.ackedSessionId = sid;
+    rec.ackedSessionId = sid;
+    if (!target) rec.deliveredToSessionId=sid;
     if (evidence) rec.ackEvidence = evidence;
-    if (body.reply) rec.reply = String(body.reply).trim().slice(0, 8000);
+    if (body.reply && !rec.codexRequestId) rec.reply = String(body.reply).trim().slice(0, 8000);
     save();
     if (rec.handoffNoteId && handoffInbox?.ackHandoff) {
       try {
@@ -1659,6 +1923,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           noteId: rec.handoffNoteId,
           workspaceDir: rec.workspaceDir,
           actor: rec.ackedBy,
+          hostId: rec.targetHostId,
           sessionId: rec.ackedSessionId || rec.targetSessionId || "",
           reply: rec.ackEvidence || rec.reply || `已签收 (${nextStatus})`,
         });
@@ -1703,6 +1968,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   }
 
   function projectInbox({ workspaceDir, actor, sessionId, deliveryId, summaryOnly = false } = {}) {
+    if (tape.locked) throw new Error(storeProblem().error);
     const ws = normWs(workspaceDir);
     const host = clean(actor, 80).toLowerCase();
     if (!host || !ws) return [];
@@ -1715,7 +1981,10 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         deliveryId: d.deliveryId, fromHost: d.fromHost, fromSessionId: d.fromSessionId,
         ...(d.ticketLink ? { ticketId: d.ticketLink.ticketId, deliveryVersion: d.ticketLink.deliveryVersion } : {}),
         ...(d.replyTo ? { replyTo: d.replyTo } : {}),
-        ...(d.allowReply ? { allowReply: true, replyDeliveryId: d.replyDeliveryId } : {}),
+        ...(d.allowReply ? {allowReply:true} : {}),
+      ...(d.fromSessionId ? {replyAddressAvailable:true} : {}),
+      ...(d.replyDeliveryId ? {replyDeliveryId:d.replyDeliveryId} : {}),
+      ...(d.autoRead ? {autoRead:true} : {}),
         ...(d.mobileTurn ? {allowReply:!d.mobileDirect && !d.mobileReply,replyChannel:"paired_mobile",
           replyGuide:d.mobileDirect || d.mobileReply ? "本条已有明确答复，无需再回。" :
             "用 project-team.inbox 核对原件，再用 ack 签收。可只签收，也可随后用 reply 回一封给原手机，保持默认排队。",
@@ -1729,11 +1998,16 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       }));
   }
 
-  function getFullDelivery({ deliveryId = "", forHost = "" } = {}) {
+  function getFullDelivery({ deliveryId = "", forHost = "", forSessionId = "", workspaceDir = "", includeAcked = true } = {}) {
+    if (tape.locked) return storeProblem();
     const did = clean(deliveryId, 100);
+    const host=clean(forHost,80).toLowerCase(),sid=clean(forSessionId,120);
+    const side=(h,s)=>(!host || String(h || "").toLowerCase()===host) && (!sid || sid===s);
+    const matches=d=>(!workspaceDir || normWs(d.workspaceDir)===normWs(workspaceDir)) &&
+      (side(d.targetHostId,d.targetSessionId) || side(d.fromHost,d.fromSessionId));
     if (did) {
       const rec = publicExecution(deliveries.find((d) => d.deliveryId === did));
-      if (!rec) return { ok: false, status: 404, error: `未找到投递记录：${did}` };
+      if (!rec || !matches(rec)) return { ok: false, status: 404, error: `未找到与会话和项目相符的投递：${did}` };
       return {
         ok: true,
         deliveryId: rec.deliveryId,
@@ -1746,18 +2020,18 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         delivery: rec,
       };
     }
-    const fh = clean(forHost, 80).toLowerCase();
-    const list = fh
-      ? deliveries.filter((d) => String(d.fromHost || "").toLowerCase() === fh || String(d.targetHostId || "").toLowerCase() === fh)
-      : deliveries;
+    // Filter the recipient/sender pair before pagination. Other sessions
+    // cannot push this conversation's recent activity out of the first page.
+    const list = deliveries.filter(d=>matches(d) && (includeAcked!==false || !d.ackedAt));
     return {
       ok: true,
       count: list.length,
-      ...(fh === "codex" && opts.projectAccess ? { projectAccess: opts.projectAccess() } : {}),
+      ...(host === "codex" && opts.projectAccess ? { projectAccess: opts.projectAccess() } : {}),
       pointers: list.slice(-15).reverse().map(publicExecution).map((d) => ({
         deliveryId: d.deliveryId,
         fromHost: d.fromHost,
-        ...(d.allowReply ? { allowReply: true, fromSessionId: d.fromSessionId } : {}),
+        ...(d.allowReply ? { allowReply: true } : {}),
+        ...(d.fromSessionId ? { fromSessionId:d.fromSessionId } : {}),
         targetHostId: d.targetHostId,
         targetSessionId: d.targetSessionId || "",
         deliveryStatus: d.deliveryStatus,
@@ -1769,16 +2043,48 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     };
   }
 
-  async function getDeliveryStatus({ deliveryId = "", conversationId = "", hostId = "" } = {}) {
+  // Check only this original request. A live thread or a queued prompt alone is not a reply.
+  async function refreshCodexReceipt(rec) {
+    const api = resolveCodexMobile();
+    if (!rec?.codexRequestId || rec.targetHostId!=="codex" || rec.deliveryStatus==="replied" ||
+        !api?.readCodexMobile) return;
+    const deviceId = rec.fromHost?.startsWith("room:") ? rec.fromHost : "desktop:peek";
+    let answer;
+    try {
+      answer = await api.readCodexMobile({deviceId,sessionId:rec.targetSessionId,
+        workspaceDir:rec.nativeWorkspaceDir,projectWorkspaceDir:rec.projectWorkspaceDir,
+        deliveryId:rec.deliveryId,requestId:rec.codexRequestId});
+    } catch { return; }
+    if (answer?.ok!==true || answer.hostId!=="codex" || answer.sessionId!==rec.targetSessionId ||
+        answer.deliveryId!==rec.deliveryId || answer.requestId!==rec.codexRequestId ||
+        normWs(answer.projectWorkspaceDir)!==normWs(rec.projectWorkspaceDir) ||
+        normWs(answer.workspaceDir)!==normWs(rec.nativeWorkspaceDir) ||
+        !(answer.completed===true || answer.partial===true) || typeof answer.reply!=="string" || !answer.reply.trim()) return;
+    const state=answer.completed===true && answer.partial!==true ? "replied" : "in_progress";
+    if (rec.deliveryStatus==="replied" || rec.deliveryStatus===state && rec.reply===answer.reply) return;
+    rec.reply=answer.reply;
+    rec.deliveryStatus=state;
+    rec.deliveredAt ||= new Date().toISOString();
+    save();
+  }
+
+  async function getDeliveryStatus({ deliveryId = "", conversationId = "", hostId = "", workspaceDir = "" } = {}) {
+    if (tape.locked) return storeProblem();
     const cleanDid = clean(deliveryId, 100);
     const cleanCid = clean(conversationId, 120);
-    const delivery = publicExecution(cleanDid
+    const record = cleanDid
       ? deliveries.find((d) => d.deliveryId === cleanDid) || null
-      : (cleanCid ? [...deliveries].reverse().find((d) => d.targetSessionId === cleanCid) || null : null));
-    if (delivery && ((cleanCid && cleanCid!==delivery.targetSessionId) ||
+      : (cleanCid ? [...deliveries].reverse().find((d) => d.targetSessionId === cleanCid &&
+        (!hostId || d.targetHostId===clean(hostId,80).toLowerCase()) && (!workspaceDir || normWs(workspaceDir)===normWs(d.workspaceDir))) || null : null);
+    let delivery = publicExecution(record);
+    if (delivery && ((workspaceDir && normWs(workspaceDir)!==normWs(delivery.workspaceDir)) || (cleanCid && cleanCid!==delivery.targetSessionId) ||
         (hostId && clean(hostId,80).toLowerCase()!==delivery.targetHostId)))
-      return {ok:false,status:409,error:"会话或宿主与原投递不一致。"};
+      return {ok:false,status:409,error:"项目、会话或宿主与原投递不一致。"};
     if (cleanDid && !delivery) return {ok:false,status:404,error:"没有找到这条原投递。"};
+    if (cleanDid && record?.codexRequestId) {
+      await refreshCodexReceipt(record);
+      delivery = publicExecution(record);
+    }
     let liveConversation = null;
     const agyApi = getAntigravityApi();
     const targetCid = cleanCid || delivery?.targetSessionId || "";
@@ -1806,10 +2112,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       } catch {}
     }
     return {
-      ok: Boolean(delivery || liveConversation),
+      ok: Boolean(delivery || liveConversation || (!cleanDid && !cleanCid)),
+      ...(!delivery && !liveConversation && (cleanDid || cleanCid) ? {status:404,error:"没有匹配的会话或投递。"} : {}),
       ...(delivery ? { delivery, deliveryStatus: delivery.deliveryStatus } : {}),
       ...(liveConversation ? { liveConversation } : {}),
-      recentDeliveries: !cleanDid && !cleanCid ? deliveries.slice(-15).reverse().map(publicExecution) : undefined,
+      recentDeliveries: !cleanDid && !cleanCid ? deliveries.filter(d=>(!hostId || d.targetHostId===effectiveHost) && (!workspaceDir || normWs(workspaceDir)===normWs(d.workspaceDir))).slice(-15).reverse().map(publicExecution) : undefined,
     };
   }
 
@@ -1857,21 +2164,26 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     reg("/api/exoskeleton/sessions/pull", "POST", async (req, res) => {
       let body;
       try { body = await readJsonBody(req); } catch (err) { sendJson(res, 400, { ok: false, error: err.message }); return; }
-      sendJson(res, 200, pullPendingForHook(body));
+      const out=pullPendingForHook(body,res);
+      sendJson(res,out.ok?200:out.status||400,out);
     }),
     reg("/api/exoskeleton/sessions/status", "GET", async (req, res) => {
       const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
-      sendJson(res, 200, await getDeliveryStatus({
-        deliveryId: sp.get("deliveryId") || "",
-        conversationId: sp.get("conversationId") || "",
-        hostId: sp.get("hostId") || "",
-      }));
+      const targets=["conversationId","targetSessionId","sessionId"].flatMap(k=>sp.getAll(k)).filter(Boolean);
+      const hosts=["hostId","targetHostId"].flatMap(k=>sp.getAll(k)).filter(Boolean);
+      if (new Set(targets).size>1 || new Set(hosts).size>1) return sendJson(res,400,{ok:false,error:"目标会话或宿主不一致。"});
+      const result=await getDeliveryStatus({ deliveryId:sp.get("deliveryId")||"", conversationId:targets[0],
+        hostId:hosts[0],workspaceDir:sp.get("workspaceDir")||"" });
+      sendJson(res,result.ok?200:result.status||404,result);
     }),
     reg("/api/exoskeleton/sessions/delivery", "GET", (req, res) => {
       const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
       const out = getFullDelivery({
         deliveryId: sp.get("deliveryId") || "",
         forHost: sp.get("forHost") || "",
+        forSessionId: sp.get("forSessionId") || "",
+        workspaceDir: sp.get("workspaceDir") || "",
+        includeAcked: !["false","0"].includes(sp.get("includeAcked")),
       });
       sendJson(res, out.ok ? 200 : (out.status || 404), out);
     }),
@@ -1889,14 +2201,31 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     wakeDelivery,
     sendProject,
     sendToSession,
-    sendMobile:phoneTurns.sendMobile, readMobile:phoneTurns.readMobile,
+    sendHandoffToSession,
+    sendMobile:(...args)=>tape.locked ? storeProblem() : phoneTurns.sendMobile(...args),
+    readMobile:(...args)=>tape.locked ? storeProblem() : phoneTurns.readMobile(...args),
     pullPendingForHook,
     getDeliveryStatus,
     getFullDelivery,
     readDshHistory,
     // Internal lookup for a prepared seat plan whose response may have
     // been lost. Never expose the key as an alternate HTTP lookup.
-    projectOriginal({workspaceDir,actor,sessionId,idempotencyKey,deliveryId}) {
+    projectOriginal({workspaceDir,actor,sessionId,idempotencyKey,deliveryId,replyRequestId,all=false}) {
+      if (replyRequestId && all) {
+        if (!workspaceDir || !actor || !sessionId || typeof replyRequestId !== "string" ||
+            !/^[A-Za-z0-9._-]{1,100}$/.test(replyRequestId)) return [];
+        // Reply numbers are scoped to their original delivery, not to a project.
+        return deliveries.filter(d => {
+          if (!d.replyTo || d.fromHost !== actor || d.fromSessionId !== sessionId ||
+              normWs(d.workspaceDir) !== normWs(workspaceDir)) return false;
+          if (d.replyRequestId) return d.replyRequestId === replyRequestId;
+          if (typeof d.message !== "string") return false;
+          return ["queue","existing"].some(mode => {
+            const key = sha256Hex(JSON.stringify([d.replyTo,d.message.trim(),mode,replyRequestId]));
+            return d.idempotencyKey === "return-"+key && (!d.replyKey || d.replyKey === key);
+          });
+        });
+      }
       if (!workspaceDir || !actor || !sessionId || !(idempotencyKey || deliveryId)) return null;
       return deliveries.find(d => (!idempotencyKey || d.idempotencyKey === idempotencyKey) &&
         (!deliveryId || (d.seatPlanId && d.deliveryId === deliveryId)) &&

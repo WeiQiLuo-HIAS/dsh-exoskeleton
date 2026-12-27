@@ -15,6 +15,19 @@ export const codexHost = sessions => ({
 
 // Status, hosts and mirror arrive in bursts. Only reuse the default list for display.
 const catalogs = new WeakMap();
+export async function preflightCodexMaterial(api, input) {
+  const target = resolveMobileTarget({ ...input, hostId:"codex" });
+  if (!target.ok) return target;
+  if (!target.sessionId || !input.deviceId) return codexPairRequired();
+  if (typeof api?.checkCodexTarget !== "function") {
+    const rows = await listMobileCodex(api, target.workspaceDir);
+    if (!rows?.ok || !rows.sessions.some(row => row.sessionId === target.sessionId))
+      return fail(409,"material_target_not_found","未核实所选原会话，附件未落盘。");
+    return {ok:true};
+  }
+  return api.checkCodexTarget(input);
+}
+
 export async function listMobileCodex(api, workspaceDir = "") {
   if (!api) return codexPairRequired();
   if (workspaceDir) return fetchMobileCodex(api, workspaceDir);
@@ -108,7 +121,7 @@ export async function mobileCodexTurn(api, input) {
     }
     return fail(502, "target_receipt_mismatch", "Codex 回执与所选对话或请求不一致，未自动重发。");
   }
-  const completed = Boolean(result.ok && result.completed === true && clean(result.reply));
+  const completed = Boolean(result.ok && result.completed === true && !result.partial && clean(result.reply));
   const queued = Boolean(result.ok && !completed && result.queued);
   const partial = Boolean(result.ok && !completed && result.partial && clean(result.reply));
   return {

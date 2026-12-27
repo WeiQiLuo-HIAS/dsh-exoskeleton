@@ -1,6 +1,16 @@
 // The real relay store is private to this fixture. No host or agent program runs.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+
+function confirmCompleteOutput(relay,identity){
+  const id=randomUUID();
+  const batch=relay.pullPendingForHook({...identity,hookBatch:{phase:"open",id}});
+  const receipts=batch.messages.map(m=>({deliveryId:m.deliveryId,
+    full:true,sha256:createHash("sha256").update(m.message,"utf8").digest("hex")}));
+  const accepted=relay.pullPendingForHook({...identity,hookBatch:{phase:"commit",id,receipts}});
+  assert.equal(accepted.count,batch.messages.length);
+  return batch;
+}
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -137,8 +147,8 @@ example("统一单轨钩子拉取定向群信自动已读，显式签收仍兼�
   const peeked=c.relay.pullPendingForHook({...identity,consume:false}).messages;
   assert.equal(peeked.length,1);
   assert.equal(peeked[0].deliveryId,id);
-  const pulled=c.relay.pullPendingForHook({...identity,consume:true}).messages;
-  assert.equal(pulled.length,1);
+  const pulled=confirmCompleteOutput(c.relay,identity);
+  assert.equal(pulled.count,1);
   assert.equal(c.relay.pullPendingForHook({...identity,consume:true}).messages.length,0);
   // Hook injection automatically marks delivery read; unread inbox is now empty while full delivery remains readable.
   assert.equal(c.inbox().length,0);
@@ -155,8 +165,8 @@ example("统一单轨钩子拉取定向群信自动已读，显式签收仍兼�
   assert.equal(c.inbox().length,0);
 });
 
-example("群内回复仅确认该目标所获原信，不影响另一人的阅读状态",async c=>{
-  await c.join();
+example("群内回复仅确认该目标所获原信，不影响另一人或同一人未打开的邀请",async c=>{
+  const {message:invitation}=await c.join();
   const second=keyOf(ag,c.other);
   const {message:m}=await c.send({targets:[c.guest,second]});
   assert.ok((await c.member("send",{requestId:"read",replyTo:m.id,text:"核实完毕"})).ok);
@@ -165,7 +175,130 @@ example("群内回复仅确认该目标所获原信，不影响另一人的阅�
   assert.equal(slots.find(t=>t.id===second).readConfirmed,false);
   assert.ok(c.acks.some(a=>a.deliveryId===slots[0].deliveryId));
   assert.equal(c.acks.some(a=>a.deliveryId===slots[1].deliveryId),false);
+  assert.deepEqual(c.inbox().map(d=>d.deliveryId),[invitation.targets[0].deliveryId]);
+  assert.ok((await c.member("history",{messageId:invitation.id})).ok);
   assert.equal(c.inbox().length,0);
+});
+
+example("接班摘要与普通发言不替未见原件标读，回复、单条和翻页只更新各自原件",async c=>{
+  const send=text=>c.send({targets:[keyOf(ag,c.other)],text});
+  const first=await send("未展示的第一封"), second=await send("指定答复"), third=await send("翻页再读");
+  const did=r=>r.message.targets[0].deliveryId;
+  const pending=()=>c.relay.pullPendingForHook({
+    hostId:ag,sessionId:c.other,workspaceDir:c.a,consume:false,
+  }).messages.map(d=>d.deliveryId);
+  const call=(action,data={})=>c.member(action,data,c.other);
+  for (let i=0;i<36;i++) await c.send({targets:[],text:"普通讨论 "+i});
+  const digest=await call("context");
+  assert.ok(digest.ok);
+  assert.doesNotMatch(digest.context,/未展示的第一封|指定答复|翻页再读/);
+  assert.deepEqual(pending(),[did(first),did(second),did(third)]);
+  assert.ok((await call("send",{requestId:"plain",text:"只发一条普通讨论"})).ok);
+  assert.deepEqual(pending(),[did(first),did(second),did(third)]);
+  assert.ok((await call("send",{requestId:"specific",replyTo:second.message.id,text:"仅回复第二封"})).ok);
+  c.restart();
+  const page=await call("history");
+  assert.ok(page.nextCursor);
+  assert.deepEqual(pending(),[did(first),did(third)]);
+  const single=await call("history",{messageId:first.message.id});
+  assert.equal(single.messages[0].targets[0].status,"已读");
+  assert.deepEqual(pending(),[did(third)]);
+  const previous=await call("history",{cursor:page.nextCursor});
+  assert.equal(previous.messages.find(m=>m.id===second.message.id).targets[0].status,"已回复");
+  assert.equal(previous.messages.find(m=>m.id===third.message.id).targets[0].readConfirmed,true);
+  assert.deepEqual(pending(),[]);
+});
+
+example("四人群重开后按原生目录提醒，静音跳过，空目录的原会话迟读可凭原投递核对",async c=>{
+  const sid=randomUUID(), noDir=keyOf(ag,sid), quiet=keyOf(ag,c.other);
+  c.catalog=[{hostId:ag,id:sid,workspaceDir:"",updatedAt:now()},
+    {hostId:ag,id:c.sid,workspaceDir:c.a,updatedAt:now()}];
+  const four=[noDir,quiet,c.guest,keyOf("codex",c.codex)];
+  const {workspaceDir}=await c.run("create_group",{title:"四人组",memberIds:four});
+  assert.ok((await c.run("mute_member",{workspaceDir,participantId:quiet,muted:true})).ok);
+  c.restart();
+  const history=()=>c.run("history",{workspaceDir});
+  const members=(await history()).participants;
+  assert.deepEqual(members.map(p=>p.id).sort(),four.slice().sort());
+  const recipientRefs=Object.fromEntries(members.map(p=>[p.id,p.recipientRef]));
+  const sent=await c.send({workspaceDir,broadcast:true,targets:four,recipientRefs});
+  assert.deepEqual(sent.skippedMutedIds,[quiet]);
+  assert.equal(sent.message.targets.length,3);
+  assert.equal(c.requests.some(d=>d.targetSessionId===c.other),false);
+  assert.equal(c.requests.find(d=>d.targetSessionId===c.sid).workspaceDir,c.a);
+  assert.equal(c.requests.find(d=>d.targetSessionId===sid).workspaceDir,"");
+  assert.equal((await c.send({workspaceDir,targets:[quiet]})).partial,false);
+  assert.equal(c.requests.at(-1).targetSessionId,c.other);
+  const slot=async()=> (await history()).messages.find(m=>m.id===sent.message.id).targets.find(t=>t.id===noDir);
+  assert.equal((await slot()).readConfirmed,false);
+  const pulled=confirmCompleteOutput(c.relay,{hostId:ag,sessionId:sid});
+  assert.equal(pulled.count,1);
+  c.catalog=[];c.restart();
+  c.change=d=>{ d.message="与原件不符"; };
+  assert.equal((await slot()).readConfirmed,false);
+  c.change=null;
+  assert.equal((await slot()).readConfirmed,true);
+  assert.equal((await slot()).deliveryId,pulled.messages[0].deliveryId);
+  assert.equal((await history()).participants.length,4);
+  const overview=await c.run("projects",{summary:"overview"});
+  assert.equal(overview.projects.find(p=>p.workspaceDir===workspaceDir).unreadCount,2);
+});
+
+example("自建群的旧目录不能让已转到别处或已离线的成员重新进入旧项目群",async c=>{
+  const sid=randomUUID(), pid=keyOf(ag,sid);
+  c.catalog=[{hostId:ag,id:sid,workspaceDir:c.a,updatedAt:now()}];
+  const {workspaceDir}=await c.run("create_group",{title:"跨项目",memberIds:[pid]});
+  for (const directory of [c.b,""]) {
+    c.catalog=directory?[{hostId:ag,id:sid,workspaceDir:directory,updatedAt:now()}]:[];
+    c.restart();
+    assert.ok((await c.run("history",{workspaceDir})).participants.some(p=>p.id===pid));
+    assert.ok(!(await c.run("history")).participants.some(p=>p.id===pid));
+    assert.equal((await c.member("history",{},sid)).status,403);
+    assert.equal((await c.send({targets:[pid]})).ok,false);
+  }
+  assert.equal(c.requests.length,0);
+});
+
+for (const custom of [true,false]) example((custom?"自建群":"项目群")+"再邀请须保留待核记录，迟到回执不能撤销更新的移出",async c=>{
+  const workspaceDir=custom?(await c.run("create_group",{title:"再邀请",memberIds:[]})).workspaceDir:c.a;
+  const kick=()=>c.run("kick",{workspaceDir,participantId:c.guest});
+  const read=()=>c.run("history",{workspaceDir});
+  assert.ok((await c.join({workspaceDir})).ok);
+  assert.ok((await kick()).ok);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  c.hold=async()=>{started.resolve();await release.promise;};
+  const sending=c.join({workspaceDir,requestId:"second-invite"});
+  await started.promise;
+  try {
+    const waiting=await read();
+    const invitation=waiting.pendingInvitations.find(p=>p.id===c.guest);
+    assert.ok(invitation);
+    assert.ok(!waiting.participants.some(p=>p.id===c.guest));
+    assert.equal((await c.member("context",{workspaceDir})).status,403);
+    const prior=waiting.messages.find(m=>m.id!==invitation.messageId);
+    assert.equal((await c.member("history",{workspaceDir,messageId:prior.id})).status,403);
+    assert.equal((await c.member("history",{workspaceDir,cursor:"other-page"})).status,403);
+    assert.equal((await c.member("history",{workspaceDir,sentRequestId:"other-original"})).status,403);
+    assert.equal((await c.member("send",{workspaceDir,text:"还未打开",requestId:"not-yet"})).status,403);
+    const only=await c.member("history",{workspaceDir,messageId:invitation.messageId});
+    assert.ok(only.ok && only.invitationOnly);
+    assert.equal(only.messages.length,1);
+    assert.equal(only.messages[0].id,invitation.messageId);
+    assert.equal(only.messages[0].targets[0].readConfirmed,true);
+    assert.deepEqual(only.participants,[]);
+    assert.ok((await c.member("context",{workspaceDir})).ok);
+    assert.ok((await read()).participants.some(p=>p.id===c.guest));
+    assert.ok((await kick()).ok);
+  } finally {
+    release.resolve();
+    await sending;
+  }
+  c.restart();
+  const after=await read();
+  assert.ok(!after.participants.some(p=>p.id===c.guest));
+  assert.equal((await c.member("history",{workspaceDir})).status,403);
+  assert.ok((await c.join({workspaceDir,requestId:"third-invite"})).ok);
+  assert.ok((await read()).participants.some(p=>p.id===c.guest));
 });
 
 example("宿主、项目、原文、版号或收件人不对应，群内确认不得改别的原件",async c=>{
@@ -192,7 +325,11 @@ for(const byReply of [false,true]) example((byReply?"回复":"签收")+"早于�
   const pending=c.join();
   const first=await started.promise;
   try {
-    const m=(await c.member("history")).messages.find(x=>x.kind==="join");
+    const page=await c.member("history");
+    assert.ok(page.invitationOnly);
+    assert.deepEqual(page.participants,[]);
+    assert.equal(page.messages.length,1);
+    const m=page.messages.find(x=>x.kind==="join");
     const r=byReply?await c.member("send",{requestId:"quick",replyTo:m.id,text:"已收到"}):await c.ack(m.id);
     assert.ok(r.ok);
     assert.equal(c.acks.length,0);
@@ -351,15 +488,69 @@ example("Codex 插入对话即自动已读，排队中保持未读；指定原�
   assert.equal((await c.slot(second.message.id)).readConfirmed,true);
 });
 
-example("同项目未登记新会话在项目群发言自动入群，被机主踢出的成员依然 403 不可发言",async c=>{
+example("空项目不靠发言自授成员，原会话对齐后直接接班，移出后不能自行重进",async c=>{
   const freshSid=randomUUID(), freshId=keyOf(ag,freshSid);
-  const posted=await c.run("send",{actor:ag,sessionId:freshSid,requestId:"auto-join-1",text:"同项目新会话首次在项目群发言"});
-  assert.equal(posted.ok,true);
-  assert.equal(posted.message.fromId,freshId);
-  const after=await c.run("history");
+  const from=(action,extra={})=>c.member(action,extra,freshSid);
+  c.events.set(c.a,[]);
+  const post={requestId:"no-self-enrollment",text:"这句话不应成为成员证明"};
+  for (const [action,args] of [["history"],["context"],["send",post]]) {
+    const r=await from(action,args);
+    assert.equal(r.status,403); assert.match(r.error,/align/);
+  }
+  assert.deepEqual(c.events.get(c.a),[]);
+  assert.match((await from("projects")).guide,/align/);
+  const enter=()=>c.events.get(c.a).push({actor:ag,id:randomUUID(),recordedAt:now(),kind:"sync",
+    data:{protocol:"exo.project-team.v1",participantSessionId:freshSid,team:{action:"align",note:"本人核对项目"}}});
+  enter();
+  c.restart();
+  const after=await from("history");
   assert.ok(after.participants.some(p=>p.id===freshId));
+  assert.deepEqual(after.messages.map(m=>m.kind),["align"]);
+  assert.match((await from("context")).context,/本人核对项目/);
+  assert.equal(c.events.get(c.a).length,1);
+  assert.equal((await from("history",{workspaceDir:c.b})).status,403);
+  assert.equal((await c.run("history",{actor:"codex",sessionId:freshSid})).status,403);
   const kicked=await c.run("kick",{participantId:freshId});
   assert.equal(kicked.ok,true);
-  const blocked=await c.run("send",{actor:ag,sessionId:freshSid,requestId:"auto-join-2",text:"被踢后尝试发言"});
-  assert.equal(blocked.status,403);
+  enter();
+  c.restart();
+  for (const [action,args] of [["history"],["context"],["send",post]]) {
+    const r=await from(action,args);
+    assert.equal(r.status,403); assert.match(r.error,/机主邀请/);
+  }
+  assert.equal(c.requests.length,0);
+});
+
+example("移出后不能借总群迟到回执重读，旧通知中的私人标题不进入群历史与接班资料",async c=>{
+  const workspaceDir="@all";
+  c.catalog=[{hostId:ag,id:c.sid,title:"绝不转入群聊的私人标题",workspaceDir:c.b,updatedAt:now()}];
+  const sent=await c.send({workspaceDir});
+  const kicked=await c.run("kick",{workspaceDir,participantId:c.guest});
+  assert.ok(kicked.ok);
+  assert.doesNotMatch(kicked.message.text,/私人标题/);
+  const messageId=sent.message.id;
+  assert.equal((await c.member("history",{workspaceDir,messageId})).status,403);
+  assert.equal((await c.ack(messageId,{workspaceDir})).status,403);
+  c.events.get(c.a).push({actor:"human",id:randomUUID(),recordedAt:now(),kind:"sync",topic:"project-room",
+    data:{protocol:"exo.project-room.v1",message:{id:"room-"+randomUUID(),at:now(),kind:"system",title:"成员变动",
+      from:"系统",fromId:"system",text:"已将 绝不转入群聊的私人标题 移出群聊",targets:[]}}});
+  for (const action of ["history","context"]) {
+    const r=await c.member(action,{},c.other);
+    assert.ok(r.ok); assert.doesNotMatch(JSON.stringify(r),/私人标题/);
+  }
+});
+
+for(const observer of ["antigravity","codex","mcp-http"]) example(observer+" 无会话观察者只见项目公开记录，不借宿主名进入群聊和私信",async c=>{
+  const {message}=await c.send({targets:[],text:"仅群成员可见"});
+  const observe=(action,args={})=>c.run(action,{actor:observer,...args},{trustedReadOnlyObserver:true});
+  assert.equal((await c.run("history",{actor:observer})).ok,false);
+  assert.equal((await observe("ack",{requestId:"observer-"+observer,messageId:message.id,summary:"不应签收"})).ok,false);
+  const page=await observe("history");
+  assert.ok(page.ok); assert.ok(page.messages.some(m=>m.kind==="discuss"));
+  assert.deepEqual(page.participants,[]);
+  assert.doesNotMatch(JSON.stringify(page),/仅群成员可见/);
+  assert.doesNotMatch((await observe("context")).context,/仅群成员可见/);
+  assert.equal((await observe("history",{messageId:message.id})).ok,false);
+  assert.equal((await observe("history",{workspaceDir:"@all"})).status,403);
+  assert.equal((await observe("history",{sentRequestId:"x"})).status,403);
 });

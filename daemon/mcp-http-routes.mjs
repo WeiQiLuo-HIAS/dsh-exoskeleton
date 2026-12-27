@@ -80,26 +80,27 @@ export const MCP_HTTP_TOOLS = Object.freeze([
   },
   {
     name: "exo_bus",
-    description: "查询能力目录与本机快照(manifest，先查接入条件与当前在线状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，支持 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)、可借能力目录(directory)、跨宿主借力(borrow)、列出全机在线会话(sessions，默认紧凑 <4KB，传 full=true 看完整详情)、经授权给宿主会话发消息、查投递与签收，排队或注入均不代表已读(send_session/session_status/read_delivery/ack_delivery)、一键生成给外部AI查bug的去噪脱敏改动交接包与高价值完工交接信号(handoff_pack/handoff_ready)、公网E2EE电脑反控手机双向中转与frp隧道状态(mobile_relay/frp_status)、按需读取各工作区当前客观状态快照(overview，供AI需要汇总时调用)、待决项稍后再看(snooze_question)、读写调度规则/专注时段与费用边界(policies/set_policy/check_policy/notify_policy/quiet_digest)、读写共享时间线(sync/timeline)以及跨会话非侵入式交接便笺(handoff/inbox/ack_handoff)。支持显式传 workspaceDir / sessionId。",
+    description: "查询能力目录与本机快照(manifest，先查接入条件与当前在线状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，支持 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)、可借能力目录(directory)、跨宿主借力(borrow)、列出全机在线会话(sessions，默认紧凑 <4KB，传 full=true 看完整详情)、经授权给宿主会话发消息、查投递与签收，排队或注入均不代表已读(send_session/session_status/read_delivery/ack_delivery)、一键生成给外部AI查bug的去噪脱敏改动交接包与高价值完工交接信号(handoff_pack/handoff_ready)、公网E2EE电脑反控手机双向中转与frp隧道状态(mobile_relay/frp_status)、按需读取各工作区当前客观状态快照(overview，供AI需要汇总时调用)、待决项稍后再看(snooze_question)、读写调度规则/专注时段与费用边界(policies/set_policy/check_policy/notify_policy/quiet_digest)、读写共享时间线(sync/timeline)以及跨会话非侵入式交接便笺(handoff/inbox/ack_handoff)。只留便笺用 tryLiveWake=false。发件人用 handoff_status 加 noteId 或 idempotencyKey 只读回执。支持显式传 workspaceDir / sessionId。",
     inputSchema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "inbox", "ack_handoff"] },
+        op: { type: "string", enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "handoff_status", "inbox", "ack_handoff"] },
         capability: { type: "string" }, targetHostId: { type: "string" }, hostId: { type: "string" }, task: { type: "string" },
         action: { type: "string" }, args: { type: "object" }, dryRun: { type: "boolean" }, idempotent: { type: "boolean" },
         topic: { type: "string" }, message: { type: "string" }, to: { type: "string" },
         targetWorkspaceDir: { type: "string" }, targetSessionId: { type: "string" }, conversationId: { type: "string" }, targetRole: { type: "string" },
         mode: { type: "string", enum: ["existing", "new", "auto"] }, model: { type: "string" }, provider: { type: "string" },
-        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 可选。existing 尝试立即提示/唤醒原会话（推荐用于跨软件协作与回信，避免信件停在信箱里无人察觉）；queue 仅静默留信。" },
+        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 发往反重力已有会话时可选。queue 只留信。existing 经授权用目标会话 UUID 和稳定的 idempotencyKey 请求后台提示，可能消耗订阅。属于项目时传 workspaceDir 绝对目录。按原编号核对签收。" },
         projectId: { type: "string" }, waitForReply: { type: "boolean" }, deliveryId: { type: "string" },
-        forHost: { type: "string" }, forSessionId: { type: "string" }, status: { type: "string" },
+        forHost: { type: "string", description: "read_delivery 的收件或发件宿主筛选。" },
+        forSessionId: { type: "string", description: "与 forHost 匹配同一侧的会话。列表仅看未签收项时传 includeAcked=false。" }, status: { type: "string" },
         actor: { type: "string", description: "ack_delivery 必须由指定收件宿主填写原宿主标识，并提供收件 sessionId、workspaceDir 与签收依据。" },
         summary: { type: "string" }, evidence: { type: "string" }, messageSha256: { type: "string", description: "可附上 read_delivery 返回的正文校验值，防止签错版本。" },
         focus: { type: "string" }, maxDiffLines: { type: "number" }, projectName: { type: "string" },
         handoffId: { type: "string" }, summaryLines: { type: "array", items: { type: "string" } },
         changedFilesCount: { type: "number" }, testSummary: { type: "string" }, ack: { type: "boolean" },
         deviceId: { type: "string" }, commandType: { type: "string" }, payload: { type: "object" }, waitForResult: { type: "boolean" },
-        fromHost: { type: "string" }, fromSessionId: { type: "string" }, title: { type: "string" },
+        fromHost: { type: "string" }, fromSessionId: { type: "string", description: "send_session 的原发件会话，由宿主提供。目标会话使用 targetSessionId、conversationId 或 sessionId。" }, title: { type: "string" },
         attachments: { type: "array", items: { type: "string" } }, idempotencyKey: { type: "string" },
         noteId: { type: "string" }, reply: { type: "string" }, includeAcked: { type: "boolean" }, tryLiveWake: { type: "boolean" },
         timeoutMs: { type: "number" }, questionId: { type: "string" }, snoozed: { type: "boolean" }, until: { type: "string" }, untilIso: { type: "string" },
@@ -118,7 +119,7 @@ export const MCP_HTTP_TOOLS = Object.freeze([
   },
   {
     name: "exo_organ",
-    description: "列出已挂载零件、核心工具、第三方扩展与内置诚实成熟度声明(list)；调用内核工具(wb_plan 支持只读目录 toc/空查 overview、1 步写方案加预览 quick 且兼容顶层平铺传参、批注 annotate 需传 text 字段 / wb_ticket / wb_submit 交付物可达性门禁 / wb_review 独立验收与自动返工)、项目协作(project-team，先 discover，再按绝对 workspaceDir 做 resume，help 查参数，写入前核对 directionRef)、循环工作流(workflow-loop，支持 action=help)、协作调度(war-room/adaptive-swarm)及外部扩展工具(call)；按需显示/固定界面模块或增量更新任务进度/情景卡片(assemble/pin/surface_state)；跨宿主/扩展并发盲审调度与安全预检(review_dispatch，支持 dryRun=true 零外发预检)及手动记录/查看/定案多方独立复核分歧对照(review_compare，支持 action=resolve)；管理万能热插拔扩展与视图插槽(extensions/register_extension/unregister_extension)；读取自适配契约(adapter_spec)。支持显式传 workspaceDir / sessionId。",
+    description: "项目查信用 op=call、organId=project-team、action=inbox、workspaceDir，args.deliveryId 取原件。列出已挂载零件、核心工具、第三方扩展与内置诚实成熟度声明(list)；调用内核工具(wb_plan 支持只读目录 toc/空查 overview、1 步写方案加预览 quick 且兼容顶层平铺传参、批注 annotate 需传 text 字段 / wb_ticket / wb_submit 交付物可达性门禁 / wb_review 独立验收与自动返工)、项目协作(project-team，先 discover，再按绝对 workspaceDir 做 resume，help 查参数，写入前核对 directionRef)、循环工作流(workflow-loop，支持 action=help)、协作调度(war-room/adaptive-swarm)及外部扩展工具(call)；按需显示/固定界面模块或增量更新任务进度/情景卡片(assemble/pin/surface_state)；跨宿主/扩展并发盲审调度与安全预检(review_dispatch，支持 dryRun=true 零外发预检)及手动记录/查看/定案多方独立复核分歧对照(review_compare，支持 action=resolve)；管理万能热插拔扩展与视图插槽(extensions/register_extension/unregister_extension)；读取自适配契约(adapter_spec)。支持显式传 workspaceDir / sessionId。",
     inputSchema: {
       type: "object",
       properties: {
@@ -218,6 +219,33 @@ function extractWsCtx(args = {}) {
   if (typeof args.workspaceDir === "string" && args.workspaceDir.trim()) ctx.workspaceDir = args.workspaceDir.trim();
   if (typeof args.sessionId === "string" && args.sessionId.trim()) ctx.sessionId = args.sessionId.trim();
   return ctx;
+}
+
+// A misplaced selector must not silently turn inbox(id) into a list or
+// drop wake=queue from a reply. Normalize a single unambiguous envelope.
+function teamArguments(input) {
+  if (input.args!==undefined && input.payload!==undefined)
+    throw new Error("project-team 请只用 args 或兼容的 payload，不能同时提供。");
+  const base=input.args!==undefined ? input.args : input.payload!==undefined ? input.payload : {};
+  if (!base || typeof base!=="object" || Array.isArray(base))
+    throw new Error("project-team 的 args 必须为对象");
+  const params={...base};
+  const action=String(input.action||base.action||"").trim().toLowerCase();
+  const fields=action.startsWith("room_") ?
+    ["roomId","groupId","global","sentRequestId","messageId","cursor","replyTo","refMessageId","refVersionId",
+      "threadId","placement","notify","recipients","recipientRefs","targetIds","targets","broadcast","mentionSessionIds","mentions","mentionIds","participantId","targetSessionId","targetHostId",
+      "text","summary","milestone","needsHuman","requestId"] :
+    ["deliveryId","requestId","messageSha256","directionRef","wake","targetHostId","targetSessionId",
+      ...(action==="align"?["note"]:[]),
+      ...(action==="request_status"?["requestIds","operation"]:[]),
+      ...(["send","ack","reply","wake","inbox"].includes(action)?["message","summary","allowReply"]:[])];
+  for(const key of fields) {
+    if (!Object.hasOwn(input,key)) continue;
+    if (Object.hasOwn(params,key) && JSON.stringify(params[key])!==JSON.stringify(input[key]))
+      throw new Error(key+" 在顶层和 args 中不一致，请保留一份。");
+    params[key]=input[key];
+  }
+  return params;
 }
 
 function extractOrganArgs(args = {}) {
@@ -455,6 +483,20 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         return errTool("请核对 workspaceDir 和 args.workspaceDir，两个目录必须一致。", { reason: "workspace_conflict" });
       }
       args = { ...nested, ...args };
+    }
+    if(name==="exo_organ" && op==="call" && String(args.organId||"").trim()==="project-team") {
+      let params;
+      try {params=teamArguments(args);} catch(e) {return errTool(e.message,{reason:"invalid_project_fields"});}
+      if (Object.hasOwn(params,"workspaceDir")) {
+        const inner=params.workspaceDir, outer=args.workspaceDir;
+        if (typeof inner!=="string" || !isAbsolute(inner) ||
+            (outer!==undefined && (typeof outer!=="string" || !isAbsolute(outer) || relative(inner,outer))))
+          return errTool("请提供一致的绝对目录 workspaceDir。",{reason:"workspace_conflict"});
+        args={...args,workspaceDir:inner};
+        delete params.workspaceDir;
+      }
+      args={...args,args:params};
+      delete args.payload;
     }
     const wsCtx = extractWsCtx(args);
     if (name === "exo_memory") {
@@ -738,6 +780,7 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
         const r = await dispatchInternal("GET", `/api/exoskeleton/sessions${qs.toString() ? `?${qs.toString()}` : ""}`);
         const d = r.data || {};
+        if (r.status >= 400 || d.ok === false) return errTool(d.error || "查询会话列表失败", { ...d, ok: false });
         const out = args.full === true ? d : buildCompactSessionsPayload(d);
         return okTool(JSON.stringify(out, null, 2), out);
       }
@@ -748,26 +791,41 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         };
         const r = await dispatchInternal("POST", "/api/exoskeleton/sessions/send", body);
         const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || d.message || "发送跨会话消息失败", d);
-        return okTool(d.message || JSON.stringify(d, null, 2), d);
+        if (r.status >= 400 || d.ok !== true || !d.deliveryId)
+          return errTool(d.error || "未确认投递编号，请先回查原请求，勿重发。", { ...d, ok: false });
+        const receipt = [d.deliveryId, d.deliveryStatus, d.wake?.state, d.ackStatus].filter(Boolean).join(" · ");
+        const hint = !body.fromSessionId && !d.delivery?.fromSessionId
+          ? "本次没有原发件会话地址，无法按投递编号定向回信。" : "";
+        return okTool([d.message, receipt, "命令受理或排队不代表已读，签收请按原投递编号核对。", hint].filter(Boolean).join("\n"),
+          hint ? { ...d, replyHint: hint } : d);
       }
       if (op === "session_status") {
         const qs = new URLSearchParams();
+        const targets = [args.conversationId, args.targetSessionId, args.sessionId].filter(Boolean).map(value => String(value).trim());
+        if (new Set(targets).size > 1) return errTool("目标会话编号不一致，请核对原投递。", { reason: "target_mismatch" });
         if (args.deliveryId) qs.set("deliveryId", String(args.deliveryId));
-        if (args.conversationId || args.sessionId) qs.set("conversationId", String(args.conversationId || args.sessionId));
+        if (targets.length) qs.set("conversationId", targets[0]);
         if (args.hostId || args.targetHostId) qs.set("hostId", String(args.hostId || args.targetHostId));
+        if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
         const r = await dispatchInternal("GET", `/api/exoskeleton/sessions/status${qs.toString() ? `?${qs.toString()}` : ""}`);
-        return okTool(JSON.stringify(r.data, null, 2), r.data);
+        const d = r.data || {};
+        if (r.status >= 400 || d.ok !== true) return errTool(d.error || "未确认对应的会话或投递状态", { ...d, ok: false });
+        if (args.deliveryId && d.delivery?.deliveryId !== args.deliveryId)
+          return errTool("未取得对应编号的投递记录，请核对原件。", { reason: "delivery_mismatch" });
+        return okTool(JSON.stringify(d, null, 2), d);
       }
       if (op === "read_delivery") {
         const qs = new URLSearchParams();
         if (args.deliveryId) qs.set("deliveryId", String(args.deliveryId));
         if (args.forHost || args.hostId) qs.set("forHost", String(args.forHost || args.hostId));
         if (args.forSessionId || args.sessionId) qs.set("forSessionId", String(args.forSessionId || args.sessionId));
-        if (args.includeAcked === true) qs.set("includeAcked", "true");
+        if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
+        if (typeof args.includeAcked === "boolean") qs.set("includeAcked", String(args.includeAcked));
         const r = await dispatchInternal("GET", `/api/exoskeleton/sessions/delivery${qs.toString() ? `?${qs.toString()}` : ""}`);
         const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || "读取跨会话完整投递失败", d);
+        if (r.status >= 400 || d.ok !== true) return errTool(d.error || "读取跨会话完整投递失败", { ...d, ok: false });
+        if (args.deliveryId && d.delivery?.deliveryId !== args.deliveryId)
+          return errTool("投递编号与所取原件不符，请核对原件。", { reason: "delivery_mismatch" });
         return okTool(JSON.stringify(d, null, 2), d);
       }
       if (op === "ack_delivery") {
@@ -783,7 +841,8 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
           ...(args.evidence ? { evidence: String(args.evidence) } : {}),
         });
         const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || "提交跨会话签收证据失败", d);
+        if (r.status >= 400 || d.ok !== true || d.deliveryId !== (args.deliveryId || args.id))
+          return errTool(d.error || "未确认原投递的签收，请按原编号回查。", { ...d, ok: false });
         return okTool(d.message || JSON.stringify(d, null, 2), d);
       }
       if (op === "handoff_pack") {
@@ -884,6 +943,18 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         const r = await dispatchInternal("POST", "/api/exoskeleton/policies/digest", { consume: args.consume === true });
         return okTool(JSON.stringify(r.data, null, 2), r.data);
       }
+      if (op === "handoff_status") {
+        const qs=new URLSearchParams();
+        for(const k of ["fromHost","fromSessionId","noteId","idempotencyKey","workspaceDir"]) {
+          if (typeof args[k]==="string" && args[k]) qs.set(k,args[k]);
+        }
+        const r=await dispatchInternal("GET","/api/exoskeleton/bus/handoff/status?"+qs);
+        const d=r.data||{};
+        if(r.status>=400 || d.ok!==true || !d.noteId || (args.noteId && args.noteId!==d.noteId) ||
+           (args.idempotencyKey && args.idempotencyKey!==d.idempotencyKey))
+          return errTool(d.error||"未核对到发出的原便笺。未重发。",{...d,ok:false});
+        return okTool(JSON.stringify(d,null,2),d);
+      }
       if (op === "handoff") {
         const body = {
           ...args,
@@ -892,19 +963,26 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         };
         const r = await dispatchInternal("POST", "/api/exoskeleton/bus/handoff", body);
         const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || "发送交接便笺失败", d);
+        if (r.status >= 400 || d.ok !== true || !d.noteId) return errTool(d.error || "未确认便笺入箱，请按原号核对。", { ...d, ok:false });
         return okTool(d.message || JSON.stringify(d, null, 2), d);
       }
       if (op === "inbox") {
-        const wsRes = wsCtx.workspaceDir || wsCtx.sessionId ? await resolveWsOrErr(wsCtx) : { ok: true, workspaceDir: "" };
+        // A session may work in several projects and have an unrelated native cwd.
+        const wsRes = wsCtx.workspaceDir ? await resolveWsOrErr({ workspaceDir: wsCtx.workspaceDir }) : { ok: true, workspaceDir: "" };
         if (!wsRes.ok) return errTool(wsRes.error, { reason: wsRes.reason });
         const qs = new URLSearchParams();
         if (wsRes.workspaceDir) qs.set("workspaceDir", wsRes.workspaceDir);
         if (wsCtx.sessionId) qs.set("sessionId", wsCtx.sessionId);
         if (args.includeAcked === true) qs.set("includeAcked", "true");
-        qs.set("markRead", args.markRead === false ? "false" : "true");
+        if (args.actor || args.hostId) qs.set("hostId", args.actor || args.hostId);
+        if (args.noteId) qs.set("noteId", args.noteId);
+        qs.set("markRead", args.markRead === true && args.noteId ? "true" : "false");
         const r = await dispatchInternal("GET", `/api/exoskeleton/bus/inbox?${qs.toString()}`);
         const d = r.data || {};
+        if (r.status >= 400 || d.ok !== true || !Array.isArray(d.notes))
+          return errTool(d.error || "无法确认交接收件箱，请回查原件。", { ...d, ok:false });
+        if (args.noteId && (d.notes.length!==1 || d.notes[0]?.noteId!==args.noteId))
+          return errTool("未匹配到指定便笺。请核对项目、宿主、会话及 includeAcked。", { reason:"note_mismatch" });
         return okTool(JSON.stringify(d, null, 2), { ...d, ...(wsRes.workspaceDir ? { workspaceDir: wsRes.workspaceDir } : {}) });
       }
       if (op === "ack_handoff") {
@@ -916,7 +994,8 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
           reply: args.reply || args.note,
         });
         const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || "签收交接便笺失败", d);
+        if (r.status >= 400 || d.ok !== true || d.noteId !== (args.noteId || args.id) || d.deliveryStatus !== "acked")
+          return errTool(d.error || "未确认签收原便笺，请回查。", { ...d, ok:false });
         return okTool(d.message || JSON.stringify(d, null, 2), d);
       }
       return errTool(`未知的 exo_bus 操作：${op}`);

@@ -1,4 +1,4 @@
-// Real stdio CLI + Codex adapter, local read-only fake origin. No desktop registration.
+// Real stdio CLI + Codex adapter. A local stub records calls without any desktop delivery.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {randomUUID} from "node:crypto";
@@ -36,6 +36,10 @@ test("old shell firstRead selects only the exact original session, direction and
       if (mode==="omitted") delete workspaces[1].projectKey;
       return reply({workspaces});
     }
+    if(mode==="capture" && ["reply","ack","discuss"].includes(d.action)) {
+      if(d.args.directionRef==="stale") return send({ok:false,error:"中枢拒绝过期版本"},409);
+      return reply({workspaceDir:d.workspaceDir,recorded:true});
+    }
     if(d.action!=="resume"||mode==="denied") return send({ok:false,error:"未获许可"},403);
     const deliveryVersion="r2", phase="原件状态未确认",next="先核对原件。";
     const directions=[6,2,3,4,5].map(n=>({key:n===6?"更正":"其他"+n,id:"ev-"+n,summary:"要求"+n,at:new Date(n).toISOString()}));
@@ -53,8 +57,8 @@ test("old shell firstRead selects only the exact original session, direction and
     EXOSKELETON_RUNTIME_FILE:runtime,TEMP:home,TMP:home,EXOSKELETON_NO_AUTO_START:"1",
     EXOSKELETON_ALLOW_LIVE_HOST_DISCOVERY:"0",EXOSKELETON_DISABLE_LIVE_HOST_DISCOVERY:"1"};
   for(const k of ["SystemRoot","ComSpec","Path","PATH","PATHEXT"]) if(process.env[k])env[k]=process.env[k];
-  const run=(input,sid=actor)=>new Promise((ok,no)=>{
-    const c=spawn(process.execPath,args,{cwd,env:{...env,...(sid?{CODEX_THREAD_ID:sid}:{})},windowsHide:true,shell:false,
+  const run=(input,sid=actor,action=args[1])=>new Promise((ok,no)=>{
+    const c=spawn(process.execPath,[script,action],{cwd,env:{...env,...(sid?{CODEX_THREAD_ID:sid}:{})},windowsHide:true,shell:false,
       stdio:["pipe","pipe","pipe"]});
     const timer=setTimeout(()=>c.kill(),12000);
     let out="",err="";c.stdout.setEncoding("utf8");c.stderr.setEncoding("utf8");
@@ -95,6 +99,19 @@ test("old shell firstRead selects only the exact original session, direction and
     mode="failed";await assert.rejects(run(request),/未核对/);
     assert.ok(seen.every(d=>d.actor==="codex"&&d.organId==="project-team"&&
       (d.action==="discover"?!d.workspaceDir:d.action==="resume"&&d.workspaceDir===b)));
+    mode="capture";
+    const before=seen.length, ack={workspaceDir:b,deliveryId:"SD-example1-123"};
+    assert.equal((await run(ack,actor,"ack")).recorded,true);
+    assert.equal((await run({...ack,message:"仅排队",wake:"queue",requestId:"reply1"},actor,"reply")).recorded,true);
+    await assert.rejects(run({workspaceDir:b,directionRef:"stale",requestId:"old",note:"原版"},actor,"discuss"),/中枢拒绝过期版本/);
+    await assert.rejects(run(ack,"","ack"),/会话上下文/);
+    for(const action of ["wake","artifact_track","artifact_check","artifact_write"])
+      await assert.rejects(run(ack,actor,action),/directionRef/);
+    assert.deepEqual(seen.slice(before).map(d=>d.action),["ack","reply","discuss"]);
+    assert.ok(seen.slice(before).every(d=>d.sessionId===actor&&d.workspaceDir===b));
+    assert.deepEqual(seen[before].args,{deliveryId:ack.deliveryId});
+    assert.deepEqual(seen[before+1].args,{deliveryId:ack.deliveryId,message:"仅排队",wake:"queue",requestId:"reply1"});
+    assert.equal(seen[before+2].args.directionRef,"stale");
     assert.deepEqual(await readdir(cwd),[]);
   } finally {
     const closed=once(server,"close");server.close();server.closeAllConnections();await closed;

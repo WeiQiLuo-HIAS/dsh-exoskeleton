@@ -625,7 +625,8 @@ test("paired_mobile unread guidance, room ack-only wording, legacy non-consume g
     res = await runHook("PreInvocation", { conversationId: sid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: sid });
     assert.equal(res.code, 0);
     assert.equal(mock.pullPosts.length, 1);
-    assert.equal(mock.pullPosts[0].consume, true);
+    assert.equal(mock.pullPosts[0].consume, false);
+    assert.equal(mock.pullPosts[0].hookBatch?.phase, "open");
     const msg3 = res.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
     assert.match(msg3, /SD-mobile-leaked/);
     assert.match(msg3, /手机漏出消息/);
@@ -728,15 +729,16 @@ test("rework V-my1tprlf-czu9: legacy mixed-batch never consumes, subagent aliase
         mock.clear();
         const out = await runHook(eventName, { conversationId: rootSid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: rootSid });
         assert.equal(out.code, 0, `${eventName} ${label} should fail open`);
-        assert.equal(mock.pullPosts.length, 1, `${eventName} ${label} should pull once directly`);
-        assert.equal(mock.pullPosts[0].consume, true, `${eventName} ${label} should consume directly`);
+        assert.equal(mock.pullPosts.length, 1, `${eventName} ${label} should pull once via two-phase open`);
+        assert.equal(mock.pullPosts[0].consume, false, `${eventName} ${label} should open without blind pre-consume`);
+        assert.equal(mock.pullPosts[0].hookBatch?.phase, "open", `${eventName} ${label} should send hookBatch open phase`);
         const text = out.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
         assert.match(text, new RegExp(item.deliveryId), `${eventName} ${label} should include deliveryId`);
         assert.equal(text.includes(item.message), true, `${eventName} ${label} should inline body directly`);
       }
     }
 
-    // Pure plain batch also pulls and consumes in one step
+    // Pure plain batch also uses two-phase open without blind pre-consume
     mock.setPullHandler(() => [
       { deliveryId: "SD-plain-pure", fromHost: "codex", workspaceDir: box.projA, title: "纯普通", message: "纯普通批内容" },
     ]);
@@ -744,7 +746,8 @@ test("rework V-my1tprlf-czu9: legacy mixed-batch never consumes, subagent aliase
     let res = await runHook("PreInvocation", { conversationId: rootSid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: rootSid });
     assert.equal(res.code, 0);
     assert.equal(mock.pullPosts.length, 1);
-    assert.equal(mock.pullPosts[0].consume, true);
+    assert.equal(mock.pullPosts[0].consume, false);
+    assert.equal(mock.pullPosts[0].hookBatch?.phase, "open");
     assert.match(res.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "", /纯普通批内容/);
 
     // 2. Subagent aliases (parentAgentId, subagentSessionId, subagent:true with root ID) AND identity conflicts:

@@ -55,7 +55,7 @@ const reasons={
   session_controller_unavailable:"宿主没有就绪，未发送。",
 };
 export function dshAttempt(d) {
-  return d?.targetHostId==="dsh" && ["selection_unconfirmed","selection_rejected"].includes(d.deliveryStatus);
+  return d?.targetHostId==="dsh" && ["selection_unconfirmed","selection_rejected","dsh_unconfirmed"].includes(d.deliveryStatus);
 }
 export function rejectDsh(pending,d) {
   if (d?.ok!==false || d.promptSent!==false || d.hostId!=="dsh" || d.deliveryId!==pending.deliveryId ||
@@ -67,7 +67,7 @@ export function rejectDsh(pending,d) {
 }
 export function dshFailure(pending,replay=true) {
   const stopped=pending.deliveryStatus==="selection_rejected";
-  return {ok:false,status:409,reason:pending.selectionReason || "selection_unconfirmed",
+  return {ok:false,status:409,reason:pending.selectionReason || (pending.deliveryStatus==="dsh_unconfirmed" ? "dsh_unconfirmed" : "selection_unconfirmed"),
     deliveryStatus:pending.deliveryStatus,deliveryId:pending.deliveryId,idempotent:replay,
     targetHostId:"dsh",execution:pending.execution,readConfirmed:false,
     ...(pending.createdSessionId?{createdSessionId:pending.createdSessionId}:{}),

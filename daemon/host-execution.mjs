@@ -33,6 +33,12 @@ export function validateHostSelection(input, {hostId,sessionId} = {}) {
   }
   return null;
 }
+export function selectionNote(input,hostId,sessionId) {
+  if (!sessionId) return "";
+  const {model,provider,...rest}=input;
+  const ignored = hasSelection(hostId==="dsh" ? rest : input);
+  return ignored ? "沿用原会话，未应用该入口不支持的型号或思考档位。请以原宿主实际记录为准。" : "";
+}
 export function validateStreamSelection(input,{hostId,sessionId,requestId}={}) {
   if (input?.sessionMode!==undefined || input?.accountScope!==undefined)
     return failure(400,"use_verified_open","指定账号范围或运行模式时，请使用专用的新建会话入口。");

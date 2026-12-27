@@ -3,8 +3,7 @@
  * `adaptive-swarm`, `workflow-loop`), unified `invokeOrganCall` dispatcher,
  * and `POST /api/exoskeleton/organ/call` route (`daemon/server-organ-dispatcher.mjs`).
  */
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { normalizeWorkspaceKey } from "../loader/workspace-pool.js";
 import { createAdaptiveSwarmOrgan } from "../organs/adaptive-swarm.mjs";
 import { createProjectTeamOrgan, teamReadOnly } from "../organs/project-team.mjs";
@@ -31,17 +30,7 @@ const READ_ONLY_ORGAN_ACTIONS = new Set([
   "stop_all",
 ]);
 
-const TEAM_NO_SESSION_REQUIRED_ACTIONS = new Set([
-  "discover",
-  "help",
-  "status",
-  "resume",
-  "history",
-  "state",
-  "request_status",
-  "seat_receipt",
-  "report_devices",
-]);
+const SESSION_HELP = "请在原会话用 project-team.status 查看 projectAccess.client，按项目绝对目录运行该客户端的 resume，核对 alignmentScope=session。不要手填会话号。";
 
 const WB_PLAN_FLAT_KEYS = [
   "title", "content", "summary", "overview", "principles", "sectionId", "id", "nodeId", "parentId",
@@ -196,7 +185,6 @@ export function createOrganDispatcher(ctx) {
     invokeKernelToolWithShortcuts,
     getSafety,
     getPolicyRules,
-    getSessionRelay,
     getExtensionSlots,
     snapshotShells,
     dispatchInternalPostJson,
@@ -211,98 +199,6 @@ export function createOrganDispatcher(ctx) {
     hotOrgans,
     isArtifactWorkspaceOpen,
   } = organsRegistry;
-
-  async function resolveUniqueActiveAntigravityRootSession(workspaceDir) {
-    const sessionRelay = getSessionRelay();
-    if (typeof sessionRelay?.listAllSessions !== "function") {
-      return { ok: true, sessionId: "" };
-    }
-    const targetWsKey = workspaceDir ? normalizeWorkspaceKey(workspaceDir) : "";
-    const collectRootCandidates = (rows, requireWsMatch) => {
-      const seen = new Set();
-      const out = [];
-      for (const s of Array.isArray(rows) ? rows : []) {
-        if (!s || s.hostId !== "antigravity") continue;
-        if (s.archived === true || s.metadata?.parentConversationId || s.parentConversationId || s.isSubagent) continue;
-        const sid = typeof (s.sessionId || s.id) === "string" ? String(s.sessionId || s.id).trim() : "";
-        if (!sid || seen.has(sid)) continue;
-        const rowWs = typeof (s.workspaceDir || s.cwd) === "string" ? String(s.workspaceDir || s.cwd).trim() : "";
-        if (requireWsMatch && (!targetWsKey || !rowWs || normalizeWorkspaceKey(rowWs) !== targetWsKey)) continue;
-        seen.add(sid);
-        const updatedMs = Number.isFinite(Date.parse(s.updatedAt || "")) ? Date.parse(s.updatedAt) : 0;
-        const runState = String(s.runState || "").trim().toUpperCase();
-        out.push({
-          id: sid,
-          title: typeof s.title === "string" ? s.title : "",
-          runState,
-          updatedMs,
-          wsKey: rowWs ? normalizeWorkspaceKey(rowWs) : "",
-        });
-      }
-      return out;
-    };
-    const pickMostActive = (list) => {
-      if (!Array.isArray(list) || list.length === 0) return null;
-      return list
-        .map((c, idx) => ({ c, idx }))
-        .sort((a, b) => {
-          const ar = a.c.runState === "RUN_STATE_RUNNING" ? 1 : 0;
-          const br = b.c.runState === "RUN_STATE_RUNNING" ? 1 : 0;
-          if (ar !== br) return br - ar;
-          if (a.c.updatedMs !== b.c.updatedMs) return b.c.updatedMs - a.c.updatedMs;
-          return a.idx - b.idx;
-        })[0].c;
-    };
-
-    // 1. Prefer the most recently active root session bound to the same workspace.
-    if (targetWsKey) {
-      let wsListed;
-      try {
-        wsListed = await sessionRelay.listAllSessions({ hostId: "antigravity", workspaceDir });
-      } catch {
-        wsListed = null;
-      }
-      const wsCandidates = collectRootCandidates(wsListed?.sessions, true);
-      const bestWs = pickMostActive(wsCandidates);
-      if (bestWs) return { ok: true, sessionId: bestWs.id };
-    }
-
-    // 2. Fallback: project timeline recent Antigravity participant -> global most recently active.
-    let globalListed;
-    try {
-      globalListed = await sessionRelay.listAllSessions({ hostId: "antigravity" });
-    } catch {
-      return { ok: true, sessionId: "" };
-    }
-    const allGlobal = collectRootCandidates(globalListed?.sessions, false);
-    if (allGlobal.length === 0) {
-      return { ok: true, sessionId: "" };
-    }
-    if (workspaceDir) {
-      try {
-        const tlPath = join(workspaceDir, ".workbench", "timeline.jsonl");
-        if (existsSync(tlPath)) {
-          const lines = readFileSync(tlPath, "utf8").split(/\r?\n/).filter(Boolean).slice(-250);
-          const candidateById = new Map(allGlobal.map((c) => [c.id, c]));
-          for (let i = lines.length - 1; i >= 0; i -= 1) {
-            try {
-              const ev = JSON.parse(lines[i]);
-              if (ev?.actor !== "antigravity") continue;
-              const psid = ev?.data?.participantSessionId || ev?.data?.sessionId;
-              if (typeof psid === "string" && candidateById.has(psid.trim())) {
-                return { ok: true, sessionId: psid.trim() };
-              }
-            } catch { /* ignore malformed line */ }
-          }
-        }
-      } catch { /* fallback to global most active below */ }
-    }
-    const compatible = targetWsKey
-      ? allGlobal.filter((c) => !c.wsKey || c.wsKey === targetWsKey)
-      : allGlobal;
-    const bestGlobal = pickMostActive(compatible.length > 0 ? compatible : allGlobal);
-    return { ok: true, sessionId: bestGlobal ? bestGlobal.id : "" };
-  }
 
   async function invokeOrganCall(input = {}) {
     const organId = typeof input.organId === "string" ? input.organId.trim() : "";
@@ -387,30 +283,7 @@ export function createOrganDispatcher(ctx) {
     // 0. Hot-pluggable first-class organs (`project-team`, `war-room`, `adaptive-swarm`, `workflow-loop`)
     const hotOrgan = hotOrgans.get(organId);
     if (hotOrgan) {
-      let effectiveSessionId = wsHint.sessionId;
-      if (
-        isTeam
-        && input.actor === "antigravity"
-        && !effectiveSessionId
-        && resolvedWs.workspaceDir
-        && effectiveAction
-        && !TEAM_NO_SESSION_REQUIRED_ACTIONS.has(effectiveAction)
-      ) {
-        const autoSid = await resolveUniqueActiveAntigravityRootSession(resolvedWs.workspaceDir);
-        if (!autoSid.ok) {
-          return {
-            ok: false,
-            status: autoSid.status || 409,
-            reason: autoSid.reason || "ambiguous_active_session",
-            workspaceDir: resolvedWs.workspaceDir,
-            organId,
-            action: effectiveAction,
-            candidateSessionIds: autoSid.candidateSessionIds || [],
-            error: autoSid.error,
-          };
-        }
-        if (autoSid.sessionId) effectiveSessionId = autoSid.sessionId;
-      }
+      // A host-level call stays host-scoped. Session lists and past activity identify possible recipients only.
       const organArgs = scopedOrgan || (!isTeam && wsHint.workspaceDir && args.workspaceDir === undefined)
         ? { ...args, workspaceDir: resolvedWs.workspaceDir }
         : { ...args };
@@ -429,10 +302,11 @@ export function createOrganDispatcher(ctx) {
           requestedWs: wsHint.workspaceDir,
           kernel: resolvedWs.kernel,
           actor: input.actor || "mcp-http",
-          sessionId: effectiveSessionId,
+          sessionId: wsHint.sessionId,
         } : undefined);
       } catch (err) {
         if (!isTeam) throw err;
+        const message = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
           reason: "project_team_declined",
@@ -440,8 +314,11 @@ export function createOrganDispatcher(ctx) {
           workspaceDir: resolvedWs.workspaceDir,
           organId,
           action: effectiveAction,
-          error: err instanceof Error ? err.message : String(err),
+          error: !wsHint.sessionId && message.includes("会话") ? message + " " + SESSION_HELP : message,
         };
+      }
+      if (isTeam && !wsHint.sessionId && data?.alignmentScope === "host" && ["status", "resume"].includes(effectiveAction)) {
+        data = { ...data, sessionHint: SESSION_HELP };
       }
       return {
         ok: data?.ok !== false,
@@ -608,7 +485,6 @@ export function createOrganDispatcher(ctx) {
   }
 
   return {
-    resolveUniqueActiveAntigravityRootSession,
     invokeOrganCall,
   };
 }

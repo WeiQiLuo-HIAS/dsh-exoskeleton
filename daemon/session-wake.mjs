@@ -18,6 +18,16 @@ const unavailable = reason => ({ state: "unavailable", reason });
 const unknown = reason => ({ state: "unknown", reason });
 const cacheDir = home => join(home, "cache", "receivers");
 const MAX_IPC_BODY = 4200;
+// Keep even a fully escaped string under the receiver's 64 KiB frame and
+// the native argument limit. Never dispatch a chopped user instruction.
+export const DIRECT_BODY_LIMIT = 9000;
+function wakeBody(delivery,body) {
+  if (!delivery.directAsUser) return body.slice(0,MAX_IPC_BODY);
+  if (body.length<=DIRECT_BODY_LIMIT) return body;
+  return "ShellMind 手机长信 "+delivery.deliveryId+"，正文共 "+body.length+
+    " 个字符。请先用 exo_bus("+JSON.stringify({op:"read_delivery",deliveryId:delivery.deliveryId})+
+    ") 查本次原件全文后再处理。此提示不代替用户原话。";
+}
 
 export function receiverInfo(home) {
   try {
@@ -41,7 +51,8 @@ function request(receiver, delivery) {
     ...(delivery.workspaceDir ? { workspaceDir: delivery.workspaceDir } : {}),
     ...(delivery.fromHost ? { fromHost: delivery.fromHost } : {}),
     ...(delivery.title ? { title: delivery.title } : {}),
-    ...(rawMsg ? { message: rawMsg.slice(0, MAX_IPC_BODY), messageLength: rawMsg.length } : {}),
+    ...(rawMsg ? { message: wakeBody(delivery, rawMsg), messageLength: rawMsg.length,
+      ...(delivery.directAsUser && rawMsg.length>DIRECT_BODY_LIMIT ? {noticeOnly:true} : {}) } : {}),
     ...(delivery.directAsUser === true ? { directAsUser: true } : {}),
     ...(delivery.model ? { model: delivery.model } : {}),
     ...(delivery.ticketLink?.ticketId ? { ticketId: delivery.ticketLink.ticketId } : {}),

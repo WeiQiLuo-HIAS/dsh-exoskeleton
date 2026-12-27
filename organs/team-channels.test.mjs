@@ -101,11 +101,21 @@ scenario("两个项目群从正式项目工具和旧 CLI 读回，只有被点�
   const actions=codex.tools.find(t=>t.name==="exo_organ").inputSchema.properties.action.enum;
   for(const action of fields) assert.ok(actions.includes(action));
   await assert.rejects(team(another,a,"room_history"));
-  await assert.rejects(team(anonymous,a,"room_history"));
+  const shared=await team(anonymous,a,"room_history");
+  assert.deepEqual(shared.room.participants,[]);
+  assert.equal(shared.room.messages.some(m=>m.kind==="group" || m.kind==="letter"),false);
+  await assert.rejects(team(anonymous,a,"room_history",{global:true}));
   for(const [client,other,vars,hostId] of [[ag,codex,aenv,"antigravity"],[codex,ag,cenv,"codex"]]){
     const target=(await owner("history")).participants.find(p=>p.hostId===hostId);
     assert.ok(target);
     const {message}=await owner("send",{targets:[target.id],requestId:randomUUID(),text:"合成甲群消息 "+hostId});
+    const checkReceipt=async()=>(await owner("history")).messages.find(m=>m.id===message.id).targets[0];
+    await assert.rejects(team(anonymous,a,"room_history",{messageId:message.id}));
+    await assert.rejects(team(anonymous,a,"room_ack",{directionRef,messageId:message.id,requestId:randomUUID(),summary:"无原会话"}));
+    assert.doesNotMatch(JSON.stringify((await team(anonymous,a,"room_history")).room),/合成甲群消息/);
+    assert.equal((await checkReceipt()).readConfirmed,false);
+    await command(vars,"room_context");
+    assert.equal((await checkReceipt()).readConfirmed,false);
     const history=(await team(client,a,"room_history")).room;
     assert.ok(history.ok&&history.messages.some(m=>m.id===message.id));
     assert.deepEqual(history.candidates,[]);
@@ -114,8 +124,9 @@ scenario("两个项目群从正式项目工具和旧 CLI 读回，只有被点�
     await assert.rejects(team(other,a,"room_ack",ack));
     await assert.rejects(team(client,a,"room_ack",{...ack,global:true}));
     await assert.rejects(team(client,a,"room_ack",{...ack,directionRef:"stale"}));
-    const slot=async()=>(await owner("history")).messages.find(m=>m.id===message.id).targets[0];
-    assert.equal((await slot()).readConfirmed,false);
+    const slot=checkReceipt;
+    assert.equal((await slot()).readConfirmed,true);
+    assert.equal((await slot()).status,"已读");
     assert.ok((await team(client,a,"room_ack",ack)).room.acknowledged);
     assert.ok((await command(vars,"room_ack",ack)).room.replay);
     assert.equal((await slot()).readConfirmed,true);
@@ -129,12 +140,11 @@ scenario("两个项目群从正式项目工具和旧 CLI 读回，只有被点�
     assert.equal(sent.message.replyTo,message.id);
     assert.ok((await team(client,a,"room_send",reply)).room.replay);
     assert.equal((await slot()).status,"已回复");
-    // Extra unknown fields (targets/participantId/broadcast/actor/sessionId) are ignored rather than spoofing identity;
-    // invalid global type still rejects.
+    // An explicit recipient must not silently become an ordinary group post.
     await assert.rejects(team(client,a,"room_send",{...reply,requestId:randomUUID(),global:"true"}));
-    const safeExtra=(await team(client,a,"room_send",{...reply,requestId:randomUUID(),targets:[target.id],broadcast:true})).room;
-    assert.equal(safeExtra.deliveryMode,"shared");
-    assert.equal(safeExtra.recipientCount,0);
+    const beforeBad=(await owner("history")).messages.length;
+    await assert.rejects(team(client,a,"room_send",{...reply,requestId:randomUUID(),targets:[target.id],broadcast:true}));
+    assert.equal((await owner("history")).messages.length,beforeBad);
     const global={directionRef,global:true,text:"只在总群 "+hostId,requestId:randomUUID()};
     assert.ok((await team(client,a,"room_send",global)).room.ok);
     const context=(await team(client,a,"room_context",{global:true})).room.context;
@@ -178,7 +188,8 @@ scenario("离线汇报按项目、实际会话和指定设备隔离，另一来�
     const [one,two]=available.devices;
     const query={deviceId:one.deviceId,reportId:randomUUID()};
     const req={...query,directionRef,title:"合成汇报",text:"保留在临时离线队列的正文"};
-    for(const extra of [{deviceId:"auto"},{deviceId:"missing"},{directionRef:"stale"}]){
+    for(const extra of [{deviceId:"auto"},{deviceId:"missing"},{directionRef:"stale"},
+      {url:"https://example.invalid/fake.apk"},{update:{version:"other"}}]){
       await assert.rejects(team(client,a,"report",{...req,...extra}));
     }
     await assert.rejects(team(anonymous,a,"report",req));

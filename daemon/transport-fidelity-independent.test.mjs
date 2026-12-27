@@ -49,8 +49,20 @@ test("explicit DSH original model, provider, mixed attachments and request reach
   assert.equal(h.prepared[0].text,turn.text);
   assert.equal(h.other.length,0);
 });
-test("an unsupported selection stops before staging an attachment, scheduling or borrowing",async()=>{
-  for(const patch of [{serviceTier:"high"},{reasoning_level:"low"},{model:{name:"one"}},
+test("existing DSH receipts disclose unsupported effort hints without rejecting a usable session",async()=>{
+  for (const patch of [{serviceTier:"high"},{reasoning_level:"low"}]) {
+    const h=fixture(), r=await h.run({...patch,attachments:[{name:"fixture.txt",content:"one"}]});
+    assert.equal(r.ok,true,r.error);
+    assert.equal(h.sent.length,1);
+    assert.equal(h.sent[0].sessionId,turn.sessionId);
+    assert.equal(h.sent[0].serviceTier,undefined);
+    assert.equal(h.sent[0].reasoning_level,undefined);
+    assert.match(streamSendAck(r,turn).selectionNote,/未应用/);
+    assert.equal(r.completed,false);
+  }
+});
+test("invalid selections and a mismatched destination stop before staging attachments",async()=>{
+  for(const patch of [{model:{name:"one"}},
       {model:"q".repeat(101)},{provider:"q".repeat(81)},{hostId:ag,model:"do-not-change"}]){
     const h=fixture(),r=await h.run({...patch,attachments:[{name:"fixture.txt",content:"one"}]});
     assert.equal(r.ok,false);

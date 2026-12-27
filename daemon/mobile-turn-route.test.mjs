@@ -112,7 +112,7 @@ test("two phones with one HTTP pairing and the same number retain separate recei
 test("an invalid query cannot become a send, a forged scope cannot alter authority",async t=>{
   const {http,b,send,receipt,reads,sent,old}=fixture(t);
   for(const bad of [{text:"do not send"},{attachments:[{}]},{uploadId:"invalid"},{targetHostId:"auto"},
-    {requestId:""},{workspaceDir:""},{sessionId:""},{mode:"new"},{idempotencyKey:"another"},{receiptScope:"x"},
+    {requestId:""},{workspaceDir:"",targetHostId:"dsh"},{workspaceDir:"",sessionId:"invalid-empty-project"},{sessionId:""},{mode:"new"},{idempotencyKey:"another"},{receiptScope:"x"},
     {conversationId:"other"},{action:"recepit",text:"do not send"}]){
     const r=await http({...receipt(),...bad});assert.ok(r.status>=400,JSON.stringify(bad));
   }

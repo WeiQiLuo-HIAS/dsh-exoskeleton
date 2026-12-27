@@ -29,12 +29,12 @@ function buildCodexWakeMessage(d, isReply) {
   const inlineBody = truncated ? rawBody.slice(0, MAX_INLINE_BODY) : rawBody;
   const bodyPart = inlineBody
     ? `\n\n消息正文：\n${inlineBody}` + (truncated
-      ? `\n…（正文共 ${rawBody.length} 字，已截断至前 ${MAX_INLINE_BODY} 字；请用 project-team inbox 或 exo_bus read_delivery 按 ${d.deliveryId} 读取完整原文）`
+      ? `\n…（正文共 ${rawBody.length} 字，已截断至前 ${MAX_INLINE_BODY} 字）`
       : "")
     : "";
   const footer = truncated
-    ? `\n\n请按 deliveryId=${d.deliveryId} 使用 project-team inbox / exo_bus read_delivery 查完整原文并签收；属于当前项目分工的事项请直接接力推进，完成后用 reply 直接插入回信给原会话。`
-    : `\n\n请按 deliveryId=${d.deliveryId} 核对并签收；属于当前项目已定分工且在项目目录安全范围内的协作任务请直接接力执行（涉及对外发布、付费或高危系统改动再请示机主），完成后用 reply 直接插入回信给原会话。`;
+    ? `\n\n请按 deliveryId=${d.deliveryId} 用 exo_inbox 或 project-team inbox 查完整原文并签收；属于当前项目分工的事项请直接接力推进，完成后用 reply 直接插入唤醒原会话（不排队）。`
+    : `\n\n请按 deliveryId=${d.deliveryId} 核对并签收；属于当前项目已定分工且在项目目录安全范围内的协作任务请直接接力执行（涉及对外发布、付费或高危系统改动再请示机主），完成后用 reply 直接插入唤醒原会话（不排队）。`;
   return header + bodyPart + footer;
 }
 
@@ -72,14 +72,14 @@ export function installedCodex(env = process.env) {
 export function describeCodexReturn(file) {
   return { hostId: "codex", available: !!file, transport: "codex insert", receiptRequired: true,
     newMessage: "insert", replyDefault: "existing", replyChoices: ["existing"],
-    detail: file ? "项目发信与跨会话回信统一直接插入激活原会话。是否读到请查原会话回执。" :
-      "未发现可用的本机客户端，回信仅留在外骨骼。" };
+    detail: file ? "桌面项目发信与跨会话回信统一直接插入唤醒原会话，不再静默排队。是否读到请查原会话签收。" :
+      "未发现可用的本机 Codex 客户端，回信仅留在外骨骼。" };
 }
 
 export function insertProjectCodex(file, d, deliver = deliverCodex) {
   if (!file || !isAbsolute(file)) return Promise.resolve({ state: "unavailable", reason: "codex_missing" });
   if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) ||
-      !isAbsolute(d.workspaceDir || "") || d.targetHostId !== "codex" || !d.fromHost ||
+      !isAbsolute(d.workspaceDir || "") || d.targetHostId !== "codex" || !d.fromHost || !d.fromSessionId ||
       (d.replyTo ? !letter.test(d.replyTo) : !d.projectDispatch))
     return Promise.resolve({ state: "rejected", reason: "invalid_target" });
   const text = buildCodexWakeMessage(d, Boolean(d.replyTo));

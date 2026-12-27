@@ -8,11 +8,11 @@
  */
 import { mobileReceiver, receiverHost, mergeMobileSessions, originalRequired, selectedMobileHistory } from "./mobile-project-receiver.mjs";
 import { createMaterialStore, sendMaterialOnce } from "./session-material.mjs";
-import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobileCodexHistory, mobileCodexTurn } from "./mobile-codex-target.mjs";
-import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject } from "./mobile-session-target.mjs";
+import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobileCodexHistory, mobileCodexTurn, preflightCodexMaterial } from "./mobile-codex-target.mjs";
+import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, standaloneAg } from "./mobile-session-target.mjs";
 import { duringCatalogRead, duringRead } from "./mobile-workspace-read.mjs";
 import { readMobileTurn, sendMobileTurn, supportsMobileTurns } from "./mobile-turn-route.mjs";
-import { validateStreamSelection, explicitHostReply } from "./host-execution.mjs";
+import { validateStreamSelection, explicitHostReply, selectionNote } from "./host-execution.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
@@ -268,24 +268,41 @@ export function createE2eeStreamHandlers(deps = {}) {
     if (problem) return problem;
     if (action==="receipt") {
       if (!explicitTarget) return {ok:false,status:400,error:"请明确指定要查收的原会话。"};
+      if (hostId === "codex") {
+        if (!paired || !deviceId || !deps.codexMobile) return codexPairRequired();
+        if (!requestId || text || attachments?.length || input.uploadId || mode || queueOnly)
+          return {ok:false,status:400,reason:"invalid_receipt_query",error:"仅用原会话和原请求号查收。"};
+        const turn=await mobileCodexTurn(deps.codexMobile,{deviceId,sessionId,workspaceDir,requestId,deliveryId,read:true});
+        return {...turn, receiptSupported:true};
+      }
       return readMobileTurn(sessionRelay,paired?deviceId:null,{requestId,hostId,sessionId,workspaceDir,mode,text,attachments,deliveryId});
     }
     if (action && action!=="send") return {ok:false,status:400,error:"无法识别本次对话动作，未发送。"};
+    const note=input.selectionNote || selectionNote(input,hostId,sessionId);
     let material;
     if (attachments != null && (!Array.isArray(attachments) || attachments.length)) {
       if (!paired || !deviceId || !sessionId || !hostId || hostId === "auto" || (mode && mode !== "existing") || queueOnly ||
           !Array.isArray(attachments) || attachments.some(f=>f?.slot != null))
         return { ok:false, error:"请先通过配对通道明确选择要接收附件的原会话。" };
+    }
+    const prepare = () => {
+      if (!attachments?.length) return;
       try {
         material = store.prepare({ deviceId, requestId, hostId, sessionId, workspaceDir, text, attachments });
         text = material.message;
       } catch (e) {
         return { ok:false, error: e?.code ? "无法核实附件原件，整批未投递。" : e.message };
       }
-    }
+    };
     if (cleanStr(hostId, 80) === "codex") {
       if (!paired || !deviceId || !deps.codexMobile) return codexPairRequired();
-      const read = codexReadCommand(text);
+      if (attachments?.length) {
+        const checked=await preflightCodexMaterial(deps.codexMobile,{deviceId,sessionId,workspaceDir,mode});
+        if (!checked.ok) return checked;
+        const problem=prepare();
+        if (problem) return problem;
+      }
+      const read = !material && codexReadCommand(text);
       emitDelta?.({ kind: "stage", stage: "dispatched", text: read ? "正在查询原对话回复…" : "正在交给选中的 Codex 原对话…" });
       const turn = await mobileCodexTurn(deps.codexMobile, {
         deviceId, sessionId, workspaceDir, mode, text, requestId: read ? "" : requestId,
@@ -295,7 +312,7 @@ export function createE2eeStreamHandlers(deps = {}) {
       emitDelta?.({ kind: "done", stage: turn.completed ? "completed" : turn.ok ? (turn.partial ? "progress" : turn.deliveryStatus || "queued") : "failed",
         ok: turn.ok, done: true, summary: cleanStr(turn.reply || turn.error, 180),
         deliveryStatus: turn.deliveryStatus, deliveryId: turn.deliveryId, queued: turn.queued, error: turn.error });
-      return turn.ok && material ? { ...turn, ...material.receipt } : turn;
+      return { ...turn, ...(turn.ok && material ? material.receipt : {}), ...(note ? {selectionNote:note} : {}) };
     }
     const cat = sessionRelay ? await sessionRelay.listAllSessions({}).catch(() => null) : null;
     const receiver = paired && deviceId && (!hostId || hostId === "auto" || hostId === "antigravity")
@@ -303,15 +320,13 @@ export function createE2eeStreamHandlers(deps = {}) {
     const target = resolveMobileTarget({ hostId, sessionId, workspaceDir, mode },
       mergeMobileSessions(Array.isArray(cat?.sessions) ? cat.sessions : [], receiver));
     if (!target.ok) return target;
-    if (material && !target.picked)
+    if (attachments?.length && !target.picked)
       return {ok:false,reason:"material_target_not_found",error:"无法核实所选原会话，附件未投递。请刷新对话列表。"};
     if (target.sessionId && !sessionRelay) {
       return { ok: false, reason: "missing_relay", error: "电脑未启用指定对话投递，未发送。" };
     }
     if (receiver && target.hostId === "antigravity" && !target.sessionId &&
         (mode !== "new" || !cat?.hosts?.some(h => h.hostId === "antigravity" && h.supportsCreateLive))) return originalRequired();
-    const savedAttachments = material?.saved || [];
-    const messageText = (text || (inputMode === "voice" ? "[语音输入]" : "[附件消息]")).trim();
     const targetWs = target.workspaceDir || (target.sessionId ? "" : cleanStr(getActiveWorkspaceDir?.(), 400));
     const catHosts = Array.isArray(cat?.hosts) ? cat.hosts : [];
     const liveHost = catHosts.find(h => h && h.hostId !== "codex" && (h.supportsCreateLive || h.supportsExistingDirect));
@@ -328,6 +343,10 @@ export function createE2eeStreamHandlers(deps = {}) {
     if (queueOnly && !resolvedSessionId &&
         (!resolvedHost || resolvedHost==="antigravity" || host?.supportsCreateLive || host?.supportsExistingDirect))
       return {ok:false,status:400,reason:"creation_queue_conflict",error:"只留信不能启动新会话，请指定原会话。"};
+    const stagingError=prepare();
+    if (stagingError) return stagingError;
+    const savedAttachments = material?.saved || [];
+    const messageText = (text || (inputMode === "voice" ? "[语音输入]" : "[附件消息]")).trim();
     const configured=!!(model || provider || material || resolvedSessionId || target.hostId || queueOnly);
     if (!sessionRelay && configured)
       return {ok:false,reason:"missing_relay",error:"无法按指定目标和要求转发，未改投。"};
@@ -339,7 +358,7 @@ export function createE2eeStreamHandlers(deps = {}) {
     });
 
     let result = null;
-    const tracked = paired && deviceId && explicitTarget && sessionId && targetWs && supportsMobileTurns(sessionRelay,hostId);
+    const tracked = paired && deviceId && explicitTarget && sessionId && (targetWs || standaloneAg(hostId,sessionId,targetWs)) && supportsMobileTurns(sessionRelay,hostId);
     if (sessionRelay) {
       const sendPayload = {
         ...(resolvedHost ? { targetHostId: resolvedHost } : {}),
@@ -445,7 +464,8 @@ export function createE2eeStreamHandlers(deps = {}) {
       ...(ok ? {} : { error: cleanStr(result?.error || "宿主发送失败", 300) }),
     });
 
-    if (tracked) return {...result,activatedLive:!result.queued && result.deliveryStatus==="sent_live",...(artifacts.length ? {artifacts} : {})};
+    if (note) detail.selectionNote=note;
+    if (tracked) return {...result,...(note ? {selectionNote:note} : {}),activatedLive:!result.queued && result.deliveryStatus==="sent_live",...(artifacts.length ? {artifacts} : {})};
     return {
       ok,
       hostId: outHostId,

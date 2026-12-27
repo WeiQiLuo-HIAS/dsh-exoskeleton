@@ -13,11 +13,24 @@ const phases = new Set(["final_answer", "commentary", "partial_answer"]);
 const threadStates = new Set(["idle", "active", "notLoaded", "systemError"]);
 const turnStates = new Set(["inProgress", "completed", "failed", "interrupted"]);
 
-function matches(item, prompt) {
+// The old receipt window may drop the plaintext, never part of a prompt.
+// Keep the same line-ending/outer-whitespace rules for both representations.
+export function promptDigest(text) {
+  return createHash("sha256").update(JSON.stringify(normalize(text))).digest("hex");
+}
+export function isDeliveryPrompt(text, deliveryId) {
+  if (typeof text !== "string" || text.length > 100000 || !letter.test(deliveryId)) return false;
+  const prompt = normalize(text);
+  return ["ShellMind 手机来信", "外骨骼桌面来信", "外骨骼群消息"].some(origin =>
+    prompt.startsWith("【" + origin + " " + deliveryId + "】\n"));
+}
+function matches(item, receipt) {
   const parts = item.content;
-  return Array.isArray(parts) && parts.length > 0 &&
-    parts.every(p => p?.type === "text" && typeof p.text === "string") &&
-    normalize(parts.map(p => p.text).join("")) === prompt;
+  if (!Array.isArray(parts) || !parts.length ||
+      !parts.every(p => p?.type === "text" && typeof p.text === "string")) return false;
+  const text = parts.map(p => p.text).join("");
+  return receipt.prompt !== undefined ? normalize(text) === receipt.prompt :
+    isDeliveryPrompt(text, receipt.deliveryId) && promptDigest(text) === receipt.digest;
 }
 
 function visible(item) {
@@ -29,7 +42,7 @@ function visible(item) {
 
 // Items arrive newest first. A later input, another turn, or a hidden answer
 // prevents unrelated content becoming the reply to an older receipt.
-function scan(prompt) {
+function scan(receipt) {
   let turn, message, boundary;
   return ({ turnId, item }, statuses, threadStatus) => {
     if (!item || typeof turnId !== "string") return fail("invalid_items");
@@ -42,7 +55,7 @@ function scan(prompt) {
       message = visible(item) ? { phase: item.phase, text: item.text } : { hidden: true };
     }
     if (item.type !== "userMessage") return;
-    if (!matches(item, prompt)) {
+    if (!matches(item, receipt)) {
       message = null;
       boundary = true;
       return;
@@ -73,13 +86,16 @@ function scan(prompt) {
 // headers for turn status, then page recent items until the exact input.
 export function readCodexMobile(file, d, spawnChild = spawn, timeoutMs = 8500) {
   if (typeof file !== "string" || !isAbsolute(file)) return Promise.resolve(fail("codex_missing"));
-  const { targetSessionId: threadId, deliveryId, expectedPrompt } = d || {};
+  const { targetSessionId: threadId, deliveryId, expectedPrompt, expectedPromptDigest } = d || {};
+  const full = expectedPrompt !== undefined;
   if (typeof threadId !== "string" || typeof deliveryId !== "string" || !uuid.test(threadId) ||
-      !letter.test(deliveryId) || typeof expectedPrompt !== "string" || expectedPrompt.length > 100000 ||
-      !expectedPrompt.includes(deliveryId)) {
+      !letter.test(deliveryId) || (full
+        ? expectedPromptDigest !== undefined || !isDeliveryPrompt(expectedPrompt, deliveryId)
+        : typeof expectedPromptDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedPromptDigest))) {
     return Promise.resolve({ state: "rejected", reason: "invalid_receipt" });
   }
-  return readClient(file, threadId, scan(normalize(expectedPrompt)), null, spawnChild, timeoutMs);
+  const receipt = full ? { prompt: normalize(expectedPrompt) } : { deliveryId, digest: expectedPromptDigest };
+  return readClient(file, threadId, scan(receipt), null, spawnChild, timeoutMs);
 }
 
 function readClient(file, threadId, visit, history, spawnChild, timeoutMs) {

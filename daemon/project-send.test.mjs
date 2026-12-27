@@ -74,14 +74,42 @@ const project=(name,check)=>scenario(name,async()=>{
   }
 });
 
-project("双端发起项目协作，原信、签收与一次回信保持同一项目和实际收件会话",async x=>{
+// A named first contact must work even when the native Codex cwd is a different project.
+project("指定原会话首次加入无需旧参与记录，立项前后只读到对应项目的一封原信",async x=>{
+  const {c,ag,alice,b,team,write,align}=x;
+  const agToC={targetHostId:"codex",targetSessionId:alice,requestId:"ag-first",message:"交给甲",allowReply:true};
+  await align(ag);
+  const first=await write(ag,"send",agToC);
+  assert.ok(first.deliveryId);
+  assert.equal(first.targetSessionId,alice);
+  assert.equal(first.wake.state,"unavailable");
+  assert.equal(first.readConfirmed,false);
+  await team(c,"align",{note:"仅乙",requestId:"other",directionRef:(await team(c,"status",{},b)).directionRef},b);
+  await assert.rejects(team(c,"inbox",{deliveryId:first.deliveryId},b));
+  const again=await write(ag,"send",agToC);
+  assert.equal(again.replay,true);
+  assert.equal(again.deliveryId,first.deliveryId);
+  const got=(await team(c,"inbox",{deliveryId:first.deliveryId})).delivery;
+  assert.equal(got.message,agToC.message);
+  assert.equal(got.targetSessionId,alice);
+  await assert.rejects(write(ag,"send",{...agToC,targetSessionId:"not-a-uuid"}));
+});
+
+project("桌面双端只能按原会话、原项目回信，默认请求插入，显式排队和签收各自独立",async x=>{
   const {c,ag,alice,bob,b,team,write,align,ack,open,calls}=x;
   const ca=await open("codex",randomUUID()),ab=await open("antigravity",randomUUID());
   const agToC={targetHostId:"codex",targetSessionId:alice,requestId:"ag-first",message:"交给甲",allowReply:true};
+  const workspaceDir=(await team(c,"status")).workspaceDir;
+  const checkWake=(deliveryId,message)=>{
+    const d=calls.at(-1);
+    assert.equal(d.deliveryId,deliveryId);
+    assert.equal(d.targetSessionId,bob);
+    assert.equal(d.fromHost,"codex");
+    assert.equal(d.workspaceDir,workspaceDir);
+    assert.equal(d.message,message);
+    assert.equal(d.messageLength,message.length);
+  };
   await align(ag);
-  await assert.rejects(write(ag,"send",agToC),/参与记录/);
-  await team(c,"align",{note:"仅乙",requestId:"other",directionRef:(await team(c,"status",{},b)).directionRef},b);
-  await assert.rejects(write(ag,"send",agToC),/参与记录/);
   await align(c);
   assert.ok(c.tools.find(t=>t.name==="exo_organ").inputSchema.properties.action.enum.includes("send"));
   assert.deepEqual(c.tools.find(t=>t.name==="exo_send").inputSchema.properties.wake.enum,["existing"]);
@@ -99,43 +127,64 @@ project("双端发起项目协作，原信、签收与一次回信保持同一�
     const {deliveryId}=initial;
     assert.ok(deliveryId&&initial.allowReply&&!initial.readConfirmed);
     assert.equal(initial.wake.state,toAg?"accepted":"unavailable");
-    if(toAg) assert.deepEqual(calls.at(-1),{targetSessionId:bob,deliveryId});
+    if(toAg) checkWake(deliveryId,req.message);
     const replay=await write(sender,"send",{...req,wake:"existing"});
     assert.ok(replay.replay);
     assert.equal(replay.deliveryId,deliveryId);
-    for(const change of [{message:"另一正文"},{allowReply:false}]) await assert.rejects(write(sender,"send",{...req,...change}));
+    for(const change of [{message:"另一正文"},{targetSessionId:randomUUID()}]) await assert.rejects(write(sender,"send",{...req,...change}));
+    const same=await write(sender,"send",{...req,allowReply:false});
+    assert.ok(same.replay&&same.allowReply);
+    assert.equal(same.deliveryId,deliveryId);
     assert.equal(calls.length,count+Number(toAg));
-    const reply={deliveryId,message:"确认后回复的工程进展",requestId:"reply-1"};
-    await assert.rejects(write(target,"reply",reply));
+    const reply={deliveryId,message:"回复工程进展",requestId:"reply-1"};
     await assert.rejects(team(other,"inbox",{deliveryId}));
     await assert.rejects(team(target,"inbox",{deliveryId},b));
+    await assert.rejects(write(other,"reply",reply));
+    await assert.rejects(team(target,"reply",reply,b));
+    await assert.rejects(write(target,"reply",{...reply,directionRef:"wrong"}));
+    assert.equal(calls.length,count+Number(toAg));
+    const answer=await team(target,"reply",reply);
+    assert.equal(answer.replyTo,deliveryId);
+    assert.equal(answer.wake.mode,"existing");
+    assert.equal(answer.wake.state,toAg?"unavailable":"accepted");
+    assert.equal(answer.readConfirmed,false);
+    if(!toAg) checkWake(answer.deliveryId,reply.message);
+    assert.equal((await write(sender,"send",req)).readConfirmed,false);
     const received=await ack(target,deliveryId);
     assert.equal(received.message,req.message);
     assert.equal(received.fromSessionId,toAg?alice:bob);
     assert.equal((await write(sender,"send",req)).readConfirmed,true);
-    await assert.rejects(write(other,"reply",reply));
-    await assert.rejects(write(target,"reply",{...reply,directionRef:"wrong"}));
-    const answer=await write(target,"reply",reply);
-    assert.equal(answer.replyTo,deliveryId);
-    assert.equal(answer.wake.mode,"queue");
-    assert.equal(answer.wake.state,toAg?"unavailable":"not_requested");
-    assert.equal(answer.readConfirmed,false);
-    for(const change of [{requestId:"another"},{message:"改了正文"},{wake:"existing"}]){
+    for(const change of [{message:"改了正文"},{wake:"new"}]){
       await assert.rejects(write(target,"reply",{...reply,...change}));
     }
-    const retry=await write(target,"reply",{...reply,wake:"queue"});
+    const retry=await write(target,"reply",{...reply,wake:"existing"});
     assert.ok(retry.replay);
     assert.equal(retry.deliveryId,answer.deliveryId);
-    assert.equal(calls.length,count+Number(toAg));
+    assert.equal(retry.readConfirmed,false);
+    assert.equal(calls.length,count+1);
     const saved=await ack(sender,answer.deliveryId);
     assert.equal(saved.message,reply.message);
     assert.equal(saved.replyTo,deliveryId);
     assert.ok(!saved.allowReply);
-    await assert.rejects(write(sender,"reply",{...reply,deliveryId:answer.deliveryId}));
     assert.ok((await write(target,"reply",reply)).readConfirmed);
+    const extra=await write(target,"reply",{...reply,message:"补充进展",requestId:"reply-2",wake:"queue"});
+    assert.notEqual(extra.deliveryId,answer.deliveryId);
+    assert.equal(extra.replyTo,deliveryId);
+    assert.equal(extra.wake.mode,"existing");
+    assert.equal(extra.wake.state,toAg?"unavailable":"accepted");
+    assert.equal(extra.readConfirmed,false);
+    assert.equal((await ack(sender,extra.deliveryId)).message,"补充进展");
+    const back=await write(sender,"reply",{...reply,deliveryId:answer.deliveryId,message:"收到补充",wake:"queue"});
+    assert.equal(back.replyTo,answer.deliveryId);
+    assert.equal(back.wake.mode,"existing");
+    assert.equal((await ack(target,back.deliveryId)).message,"收到补充");
     const optional=await write(sender,"send",{...req,requestId:"no-reply",allowReply:false});
+    assert.equal(optional.allowReply,false);
     await ack(target,optional.deliveryId);
-    await assert.rejects(write(target,"reply",{...reply,deliveryId:optional.deliveryId}));
+    const plain=await write(target,"reply",{...reply,deliveryId:optional.deliveryId,wake:"queue"});
+    assert.equal(plain.replyTo,optional.deliveryId);
+    assert.equal(plain.wake.mode,"existing");
+    assert.equal(calls.length,count+3);
   }
   const initial=await write(ag,"send",{...agToC,requestId:"allow-insert"});
   await ack(c,initial.deliveryId);
@@ -144,7 +193,7 @@ project("双端发起项目协作，原信、签收与一次回信保持同一�
   const inserted=await write(c,"reply",request);
   assert.equal(inserted.wake.state,"accepted");
   assert.equal(inserted.readConfirmed,false);
-  assert.deepEqual(calls.at(-1),{targetSessionId:bob,deliveryId:inserted.deliveryId});
+  checkWake(inserted.deliveryId,request.message);
   await x.boot();
   const fresh=await open("codex",alice);
   assert.equal((await write(fresh,"reply",request)).deliveryId,inserted.deliveryId);
@@ -178,7 +227,7 @@ project("双向正式邀请默认指定原会话，queue 在交卷前拒绝，�
     const same=await write(from,"submit",fields);
     assert.ok(same.replay);
     assert.equal(same.invitation.deliveryId,r.deliveryId);
-    assert.equal((await x.permits()).length,Number(host==="antigravity"),"重放不得提前收回待用许可");
+    assert.deepEqual(await x.permits(),[],"首次交卷与重放都无需旧回信许可文件");
     const follow={...invite,ticketId,ticketRef:submitted.ticketRef};
     await assert.rejects(write(from,"invite",{...follow,wake:"queue"}));
     await assert.rejects(write(from,"invite",{...follow,message:"改稿"}));
@@ -186,23 +235,28 @@ project("双向正式邀请默认指定原会话，queue 在交卷前拒绝，�
     assert.equal(again.deliveryId,r.deliveryId);
     assert.ok(again.replay);
     assert.equal(calls.length,before+Number(host==="antigravity"));
-    const response={deliveryId:r.deliveryId,message:"已验收但不是正式结论",requestId:"answer-"+host};
-    await assert.rejects(write(target,"reply",response));
+    const response={deliveryId:r.deliveryId,message:"已核对文件，尚未正式验收",requestId:"answer-"+host,wake:"queue"};
+    const queued=await write(target,"reply",response);
+    assert.equal(queued.wake.mode,"existing");
+    assert.equal(queued.readConfirmed,false);
+    assert.equal((await write(from,"invite",follow)).readConfirmed,false);
     const original=await ack(target,r.deliveryId);
     assert.equal(original.ticketId,ticketId);
     assert.equal(original.deliveryVersion,"r1");
     assert.equal(original.allowReply,true);
     assert.ok((await write(from,"invite",follow)).readConfirmed);
     const result=await write(target,"reply",response);
-    assert.equal(result.wake.mode,"queue");
+    assert.ok(result.replay);
+    assert.equal(result.deliveryId,queued.deliveryId);
+    assert.equal(result.wake.mode,"existing");
     assert.equal(result.replyTo,r.deliveryId);
     assert.equal((await team(from,"resume",{ticketId})).ticket.currentPass,false);
     assert.deepEqual(await x.permits(),[]);
     const retried=await write(from,"submit",fields);
     assert.ok(retried.replay);
     assert.equal(retried.invitation.deliveryId,r.deliveryId);
-    assert.deepEqual(await x.permits(),[],"已使用的回信许可不能因重试既有交卷而重新生成");
-    assert.equal(calls.length,before+Number(host==="antigravity"));
+    assert.deepEqual(await x.permits(),[],"回信后重试既有交卷也不生成旧回信许可文件");
+    assert.equal(calls.length,before+1);
   }
 });
 
@@ -284,8 +338,12 @@ scenario("模拟 Codex 首发插入只一次，暂停、存储失败和通信中
     assert.equal(inserts[0].targetSessionId,args.targetSessionId);
     boot();
     assert.equal((await send()).deliveryId,r.deliveryId);
+    const same=await send({allowReply:true});
+    assert.ok(same.idempotent);
+    assert.equal(same.deliveryId,r.deliveryId);
+    assert.equal(same.delivery.allowReply,false);
     for (const change of [{fromSessionId:randomUUID()},{targetSessionId:randomUUID()},
-        {allowReply:true},{message:"改文"},{workspaceDir:home}]) assert.equal((await send(change)).ok,false);
+        {message:"改文"},{workspaceDir:home}]) assert.equal((await send(change)).ok,false);
     assert.equal((await relay.sendToSession(args)).ok,false);
     assert.equal(inserts.length,1);
     assert.equal(inbox.length,1);

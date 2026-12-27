@@ -25,7 +25,7 @@ async function fixture(run) {
       version:"test", getOrigin:() => "http://127.0.0.1:1",
       allowWrite:() => { assert.equal(sealed,false); writes++; return {allowed:true}; },
       emit:() => { assert.equal(sealed,false); },
-      getRelay:() => { assert.equal(sealed,false); return {projectInbox:() => []}; },
+      getRelay:() => ({projectOriginal:q => q.all ? [] : null, projectInbox:() => { assert.equal(sealed,false); return []; }}),
     });
     const invoke = (action,input,opts={}) => {
       const workspaceDir = opts.workspaceDir ?? ws;

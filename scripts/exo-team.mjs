@@ -6,12 +6,16 @@ import { join } from "node:path";
 import { catchup } from "../shells/codex/catchup.mjs";
 import { openClient } from "../shells/codex/client.mjs";
 import { fromSelection } from "./project-attachment.mjs";
+import { verifyRoomProtocol } from "../organs/team/channels.mjs";
 
 const installed = join(homedir(), ".gemini", "config", "plugins", "exoskeleton-shell", "server", "mcp-server.mjs");
 const ensure = (v, msg) => { if (!v) throw Error(msg); };
 const has = name => !!process.env[name]?.trim();
 const reads = new Set(["help", "discover", "catchup", "status", "resume", "history", "inbox", "state",
   "request_status", "seat_receipt", "room_history", "room_context", "report_devices", "report_status"]);
+// Only actions that explicitly require a revision in project-team.help.
+// The core checks supplied revisions at execution time, including on old clients.
+const needsDirection = new Set(["wake", "artifact_track", "artifact_check", "artifact_write"]);
 const callerKeys = ["actor", "actorHost", "fromHost", "hostId", "sessionId", "actorSessionId", "participantSessionId", "asHost"];
 
 // Discovery has no workspace hint. A projectless CWD is never an enrollment request.
@@ -20,6 +24,7 @@ async function run(action) {
     usage: "将 UTF-8 JSON 对象传给标准输入。格式为 {workspaceDir, ticketId?, ...该动作的参数}。调用 node scripts/exo-team.mjs resume。用 help 查字段。",
     origin: "由所在会话与对应的正式插件提供。不能传 actor 或 sessionId。读写都不需要切换前台。",
     reads: [...reads], examples: ["catchup", "discover", "resume", "align", "review", "wake"],
+    directionRef: "wake 和 artifact_track、artifact_check、artifact_write 需提供已核对的 directionRef。其他写入可以省略。若操作依赖某版方向，传入读到的原值，冲突后先回读。脚本不代填版本或自动对齐。",
     catchup: "旧壳先用 exo_inbox({}) 取得 projectAccess.client。以空对象列项目，传项目指纹 projectKey 和可选的 ticketId 接班。不猜目录。",
     assist:"新版 Codex 调 exo_assist。旧会话与反重力在本机用同目录 exo-assist.mjs --help，先 plan 核对主机、型号、档位与题面；仅有授权时 start 一次。status 凭原项目与原号回查。",
     source:"随包 exo-source.mjs --help，freeze 与 verify 按明确选择的相对路径在本机逐件比对。",
@@ -35,11 +40,30 @@ async function run(action) {
     ensure(raw.length + chunk.length < 4 * 1024 * 1024, "输入过长，请改用项目内相对路径");
     raw += chunk;
   }
-  const input = JSON.parse(raw.replace(/^\uFEFF/, "").trim() || "{}");
+  let input;
+  try { input = JSON.parse(raw.replace(/^\uFEFF/, "").trim() || "{}"); }
+  catch { throw Error("标准输入不是有效 JSON。Windows 路径可用正斜杠，或用 PowerShell 的 ConvertTo-Json 生成输入。未发送请求。"); }
   ensure(input && typeof input === "object" && !Array.isArray(input), "需提供 JSON 对象");
+  // Accept the canonical MCP business envelope without losing fields in the CLI.
+  if (Object.hasOwn(input,"args")) {
+    const {args:inner,...outer}=input;
+    ensure(inner && typeof inner==="object" && !Array.isArray(inner) && !Object.hasOwn(inner,"args"),
+      "args 请用一层 JSON 对象，或将业务字段直接放顶层。");
+    for(const key of Object.keys(inner)) {
+      ensure(!Object.hasOwn(outer,key) || JSON.stringify(outer[key])===JSON.stringify(inner[key]),
+        key+" 在顶层和 args 中不一致，请保留一份。");
+    }
+    input={...outer,...inner};
+  }
+  ensure(input.action===undefined || input.action===action,"标准输入中的 action 与命令不一致，未执行。");
   const { workspaceDir, ...args } = input;
   ensure(!callerKeys.some(k => Object.hasOwn(args, k)), "身份由客户端提供，拒绝代理签字");
-  ensure(["discover", "help", "catchup"].includes(action) || workspaceDir, "请用 discover 核对项目，再提供 workspaceDir");
+  ensure(["discover", "help", "catchup"].includes(action) || workspaceDir,
+    "请用 discover 核对项目，再提供 workspaceDir。将返回的项目绝对路径放到 JSON 顶层，可用正斜杠。");
+  if (needsDirection.has(action)) {
+    ensure(typeof args.directionRef === "string" && args.directionRef.trim(),
+      action + " 需要有效的 directionRef，请先 resume 核对方向。");
+  }
   const c = await openClient(ag ? { args: [installed] } : {});
   const invoke = async (name, payload, target = workspaceDir) => {
     const r = await c.invoke("exo_organ", { op: "call", organId: "project-team",
@@ -50,17 +74,12 @@ async function run(action) {
   };
   try {
     if (action === "catchup") return await catchup(invoke, input, ag ? "antigravity" : codex ? "codex" : null);
-    if (!reads.has(action)) {
-      let current;
-      try { current = await invoke("status", {}); }
-      catch (e) { throw Error("写前核对未完成，本次未发出写请求。" + (e?.message || "")); }
-      ensure(current.actor === (ag ? "antigravity" : "codex") && current.alignmentScope === "session",
-        "未确认宿主与会话，未写入。请在原会话检查已安装插件。");
-      ensure(current.directionRef === args.directionRef, "方向已更新或缺少 directionRef，请先 resume 核对。" +
-        (current.attention?.summary || ""));
-    }
+    if (action.startsWith("room_")) await verifyRoomProtocol(action,args,()=>invoke("help",{}));
     await fromSelection(action, args);
     const result = await invoke(action, args);
+    if (action==="room_history" && args.sentRequestId)
+      ensure(result?.room?.sentRequestId===args.sentRequestId && result.room.messages?.length===1 &&
+        result.room.messages[0]?.self===true, "结果与本人原请求号不符，请回原群核对。");
     if (["resume", "status"].includes(action) && (ag || codex))
       ensure(result.actor === (ag ? "antigravity" : "codex") && result.alignmentScope === "session",
         "此入口未确认真实会话，禁止用它代签");

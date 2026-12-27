@@ -29,10 +29,11 @@ const dispatch = d => dispatchRoom(person,{message,snapshot:"",ws:"@all",global:
 test("反重力群投递只受理唤醒时，首次返回和历史都仍在排队",async()=>{
   const {deliveryProof,...receipt}=await dispatch(queued);
   assert.ok(deliveryProof);
-  assert.deepEqual(receipt,{status:"已排队",readConfirmed:false,deliveryId:"d"});
+  assert.deepEqual(receipt,{status:"已排队",readConfirmed:false,deliveryId:"d",wakeState:"accepted",wakeReason:"agentapi_exit_0"});
   const target=readBack([{...event(receipt),deliveryProof}]);
   assert.equal(target.readConfirmed,false);
   assert.equal(target.status,"已排队");
+  assert.equal(target.wakeState,"accepted");
   assert.equal((await dispatch({...queued,deliveryStatus:"sent_live"})).readConfirmed,false);
 });
 

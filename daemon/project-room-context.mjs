@@ -111,7 +111,7 @@ export function buildRoomContext(input = {}) {
   const selected = JSON.stringify({ workspaceDir: ws });
   const end = [
     "回查入口 · 将 " + selected + " 经标准输入传给 " + command("exo-room") + " history。加 messageId 可取单条原件，翻页另传 cursor（上一页的 nextCursor）。context 取最新状态。",
-    "签收用 ack 加 messageId、summary、requestId。回复用 reply 加 replyTo、text、requestId。签收只确认已读。",
+    "普通讨论无需签收，正文写名字不会点名。点名原件读到后会显示已读。本人另留签收说明可用 ack 加 messageId、summary、requestId。回复用 reply 加 replyTo、text、requestId。",
     ...(!virtual ? ["项目原件 · " + command("exo-team") + " resume 用同一目录并加 ticketId，核对版本、currentPass、方向和证据。"] : []),
   ].join("\n");
   const lines = [

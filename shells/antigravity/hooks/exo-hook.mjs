@@ -5,7 +5,7 @@
  * Pure Node ESM, zero external dependencies, strict protojson camelCase output,
  * fast (< 150ms) and fail-open on every error.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
@@ -286,21 +286,21 @@ function isProjectBoundDelivery(m) {
   );
 }
 
-function requestPullRelay(runtime, { conversationId = "", cwd = "", consume = true } = {}, timeoutMs = Math.max(900, TELEMETRY_TIMEOUT_MS)) {
+function requestPullRelay(runtime, { conversationId = "", cwd = "", hookBatch } = {}, timeoutMs = Math.max(900, TELEMETRY_TIMEOUT_MS)) {
   return new Promise((resolveDone) => {
-    if (!runtime?.alive || (!conversationId && !cwd)) { resolveDone([]); return; }
+    if (!runtime?.alive || !conversationId) { resolveDone(null); return; }
     const data = JSON.stringify({
       hostId: "antigravity",
       ...(conversationId ? { sessionId: conversationId } : {}),
-      ...(cwd ? { workspaceDir: cwd } : {}),
-      consume: Boolean(consume),
+      ...(cwd ? { nativeWorkspaceDir: cwd } : {}),
+      consume: false, hookBatch,
     });
     let settled = false;
     const finish = (list) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolveDone(Array.isArray(list) ? list : []);
+      resolveDone(list?.messages && Array.isArray(list.messages) ? list : null);
     };
     const req = http.request(
       {
@@ -322,7 +322,7 @@ function requestPullRelay(runtime, { conversationId = "", cwd = "", consume = tr
         res.on("end", () => {
           try {
             const parsed = raw.trim() ? JSON.parse(raw) : {};
-            finish(Array.isArray(parsed?.messages) ? parsed.messages : []);
+            finish(res.statusCode===200 && parsed?.ok!==false ? parsed : null);
           } catch {
             finish([]);
           }
@@ -336,39 +336,58 @@ function requestPullRelay(runtime, { conversationId = "", cwd = "", consume = tr
   });
 }
 
-async function pullPlainRelayMessages(runtime, { conversationId = "", cwd = "" } = {}, timeoutMs = Math.max(900, TELEMETRY_TIMEOUT_MS)) {
-  // Unified single-track delivery: pull and consume all pending messages addressed to this
-  // session directly so project/room/reply/plain messages are injected once with body and marked delivered.
-  const pulled = await requestPullRelay(runtime, { conversationId, cwd, consume: true }, timeoutMs);
-  return {
-    plainMessages: pulled,
-    leakedProjectMessages: [],
-    mixedUnconsumed: false,
+// One hook invocation per process. Only the entries preserved verbatim in the
+// final output can advance. A timeout, closed pipe or clipped hint isn't a read.
+let emittedBatch;
+async function pullPlainRelayMessages(runtime,{conversationId="",cwd=""}={},timeoutMs=Math.max(900,TELEMETRY_TIMEOUT_MS)){
+  if(!conversationId) return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false};
+  const id=randomUUID();
+  const request=(phase,receipts)=>requestPullRelay(runtime,{conversationId,cwd,hookBatch:{phase,id,receipts}},timeoutMs);
+  const page=await request("open");
+  if (!page) {
+    await request("commit",[]);
+    return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false};
+  }
+  const legacy=page.hookBatchId!==id;
+  const shown=[], entries=[];
+  let budget=8750;
+  for(const row of page.messages) {
+    if(!row?.deliveryId || (!row.noticeOnly && !row.message)) continue;
+    const m=!row.noticeOnly && row.message.length>7000 ?
+      {...row,messageLength:row.message.length,message:undefined,noticeOnly:true} : row;
+    const full=!m.noticeOnly;
+    if (!legacy && full && createHash("sha256").update(m.message).digest("hex")!==m.messageSha256) continue;
+    const block=formatInjectedRelayBlock([m],{unconsumed:legacy});
+    if(block.length+2>budget) break;
+    budget-=block.length+2;
+    shown.push(m);
+    entries.push({block,proof:{deliveryId:m.deliveryId,sha256:m.messageSha256,full}});
+  }
+  if (!legacy && page.messages.length) emittedBatch=async output=>{
+    const body=output?.injectSteps?.[0]?.systemMessage?.systemMessage||"";
+    return request("commit",entries.filter(e=>body.includes(e.block)).map(e=>e.proof));
   };
+  return {plainMessages:shown,leakedProjectMessages:[],mixedUnconsumed:legacy};
 }
 
-function formatInjectedRelayBlock(messages, { unconsumed = false } = {}) {
-  if (!Array.isArray(messages) || messages.length === 0) return "";
-  const FULL_INLINE_LIMIT = 4000;
-  const HEAD_KEEP = 2200;
-  const TAIL_KEEP = 1200;
+function formatInjectedRelayBlock(messages,{unconsumed=false}={}) {
+  if(!Array.isArray(messages) || !messages.length) return "";
   return messages.map((m) => {
     const title = sanitizeUntrustedText(m.title || "跨会话消息", 80) || "跨会话消息";
     const from = sanitizeUntrustedText(m.fromHost || "其他AI宿主", 40) || "其他AI宿主";
     const did = sanitizeUntrustedText(m.deliveryId || "", 80);
     const ws = sanitizeUntrustedText(m.workspaceDir || "", 260);
     const fullSha = sanitizeUntrustedText(m.messageSha256 || "", 80);
-    const fullText = String(m.message || "");
-    const truncated = fullText.length > FULL_INLINE_LIMIT;
-    const body = truncated
-      ? `${fullText.slice(0, HEAD_KEEP)}\n\n...[中间省略 ${fullText.length - HEAD_KEEP - TAIL_KEEP} 字；完整原文共 ${fullText.length} 字，请调用 exo_bus(${JSON.stringify({ op: "read_delivery", deliveryId: did })}) 读取完整原文]...\n\n${fullText.slice(-TAIL_KEEP)}`
-      : fullText;
+    if(m.noticeOnly) return "[外骨骼跨会话直达 · 来自 "+from+" · "+title+" · 长信 "+did+"]\n"+
+      "原文共 "+m.messageLength+" 个字符，仅通知，尚未标读。先用 exo_bus("+
+      JSON.stringify({op:"read_delivery",deliveryId:did})+") 核对全文，再用 ack_delivery 签收。";
+    const body=String(m.message || "");
     const noteHint = m.handoffNoteId ? ` | handoffNoteId=${sanitizeUntrustedText(m.handoffNoteId, 64)}` : "";
     const hashHint = fullSha ? ` | sha256=${fullSha.slice(0, 12)}` : "";
-    const truncTag = truncated ? " | TRUNCATED=true(保留首尾)" : " | TRUNCATED=false(完整原文)";
+    const truncTag=" | TRUNCATED=false(完整原文)";
     const mixedNote = unconsumed
-      ? "当前队列包含受保护项目/手机/群聊来信，钩子仅只读预览、未自动消费本批消息，请显式查收；"
-      : "本消息注入上下文后已自动标为已读（未改动编辑中的文件，无需额外手动签收）；";
+      ? "旧中枢仅显示预览，本次没有自动签收，请核对原件；"
+      : "完整输出后自动记为已读。若任务需要明确签收，请补充摘要。";
     const ackPayload = {
       op: "ack_delivery",
       deliveryId: did,
@@ -1606,6 +1625,7 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
   const effectiveConvId = history.sessionId || history.rawPayloadConvId || envConvId;
   const trustedConvId = effectiveConvId;
   const parts = [];
+  let relayBlock = "";
   if (existsSync(indexPath)) {
     try {
       const text = readFileSync(indexPath, "utf8").trim();
@@ -1631,8 +1651,7 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
     const { plainMessages, leakedProjectMessages, mixedUnconsumed } = await pullPlainRelayMessages(runtime, { conversationId: trustedConvId, cwd: telemetryCwd })
       .catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false }));
     const plainPulledIds = new Set(plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")).filter(Boolean));
-    const relayBlock = formatInjectedRelayBlock(plainMessages, { unconsumed: mixedUnconsumed });
-    if (relayBlock) parts.push(relayBlock);
+    relayBlock = formatInjectedRelayBlock(plainMessages, { unconsumed: mixedUnconsumed });
     const teamResult = await buildQuietTeamDirectionNotices(runtime, exoHome, payload, trustedConvId, plainPulledIds)
       .catch(() => ({ text: "", coveredDeliveryIds: new Set() }));
     if (teamResult.text) parts.push(teamResult.text);
@@ -1647,12 +1666,12 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
     validTranscriptPath: history.validTranscriptPath,
   });
   if (guardrailNotice) parts.push(guardrailNotice);
-  if (parts.length === 0) return {};
-  const hasRelay = parts.some((p) => p.includes("[外骨骼跨会话直达") || p.includes("[外骨骼项目协作提示"));
-  const cap = hasRelay ? Math.max(MAX_WORLD_MAP_CHARS, 12000) : MAX_WORLD_MAP_CHARS;
+  if (parts.length === 0 && !relayBlock) return {};
+  const hasRelay = !!relayBlock || parts.some((p) => p.includes("[外骨骼跨会话直达") || p.includes("[外骨骼项目协作提示"));
+  const cap = (hasRelay ? Math.max(MAX_WORLD_MAP_CHARS, 12000) : MAX_WORLD_MAP_CHARS) - (relayBlock ? relayBlock.length+2 : 0);
   let message = parts.join("\n\n").trim();
   if (message.length > cap) {
-    // Preserve tail (where cross-session relay blocks & end-of-message constraints live)
+    // Reserve the complete relay block. Fold only the ancillary map.
     const headKeep = Math.max(800, Math.floor(cap * 0.4));
     const tailKeep = cap - headKeep - 60;
     message = `${message.slice(0, headKeep)}\n...[世界地图中段折叠]...\n${message.slice(-tailKeep)}`;
@@ -1661,7 +1680,7 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
     injectSteps: [
       {
         systemMessage: {
-          systemMessage: message,
+          systemMessage: [message,relayBlock].filter(Boolean).join("\n\n"),
         },
       },
     ],
@@ -1943,7 +1962,11 @@ async function main() {
   } else if (eventName === "PreInvocation" || eventName === "Stop") {
     output = await handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath);
   }
-  process.stdout.write(`${JSON.stringify(output)}\n`);
+  const sent=await new Promise(resolve=>{
+    process.stdout.once("error",()=>resolve(false));
+    process.stdout.write(JSON.stringify(output)+"\n",err=>resolve(!err));
+  });
+  if(emittedBatch) await emittedBatch(sent ? output : null).catch(()=>{});
 }
 
 main().catch(() => {

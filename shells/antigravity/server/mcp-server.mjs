@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -805,6 +805,11 @@ async function callCoreMcp(toolName, toolArgs = {}, timeoutMs = 45000) {
   if (resp?.error) {
     return errorResult(resp.error.message || `核心 MCP 调用失败 (${resp.error.code})`);
   }
+  const data = resp?.result?.structuredContent;
+  if (toolName === "exo_bus" && data?.ok === false && !resp.result.isError &&
+      ["session_status", "read_delivery", "ack_delivery", "send_session"].includes(toolArgs.op)) {
+    return errorResult(data.error || "中枢未确认本次操作，请按原编号回查。", data);
+  }
   return resp?.result || errorResult("核心 MCP 未返回有效结果");
 }
 
@@ -1401,13 +1406,13 @@ const TOOL_DEFINITIONS = [
     name: "exo_bus",
     title: "外骨骼总线、全知目录、跨软件会话与治理边界",
     description:
-      "读取 Agent 全知自描述目录与本机实时全景(manifest，紧凑 <6KB，一次掌握能力、意图映射、完整个人偏好与在线宿主/模型/策略/撤回状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，可选 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)与整机可借能力地图(directory)，跨宿主借力(borrow)，列出全机在线 AI 会话并定向发消息、拉取完整原文或显式签收(sessions 默认紧凑 <4KB / send_session / session_status / read_delivery / ack_delivery)，一键生成给外部 AI 查 bug 的去噪脱敏改动交接包与发送完工交接卡(handoff_pack/handoff_ready)，公网 E2EE 电脑反控手机双向中转与 frp 隧道状态(mobile_relay/frp_status)，按需读取各工作区客观状态快照(overview，供汇总时调用)，待决项稍后再看(snooze_question)，读写调度规则/专注时段与不额外花钱边界(policies/set_policy/check_policy/notify_policy/quiet_digest)，以及读写共享时间线(sync/timeline)和非侵入跨会话交接便笺(handoff/inbox/ack_handoff)。",
+      "读取 Agent 全知自描述目录与本机实时全景(manifest，紧凑 <6KB，一次掌握能力、意图映射、完整个人偏好与在线宿主/模型/策略/撤回状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，可选 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)与整机可借能力地图(directory)，跨宿主借力(borrow)，列出全机在线 AI 会话并定向发消息、拉取完整原文或显式签收(sessions 默认紧凑 <4KB / send_session / session_status / read_delivery / ack_delivery)，一键生成给外部 AI 查 bug 的去噪脱敏改动交接包与发送完工交接卡(handoff_pack/handoff_ready)，公网 E2EE 电脑反控手机双向中转与 frp 隧道状态(mobile_relay/frp_status)，按需读取各工作区客观状态快照(overview，供汇总时调用)，待决项稍后再看(snooze_question)，读写调度规则/专注时段与不额外花钱边界(policies/set_policy/check_policy/notify_policy/quiet_digest)，以及读写共享时间线(sync/timeline)和非侵入跨会话交接便笺(handoff/inbox/ack_handoff)。只留便笺用 tryLiveWake=false。发件人用 handoff_status 加 noteId 或 idempotencyKey 只读回执，无需重提正文。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "inbox", "ack_handoff"],
+          enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "handoff_status", "inbox", "ack_handoff"],
           description:
             "操作类型：manifest（Agent 全知自描述目录：默认精简 <6KB，含完整活跃偏好与本机实时快照）| assets（查询或 refresh=true 刷新本机 AI 软件、项目与插件资产盘点卡，默认紧凑）| status（中枢与宿主汇总）| capabilities（能力协商明细）| directory（整机可借能力地图与生态补齐指引）| borrow（向其他在线宿主或本地工具薄桥借力）| sessions（列出全机各 AI 软件真实在线会话与可用模型清单，默认紧凑 <4KB，传 full=true 返回完整版）| send_session（给其他 AI 软件的指定既有会话或新建会话真发消息、可选指定模型与等待回复）| session_status（查询跨会话消息送达状态或对话运行态）| read_delivery（按 deliveryId 读取完整跨软件原文，或查指定宿主未签收指针）| ack_delivery（提交跨软件投递显式签收证据：acknowledged/in_progress/done）| handoff_pack（一键生成去噪脱敏、可直接粘给外部 AI 查 bug 的改动交接包）| handoff_ready（发出大阶段完工可交接信号推送至桌面浮岛，或查/消解待交接项）| mobile_relay（经公网 E2EE 通道查手机在线态或下发实时反控指令）| frp_status（只读查公网 frp 隧道状态）| overview（按需读取各工作区当前客观状态快照，供 AI 需要汇总时调用）| snooze_question（将待决问题标记为稍后再看，不改优先级不关闭）| policies/set_policy/check_policy/notify_policy/quiet_digest（可查可改可撤回的调度规则、专注时段与不额外花钱边界）| sync（发送跨代理同步消息）| timeline（读取近期时间线、待裁决事项与未签收便笺）| handoff（发送非侵入式交接便笺）| inbox（读取未签收交接便笺）| ack_handoff（签收交接便笺）。",
         },
@@ -1415,25 +1420,26 @@ const TOOL_DEFINITIONS = [
         targetHostId: { type: "string", description: "op=borrow / send_session / sessions 时可选指定目标宿主 ID（如 dsh / antigravity 或已注册薄桥）。" },
         hostId: { type: "string", description: "op=sessions / session_status / read_delivery 时的宿主标识过滤。" },
         mode: { type: "string", enum: ["existing", "new", "auto"], description: "op=send_session 时投递模式：existing（发往指定既有会话）| new（拉起新会话立即执行）| auto。" },
-        wake: { type: "string", enum: ["existing", "queue"], description: "op=send_session 可选：queue 仅留信，existing 经授权尝试提示原会话。" },
+        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 发往反重力已有会话时可选。queue 仅留信，existing 经授权用目标会话 UUID 和稳定的 idempotencyKey 请求提示。受理后按原编号核对签收。" },
         model: { type: "string", description: "op=send_session 且 mode=new 时可选指定目标宿主的模型（如 flash / deepseek-chat / pro）。" },
         provider: { type: "string", description: "op=send_session 时可选指定模型提供方。" },
         projectId: { type: "string", description: "op=send_session 发往 Antigravity 新会话时可选指定项目 ID。" },
         waitForReply: { type: "boolean", description: "op=send_session 时是否等待目标会话返回真实回复。" },
         deliveryId: { type: "string", description: "op=session_status / read_delivery / ack_delivery 时要查询或签收的跨会话投递编号。" },
-        forHost: { type: "string", description: "op=read_delivery 时可选按目标宿主筛选未签收指针（如 antigravity / codex）。" },
-        forSessionId: { type: "string", description: "op=read_delivery 时可选按目标会话筛选未签收指针。" },
+        forHost: { type: "string", description: "read_delivery 的收件或发件宿主筛选，默认 antigravity。" },
+        forSessionId: { type: "string", description: "与 forHost 匹配同一侧的会话。默认按宿主提供的当前会话查未签收指针，按 deliveryId 也可读已签收的原件。" },
         status: { type: "string", enum: ["acknowledged", "in_progress", "done"], description: "op=ack_delivery 时的签收状态。" },
         summary: { type: "string", description: "op=ack_delivery 时的简短签收摘要。" },
         evidence: { type: "string", description: "op=ack_delivery 时的简短签收证据说明。" },
         messageSha256: { type: "string", description: "op=ack_delivery 时可选附带的正文 SHA-256 校验值。" },
         conversationId: { type: "string", description: "op=send_session / session_status 时目标对话 ID（与 sessionId 等价）。" },
+        tryLiveWake: { type: "boolean", description: "handoff 默认尝试直达指定原会话。只留便笺、不唤醒时务必设为 false。" },
         targetWorkspaceDir: { type: "string", description: "op=handoff 时目标项目工作区路径（绝不改动该目录内任何源码或蓝图文件）。" },
-        targetSessionId: { type: "string", description: "op=handoff 时可选指定的目标会话 ID。" },
+        targetSessionId: { type: "string", description: "send_session、session_status、handoff 的目标会话，不用填写发件会话。" },
         title: { type: "string", description: "op=handoff 时便笺标题。" },
         attachments: { type: "array", items: { type: "string" }, description: "op=handoff 时可选附带的只读参考文件路径列表。" },
-        idempotencyKey: { type: "string", description: "op=handoff 时可选幂等键，防止同一便笺被重复投递。" },
-        noteId: { type: "string", description: "op=ack_handoff 时必填的便笺 ID。" },
+        idempotencyKey: { type: "string", description: "send_session 和 handoff 的稳定请求号。重试沿用原编号、目标与原文。" },
+        noteId: { type: "string", description: "op=inbox 时指定要核对的原便笺，列表不记打开。ack_handoff 须带原便笺 ID。" },
         reply: { type: "string", description: "op=ack_handoff 时可选简短签收回执。" },
         task: { type: "string", description: "op=borrow 且为宿主委托（command 模式）时必填的任务说明，或 rpc 模式的可选补充说明。" },
         action: { type: "string", description: "op=borrow 且目标为本地工具薄桥（rpc 模式）时的动作名（默认 run）。" },
@@ -1480,8 +1486,8 @@ const TOOL_DEFINITIONS = [
         includeAcked: { type: "boolean", description: "op=inbox / read_delivery / handoff_ready 时是否包含已签收项。" },
         markRead: { type: "boolean", description: "op=inbox 时是否标记已读。" },
         refresh: { type: "boolean", description: "op=assets 时传 true 触发实时重新盘点。" },
-        workspaceDir: { type: "string", description: "可选：指定工作区目录。" },
-        sessionId: { type: "string", description: "可选：指定会话 ID。" },
+        workspaceDir: { type: "string", description: "指定项目时传实际绝对目录。查询投递不根据插件目录或当前目录推断项目。" },
+        sessionId: { type: "string", description: "send_session、session_status 的目标会话，read_delivery 的会话筛选。ack_delivery 的签收身份由宿主提供。" },
         full: { type: "boolean", description: "op=manifest / sessions / assets 时默认返回紧凑摘要，传 true 返回完整全量数据。" },
       },
       required: ["op"],
@@ -1492,7 +1498,7 @@ const TOOL_DEFINITIONS = [
     name: "exo_organ",
     title: "外骨骼零件、跨端协作、蓝图验收与扩展插槽",
     description:
-      "统一发现并调用外骨骼全部日常与极限工况器官：列出零件/扩展与内置诚实成熟度清单(list)、调用公共跨端协作器官 project-team（方向换版/对齐/协商/认领/inbox/ack/finding/交付含invite与preview/接班resume与handoverSummary/独立复验，由反重力薄壳固定 actor=antigravity 与可信环境 sessionId，拒绝冒名并原样透传）、内核工具(wb_plan 含只读目录 toc、1 步写方案配预览 quick 与批注 annotate 需传 text / wb_ticket / wb_submit / wb_review)、热插拔器官(workflow-loop 支持 help / war-room / adaptive-swarm)及第三方本地工具(call)、按需显示或固定界面模块与任务进度(assemble/pin/surface_state)、并发跨宿主盲审调度与零外发安全预检(review_dispatch，支持 dryRun=true)及防同模型反回音壁对照与定案(review_compare，支持 action=resolve)、热插拔注册或卸载自定义视图/工具扩展(extensions/register_extension/unregister_extension)以及读取宿主自适配契约(adapter_spec)。",
+      "项目来信用 op=call, organId=project-team, action=inbox, workspaceDir 放顶层，args.deliveryId 查单条原文，不传编号列指针。签收用 action=ack，args 带 deliveryId 和 summary。列出零件/扩展与内置诚实成熟度清单(list)、调用公共跨端协作器官 project-team（方向换版/对齐/协商/认领/inbox/ack/finding/交付含invite与preview/接班resume与handoverSummary/独立复验，由反重力薄壳固定 actor=antigravity 与可信环境 sessionId，拒绝冒名并原样透传）、内核工具(wb_plan 含只读目录 toc、1 步写方案配预览 quick 与批注 annotate 需传 text / wb_ticket / wb_submit / wb_review)、热插拔器官(workflow-loop 支持 help / war-room / adaptive-swarm)及第三方本地工具(call)、按需显示或固定界面模块与任务进度(assemble/pin/surface_state)、并发跨宿主盲审调度与零外发安全预检(review_dispatch，支持 dryRun=true)及防同模型反回音壁对照与定案(review_compare，支持 action=resolve)、热插拔注册或卸载自定义视图/工具扩展(extensions/register_extension/unregister_extension)以及读取宿主自适配契约(adapter_spec)。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1502,10 +1508,10 @@ const TOOL_DEFINITIONS = [
           description:
             "操作类型：call（安全调用已挂载扩展器官、外部扩展工具或总线能力）| assemble（显示或收起功能面板并更新任务进度）| pin（固定或取消固定界面模块）| surface_state（查询当前显示的功能面板与任务进度）| review_dispatch（并发向至少 2 个独立宿主模型或扩展器官发盲审并自动反回音壁对照，支持 dryRun=true 零外发预检）| review_compare（记录、查看或传 action=resolve 定案防同模型演双簧的多方独立复核分歧对照）| extensions/register_extension/unregister_extension（查询/热插拔注册/卸载任意自定义可视化视图或本地 RPC 工具扩展）| list（列出已挂载零件、扩展与内置成熟度声明）| adapter_spec（读取宿主自适配契约）。",
         },
-        sessionId: { type: "string", description: "可选：当前调用会话自身的 UUID（共享反重力 MCP 环境无会话环境变量时可直接传入，避免多窗口歧义）。" },
+        sessionId: { type: "string", description: "project-team 的原会话身份由宿主提供，不要手填。若仅有宿主身份，先用 status 查询 projectAccess.client。" },
         organId: { type: "string", description: "op=call 时目标扩展器官 ID、内核工具名或总线能力 ID。" },
         action: { type: "string", description: "op=call 时的子动作，或 op=review_compare 时传 resolve 定案。project-team 的 artifact_track、artifact_check、artifact_write 均需在 args 带最新 directionRef，保存需用原版本和摘要。先看 help。" },
-        args: { type: "object", additionalProperties: true, description: "op=call 时的结构化参数对象（同时向下兼容 payload）。" },
+        args: { type: "object", additionalProperties: true, description: "业务字段放 args。project-team 的 workspaceDir、action 放顶层。入群用 align，room_send 用 text 与 requestId，点名另将 room_history 里的完整 address 放入 notify.recipients 数组并设 notify.mode=insert。兼容旧 payload，和 args 二选一。" },
         payload: { type: "object", additionalProperties: true, description: "向下兼容别名：等同于 args。" },
         task: { type: "string", description: "op=call 走总线借力时的可选任务说明。" },
         topic: { type: "string", description: "op=review_compare / review_dispatch 时的复核主题，或 wb_plan 草稿主题。" },
@@ -2063,138 +2069,153 @@ async function handleExoBus(args = {}) {
     return errorResult("exo_bus(sync) 需要提供非空的 topic 和 message");
   }
   const reqTimeout = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 15000;
-  if (op === "ack_delivery") {
-    const trustedSid = resolveTrustedSessionId();
-    const UUID_SID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-    for (const key of ["actor", "fromHost", "ackedBy", "hostId"]) {
-      if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
-      const val = args[key];
-      if (val === undefined || val === null || val === "") continue;
-      if (typeof val !== "string" || val.trim() !== HOST_ID) {
-        return errorResult(
-          `exo_bus(ack_delivery) 禁止参数冒名：反重力薄壳固定 actor="${HOST_ID}"，拒绝非法字段 ${key}=${JSON.stringify(val)}`,
-          { reason: "actor_spoofing_rejected", field: key, expectedActor: HOST_ID },
-        );
-      }
-    }
-    let callerSid = "";
-    for (const key of ["sessionId", "conversationId", "actorSessionId"]) {
-      if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
-      const val = args[key];
-      if (val === undefined || val === null || val === "") continue;
-      const trimmed = typeof val === "string" ? val.trim() : "";
-      if (trustedSid) {
-        if (trimmed !== trustedSid) {
-          return errorResult(
-            `exo_bus(ack_delivery) 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-      } else {
-        if (!UUID_SID_RE.test(trimmed)) {
-          return errorResult(
-            `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId（合法 UUID 会话号可直接传入）`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-        if (callerSid && callerSid !== trimmed) {
-          return errorResult(
-            `exo_bus(ack_delivery) 多个会话参数不一致：${key}`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-        callerSid = trimmed;
-      }
-    }
-    const effectiveSid = trustedSid || callerSid;
-    const cleanAckArgs = { ...args };
-    delete cleanAckArgs.fromHost;
-    delete cleanAckArgs.ackedBy;
-    delete cleanAckArgs.hostId;
-    delete cleanAckArgs.actorSessionId;
-    delete cleanAckArgs.conversationId;
-    delete cleanAckArgs.sessionId;
-    return callCoreMcp(
-      "exo_bus",
-      {
-        ...cleanAckArgs,
-        op,
-        actor: HOST_ID,
-        ...(effectiveSid ? { sessionId: effectiveSid } : {}),
-      },
-      12000,
-    );
+  if (op === "read_delivery") {
+    const forHost = args.forHost || args.hostId || HOST_ID;
+    const forSessionId = args.forSessionId || args.sessionId || (forHost === HOST_ID ? resolveTrustedSessionId() : "");
+    return callCoreMcp("exo_bus", {
+      ...args, op, forHost, ...(forSessionId ? { forSessionId } : {}),
+      ...(!args.deliveryId && args.includeAcked === undefined ? { includeAcked: false } : {}),
+    }, 12000);
+  }
+  if (op === "handoff" || op === "handoff_status" || op === "inbox" || op === "ack_handoff") {
+    const sid = resolveTrustedSessionId();
+    const sender=op==="handoff" || op==="handoff_status";
+    const actors = sender ? ["actor","actorHost","fromHost"] : [...PROJECT_TEAM_ACTOR_KEYS, "ackedBy"];
+    const sessions = [...PROJECT_TEAM_SESSION_KEYS,"conversationId"];
+    const mismatch = callerMismatch(args, sid, actors, sessions);
+    if (mismatch) return mismatch;
+    if (!sid && (op==="handoff_status" || op === "ack_handoff" || (op === "inbox" && args.markRead))) return errorResult(SESSION_HELP, { reason:"session_required" });
+    const data = { ...args, op };
+    for (const key of [...actors,...sessions]) delete data[key];
+    return callCoreMcp("exo_bus", sender
+      ? { ...data, fromHost:HOST_ID, ...(sid ? {fromSessionId:sid} : {}) }
+      : { ...data, actor:HOST_ID, ...(sid ? { sessionId:sid } : {}) }, 12000);
+  }
+  if (op === "ack_delivery" || op === "send_session") {
+    const sid = resolveTrustedSessionId();
+    const ack = op === "ack_delivery";
+    // For send_session, hostId and sessionId name the recipient. Only fromSessionId names the sender.
+    const actors = ack ? [...PROJECT_TEAM_ACTOR_KEYS, "ackedBy"] : ["actor", "actorHost", "fromHost"];
+    const sessions = ack ? [...PROJECT_TEAM_SESSION_KEYS, "conversationId"] : ["fromSessionId", "actorSessionId"];
+    const mismatch = callerMismatch(args, sid, actors, sessions);
+    if (mismatch) return mismatch;
+    if (ack && !sid) return errorResult(SESSION_HELP, { reason: "session_required" });
+    const body = { ...args, op };
+    for (const key of [...actors, ...sessions]) delete body[key];
+    if (ack) return callCoreMcp("exo_bus", { ...body, actor: HOST_ID, sessionId: sid }, 12000);
+    const result = await callCoreMcp("exo_bus", { ...body, fromHost: HOST_ID, ...(sid ? { fromSessionId: sid } : {}) },
+      Math.min(60000, Math.max(5000, reqTimeout + 5000)));
+    if (sid || result.isError || result.structuredContent?.replyHint) return result;
+    const replyHint = "未取得原发件会话地址，无法按投递编号定向回信。请核对原投递，不要重复发送。";
+    return { ...result, content: [...result.content, { type: "text", text: replyHint }],
+      structuredContent: { ...result.structuredContent, replyHint } };
   }
   return callCoreMcp(
     "exo_bus",
     {
       ...args,
       op,
-      ...(op === "borrow" || op === "handoff" || op === "send_session" ? { fromHost: args.fromHost || HOST_ID } : {}),
+      ...(op === "borrow" ? { fromHost: HOST_ID } : {}),
     },
-    op === "borrow" || op === "send_session" || op === "mobile_relay" ? Math.min(60000, Math.max(5000, reqTimeout + 5000)) : 12000,
+    op === "borrow" || op === "mobile_relay" ? Math.min(60000, Math.max(5000, reqTimeout + 5000)) : 12000,
   );
 }
 
 const PROJECT_TEAM_NO_WS_ACTIONS = new Set(["discover", "help"]);
 const PROJECT_TEAM_ACTOR_KEYS = ["actor", "actorHost", "fromHost", "hostId"];
-const PROJECT_TEAM_SESSION_KEYS = ["sessionId", "actorSessionId"];
+const PROJECT_TEAM_SESSION_KEYS = ["sessionId", "actorSessionId", "fromSessionId", "participantSessionId"];
+const SESSION_HELP = "当前插件未取得原会话身份。请在原会话用 project-team.status 查 projectAccess.client，按项目绝对目录运行该客户端的 resume，核对 alignmentScope=session。不要手填会话号。";
+
+function callerMismatch(input, sid, actors, sessions) {
+  for (const key of actors) {
+    const value = input[key];
+    if (value == null || value === "") continue;
+    if (typeof value !== "string" || value.trim() !== HOST_ID)
+      return errorResult("禁止参数冒名，当前宿主固定为反重力。", { reason: "actor_spoofing_rejected", field: key, expectedActor: HOST_ID });
+  }
+  for (const key of sessions) {
+    const value = input[key];
+    if (value == null || value === "") continue;
+    if (!sid || typeof value !== "string" || value.trim() !== sid)
+      return errorResult(sid ? "禁止参数冒名，请从当前原会话操作。" : "禁止伪造 sessionId。" + SESSION_HELP,
+        { reason: "session_spoofing_rejected", field: key });
+  }
+}
+
+// This adapter is also distributed without the daemon sources. Older cores
+// drop unknown fields and would post to or mark read the default room.
+async function confirmRoomRoute(action, params, help) {
+  if (!action.startsWith("room_")) return;
+  const has=k=>Object.hasOwn(params,k);
+  const selectors=["targets","targetIds","participantId","mentionSessionIds","mentions","mentionIds","recipients","recipientRefs","requireAddressed","broadcast","targetHostId","targetSessionId"];
+  if (selectors.some(has)) throw new Error("点名未发送。请先用 room_history 取本群 participants[].address，再把选中的完整对象放进 notify.recipients，指定 notify.mode=insert。");
+  if (action==="room_send" && !has("text")) throw new Error("room_send 需 text 和 requestId。正文写名字不会点名。");
+  if (has("roomId")) throw new Error("project-team 自建群请用 args.groupId，未打开默认群。");
+  if (has("args") || has("payload") || (action==="room_history" && has("requestId")))
+    throw new Error("群参数放在一层 args。按本人原请求号查询请传 sentRequestId。");
+  const fields={groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
+  const keys=Object.keys(fields).filter(has);
+  if (!keys.length) return;
+  const protocol=(await help())?.roomProtocol;
+  for(const k of keys) if(protocol?.[fields[k]]!==true)
+    throw new Error("中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
+}
+
+function confirmSentOriginal(action, params, data) {
+  if (action!=="room_history" || !params.sentRequestId) return;
+  const page=data?.room;
+  if (page?.sentRequestId!==params.sentRequestId || page.messages?.length!==1 || page.messages[0]?.self!==true)
+    throw new Error("没有核对到本人在本群的该条原请求，请查原会话与请求号。");
+}
+
+// A misplaced selector must not silently turn inbox(id) into a list or
+// drop wake=queue from a reply. Normalize a single unambiguous envelope.
+function teamArguments(input) {
+  if (input.args!==undefined && input.payload!==undefined)
+    throw new Error("project-team 请只用 args 或兼容的 payload，不能同时提供。");
+  const base=input.args!==undefined ? input.args : input.payload!==undefined ? input.payload : {};
+  if (!base || typeof base!=="object" || Array.isArray(base))
+    throw new Error("project-team 的 args 必须为对象");
+  const params={...base};
+  const action=String(input.action||base.action||"").trim().toLowerCase();
+  const fields=action.startsWith("room_") ?
+    ["roomId","groupId","global","sentRequestId","messageId","cursor","replyTo","refMessageId","refVersionId",
+      "threadId","placement","notify","recipients","recipientRefs","targetIds","targets","broadcast","mentionSessionIds","mentions","mentionIds","participantId","targetSessionId","targetHostId",
+      "text","summary","milestone","needsHuman","requestId"] :
+    ["deliveryId","requestId","messageSha256","directionRef","wake","targetHostId","targetSessionId",
+      ...(action==="align"?["note"]:[]),
+      ...(action==="request_status"?["requestIds","operation"]:[]),
+      ...(["send","ack","reply","wake","inbox"].includes(action)?["message","summary","allowReply"]:[])];
+  for(const key of fields) {
+    if (!Object.hasOwn(input,key)) continue;
+    if (Object.hasOwn(params,key) && JSON.stringify(params[key])!==JSON.stringify(input[key]))
+      throw new Error(key+" 在顶层和 args 中不一致，请保留一份。");
+    params[key]=input[key];
+  }
+  return params;
+}
 
 async function handleProjectTeamOrganCall(args = {}) {
-  const rawInner = args.args !== undefined
-    ? args.args
-    : (args.payload !== undefined ? args.payload : {});
-  if (!rawInner || typeof rawInner !== "object" || Array.isArray(rawInner)) {
-    return errorResult("project-team 的 args 必须为对象");
+  let rawInner;
+  try {rawInner=teamArguments(args);}
+  catch(e) {return errorResult(e.message,{reason:"invalid_project_fields"});}
+  if (Object.hasOwn(rawInner,"workspaceDir")) {
+    const ws=validateExplicitProjectWorkspace(rawInner.workspaceDir);
+    if (!ws.ok) return errorResult(ws.error,{reason:"invalid_workspace"});
+    if (args.workspaceDir!==undefined) {
+      const outer=validateExplicitProjectWorkspace(args.workspaceDir);
+      if (!outer.ok || relative(ws.workspaceDir,outer.workspaceDir))
+        return errorResult("workspaceDir 与 args.workspaceDir 不一致，未执行。",{reason:"workspace_conflict"});
+    }
+    args={...args,workspaceDir:ws.workspaceDir};
+    delete rawInner.workspaceDir;
   }
 
-  const trustedSid = resolveTrustedSessionId();
-  const UUID_SID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-  let callerSid = "";
-
-  // Block actor spoofing; allow caller's own valid UUID sessionId when shared Antigravity MCP has no env trustedSid
+  const effectiveSid = resolveTrustedSessionId();
   for (const container of [args, rawInner]) {
-    for (const key of PROJECT_TEAM_ACTOR_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(container, key)) continue;
-      const val = container[key];
-      if (val === undefined || val === null || val === "") continue;
-      if (typeof val !== "string" || val.trim() !== HOST_ID) {
-        return errorResult(
-          `project-team 禁止参数冒名：反重力薄壳固定 actor="${HOST_ID}"，拒绝非法字段 ${key}=${JSON.stringify(val)}`,
-          { reason: "actor_spoofing_rejected", field: key, expectedActor: HOST_ID },
-        );
-      }
-    }
-    for (const key of PROJECT_TEAM_SESSION_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(container, key)) continue;
-      const val = container[key];
-      if (val === undefined || val === null || val === "") continue;
-      const trimmed = typeof val === "string" ? val.trim() : "";
-      if (trustedSid) {
-        if (trimmed !== trustedSid) {
-          return errorResult(
-            `project-team 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-      } else {
-        if (!UUID_SID_RE.test(trimmed)) {
-          return errorResult(
-            `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId（合法 UUID 会话号可直接传入）`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-        if (callerSid && callerSid !== trimmed) {
-          return errorResult(
-            `project-team 多个会话参数不一致：${key}`,
-            { reason: "session_spoofing_rejected", field: key },
-          );
-        }
-        callerSid = trimmed;
-      }
-    }
+    const mismatch = callerMismatch(container, effectiveSid, PROJECT_TEAM_ACTOR_KEYS, PROJECT_TEAM_SESSION_KEYS);
+    if (mismatch) return mismatch;
   }
-  const effectiveSid = trustedSid || callerSid;
 
   const rawAction = typeof args.action === "string" && args.action.trim()
     ? args.action.trim()
@@ -2203,6 +2224,8 @@ async function handleProjectTeamOrganCall(args = {}) {
     return errorResult("project-team 必须提供有效的 action（如 discover / help / status / resume / history / inbox / ack / direction / align / discuss / propose / respond / claim / release / dispatch / start / submit / finding / review）");
   }
   const actionLower = rawAction.toLowerCase();
+  if (!effectiveSid && ["ack", "reply"].includes(actionLower))
+    return errorResult(SESSION_HELP, { reason: "session_required", action: rawAction });
 
   let cleanWorkspaceDir = "";
   const hasExplicitWs = typeof args.workspaceDir === "string" && args.workspaceDir.trim().length > 0;
@@ -2233,8 +2256,7 @@ async function handleProjectTeamOrganCall(args = {}) {
     cleanInnerArgs[k] = v;
   }
 
-  // Exact contract payload: POST /api/exoskeleton/organ/call with outer actor fixed to "antigravity"
-  // and top-level sessionId bound from trusted env or caller's explicit valid UUID (for shared Antigravity MCP).
+  // The plugin owns the actor and binds the current session only when supplied by its host.
   const requestBody = {
     organId: "project-team",
     action: rawAction,
@@ -2247,11 +2269,18 @@ async function handleProjectTeamOrganCall(args = {}) {
   const timeoutMs = Math.min(65000, Math.max(5000, Number(args.timeoutMs) ? Number(args.timeoutMs) + 5000 : 30000));
   let resp;
   try {
+    await confirmRoomRoute(actionLower,cleanInnerArgs,async()=>{
+      const info=await daemonFetch("/api/exoskeleton/organ/call", {
+        method:"POST", timeoutMs, body:{...requestBody,action:"help",args:{}}
+      });
+      return info?.ok && info.organId==="project-team" && info.action==="help" ? info.data : undefined;
+    });
     resp = await daemonFetch("/api/exoskeleton/organ/call", {
       method: "POST",
       timeoutMs,
       body: requestBody,
     });
+    if (resp?.ok) confirmSentOriginal(actionLower,cleanInnerArgs,resp.data);
   } catch (err) {
     const errData = err && typeof err === "object" && err.data && typeof err.data === "object" ? err.data : undefined;
     const msg = (errData && typeof errData.error === "string" && errData.error.trim())
@@ -2260,11 +2289,13 @@ async function handleProjectTeamOrganCall(args = {}) {
     return errorResult(`${msg}（请先查询原件确认当前状态后再决定是否重试）`, errData || { ok: false, error: msg });
   }
 
-  if (!resp || typeof resp !== "object" || resp.ok === false) {
-    const msg = (resp && typeof resp.error === "string" && resp.error.trim())
-      ? resp.error.trim()
-      : "project-team 调用失败";
-    return errorResult(`${msg}（请先查询原件确认当前状态后再决定是否重试）`, resp && typeof resp === "object" ? resp : { ok: false, error: msg });
+  if (resp?.ok !== true || resp.data?.ok === false) {
+    const msg = resp?.error || resp?.data?.error || "project-team 调用失败";
+    return errorResult(`${msg}（请先查询原件确认当前状态后再决定是否重试）`, { ...resp, ok: false });
+  }
+  if ((resp.organId && resp.organId !== "project-team") || (resp.action && resp.action !== rawAction) ||
+      (cleanWorkspaceDir && [resp.workspaceDir, resp.data?.workspaceDir].some(dir => dir && relative(cleanWorkspaceDir, dir)))) {
+    return errorResult("返回的项目或操作不匹配，请按原编号在原项目核对，勿重发。", { reason: "project_result_mismatch" });
   }
 
   if (cleanWorkspaceDir && effectiveSid) {

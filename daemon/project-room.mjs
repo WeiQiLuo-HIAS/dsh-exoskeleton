@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { normalizeWorkspaceKey, sameWorkspace } from "../core/shared-text-ws.mjs";
 import { addressing } from "../organs/team/room-address.mjs";
+import { canObserveProject, customRoomScope } from "../organs/team/channels.mjs";
+import { actions as projectActions } from "../organs/team/coordination.mjs";
 import { sharedRoomRow } from "../organs/team/room-attention.mjs";
 import { basename, join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -17,6 +19,7 @@ const all = "@all";
 const CUSTOM_GROUP_RE = /^group-[a-z0-9]{4,32}$/;
 const isCustomGroupId = ws => typeof ws === "string" && CUSTOM_GROUP_RE.test(ws);
 const isVirtualWs = ws => ws === all || isCustomGroupId(ws);
+const enterProject = "在原会话用 project-team.resume 核对获准项目。确认参与后可用 align 提交 note、directionRef 和本会话的 requestId，再用 room_context 取接班资料、room_history 看群记录。无需先发测试消息。";
 const scopeKey = ws => isVirtualWs(ws) ? ws : (normalizeWorkspaceKey(ws) || ws);
 const err = (error,status=409) => ({ok:false,status,error});
 const idOk = s => typeof s==="string" && /^[\w.:-]{1,120}$/.test(s);
@@ -106,6 +109,8 @@ const roomPerson = p => {
 };
 const joinText = name => "邀请 "+name+" 加入本群，并交接当前上下文。";
 function sharedMessage(m,people) {
+  // Old kick notices interpolated the owner's private session title.
+  if (m.kind==="system" && m.title==="成员变动") return {...m,text:"一位成员已被移出群聊。"};
   const room=m.kind==="group" || m.kind==="join";
   const name=(id,label)=>people.map.has(id)?roomPerson(people.map.get(id)).name:room?"历史成员":label;
   const targets=m.targets.map(t=>({...t,name:name(t.id,t.name)}));
@@ -155,14 +160,15 @@ function validateRoomLink(input,messages,agent) {
     ...(anchor && {refMessageId:anchor}), ...(version && {refVersionId:version})}};
 }
 
-const fields = new Set(["sentRequestId","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","targets","participantId","recipientRefs",
+const fields = new Set(["requireAddressed","sentRequestId","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","targets","participantId","recipientRefs",
   "text","summary","broadcast","messageId","replyTo","cursor","title","memberIds","muted","reason"]);
 // A historical identifier can be written by someone else. Only the original
 // participant's project action, signature, or own outgoing letter establishes
 // a project association. Native presence and owner invitations are independent.
 function indexParticipants(ws,entry,people) {
   const events=entry.participantEvents.filter(e=>e.data?.protocol==="exo.project-team.v1" &&
-    e.data.team?.action && validRoomAddress(e.actor,e.data.participantSessionId));
+    projectActions.includes(e.data.team?.action) && sharedRoomRow(e,ws) && sharedRoomRow(e.data,ws) &&
+    sharedRoomRow(e.data.team,ws) && validRoomAddress(e.actor,e.data.participantSessionId));
   const letters=[];
   for (const d of entry.letters) {
     if (!inProject(ws,d) || d.fromHost==="project-room") continue;
@@ -184,10 +190,15 @@ function mergeParticipants(events,people,dir) {
           !d.message.targets?.some(t=>t.id===p.id)) continue;
       const state=outcome(d.message.id,p.id);
       if (state==="failed") continue;
-      const m=people.map.get(p.id) || people.add(p.hostId,p.sid,p.workspaceDir||dir,p.last,p.title);
+      const m=people.map.get(p.id) || people.add(p.hostId,p.sid,"",p.last,p.title);
       if (!m) continue;
+      // A stored invitation carries a routing hint, never an entitlement to
+      // the invitee's old project, including when this is a virtual room.
+      if (p.workspaceDir && !m.workspaceDir) m.workspaceDir=p.workspaceDir;
       if (state==="member") { explicit.add(m.id);pending.delete(m.id);pendingAt.delete(m.id); }
-      else if (!explicit.has(m.id)) { pending.set(m.id,d.message.id);pendingAt.set(m.id,d.message.at||""); }
+      // A previous invitation can predate a removal. A later unconfirmed
+      // invitation still owns the reservation until this recipient opens it.
+      else { pending.set(m.id,d.message.id);pendingAt.set(m.id,d.message.at||""); }
     }
   }
   for (const d of events) {
@@ -232,31 +243,44 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     return resolveHumanProjectName(w?.workspaceDir || "", { exoHome, fallback: "默认工作区" });
   };
   const projects=()=>visibleWorkspaces().map(w=>({workspaceDir:w.workspaceDir,title:projectTitle(w),active:w.isActive}));
-  // Only an explicit acknowledgement or a reply by the named recipient can
-  // clear that recipient's corresponding AG letter. Existing receipts win.
-  function linkedLetter(ws,records,id,p) {
-    if (p?.hostId!=="antigravity") return;
-    const original=records.find(r=>r.message?.id===id);
-    if (!original?.request || !original.message.targets?.some(t=>t.id===p.id)) return;
-    const link=records.find(r=>r.messageId===id&&r.participantId===p.id&&r.deliveryProof);
+  // A virtual room has no native directory of its own. Verify the persisted
+  // link even when the recipient's current directory is missing or has changed.
+  function verifiedLetter(ws,original,link) {
+    const id=original?.message?.id, pid=link?.participantId;
+    if (!id || !pid || !original.request || link.messageId!==id || !link.deliveryProof ||
+        !original.message.targets?.some(t=>t.id===pid)) return;
     const deliveryId=link?.receipt?.deliveryId;
     if (!deliveryId) return;
     const relay=getRelay();
     const d=relay.getFullDelivery?.({deliveryId})?.delivery;
-    const key="room-"+hash([original.request,p.id]);
-    if (!d || d.deliveryId!==deliveryId || d.fromHost!=="project-room" || d.idempotencyKey!==key ||
-        d.targetHostId!==p.hostId || d.targetSessionId!==p.sid || (!isVirtualWs(ws) && !d.workspaceDir) ||
+    const key="room-"+hash([original.request,pid]);
+    if (!d || d.mobileTurn || d.deliveryId!==deliveryId || d.fromHost!=="project-room" || d.idempotencyKey!==key ||
+        d.targetHostId!=="antigravity" || !validRoomAddress(d.targetHostId,d.targetSessionId) ||
+        keyOf(d.targetHostId,d.targetSessionId)!==pid || (!isVirtualWs(ws) && !d.workspaceDir) ||
         (!isVirtualWs(ws) && !sameWorkspace(d.workspaceDir, ws)) ||
-        (d.deliveredToSessionId && d.deliveredToSessionId!==p.sid) || (d.ackedSessionId && d.ackedSessionId!==p.sid) ||
+        (d.deliveredToSessionId && d.deliveredToSessionId!==d.targetSessionId) ||
+        (d.ackedSessionId && d.ackedSessionId!==d.targetSessionId) ||
         typeof d.message!=="string" || digest(d.message)!==d.messageSha256 ||
-        proof(ws,d.workspaceDir || "",id,p.id,key,d.messageSha256)!==link.deliveryProof) return;
+        proof(ws,d.workspaceDir || "",id,pid,key,d.messageSha256)!==link.deliveryProof) return;
     return d;
   }
-  function confirmLetter(ws,records,id,p,summary) {
+  function linkedLetter(ws,records,id,p) {
+    if (p?.hostId!=="antigravity") return;
+    const original=records.find(r=>r.message?.id===id);
+    const link=records.find(r=>r.messageId===id&&r.participantId===p.id&&r.deliveryProof);
+    const d=verifiedLetter(ws,original,link);
+    return d && d.targetSessionId===p.sid ? d : undefined;
+  }
+  function confirmLetter(ws,records,id,p,summary,explicit=false) {
     const d=linkedLetter(ws,records,id,p);
-    if (!d || d.ackedAt || (d.ackStatus && d.ackStatus!=="unacked")) return;
+    if (!d) return;
+    const automatic=d.autoRead || ["打开群聊自动已读","原会话已自动读过本条群消息","已送入对话上下文自动已读"].includes(d.ackEvidence);
+    if (d.ackedAt || (d.ackStatus && d.ackStatus!=="unacked")) {
+      if (!explicit || !automatic || d.ackStatus!=="acknowledged") return;
+    }
     getRelay().ackDelivery({deliveryId:d.deliveryId,actor:p.hostId,sessionId:p.sid,workspaceDir:d.workspaceDir,
-      messageSha256:d.messageSha256,requireSessionId:true,summary});
+      messageSha256:d.messageSha256,requireSessionId:true,summary,
+      ...(!explicit && ["打开群聊自动已读","原会话已自动读过本条群消息"].includes(summary) ? {autoRead:true} : {})});
   }
   // Expired membership gives no general reading rights. Verify both the
   // original addressee and the actual transport record before a late receipt.
@@ -369,6 +393,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     return { rows: rows.map(r=>({...r,...roomProjection(r.events,r.workspaceDir)})), reg };
   }
   const sharedRows=duringRead(async()=>capture(await mounts()));
+  const agentMounts=duringRead(mounts);
   function index(captured,hosts) {
     const { rows, reg } = Array.isArray(captured) ? { rows: captured, reg: registryStore.read() } : captured;
     // A request owns its membership and mutable receipt view. Only the
@@ -404,6 +429,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         }
       }
     }
+    // A custom group's address book is not project membership. Restore the
+    // routing hint without adding its old directory to any project's roster.
     for (const cg of reg.customGroups) {
       if (!cg || cg.dissolved || !Array.isArray(cg.members)) continue;
       for (const m of cg.members) {
@@ -413,7 +440,6 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           if (m.workspaceDir) {
             if (!existing.workspaceDir) existing.workspaceDir = m.workspaceDir;
             if (!existing.nativeDir) existing.nativeDir = m.workspaceDir;
-            existing.dirs?.add?.(m.workspaceDir);
             if (!existing.projectName) existing.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
           }
           if (existing.hostId === "antigravity" || existing.hostId === "dsh") existing.canSend = true;
@@ -425,7 +451,6 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           if (m.workspaceDir) {
             p.workspaceDir = m.workspaceDir;
             p.nativeDir = m.workspaceDir;
-            p.dirs?.add?.(m.workspaceDir);
             p.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
           }
           if (p.hostId === "antigravity" || p.hostId === "dsh") p.canSend = true;
@@ -450,7 +475,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           if (m.status==="active") g.customActive.add(m.id);
           else if (m.status==="kicked" || m.status==="left") {
             g.kicked.add(m.id);
-            g.kickedAt.set(m.id, m.updatedAt || "");
+            g.kickedAt.set(m.id,{at:m.updatedAt || "",afterInvite:m.removedAfterInvite});
           }
           if (m.muted===true) g.muted.add(m.id);
         }
@@ -458,7 +483,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         const ov=registryStore.getOverride(reg, ws);
         for (const [pid, meta] of Object.entries(ov.kicked || {})) {
           g.kicked.add(pid);
-          g.kickedAt.set(pid, meta?.at || "");
+          g.kickedAt.set(pid,{at:meta?.at || "",afterInvite:meta?.removedAfterInvite});
         }
         for (const [pid, flag] of Object.entries(ov.muted || {})) {
           if (flag===true) g.muted.add(pid);
@@ -467,8 +492,10 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       for (const [pid] of [...g.pending.entries()]) {
         if (!g.kicked.has(pid)) continue;
         const pAt = g.pendingAt?.get(pid) || "";
-        const kAt = g.kickedAt.get(pid) || "";
-        if (!pAt || (kAt && pAt <= kAt)) g.pending.delete(pid);
+        const removal=g.kickedAt.get(pid);
+        // New entries use log order even if removal and reinvitation share a millisecond.
+        if (typeof removal.afterInvite==="string" ? removal.afterInvite===g.pending.get(pid)
+          : !pAt || (removal.at && pAt<=removal.at)) g.pending.delete(pid);
       }
     }
     if (hosts.noCodex) for (const p of people.map.values()) {
@@ -499,11 +526,26 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         }
       }
     }
+    const missing=g.records.filter(r=>r.deliveryProof && r.receipt?.deliveryId && !seen.has(r.receipt.deliveryId));
+    if (missing.length) {
+      const originals=new Map(g.records.filter(r=>r.message).map(r=>[r.message.id,r]));
+      for (const link of missing) {
+        const d=verifiedLetter(g.workspaceDir,originals.get(link.messageId),link);
+        if (!d || seen.has(d.deliveryId)) continue;
+        seen.add(d.deliveryId);
+        found.push(d);
+      }
+    }
     return found;
   }
 
-  function markJoinedInRegistry(targetWs, p) {
+  function markJoinedInRegistry(g, p) {
     if (!p?.id) return;
+    const targetWs=g.workspaceDir;
+    // A slow transport may finish after the invitee opened the original and
+    // the owner removed them. Only undo the removal this invitation observed.
+    const removal=g.kickedAt.get(p.id);
+    const canRestore=(at,afterInvite)=>removal && removal.at===(at || "") && removal.afterInvite===afterInvite;
     const reg=registryStore.read();
     const ts=now();
     let changed=false;
@@ -514,7 +556,9 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         const existing=cg.members.find(m=>m.id===p.id);
         if (existing) {
           if (existing.status!=="active") {
+            if (!canRestore(existing.updatedAt,existing.removedAfterInvite)) return;
             existing.status="active";
+            delete existing.removedAfterInvite;
             existing.updatedAt=ts;
             changed=true;
           }
@@ -533,6 +577,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       const key=scopeKey(targetWs);
       const ov=reg.scopeOverrides[key] || (key!==targetWs ? reg.scopeOverrides[targetWs] : null);
       if (ov?.kicked && Object.hasOwn(ov.kicked, p.id)) {
+        const revoked=ov.kicked[p.id];
+        if (!canRestore(revoked?.at,revoked?.removedAfterInvite)) return;
         delete ov.kicked[p.id];
         changed=true;
       }
@@ -573,7 +619,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       && paired?.trustedReadOnlyObserver === true
       && !paired.deviceId
       && (action === "history" || action === "context")
-      && ["antigravity", "mcp-http"].includes(actor)
+      && canObserveProject(actor)
       && (sessionId === undefined || sessionId === null || sessionId === ""),
     );
     if (agent && !trustedReadOnlyObserver && (paired.deviceId || !validRoomAddress(actor,sessionId)))
@@ -603,16 +649,18 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     }
     const reading=["projects","history","context"].includes(action);
     const [hosts,entries]=reading
-      ? await Promise.all([agent?agentSessions():serviceSessions(false),sharedRows()])
+      ? await Promise.all([agent?agentSessions():serviceSessions(false),agent?agentMounts():sharedRows()])
       : [await serviceSessions(true,action==="conversation"),await mounts()];
     // For writes, take a fresh snapshot after asynchronous discovery. There
     // is no await between this point and the reservation of a new message.
-    const {people,scopes,reg}=index(reading?entries:capture(entries),hosts);
+    // An owner may have removed this session while its host lookup waited.
+    const {people,scopes,reg}=index(reading&&!agent?entries:capture(entries),hosts);
     const isMuted=(g,pid)=>Boolean(g?.muted?.has(pid));
     const member=(g,p)=>{
       if (!p || g.kicked.has(p.id) || g.pending.has(p.id)) return false;
       if (g.isCustomGroup) return g.customActive.has(p.id) || g.explicit.has(p.id);
-      return g.explicit.has(p.id) || (g.workspaceDir===all ? p.active : p.dirs.has(g.workspaceDir));
+      return g.explicit.has(p.id) || (g.workspaceDir===all ? p.active :
+        p.dirs.has(g.workspaceDir) || [...p.dirs].some(dir=>sameWorkspace(dir,g.workspaceDir)));
     };
     const appendSystem=(timeline,title,text,targetWs)=>{
       const sysMsg={id:"room-"+randomUUID(),at:now(),from:"系统",fromId:"system",kind:"system",title,broadcast:false,text,targets:[]};
@@ -680,7 +728,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       return {ok:true,workspaceDir:cg.id,dissolved:true,message};
     }
     if (action==="projects") {
-      if (agent) return {ok:true,projects:[...scopes.values()].filter(g=>member(g,people.map.get(me)))
+      if (agent) return {ok:true,guide:enterProject,projects:[...scopes.values()].filter(g=>member(g,people.map.get(me)))
         .map(({workspaceDir,title,active,isCustomGroup})=>({workspaceDir,title,active,
           ...(isCustomGroup?{isCustomGroup:true,kind:"custom"}:{})}))};
       const customItems=reg.customGroups
@@ -725,6 +773,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (!target || !member(g,target)) return err("该成员当前不在本群中。",404);
       const freshReg=registryStore.read();
       const ts=now();
+      const removedAfterInvite=g.records.findLast(r=>r.message?.kind==="join" &&
+        r.message.targets.some(t=>t.id===target.id))?.message.id || "";
       if (isCustom) {
         const cg=freshReg.customGroups.find(x=>x && x.id===ws && !x.dissolved);
         if (!cg) return err("该自建群聊不存在或已解散。",404);
@@ -733,19 +783,20 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         if (existing) {
           existing.status="kicked";
           existing.updatedAt=ts;
+          existing.removedAfterInvite=removedAfterInvite;
         } else {
           cg.members.push({
             id:target.id,hostId:target.hostId,sid:target.sid,workspaceDir:target.nativeDir||target.workspaceDir||"",
-            name:target.name,status:"kicked",muted:false,joinedAt:ts,updatedAt:ts,
+            name:target.name,status:"kicked",muted:false,joinedAt:ts,updatedAt:ts,removedAfterInvite,
           });
         }
         cg.updatedAt=ts;
       } else {
         const ov=registryStore.ensureOverride(freshReg, ws);
-        ov.kicked[target.id]={at:ts,...(good(input.reason,200)?{reason:input.reason.trim()}:{})};
+        ov.kicked[target.id]={at:ts,removedAfterInvite,...(good(input.reason,200)?{reason:input.reason.trim()}:{})};
       }
       registryStore.write(freshReg);
-      const message=appendSystem(g.timeline,"成员变动","已将 "+target.name+" 移出群聊",ws);
+      const message=appendSystem(g.timeline,"成员变动","已将 "+roomPerson(target).name+" 移出群聊",ws);
       notifyRoom(ws, "kick");
       return {ok:true,workspaceDir:ws,participantId:target.id,kicked:true,message};
     }
@@ -780,6 +831,15 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       notifyRoom(ws, "mute_member");
       return {ok:true,workspaceDir:ws,participantId:target.id,muted:input.muted};
     }
+    const custom=customRoomScope(input);
+    if (trustedReadOnlyObserver && (isVirtual || bySenderRequest))
+      return err("请在已加入的原会话查看对应群组或本人已发记录。",403);
+    if (custom) {
+      const source=scopes.get(custom.project);
+      if (!agent || trustedReadOnlyObserver || !isCustom || !source || source.isVirtual ||
+          !member(source,people.map.get(me)) || !member(g,people.map.get(me)))
+        return err("本次点名入口需要原会话同时属于所选项目和自建群。请核对本人群列表。",403);
+    }
     if (isVirtual) {
       // Global and custom-group messages may be delivered via the recipient's own workspace.
       // Only their linked receipts are visible, never that project's feed.
@@ -788,35 +848,35 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const invite=me ? g.pending.get(me) : undefined;
     // A fast or late recipient can inspect and sign its own invitation. It
     // does not receive later broadcasts until delivery has been confirmed.
-    const followUp=invite && (reading || (action==="ack" && input.messageId===invite) ||
-      (action==="send" && input.replyTo===invite));
-    // Allow same-project sessions to auto-join when speaking in their project room,
-    // while keeping explicitly kicked members strictly blocked.
-    if (!isVirtual && agent && !trustedReadOnlyObserver && action==="send" && !g.kicked.has(me) && !g.pending.has(me)) {
-      const existing=people.map.get(me);
-      if (!member(g,existing) && (!existing?.nativeDir || sameWorkspace(existing.nativeDir,ws))) {
-        const joined=existing || people.add(actor,sessionId,ws,now());
-        if (joined) {
-          joined.dirs.add(ws);
-          g.explicit.add(joined.id);
-        }
-      }
-    }
+    const followUp=invite && ((action==="history" && !bySenderRequest && input.cursor===undefined &&
+      (input.messageId===undefined || input.messageId===invite)) || (action==="ack" && input.messageId===invite) ||
+      (action==="send" && !linked && input.replyTo===invite));
     const outsider=agent&&!trustedReadOnlyObserver&&!followUp&&!member(g,people.map.get(me));
     // Recipients may age out while an insert is in flight. The original
     // target list grants access to that item alone, never to a newer feed.
-    const detached=outsider && global && (action==="ack"||action==="history") &&
+    const detached=outsider && global && !g.kicked.has(me) && !invite && (action==="ack"||action==="history") &&
       idOk(input.messageId) && receivedOriginal(g.records,input.messageId,{id:me,hostId:actor,sid:sessionId});
-    if (outsider && !detached) return err("当前原会话未加入该群。",403);
-    const full=makeFeed({workspaceDir:ws,events:isVirtual?[]:g.events,letters:g.letters,people,roomEvents:g.records});
+    if (outsider && !detached) return err("当前原会话未加入该群。"+(invite ?
+      "请先用 history 只打开给本人的邀请原件。" : isVirtual || g.kicked.has(me) ?
+      "请由机主邀请本会话加入。" : enterProject),403);
+    // Preserve the resident host's read-only project view, without granting
+    // access to room transcripts, letters, contacts or participant receipts.
+    const full=makeFeed({workspaceDir:ws,events:isVirtual?[]:g.events,
+      letters:trustedReadOnlyObserver?[]:g.letters,people,roomEvents:trustedReadOnlyObserver?[]:g.records});
     for (const m of full) {
       const version=submittedVersion(m);
       if (version) m.refVersionId=version;
       if (m.threadId && (m.threadPlacement==="thread" || m.threadPlacement==="main")) m.visibility=m.threadPlacement;
     }
     const members=[...people.map.values()].filter(p=>member(g,p)).sort(byName);
-    const sharedMembers=members.map(roomPerson);
-    const direct=agent&&!trustedReadOnlyObserver?addressing(input,me,members,!isVirtual&&!followUp&&!detached&&!hosts.directoryWarning):null;
+    const sharedMembers=trustedReadOnlyObserver?[]:members.map(roomPerson);
+    if (custom) input={...input,...custom.bind({readAll:()=>g.events})};
+    const direct=agent&&!trustedReadOnlyObserver?addressing(input,me,members,
+      (!isVirtual || !!custom)&&!followUp&&!detached&&!hosts.directoryWarning):null;
+    // Never downgrade an addressed send to a shared post if an intermediate
+    // adapter dropped its non-serializable participant capability.
+    if (Object.hasOwn(input,"requireAddressed") && (action!=="send" || input.requireAddressed!==true || !direct?.selections?.length))
+      return err("未核对到本人点名权限，未发送。请回到原会话重新查看群成员。",403);
     const ownerView=p=>{
       const lastMsg = [...full].reverse().find(m => m.fromId === p.id && m.kind !== "system");
       const waitingOwner = Boolean(lastMsg?.needsHuman && !full.some(m => m.replyTo === lastMsg.id && m.fromId === "owner"));
@@ -856,6 +916,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       };
     };
     const participants=owner?members.map(ownerView):direct?sharedMembers.map(p=>{
+      if (p.id===me) return {...p,self:true};
       const address=direct.address(p.id), last=address?direct.prior(p.id):null;
       return address?{...p,address,
         ...(people.map.get(p.id)?.busy?{busy:true}:{}),
@@ -874,7 +935,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         if (t.readConfirmed===undefined) t.readConfirmed=["已回复","已签收","已读","处理中","已完成"].includes(t.status);
       }
     }
-    // Like human IM apps (WeChat/Feishu/Telegram), opening a room or replying automatically marks unread items read.
+    // Only originals actually returned by history are opened here. The context
+    // digest is clipped, and posting a message does not open the backlog.
     const autoMarkRead = (targetMessages) => {
       if (!agent || trustedReadOnlyObserver || !me || !Array.isArray(targetMessages)) return;
       const selfPerson = people.map.get(me) || { hostId: actor, sid: sessionId, id: me };
@@ -897,10 +959,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
               receipt: { status: "已读", readConfirmed: true, at: ts, autoRead: true },
             },
           });
-          if (m.kind === "join") markJoinedInRegistry(ws, selfPerson);
+          if (m.kind === "join" && m.id===invite) markJoinedInRegistry(g, selfPerson);
           confirmLetter(ws, g.records, m.id, selfPerson, "打开群聊自动已读");
           t.status = "已读";
           t.readConfirmed = true;
+          t.autoRead = true;
           t.at = ts;
           markedAny = true;
         } catch { /* keep read path fail-open */ }
@@ -908,16 +971,23 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (markedAny) notifyRoom(ws, "auto_read");
     };
     if (action==="context") {
-      autoMarkRead(messages);
       return {ok:true,workspaceDir:ws,context:context()};
     }
     if (action==="history") {
+      if (followUp) {
+        const m=messages.find(row=>row.id===invite && row.kind==="join" && row.targets.some(t=>t.id===me));
+        if (!m) return err("未查到本人的邀请原件，请核对邀请。",403);
+        autoMarkRead([m]);
+        return {ok:true,workspaceDir:ws,invitationOnly:true,participants:[],candidates:[],
+          messages:[{...m,targets:m.targets.filter(t=>t.id===me)}],
+          guide:"这里只展示给本人的邀请。入群后用 context 读接班资料，再用 history 查看原件。"};
+      }
       if (bySenderRequest) {
         const request=hash([me,paired.deviceId||"",ws,input.sentRequestId]);
         const originals=g.records.filter(r=>r.request===request && r.message?.fromId===me && r.message.kind==="group");
         const m=originals.length===1 ? messages.find(row=>row.id===originals[0].message.id && row.fromId===me) : null;
         if (!m) return err("还未核对到这条已发记录，请稍后查看。",404);
-        return {ok:true,workspaceDir:ws,title:g.title,participants:[],candidates:[],messages:[m]};
+        return {ok:true,workspaceDir:ws,title:g.title,sentRequestId:input.sentRequestId,participants:[],candidates:[],messages:[m]};
       }
       if (input.messageId !== undefined) {
         if (input.cursor !== undefined || !idOk(input.messageId))
@@ -968,12 +1038,14 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       summary:data.message?.text || data.receipt?.status || "群聊更新",data:{protocol,...data}});
     if (action==="ack") {
       const m=messages.find(x=>x.id===input.messageId), t=m?.targets.find(t=>t.id===me);
+      if (agent && m?.kind==="group" && !m.targets.length)
+        return err("这是普通群讨论，无需签收。需要回应时请用 reply 或 room_send 带 replyTo 回复原消息。",403);
       if (!agent || !t || !good(input.summary,600)) return err("请由被点名的原会话阅读并签收。",403);
       if (!t.readConfirmed || t.status==="已读") append({request,fingerprint,messageId:m.id,participantId:me,
         ...(detached?{detachedReceipt:true}:{}),
         receipt:{status:"已签收",readConfirmed:true,at:now(),ackSummary:input.summary}});
-      if (m.kind==="join") markJoinedInRegistry(ws, people.map.get(me) || {id:me,hostId:actor,sid:sessionId});
-      confirmLetter(ws,g.records,m.id,people.map.get(me)||{hostId:actor,sid:sessionId,id:me},input.summary);
+      if (m.kind==="join" && m.id===invite) markJoinedInRegistry(g, people.map.get(me) || {id:me,hostId:actor,sid:sessionId});
+      confirmLetter(ws,g.records,m.id,people.map.get(me)||{hostId:actor,sid:sessionId,id:me},input.summary,true);
       notifyRoom(ws, "ack");
       return {ok:true,acknowledged:true,messageId:m.id};
     }
@@ -984,8 +1056,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (agent && (joining || broadcast || (ids.length && !direct?.selections) || input.targets!==undefined))
       return err("智能体不可代机主发起点名或拉人。",403);
     if (direct?.selections) {
-      if (action!=="send" || isVirtual || input.participantId!==undefined)
-        return err("只能在本项目直接点名。",403);
+      if (action!=="send" || (isVirtual && !custom) || input.participantId!==undefined)
+        return err("只能在所在项目群或已加入的自建群直接点名。",403);
       try { direct.verify(); } catch(e) {return err(e.message || "请重新核对本项目和成员。");}
     }
     if (input.replyTo && !messages.some(m=>m.id===input.replyTo)) return err("请回复本群已有消息。");
@@ -1008,7 +1080,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (joining && g.pending.has(to[0].id)) return err("该邀请待核实，请先查看原件，不要重复投递。");
     if (joining && (!to[0].canSend||member(g,to[0]))) return err("该成员已经加入或暂无法联系。");
     if (!allowed(isVirtual?"":ws)) return err("自动执行已暂停或策略暂不允许发送。",403);
-    if (joining && !allowed(isVirtual?to[0].workspaceDir||"":ws,to[0].hostId)) return err("当前策略不允许邀请该宿主。",403);
+    if (joining && !allowed(isVirtual?to[0].nativeDir||to[0].workspaceDir||"":ws,to[0].hostId)) return err("当前策略不允许邀请该宿主。",403);
     const skippedMutedIds=broadcast ? members.filter(p=>isMuted(g,p.id)).map(p=>p.id) : [];
     const deliverTo=broadcast ? to.filter(p=>!isMuted(g,p.id)) : to;
     const needsHuman = input.needsHuman === true;
@@ -1038,15 +1110,14 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           });
         } catch {}
       }
-      if (agent) {
-        autoMarkRead(messages);
-        if (input.replyTo) {
-          const repliedMsg=messages.find(x=>x.id===input.replyTo);
-          if (repliedMsg?.kind==="join") markJoinedInRegistry(ws, people.map.get(me) || {id:me,hostId:actor,sid:sessionId});
-          confirmLetter(ws,g.records,input.replyTo,people.map.get(me),"原会话已在群内回复 "+id);
-        }
+      if (agent && input.replyTo) {
+        if (input.replyTo===invite) markJoinedInRegistry(g,people.map.get(me));
+        confirmLetter(ws,g.records,input.replyTo,people.map.get(me),"原会话已在群内回复 "+id);
       }
-      const pending=[...deliverTo];
+      // Virtual rooms have no project to deliver under. A participant's
+      // earliest project contribution is not necessarily their native cwd.
+      const pending=deliverTo.map(p=>isVirtual && p.hostId==="antigravity" && p.nativeDir
+        ? {...p,workspaceDir:p.nativeDir} : p);
       const worker=async()=>{
         while(pending.length) {
           const p=pending.shift();
@@ -1063,7 +1134,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
             ...(global && !joining && delivery.deliveryId ? {recipientProof:recipientProof(request,message,p.id,delivery.deliveryId)}:{}),
             ...(deliveryProof?{deliveryProof}:{}),...(reply?{message:reply}:{})});
           if (joining && (delivery.readConfirmed || (delivery.deliveryId && !delivery.error && delivery.status!=="未确认"))) {
-            markJoinedInRegistry(ws, p);
+            markJoinedInRegistry(g, p);
           }
           // A fast recipient can read the room before the transport returns.
           if (deliveryProof) {
@@ -1071,7 +1142,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
             const earlier=records.find(x=>(x.messageId===id&&x.participantId===p.id&&x.receipt?.readConfirmed) ||
               (x.message?.replyTo===id&&x.message?.fromId===p.id));
             if (earlier) {
-              if (joining) markJoinedInRegistry(ws, p);
+              if (joining) markJoinedInRegistry(g, p);
               const earlierSummary = earlier.receipt?.ackSummary
                 || (earlier.message?.id ? "原会话已在群内回复 " + earlier.message.id : "原会话已自动读过本条群消息");
               confirmLetter(ws,records,id,p,earlierSummary);

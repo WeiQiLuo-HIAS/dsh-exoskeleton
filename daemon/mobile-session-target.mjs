@@ -10,6 +10,12 @@ const normalize = dir => {
   return process.platform === "win32" ? value.toLowerCase() : value;
 };
 
+// An existing Antigravity conversation can legitimately have no project.
+export function standaloneAg(hostId, sessionId, workspaceDir) {
+  return hostId === "antigravity" && UUID_RE.test(sessionId) &&
+    (workspaceDir == null || workspaceDir === "");
+}
+
 export function sameProject(a, b) {
   return Boolean(text(a) && text(b) && normalize(a) === normalize(b));
 }

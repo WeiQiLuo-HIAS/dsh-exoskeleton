@@ -221,7 +221,11 @@ export async function startReceiver({ home = process.env.EXOSKELETON_HOME || joi
           deliveryId: q.deliveryId,
           targetSessionId: q.targetSessionId,
           directAsUser: true,
-          message: q.message,
+          // Older senders may have truncated the user instruction in the IPC frame.
+          message: !q.noticeOnly && q.messageLength>q.message.length
+            ? "ShellMind 手机长信 "+q.deliveryId+" 只收到片段。请先用 exo_bus("+
+              JSON.stringify({op:"read_delivery",deliveryId:q.deliveryId})+") 查阅原文，再按完整原件处理。"
+            : q.message,
           ...(typeof q.model === "string" && safeModelRe.test(q.model.trim()) ? { model: q.model.trim() } : {}),
           ...(!wsRaw ? { standalone: true } : {}),
         });

@@ -143,9 +143,10 @@ group("选择须明示 insert、一至四位不同的当前同伴，不能借用
     await assert.rejects(f.channel(f.me,"room_send",{requestId:sid(),text:"不可发",notify:invalid}));
   }
   await assert.rejects(f.send(select,{},f.ds));
-  // Extra unknown fields (broadcast/targets) passed to participant channel are stripped before forwarding
-  const stripped=await f.send(select,{broadcast:true,targets:[f.ds.id]});
-  assert.equal(stripped.recipientCount,1);
+  // Never accept a different or ignored recipient alongside an address.
+  await assert.rejects(f.send(select,{broadcast:true,targets:[f.ds.id]}));
+  assert.equal(f.sent.length,0);
+  assert.equal((await f.send(select)).recipientCount,1);
   assert.equal(f.sent.length,1);
   const ok=await f.send(notify(dest,dsh,additional[0],additional[1]),{requestId:sid()});
   assert.equal(ok.recipientCount,4);assert.equal(f.sent.length,5);
@@ -236,5 +237,74 @@ group("同号并发只有一份原件，不因无关成员加入作废已选对�
   } finally {finish();}
   assert.ok((await original).message.targets[0].deliveryId);
   assert.equal((await f.run("history")).messages.length,1);
+  assert.equal(f.sent.length,1);
+});
+
+group("普通文本不点名，不能签收共享讨论，按原请求号只查本人的群原件",async f=>{
+  const plain=await f.send(null,{text:"@Codex 请看看",requestId:"shared"});
+  assert.equal(plain.deliveryMode,"shared");
+  assert.match(plain.deliveryNote,/名字不会点名/);
+  assert.equal(f.sent.length,0);
+  await assert.rejects(f.channel(f.co,"room_ack",{messageId:plain.message.id,requestId:"seen",summary:"已看"}),/普通群讨论.*reply/);
+  const read=(who,args={})=>f.channel(who,"room_history",{sentRequestId:"shared",...args});
+  const result=await read(f.me);
+  assert.equal(result.sentRequestId,"shared");
+  assert.deepEqual(result.messages.map(m=>[m.id,m.self]),[[plain.message.id,true]]);
+  assert.deepEqual(result.participants,[]);
+  await assert.rejects(read(f.co));
+  await assert.rejects(f.channel(f.me,"room_history",{requestId:"shared"}),/sentRequestId/);
+  await assert.rejects(read(f.me,{messageId:plain.message.id}));
+  await assert.rejects(read(f.me,{cursor:"wrong"}));
+  const address=peer(await f.read(),f.co).address;
+  for (const key of ["actor","sessionId","actorSessionId","participantSessionId","targetSessionId","workspaceDir"]) {
+    await assert.rejects(f.send(notify(address),{[key]:f.co.sessionId}));
+    await assert.rejects(f.send(notify({...address,[key]:f.co.sessionId})));
+  }
+  const api={actor:f.me.actor,sessionId:f.me.sessionId,ws:f.a,team:{latest:false},assertCurrent:()=>{}};
+  await assert.rejects(participantChannel(api,"room_send",{requestId:"lost",text:"不可退为共享讨论",notify:notify(address)},
+    {room:input=>f.room.run(JSON.parse(JSON.stringify(input)))}),/未发送/);
+  assert.deepEqual((await f.read()).messages.map(m=>m.id),[plain.message.id]);
+  assert.equal(f.sent.length,0);
+});
+
+group("自建群地址绑定项目、群、本人和方向，移出或借用另一群时不得提醒",async f=>{
+  const create=async()=>(await f.run("create_group",{title:"合成自建群",memberIds:[f.me.id,f.co.id]})).workspaceDir;
+  const groupId=await create(), second=await create();
+  const history=(who=f.me,extra={},ws=f.a)=>f.channel(who,"room_history",{groupId,...extra},ws);
+  const read=await history();
+  assert.ok(read.isCustomGroup);
+  assert.equal(read.contact.choices,1);
+  const dest=peer(read,f.co);
+  assert.ok(dest.address);
+  assert.ok(peer(read,f.me).self);
+  assert.doesNotMatch(JSON.stringify(read),/私人标题/);
+  const n=notify(dest);
+  await assert.rejects(history(f.ds));
+  await assert.rejects(history(f.me,{global:true}));
+  await assert.rejects(history(f.me,{},f.b));
+  await assert.rejects(f.send(n,{}));
+  await assert.rejects(f.send(n,{groupId:second}));
+  await assert.rejects(f.send(n,{groupId},f.co));
+  await assert.rejects(f.send(notify(peer(await f.read(),f.co)),{groupId}));
+  f.record(f.me,f.b);
+  await assert.rejects(f.send(n,{groupId},f.me,f.b));
+  f.confirmed.delete(actorKey(f.me.actor,f.me.sessionId));
+  await assert.rejects(f.send(n,{groupId}),/对齐/);
+  f.confirmed.add(actorKey(f.me.actor,f.me.sessionId));
+  assert.equal(f.sent.length,0);
+  const sent=await f.send(n,{groupId});
+  assert.equal(sent.deliveryMode,"addressed");
+  assert.equal(f.sent[0].sessionId,f.co.sessionId);
+  assert.ok(f.sent[0].text.includes(groupId));
+  assert.doesNotMatch(f.sent[0].text,/私人标题|本人确认项目/);
+  f.restart();
+  assert.ok((await f.send(n,{groupId})).replay);
+  const exact=await history(f.me,{sentRequestId:"one"});
+  assert.deepEqual(exact.messages.map(m=>m.id),[sent.message.id]);
+  await assert.rejects(history(f.co,{sentRequestId:"one"}));
+  await assert.rejects(history(f.me,{groupId:second,sentRequestId:"one"}));
+  assert.ok((await f.run("kick",{workspaceDir:groupId,participantId:f.co.id})).ok);
+  await assert.rejects(f.send(n,{groupId,requestId:"later"}));
+  await assert.rejects(history(f.co));
   assert.equal(f.sent.length,1);
 });

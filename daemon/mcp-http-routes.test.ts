@@ -399,7 +399,7 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
     expect(pairOut.usbUrl).toBe(`http://127.0.0.1:${daemon.port}`);
   }, 20_000);
 
-  it("wires exo_exec(undo), exo_bus(assets & compact sessions), 1-field save_preference visibility, and project-team trusted root session resolution", async () => {
+  it("wires exo_exec(undo), exo_bus(assets & compact sessions), 1-field save_preference visibility, and project-team host observers without guessing session identity", async () => {
     const root = makeTempDir("exo-p04-p15-");
     const exoHome = join(root, "exo-home");
     const wsDir = join(root, "ws-ergo");
@@ -515,7 +515,7 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
     expect(devBody.ok).toBe(true);
     expect(Array.isArray(devBody.data?.report?.devices)).toBe(true);
 
-    // Register 1 active Antigravity root session via telemetry -> room_history succeeds without explicit sessionId
+    // Telemetry is not a caller identity, even if exactly one host thread is active.
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -539,6 +539,7 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
     });
     const statusJson = (await statusRes.json()) as any;
     expect(statusJson.ok).toBe(true);
+    expect(statusJson.data.alignmentScope).toBe("host");
     const dirRef = statusJson.data.directionRef;
 
     const alignAuto = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
@@ -549,13 +550,13 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
         action: "align",
         workspaceDir: wsDir,
         actor: "antigravity",
-        args: { directionRef: dirRef, requestId: "req-auto-sid-1", note: "唯一活跃会话自动归属" },
+        args: { directionRef: dirRef, requestId: "req-auto-sid-1", note: "宿主级对齐不自动归入遥测会话" },
       }),
     });
     expect(alignAuto.status).toBe(200);
     expect((await alignAuto.json() as any).ok).toBe(true);
 
-    // Register a 2nd competing active Antigravity root session on the same workspace -> MUST reject 409 with candidateSessionIds!
+    // A second active root also has no effect on a host-level observer.
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -577,12 +578,22 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
         args: {},
       }),
     });
-    expect(ambiguousRoom.status).toBe(409);
+    expect(ambiguousRoom.status).toBe(200);
     const ambBody = (await ambiguousRoom.json()) as any;
-    expect(ambBody.ok).toBe(false);
-    expect(ambBody.reason).toBe("ambiguous_active_session");
-    expect(ambBody.candidateSessionIds).toEqual(
-      expect.arrayContaining(["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]),
-    );
+    expect(ambBody.ok).toBe(true);
+    expect(ambBody.candidateSessionIds).toBeUndefined();
+    expect(ambBody.data.room.messages).toEqual([expect.objectContaining({
+      kind:"align", self:false, targets:[], text:"宿主级对齐不自动归入遥测会话"
+    })]);
+    expect(JSON.stringify(ambBody)).not.toContain("22222222-2222-4222-8222-222222222222");
+    expect(ambBody.data.room.participants?.some((p:any) => p.self || p.address)).toBeFalsy();
+    const unsigned = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+      method:"POST", headers:{"content-type":"application/json"},
+      body:JSON.stringify({organId:"project-team", action:"room_send",workspaceDir:wsDir,
+        actor:"antigravity", args:{requestId:"without-origin",text:"must not deliver"}})
+    });
+    const unsignedBody = await unsigned.json() as any;
+    expect(unsignedBody.ok).toBe(false);
+    expect(unsignedBody.candidateSessionIds).toBeUndefined();
   }, 25_000);
 });

@@ -1,6 +1,6 @@
 /** Shared private-turn boundary. Queries never call a host or enumerate sessions. */
 import { createHash } from "node:crypto";
-import { mobileReceipt, resolveMobileTarget, sameProject } from "./mobile-session-target.mjs";
+import { mobileReceipt, resolveMobileTarget, sameProject, standaloneAg } from "./mobile-session-target.mjs";
 import { mobileDshEvidence } from "./mobile-turns.mjs";
 
 const turnHosts = new Set(["antigravity", "dsh"]);
@@ -59,7 +59,9 @@ function publicTurn(r,target,requestId,deliveryId,legacyHint) {
       (r.targetHostId && r.targetHostId!==hostId) || (r.targetSessionId && r.targetSessionId!==sessionId) ||
       (r.conversationId && r.conversationId!==sessionId) || r.requestId!==requestId ||
       !id(r.deliveryId) || (deliveryId && r.deliveryId!==deliveryId) || !value(r.deliveryStatus) ||
-      r.deliveryStatus.startsWith("created_") || !sameProject(workspaceDir,r.workspaceDir || r.delivery?.workspaceDir) ||
+      r.deliveryStatus.startsWith("created_") || !(sameProject(workspaceDir,r.workspaceDir || r.delivery?.workspaceDir) ||
+      (standaloneAg(hostId,sessionId,workspaceDir) && standaloneAg(hostId,sessionId,r.workspaceDir) &&
+       standaloneAg(hostId,sessionId,r.delivery?.workspaceDir))) ||
       (r.delivery?.workspaceDir && !sameProject(workspaceDir,r.delivery.workspaceDir)) || !states.has(r.state)) return invalid();
   const completed = r.ok===true && r.state==="replied" && r.completed===true && !!value(r.reply);
   if (r.state==="replied" && !completed) return invalid();
@@ -72,7 +74,7 @@ function publicTurn(r,target,requestId,deliveryId,legacyHint) {
   return {
     ...identity, ...detail, ok:r.ok===true, state:r.state, queued, completed, partial:false,
     readConfirmed:r.readConfirmed===true,
-    ...(r.readConfirmed && value(r.ackedAt) ? {ackedAt:r.ackedAt} : {}),
+    ...(r.readConfirmed && value(r.ackedAt) ? {ackedAt:r.ackedAt,autoRead:r.autoRead===true} : {}),
     ...(completed && id(r.replyDeliveryId) ? {replyDeliveryId:r.replyDeliveryId} : {}),
     ...(typeof r.idempotent==="boolean" ? {idempotent:r.idempotent} : {}),
     ...(completed ? {reply:r.reply} : legacyHint && queued && hint ? {reply:hint} : {}),
@@ -89,7 +91,7 @@ export async function readMobileTurn(relay,deviceId,input) {
   if (!target.ok) return target;
   const {hostId,sessionId,workspaceDir}=target;
   const {requestId,deliveryId}=input;
-  if (!sessionId || !workspaceDir || !id(requestId) ||
+  if (!sessionId || (!workspaceDir && !standaloneAg(hostId,sessionId,workspaceDir)) || !id(requestId) ||
       (deliveryId!=null && deliveryId!=="" && !id(deliveryId)) ||
       (input.idempotencyKey!=null && input.idempotencyKey!==requestId) ||
       (input.text!=null && input.text!=="") || input.uploadId!=null ||
@@ -108,7 +110,7 @@ export async function sendMobileTurn(relay,deviceId,target,payload,{legacyHint=f
   if (!deviceId) return fail(403,"pair_required","请使用已配对的手机投递。");
   if (!supportsMobileTurns(relay,target.hostId)) return unavailableTurn();
   const requestId=payload.idempotencyKey;
-  if (!target.sessionId || !target.workspaceDir || !id(requestId))
+  if (!target.sessionId || (!target.workspaceDir && !standaloneAg(target.hostId,target.sessionId,target.workspaceDir)) || !id(requestId))
     return fail(400,"invalid_turn_target","请明确指定项目、原会话和请求编号。");
   try {
     const row=await relay.sendMobile(payload,deviceId);

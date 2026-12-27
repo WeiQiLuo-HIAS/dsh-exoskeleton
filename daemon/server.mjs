@@ -37,6 +37,7 @@ import { mountHandoffPackRoutes } from "./handoff-pack.mjs";
 import { mountHarnessAssetCardRoutes } from "./harness-asset-card.mjs";
 import { describeDshHistory, mountHistoryAvailability } from "./history-availability.mjs";
 import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
+import { mountMobileDelegateRoute } from "./mobile-delegate.mjs";
 import { mountMobileFileShareRoutes } from "./mobile-file-share.mjs";
 import { isLiveHostDiscoveryBlocked, mountMobileHostRoutes } from "./mobile-host-routes.mjs";
 import { createSessionMediaRegistry } from "./mobile-session-media.mjs";
@@ -843,136 +844,10 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(roomSummary.mount(webServer, "anonymous"));
 
-    daemonDisposers.push(
-      webServer.register({
-        kind: "exact",
-        path: "/api/exoskeleton/mobile/delegate-session",
-        auth: "anonymous",
-        async handler(req, res) {
-          const gate = checkCortexAccess(req);
-          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
-          const normalizeDelegateReceipt = (raw, meta = {}) => {
-            const d = (raw && typeof raw.delivery === "object" && raw.delivery) ? raw.delivery : (raw || {});
-            const rawStatus = String(raw?.status || raw?.state || raw?.deliveryStatus || d.deliveryStatus || "").trim().toLowerCase();
-            let status = "queued";
-            if (raw?.completed === true || rawStatus === "replied" || rawStatus === "done" || rawStatus === "completed") status = "replied";
-            else if (rawStatus === "in_progress" || rawStatus === "working") status = "working";
-            else if (rawStatus === "inserted" || rawStatus === "injected_via_hook" || rawStatus === "sent_live" || rawStatus === "created_live" || rawStatus === "acknowledged") status = "sent";
-            else if (rawStatus.includes("reject")) status = "rejected";
-            else if (rawStatus.includes("fail") || rawStatus.includes("error")) status = "failed";
-            else if (rawStatus.includes("cancel")) status = "cancelled";
-            else if (rawStatus.includes("queue")) status = "queued";
-            const readConfirmed = Boolean(
-              raw?.readConfirmed === true
-              || d.ackStatus === "acknowledged"
-              || d.ackStatus === "done"
-              || Boolean(d.pulledAt)
-              || raw?.wakeState === "inserted"
-              || raw?.completed === true
-            );
-            const resolvedRequestId = String(raw?.requestId || d.idempotencyKey || meta.requestId || "").trim();
-            const resolvedDeliveryId = String(raw?.deliveryId || d.deliveryId || meta.deliveryId || "").trim();
-            const replyPreview = String(raw?.replyPreview || raw?.reply || d.reply || raw?.message || "").trim();
-            return {
-              ...raw,
-              ok: raw?.ok === true,
-              ...(resolvedRequestId ? { requestId: resolvedRequestId } : {}),
-              ...(resolvedDeliveryId ? { deliveryId: resolvedDeliveryId } : {}),
-              ...(meta.idempotencyKey ? { idempotencyKey: meta.idempotencyKey } : {}),
-              ...(meta.hostId ? { targetHostId: meta.hostId, hostId: meta.hostId } : {}),
-              ...(meta.sessionId ? { targetSessionId: meta.sessionId, sessionId: meta.sessionId } : {}),
-              ...(meta.workspaceDir ? { workspaceDir: meta.workspaceDir } : {}),
-              ...(meta.refMessageId ? { refMessageId: meta.refMessageId } : {}),
-              ...(meta.refVersionId ? { refVersionId: meta.refVersionId } : {}),
-              status,
-              state: status,
-              readConfirmed,
-              liveState: status === "replied" ? "replied" : (status === "working" ? "working" : (status === "failed" || status === "rejected" ? "offline" : "waiting")),
-              ...(replyPreview ? { replyPreview } : {}),
-            };
-          };
-          const method = (req.method || "GET").toUpperCase();
-          if (method === "GET") {
-            const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
-            const hostId = String(sp.get("targetHostId") || sp.get("hostId") || "").trim().toLowerCase();
-            const sessionId = String(sp.get("targetSessionId") || sp.get("sessionId") || "").trim();
-            const workspaceDir = String(sp.get("workspaceDir") || "").trim();
-            const requestId = String(sp.get("requestId") || sp.get("idempotencyKey") || "").trim();
-            const deliveryId = String(sp.get("deliveryId") || "").trim();
-            const deviceId = String(sp.get("deviceId") || "mobile-delegate").trim();
-            if (hostId === "codex" && codexMobile?.readCodexMobile) {
-              const r = await codexMobile.readCodexMobile({
-                deviceId, sessionId, workspaceDir, allowCrossWorkspace: true, requestId, deliveryId,
-              });
-              sendJson(res, r?.ok ? 200 : (r?.status || 404), normalizeDelegateReceipt(r, { hostId, sessionId, workspaceDir, requestId, deliveryId }));
-              return;
-            }
-            const out = await sessionRelay.getDeliveryStatus({ deliveryId, conversationId: sessionId, hostId });
-            sendJson(res, out?.ok ? 200 : (out?.status || 404), normalizeDelegateReceipt(out, { hostId, sessionId, workspaceDir, requestId, deliveryId }));
-            return;
-          }
-          if (method !== "POST") {
-            res.setHeader?.("allow", "GET, POST");
-            sendJson(res, 405, { ok: false, error: "仅支持 GET 或 POST" });
-            return;
-          }
-          let body;
-          try { body = await readJsonBody(req); } catch { sendJson(res, 400, { ok: false, error: "无法解析跨端委派请求" }); return; }
-          const hostId = String(body?.targetHostId || body?.hostId || "").trim().toLowerCase();
-          const sessionId = String(body?.targetSessionId || body?.sessionId || "").trim();
-          const workspaceDir = String(body?.workspaceDir || "").trim();
-          const requestId = String(body?.requestId || body?.idempotencyKey || "").trim();
-          const idempotencyKey = String(body?.idempotencyKey || body?.requestId || "").trim();
-          const deliveryId = String(body?.deliveryId || "").trim();
-          const refMessageId = String(body?.refMessageId || "").trim();
-          const refVersionId = String(body?.refVersionId || "").trim();
-          const deviceId = String(body?.deviceId || "mobile-delegate").trim();
-          const text = String(body?.instruction || body?.text || body?.message || "").trim();
-          const meta = { hostId, sessionId, workspaceDir, requestId, idempotencyKey, deliveryId, refMessageId, refVersionId };
-          if (String(body?.action || "").toLowerCase() === "receipt") {
-            if (hostId === "codex" && codexMobile?.readCodexMobile) {
-              const r = await codexMobile.readCodexMobile({
-                deviceId, sessionId, workspaceDir, allowCrossWorkspace: true, requestId, deliveryId,
-              });
-              sendJson(res, r?.ok ? 200 : (r?.status || 404), normalizeDelegateReceipt(r, meta));
-              return;
-            }
-            const out = await sessionRelay.getDeliveryStatus({ deliveryId, conversationId: sessionId, hostId });
-            sendJson(res, out?.ok ? 200 : (out?.status || 404), normalizeDelegateReceipt(out, meta));
-            return;
-          }
-          if (!hostId || !sessionId || !text) {
-            sendJson(res, 400, { ok: false, error: "请提供目标宿主、目标会话编号与明确指令。" });
-            return;
-          }
-          if (hostId === "codex" && codexMobile?.sendCodexMobile) {
-            const r = await codexMobile.sendCodexMobile({
-              deviceId,
-              sessionId,
-              workspaceDir,
-              allowCrossWorkspace: true,
-              requestId: requestId || undefined,
-              text,
-              timeoutMs: body?.waitForReply ? 15000 : 0,
-            });
-            sendJson(res, r?.ok ? 200 : (r?.status || 400), normalizeDelegateReceipt(r, meta));
-            return;
-          }
-          const r = await sessionRelay.sendToSession({
-            targetHostId: hostId,
-            targetSessionId: sessionId,
-            workspaceDir: workspaceDir || undefined,
-            fromHost: "shellmind",
-            mode: "existing",
-            wake: "existing",
-            idempotencyKey: requestId || undefined,
-            title: "手机跨端委派",
-            message: text,
-          });
-          sendJson(res, r?.ok ? 200 : (r?.status || 400), normalizeDelegateReceipt(r, meta));
-        },
-      }),
-    );
+    daemonDisposers.push(mountMobileDelegateRoute(webServer, {
+      checkAccess: checkCortexAccess, getRelay: () => sessionRelay,
+      codexMobile, projectRoom: group.run, materialStore,
+    }));
 
     const updates = createMobileUpdate({ exoHome, preferLite: true });
     mobileHost = mountMobileHostRoutes(webServer, {
@@ -1040,42 +915,9 @@ export async function startExoskeletonDaemon(options = {}) {
           });
         }
       },
-      tryLiveDeliver: async (note) => {
-        const shells = snapshotShells().connectedShells || [];
-        const liveTarget = shells.find((s) =>
-          s && s.connected !== false && s.callable === true
-          && Array.isArray(s.provides)
-          && s.provides.some((p) => p?.id === "session.sendMessage" || p?.id === "chat.sendMessage"),
-        );
-        if (!liveTarget) {
-          return {
-            delivered: false,
-            reason: "当前在线宿主未开放向既有会话直发通道，已安全存入目标项目交接邮筒（未改动任何正在编辑的文件）。",
-          };
-        }
-        const borrowed = await dispatchInternalPostJson(`${API_PREFIX}/bus/borrow`, {
-          targetHostId: liveTarget.hostId,
-          capability: "session.sendMessage",
-          fromHost: note.fromHost || "handoff-inbox",
-          task: note.copyableSummary,
-          args: {
-            noteId: note.noteId,
-            workspaceDir: note.targetWorkspaceDir,
-            ...(note.targetSessionId ? { sessionId: note.targetSessionId } : {}),
-            title: note.title,
-            message: note.message,
-            readOnlyHandoff: true,
-          },
-          idempotent: true,
-        });
-        if (borrowed.data?.ok === true) {
-          return { delivered: true, hostId: liveTarget.hostId, reason: `已实时送达 ${liveTarget.hostName || liveTarget.hostId}。` };
-        }
-        return {
-          delivered: false,
-          reason: borrowed.data?.error || borrowed.data?.message || "目标宿主未能实时直发，已安全存入目标项目交接邮筒。",
-        };
-      },
+      // Post through the same target-aware relay as an ordinary letter.
+      // A project-only note stays in the project inbox.
+      tryLiveDeliver: note => sessionRelay?.sendHandoffToSession(note),
       readJsonBody,
       sendJson,
     });
@@ -1117,7 +959,7 @@ export async function startExoskeletonDaemon(options = {}) {
         emitDaemonEvent(ev, payload);
         if (ev === "session.message_sent" || ev === "session.message_injected") {
           surface.recordAutoPulse({
-            actionSummary: `跨软件消息已送达 ${payload?.targetHostId || "目标宿主"}${payload?.targetSessionId ? ` (${payload.targetSessionId.slice(0, 12)})` : ""}`,
+            actionSummary: `跨软件消息${ev === "session.message_injected" ? "已注入" : "已提交至"} ${payload?.targetHostId || "目标宿主"}${payload?.targetSessionId ? ` (${payload.targetSessionId.slice(0, 12)})` : ""}`,
             reason: "跨会话通信",
           });
         }

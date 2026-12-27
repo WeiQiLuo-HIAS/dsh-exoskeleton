@@ -11,7 +11,8 @@
  */
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { computeKeyId, headerValue } from "./e2ee-codec.mjs";
-import { validateStreamSelection, explicitHostReply } from "./host-execution.mjs";
+import { standaloneAg, sameProject } from "./mobile-session-target.mjs";
+import { validateStreamSelection, explicitHostReply, selectionNote } from "./host-execution.mjs";
 import { receiveInstallation } from "./installed-release.mjs";
 import { createUnrefInterval } from "../core/shared-runtime.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
@@ -234,6 +235,8 @@ function rejectHttpUpgrade(socket, statusCode, statusText, body = "") {
 // answers are separate, including for older phones that display a queue hint.
 export function streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}) {
   if ((hostId && hostId !== "auto" && res?.hostId && res.hostId !== hostId) ||
+      (res?.requestId && res.requestId !== requestId) ||
+      (workspaceDir && res?.workspaceDir && !sameProject(workspaceDir,res.workspaceDir)) ||
       (sessionId && [res?.sessionId,res?.conversationId].some(id => id && id !== sessionId)))
     return {type:"session.send_ack",requestId,hostId,sessionId,ok:false,completed:false,
       reason:"target_receipt_mismatch",error:"未核实所选会话的回执，请按原编号核对。"};
@@ -251,7 +254,7 @@ export function streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}) {
     hostId: res?.hostId || hostId, sessionId: res?.sessionId || sessionId,
     ...(res?.receiptSupported===true ? {receiptSupported:true,workspaceDir:res.workspaceDir,
       conversationId:res.conversationId,readConfirmed:res.readConfirmed===true,
-      ...(res.ackedAt ? {ackedAt:res.ackedAt} : {}),...(res.replyDeliveryId ? {replyDeliveryId:res.replyDeliveryId} : {})} : {}),
+      ...(res.ackedAt ? {ackedAt:res.ackedAt,autoRead:res.autoRead===true} : {}),...(res.replyDeliveryId ? {replyDeliveryId:res.replyDeliveryId} : {})} : {}),
     ...(res?.ok && res.attachmentsAccepted === true ? { workspaceDir:res.workspaceDir || workspaceDir } : {}),
     ...(res?.deliveryStatus ? { deliveryStatus: res.deliveryStatus, queued: res.queued === true } : {}),
     ...(res?.deliveryId ? { deliveryId: res.deliveryId } : {}),
@@ -260,6 +263,7 @@ export function streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}) {
     ...(res?.wake ? { wake: res.wake } : {}),
     ...(res?.reason ? { reason: res.reason } : {}),
     ...(res?.execution ? {execution:res.execution} : {}),
+    ...(res?.selectionNote ? {selectionNote:res.selectionNote} : {}),
     ...(res?.note ? {note:res.note} : {}),
     ...(reply ? { reply } : {}),
     ...(res?.error ? { error: res.error } : {}),
@@ -470,7 +474,7 @@ export function createE2eeStreamServer(opts = {}) {
         (msg.conversationId!=null && msg.conversationId!==sessionId) ||
         (msg.idempotencyKey!=null && msg.idempotencyKey!==requestId);
       if ((msg.action!=null && !["","send","receipt"].includes(msg.action)) || msg.receiptScope!=null || conflict ||
-          (read && (!explicitTarget || msg.autoActivateIdle===true || msg.queueOnly===true || msg.mode || !msg.workspaceDir || msg.workspaceDir!==workspaceDir ||
+          (read && (!explicitTarget || msg.autoActivateIdle===true || msg.queueOnly===true || msg.mode || (!msg.workspaceDir && !standaloneAg(hostId, sessionId, workspaceDir) && hostId !== "codex") || (msg.workspaceDir??"")!==workspaceDir ||
           msg.requestId!==requestId || msg.uploadId!=null || (msg.text!=null && msg.text!=="") ||
           msg.attachments?.length || !onSessionSend?.supportsMobileReceipts))) {
         recordAndSend(st,{type:"session.send_ack",requestId,ok:false,reason:"invalid_turn",
@@ -504,7 +508,7 @@ export function createE2eeStreamServer(opts = {}) {
       }
       try {
         const res = await onSessionSend({ deviceId: st.deviceId, paired: conn.bearerVerified && conn.authenticated, requestId, hostId, sessionId, workspaceDir, text, inputMode, attachments, model, provider, mode, autoActivateIdle: msg.autoActivateIdle !== false,
-          queueOnly: msg.queueOnly === true, emitDelta, explicitTarget, action:msg.action, deliveryId:msg.deliveryId });
+          queueOnly: msg.queueOnly === true, emitDelta, explicitTarget, action:msg.action, deliveryId:msg.deliveryId, selectionNote:selectionNote(msg,hostId,sessionId) });
         recordAndSend(st, streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}));
       } catch (err) {
         recordAndSend(st, { type: "session.send_ack", requestId, ok: false, error: err instanceof Error ? err.message : String(err) });

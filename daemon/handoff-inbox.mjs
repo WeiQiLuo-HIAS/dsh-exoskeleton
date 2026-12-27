@@ -1,37 +1,88 @@
 /**
- * Non-invasive cross-session handoff inbox (`daemon/handoff-inbox.mjs`).
- * Delivers discussion notes between workspaces/sessions without touching files in progress,
- * reports honest 4-state delivery receipts (delivered_live | queued_in_inbox | read | acked),
- * and guarantees idempotency so the same handoff is never delivered twice.
- * Pure Node ESM, zero external dependencies.
+ * A handoff is durable before any host call. Reusing its key reads the same
+ * note, even when host confirmation was interrupted. Only recipients sign.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { listedImages, readHandoffImage } from "./handoff-images.mjs";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { atomicWriteJson } from "../core/shared-fs.mjs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { normalizeWorkspaceKey } from "../core/shared-text-ws.mjs";
 
 const MAX_NOTES = 200;
 const MAX_FULL_MESSAGE_CHARS = 100_000;
-const sha256Hex = (s) => createHash("sha256").update(String(s || ""), "utf8").digest("hex");
-const clean = (v, max = 300) => {
-  const s = typeof v === "string" ? v.trim() : "";
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-};
-const normWs = (p) => {
-  const s = typeof p === "string" ? p.trim() : "";
-  return s ? normalizeWorkspaceKey(resolve(s)) : "";
-};
+const sha256Hex = (s) => createHash("sha256").update(s, "utf8").digest("hex");
+const clean = v => typeof v === "string" ? v.trim() : "";
+const normWs = p => clean(p) ? normalizeWorkspaceKey(resolve(p.trim())) : "";
+const fail = (status, reason, error) => ({ ok: false, status, reason, error });
+const storageError = () => fail(503, "inbox_unavailable", "未能核对或保存交接记录，未再次直投。请保留原编号核对。");
+const unknown = "直投结果尚未核实。请按原编号查收，勿重发。";
+const saveWarning = "原便笺已入箱，直投回执尚未写入磁盘，请保留原编号核对。";
 
-function readNotesSafe(filePath) {
-  if (!existsSync(filePath)) return [];
+function readInbox(file) {
   try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
-    return Array.isArray(parsed?.notes) ? parsed.notes.filter((x) => x && typeof x === "object") : [];
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    if ((data.schemaVersion ?? 1) !== 1 || !Array.isArray(data.notes) ||
+        (data.retired && (typeof data.retired !== "object" || Array.isArray(data.retired)))) return null;
+    // Older files may contain null placeholders. Never publish or drop an
+    // incomplete object that could still own a request key.
+    data.notes = data.notes.filter(n => n != null);
+    if (data.notes.some(n => !clean(n.noteId) || !clean(n.targetWorkspaceDir) || !clean(n.message) ||
+        (n.idempotencyKey != null && typeof n.idempotencyKey !== "string"))) return null;
+    return data;
+  } catch (e) { return e.code === "ENOENT" ? { notes: [] } : null; }
+}
+
+// The shared writer can fall back to overwriting a locked file in place.
+// Here a failed rename must leave the last durable reservation intact.
+function replaceInbox(file, data) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(data) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(tmp, file);
+    return true;
   } catch {
-    return [];
+    try { unlinkSync(tmp); } catch {}
+    return false;
   }
+}
+
+function fingerprint(n) {
+  return sha256Hex(JSON.stringify([normWs(n.targetWorkspaceDir), n.targetSessionId || "", n.targetRole || "",
+    n.targetHostId || "", n.artifactVersion || "", n.fromHost || "agent", n.fromSessionId || "",
+    n.title || "来自 " + (n.fromHost || "agent") + " 的交接便笺", n.attachments || [], sha256Hex(n.message)]));
+}
+
+function receipt(note, idempotent = false) {
+  const { noteId, deliveryStatus, copyableSummary, liveDeliveryReason, liveDeliveryState } = note;
+  const status = deliveryStatus === "acked" ? "已签收" : deliveryStatus === "read" ? "已打开" :
+    deliveryStatus === "delivered_live" ? "已送达，待签收" : "已入箱，待签收";
+  return { ok: true, idempotent, note: structuredClone(note), noteId, deliveryStatus, liveDeliveryReason,
+    liveDeliveryState, touchedTargetFiles: false, copyableSummary,
+    message: "交接便笺 " + noteId + " " + status + "。" + (idempotent ? "返回原回执，未重复投递。" : "") +
+      (deliveryStatus === "queued_in_inbox" ? liveDeliveryReason || "" : "") };
+}
+
+function outcome(note, live) {
+  const host = clean(live?.hostId || live?.target);
+  const sid = clean(live?.sessionId || live?.targetSessionId);
+  const ws = normWs(live?.workspaceDir || live?.targetWorkspaceDir);
+  const evidence = { ...(host && { liveDeliveryTarget: host }), ...(sid && { liveDeliverySessionId: sid }),
+    ...(clean(live?.deliveryId) && { liveDeliveryId: clean(live.deliveryId) }) };
+  if (live?.ok === false) return { ...evidence, liveDeliveryState: "not_confirmed",
+    liveDeliveryReason: clean(live.error || live.reason) || unknown };
+  if ((note.targetHostId && host && host !== note.targetHostId) ||
+      (sid && note.targetSessionId && sid !== note.targetSessionId) ||
+      (live?.sessionId && live.targetSessionId && live.sessionId !== live.targetSessionId) ||
+      (ws && ws !== normWs(note.targetWorkspaceDir)) || (live?.noteId && live.noteId !== note.noteId) || live?.created === true)
+    return { ...evidence, liveDeliveryState: "unknown", liveDeliveryReason: "直投回执与目标不符，请核对原便笺，勿重发。" };
+  if (live?.delivered === true && (!note.targetHostId || host === note.targetHostId) &&
+      (note.targetSessionId ? sid === note.targetSessionId : Boolean(ws || live.noteId === note.noteId)))
+    return { ...evidence, liveDeliveryState: "delivered", liveDeliveryReason: clean(live.reason) || "目标已确认送达。" };
+  if (live?.delivered === true || live?.accepted === true)
+    return { ...evidence, liveDeliveryState: "accepted", liveDeliveryReason: "宿主已受理，尚无目标会话送达凭据。" };
+  return { ...evidence, liveDeliveryState: live?.delivered === false ? "not_confirmed" : "unknown",
+    liveDeliveryReason: clean(live?.reason || live?.error) || unknown };
 }
 
 export function mountHandoffInboxRoutes(webServer, opts = {}) {
@@ -46,255 +97,202 @@ export function mountHandoffInboxRoutes(webServer, opts = {}) {
   const emitEvent = typeof opts.emitEvent === "function" ? opts.emitEvent : () => {};
   const { readJsonBody, sendJson } = opts;
 
-  let notes = readNotesSafe(inboxPath);
-  const save = () => {
-    if (notes.length > MAX_NOTES) notes = notes.slice(-MAX_NOTES);
-    atomicWriteJson(inboxPath, { schemaVersion: 1, updatedAt: new Date().toISOString(), notes });
+  let store = readInbox(inboxPath);
+  let notes = store?.notes || [];
+  const active = new Set();
+  let pendingSave = false, disposed = false;
+  const notify = (type, payload) => {
+    try { Promise.resolve(emitEvent(type, payload)).catch(() => {}); } catch {}
   };
-
-  async function sendHandoff(body = {}) {
-    const rawTargetWs = clean(body.targetWorkspaceDir || body.workspaceDir, 400);
-    const rawMsg = typeof body.message === "string" && body.message.trim()
-      ? body.message.trim()
-      : (typeof body.summary === "string" ? body.summary.trim() : "");
-    if (!rawTargetWs) return { ok: false, status: 400, reason: "missing_workspace", error: "请提供目标项目目录 targetWorkspaceDir（或 workspaceDir）" };
-    if (!rawMsg) return { ok: false, status: 400, reason: "missing_message", error: "请提供需要转达的交接内容 message" };
-    if (rawMsg.length > MAX_FULL_MESSAGE_CHARS) {
-      return {
-        ok: false,
-        status: 413,
-        reason: "message_too_large",
-        error: `交接正文长度（${rawMsg.length} 字）超出单条上限 ${MAX_FULL_MESSAGE_CHARS} 字，已拒绝而非静默截断。`,
-      };
-    }
-    const message = rawMsg;
-    const messageSha256 = sha256Hex(message);
-
-    let targetWorkspaceDir = resolve(rawTargetWs);
-    if (resolveWorkspace) {
-      const wsRes = await resolveWorkspace({ workspaceDir: rawTargetWs });
-      if (wsRes && wsRes.ok === false) {
-        return { ok: false, status: wsRes.status || 400, reason: wsRes.reason || "invalid_workspace", error: wsRes.error || "目标工作区无效" };
-      }
-      if (wsRes?.workspaceDir) targetWorkspaceDir = String(wsRes.workspaceDir);
-    }
-
-    const fromHost = clean(body.fromHost || body.actor || "agent", 80) || "agent";
-    const fromSessionId = clean(body.fromSessionId, 120);
-    const targetSessionId = clean(body.targetSessionId, 120);
-    const targetRole = clean(body.targetRole, 60);
-    const artifactVersion = clean(body.artifactVersion, 80);
-    const title = clean(body.title, 140) || `来自 ${fromHost} 的交接便笺`;
-    const attachments = Array.isArray(body.attachments)
-      ? body.attachments.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 400)).slice(0, 12)
-      : [];
-    const intentFingerprint = sha256Hex(
-      `${normWs(targetWorkspaceDir)}|${targetSessionId}|${targetRole}|${artifactVersion}|${messageSha256}`,
-    );
-    const idemKey = clean(body.idempotencyKey, 120)
-      || (body.dedupe === true
-        ? intentFingerprint.slice(0, 16)
-        : "");
-
-    if (idemKey) {
-      const existing = notes.find((n) => n.idempotencyKey === idemKey);
-      if (existing) {
-        const existingFp = existing.intentFingerprint || sha256Hex(
-          `${normWs(existing.targetWorkspaceDir)}|${clean(existing.targetSessionId, 120)}|${clean(existing.targetRole, 60)}|${clean(existing.artifactVersion, 80)}|${sha256Hex(existing.message || "")}`,
-        );
-        if (existingFp !== intentFingerprint) {
-          return {
-            ok: false,
-            status: 409,
-            conflict: true,
-            idempotent: false,
-            reason: "idempotency_key_conflict",
-            idempotencyKey: idemKey,
-            existingNoteId: existing.noteId,
-            existingTargetSessionId: existing.targetSessionId || "",
-            existingWorkspaceDir: existing.targetWorkspaceDir || "",
-            note: existing,
-            error: `请求编号 ${idemKey} 已绑定给其他收件目标或不同正文，拒绝复用旧回执；请更换新的请求编号再发送。`,
-          };
-        }
-        return {
-          ok: true,
-          idempotent: true,
-          note: existing,
-          noteId: existing.noteId,
-          deliveryStatus: existing.deliveryStatus,
-          touchedTargetFiles: false,
-          message: `该交接便笺已存在（当前状态：${existing.deliveryStatus}），返回同一回执，未重复投递。`,
-        };
-      }
-    }
-
-    const nowIso = new Date().toISOString();
-    const noteId = `H-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const targetProject = basename(targetWorkspaceDir) || targetWorkspaceDir;
-    const copyableSummary = [
-      `【交接便笺 · ${title}】`,
-      `发件方：${fromHost}${fromSessionId ? ` (${fromSessionId})` : ""} → 目标项目：${targetProject}`,
-      message,
-      ...(attachments.length > 0 ? [`参考资料（只读）：${attachments.join(" ; ")}`] : []),
-    ].join("\n");
-
-    let deliveryStatus = "queued_in_inbox";
-    let liveDeliveryReason = "未启用实时直唤，已放入目标工作区交接邮筒（未改动对方任何文件）。";
-    let liveDeliveryTarget = "";
-
-    if (body.tryLiveWake !== false && tryLiveDeliver) {
-      try {
-        const live = await tryLiveDeliver({
-          noteId,
-          title,
-          message,
-          copyableSummary,
-          targetWorkspaceDir,
-          targetSessionId,
-          targetRole,
-          fromHost,
-        });
-        if (live?.delivered === true) {
-          deliveryStatus = "delivered_live";
-          liveDeliveryReason = clean(live.reason, 200) || "已实时送达目标在线会话。";
-          liveDeliveryTarget = clean(live.hostId || live.target, 120);
-        } else if (live?.reason) {
-          liveDeliveryReason = clean(live.reason, 240);
-        }
-      } catch (err) {
-        liveDeliveryReason = err instanceof Error ? err.message : "实时直唤不可用，已安全存入交接邮筒。";
-      }
-    }
-
-    const note = {
-      noteId,
-      title,
-      message,
-      messageLength: message.length,
-      messageSha256,
-      contentVersion: 1,
-      intentFingerprint,
-      ...(artifactVersion ? { artifactVersion } : {}),
-      copyableSummary,
-      fromHost,
-      ...(fromSessionId ? { fromSessionId } : {}),
-      targetWorkspaceDir,
-      targetProject,
-      ...(targetSessionId ? { targetSessionId } : {}),
-      ...(targetRole ? { targetRole } : {}),
-      ...(attachments.length > 0 ? { attachments } : {}),
-      ...(idemKey ? { idempotencyKey: idemKey } : {}),
-      deliveryStatus,
-      liveDeliveryReason,
-      ...(liveDeliveryTarget ? { liveDeliveryTarget } : {}),
-      touchedTargetFiles: false,
-      createdAt: nowIso,
-      readAt: null,
-      ackedAt: null,
-      ackedBy: null,
-      ackedSessionId: null,
-      ackReply: null,
-    };
-    notes.push(note);
-    save();
-    emitEvent(deliveryStatus === "delivered_live" ? "handoff.delivered" : "handoff.queued", {
-      noteId,
-      title,
-      fromHost,
-      targetWorkspaceDir,
-      targetProject,
-      deliveryStatus,
-      at: nowIso,
+  // Keep outstanding notes even across long-running projects. Once an old
+  // signed note ages out, its compact key still prevents another live send.
+  function save(rows) {
+    if (disposed || !store) return false;
+    const retired = { ...store.retired };
+    const old = rows.filter(n => n.deliveryStatus === "acked" && !active.has(n.noteId))
+      .sort((a, b) => String(b.ackedAt || "").localeCompare(String(a.ackedAt || ""))).slice(MAX_NOTES);
+    const next = rows.filter(n => {
+      if (!old.includes(n)) return true;
+      if (n.idempotencyKey) retired[sha256Hex(n.idempotencyKey)] = n.noteId;
+      return false;
     });
-    return {
-      ok: true,
-      idempotent: false,
-      note,
-      noteId,
-      deliveryStatus,
-      liveDeliveryReason,
-      touchedTargetFiles: false,
-      copyableSummary,
-      message: deliveryStatus === "delivered_live"
-        ? `已实时送达 ${targetProject}（${liveDeliveryTarget || "目标会话"}），未改动对方文件。`
-        : `已将交接便笺安全存入 ${targetProject} 邮筒（未改动对方文件）。${liveDeliveryReason} 收件会话下次接入读取状态时会自动呈递；如需立刻转发可使用 copyableSummary。`,
-    };
+    const data = { ...store, schemaVersion: 1, updatedAt: new Date().toISOString(), notes: next, retired };
+    if (!replaceInbox(inboxPath, data)) return false;
+    store = data;
+    notes = next;
+    pendingSave = false;
+    return true;
+  }
+
+  function prior(draft) {
+    const key = draft.idempotencyKey;
+    if (!key) return;
+    // Previous builds shortened long keys. An ambiguous prefix is not a new request.
+    const legacy = key.length > 120 ? key.slice(0, 119) + "…" : "";
+    const expired = store.retired?.[sha256Hex(key)] || (legacy && store.retired?.[sha256Hex(legacy)]);
+    if (expired) return { ...fail(409, "expired_receipt", "原便笺已签收并移出近期列表，未重发。"), existingNoteId: expired };
+    const matches = notes.filter(n => n.idempotencyKey === key || (legacy && n.idempotencyKey === legacy));
+    if (!matches.length) return;
+    const n = matches[0];
+    if (matches.length !== 1 || n.idempotencyKey !== key || fingerprint(n) !== fingerprint(draft))
+      return { ...fail(409, "idempotency_key_conflict", "编号与原交接记录不一致，请核对原件，未重发。"),
+        conflict: true, idempotent: false, idempotencyKey: key, existingNoteId: n.noteId };
+    if (pendingSave) save(notes);
+    return { ...receipt(n, true), ...(pendingSave && { liveReceiptPersisted: false, warning: saveWarning }) };
+  }
+  async function sendHandoff(body = {}) {
+    if (!store) return storageError();
+    const raw = clean(body.targetWorkspaceDir || body.workspaceDir);
+    const message = clean(body.message) || clean(body.summary);
+    if (!raw || !normWs(raw)) return fail(400, "missing_workspace", "请提供有效的目标项目目录。");
+    if (!message) return fail(400, "missing_message", "请提供需要转达的交接内容。");
+    if (message.length > MAX_FULL_MESSAGE_CHARS) return fail(413, "message_too_large", "交接正文超过十万字，未投递。");
+    const fields = ["fromHost", "actor", "fromSessionId", "targetHostId", "targetSessionId", "targetRole",
+      "artifactVersion", "title", "idempotencyKey", "requestId"];
+    if (fields.some(k => body[k] != null && (typeof body[k] !== "string" || body[k].includes("\0"))) ||
+        (body.idempotencyKey && body.requestId && clean(body.idempotencyKey) !== clean(body.requestId)) ||
+        (body.tryLiveWake != null && typeof body.tryLiveWake !== "boolean"))
+      return fail(400, "invalid_handoff", "请核对发件方、目标、原编号与直投选项。");
+    if (body.attachments != null && (!Array.isArray(body.attachments) || body.attachments.length > 12 ||
+        body.attachments.some(a => !clean(a) || a.includes("\0"))))
+      return fail(400, "invalid_attachments", "请提供最多 12 份有效的参考资料路径，未投递。");
+
+    const fromHost = clean(body.fromHost || body.actor) || "agent";
+    const title = clean(body.title) || "来自 " + fromHost + " 的交接便笺";
+    const attachments = (body.attachments || []).map(clean);
+    const draft = { targetWorkspaceDir: resolve(raw), fromHost, title, message, messageSha256: sha256Hex(message),
+      ...(attachments.length && { attachments }) };
+    for (const k of ["targetSessionId", "targetHostId", "targetRole", "artifactVersion", "fromSessionId"])
+      if (clean(body[k])) draft[k] = clean(body[k]);
+    // Retain the v1 dedupe key so an old note can be found after an upgrade.
+    const key = clean(body.idempotencyKey || body.requestId);
+    if ((body.idempotencyKey || body.requestId) && !key) return fail(400, "invalid_key", "原请求号不能为空白。");
+    if (key) draft.idempotencyKey = key;
+    else if (body.dedupe === true) draft.idempotencyKey = sha256Hex([normWs(raw), draft.targetSessionId || "",
+      draft.targetRole || "", draft.artifactVersion || "", draft.messageSha256].join("|")).slice(0, 16);
+
+    // Replays remain readable even if the workspace is now offline. A resolver
+    // can yield, so recheck the key immediately before the synchronous commit.
+    const previous = prior(draft);
+    if (previous) return previous;
+    if (resolveWorkspace) {
+      const ws = await resolveWorkspace({ workspaceDir: raw });
+      if (ws?.ok === false) return fail(ws.status || 400, ws.reason || "invalid_workspace", ws.error || "目标工作区无效");
+      if (ws?.workspaceDir) draft.targetWorkspaceDir = ws.workspaceDir;
+      const concurrent = prior(draft);
+      if (concurrent) return concurrent;
+    }
+    const { targetWorkspaceDir, fromSessionId } = draft;
+    const targetProject = basename(targetWorkspaceDir) || targetWorkspaceDir;
+    const noteId = "H-" + randomUUID();
+    const createdAt = new Date().toISOString();
+    const copyableSummary = ["【交接便笺 · " + title + "】",
+      "发件方：" + fromHost + (fromSessionId ? " (" + fromSessionId + ")" : "") + " → 目标项目：" + targetProject,
+      message, ...(attachments.length ? ["参考资料（只读）：" + attachments.join(" ; ")] : [])].join("\n");
+    const attempt = tryLiveDeliver && body.tryLiveWake !== false && body.queueOnly !== true && body.wake !== "queue";
+    const note = { ...draft, noteId, targetProject, messageLength: message.length, contentVersion: 1,
+      intentFingerprint: fingerprint(draft), copyableSummary, deliveryStatus: "queued_in_inbox",
+      liveDeliveryState: attempt ? "unknown" : "not_requested",
+      liveDeliveryReason: attempt ? unknown : "本次只留便笺，未直投。",
+      touchedTargetFiles: false, createdAt, readAt: null, ackedAt: null, ackedBy: null, ackedSessionId: null, ackReply: null };
+    if (!save([...notes, note])) return storageError();
+
+    if (attempt) {
+      active.add(noteId);
+      let result;
+      try { result = outcome(note, await tryLiveDeliver(structuredClone(note))); }
+      catch (err) { result = { liveDeliveryState: "unknown", liveDeliveryReason: clean(err?.message) || unknown }; }
+      active.delete(noteId);
+      // A read or signature may have arrived during the host call. Only update
+      // the transport evidence and never regress either recipient state.
+      Object.assign(note, result);
+      if (result.liveDeliveryState === "delivered" && note.deliveryStatus === "queued_in_inbox")
+        note.deliveryStatus = "delivered_live";
+      if (!save(notes)) pendingSave = true;
+    }
+    if (!disposed && !note.ackedAt) notify(note.liveDeliveryState === "delivered" ? "handoff.delivered" : "handoff.queued",
+      { noteId, title, fromHost, targetWorkspaceDir, targetProject, deliveryStatus: note.deliveryStatus, at: createdAt });
+    return { ...receipt(note), ...(pendingSave && { liveReceiptPersisted: false, warning: saveWarning }) };
+  }
+
+  // Sender lookup has no delivery side effects and never opens the recipient's inbox.
+  function handoffStatus(query) {
+    if (!store) return storageError();
+    const host=clean(query.fromHost), sender=clean(query.fromSessionId);
+    const id=clean(query.noteId), key=clean(query.idempotencyKey);
+    if (!host || !sender || !(id || key))
+      return fail(400,"sender_required","请在原发件会话提供 noteId 或 idempotencyKey，仅读回执。");
+    const hits=notes.filter(n=>n.fromHost===host && n.fromSessionId===sender &&
+      (!id || n.noteId===id) && (!key || n.idempotencyKey===key) &&
+      (!query.workspaceDir || normWs(query.workspaceDir)===normWs(n.targetWorkspaceDir)));
+    if (hits.length!==1)
+      return fail(404,"note_not_found","未匹配本会话发出的便笺，请核对原编号和目标项目。未再次投递。");
+    const n=hits[0];
+    const result={ok:true,noteId:n.noteId,deliveryStatus:n.deliveryStatus,
+      opened:!!n.readAt,acknowledged:!!n.ackedAt,
+      ...(pendingSave ? {liveReceiptPersisted:false,warning:saveWarning} : {})};
+    for(const k of ["idempotencyKey","createdAt","readAt","ackedAt","ackedBy","ackedSessionId",
+      "ackReply","liveDeliveryId","liveDeliveryState","liveDeliveryReason"]) if(n[k]) result[k]=n[k];
+    return result;
   }
 
   function listInbox(query = {}) {
-    const wsNorm = normWs(query.workspaceDir);
-    const sid = clean(query.sessionId, 120);
-    const includeAcked = query.includeAcked === true || query.includeAcked === "true" || query.includeAcked === "1";
-    const markRead = query.markRead !== false && query.markRead !== "false";
-    const nowIso = new Date().toISOString();
-    let changed = false;
-
-    const matched = notes.filter((n) => {
-      if (wsNorm && normWs(n.targetWorkspaceDir) !== wsNorm) return false;
-      if (n.targetSessionId && n.targetSessionId !== sid) return false;
-      if (!includeAcked && n.deliveryStatus === "acked") return false;
-      return true;
-    });
-
-    if (markRead) {
-      for (const n of matched) {
-        if (!n.readAt && n.deliveryStatus === "queued_in_inbox") {
-          n.readAt = nowIso;
-          n.deliveryStatus = "read";
-          changed = true;
+    if (!store) return { ...storageError(), notes: [] };
+    const wsNorm = normWs(query.workspaceDir), sid = clean(query.sessionId), host = clean(query.hostId);
+    const includeAcked = [true, "true", "1"].includes(query.includeAcked);
+    // Legacy lists and workspace summaries are previews, even with markRead=true.
+    const markRead = (wsNorm || sid) && clean(query.noteId) && [true, "true", "1"].includes(query.markRead);
+    const matched = notes.filter(n => (!wsNorm || normWs(n.targetWorkspaceDir) === wsNorm) &&
+      (!host || !n.targetHostId || n.targetHostId === host) &&
+      (wsNorm || !sid || n.targetSessionId === sid) &&
+      (!n.targetSessionId || n.targetSessionId === sid) && (includeAcked || n.deliveryStatus !== "acked") &&
+      (!query.noteId || n.noteId === query.noteId));
+    if (markRead && matched.length === 1) {
+      const note = matched[0];
+      if (note.targetHostId && host !== note.targetHostId)
+        return { ...fail(409, "recipient_mismatch", "请从原收件宿主打开这份便笺。"), notes: [] };
+      if (!note.readAt && ["queued_in_inbox", "delivered_live"].includes(note.deliveryStatus)) {
+        const before = note.deliveryStatus;
+        note.readAt = new Date().toISOString();
+        note.deliveryStatus = "read";
+        if (!save(notes)) {
+          note.readAt = null;
+          note.deliveryStatus = before;
+          return { ...storageError(), notes: [] };
         }
       }
-      if (changed) save();
     }
-
-    const ordered = [...matched].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
-    return {
-      ok: true,
-      count: ordered.length,
-      unreadCount: ordered.filter((n) => n.deliveryStatus !== "acked").length,
-      notes: ordered,
-    };
+    matched.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    return { ok: true, count: matched.length, unreadCount: matched.filter(n => !n.readAt && !n.ackedAt).length,
+      unackedCount: matched.filter(n => n.deliveryStatus !== "acked").length, notes: structuredClone(matched),
+      ...(pendingSave && { liveReceiptPersisted: false, warning: saveWarning }) };
   }
 
   function ackHandoff(body = {}) {
-    const noteId = clean(body.noteId || body.id, 100);
-    if (!noteId) return { ok: false, status: 400, reason: "missing_note_id", error: "请提供需要签收的 noteId" };
-    const target = notes.find((n) => n.noteId === noteId);
-    if (!target) return { ok: false, status: 404, reason: "note_not_found", error: `未找到交接便笺：${noteId}` };
+    if (!store) return storageError();
+    const noteId = clean(body.noteId || body.id);
+    if (!noteId) return fail(400, "missing_note_id", "请提供需要签收的 noteId。");
+    const target = notes.find(n => n.noteId === noteId);
+    if (!target) return fail(404, "note_not_found", "未找到交接便笺，请核对原编号。");
+    const hosts = [body.actor, body.ackedBy, body.hostId].map(clean).filter(Boolean);
     if ((body.workspaceDir && normWs(body.workspaceDir) !== normWs(target.targetWorkspaceDir)) ||
-        (target.targetSessionId && clean(body.sessionId, 120) !== target.targetSessionId)) {
-      return { ok: false, status: 409, reason: "recipient_mismatch", error: "请在原收件项目和指定会话内签收便笺。" };
+        (target.targetHostId && (!hosts.length || hosts.some(host => host !== target.targetHostId))) ||
+        (target.targetSessionId && clean(body.sessionId) !== target.targetSessionId))
+      return fail(409, "recipient_mismatch", "请在原收件宿主和指定会话内签收便笺，并核对项目目录。");
+    if (target.deliveryStatus === "acked") return { ...receipt(target, true), alreadyAcked: true };
+    const reply = clean(body.reply || body.note);
+    if (reply.length > MAX_FULL_MESSAGE_CHARS) return fail(413, "reply_too_large", "签收回复超过十万字，未签收。");
+    const nowIso = new Date().toISOString(), before = { ...target };
+    Object.assign(target, { deliveryStatus: "acked", readAt: target.readAt || nowIso, ackedAt: nowIso,
+      ackedBy: hosts[0] || "recipient", ackedSessionId: clean(body.sessionId) || null,
+      ackReply: reply || null });
+    if (!save(notes)) {
+      for (const key of Object.keys(target)) if (!Object.hasOwn(before, key)) delete target[key];
+      Object.assign(target, before);
+      return storageError();
     }
-    if (target.deliveryStatus === "acked") {
-      return {
-        ok: true,
-        idempotent: true,
-        alreadyAcked: true,
-        note: target,
-        message: `该便笺已于 ${target.ackedAt} 签收（${target.ackedBy || "recipient"}），无需重复处理。`,
-      };
-    }
-    const nowIso = new Date().toISOString();
-    target.deliveryStatus = "acked";
-    target.readAt = target.readAt || nowIso;
-    target.ackedAt = nowIso;
-    target.ackedBy = clean(body.actor || body.ackedBy || "recipient", 80) || "recipient";
-    target.ackedSessionId = clean(body.sessionId, 120) || null;
-    target.ackReply = clean(body.reply || body.note, 500) || null;
-    save();
-    emitEvent("handoff.acked", {
-      noteId: target.noteId,
-      targetWorkspaceDir: target.targetWorkspaceDir,
-      ackedBy: target.ackedBy,
-      at: nowIso,
-    });
-    return {
-      ok: true,
-      idempotent: false,
-      note: target,
-      message: `已签收交接便笺「${target.title}」。`,
-    };
+    notify("handoff.acked", { noteId, targetWorkspaceDir: target.targetWorkspaceDir, ackedBy: target.ackedBy, at: nowIso });
+    return receipt(target);
   }
 
   const reg = (path, method, fn) => webServer.register({
@@ -320,15 +318,29 @@ export function mountHandoffInboxRoutes(webServer, opts = {}) {
       const r = await sendHandoff(body);
       sendJson(res, r.ok ? 200 : (r.status || 400), r);
     }),
+    reg("/api/exoskeleton/bus/handoff/status", "GET", (req,res)=>{
+      const q=new URL(req.url||"/","http://127.0.0.1").searchParams;
+      if (Array.from(q.keys()).some(k=>q.getAll(k).length>1))
+        return sendJson(res,400,fail(400,"invalid_query","每项回执条件只能指定一次。"));
+      const r=handoffStatus(Object.fromEntries(q));
+      sendJson(res,r.ok?200:r.status,r);
+    }),
     reg("/api/exoskeleton/bus/inbox", "GET", (req, res) => {
       const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
       const r = listInbox({
         workspaceDir: sp.get("workspaceDir") || "",
+        noteId: sp.get("noteId") || "",
+        hostId: sp.get("hostId") || "",
         sessionId: sp.get("sessionId") || "",
         includeAcked: sp.get("includeAcked") || "",
         markRead: sp.get("markRead") || "false",
       });
-      sendJson(res, 200, { ...r, notes: r.notes.map((note) => {
+      if (r.ok && sp.get("noteId") && r.count !== 1) {
+        const error = r.count ? fail(409, "note_mismatch", "该编号对应多份便笺，请核对原收件项目和会话。")
+          : fail(404, "note_not_found", "未匹配到这份便笺，请核对原编号、项目目录、收件宿主和会话。已签收的便笺请加 includeAcked=true 回读。");
+        return sendJson(res, error.status, { ...error, count: 0, notes: [] });
+      }
+      sendJson(res, r.ok ? 200 : r.status, { ...r, notes: r.notes.map((note) => {
         const images = listedImages(note, exoHome);
         return images.length ? { ...note, images } : note;
       }) });
@@ -350,10 +362,11 @@ export function mountHandoffInboxRoutes(webServer, opts = {}) {
 
   return {
     sendHandoff,
+    handoffStatus,
     listInbox,
     ackHandoff,
     getUnreadForWorkspace: (workspaceDir, sessionId = "") =>
       listInbox({ workspaceDir, sessionId, includeAcked: false, markRead: false }).notes,
-    dispose() { while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
+    dispose() { disposed = true; while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
   };
 }

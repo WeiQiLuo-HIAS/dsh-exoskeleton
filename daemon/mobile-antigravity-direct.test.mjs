@@ -275,7 +275,8 @@ test("end-to-end mobile HTTP & E2EE stream direct send to both standalone and wo
   assert.equal(rStandalone.body.activatedLive, true);
   assert.equal(rStandalone.body.queued, false);
   assert.equal(rStandalone.body.receiptSupported, true);
-  assert.equal(rStandalone.body.state, "delivered");
+  assert.equal(rStandalone.body.state, "accepted");
+  assert.equal(rStandalone.body.readConfirmed, false);
   assert.equal(rStandalone.body.wake.state, "accepted");
   assert.deepEqual(spawnedCalls[0].args, ["agentapi", "send-message", "--as-user", sidStandalone, standaloneMsg]);
 
@@ -293,8 +294,18 @@ test("end-to-end mobile HTTP & E2EE stream direct send to both standalone and wo
   assert.equal(rStandalonePoll.body.ok, true);
   assert.equal(rStandalonePoll.body.workspaceDir, "");
   assert.equal(rStandalonePoll.body.deliveryStatus, "sent_live");
-  assert.equal(rStandalonePoll.body.state, "delivered");
+  assert.equal(rStandalonePoll.body.state, "accepted");
+  assert.equal(rStandalonePoll.body.readConfirmed, false);
   assert.equal(rStandalonePoll.body.receiptSupported, true);
+
+  const standaloneReceipt={action:"receipt",targetHostId:"antigravity",sessionId:sidStandalone,
+    requestId:"req-standalone-live-1",workspaceDir:"",receiptScope:scope};
+  const byRequest=await postChat(standaloneReceipt);
+  assert.equal(byRequest.body.deliveryId,rStandalone.body.deliveryId);
+  assert.equal(byRequest.body.state,"accepted");
+  assert.equal((await postChat({...standaloneReceipt,receiptScope:"d".repeat(64)})).body.ok,false);
+  assert.equal((await postChat({...standaloneReceipt,workspaceDir:ws})).body.ok,false);
+  assert.equal(spawnedCalls.length,1);
 
   // 2. Mounted workspace Antigravity session via paired HTTP (mobile-turns path)
   const mountedMsg = "项目会话指令：直接跑完验证";
@@ -317,7 +328,8 @@ test("end-to-end mobile HTTP & E2EE stream direct send to both standalone and wo
   assert.equal(rMounted.body.deliveryStatus, "sent_live");
   assert.equal(rMounted.body.activatedLive, true);
   assert.equal(rMounted.body.queued, false);
-  assert.equal(rMounted.body.state, "delivered");
+  assert.equal(rMounted.body.state, "accepted");
+  assert.equal(rMounted.body.readConfirmed, false);
   assert.equal(rMounted.body.receiptSupported, true);
   assert.deepEqual(spawnedCalls[1].args, ["agentapi", "send-message", "--as-user", sidMounted, mountedMsg]);
 
