@@ -7,8 +7,8 @@
  * Everything here is observable and refuses loudly instead of guessing.
  */
 import type { HttpRouteContext, PartDefinition, ToolParamSpec } from "../../core/contracts.ts";
-import { HostReloader } from "./reloader.ts";
-import { normalizeReloadMode, type ReloadRequest } from "./types.ts";
+import { HostReloader, isDryRunKey, reloadRequestError } from "./reloader.ts";
+import type { ReloadRequest } from "./types.ts";
 
 interface ReqLike {
   method?: string;
@@ -91,7 +91,7 @@ const sendJson = (res: ResLike, status: number, body: unknown): void => {
 async function readBody(req: ReqLike): Promise<Record<string, unknown>> {
   let text = "";
   if (req.body !== undefined) {
-    text = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    text = typeof req.body === "string" || Buffer.isBuffer(req.body) ? String(req.body) : JSON.stringify(req.body);
   } else if (typeof (req as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
     for await (const chunk of req as AsyncIterable<unknown>) {
       text += typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
@@ -99,10 +99,27 @@ async function readBody(req: ReqLike): Promise<Record<string, unknown>> {
   }
   if (!text.trim()) return {};
   const parsed: unknown = JSON.parse(text);
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("expected JSON object");
+  return parsed as Record<string, unknown>;
 }
 
 const methodOf = (req: ReqLike): string => String(req?.method ?? "GET").toUpperCase();
+
+/** A kernel swap can leave an older, process-wide controller in charge of a live countdown. */
+function dispatchReload(reloader: HostReloader, input: Record<string, unknown>) {
+  const request = input as ReloadRequest;
+  if (reloader.dryRunVersion !== 1) {
+    const error = reloadRequestError(request);
+    if (error) return error;
+    if (request.dryRun === true) {
+      return {
+        ok: false, mode: request.mode ?? "auto", dryRun: true, executed: false, error: "dry-run-unsupported",
+        detail: "当前宿主控制器未声明安全预演能力，未向它发送操作。可通过 /reload/state 查看现有计划。",
+      };
+    }
+  }
+  return reloader.handle(request);
+}
 
 /** Build the four route handlers around one live controller (exported for tests). */
 export function createReloadRoutes(reloader: HostReloader) {
@@ -130,11 +147,15 @@ export function createReloadRoutes(reloader: HostReloader) {
       sendJson(res, 403, { ok: false, error: "forbidden", reason: gate.reason });
       return;
     }
+    if ([...ctx.url.searchParams.keys()].some(isDryRunKey)) {
+      sendJson(res, 400, { ok: false, executed: false, error: "invalid-dry-run", detail: "dryRun 必须在 JSON 正文中传入布尔值。" });
+      return;
+    }
     let body: Record<string, unknown> = {};
     try {
       body = await readBody(req);
     } catch {
-      sendJson(res, 400, { ok: false, error: "invalid-json-body" });
+      sendJson(res, 400, { ok: false, executed: false, error: "invalid-json-body", detail: "请传入 JSON 对象，预演时使用 dryRun 布尔值 true。" });
       return;
     }
     sendJson(res, 200, await fn(body));
@@ -142,9 +163,12 @@ export function createReloadRoutes(reloader: HostReloader) {
 
   return {
     "/reload/state": stateRoute,
-    "/reload": writeRoute((body) => reloader.handle(body as ReloadRequest)),
-    "/reload/cancel": writeRoute(() => reloader.cancel()),
+    "/reload": writeRoute((body) => dispatchReload(reloader, body)),
+    "/reload/cancel": writeRoute((body) => dispatchReload(reloader, { ...body, mode: "cancel" })),
     "/reload/activity": writeRoute((body) => {
+      if (Object.keys(body).some(isDryRunKey)) {
+        return { ok: false, executed: false, error: "dry-run-unsupported", detail: "活动上报不支持预演，未改变倒计时。" };
+      }
       const at = Number(body.at);
       return reloader.markActivity(Number.isFinite(at) ? at : undefined);
     }),
@@ -154,13 +178,13 @@ export function createReloadRoutes(reloader: HostReloader) {
 const PARAMETERS: Record<string, ToolParamSpec> = {
   mode: {
     type: "string",
-    description: 'auto（默认：99% 直接原地热换芯，仅外壳变了才静默重启）| hot | restart | status | cancel',
+    description: "auto（按外壳标记选择热切或重启）| hot | restart | status | cancel",
     required: true,
   },
   quietWindowSec: { type: "number", description: "用户键鼠静默窗口秒数（默认 8）" },
   countdownSec: { type: "number", description: "判定全空闲后的倒计时秒数（默认 5）" },
   enableParts: { type: "array", description: "重启恢复时要自动重新启用的零件 ID 列表", items: { type: "string" } },
-  dryRun: { type: "boolean", description: "只校验启动计划并写 dryRun 预览，绝不真杀进程/真重启" },
+  dryRun: { type: "boolean", description: "true 仅预演，不热切、不广播、不改变重启计划。重启预演校验后只写预览文件。" },
 };
 
 export interface ReloadHub {
@@ -200,16 +224,18 @@ export const hostReloaderPart: PartDefinition = {
     chassis.registerTool({
       name: "wb_reload",
       description:
-        "工作台双层热更新与静默重启：auto 默认先原地热换芯，只有静态外壳变更才在双空闲后静默重启；status 查看待命/倒计时，cancel 取消，dryRun 只校验计划。",
+        "更新影响同一宿主的所有工作区。status 查看计划，cancel 取消，dryRun=true 仅预演。独立中枢热切不更新常驻模块，忙碌计数无法证明可安全重启。",
       roles: ["coordinator"],
       parameters: PARAMETERS,
       async execute(args) {
-        return reloader.handle({
-          mode: normalizeReloadMode(args.mode),
+        if (!args || typeof args !== "object" || Array.isArray(args)) {
+          return { ok: false, executed: false, error: "invalid-reload-request", detail: "请使用对象传入参数，预演时设置 dryRun 为 true。" };
+        }
+        return dispatchReload(reloader, {
+          ...args,
           quietWindowSec: typeof args.quietWindowSec === "number" ? args.quietWindowSec : undefined,
           countdownSec: typeof args.countdownSec === "number" ? args.countdownSec : undefined,
           enableParts: Array.isArray(args.enableParts) ? args.enableParts.filter((p): p is string => typeof p === "string") : undefined,
-          dryRun: args.dryRun === true,
         });
       },
     });

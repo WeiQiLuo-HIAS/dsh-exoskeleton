@@ -61,7 +61,7 @@ function safeJsonForScript(value) {
  * Pure home-screen attention gate shared between browser/MCP cockpit and unit tests.
  * Keeps home screen calm during routine work: only true human-required items
  * (active pending questions, memory proposals, real review conflicts, unread handoffs,
- * watchdog needs_human_rescue, or active quiet-window held alerts with heldCount > 0)
+ * or active quiet-window held alerts with heldCount > 0)
  * surface as actionable decision cards.
  */
 export function computeHomeDecisionGate(input) {
@@ -71,7 +71,6 @@ export function computeHomeDecisionGate(input) {
   var proposals = Array.isArray(src.proposals) ? src.proposals : [];
   var handoffs = Array.isArray(src.handoffs) ? src.handoffs : [];
   var rawCompares = Array.isArray(src.reviewCompares) ? src.reviewCompares : [];
-  var rawRescues = Array.isArray(src.watchdogRescues) ? src.watchdogRescues : [];
   var pol = src.policies && typeof src.policies === "object" ? src.policies : null;
   var quietWin = pol && pol.quietWindow && typeof pol.quietWindow === "object" ? pol.quietWindow : null;
 
@@ -93,18 +92,9 @@ export function computeHomeDecisionGate(input) {
     }
   }
 
-  var watchdogRescues = [];
-  for (var r = 0; r < rawRescues.length; r += 1) {
-    var w = rawRescues[r];
-    if (w && w.watchId && (!w.state || w.state === "needs_human_rescue")) {
-      watchdogRescues.push(w);
-      if (watchdogRescues.length >= 5) break;
-    }
-  }
-
   var heldCount = quietWin ? Number(quietWin.heldCount || 0) : 0;
   var showQuietHeldHint = Boolean(quietWin && quietWin.currentlyActive === true && heldCount > 0);
-  var needHumanCount = activeQuestions.length + proposals.length + conflictCompares.length + watchdogRescues.length;
+  var needHumanCount = activeQuestions.length + proposals.length + conflictCompares.length;
   var visible = needHumanCount > 0 || handoffs.length > 0 || showQuietHeldHint;
 
   var kickerText = "";
@@ -123,7 +113,6 @@ export function computeHomeDecisionGate(input) {
     snoozedQuestions: snoozedQuestions,
     proposals: proposals,
     conflictCompares: conflictCompares,
-    watchdogRescues: watchdogRescues,
     handoffs: handoffs,
     showQuietHeldHint: showQuietHeldHint,
     quietWindow: showQuietHeldHint ? quietWin : null,
@@ -207,12 +196,38 @@ export function renderCockpitScript(bootConfig = {}) {
   }
   function writePref(key, val) {
     MEM_STORE[key] = String(val == null ? "" : val);
+  }
+  function readJsonPref(key, fallback) {
+    var raw = readPref(key);
+    if (!raw) return fallback;
+    try {
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object") ? parsed : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function writeJsonPref(key, val) {
+    try { writePref(key, JSON.stringify(val == null ? {} : val)); } catch (e) {}
   }`
     : `  function readPref(key) {
     try { return window.localStorage.getItem(key) || ""; } catch (e) { return ""; }
   }
   function writePref(key, val) {
     try { window.localStorage.setItem(key, String(val == null ? "" : val)); } catch (e) {}
+  }
+  function readJsonPref(key, fallback) {
+    var raw = readPref(key);
+    if (!raw) return fallback;
+    try {
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object") ? parsed : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function writeJsonPref(key, val) {
+    try { writePref(key, JSON.stringify(val == null ? {} : val)); } catch (e) {}
   }`;
 
   const preViewSource = COCKPIT_PRE_VIEW_CLIENT_FILES.map(readClientFragment).join("\n");

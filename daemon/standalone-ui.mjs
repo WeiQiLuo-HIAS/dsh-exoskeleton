@@ -20,6 +20,9 @@ export const UI_SOURCE_FILES = Object.freeze([
   "cockpit-styles.mjs",
   "cockpit-script.mjs",
   "cockpit-script-views.mjs",
+  "project-room-page.mjs",
+  "mobile-report-panel.mjs",
+  "team-page.mjs",
   ...COCKPIT_CLIENT_FILES,
 ]);
 
@@ -226,6 +229,13 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             </span>
             <span class="nav-count hidden" id="navRoomsBadge"></span>
           </button>
+          <button type="button" class="nav-item" id="navCollabItem" data-view="collab" title="查看主脑派活、工人干活与独立验收实时态势">
+            <span class="nav-item-left">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 10.9 15.7 7.1M8.3 13.1l7.4 3.8"/></svg>
+              <span class="nav-item-label">工作流态势</span>
+            </span>
+            <span class="nav-count hidden" id="navCollabBadge">0</span>
+          </button>
         </section>
 
         <section class="nav-section" id="sidebarSpacesSection" aria-label="项目">
@@ -319,7 +329,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <div class="section-head">
             <div class="view-title-wrap">
               <div class="section-title">
-                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>
+                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>
                 <span>方案</span>
                 <span class="pill-chip" id="bpCountBadge">0 节</span>
                 <span class="pill-chip amber hidden" id="bpDraftCountBadge">0 条待定</span>
@@ -367,7 +377,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
         <div class="preview-stage-wrap" id="previewStageWrap">
           <div class="preview-thin-bar">
             <div class="preview-bar-left">
-              <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>
+              <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>
               <div class="view-switcher-anchor">
                 <button type="button" class="view-switcher-btn" id="previewSwitcherBtn" aria-expanded="false" aria-controls="previewSwitcherMenu">
                   <span id="previewSwitcherLabel">内置预览</span>
@@ -417,7 +427,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <div class="section-head">
             <div>
               <div class="section-title">
-                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>
+                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>
                 <span>记忆与偏好</span>
                 <span class="pill-chip" id="memTotalBadge">0 条</span>
               </div>
@@ -485,7 +495,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <div class="section-head">
             <div>
               <div class="section-title">
-                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>
+                <button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>
                 <span>历史版本与扩展</span>
               </div>
               <div class="section-sub">普通文件夹也能随时恢复上一步，并按需接入本机扩展画板或专业工具。</div>

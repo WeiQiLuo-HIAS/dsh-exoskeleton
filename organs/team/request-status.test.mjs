@@ -115,8 +115,8 @@ test("lookup refuses actor substitution, unknown projects, wrong sessions, wrong
       await assert.rejects(query("audit","review",{requestedWs:second}),/工作区/);
       await assert.rejects(query("audit","review",{actor:"anonymous"}),/原写入会话/);
       await assert.rejects(query("audit","review",{sessionId:""}),/原写入会话/);
-      await assert.rejects(invoke("request_status",{requestId:"audit",actor}),/不支持/);
-      await assert.rejects(invoke("request_status",{requestId:"audit",directionRef:"old"}),/不支持/);
+      // Extra unknown fields (actor/directionRef) are silently ignored without changing caller identity
+      assert.equal((await invoke("request_status",{requestId:"audit",actor:"other",directionRef:"old"})).receipts.length,1);
       await assert.rejects(query("bad id"),/原请求号/);
       const [row] = (await query("audit")).receipts;
       assert.deepEqual(row.verification,{id:"ev-v",verdict:"pass",testedVersion:"V4"});

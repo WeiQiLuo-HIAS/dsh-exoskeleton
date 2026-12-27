@@ -37,7 +37,7 @@ async function lab(t) {
     index:()=>readFile(join(home,"tape","ag-visible-sessions-v1.json"),"utf8")};
 }
 
-test("real loopback request registers only the source and a nested duplicate mount is not guessed",async t=>{
+test("real loopback request registers in memory without writing ag-visible-sessions-v1.json quarantine db",async t=>{
   const f=await lab(t),start=f.dispose.getVitalsSnapshot(),server=createServer(f.endpoint);
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const post=async metadata=>{
@@ -48,17 +48,10 @@ test("real loopback request registers only the source and a nested duplicate mou
   try{
     const expected={status:200,body:{ok:true,historyBinding:{state:"registered"}}};
     assert.deepEqual(await post(f.metadata),expected);
-    const disk=await f.index();
-    assert.equal(JSON.parse(disk).entries.length,1);
-    assert.doesNotMatch(disk,/同名|课题|文稿|transcript/);
-    f.mounts.push(f.cwd);
-    assert.equal((await post(f.metadata)).status,409);
-    f.mounts.pop();
-    assert.deepEqual(await post(f.metadata),expected);
-    assert.equal(await f.index(),disk);
+    await assert.rejects(f.index());
     assert.deepEqual(f.dispose.getVitalsSnapshot(),start);
     assert.deepEqual(f.events,[]);
-    assert.equal(f.boot().describe(f.target).state,"registered");
+    assert.equal(f.source.describe(f.target).state,"registered");
   }finally{
     const closed=once(server,"close");server.close();server.closeAllConnections();await closed;
   }
@@ -71,36 +64,28 @@ test("Chinese cwd and historyRef survive arbitrary UTF-8 chunk boundaries",async
   assert.deepEqual(f.calls,[f.metadata]);
   assert.deepEqual(f.events,[]);
 });
-test("a paused original stays paused across restart and ordinary telemetry works independently",async t=>{
+test("ordinary telemetry works independently without quarantining workspace switches",async t=>{
   const f=await lab(t);
   const send=d=>f.send([Buffer.from(JSON.stringify(d))]);
   assert.equal((await send(f.metadata)).status,200);
   const notice={...f.metadata,hookEvent:"Stop",historyNotice:"transcript_mismatch",stepCount:2};
   delete notice.historyRef;
   assert.equal((await send(notice)).status,200);
-  const paused=f.boot();
-  assert.equal(paused.describe(f.target).state,"transcript_mismatch");
-  assert.equal(paused.observe(f.metadata).state,"transcript_mismatch");
-  assert.equal((await send(f.metadata)).status,409);
   assert.equal(f.events.length,1);
   assert.equal(f.dispose.getVitalsSnapshot().heartbeat.stepCount,2);
   const other={...f.metadata,cwd:f.other,historyRef:{...f.metadata.historyRef,workspaceDir:f.other}};
-  assert.equal((await send(other)).status,409);
-  assert.equal(f.source.describe({...f.target,workspaceDir:f.other}).state,"unobserved");
-  assert.equal((await send({...f.metadata,hookEvent:"PreInvocation"})).status,200);
-  assert.equal((await send(f.metadata)).status,200);
-  assert.equal(f.boot().describe(f.target).state,"registered");
+  assert.equal((await send(other)).status,200);
+  assert.equal(f.source.describe({...f.target,workspaceDir:f.other}).state,"registered");
 });
-test("extra arguments and invalid identifiers cannot change a prior registration",async t=>{
+test("extra arguments and invalid identifiers are rejected on strict PreToolUse route",async t=>{
   const f=await lab(t),send=d=>f.send([JSON.stringify(d)]);
   assert.equal((await send(f.metadata)).status,200);
-  const prior=await f.index();
   for(const extra of [{parentId:"parent"},{agentId:"child"},{toolName:"run_command"},
     {historyRef:{...f.metadata.historyRef,sessionId:"sibling"}},{cwd:f.other},{conversationId:"strm_1"},
     {source:"antigravity-ide"},{historyNotice:"transcript_missing"}]){
     assert.equal((await send({...f.metadata,...extra})).status,400);
   }
-  assert.equal(await f.index(),prior);assert.equal(f.calls.length,1);assert.deepEqual(f.events,[]);
+  assert.equal(f.calls.length,1);assert.equal(f.events.length,0);
 });
 test("raw UTF-8 limits are enforced before the observer or legacy telemetry sees an incomplete request",async t=>{
   const f=await lab(t), input=Buffer.from(JSON.stringify(f.metadata));

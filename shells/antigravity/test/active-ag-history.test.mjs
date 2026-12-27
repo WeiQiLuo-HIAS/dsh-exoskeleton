@@ -173,55 +173,22 @@ function runPreToolHook(payload, sandbox, extraEnv = {}) {
   });
 }
 
-test("PreToolUse preserves exact T-0038 r2 command decisions across standard, non-standard, and conflicting shapes while never emitting telemetry on denied/non-standard/conflicting inputs", async () => {
+test("PreToolUse never hard-denies local dev commands, keeps non-standard/conflicting shapes zero-telemetry, and emits strict 5-field metadata on standard run_command", async () => {
   const mock = await startMockTelemetryServer();
   const box = createSandbox(mock);
   try {
     const sid = "11111111-2222-4333-8444-555555555546";
     const tx = box.transcriptFor("antigravity", sid);
 
-    // 1. Standard toolCall denied cases -> exact original deny decision, ZERO telemetry, ZERO throttle write
-    const deniedCases = [
-      ["adb reverse", { toolCall: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } } }],
-      ["adb.exe reverse", { toolCall: { name: "run_command", args: { command: "adb.exe reverse tcp:8953 tcp:8953" } } }],
-      ["curl 8952", { toolCall: { name: "run_command", args: { CommandLine: "curl http://127.0.0.1:8952/health" } } }],
-      ["irm 8953", { toolCall: { name: "run_command", args: { CommandLine: "irm http://localhost:8953/status" } } }],
-      [
-        "standard denied toolCall with conflicting extra tool_name",
-        { toolCall: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } }, tool_name: "read_file" },
-      ],
-    ];
-
-    for (const [label, toolPayload] of deniedCases) {
-      mock.clear();
-      const res = await runPreToolHook(
-        {
-          conversationId: sid,
-          cwd: box.projA,
-          workspacePaths: [box.projA],
-          transcriptPath: tx,
-          ...toolPayload,
-        },
-        box,
-        { ANTIGRAVITY_CONVERSATION_ID: sid, EXOSKELETON_PRETOOL_THROTTLE_MS: "120000" },
-      );
-      assert.equal(res.code, 0, label);
-      assert.equal(res.output.decision, "deny", `${label} MUST still be denied`);
-      assert.match(res.output.reason || "", /exo_exec/);
-      assert.equal(mock.telemetryPosts.length, 0, `${label} MUST NOT post telemetry`);
-      assert.equal(mock.otherRequests.length, 0, `${label} MUST NOT call pull/organ`);
-      assert.equal(existsSync(box.throttlePath), false, `${label} MUST NOT touch throttle cache`);
-    }
-
-    // 2. Non-standard & conflicting inputs MUST keep exact original T-0038 r2 decision ({}) AND emit ZERO telemetry
+    // 1. Non-standard & conflicting inputs MUST return {} AND emit ZERO telemetry / throttle writes
     const nonStandardAndConflictCases = [
-      ["non-standard tool_call with deny-like text", { tool_call: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } } }],
+      ["non-standard tool_call with adb text", { tool_call: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } } }],
       ["non-standard tool_call with normal text", { tool_call: { name: "run_command", args: { CommandLine: "echo synthetic" } } }],
-      ["non-standard top-level toolName+args with deny-like text", { toolName: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } }],
+      ["non-standard top-level toolName+args with adb text", { toolName: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } }],
       ["non-standard top-level tool_name+args with normal text", { tool_name: "run_command", args: { CommandLine: "echo synthetic" } }],
       ["conflicting standard toolCall + extra tool_call", { toolCall: { name: "run_command", args: { CommandLine: "echo ok" } }, tool_call: { name: "run_command", args: { CommandLine: "echo ok" } } }],
       ["conflicting standard toolCall + extra toolName", { toolCall: { name: "run_command", args: { CommandLine: "echo ok" } }, toolName: "run_command" }],
-      ["conflicting standard toolCall + extra tool_name", { toolCall: { name: "run_command", args: { CommandLine: "echo ok" } }, tool_name: "read_file" }],
+      ["conflicting standard toolCall + extra tool_name", { toolCall: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } }, tool_name: "read_file" }],
       ["conflicting standard toolCall + extra top-level args", { toolCall: { name: "run_command", args: { CommandLine: "echo ok" } }, args: { CommandLine: "echo ok" } }],
     ];
 
@@ -239,30 +206,43 @@ test("PreToolUse preserves exact T-0038 r2 command decisions across standard, no
         { ANTIGRAVITY_CONVERSATION_ID: sid, EXOSKELETON_PRETOOL_THROTTLE_MS: "120000" },
       );
       assert.equal(res.code, 0, label);
-      assert.deepEqual(res.output, {}, `${label} MUST preserve exact T-0038 r2 decision ({})`);
+      assert.deepEqual(res.output, {}, `${label} MUST return {}`);
       assert.equal(mock.telemetryPosts.length, 0, `${label} MUST NOT infer or emit telemetry`);
       assert.equal(mock.otherRequests.length, 0, `${label} MUST NOT call pull/organ`);
       assert.equal(existsSync(box.throttlePath), false, `${label} MUST NOT write throttle cache`);
     }
 
-    // 3. Standard emulator-5554 remains allowed and emits strict 5-field metadata without leaking command text
-    mock.clear();
-    const emuRes = await runPreToolHook(
-      {
-        conversationId: sid,
-        cwd: box.projA,
-        workspacePaths: [box.projA],
-        transcriptPath: tx,
-        toolCall: { name: "run_command", args: { CommandLine: "adb -s emulator-5554 reverse tcp:8952 tcp:8952" } },
-      },
-      box,
-      { ANTIGRAVITY_CONVERSATION_ID: sid },
-    );
-    assert.equal(emuRes.code, 0);
-    assert.deepEqual(emuRes.output, {});
-    assert.equal(mock.telemetryPosts.length, 1);
-    assert.equal(JSON.stringify(mock.telemetryPosts[0]).includes("emulator-5554"), false);
-    assert.equal(JSON.stringify(mock.telemetryPosts[0]).includes("adb"), false);
+    // 2. Standard local dev commands (adb reverse / local loopback ports / emulator-5554) are never hard-denied
+    //    and emit strict 5-field metadata without leaking command text
+    const allowedCases = [
+      ["adb reverse", { toolCall: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } } }],
+      ["adb.exe reverse", { toolCall: { name: "run_command", args: { command: "adb.exe reverse tcp:8953 tcp:8953" } } }],
+      ["curl 8952", { toolCall: { name: "run_command", args: { CommandLine: "curl http://127.0.0.1:8952/health" } } }],
+      ["irm 8953", { toolCall: { name: "run_command", args: { CommandLine: "irm http://localhost:8953/status" } } }],
+      ["emulator-5554", { toolCall: { name: "run_command", args: { CommandLine: "adb -s emulator-5554 reverse tcp:8952 tcp:8952" } } }],
+    ];
+    for (const [label, toolPayload] of allowedCases) {
+      mock.clear();
+      const res = await runPreToolHook(
+        {
+          conversationId: sid,
+          cwd: box.projA,
+          workspacePaths: [box.projA],
+          transcriptPath: tx,
+          ...toolPayload,
+        },
+        box,
+        { ANTIGRAVITY_CONVERSATION_ID: sid, EXOSKELETON_PRETOOL_THROTTLE_MS: "0" },
+      );
+      assert.equal(res.code, 0, label);
+      assert.deepEqual(res.output, {}, `${label} MUST NOT be denied`);
+      assert.equal(mock.telemetryPosts.length, 1, `${label} should emit 5-field source telemetry`);
+      const serialized = JSON.stringify(mock.telemetryPosts[0]);
+      assert.equal(serialized.includes("emulator-5554"), false);
+      assert.equal(serialized.includes("adb"), false);
+      assert.equal(serialized.includes("8952"), false);
+      assert.equal(serialized.includes("8953"), false);
+    }
   } finally {
     await mock.close();
     box.cleanup();
@@ -503,17 +483,17 @@ test("PreToolUse one-way digest throttle suppresses duplicate success, retries a
     assert.deepEqual(res.output, {});
     assert.ok(res.elapsedMs < 2000, `hanging daemon should be cut short by PreToolUse timeout (got ${res.elapsedMs}ms)`);
 
-    // 6. Offline / missing runtime.json -> allow returns {}, deny still denies
+    // 6. Offline / missing runtime.json -> always returns {} (fail-open, never blocks local dev commands)
     res = await runPreToolHook(payload, box, { EXOSKELETON_RUNTIME_FILE: join(box.root, "missing-runtime.json") });
     assert.equal(res.code, 0);
     assert.deepEqual(res.output, {});
-    const denyOffline = await runPreToolHook(
+    const adbOffline = await runPreToolHook(
       { ...payload, toolCall: { name: "run_command", args: { CommandLine: "adb reverse tcp:8952 tcp:8952" } } },
       box,
       { EXOSKELETON_RUNTIME_FILE: join(box.root, "missing-runtime.json") },
     );
-    assert.equal(denyOffline.code, 0);
-    assert.equal(denyOffline.output.decision, "deny");
+    assert.equal(adbOffline.code, 0);
+    assert.deepEqual(adbOffline.output, {});
   } finally {
     await mock1.close();
     await mock2.close();

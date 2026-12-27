@@ -34,39 +34,33 @@ async function fixture(t) {
   return {tmp,root,exoHome,workspaceDir,other,sessionId,dir,path,target,source,provider,binding,write,page,live};
 }
 
-test("only the specified root lifecycle binding is persisted, never a transcript or a file name", async t=>{
-  const {provider:p, binding:b, sessionId, path, exoHome, target, workspaceDir, other, source, live,write}=await fixture(t);
+test("direct transcript read by sessionId works without quarantine file and switching workspace updates cleanly", async t=>{
+  const {provider:p, binding:b, sessionId, path, exoHome, target, other, source, write}=await fixture(t);
   await write([user("public"),answer("reply")]);
-  assert.equal(await p.read(target),null);
-  for(const change of [{conversationId:sessionId.toUpperCase()},{hookEvent:"Other"},{cwd:other},
-    {historyRef:{...b.historyRef,path}},{historyRef:{...b.historyRef,sessionId:randomUUID()}}]){
+  // Direct read works by sessionId without prior ag-visible-sessions-v1.json entry
+  assert.deepEqual((await p.read(target)).rows.map(r=>r.text),["public","reply"]);
+  for(const change of [{conversationId:sessionId.toUpperCase()},{hookEvent:"Other"},
+    {historyRef:{...b.historyRef,sessionId:randomUUID()}}]){
     assert.equal(p.remember({...b,...change}),false);
   }
-  live.push(workspaceDir);
-  assert.equal(p.remember(b),false);
-  live.pop();
   assert.equal(p.remember(b),true);
-  const disk=await readFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"utf8");
-  assert.ok(!disk.includes("public") && !disk.includes("transcript") && !disk.includes(workspaceDir));
-  assert.deepEqual((await source().read(target)).rows.map(r=>r.text),["public","reply"]);
-  assert.equal((await p.read({...target,workspaceDir:other})).reason,"session_mismatch");
-  live.shift();
-  assert.equal((await p.read(target)).reason,"session_mismatch");
-  live.unshift(workspaceDir);
-  assert.equal(p.remember({...b,cwd:other,historyRef:{...b.historyRef,workspaceDir:other}}),false);
-  assert.equal((await source().read(target)).reason,"session_mismatch");
-  assert.deepEqual(source().merge({sessions:[]}).sessions,[]);
+  // No quarantine json file persisted on disk
+  await assert.rejects(readFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"utf8"));
+  // Switching workspace updates binding seamlessly without permanent blacklisting
+  assert.equal(p.remember({...b,cwd:other,historyRef:{...b.historyRef,workspaceDir:other}}),true);
+  assert.deepEqual((await source().read({...target,workspaceDir:other})).rows.map(r=>r.text),["public","reply"]);
+  assert.equal(p.merge({sessions:[]}).sessions.length,1);
 });
 
-test("keeps public input, progress and answers, excluding tools, private, child and foreign rows", async t=>{
+test("keeps public input, progress and answers, excluding tools, private, child and foreign-session rows", async t=>{
   const {provider:p,binding:b,other,write,page}=await fixture(t);
   p.remember(b);
   await write([user("原文"),answer("正在做",{status:"RUNNING",thinking:"private",tool_calls:[{arguments:"private"}]}),
-    answer("private",{subagent:true}),user("private",{workspaceDir:other}),user("private",{session_id:randomUUID()}),
+    answer("private",{subagent:true}),user("跨工作区切回继续对话",{workspaceDir:other}),user("private",{session_id:randomUUID()}),
     {type:"TOOL_CALL",source:"MODEL",input:"private"},answer("答复")]);
   const r=await page();
   assert.equal(r.scope,"native");
-  assert.deepEqual(r.messages.map(m=>[m.phase,m.text]),[["user","原文"],["commentary","正在做"],["final_answer","答复"]]);
+  assert.deepEqual(r.messages.map(m=>[m.phase,m.text]),[["user","原文"],["commentary","正在做"],["user","跨工作区切回继续对话"],["final_answer","答复"]]);
   assert.ok(!JSON.stringify(r).includes("private"));
 });
 
@@ -192,11 +186,12 @@ test("direct read allows verified standalone and mounted sessions without prior 
   assert.equal(unmountedUnknownRes.ok, false);
   assert.equal(unmountedUnknownRes.reason, "unknown_workspace");
 
-  // Once quarantined by conflict, direct read MUST also refuse
+  // Switching workspace never quarantines or blacklists direct reads
   assert.equal(direct.remember(binding), true);
-  assert.equal(direct.observe({ ...binding, cwd: other, historyRef: { ...binding.historyRef, workspaceDir: other } }).state, "source_changed");
-  const blocked = await direct.read({ hostId: "antigravity", sessionId, workspaceDir: "" });
-  assert.equal(blocked?.ok === true, false);
+  assert.equal(direct.observe({ ...binding, cwd: other, historyRef: { ...binding.historyRef, workspaceDir: other } }).state, "registered");
+  const stillReadable = await direct.read({ hostId: "antigravity", sessionId, workspaceDir: "" });
+  assert.equal(stillReadable?.ok, true);
+  assert.ok(stillReadable.rows.length > 0);
 });
 
 test("passes structured mediaToken attachments through native history without leaking localPath", async t => {

@@ -122,7 +122,7 @@ function formatRelativeSec(sec) {
 function resolveRoleTheme(hostId, kind) {
   var id = String(hostId || "").toLowerCase();
   var k = String(kind || "").toLowerCase();
-  if (k === "organ" || k === "tool" || id.indexOf("watchdog") >= 0 || id.indexOf("organ") >= 0) {
+  if (k === "organ" || k === "tool" || id.indexOf("organ") >= 0) {
     return { cls: "role-tool", chip: "tool", abbr: "具", isOrgan: true };
   }
   if (id.indexOf("mobile") >= 0 || id.indexOf("shellmind") >= 0 || id.indexOf("phone") >= 0) {
@@ -341,11 +341,12 @@ function getUnifiedHostsList() {
     }
   }
   var mobOn = isMobileOnline();
+  var mobConn = currentMobileConnection();
   upsert("shellmind", {
     label: "ShellMind",
     online: mobOn,
     sessionCount: mobOn ? 1 : 0,
-    lastSeen: state.mobileStatus && state.mobileStatus.lastSeenAt ? state.mobileStatus.lastSeenAt : ""
+    lastSeen: (mobConn && mobConn.lastVerifiedAt) || (state.mobileStatus && state.mobileStatus.lastSeenAt) || ""
   });
 
   if (!map["antigravity"]) {
@@ -535,6 +536,13 @@ function renderGlobalBadges() {
     sentHome.textContent = String(total);
     sentHome.classList.toggle("hidden", total === 0);
   }
+  var navRooms = $("navRoomsBadge");
+  if (navRooms) {
+    var needsCnt = Array.isArray(state.roomNeedsHuman) ? state.roomNeedsHuman.length : 0;
+    navRooms.textContent = String(needsCnt);
+    navRooms.classList.toggle("hidden", needsCnt === 0);
+    navRooms.classList.toggle("is-alert", needsCnt > 0);
+  }
   var assetsCnt = (state.localAssets && Array.isArray(state.localAssets.harnesses))
     ? state.localAssets.harnesses.length : 0;
   if ($("navAssetsCount")) {
@@ -574,8 +582,10 @@ function renderSidebarSessions() {
         var webTitle = String(wsItem.title || wsItem.providerId || sid || "").trim();
         if (isEmptyOrBracketOnly(webTitle)) webTitle = "活跃会话";
         return '<button type="button" class="session-sub-item" data-open-modal="webAiModal">' +
-          '<span class="session-sub-title">' + escapeHtml(webTitle) + '</span>' +
-          '<span class="session-sub-state">' + escapeHtml(stLabel) + '</span>' +
+          '<span class="session-sub-top">' +
+            '<span class="session-sub-title">' + escapeHtml(webTitle) + '</span>' +
+            '<span class="session-sub-state">' + escapeHtml(stLabel) + '</span>' +
+          '</span>' +
         '</button>';
       }).join("");
       return '<div class="session-host-group">' +
@@ -626,14 +636,37 @@ function renderSidebarSessions() {
         if (hintTag) title = title + " (" + hintTag + ")";
       }
       var busy = s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING";
-      return '<button type="button" class="session-sub-item" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
-        '<span class="session-sub-title">' + escapeHtml(title) + '</span>' +
-        '<span class="session-sub-state">' + (busy ? '运行中' : '传话') + '</span>' +
+      var lanes = getMergedCollabLanes();
+      var matchedLane = lanes.find(function (l) {
+        return l && ((l.targetSessionId && l.targetSessionId === sid) || (l.name && title && l.name.indexOf(title.slice(0, 8)) >= 0));
+      });
+      var waitingItem = (Array.isArray(state.roomNeedsHuman) ? state.roomNeedsHuman : []).find(function (n) {
+        return n && n.from && (n.from.indexOf(sid.slice(0, 8)) >= 0 || (title && n.from.indexOf(title.slice(0, 8)) >= 0));
+      });
+      var stateLabel = waitingItem ? "等你指示" : (busy ? "运行中" : (matchedLane && matchedLane.laneState === "active" ? "干活中" : "传话"));
+      var stateStyle = waitingItem ? ' style="color:var(--exo-amber);font-weight:600"' : (busy ? ' style="color:var(--exo-brand-accent-ink);font-weight:600"' : '');
+      var detailText = waitingItem
+        ? ("等你指示：" + String(waitingItem.summary || "需要拍板").slice(0, 26))
+        : (matchedLane && matchedLane.step
+          ? String(matchedLane.step).slice(0, 28)
+          : (busy ? (s.projectName ? ("正在「" + s.projectName + "」处理任务") : "正在运行处理任务") : ""));
+      var tip = waitingItem
+        ? ("群里等你指示：" + String(waitingItem.summary || ""))
+        : (matchedLane && matchedLane.step ? ("当前步骤：" + matchedLane.step) : (busy ? "正在运行处理任务" : "点击查看或传话"));
+      var detailCls = waitingItem ? "session-sub-detail is-waiting" : (busy ? "session-sub-detail is-working" : "session-sub-detail");
+      return '<button type="button" class="session-sub-item' + (detailText ? ' has-detail' : '') + '" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
+        '<span class="session-sub-top">' +
+          '<span class="session-sub-title">' + escapeHtml(title) + '</span>' +
+          '<span class="session-sub-state"' + stateStyle + '>' + escapeHtml(stateLabel) + '</span>' +
+        '</span>' +
+        (detailText ? ('<span class="' + detailCls + '">' + escapeHtml(detailText) + '</span>') : '') +
       '</button>';
     }).join("") + (hiddenCount > 0
       ? '<button type="button" class="session-sub-item" data-open-host-peek="' + escapeHtml(h.hostId) + '" style="opacity:0.75">' +
-          '<span class="session-sub-title">还有 ' + hiddenCount + ' 个会话…</span>' +
-          '<span class="session-sub-state">全部</span>' +
+          '<span class="session-sub-top">' +
+            '<span class="session-sub-title">还有 ' + hiddenCount + ' 个会话…</span>' +
+            '<span class="session-sub-state">全部</span>' +
+          '</span>' +
         '</button>'
       : '');
     var countPill = h.online && h.sessionCount > 0
@@ -652,76 +685,68 @@ function renderSidebarSessions() {
   }).join("");
 }
 
-/* ===== Multi-AI Collaboration Single Truth (surface + stall-watchdog) ===== */
+/* ===== Multi-AI Collaboration Single Truth (surface taskGlass) ===== */
 function getMergedCollabLanes() {
   var tg = (state.surface && state.surface.taskGlass) || {};
   var surfaceLanes = Array.isArray(tg.lanes) ? tg.lanes : [];
-  var wdItems = (state.watchdogStatus && Array.isArray(state.watchdogStatus.items))
-    ? state.watchdogStatus.items
-    : ((tg.watchdog && Array.isArray(tg.watchdog.items)) ? tg.watchdog.items : []);
-  var byId = {};
   var out = [];
 
   for (var i = 0; i < surfaceLanes.length; i += 1) {
     var sl = surfaceLanes[i];
     if (!sl) continue;
-    var id = String(sl.watchId || sl.id || ("lane-" + i));
-    var wState = sl.watchdogState || (sl.status === "done" ? "done" : (sl.status === "waiting" ? "waiting_upstream" : (sl.status === "stalled" ? "stalled_auto_nudged" : "active")));
-    var item = {
+    var id = String(sl.id || ("lane-" + i));
+    var lState = sl.status === "done" ? "done" : (sl.status === "waiting" ? "waiting" : (sl.status === "stalled" ? "stalled" : "active"));
+    out.push({
       id: id,
-      watchId: sl.watchId || "",
       name: String(sl.name || id),
       hostId: String(sl.targetHostId || sl.hostLabel || ""),
+      targetSessionId: String(sl.targetSessionId || ""),
       kind: String(sl.kind || ""),
-      watchdogState: wState,
+      laneState: lState,
       step: sanitizePlainCopy(sl.step || "推进中"),
       idleSeconds: typeof sl.idleSeconds === "number" ? sl.idleSeconds : (typeof sl.secondsSinceLastAction === "number" ? sl.secondsSinceLastAction : 0),
-      autoNudgeCount: Number(sl.autoNudgeCount || 0),
-      maxAutoNudges: Number(sl.maxAutoNudges || 2),
       waitingOn: Array.isArray(sl.waitingOn) ? sl.waitingOn : (Array.isArray(sl.upstreamIds) ? sl.upstreamIds : []),
-      rescueReason: sanitizePlainCopy(sl.rescueReason || ""),
       reworkRound: Number(sl.reworkRound || 0)
-    };
-    byId[id] = item;
-    out.push(item);
+    });
   }
 
-  for (var j = 0; j < wdItems.length; j += 1) {
-    var w = wdItems[j];
-    if (!w || !w.watchId) continue;
-    var wid = String(w.watchId);
-    if (byId[wid]) {
-      byId[wid].watchdogState = w.state || byId[wid].watchdogState;
-      byId[wid].idleSeconds = typeof w.idleSeconds === "number" ? w.idleSeconds : byId[wid].idleSeconds;
-      byId[wid].autoNudgeCount = Number(w.autoNudgeCount || 0);
-      byId[wid].maxAutoNudges = Number(w.maxAutoNudges || 2);
-      if (w.rescueReason) byId[wid].rescueReason = sanitizePlainCopy(w.rescueReason);
-      if (Array.isArray(w.pendingUpstreamIds) && w.pendingUpstreamIds.length > 0) byId[wid].waitingOn = w.pendingUpstreamIds;
-    } else {
-      var added = {
-        id: wid,
-        watchId: wid,
-        name: String(w.label || wid),
-        hostId: String(w.targetHostId || ""),
-        kind: "",
-        watchdogState: w.state || "active",
-        step: sanitizePlainCopy(w.lastHeartbeatSummary || w.rescueReason || "活跃推进中"),
-        idleSeconds: typeof w.idleSeconds === "number" ? w.idleSeconds : 0,
-        autoNudgeCount: Number(w.autoNudgeCount || 0),
-        maxAutoNudges: Number(w.maxAutoNudges || 2),
-        waitingOn: Array.isArray(w.pendingUpstreamIds) ? w.pendingUpstreamIds : [],
-        rescueReason: sanitizePlainCopy(w.rescueReason || ""),
+  // Fallback enrichment: surface live connected AI sessions when no explicit lane was reported for them
+  var coveredSessions = {};
+  for (var c = 0; c < out.length; c += 1) {
+    if (out[c].targetSessionId) coveredSessions[out[c].targetSessionId] = true;
+  }
+  var hosts = Array.isArray(state.sessionHosts) ? state.sessionHosts : [];
+  for (var hi = 0; hi < hosts.length; hi += 1) {
+    var h = hosts[hi];
+    if (!h || !Array.isArray(h.sessions)) continue;
+    for (var si = 0; si < h.sessions.length; si += 1) {
+      var s = h.sessions[si];
+      if (!s) continue;
+      var sid = String(s.sessionId || s.id || "");
+      if (!sid || coveredSessions[sid]) continue;
+      var isRunning = s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING";
+      if (!isRunning) continue;
+      coveredSessions[sid] = true;
+      var sTitle = sanitizeSessionDisplayTitle(String(s.title || s.name || ""), h.hostId, s) || friendlyHostName(h.hostId, h.hostId);
+      out.push({
+        id: "live-" + sid,
+        name: sTitle,
+        hostId: String(h.hostId || ""),
+        targetSessionId: sid,
+        kind: "session",
+        laneState: "active",
+        step: s.projectName ? ("正在处理「" + s.projectName + "」") : "正在运行处理任务",
+        idleSeconds: 0,
+        waitingOn: [],
         reworkRound: 0
-      };
-      byId[wid] = added;
-      out.push(added);
+      });
     }
   }
 
-  var rank = { needs_human_rescue: 0, stalled_auto_nudged: 1, active: 2, waiting_upstream: 3, done: 4 };
+  var rank = { stalled: 0, active: 1, waiting: 2, done: 3 };
   out.sort(function (a, b) {
-    var ra = Object.prototype.hasOwnProperty.call(rank, a.watchdogState) ? rank[a.watchdogState] : 2;
-    var rb = Object.prototype.hasOwnProperty.call(rank, b.watchdogState) ? rank[b.watchdogState] : 2;
+    var ra = Object.prototype.hasOwnProperty.call(rank, a.laneState) ? rank[a.laneState] : 1;
+    var rb = Object.prototype.hasOwnProperty.call(rank, b.laneState) ? rank[b.laneState] : 1;
     if (ra !== rb) return ra - rb;
     return (b.idleSeconds || 0) - (a.idleSeconds || 0);
   });
@@ -730,9 +755,9 @@ function getMergedCollabLanes() {
 
 function hasActiveCollabActivity() {
   var lanes = getMergedCollabLanes();
-  var nonDone = lanes.filter(function (l) { return l.watchdogState !== "done"; });
+  var nonDone = lanes.filter(function (l) { return l.laneState !== "done"; });
   if (nonDone.length >= 2) return true;
-  if (lanes.some(function (l) { return l.watchdogState === "needs_human_rescue" || l.watchdogState === "stalled_auto_nudged"; })) return true;
+  if (lanes.some(function (l) { return l.laneState === "stalled"; })) return true;
   if (Array.isArray(state.handoffInbox) && state.handoffInbox.length > 0) return true;
   if (Array.isArray(state.reviewCompares) && state.reviewCompares.some(function (c) { return c && c.needsHumanDecision === true && !(c.resolution && c.resolution.choice); })) return true;
   return false;
@@ -742,13 +767,13 @@ function syncCollabNavVisibility() {
   var item = $("navCollabItem");
   var badge = $("navCollabBadge");
   if (!item) return;
-  var show = hasActiveCollabActivity() || state.activeView === "collab";
-  item.classList.toggle("hidden", !show);
+  item.classList.remove("hidden");
   if (badge) {
     var lanes = getMergedCollabLanes();
-    var activeCnt = lanes.filter(function (l) { return l.watchdogState !== "done"; }).length;
-    badge.textContent = String(activeCnt || lanes.length);
-    var hasRescue = lanes.some(function (l) { return l.watchdogState === "needs_human_rescue"; });
-    badge.classList.toggle("is-alert", hasRescue);
+    var activeCnt = lanes.filter(function (l) { return l.laneState !== "done"; }).length;
+    badge.textContent = String(activeCnt);
+    badge.classList.toggle("hidden", activeCnt === 0);
+    var hasStalled = lanes.some(function (l) { return l.laneState === "stalled"; });
+    badge.classList.toggle("is-alert", hasStalled);
   }
 }

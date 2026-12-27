@@ -131,26 +131,28 @@ example("跨群邀请只能由机主发起，重复和并发重试共享一份�
   assert.equal(c.requests.length,1);
 });
 
-example("旧钩子不吞群信，明确签收时再将已读同步到原会话原件",async c=>{
+example("统一单轨钩子拉取定向群信自动已读，显式签收仍兼容并防篡改重放",async c=>{
   const {message:m}=await c.join(), id=m.targets[0].deliveryId;
   const identity={hostId:ag,sessionId:c.sid,workspaceDir:c.a};
-  for(const consume of [false,true]) assert.deepEqual(c.relay.pullPendingForHook({...identity,consume}).messages,[]);
-  assert.equal(c.inbox()[0].deliveryId,id);
+  const peeked=c.relay.pullPendingForHook({...identity,consume:false}).messages;
+  assert.equal(peeked.length,1);
+  assert.equal(peeked[0].deliveryId,id);
+  const pulled=c.relay.pullPendingForHook({...identity,consume:true}).messages;
+  assert.equal(pulled.length,1);
+  assert.equal(c.relay.pullPendingForHook({...identity,consume:true}).messages.length,0);
+  // Hook injection automatically marks delivery read; unread inbox is now empty while full delivery remains readable.
+  assert.equal(c.inbox().length,0);
+  assert.equal(c.relay.getFullDelivery({deliveryId:id}).delivery.deliveryId,id);
   assert.equal((await c.ack(m.id,{},c.other)).status,403);
   assert.ok((await c.member("history")).ok);
-  assert.equal((await c.slot(m.id)).readConfirmed,false);
-  assert.equal(c.inbox().length,1);
+  assert.equal((await c.slot(m.id)).readConfirmed,true);
   c.restart();
   assert.ok((await c.ack(m.id)).acknowledged);
   assert.ok((await c.ack(m.id)).replay);
   assert.equal((await c.ack(m.id,{summary:"新内容"})).ok,false);
   assert.equal((await c.slot(m.id)).readConfirmed,true);
+  assert.equal((await c.slot(m.id)).status,"已签收");
   assert.equal(c.inbox().length,0);
-  assert.equal(c.acks.length,1);
-  assert.equal(c.acks[0].workspaceDir,c.a);
-  assert.equal(c.acks[0].sessionId,c.sid);
-  assert.equal(c.acks[0].deliveryId,id);
-  assert.ok(c.acks[0].requireSessionId);
 });
 
 example("群内回复仅确认该目标所获原信，不影响另一人的阅读状态",async c=>{
@@ -161,9 +163,9 @@ example("群内回复仅确认该目标所获原信，不影响另一人的阅�
   const slots=(await c.run("history")).messages.find(x=>x.id===m.id).targets;
   assert.equal(slots.find(t=>t.id===c.guest).status,"已回复");
   assert.equal(slots.find(t=>t.id===second).readConfirmed,false);
-  assert.equal(c.acks.length,1);
-  assert.equal(c.acks[0].deliveryId,slots[0].deliveryId);
-  assert.equal(c.inbox().length,1);
+  assert.ok(c.acks.some(a=>a.deliveryId===slots[0].deliveryId));
+  assert.equal(c.acks.some(a=>a.deliveryId===slots[1].deliveryId),false);
+  assert.equal(c.inbox().length,0);
 });
 
 example("宿主、项目、原文、版号或收件人不对应，群内确认不得改别的原件",async c=>{
@@ -265,8 +267,9 @@ example("按号仅取所属群一条原件，不能串群或混用翻页",async 
   assert.equal((await c.run("history",{...one,workspaceDir:"@all"})).status,404);
   for(const data of [{...one,cursor:""},{...one,cursor:"x"},{messageId:null},{messageId:""}])
     assert.equal((await c.run("history",data)).status,400);
-  for(const cmd of ["history","context","ack"])
+  for(const cmd of ["history / context","reply"])
     assert.ok(c.requests[0].message.includes("node "+JSON.stringify(c.requests[0].message.match(/node "([^"]+)" history/)[1])+" "+cmd));
+  assert.ok(!c.requests[0].message.includes("exo-room.mjs\" ack"));
 });
 
 example("明确失败仍可再邀请，超时不自动重投，成功回文有同群独立原件",async c=>{
@@ -308,7 +311,7 @@ example("明确失败仍可再邀请，超时不自动重投，成功回文有�
   assert.equal(c.requests.length,3);
 });
 
-example("迟到原会话可核对并签收自己的邀请，此前不得普通发言或重复叫醒",async c=>{
+example("迟到原会话打开邀请原件即自动已读入群，此前未读前不可绕过邀请",async c=>{
   const sid=randomUUID(),participantId=keyOf("codex",sid);
   c.catalog=[{hostId:"codex",id:sid,workspaceDir:c.b,updatedAt:old}];
   c.sendMobile=async()=>({ok:false,reason:"unconfirmed"});
@@ -318,8 +321,10 @@ example("迟到原会话可核对并签收自己的邀请，此前不得普通�
   const h=await c.run("history");
   assert.equal(h.pendingInvitations[0].messageId,message.id);
   assert.ok(!h.participants.some(p=>p.id===participantId));
+  // Before reading its own invitation, sending a regular non-reply message is still blocked.
+  assert.equal((await c.run("send",{...actor,requestId:"post-before-read",text:"未读邀请前发言"})).status,403);
+  // Opening the invitation via history automatically marks it read and completes joining.
   assert.equal((await c.run("history",{...actor,messageId:message.id})).messages.length,1);
-  assert.equal((await c.run("send",{...actor,requestId:"post",text:"未核对前发言"})).status,403);
   assert.equal((await c.run("ack",{...actor,requestId:"check",summary:"已看到邀请",messageId:message.id})).acknowledged,true);
   const joined=await c.run("history");
   assert.equal(joined.pendingInvitations.length,0);
@@ -327,17 +332,34 @@ example("迟到原会话可核对并签收自己的邀请，此前不得普通�
   assert.equal(c.deliveries.length,1);
 });
 
-example("Codex 投递插入不算签收，指定原会话签一封不影响同文第二封",async c=>{
+example("Codex 插入对话即自动已读，排队中保持未读；指定原会话签一封不影响同文第二封",async c=>{
   const sid=randomUUID(),id=keyOf("codex",sid);
   c.catalog=[{hostId:"codex",id:sid,workspaceDir:c.b,updatedAt:old}];
-  const invited=await c.join({participantId:id});
-  assert.equal(invited.message.targets[0].readConfirmed,false);
+  const insertedInvite=await c.join({participantId:id});
+  assert.equal(insertedInvite.message.targets[0].readConfirmed,true);
+  assert.equal(insertedInvite.message.targets[0].status,"已读");
+  c.sendMobile=async d=>({ok:true,hostId:"codex",sessionId:d.sessionId,deliveryId:randomUUID(),queued:true});
   const send=()=>c.send({targets:[id],text:"重复的正文"});
   const first=await send(),second=await send();
+  assert.equal(first.message.targets[0].readConfirmed,false);
+  assert.equal(second.message.targets[0].readConfirmed,false);
   const data={actor:"codex",sessionId:sid,messageId:second.message.id,requestId:"ack-copy",summary:"本人已读后发的一封"};
   assert.equal((await c.run("ack",{...data,sessionId:c.codex})).ok,false);
   assert.equal((await c.run("ack",data)).acknowledged,true);
   c.restart();
   assert.equal((await c.slot(first.message.id)).readConfirmed,false);
   assert.equal((await c.slot(second.message.id)).readConfirmed,true);
+});
+
+example("同项目未登记新会话在项目群发言自动入群，被机主踢出的成员依然 403 不可发言",async c=>{
+  const freshSid=randomUUID(), freshId=keyOf(ag,freshSid);
+  const posted=await c.run("send",{actor:ag,sessionId:freshSid,requestId:"auto-join-1",text:"同项目新会话首次在项目群发言"});
+  assert.equal(posted.ok,true);
+  assert.equal(posted.message.fromId,freshId);
+  const after=await c.run("history");
+  assert.ok(after.participants.some(p=>p.id===freshId));
+  const kicked=await c.run("kick",{participantId:freshId});
+  assert.equal(kicked.ok,true);
+  const blocked=await c.run("send",{actor:ag,sessionId:freshSid,requestId:"auto-join-2",text:"被踢后尝试发言"});
+  assert.equal(blocked.status,403);
 });

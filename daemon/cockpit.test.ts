@@ -537,7 +537,6 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("/api/exoskeleton/workspaces/overview");
     expect(html).toContain("/api/exoskeleton/handoff/pack");
     expect(html).toContain("/api/exoskeleton/remote/frp/config");
-    expect(html).toContain("/api/exoskeleton/watchdog/status");
     expect(html).toContain("/api/exoskeleton/undo/revert");
     expect(html).toContain("/api/exoskeleton/memory/cards");
     expect(html).toContain("/api/exoskeleton/memory/mark-stale");
@@ -1268,5 +1267,53 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(renderPeekHtml()).toContain("--exo-bg-canvas: #141513");
     expect(renderPeekHtml()).toContain("流程配置文件");
     expect(renderPeekHtml()).not.toContain("JSON 流程");
+
+    // 8. Main sidebar surfaces custom room groups directly beneath 全员群聊 and switches to rooms view
+    expect(html).toContain("function refreshCustomRoomGroups()");
+    expect(html).toContain("function selectCustomRoomGroup(");
+    expect(html).toContain("data-select-custom-group");
+    expect(html).toContain('switchView("rooms", { workspaceDir: gid })');
+
+    const sidebarViewCode = readFileSync(join(process.cwd(), "daemon", "cockpit-client", "40-view-workbench-and-stages.js"), "utf8");
+    const boxDom = { innerHTML: "" };
+    const sidebarRunner = new Function(
+      "state",
+      "$",
+      "escapeHtml",
+      "sanitizePlainCopy",
+      "cleanHumanWorkspaceName",
+      "getTargetWorkspaceDir",
+      "sameWorkspace",
+      "workspaceBaseName",
+      `${sidebarViewCode}
+      renderSidebarSpaces();
+      return { html: $("sidebarSpacesBox").innerHTML, active: getActiveSpaceObject() };`,
+    );
+    const sidebarRes = sidebarRunner(
+      {
+        activeSpaceId: "group-abcd1234",
+        spaces: [{ spaceId: "sp-1", displayName: "外骨骼", workspaceDir: "C:/demo/exo", templateId: "research_dev" }],
+        customRoomGroups: [
+          { workspaceDir: "group-abcd1234", title: "外骨骼 + ChemSmith 四方开发群", isCustomGroup: true, kind: "custom" },
+        ],
+      },
+      (id: string) => (id === "sidebarSpacesBox" ? boxDom : null),
+      (s: string) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+      (s: string) => String(s ?? ""),
+      (n: string) => String(n ?? ""),
+      () => "",
+      (a: string, b: string) => a === b,
+      (p: string) => p,
+    );
+    const allIdx = sidebarRes.html.indexOf('data-select-space="@all"');
+    const customIdx = sidebarRes.html.indexOf('data-select-custom-group="group-abcd1234"');
+    const spaceIdx = sidebarRes.html.indexOf('data-select-space="sp-1"');
+    expect(allIdx).toBeGreaterThan(-1);
+    expect(customIdx).toBeGreaterThan(allIdx);
+    expect(spaceIdx).toBeGreaterThan(customIdx);
+    expect(sidebarRes.html).toContain("外骨骼 + ChemSmith 四方开发群");
+    expect(sidebarRes.html).toContain("自建群");
+    expect(sidebarRes.active.spaceId).toBe("group-abcd1234");
+    expect(sidebarRes.active.displayName).toBe("外骨骼 + ChemSmith 四方开发群");
   });
 });

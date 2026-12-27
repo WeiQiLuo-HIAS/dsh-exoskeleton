@@ -47,6 +47,29 @@ function bindDelegatedClickEvents() {
     var sentJump = t.closest("[data-sentinel-jump]");
     if (sentJump) { setActiveView(sentJump.getAttribute("data-sentinel-jump")); return; }
 
+    var backBtn = t.closest(".back-home-btn");
+    if (backBtn) {
+      var spBack = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
+      if (state.lastMainContext && state.lastMainContext.view === "rooms") {
+        switchView("rooms", { workspaceDir: state.lastMainContext.workspaceDir || (spBack && spBack.workspaceDir) || "@all" });
+      } else if (state.lastMainContext && state.lastMainContext.view) {
+        setActiveView(state.lastMainContext.view);
+      } else if (spBack && (spBack.isAllSpace || spBack.isCustomGroup)) {
+        switchView("rooms", { workspaceDir: spBack.isAllSpace ? "@all" : (spBack.workspaceDir || "@all") });
+      } else {
+        setActiveView(backBtn.getAttribute("data-jump-view") || "home");
+      }
+      return;
+    }
+
+    var primaryTab = t.closest("[data-space-primary-tab]");
+    if (primaryTab) {
+      var pView = primaryTab.getAttribute("data-space-primary-tab") || "home";
+      var pWs = primaryTab.getAttribute("data-space-primary-ws") || "";
+      switchView(pView, pView === "rooms" ? { workspaceDir: pWs || "@all" } : undefined);
+      return;
+    }
+
     var jumpV = t.closest("[data-jump-view]");
     if (jumpV) { state.previewMenuOpen = false; setActiveView(jumpV.getAttribute("data-jump-view")); return; }
 
@@ -87,6 +110,18 @@ function bindDelegatedClickEvents() {
 
     var packBtn = t.closest("[data-copy-handoff-pack]");
     if (packBtn) { copyHandoffPackForWorkspace(packBtn.getAttribute("data-copy-handoff-pack")); return; }
+
+    var swWsView = t.closest("[data-switch-workspace-view]");
+    if (swWsView) {
+      var targetDir = swWsView.getAttribute("data-workspace-dir") || "";
+      var targetView = swWsView.getAttribute("data-switch-workspace-view") || "preview";
+      if (targetDir && !sameWorkspace(targetDir, getTargetWorkspaceDir())) {
+        switchWorkspace(targetDir);
+      }
+      state.previewMenuOpen = false;
+      setActiveView(targetView);
+      return;
+    }
 
     var swWs = t.closest("[data-switch-workspace]");
     if (swWs) { switchWorkspace(swWs.getAttribute("data-switch-workspace")); return; }
@@ -245,6 +280,9 @@ function bindDelegatedClickEvents() {
     var selSp = t.closest("[data-select-space]");
     if (selSp) { selectSpace(selSp.getAttribute("data-select-space")); return; }
 
+    var selCustomGroup = t.closest("[data-select-custom-group]");
+    if (selCustomGroup) { selectCustomRoomGroup(selCustomGroup.getAttribute("data-select-custom-group")); return; }
+
     var renSp = t.closest("[data-rename-space]");
     if (renSp) { ev.stopPropagation(); renameSpace(renSp.getAttribute("data-rename-space")); return; }
 
@@ -357,7 +395,10 @@ function bindDelegatedClickEvents() {
 
     if (t.closest("#wbSavePersonaBtn")) {
       var pTxt = $("wbPersonaTextarea") ? $("wbPersonaTextarea").value.trim() : "";
-      saveCurrentSpaceRecipe({ personaNotes: pTxt }, "已保存本空间人设与梗本笔记");
+      var pKey = getActiveSpaceKey();
+      saveCurrentSpaceRecipe({ personaNotes: pTxt }, "已保存本项目的风格与约定笔记").then(function (ok) {
+        if (ok && state.personaDraftBySpace) delete state.personaDraftBySpace[pKey];
+      });
       return;
     }
 
@@ -564,32 +605,6 @@ function bindDelegatedClickEvents() {
     var webDisc = t.closest("[data-webai-disconnect]");
     if (webDisc) {
       disconnectWebAiSession(webDisc.getAttribute("data-webai-disconnect"));
-      return;
-    }
-
-    var wdAck = t.closest("[data-watchdog-ack]");
-    if (wdAck) {
-      fetchJson("/api/exoskeleton/watchdog/heartbeat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ watchId: wdAck.getAttribute("data-watchdog-ack"), summary: "人类已接手并复位计时" }) }).then(function () {
-        showToast("已复位计时并接手处理");
-        refreshSurfaceState();
-      });
-      return;
-    }
-
-    var wdUntrack = t.closest("[data-watchdog-untrack]");
-    if (wdUntrack) {
-      fetchJson("/api/exoskeleton/watchdog/untrack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ watchId: wdUntrack.getAttribute("data-watchdog-untrack") }) }).then(function () {
-        showToast("已停止盯防该成员");
-        refreshSurfaceState();
-      });
-      return;
-    }
-
-    if (t.closest("#runWatchdogScanBtn")) {
-      fetchJson("/api/exoskeleton/watchdog/scan", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then(function () {
-        showToast("已完成本机活性扫描");
-        refreshSurfaceState();
-      });
       return;
     }
 
@@ -907,6 +922,7 @@ function connectSse() {
         sseRefreshTimer = null;
         refreshWorkbenchState();
         refreshWorkspacesOverview();
+        refreshCustomRoomGroups();
         refreshVitals(false);
         refreshMobileHosts();
       }, 260);
@@ -932,16 +948,56 @@ function connectSse() {
     es.addEventListener("artifact.human_modified", onState);
     es.addEventListener("task.handoff_ready", onState);
     es.addEventListener("surface.updated", function () { refreshSurfaceState(); });
-    es.addEventListener("watchdog.needs_human_rescue", function () { refreshSurfaceState(); });
-    es.addEventListener("watchdog.auto_recovered", function () { refreshSurfaceState(); });
     es.addEventListener("safety.emergency_stop", function () { refreshSafetyStatus(); });
     es.addEventListener("safety.resumed", function () { refreshSafetyStatus(); });
     es.addEventListener("policy.updated", function () { refreshCrossHarnessExtras(); });
     es.addEventListener("policy.alert_held", function () { refreshCrossHarnessExtras(); });
     es.addEventListener("review.compared", function () { refreshCrossHarnessExtras(); refreshWorkspacesOverview(); });
     es.addEventListener("review.resolved", function () { refreshCrossHarnessExtras(); refreshWorkspacesOverview(); });
-    es.addEventListener("session.message_sent", function () { refreshCrossHarnessExtras(); });
-    es.addEventListener("session.message_queued", function () { refreshCrossHarnessExtras(); });
+    es.addEventListener("session.message_sent", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
+    es.addEventListener("session.message_queued", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
+    es.addEventListener("session.message_injected", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
+    es.addEventListener("session.delivery_acked", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
+    es.addEventListener("room.updated", function () { refreshCustomRoomGroups(); refreshWorkbenchState(); });
+    es.addEventListener("room.needs_human", function (ev) {
+      try {
+        var parsed = ev && ev.data ? JSON.parse(ev.data) : null;
+        if (parsed && parsed.messageId) {
+          var prev = Array.isArray(state.roomNeedsHuman) ? state.roomNeedsHuman : [];
+          if (!prev.some(function (x) { return x && x.messageId === parsed.messageId; })) {
+            state.roomNeedsHuman = [parsed].concat(prev).slice(0, 8);
+          }
+          showToast((parsed.from || "群成员") + " 在群里等你指示");
+        }
+      } catch (e) {}
+      refreshCustomRoomGroups();
+      refreshSurfaceState();
+      renderGlobalBadges();
+      renderSidebarSessions();
+      renderSideWorkbench();
+    });
+    es.addEventListener("ui.updated", function (ev) {
+      var nextBuildId = "";
+      try {
+        var parsed = ev && ev.data ? JSON.parse(ev.data) : null;
+        nextBuildId = parsed && typeof parsed.uiBuildId === "string" ? parsed.uiBuildId.trim() : "";
+      } catch (e) {}
+      var pageBuildId = getCurrentPageBuildId();
+      if (nextBuildId && pageBuildId && nextBuildId !== pageBuildId) {
+        state.newerUiBuildId = nextBuildId;
+        syncUiUpdateBanner();
+      } else {
+        refreshHealthMeta();
+      }
+    });
+    var sseOpenedOnce = false;
+    es.onopen = function () {
+      if (sseOpenedOnce) {
+        refreshHealthMeta();
+        onState();
+      }
+      sseOpenedOnce = true;
+    };
     es.addEventListener("extensions.updated", function () { refreshCrossHarnessExtras(); });
     es.addEventListener("extensions.view_replaced", function () { refreshCrossHarnessExtras(); refreshSpaces(); });
     es.addEventListener("space.created", function () { refreshSpaces(); });
@@ -972,6 +1028,7 @@ function triggerFullRefresh() {
     refreshWorkbenchState(),
     refreshWorkspacesOverview(),
     refreshSpaces(),
+    refreshCustomRoomGroups(),
     refreshWebAiStatus(),
     refreshMemoryCards(),
     refreshUndoList(),
@@ -1031,6 +1088,7 @@ function init() {
     refreshWorkbenchState(),
     refreshWorkspacesOverview(),
     refreshSpaces(),
+    refreshCustomRoomGroups(),
     refreshWebAiStatus(),
     refreshOnboarding(),
     refreshMemoryCards(),
@@ -1047,6 +1105,32 @@ function init() {
     refreshDesktopDiscovery(),
     refreshLocalAssets(false)
   ]);
+
+  // Keep in-flight text edits safe across SSE re-renders.
+  document.addEventListener("input", function (ev) {
+    var el = ev && ev.target;
+    if (!el || !el.id) return;
+    if (el.id === "wbPersonaTextarea") {
+      state.personaDraftBySpace[getActiveSpaceKey()] = el.value;
+    } else if (el.id === "compareResolveNoteInput" && state.activeCompareId) {
+      state.compareResolveNoteById[state.activeCompareId] = el.value;
+    } else if (el.id.indexOf("webAiSendInput-") === 0) {
+      var pid = el.id.slice("webAiSendInput-".length);
+      if (pid) state.webAiDraftByProvider[pid] = el.value;
+    }
+  });
+
+  // Also listen for embedded rooms iframe draft dirty state so parent auto-reload never wipes typing.
+  window.addEventListener("message", function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "exo:roomDraftDirty") {
+      state.roomsDraftDirty = Boolean(msg.dirty);
+      if (!state.roomsDraftDirty && state.newerUiBuildId) {
+        syncUiUpdateBanner();
+      }
+    }
+  });
 
   connectSse();
 }

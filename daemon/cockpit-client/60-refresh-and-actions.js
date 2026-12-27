@@ -27,6 +27,35 @@ function renderAllVisible() {
 }
 
 /* ===== Next-Gen Spaces, Capability Toolbox, Extensions, Web-AI & Compare Actions ===== */
+function refreshCustomRoomGroups() {
+  return fetchJson("/api/exoskeleton/project-room", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "projects" })
+  }).then(function (res) {
+    if (res.ok && res.data && res.data.ok !== false && Array.isArray(res.data.projects)) {
+      state.customRoomGroups = res.data.projects.filter(function (p) {
+        return p && (p.isCustomGroup === true || p.kind === "custom" || /^group-[a-z0-9]{4,32}$/.test(String(p.workspaceDir || "")));
+      });
+      renderSidebarSpaces();
+      renderSpaceTabsBar();
+    }
+  });
+}
+
+function selectCustomRoomGroup(groupWs, opts) {
+  var gid = String(groupWs || "").trim();
+  if (!gid) return;
+  state.activeSpaceId = gid;
+  renderSidebarSpaces();
+  renderSpaceTabsBar();
+  switchView("rooms", { workspaceDir: gid });
+  if (!(opts && opts.silent)) {
+    var hit = (state.customRoomGroups || []).find(function (g) { return g && g.workspaceDir === gid; });
+    showToast("已切入自建群聊" + (hit && hit.title ? ("：" + hit.title) : ""));
+  }
+}
+
 function refreshSpaces() {
   return fetchJson("/api/exoskeleton/spaces").then(function (res) {
     if (res.ok && res.data && res.data.ok !== false) {
@@ -522,18 +551,46 @@ function getCurrentPageBuildId() {
 }
 
 function isUserEditingInput() {
+  if (state.roomsDraftDirty === true) return true;
+  if (document.querySelector(".modal-backdrop.open")) return true;
+  if (state.peekDraft && typeof state.peekDraft === "object" && ((state.peekDraft.direct && String(state.peekDraft.direct).trim()) || (state.peekDraft.handoff && String(state.peekDraft.handoff).trim()))) return true;
+  var peekEl = $("peekMsgInput");
+  if (peekEl && String(peekEl.value || "").trim()) return true;
   var active = document.activeElement;
   if (!active) return false;
   var tag = String(active.tagName || "").toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(active.isContentEditable);
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "IFRAME" || Boolean(active.isContentEditable);
 }
 
 function syncUiUpdateBanner() {
-  var show = Boolean(state.newerUiBuildId) && !isUserEditingInput();
   var topBtn = $("uiUpdateBannerTop");
   var footBtn = $("uiUpdateBannerFooter");
-  if (topBtn) topBtn.classList.toggle("hidden", !show);
-  if (footBtn) footBtn.classList.toggle("hidden", !show);
+  if (topBtn) topBtn.classList.add("hidden");
+  if (footBtn) footBtn.classList.add("hidden");
+  if (!state.newerUiBuildId) return;
+  if (!isUserEditingInput()) {
+    if (!state._autoReloadScheduled) {
+      state._autoReloadScheduled = true;
+      setTimeout(function () {
+        if (state.newerUiBuildId && !isUserEditingInput()) {
+          window.location.reload();
+        } else {
+          state._autoReloadScheduled = false;
+        }
+      }, 250);
+    }
+  } else if (!state._autoReloadBlurHooked) {
+    state._autoReloadBlurHooked = true;
+    document.addEventListener("focusout", function onEditBlur() {
+      setTimeout(function () {
+        if (state.newerUiBuildId && !isUserEditingInput()) {
+          document.removeEventListener("focusout", onEditBlur);
+          state._autoReloadBlurHooked = false;
+          window.location.reload();
+        }
+      }, 300);
+    });
+  }
 }
 
 function refreshHealthMeta() {
@@ -636,13 +693,9 @@ function refreshWorkspacesOverview() {
 
 function refreshSurfaceState() {
   var epoch = state.workspaceEpoch;
-  return Promise.all([
-    fetchJson(withWorkspaceQuery("/api/exoskeleton/surface/state")),
-    fetchJson(withWorkspaceQuery("/api/exoskeleton/watchdog/status"))
-  ]).then(function (results) {
+  return fetchJson(withWorkspaceQuery("/api/exoskeleton/surface/state")).then(function (res) {
     if (epoch !== state.workspaceEpoch) return;
-    if (results[0].ok && results[0].data && results[0].data.ok !== false) state.surface = results[0].data;
-    if (results[1].ok && results[1].data && results[1].data.ok !== false) state.watchdogStatus = results[1].data;
+    if (res.ok && res.data && res.data.ok !== false) state.surface = res.data;
     syncCollabNavVisibility();
     renderGlobalBadges();
     renderSideWorkbench();
@@ -674,7 +727,13 @@ function refreshMemoryCards() {
     if (r.ok && r.data && r.data.ok !== false) {
       state.memorySync = r.data;
       if ($("memSyncBadge")) $("memSyncBadge").textContent = r.data.configured ? (r.data.mode === "git" ? "Git 同步" : "目录同步") : "未配置";
-      if ($("memSyncTarget") && r.data.target && !$("memSyncTarget").value) $("memSyncTarget").value = r.data.target;
+      var modeEl = $("memSyncMode");
+      if (modeEl && (r.data.mode === "local-dir" || r.data.mode === "git") && document.activeElement !== modeEl) {
+        modeEl.value = r.data.mode;
+      }
+      var savedTarget = r.data.targetDir || r.data.remoteUrl || r.data.target || "";
+      var targetEl = $("memSyncTarget");
+      if (targetEl && savedTarget && document.activeElement !== targetEl && !targetEl.value) targetEl.value = savedTarget;
     }
   });
   var pCards = fetchJson("/api/exoskeleton/memory/cards").then(function (res) {
@@ -854,7 +913,7 @@ function refreshWorkbenchState() {
   });
 }
 
-/* ===== Actions: Approvals, Drafts, Tickets, Session Relay, Watchdog, FRP ===== */
+/* ===== Actions: Approvals, Drafts, Tickets, Session Relay, FRP ===== */
 function submitQuestionApproval(questionId, answer) {
   if (!questionId || state.approvingIds[questionId]) return;
   var target = getTargetWorkspaceDir();
@@ -997,8 +1056,15 @@ function sendPeekMessage() {
     (useRelay ? "/api/exoskeleton/sessions/send" : "/api/exoskeleton/mobile/chat");
   var payload = { workspaceDir: ws || undefined, fromHost: fromHost, message: text };
   if (handoff) {
+    if (targeted) payload.targetHostId = host;
     if (existing) payload.targetSessionId = chosenSess;
     payload.title = title.trim() || "交接便笺";
+    var handoffIntent = JSON.stringify(payload);
+    if (draft.intent !== handoffIntent || !draft.key) {
+      draft.intent = handoffIntent;
+      draft.key = "desk-handoff-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    }
+    payload.idempotencyKey = draft.key;
   } else if (useRelay) {
     payload.targetHostId = state.peekHostId || undefined;
     payload.mode = existing ? "existing" : "new";
@@ -1012,17 +1078,15 @@ function sendPeekMessage() {
           (payload.provider && (payload.provider.length > 80 || payload.provider !== payload.provider.trim()))) {
         showToast("所选型号或供应商无效，未按默认值投递。"); return;
       }
-      if (host === "antigravity" || host === "dsh") {
-        if (host === "antigravity" && payload.provider) { showToast("反重力不支持另选供应商，当前未投递。"); return; }
-        var intent = JSON.stringify(payload);
-        if (draft.intent !== intent) {
-          draft.intent = intent;
-          draft.key = (host === "dsh" ? "desk-dsh-" : "desk-create-") + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-        }
-        payload.idempotencyKey = draft.key;
-        if (host === "antigravity") payload.requireNativeCreation = true;
-      }
+      if (host === "antigravity" && payload.provider) { showToast("反重力不支持另选供应商，当前未投递。"); return; }
+      if (host === "antigravity") payload.requireNativeCreation = true;
     }
+    var intent = JSON.stringify(payload);
+    if (draft.intent !== intent || !draft.key) {
+      draft.intent = intent;
+      draft.key = (host === "dsh" ? "desk-dsh-" : (payload.requireNativeCreation ? "desk-create-" : "desk-send-")) + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    }
+    payload.idempotencyKey = draft.key;
   } else {
     payload = { targetHostId: host, text: text };
   }
@@ -1097,6 +1161,7 @@ function sendPeekMessage() {
     });
     if (draft[mode] === original && state.selectedSessionId === chosenSess) draft[mode] = "";
     if (handoff && draft.title === title) draft.title = "";
+    savePeekDraftFor(host, chosenSess, draft);
     if (payload.idempotencyKey) draft.intent = draft.key = "";
     if (current) showToast(status);
     renderSidePeek();

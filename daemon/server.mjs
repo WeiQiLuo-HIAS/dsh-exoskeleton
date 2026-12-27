@@ -48,6 +48,7 @@ import { mountPolicyRoutes } from "./policy-rules.mjs";
 import { projectAccessHint } from "./project-access.mjs";
 import { mountProjectResumeRoutes } from "./project-resume.mjs";
 import { createProjectRoom } from "./project-room.mjs";
+import { createRoomSummaryHandlers } from "./room-summary-route.mjs";
 import { mountRemoteTunnelRoutes } from "./remote-tunnel.mjs";
 import { mountReviewAndGuardRoutes } from "./review-and-guard.mjs";
 import { mountSafetyAndAssistRoutes } from "./safety-and-assist-routes.mjs";
@@ -56,7 +57,6 @@ import { mountSessionRelayRoutes } from "./session-relay.mjs";
 import { getSessionHistory } from "./session-visible-history.mjs";
 import { ALREADY_RUNNING_CODE, acquireSingleInstanceGate } from "./single-instance-gate.mjs";
 import { mountSpaceRecipeRoutes } from "./space-recipe.mjs";
-import { mountStallWatchdogRoutes } from "./stall-watchdog.mjs";
 import { computeUiBuildId } from "./standalone-ui.mjs";
 import { mountSurfaceRoutes } from "./surface-routes.mjs";
 import { mountUsbIgniteRoutes } from "./usb-ignite.mjs";
@@ -192,7 +192,6 @@ export async function startExoskeletonDaemon(options = {}) {
     let mobileHost = null;
     let safety = null;
     let policyRules = null;
-    let stallWatchdog = null;
     let reviewAndGuard = null;
     let extensionSlots = null;
     let sessionRelay = null;
@@ -347,6 +346,7 @@ export async function startExoskeletonDaemon(options = {}) {
       getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       listWorkspaces: () => pool.listWorkspaces(),
       resolveWorkspaceEntrySync,
+      emitDaemonEvent,
     });
     daemonDisposers.push(() => coreUiRoutes.dispose());
 
@@ -410,7 +410,6 @@ export async function startExoskeletonDaemon(options = {}) {
         if (typeof wsDir === "string" && wsDir.trim()) return validateExplicitWorkspacePath(wsDir.trim());
         return pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir;
       },
-      getWatchdogStatus: (q) => (stallWatchdog ? stallWatchdog.getStatus(q || {}) : null),
       checkAccess: checkLocalDaemonAccess,
     });
     daemonDisposers.push(() => surface.dispose());
@@ -536,14 +535,6 @@ export async function startExoskeletonDaemon(options = {}) {
         const evTitle = typeof event?.title === "string" && event.title.trim() ? event.title.trim() : "";
         const evDetail = typeof event?.detail === "string" && event.detail.trim() ? event.detail.trim() : "";
         const actionSummary = evTitle || (evDetail ? `${source} · ${evDetail}` : `${source} 正在执行`);
-        if (conversationId && stallWatchdog) {
-          try {
-            stallWatchdog.recordHeartbeatBySession(conversationId, {
-              summary: actionSummary,
-              source: `telemetry:${source || "host"}`,
-            });
-          } catch { /* keep telemetry resilient */ }
-        }
         if (hookEvent === "Stop") {
           const curGlass = surface.getState().taskGlass;
           const nextState = hasError
@@ -660,31 +651,22 @@ export async function startExoskeletonDaemon(options = {}) {
             resolvedBy: String(payload.actor || "desktop"),
           });
         }
-      } else if (eventName === "ticket.started" || eventName === "ticket.submitted" || eventName === "ticket.reworked") {
-        if (eventName === "ticket.started" || eventName === "ticket.submitted") {
-          surface.recordAutoPulse({
-            autoModule: "fleet",
-            actionSummary: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : "协作工单状态更新",
-            reason: "多代理协作活跃",
-          });
-        }
-        if (payload?.ticketId && stallWatchdog) {
-          try {
-            stallWatchdog.recordHeartbeatIfTracked(String(payload.ticketId), {
-              summary: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : `工单事件：${eventName}`,
-              source: `kernel:${eventName}`,
-            });
-          } catch { /* isolate watchdog hook */ }
-        }
-      } else if (eventName === "ticket.completed" || eventName === "ticket.done") {
-        if (payload?.ticketId && stallWatchdog) {
-          try {
-            stallWatchdog.markCompletedIfTracked(String(payload.ticketId), {
-              summary: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : "工单已完成",
-              source: `kernel:${eventName}`,
-            });
-          } catch { /* isolate watchdog hook */ }
-        }
+      } else if (eventName === "ticket.dispatched" || eventName === "ticket.started" || eventName === "ticket.submitted" || eventName === "ticket.reworked" || eventName === "ticket.completed" || eventName === "ticket.done") {
+        const title = typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (payload?.ticketId || "协作工单");
+        const stageText = eventName === "ticket.dispatched"
+          ? `主脑派活：${title}`
+          : eventName === "ticket.started"
+            ? `工人干活：${title}`
+            : eventName === "ticket.submitted"
+              ? `提交独立验收：${title}`
+              : eventName === "ticket.reworked"
+                ? `验收打回返工：${title}`
+                : `独立验收通过：${title}`;
+        surface.recordAutoPulse({
+          autoModule: "fleet",
+          actionSummary: stageText,
+          reason: "主脑-工人-独立验收闭环",
+        });
       }
     });
     daemonDisposers.push(() => { if (typeof offSurfaceSense === "function") offSurfaceSense(); });
@@ -768,6 +750,20 @@ export async function startExoskeletonDaemon(options = {}) {
         safety.checkExecutionAllowed({ readOnly: false })?.allowed === true
         && policyRules.checkAction({ project: basename(dir), provider })?.allowed === true,
       scriptPath: join(PKG_ROOT, "scripts", "exo-room.mjs"),
+      emitEvent: (ev, payload) => {
+        emitDaemonEvent(ev, payload);
+        if (ev === "room.needs_human" && surface) {
+          const who = typeof payload?.from === "string" && payload.from.trim() ? payload.from.trim() : "群成员";
+          const txt = typeof payload?.summary === "string" && payload.summary.trim() ? payload.summary.trim() : "有事项需要你拍板";
+          surface.recordAutoPulse({
+            autoModule: "rooms",
+            actionSummary: `${who} 在群里等你指示：${txt}`,
+            attentionState: "need_human",
+            attentionText: `${who} 在群里停下来等你指示`,
+            reason: "群聊主动请示",
+          });
+        }
+      },
     });
     const projectReceiver = async () => visibleAg.merge(await group.receiver());
     projectReceiverRef = projectReceiver;
@@ -813,6 +809,171 @@ export async function startExoskeletonDaemon(options = {}) {
     const projectRoomRoutes = mountProjectRoomRoutes(webServer, { group });
     daemonDisposers.push(() => projectRoomRoutes.dispose());
 
+    // Harness v2 (F1): Dual-speed timeline v2, sessions overview, on-demand 3-line catchup & mobile session delegate
+    const roomSummary = createRoomSummaryHandlers({
+      checkAccess: checkCortexAccess,
+      getSessions: async (q) => sessionRelay.listAllSessions({
+        ...(q?.hostId ? { hostId: q.hostId } : {}),
+        ...(q?.workspaceDir ? { workspaceDir: q.workspaceDir } : {}),
+      }),
+      getRooms: async () => group.run({ action: "projects", summary: "overview" }),
+      pairedPhone: () => {
+        const st = remoteTunnel?.getRemoteStatus?.();
+        return { paired: Boolean(st?.hasKey || st?.paired || st?.keyId) };
+      },
+      getRoomMessages: async (roomId) => {
+        const pages = [];
+        let cursor = undefined;
+        for (let i = 0; i < 5; i += 1) {
+          const res = await group.run({
+            action: "history",
+            workspaceDir: roomId,
+            ...(cursor ? { cursor } : {}),
+          });
+          if (!res?.ok || !Array.isArray(res.messages)) {
+            if (i === 0) return res || { ok: false, error: "读取群消息失败" };
+            break;
+          }
+          pages.unshift(...res.messages);
+          if (!res.nextCursor) break;
+          cursor = res.nextCursor;
+        }
+        return { ok: true, roomId, messages: pages };
+      },
+    });
+    daemonDisposers.push(roomSummary.mount(webServer, "anonymous"));
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: "/api/exoskeleton/mobile/delegate-session",
+        auth: "anonymous",
+        async handler(req, res) {
+          const gate = checkCortexAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          const normalizeDelegateReceipt = (raw, meta = {}) => {
+            const d = (raw && typeof raw.delivery === "object" && raw.delivery) ? raw.delivery : (raw || {});
+            const rawStatus = String(raw?.status || raw?.state || raw?.deliveryStatus || d.deliveryStatus || "").trim().toLowerCase();
+            let status = "queued";
+            if (raw?.completed === true || rawStatus === "replied" || rawStatus === "done" || rawStatus === "completed") status = "replied";
+            else if (rawStatus === "in_progress" || rawStatus === "working") status = "working";
+            else if (rawStatus === "inserted" || rawStatus === "injected_via_hook" || rawStatus === "sent_live" || rawStatus === "created_live" || rawStatus === "acknowledged") status = "sent";
+            else if (rawStatus.includes("reject")) status = "rejected";
+            else if (rawStatus.includes("fail") || rawStatus.includes("error")) status = "failed";
+            else if (rawStatus.includes("cancel")) status = "cancelled";
+            else if (rawStatus.includes("queue")) status = "queued";
+            const readConfirmed = Boolean(
+              raw?.readConfirmed === true
+              || d.ackStatus === "acknowledged"
+              || d.ackStatus === "done"
+              || Boolean(d.pulledAt)
+              || raw?.wakeState === "inserted"
+              || raw?.completed === true
+            );
+            const resolvedRequestId = String(raw?.requestId || d.idempotencyKey || meta.requestId || "").trim();
+            const resolvedDeliveryId = String(raw?.deliveryId || d.deliveryId || meta.deliveryId || "").trim();
+            const replyPreview = String(raw?.replyPreview || raw?.reply || d.reply || raw?.message || "").trim();
+            return {
+              ...raw,
+              ok: raw?.ok === true,
+              ...(resolvedRequestId ? { requestId: resolvedRequestId } : {}),
+              ...(resolvedDeliveryId ? { deliveryId: resolvedDeliveryId } : {}),
+              ...(meta.idempotencyKey ? { idempotencyKey: meta.idempotencyKey } : {}),
+              ...(meta.hostId ? { targetHostId: meta.hostId, hostId: meta.hostId } : {}),
+              ...(meta.sessionId ? { targetSessionId: meta.sessionId, sessionId: meta.sessionId } : {}),
+              ...(meta.workspaceDir ? { workspaceDir: meta.workspaceDir } : {}),
+              ...(meta.refMessageId ? { refMessageId: meta.refMessageId } : {}),
+              ...(meta.refVersionId ? { refVersionId: meta.refVersionId } : {}),
+              status,
+              state: status,
+              readConfirmed,
+              liveState: status === "replied" ? "replied" : (status === "working" ? "working" : (status === "failed" || status === "rejected" ? "offline" : "waiting")),
+              ...(replyPreview ? { replyPreview } : {}),
+            };
+          };
+          const method = (req.method || "GET").toUpperCase();
+          if (method === "GET") {
+            const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+            const hostId = String(sp.get("targetHostId") || sp.get("hostId") || "").trim().toLowerCase();
+            const sessionId = String(sp.get("targetSessionId") || sp.get("sessionId") || "").trim();
+            const workspaceDir = String(sp.get("workspaceDir") || "").trim();
+            const requestId = String(sp.get("requestId") || sp.get("idempotencyKey") || "").trim();
+            const deliveryId = String(sp.get("deliveryId") || "").trim();
+            const deviceId = String(sp.get("deviceId") || "mobile-delegate").trim();
+            if (hostId === "codex" && codexMobile?.readCodexMobile) {
+              const r = await codexMobile.readCodexMobile({
+                deviceId, sessionId, workspaceDir, allowCrossWorkspace: true, requestId, deliveryId,
+              });
+              sendJson(res, r?.ok ? 200 : (r?.status || 404), normalizeDelegateReceipt(r, { hostId, sessionId, workspaceDir, requestId, deliveryId }));
+              return;
+            }
+            const out = await sessionRelay.getDeliveryStatus({ deliveryId, conversationId: sessionId, hostId });
+            sendJson(res, out?.ok ? 200 : (out?.status || 404), normalizeDelegateReceipt(out, { hostId, sessionId, workspaceDir, requestId, deliveryId }));
+            return;
+          }
+          if (method !== "POST") {
+            res.setHeader?.("allow", "GET, POST");
+            sendJson(res, 405, { ok: false, error: "仅支持 GET 或 POST" });
+            return;
+          }
+          let body;
+          try { body = await readJsonBody(req); } catch { sendJson(res, 400, { ok: false, error: "无法解析跨端委派请求" }); return; }
+          const hostId = String(body?.targetHostId || body?.hostId || "").trim().toLowerCase();
+          const sessionId = String(body?.targetSessionId || body?.sessionId || "").trim();
+          const workspaceDir = String(body?.workspaceDir || "").trim();
+          const requestId = String(body?.requestId || body?.idempotencyKey || "").trim();
+          const idempotencyKey = String(body?.idempotencyKey || body?.requestId || "").trim();
+          const deliveryId = String(body?.deliveryId || "").trim();
+          const refMessageId = String(body?.refMessageId || "").trim();
+          const refVersionId = String(body?.refVersionId || "").trim();
+          const deviceId = String(body?.deviceId || "mobile-delegate").trim();
+          const text = String(body?.instruction || body?.text || body?.message || "").trim();
+          const meta = { hostId, sessionId, workspaceDir, requestId, idempotencyKey, deliveryId, refMessageId, refVersionId };
+          if (String(body?.action || "").toLowerCase() === "receipt") {
+            if (hostId === "codex" && codexMobile?.readCodexMobile) {
+              const r = await codexMobile.readCodexMobile({
+                deviceId, sessionId, workspaceDir, allowCrossWorkspace: true, requestId, deliveryId,
+              });
+              sendJson(res, r?.ok ? 200 : (r?.status || 404), normalizeDelegateReceipt(r, meta));
+              return;
+            }
+            const out = await sessionRelay.getDeliveryStatus({ deliveryId, conversationId: sessionId, hostId });
+            sendJson(res, out?.ok ? 200 : (out?.status || 404), normalizeDelegateReceipt(out, meta));
+            return;
+          }
+          if (!hostId || !sessionId || !text) {
+            sendJson(res, 400, { ok: false, error: "请提供目标宿主、目标会话编号与明确指令。" });
+            return;
+          }
+          if (hostId === "codex" && codexMobile?.sendCodexMobile) {
+            const r = await codexMobile.sendCodexMobile({
+              deviceId,
+              sessionId,
+              workspaceDir,
+              allowCrossWorkspace: true,
+              requestId: requestId || undefined,
+              text,
+              timeoutMs: body?.waitForReply ? 15000 : 0,
+            });
+            sendJson(res, r?.ok ? 200 : (r?.status || 400), normalizeDelegateReceipt(r, meta));
+            return;
+          }
+          const r = await sessionRelay.sendToSession({
+            targetHostId: hostId,
+            targetSessionId: sessionId,
+            workspaceDir: workspaceDir || undefined,
+            fromHost: "shellmind",
+            mode: "existing",
+            wake: "existing",
+            idempotencyKey: requestId || undefined,
+            title: "手机跨端委派",
+            message: text,
+          });
+          sendJson(res, r?.ok ? 200 : (r?.status || 400), normalizeDelegateReceipt(r, meta));
+        },
+      }),
+    );
+
     const updates = createMobileUpdate({ exoHome, preferLite: true });
     mobileHost = mountMobileHostRoutes(webServer, {
       exoHome,
@@ -853,7 +1014,7 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => mobileHost.dispose());
 
-    // 8. Organ call route, builtin kits, handoff inbox, policies, web-AI, session relay, watchdog & review guard
+    // 8. Organ call route, builtin kits, handoff inbox, policies, web-AI, session relay & review guard
     const organRoute = mountOrganCallRoute(webServer, { invokeOrganCall });
     daemonDisposers.push(() => organRoute.dispose());
 
@@ -965,28 +1126,6 @@ export async function startExoskeletonDaemon(options = {}) {
       sendJson,
     });
     daemonDisposers.push(() => sessionRelay.dispose());
-
-    stallWatchdog = mountStallWatchdogRoutes(webServer, {
-      exoHome,
-      checkAccess: checkLocalDaemonAccess,
-      dispatchNudge: (payload) => sessionRelay.sendToSession(payload),
-      ...(typeof options.watchdogScanIntervalMs === "number" ? { scanIntervalMs: options.watchdogScanIntervalMs } : {}),
-      emitEvent: (ev, payload) => {
-        emitDaemonEvent(ev, payload);
-        if (ev === "watchdog.needs_human_rescue") {
-          surface.recordAutoPulse({
-            autoModule: "fleet",
-            actionSummary: `任务「${payload?.label || payload?.watchId || "后台节点"}」失速且自动叫醒未恢复（已静置 ${payload?.idleSeconds || 0} 秒）`,
-            attentionState: "need_human",
-            attentionText: "后台任务失速自愈失败，需要你接手",
-            reason: payload?.rescueReason || "看门狗自动叫醒达上限仍无新心跳",
-          });
-        }
-      },
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => stallWatchdog.dispose());
 
     reviewAndGuard = mountReviewAndGuardRoutes(webServer, {
       allowArtifactWrite: (dir) =>
@@ -1118,7 +1257,6 @@ export async function startExoskeletonDaemon(options = {}) {
       },
       getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       getReviewCompares: (wsDir) => reviewAndGuard.listCompares(wsDir)?.items || [],
-      getWatchdogStatus: (q) => (stallWatchdog ? stallWatchdog.getStatus(q || {}) : null),
       emitEvent: emitDaemonEvent,
       readJsonBody,
       sendJson,
@@ -1265,7 +1403,6 @@ export async function startExoskeletonDaemon(options = {}) {
       getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
       getPolicies: () => policyRules.getPolicies(),
       getSafetyStatus: () => safety.getStatus(),
-      getWatchdogStatus: (wsDir) => stallWatchdog.getStatus(wsDir ? { workspaceDir: wsDir } : {}),
       getFrpStatus: () => frpTunnel.getStatus(),
       getMobileRelayStatus: () => mobileRelay.getStatus(),
       getE2eeStreamStatus: () => e2eeStream.getStatus(),
@@ -1495,7 +1632,6 @@ export async function startExoskeletonDaemon(options = {}) {
       mobileRelay,
       handoffPack,
       mobileHost,
-      stallWatchdog,
       getCapabilities: getCapabilitiesPayload,
       close,
     };

@@ -126,14 +126,17 @@ function applySpaceLayoutForKey(spaceKey) {
   if (!saved && wsStorageKey && all[wsStorageKey] && typeof all[wsStorageKey] === "object") {
     saved = all[wsStorageKey];
   }
+  if (!saved && sp && sp.recipe && sp.recipe.layout && typeof sp.recipe.layout === "object") {
+    saved = sp.recipe.layout;
+  }
   var fallbackLast = (!saved && all && all.__last__ && typeof all.__last__ === "object") ? all.__last__ : null;
   var src = saved || fallbackLast;
   if (src) {
-    if (typeof src.sidebarWidth === "number" && src.sidebarWidth >= 52 && src.sidebarWidth <= 380) {
+    if (typeof src.sidebarWidth === "number" && src.sidebarWidth >= 52 && src.sidebarWidth <= 520) {
       state.sidebarWidth = Math.round(src.sidebarWidth);
     }
     if (typeof src.sidebarRail === "boolean") state.sidebarRail = src.sidebarRail;
-    if (typeof src.workbenchWidth === "number" && src.workbenchWidth >= 240 && src.workbenchWidth <= 520) {
+    if (typeof src.workbenchWidth === "number" && src.workbenchWidth >= 200 && src.workbenchWidth <= 760) {
       state.workbenchWidth = Math.round(src.workbenchWidth);
     }
     if (typeof src.workbenchCollapsed === "boolean") {
@@ -152,11 +155,17 @@ function applySpaceLayoutForKey(spaceKey) {
     } else {
       state.collapsedWidgetIds = {};
     }
+    if (saved.widgetHeights && typeof saved.widgetHeights === "object") {
+      state.widgetHeights = Object.assign({}, saved.widgetHeights);
+    } else {
+      state.widgetHeights = {};
+    }
     if (saved.hiddenViews && typeof saved.hiddenViews === "object") {
       state.spaceHiddenViews[key] = Object.assign({}, saved.hiddenViews);
     }
   } else {
     state.collapsedWidgetIds = {};
+    state.widgetHeights = {};
   }
   syncLayoutCssVars();
 }
@@ -164,8 +173,8 @@ function applySpaceLayoutForKey(spaceKey) {
 function syncLayoutCssVars() {
   var root = document.documentElement;
   if (root) {
-    root.style.setProperty("--exo-sidebar-w", Math.max(52, Math.min(340, Number(state.sidebarWidth) || 232)) + "px");
-    root.style.setProperty("--exo-workbench-w", Math.max(240, Math.min(520, Number(state.workbenchWidth) || 308)) + "px");
+    root.style.setProperty("--exo-sidebar-w", Math.max(52, Math.min(520, Number(state.sidebarWidth) || 232)) + "px");
+    root.style.setProperty("--exo-workbench-w", Math.max(200, Math.min(760, Number(state.workbenchWidth) || 308)) + "px");
   }
   var isNarrow = isNarrowDrawerViewport();
   var sb = $("sidebar");
@@ -203,6 +212,7 @@ function persistCurrentSpaceLayout(syncBackend) {
     workbenchWidth: state.workbenchWidth,
     workbenchCollapsed: Boolean(effectiveCollapsed),
     collapsedWidgetIds: Object.assign({}, state.collapsedWidgetIds || {}),
+    widgetHeights: Object.assign({}, state.widgetHeights || {}),
     hiddenViews: Object.assign({}, getCurrentSpaceHiddenViews())
   };
   all[key] = snapshot;
@@ -269,7 +279,7 @@ function initPaneResizers() {
             state.sidebarRail = true;
           } else {
             state.sidebarRail = false;
-            state.sidebarWidth = Math.max(168, Math.min(380, Math.round(nextW)));
+            state.sidebarWidth = Math.max(150, Math.min(520, Math.round(nextW)));
           }
           syncLayoutCssVars();
         } else {
@@ -278,7 +288,7 @@ function initPaneResizers() {
             state.workbenchCollapsed = true;
           } else {
             state.workbenchCollapsed = false;
-            state.workbenchWidth = Math.max(240, Math.min(520, Math.round(nextRightW)));
+            state.workbenchWidth = Math.max(200, Math.min(760, Math.round(nextRightW)));
           }
           syncLayoutCssVars();
         }
@@ -301,6 +311,52 @@ function initPaneResizers() {
 
   bindDrag(leftRes, "left");
   bindDrag(rightRes, "right");
+
+  // Delegated vertical resize handles for right-workbench cards (drag bottom handle to resize, dblclick to auto-fit)
+  var wbBox = $("workbenchWidgetsBox");
+  if (wbBox) {
+    wbBox.addEventListener("dblclick", function (ev) {
+      var handle = ev.target && ev.target.closest ? ev.target.closest("[data-wb-resize-widget]") : null;
+      if (!handle) return;
+      var wid = handle.getAttribute("data-wb-resize-widget");
+      if (!wid) return;
+      if (state.widgetHeights && Object.prototype.hasOwnProperty.call(state.widgetHeights, wid)) {
+        delete state.widgetHeights[wid];
+        var card = handle.closest(".wb-widget");
+        if (card) { card.style.height = ""; card.style.flexShrink = ""; }
+        persistCurrentSpaceLayout(false);
+      }
+    });
+    wbBox.addEventListener("mousedown", function (ev) {
+      if (ev.button !== 0) return;
+      var handle = ev.target && ev.target.closest ? ev.target.closest("[data-wb-resize-widget]") : null;
+      if (!handle) return;
+      var wid = handle.getAttribute("data-wb-resize-widget");
+      var card = handle.closest(".wb-widget");
+      if (!wid || !card) return;
+      ev.preventDefault();
+      var startY = ev.clientY;
+      var startH = card.getBoundingClientRect().height;
+      handle.classList.add("is-dragging");
+      document.body.classList.add("is-resizing");
+      function onMove(moveEv) {
+        var nextH = Math.max(96, Math.min(720, Math.round(startH + (moveEv.clientY - startY))));
+        card.style.height = nextH + "px";
+        card.style.flexShrink = "0";
+        if (!state.widgetHeights) state.widgetHeights = {};
+        state.widgetHeights[wid] = nextH;
+      }
+      function onUp() {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        handle.classList.remove("is-dragging");
+        document.body.classList.remove("is-resizing");
+        persistCurrentSpaceLayout(false);
+      }
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    });
+  }
 }
 
 function toggleTheme() {
@@ -350,6 +406,16 @@ function setActiveView(viewId, opts) {
   var valid = { home: 1, rooms: 1, blueprint: 1, preview: 1, collab: 1, memory: 1, vault: 1, local_apps: 1, connect: 1, ext_stage: 1, compare_stage: 1, empty_stage: 1 };
   var next = valid[viewId] ? viewId : "home";
   var prevView = state.activeView;
+  if ((prevView === "rooms" || prevView === "home" || prevView === "collab") && next !== prevView && next !== "rooms" && next !== "home" && next !== "collab") {
+    var activeSpForReturn = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
+    state.lastMainContext = {
+      view: prevView,
+      workspaceDir: prevView === "rooms"
+        ? (state.roomsFrameTargetDir || (activeSpForReturn && activeSpForReturn.workspaceDir) || "@all")
+        : getTargetWorkspaceDir(),
+      spaceId: state.activeSpaceId || ""
+    };
+  }
   if (prevView === "compare_stage" && next !== "compare_stage") {
     restoreWorkbenchAfterCompare();
   }
@@ -380,7 +446,20 @@ function setActiveView(viewId, opts) {
     stabs[k].classList.toggle("is-active", stabs[k].getAttribute("data-sentinel-tab") === sentMap);
   }
   if (isNarrowDrawerViewport() && state.sidebarOpen) setSidebarOpen(false);
-  if (next === "rooms") ensureRoomsFrameLoaded(opts && opts.workspaceDir);
+  if (next === "rooms") {
+    var targetRoomDir = (opts && opts.workspaceDir) || state.roomsFrameTargetDir || getTargetWorkspaceDir() || "@all";
+    state.roomsFrameTargetDir = targetRoomDir;
+    if (Array.isArray(state.roomNeedsHuman) && state.roomNeedsHuman.length > 0) {
+      state.roomNeedsHuman = state.roomNeedsHuman.filter(function (n) {
+        if (!n) return false;
+        if (targetRoomDir === "@all") return false;
+        var nWs = String(n.workspaceDir || n.roomId || "");
+        return nWs && !sameWorkspace(nWs, targetRoomDir);
+      });
+      renderGlobalBadges();
+    }
+    ensureRoomsFrameLoaded(opts && opts.workspaceDir);
+  }
   if (next === "preview") refreshActivePreviewSurface(false);
   if (next === "collab") renderCollabStage();
   if (next === "vault") {
@@ -407,10 +486,51 @@ function switchView(viewId, opts) {
   return setActiveView(viewId, opts);
 }
 
+function getPeekDraftKey(hostId, sessionId) {
+  return String(hostId || "auto") + "::" + String(sessionId || "__new__");
+}
+
+function loadPeekDraftFor(hostId, sessionId) {
+  if (!state.peekDraftsByTarget || typeof state.peekDraftsByTarget !== "object") {
+    state.peekDraftsByTarget = {};
+  }
+  var key = getPeekDraftKey(hostId, sessionId);
+  var existing = state.peekDraftsByTarget[key];
+  if (!existing || typeof existing !== "object") {
+    existing = { direct: "", handoff: "", title: "" };
+    state.peekDraftsByTarget[key] = existing;
+  }
+  return existing;
+}
+
+function savePeekDraftFor(hostId, sessionId, draftObj) {
+  if (!state.peekDraftsByTarget || typeof state.peekDraftsByTarget !== "object") {
+    state.peekDraftsByTarget = {};
+  }
+  var key = getPeekDraftKey(hostId, sessionId);
+  var clean = {
+    direct: String((draftObj && draftObj.direct) || ""),
+    handoff: String((draftObj && draftObj.handoff) || ""),
+    title: String((draftObj && draftObj.title) || "")
+  };
+  if (clean.direct || clean.handoff || clean.title) {
+    state.peekDraftsByTarget[key] = clean;
+  } else {
+    delete state.peekDraftsByTarget[key];
+  }
+  writeJsonPref("exo.cockpit.peekDrafts.v2", state.peekDraftsByTarget);
+}
+
 function openSidePeek(mode, opts) {
-  if (mode === "session" && opts && (opts.hostId !== state.peekHostId || opts.sessionId !== state.selectedSessionId)) {
-    state.peekDraft = {};
-    state.selectedModelId = "";
+  var nextHost = (opts && opts.hostId) || state.peekHostId || "auto";
+  var nextSess = (opts && opts.sessionId) || state.selectedSessionId || "__new__";
+  if (mode === "session") {
+    if (opts && (nextHost !== state.peekHostId || nextSess !== state.selectedSessionId)) {
+      state.selectedModelId = "";
+    }
+    state.peekHostId = nextHost;
+    state.selectedSessionId = nextSess;
+    state.peekDraft = loadPeekDraftFor(nextHost, nextSess);
   }
   if (state.workbenchDrawerOpen) state.workbenchDrawerOpen = false;
   if (mode && !isNarrowDrawerViewport() && !isEmbeddedHost() && !state.workbenchCollapsed && state.workbenchCollapsedBeforePeek === null) {
@@ -452,6 +572,12 @@ function openModal(id) {
   hideToast();
   var el = $(id);
   if (!el) return;
+  var openModals = document.querySelectorAll(".modal-backdrop.open");
+  for (var mi = 0; mi < openModals.length; mi += 1) {
+    if (openModals[mi] && openModals[mi].id && openModals[mi].id !== id) {
+      closeModal(openModals[mi].id);
+    }
+  }
   if (state.workbenchDrawerOpen) {
     state.workbenchDrawerOpen = false;
     syncLayoutCssVars();
@@ -585,7 +711,7 @@ function switchWorkspace(wsDir) {
   broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: next });
   state.workspaceStatus = "loading";
   state.lastSyncTime = "";
-  state.wbState = state.undo = state.surface = state.watchdogStatus = null;
+  state.wbState = state.undo = state.surface = null;
   state.reviewCompares = [];
   state.resolvingCompareIds = {};
   state.handoffInbox = [];

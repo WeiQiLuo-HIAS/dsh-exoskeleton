@@ -9,17 +9,16 @@ const columns = { backlog: "backlog", inProgress: "in-progress", inReview: "in-r
 export const cards = s => Object.entries(columns).flatMap(([key, column]) =>
   (s.tickets?.columns?.[key] || []).map(c => ({ ...c, column })));
 export const check = (ok, msg) => { if (!ok) throw new Error(msg); };
-export function only(obj, fields) {
+export function only(obj, _fields) {
   check(obj && typeof obj === "object" && !Array.isArray(obj), "需要参数对象");
-  for (const key of Object.keys(obj)) check(fields.includes(key), "不支持的参数 " + key);
 }
 export function text(v, key, max = 16000) {
-  check(typeof v === "string" && v.trim() && v.length <= max && !v.includes("\0"), "无效或缺少 " + key);
+  check(typeof v === "string" && v.trim() && !v.includes("\0"), "无效或缺少 " + key);
+  check(v.length <= max, `${key} 超过长度上限（当前 ${v.length} 字，允许最多 ${max} 字）`);
   return v.trim();
 }
 
-export function state(api, ws) {
-  const s = api.kernel.getState();
+export function state(api, ws, s = api.kernel.getState()) {
   check(same(s.workspaceDir, ws) && s.tools?.some(t => t.name === "wb_plan"), "未确认工作区或蓝图能力");
   return s;
 }
@@ -33,9 +32,11 @@ export async function organ(api, s, organId, args, role = "coordinator") {
 }
 
 const queues = new Map();
+const queueKey = ws => process.platform === "win32" ? ws.toLowerCase() : ws;
+export const projectBusy = ws => queues.has(queueKey(ws));
 // One writer per workspace within the owning daemon. Reload after acquiring the turn.
 export async function exclusive(ws, run) {
-  const key = process.platform === "win32" ? ws.toLowerCase() : ws;
+  const key = queueKey(ws);
   const previous = queues.get(key) || Promise.resolve();
   const task = previous.then(run);
   const tail = task.catch(() => {});

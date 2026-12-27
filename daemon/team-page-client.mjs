@@ -152,7 +152,7 @@ export function teamPage(defaultWorkspaceDir) {
     for (const d of h.deliveries || []) {
       const timeout = d.wake === "unknown" && d.wakeReason === "host_timeout";
       const what = d.readConfirmed ? "已签收" : timeout ? "提示等待超时，待核对签收" : d.wake === "accepted" ? "已请求后台提示，待签收" :
-        d.deliveryStatus === "injected_via_hook" ? "已注入，待签收" : "已排队，待签收";
+        d.deliveryStatus === "injected_via_hook" ? "已送达对方窗口，等待签收" : "已排队，待签收";
       const times = [d.deliveryId, fmt(d.createdAt) && "发出 " + fmt(d.createdAt)];
       if (fmt(d.wakeStartedAt)) times.push("提示开始 " + fmt(d.wakeStartedAt));
       if (timeout) times.push("提示等待超时，结果未知 " + fmt(d.wakeFinishedAt));

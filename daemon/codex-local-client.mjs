@@ -7,21 +7,26 @@ import { isAbsolute } from "node:path";
 export async function codexLocal(file, operation, { live = false, timeout = 7000 } = {}) {
   if (!file || !isAbsolute(file)) throw Error("no_client");
   const child = spawn(file, live ? ["app-server","proxy"] : ["app-server","--listen","stdio://"],
-    { windowsHide: true, shell: false, stdio: ["pipe","pipe","ignore"] });
-  let next = 0, frame = "", closed = false;
+    { windowsHide: true, shell: false, stdio: ["pipe","pipe","pipe"] });
+  let next = 0, frame = "", closed = false, stderrTail = "";
   const jobs = new Map();
-  function stop() {
+  function stop(reason) {
     if (closed) return;
     closed = true;
-    for (const j of jobs.values()) j.reject(Error("disconnected"));
+    const errMsg = reason || (stderrTail.trim() ? `disconnected:${stderrTail.trim().slice(0, 180)}` : "disconnected");
+    for (const j of jobs.values()) j.reject(Error(errMsg));
     jobs.clear();
     child.stdin.end();
     if (child.exitCode === null) { try { child.kill(); } catch {} }
   }
-  const timer = setTimeout(stop, timeout);
-  child.once("error", stop);
-  child.once("close", stop);
-  child.stdin.once("error", stop);
+  const timer = setTimeout(() => stop("timeout"), timeout);
+  child.once("error", () => stop("spawn_error"));
+  child.once("close", () => stop());
+  child.stdin.once("error", () => stop());
+  if (child.stderr) {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", chunk => { stderrTail = (stderrTail + chunk).slice(-320); });
+  }
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", data => {
     if (closed) return;
@@ -60,24 +65,28 @@ export async function deliverCodex(file, {sessionId,text,mode = "insert"},
   if (!file || !isAbsolute(file) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(sessionId) ||
       typeof text !== "string" || !text.trim() || text.length > 16000 || text.includes("\0") ||
       !["queue","insert"].includes(mode)) return {state:"rejected",reason:"invalid_target"};
-  let submitted = false;
+  let submitted = false, steerFallbackReason = "";
   if (mode === "insert") {
     try {
       const live = await call(file, async rpc => {
         const {thread} = await rpc("thread/read", {threadId:sessionId,includeTurns:false});
         if (thread?.id !== sessionId || thread.canAcceptDirectInput === false) return {state:"rejected",reason:"no_direct_input"};
-        if (thread.status?.type !== "active") return null;
+        if (thread.status?.type !== "active") { steerFallbackReason = "thread_not_active"; return null; }
         const r = await rpc("thread/turns/list",{threadId:sessionId,sortDirection:"desc",limit:1,itemsView:"notLoaded"});
         const turn = r?.data?.[0];
-        if (!turn?.id || turn.status !== "inProgress") return null;
+        if (!turn?.id || turn.status !== "inProgress") { steerFallbackReason = "no_in_progress_turn"; return null; }
         submitted = true;
         const ans = await rpc("turn/steer", {threadId:sessionId,expectedTurnId:turn.id,
           input:[{type:"text",text,text_elements:[]}],clientUserMessageId:randomUUID()});
         return ans?.turnId === turn.id ? {state:"inserted",reason:"turn_steer"} : {state:"unknown",reason:"turn_changed"};
-      },{live:true,timeout:2400});
+      },{live:true,timeout:4500});
       if (live) return live;
     } catch (e) {
       if (submitted) return {state:e.message === "rpc_rejected" ? "rejected":"unknown", reason:"steer_unconfirmed"};
+      const em = String(e?.message || "");
+      steerFallbackReason = /app-server-control\.sock|10050|ENOENT|ECONNREFUSED/i.test(em)
+        ? "codex_control_socket_offline"
+        : (em.includes("timeout") ? "codex_proxy_timeout" : "codex_proxy_unavailable");
     }
   }
   return new Promise(resolve => {
@@ -88,7 +97,7 @@ export async function deliverCodex(file, {sessionId,text,mode = "insert"},
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({state, reason});
+      resolve({state, reason, ...(steerFallbackReason ? { steerFallbackReason } : {})});
     };
     try {
       child = spawnChild(file,args,{windowsHide:true,shell:false,stdio:["ignore","pipe","pipe"]});

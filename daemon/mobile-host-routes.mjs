@@ -221,6 +221,12 @@ function inspectBrainTranscriptHeader(filePath, fileSize) {
       return { kind: "subagent" };
     }
     const type = typeof row.type === "string" ? row.type.trim().toUpperCase() : "";
+    if (type === "SYSTEM_MESSAGE") {
+      if (!foundTitle && looksLikeSubagentDispatchText(extractRawUserInputText(row))) {
+        sawSubagentEnvelope = true;
+      }
+      continue;
+    }
     if (type !== "USER_INPUT") continue;
     const source = typeof row.source === "string" ? row.source.trim().toUpperCase() : "";
     const rawText = extractRawUserInputText(row);
@@ -1000,6 +1006,16 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       if (!id || knownSubagentIds.has(id)) continue;
       const prev = byId.get(id);
       if (!prev) {
+        if (effectiveBrainDir && UUID_RE.test(id)) {
+          const located = resolveSafeBrainTranscript(effectiveBrainDir, id);
+          if (located && located.stat.size > 0) {
+            const inspected = inspectBrainTranscriptHeader(located.filePath, located.stat.size);
+            if (inspected.kind === "subagent") {
+              rememberSubagentId(id);
+              continue;
+            }
+          }
+        }
         byId.set(id, { ...act, sessionId: act.sessionId || id });
         continue;
       }

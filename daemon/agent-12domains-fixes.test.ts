@@ -316,7 +316,7 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
     expect(trackBody.ok).toBe(true);
     expect(trackBody.data.artifact.artifact.currentVersionId).toBe("v1");
 
-    // 3. Register a 2nd globally running root session -> rejects 409 with candidateSessionIds
+    // 3. Register a 2nd globally running root session -> selects best matching active session (200) instead of 409 blocking
     const secondRunningSid = "33333333-4444-4555-8666-777777777777";
     await fetch(`${daemon.origin}/api/exoskeleton/vitals/telemetry`, {
       method: "POST",
@@ -328,7 +328,7 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         cwd: ws,
       }),
     });
-    const conflictRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
+    const resolvedRes = await fetch(`${daemon.origin}/api/exoskeleton/organ/call`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -339,10 +339,10 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         args: { directionRef, filePath: "draft.md" },
       }),
     });
-    expect(conflictRes.status).toBe(409);
-    const conflictBody = (await conflictRes.json()) as any;
-    expect(conflictBody.reason).toBe("ambiguous_active_session");
-    expect(conflictBody.candidateSessionIds).toEqual(expect.arrayContaining([uniqueRunningSid, secondRunningSid]));
+    expect(resolvedRes.status).toBe(200);
+    const resolvedBody = (await resolvedRes.json()) as any;
+    expect(resolvedBody.ok).toBe(true);
+    expect(resolvedBody.data.artifact.artifact.currentVersionId).toBe("v1");
   });
 
   it("P0-4: recall_recipe always inherits global preferences for natural-language queries, removes hardcoded event fields, and MCP save_preference/hygiene/search work cleanly", async () => {

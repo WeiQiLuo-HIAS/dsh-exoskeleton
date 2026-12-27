@@ -36,7 +36,7 @@
 
 - **`exo_memory`**：`search`（支持 `blindReview: true` 开启盲审模式，忽略历史结论与旧思路重审）、`read`（按行精读）、`propose`（写入正面结论，`canon/` 需人工确认）、`mark_stale`（归档过时条目）、`probe`（隔离只读历史检索，返回精确文件与行号坐标）、`hygiene` / `handoff`（多级上下文压缩与新会话交接包）、`sync`（换机备份同步）。
 - **`exo_exec`**：`mobile_status` / `mobile_pair` / `mobile`（含 `bg_scroll_collect` 纯文本与离线 OCR 采集）、`preview`（`list` / `register` / `switch` / `approve`，支持显式 `workspaceDir` 与省略 `versionId` 自动生成）、`state`（显式回传 `workspaceDir`）。
-- **`exo_bus`**：`manifest`（全知自描述目录与本机实时快照，首次接入先调它）、`status`、`capabilities`、`directory`（整机能力地图）、`borrow`（跨宿主或本地工具借力，支持 `dryRun: true` 与 `idempotent` 防重放）、`sessions` / `send_session` / `session_status` / `read_delivery` / `ack_delivery`（全机跨软件会话列举、直发与显式签收）、`watchdog_*`（零 Token 静默失速看门狗）、`handoff_pack` / `handoff_ready`（外部 AI 去噪改动交接包与完工推送）、`mobile_relay` / `frp_status`、`policies` / `set_policy`、`sync` / `timeline` / `handoff` / `inbox` / `ack_handoff`。
+- **`exo_bus`**：`manifest`（全知自描述目录与本机实时快照，首次接入先调它）、`status`、`capabilities`、`directory`（整机能力地图）、`borrow`（跨宿主或本地工具借力，支持 `dryRun: true` 与 `idempotent` 防重放）、`sessions` / `send_session` / `session_status` / `read_delivery` / `ack_delivery`（全机跨软件会话列举、直发与显式签收）、`handoff_pack` / `handoff_ready`（外部 AI 去噪改动交接包与完工推送）、`mobile_relay` / `frp_status`、`policies` / `set_policy`、`sync` / `timeline` / `handoff` / `inbox` / `ack_handoff`。
 - **`exo_organ`**：`list`（纯文本直列已挂载零件、核心工具 `wb_plan`/`wb_ticket`/`wb_sync`/`wb_surface`、扩展插槽与诚实成熟度声明）、`call`（调用内核工具或热插拔器官 `workflow-loop`/`war-room`/`adaptive-swarm`）、`review_dispatch` / `review_compare`（真并发异构盲审与分歧对照）、`extensions` / `register_extension` / `unregister_extension`、`assemble` / `surface_state`（按需显示任务进度与操作面板，不打扰静谧首屏）、`adapter_spec`。
 
 ---

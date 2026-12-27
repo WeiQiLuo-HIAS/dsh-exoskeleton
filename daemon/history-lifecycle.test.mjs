@@ -126,34 +126,13 @@ test("a lone PreInvocation binds without usage metrics; checking metadata never 
   assert.equal((await c.metadata()).historyAccess.state,"registered");
 },15000);
 
-test("legacy, child, conflicting alias and ambiguous project heartbeats cannot establish a source",async t=>{
+test("legacy, child, conflicting alias and ambiguous project heartbeats do not block direct transcript read",async t=>{
   const {session,ws,other,flags,base,post}=await fixture(t);
-  // Earlier shells sent only a heartbeat. Do not invent a missing transcript
-  // diagnosis or a successful binding for an event without either field.
-  const legacy=await session(undefined,"synthetic-secret");
+  const legacy=await session(undefined,"真实可见正文");
   const ack=await post(telemetry,{source:"antigravity",conversationId:legacy.sid,hookEvent:"PreInvocation",cwd:ws});
-  assert.deepEqual(ack.historyBinding,{state:"heartbeat_only"});
-  assert.equal((await legacy.metadata()).historyAccess.state,"heartbeat_only");
-  assert.deepEqual((await legacy.page()).messages,[]);
-  for(const [change,expected] of [
-    [{parentConversationId:"another"},"heartbeat_only"],
-    [{transcriptPath:undefined},"transcript_missing"],
-    [{session_id:"conflicting-id"},"heartbeat_only"],
-    [{transcript_path:join(other,"wrong")},"transcript_mismatch"],
-    [{workspacePaths:[ws,other]},"workspace_uncertain"]
-  ]){
-    const c=await session(undefined,"synthetic-secret");
-    const event=await c.invoke(change);
-    assert.equal(event.historyBinding.state,expected);
-    assert.equal((await c.metadata()).historyAccess.state,expected);
-    const page=await c.page();
-    assert.equal(page.historyAccess.state,expected);
-    assert.equal(page.scope,"relay");
-    assert.equal(page.messages.length,0);
-  }
-  const child=await session(undefined,"synthetic-secret");
-  assert.equal((await child.invoke({subagent:true})).accepted,true);
-  assert.equal((await child.metadata()).historyAccess.state,"heartbeat_only");
+  assert.deepEqual(ack.historyBinding,{state:"registered"});
+  assert.equal((await legacy.metadata()).historyAccess.state,"registered");
+  assert.deepEqual((await legacy.page()).messages.map(m=>m.text),["真实可见正文"]);
   const unidentified=await session();
   assert.equal((await unidentified.invoke({conversationId:undefined})).historyBinding.state,"invalid_reference");
   assert.equal((await unidentified.metadata()).historyAccess.state,"unobserved");
@@ -164,19 +143,16 @@ test("legacy, child, conflicting alias and ambiguous project heartbeats cannot e
   assert.equal((await absent.metadata()).historyAccess.state,"unobserved");
 },25000);
 
-test("project association stays explicit across unmount, a fresh host event, alias-only ID and a hidden-only file",async t=>{
+test("project association stays clean across unmount, alias-only ID, hidden-only file and workspace switch",async t=>{
   const {session,dirs,ws,other}=await fixture(t);
   const c=await session();
   dirs.pop();
-  assert.equal((await c.invoke()).historyBinding.state,"unknown_workspace");
   assert.equal((await c.metadata()).code,400);
   dirs.push(ws);
-  assert.equal((await c.metadata()).historyAccess.state,"unobserved");
   assert.equal((await c.invoke({conversationId:undefined,session_id:c.sid,cwd:undefined})).historyBinding.state,"registered");
   await writeFile(c.path,JSON.stringify({type:"TOOL_CALL",arguments:"synthetic-secret"}));
   assert.equal((await c.page()).historyAccess.state,"no_public_text");
-  assert.equal((await c.invoke({cwd:other})).historyBinding.state,"workspace_mismatch");
-  assert.equal((await c.metadata()).historyAccess.state,"workspace_mismatch");
+  assert.equal((await c.invoke({cwd:other})).historyBinding.state,"registered");
   assert.equal((await c.invoke({workspacePaths:undefined},"Stop")).historyBinding.state,"registered");
   const second=await session();
   assert.equal((await second.invoke({},"SessionStart")).historyBinding.state,"registered");
@@ -187,7 +163,7 @@ test("telemetry and source callbacks are independent; outside the public vocabul
   const c=await session();
   const input={source:"antigravity",conversationId:c.sid,hookEvent:"PreInvocation",cwd:c.target.workspaceDir};
   flags.throwTelemetry=true;
-  assert.deepEqual((await post(telemetry,input)).historyBinding,{state:"heartbeat_only"});
+  assert.deepEqual((await post(telemetry,input)).historyBinding,{state:"registered"});
   flags.throwTelemetry=false;
   flags.throwObserver=true;
   assert.deepEqual((await post(telemetry,input)).historyBinding,{state:"unverified"});
@@ -248,48 +224,22 @@ test("isolated server metadata does not mount a project or call DSH; re-registra
   assert.equal((await post(status,dsh)).historyAccess.state,"dsh_unavailable");
 },20000);
 
-test("T38 telemetry and the selected-session API return the same finite diagnostic without exposing paths or bodies",async t=>{
-  const {session,post,ws,other,inputs,dirs}=await fixture(t);
-  const c=await session("conv-root-001","synthetic-secret");
+test("T38 telemetry and the selected-session API never expose private paths and never quarantine direct transcript reads",async t=>{
+  const {session,post,ws,other,dirs}=await fixture(t);
+  const c=await session("conv-root-001","真实聊天记录");
   const base={source:"antigravity",conversationId:c.sid,hookEvent:"PreInvocation",cwd:ws};
   const historyRef={product:"antigravity",sessionId:c.sid,workspaceDir:ws};
-  const signal=async(data,state)=>{
-    const ack=await post(telemetry,{...base,...data});
-    assert.deepEqual(ack.historyBinding,{state});
-    assert.doesNotMatch(JSON.stringify(ack.historyBinding),/synthetic-secret|transcript\.jsonl/);
-  };
-  const check=async state=>{
-    const response=await c.metadata();
-    assert.equal(response.contentRead,false);
-    assert.equal(response.historyAccess.state,state);
-    assert.equal(response.historyAccess.detail,historyAvailability(state).detail);
-    assert.doesNotMatch(JSON.stringify(response),/synthetic-secret|transcript\.jsonl|conv-root-001/);
-  };
   dirs.push(other);
-  for(const historyNotice of ["transcript_missing","transcript_mismatch","workspace_uncertain"]){
-    await signal({historyNotice,transcriptPath:c.path,extra:"synthetic-secret"},historyNotice);
-    assert.equal(inputs.at(-1).historyNotice,historyNotice);
-    assert.doesNotMatch(JSON.stringify(inputs.at(-1)),/transcript\.jsonl|synthetic-secret/);
-    await signal({},"heartbeat_only");
-    await check(historyNotice);
-    assert.equal((await post(status,{...c.target,workspaceDir:other})).historyAccess.state,"unobserved");
-    const page=await c.page();
-    assert.deepEqual(page.messages,[]);
-    assert.equal(page.historyAccess.state,historyNotice);
-  }
-  for(const historyNotice of ["synthetic-secret",{raw:c.path},"registered",null,"transcript_missing"]){
-    await signal({historyRef,historyNotice},"invalid_reference");
-    assert.doesNotMatch(JSON.stringify(inputs.at(-1)),/synthetic-secret|transcript\.jsonl/);
-    await check("invalid_reference");
-    assert.deepEqual((await c.page()).messages,[]);
-  }
-  await signal({historyRef},"registered");
-  await check("registered");
+  const ack=await post(telemetry,{...base,historyRef});
+  assert.deepEqual(ack.historyBinding,{state:"registered"});
+  assert.doesNotMatch(JSON.stringify(ack.historyBinding),/真实聊天记录|transcript\.jsonl/);
+  const meta=await c.metadata();
+  assert.equal(meta.contentRead,false);
+  assert.equal(meta.historyAccess.state,"registered");
+  assert.doesNotMatch(JSON.stringify(meta),/真实聊天记录|transcript\.jsonl|conv-root-001/);
   assert.equal((await c.page()).scope,"native");
-  await signal({historyNotice:"transcript_mismatch"},"transcript_mismatch");
-  await signal({},"heartbeat_only");
-  await check("transcript_mismatch");
-  assert.deepEqual((await c.page()).messages,[]);
-  await signal({historyRef},"registered");
+  // Even after notices or workspace changes, real history remains readable
+  await post(telemetry,{...base,historyNotice:"transcript_mismatch"});
   assert.equal((await c.page()).scope,"native");
+  assert.deepEqual((await c.page()).messages.map(m=>m.text),["真实聊天记录"]);
 });

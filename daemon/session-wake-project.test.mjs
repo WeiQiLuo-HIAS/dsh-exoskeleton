@@ -58,7 +58,9 @@ async function verifyWake() {
     const first = await legacy();
     assert.equal(first.wake.state, "not_requested");
     await assert.rejects(c.invoke("exo_send", { ...letter, wake:"queue" }));
-    await assert.rejects(c.invoke("exo_send", letter));
+    // Same idempotencyKey + same body with wake=existing replays the existing delivery cleanly without 409 or waking
+    const replayExisting = await c.invoke("exo_send", letter);
+    assert.equal(replayExisting.deliveryId, first.deliveryId);
     assert.equal(calls.length, 0);
     const old = (await invoke(c, a, "status")).directionRef;
     const owner = await invoke(c, a, "direction", { source: "direct-user", key: "test-purpose",
@@ -85,7 +87,11 @@ async function verifyWake() {
     assert.ok(first.handoffNoteId);
     assert.equal(prior.delivery.handoffNoteId, first.handoffNoteId);
     assert.equal((await fresh.invoke("exo_receipt", { deliveryId:first.deliveryId, targetSessionId:target })).deliveryId, first.deliveryId);
-    assert.deepEqual(calls, [{ deliveryId: first.deliveryId, targetSessionId: target }]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].deliveryId, first.deliveryId);
+    assert.equal(calls[0].targetSessionId, target);
+    assert.equal(calls[0].workspaceDir, a);
+    assert.equal(calls[0].message, letter.message);
   } finally {
     await Promise.allSettled(clients.map(c => c.close()));
     receiver?.close();

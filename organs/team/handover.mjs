@@ -59,7 +59,23 @@ function inspectCard(api, s, item, facts, letters, claims, receipts) {
   if(review.state==="awaiting_retest"&&!blocked&&phase==="待独立验收"){
     next=review.label+"。请独立核对本版 "+item.deliveryVersion+"，不沿用旧结论。";
   }
-  return { reviewState:review, score, item, phase, next, blocked, active, blocks, pending, linked, latest, actual, directionChanged, lastReceipt,
+  // The review gate is host-scoped. A different session on the delivering
+  // host is still not an independent reviewer.
+  const submittedHere = item.column === "in-review" && typeof item.deliveredBy === "string" &&
+    !!api.actor && item.deliveredBy.trim().toLowerCase() === api.actor;
+  if (submittedHere && !pending.length && !directionChanged && last?.verdict !== "fail") {
+    const note = review.state === "awaiting_retest" ? review.label + "。" : "";
+    if (blocks.length) {
+      next = "本端已交卷，先核对原报告。由原报告者补充解除证据，或由另一端独立复核后决定是否返工。";
+    } else if (last?.verdict === "blocked" || last?.verdict === "unverified") {
+      next = "本端已交卷，请核对尚未覆盖的范围，补齐条件后由另一端独立复验。";
+    } else {
+      next = note + "本端已交卷，由另一端独立验收。" + (latest && !latest.readConfirmed
+        ? "按原投递号查签收，勿重复发送。"
+        : recent || latest ? "查看已有回执和报告，等候独立结论。" : "核对已有分工和邀请，避免重复投递。");
+    }
+  }
+  return { reviewState:review, score, item, phase, next, submittedHere, blocked, active, blocks, pending, linked, latest, actual, directionChanged, lastReceipt,
     conclusion: m ? { verdict: m.verdict, testedVersion: m.testedVersion, actor: m.actor,
       historical: !last || item.column === "in-progress" || directionChanged, id: m.id } : null };
 }
@@ -78,13 +94,31 @@ export function overview(api, s, selection = {}) {
     .sort((a, b) => b.score - a.score ||
       String(b.item.lastVerification?.at || b.item.createdAt)
         .localeCompare(String(a.item.lastVerification?.at || a.item.createdAt)));
-  const hit = ranked[0];
   const tail = all.at(-1);
   const activityRef = digest(JSON.stringify([tail?.id, tail?.seq, api.team.ref, s.blueprint?.version,
-    s.previews?.currentVersionId, s.previews?.versions?.length, letters,
+    s.previews?.currentVersionId, s.previews?.versions?.length, letters, claims.map(c => c.id),
     ranked.map(r => [r.item.ticketId, r.item.column, r.item.deliveryVersion, r.item.held,
       r.item.lastVerification?.id, r.phase, r.actual, r.pending.map(x => x.questionId)])])).slice(0, 24);
+  // Keep the project change cursor independent of the reader. Claim views
+  // deliberately omit session ids. Join to the original events only here.
+  const mine = new Set();
+  if (api.sessionId && claims.length) for (const e of api.team.events || []) {
+    const claim = api.team.claims.get(e.id);
+    if (claim && claim.actor === api.actor && e.actor === api.actor &&
+        e.data?.participantSessionId === api.sessionId) mine.add(claim.ticketId);
+  }
+  for (const r of ranked) {
+    r.claimedHere = !r.item.held && r.item.column === "in-progress" && mine.has(r.item.ticketId);
+    // Within each work mode: an unresolved obstacle (+20) outranks my work
+    // (+10), then independent reviews (+5). My own unblocked deliveries wait.
+    if (r.claimedHere) r.score += 10;
+    if (r.submittedHere && !r.blocked && !r.item.held) r.score -= 4;
+  }
+  ranked.sort((a,b) => b.score - a.score);
+  const hit = ranked[0];
   const summary = { activeTicketId: hit?.item.ticketId || null, deliveryVersion: hit?.item.deliveryVersion ?? null,
+    claimedHere: !!hit?.claimedHere, submittedHere: !!hit?.submittedHere,
+    claimedTicketIds: ranked.filter(r => r.claimedHere).map(r => r.item.ticketId),
     openFindingCount: ranked.reduce((n, r) => n + (r.item.column === "in-review" ? r.blocks.length : 0), 0),
     blocked: !!hit?.blocked, activityRef, phase: hit?.phase || "暂无工单",
     reviewState:hit?.reviewState||null,
@@ -92,7 +126,8 @@ export function overview(api, s, selection = {}) {
     candidates: ranked.filter(r => r.score === hit?.score).slice(0, 8)
       .map(r => ({ ticketId: r.item.ticketId, title: short(r.item.title, 120), phase: r.phase, reviewState:r.reviewState })),
     pendingReviews: ranked.filter(r => r.item.column === "in-review").slice(0, 8)
-      .map(r => ({ ticketId: r.item.ticketId, version: r.item.deliveryVersion, phase: r.phase, reviewState:r.reviewState, blocked: r.blocked })) };
+      .map(r => ({ ticketId: r.item.ticketId, version: r.item.deliveryVersion, phase: r.phase, reviewState:r.reviewState,
+        submittedHere:r.submittedHere, blocked: r.blocked })) };
   return { summary, ranked, facts, recentActivity: all.slice(-6).map(e => ({ id: e.id, seq: e.seq, actor: e.actor,
     kind: e.kind, topic: e.topic, at: e.recordedAt, summary: short(e.summary) })) };
 }
@@ -123,6 +158,7 @@ export function handover(view, t) {
     fact: [c.ticketId, short(c.title, 120), version || "尚未交卷", phase,
       (t?.reviewState||r.reviewState)?.state==="awaiting_retest"?r.reviewState.label:null].filter(Boolean).join(" · "), phase, next,
     ticketId: c.ticketId, ticketRef: t?.ticketRef, deliveryVersion: version,
+    claimedHere:r.claimedHere, submittedHere:r.submittedHere,
     lastConclusion: t?.stale && r.conclusion ? { ...r.conclusion, historical: true } : r.conclusion,
     blocker, blocked: !!(changed || r.blocked), owners: r.actual, deliveredBy: c.deliveredBy || null,
     lastReporter: r.active.at(-1)?.actor || null, responsibility: r.actual.length ? r.actual.join("、") : "暂无有效认领",

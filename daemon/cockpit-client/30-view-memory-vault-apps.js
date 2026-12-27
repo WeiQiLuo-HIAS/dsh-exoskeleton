@@ -316,9 +316,7 @@ function renderVaultStage() {
   }
 
   if (matEl) {
-    var list = (Array.isArray(state.builtinCapabilities) ? state.builtinCapabilities : []).filter(function (cap) {
-      return cap && cap.id !== "watchdog.stall_guard";
-    });
+    var list = (Array.isArray(state.builtinCapabilities) ? state.builtinCapabilities : []).filter(Boolean);
     if (list.length === 0) {
       matEl.innerHTML = '<div style="font-size:12.5px;color:var(--exo-ink-tertiary)">正在读取内置能力说明…</div>';
     } else {
@@ -381,7 +379,7 @@ function renderLocalAppsStage() {
         if (isBrowser) {
           live = Boolean(
             facts.cdpReachable
-            || (state.webAiStatus && state.webAiStatus.cdp && state.webAiStatus.cdp.reachable)
+            || (state.webAiStatus && state.webAiStatus.cdp && (state.webAiStatus.cdp.connected || state.webAiStatus.cdp.reachable))
             || (state.webAiStatus && Number(state.webAiStatus.readyCount || 0) > 0)
           );
           installed = Boolean(facts.edgeInstalled || facts.chromeInstalled || facts.running || live);
@@ -399,12 +397,13 @@ function renderLocalAppsStage() {
             ? "手机 ShellMind 已在线连通，可随时同步查看进展与确认。"
             : "手机通过局域网、数据线或远程中转扫码配对后即可在线连通。";
         } else {
-          live = Boolean(facts.running || h.overallStatus === "verified_live");
+          live = Boolean(facts.running || facts.shellConnected || h.overallStatus === "verified_live");
           installed = Boolean(facts.installed || facts.sourceRepoDetected || live);
           statusText = live ? "在线" : (installed ? "已安装 · 未运行" : "未连接");
           statusCls = live ? "ok" : (installed ? "amber" : "");
-          var rawSum = String(h.summary || "").trim();
-          var looksTechnical = /\b(?:proc:|CDP|ADB=|frpc|sourceRepo|127\.0\.0\.1|HTTP\s+\d)\b/i.test(rawSum);
+          var dimSum = h.dimensions && h.dimensions.installAndLiveness && h.dimensions.installAndLiveness.summary;
+          var rawSum = String(dimSum || h.summary || "").trim();
+          var looksTechnical = /\b(?:proc:|CDP|ADB=|frpc|sourceRepo|127\.0\.0\.1|HTTP\s+\d|CUA=|CLI)\b|=true|=false|进程=|二进制=|外壳在线=/i.test(rawSum);
           descText = (rawSum && !looksTechnical)
             ? sanitizePlainCopy(rawSum)
             : (live ? "本机运行中，可随时协同。" : (installed ? "已检测到本机安装，启动软件后即可自动连通。" : "暂未检测到本机安装。"));
@@ -473,7 +472,7 @@ function renderLocalAppsStage() {
     '<div class="section-head">' +
       '<div>' +
         '<div class="section-title">' +
-          '<button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>' +
+          '<button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>' +
           '<span>本机软件</span>' +
         '</div>' +
         '<div class="section-sub">如实展示本机已安装的 AI 软件、项目与扩展状态，不虚报在线绿灯。</div>' +
@@ -562,10 +561,15 @@ function renderSidePeek() {
   peek.classList.remove("closed");
 
   if (state.peekMode === "session") {
+    if (!state.peekDraft || typeof state.peekDraft !== "object") state.peekDraft = {};
     var hostId = state.peekHostId || "auto";
     var hostObj = getUnifiedHostsList().find(function (h) { return h.hostId === hostId; }) || null;
     var hostTitle = hostObj ? hostObj.label : friendlyHostName(hostId, hostId);
     titleEl.textContent = "直连会话 · " + hostTitle;
+    var activePeekEl = document.activeElement;
+    if (activePeekEl && (activePeekEl.id === "peekMsgInput" || activePeekEl.id === "peekHandoffTitle") && bodyEl.contains(activePeekEl)) {
+      return;
+    }
     var sessions = (hostObj && Array.isArray(hostObj.sessions)) ? hostObj.sessions : [];
     var models = (hostObj && Array.isArray(hostObj.models)) ? hostObj.models : [];
     var mode = state.peekRelayMode || "direct";
@@ -625,12 +629,16 @@ function renderSidePeek() {
         ? '<div role="status" id="peekReceiptIssue" style="overflow-wrap:anywhere;font-size:12px;line-height:1.6;color:var(--exo-ink-secondary)">' +
           escapeHtml(issue.summary) + '</div>' : '') +
       (repliesHtml ? '<div style="display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--exo-border-hairline)"><div style="font-size:12px;font-weight:560;color:var(--exo-ink-tertiary)">最近往来回执</div>' + repliesHtml + '</div>' : '');
-    var draft = state.peekDraft, msg = $("peekMsgInput"), title = $("peekHandoffTitle");
+    var draft = (state.peekDraft && typeof state.peekDraft === "object") ? state.peekDraft : (state.peekDraft = loadPeekDraftFor(hostId, state.selectedSessionId));
+    var msg = $("peekMsgInput"), title = $("peekHandoffTitle");
+    function savePeekDraft() {
+      savePeekDraftFor(hostId, state.selectedSessionId, draft);
+    }
     msg.value = draft[mode] || "";
-    msg.oninput = function () { draft[mode] = msg.value; };
+    msg.oninput = function () { draft[mode] = msg.value; savePeekDraft(); };
     if (title) {
       title.value = draft.title || "";
-      title.oninput = function () { draft.title = title.value; };
+      title.oninput = function () { draft.title = title.value; savePeekDraft(); };
     }
     function bindChoice(sel, key) {
       if (!sel) return;
@@ -642,7 +650,10 @@ function renderSidePeek() {
       }
       sel.onchange = function () {
         state[key] = sel.value;
-        if (key === "selectedSessionId") renderSidePeek();
+        if (key === "selectedSessionId") {
+          state.peekDraft = loadPeekDraftFor(hostId, state.selectedSessionId);
+          renderSidePeek();
+        }
       };
     }
     bindChoice($("peekSessionSelect"), "selectedSessionId");

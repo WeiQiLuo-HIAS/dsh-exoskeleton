@@ -41,9 +41,9 @@ function scenario(name, check) {
   });
 }
 
-scenario("移动列表仅当前账号非归档会话，未加载不可标为空闲，子任务、临时会话及不可直投目标不出现", async ({ make, calls }) => {
+scenario("移动列表放开本机所有未归档会话，未加载不可标为空闲，子任务、临时会话及不可直投目标不出现", async ({ make, calls }) => {
   const { sessions } = await make().listCodexMobile({ workspaceDir });
-  assert.equal(calls[0].currentAccountOnly, true);
+  assert.equal(calls[0].currentAccountOnly, false);
   assert.equal(calls[0].archived, false);
   assert.equal(calls[0].cwd, workspaceDir);
   assert.equal(sessions[0].runState, "RUN_STATE_UNKNOWN");
@@ -72,7 +72,7 @@ scenario("手机按 UUID 与绝对项目定位，历史、发送与回执均不�
   assert.equal(r.messages[0].text, "正文\n    代码");
   assert.equal(r.nextCursor, "two");
   assert.deepEqual(pages, [{ targetSessionId: sid, cursor: "first" }]);
-  assert.ok(calls.every(c => c.includedThreadIds?.length === 1 && c.limit === 1 && c.currentAccountOnly && !c.archived));
+  assert.ok(calls.every(c => c.includedThreadIds?.length === 1 && c.limit === 1 && c.currentAccountOnly === false && !c.archived));
 });
 
 scenario("发送保留原提示整段、代码换行和稳定投递号，设备隔离与重启后幂等", async ({ make, sent, read, db }) => {
@@ -168,4 +168,43 @@ scenario("当 Codex app-server 忽略 includedThreadIds 且返回 nextCursor 时
   assert.equal(rpcCalls[1].limit, 80);
   assert.equal(rpcCalls[1].cursor, "page-2");
   assert.deepEqual(pages, [{ targetSessionId: sid, cursor: undefined }]);
+});
+
+scenario("当 thread/list 未命中指定 UUID 时，自动 fallback 调 thread/read 放行有效会话并拦截归档与子代理", async ({ make, sent, pages }) => {
+  const legacyId = randomUUID();
+  const archivedId = randomUUID();
+  const subAgentId = randomUUID();
+  const rpcTrace = [];
+  const byId = new Map([
+    [legacyId, { id: legacyId, cwd: workspaceDir, status: { type: "idle" }, updatedAt: 1700000100, name: "示例历史工作会话", source: "vscode" }],
+    [archivedId, { id: archivedId, cwd: workspaceDir, status: { type: "idle" }, updatedAt: 1700000100, name: "已归档", archived: true }],
+    [subAgentId, { id: subAgentId, cwd: workspaceDir, status: { type: "active" }, updatedAt: 1700000100, name: "子代理", source: { subAgent: {} } }],
+  ]);
+  const api = make({
+    call: async (_bin, operation) => operation(async (method, params) => {
+      rpcTrace.push({ method, params });
+      if (method === "thread/list") return { data: [], nextCursor: null };
+      if (method === "thread/read") {
+        assert.equal(params.includeTurns, false);
+        const found = byId.get(params.threadId);
+        return found ? { thread: found } : { thread: null };
+      }
+      throw Error("unexpected method: " + method);
+    }),
+  });
+  const hist = await api.historyCodexMobile({ deviceId, sessionId: legacyId, workspaceDir: "" });
+  assert.equal(hist.ok, true);
+  assert.equal(hist.sessionId, legacyId);
+  assert.equal(hist.workspaceDir, workspaceDir);
+  assert.deepEqual(pages, [{ targetSessionId: legacyId, cursor: undefined }]);
+  assert.equal(rpcTrace.some(x => x.method === "thread/read" && x.params.threadId === legacyId), true);
+
+  const delivered = await api.sendCodexMobile({ deviceId, sessionId: legacyId, workspaceDir, requestId: "req-legacy", text: "你好老会话" });
+  assert.equal(delivered.ok, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sessionId, legacyId);
+
+  assert.equal((await api.historyCodexMobile({ deviceId, sessionId: archivedId, workspaceDir })).ok, false);
+  assert.equal((await api.historyCodexMobile({ deviceId, sessionId: subAgentId, workspaceDir })).ok, false);
+  assert.equal((await api.historyCodexMobile({ deviceId, sessionId: legacyId, workspaceDir: otherDir })).ok, false);
 });

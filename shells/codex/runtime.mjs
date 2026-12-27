@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { transportError, transportTimedOut } from "./diagnostics.mjs";
+import { healthFailure, transportError, transportTimedOut } from "./diagnostics.mjs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, isAbsolute, resolve, relative } from "node:path";
@@ -37,30 +37,35 @@ export async function connect() {
   try {
     runtime = JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
     url = new URL(runtime.origin);
-  } catch {
-    throw Error("本机外骨骼离线或 runtime.json 无效，请先启动外骨骼服务");
+  } catch (error) {
+    throw healthFailure(error.code === "ENOENT" ? "missing_runtime" : "invalid_runtime");
   }
-  check(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
-    && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash, "需要本机回环中枢");
+  if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+      || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw healthFailure("invalid_origin");
   const api = async (path, body, attempt = 0) => {
     const request = new URL(path, url.origin);
     check(request.origin === url.origin, "中枢目标不一致");
     let res, data;
+    const health = path === "/health" && !body;
     const signal = AbortSignal.timeout(path === "/health" ? (attempt ? 5000 : 3000) : body?.action === "resume" ? 24000 : 15000);
     try {
       res = await fetch(request, {
         redirect: "error", signal,
         ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
       });
-      data = await res.json();
+      if (health && !res.ok) {
+        // A proxy or an unready holder can return HTML. Preserve the HTTP status
+        // without forwarding a page or error text from an unverified listener.
+        await res.body?.cancel?.().catch(() => {});
+      } else data = await res.json();
     } catch (error) {
-      const health = path === "/health" && !body;
       // Only retry the harmless liveness probe. Never replay the business request.
       if (health && !attempt && transportTimedOut(error,signal)) return api(path,undefined,1);
       throw transportError(error,{health,signal,action:body?.action,args:body?.args || body,
         tool:path.endsWith("/sessions/send") ? "exo_send" : undefined,
         opening:path.endsWith("/sessions/open"),read:!body || path.endsWith("/open-status")});
     }
+    if (health && (!res.ok || data?.ok !== true || data.data?.isError)) throw healthFailure("not_ready", res.status);
     if (path === "/api/exoskeleton/organ/call" && body?.organId === "project-team" &&
         body?.action === "artifact_write" && data?.ok === false && data?.data?.artifact?.ok === false &&
         same(body.workspaceDir,data.workspaceDir) && data.action === body.action && data.organId === body.organId) {
@@ -77,8 +82,7 @@ export async function connect() {
     return data;
   };
   const h = await api("/health");
-  check(h.ok === true && (!runtime.pid || runtime.pid === h.pid) && h.origin === url.origin,
-    "中枢身份与 runtime.json 不一致，请重新确认服务");
+  if ((runtime.pid && runtime.pid !== h.pid) || h.origin !== url.origin) throw healthFailure("identity_mismatch");
   return Object.assign(api, { origin: url.origin, pid: h.pid, version: h.version, projectTeam: h.projectTeam,
     bindings: join(dirname(file), "cache", "codex-project-hints") });
 }

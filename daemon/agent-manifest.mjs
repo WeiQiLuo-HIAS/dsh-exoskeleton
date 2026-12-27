@@ -88,7 +88,6 @@ export const AGENT_DESIGN_CONTRACT = Object.freeze({
       "多方独立盲审全部一致时保持 needsHumanDecision=false；仅出现真实分歧或有效评审不足时并列呈递证据由人定案，绝不以多数投票代人拍板。",
       "专注时段（quietWindow）内将非阻断提醒暂存至汇总队列，后台工作继续推进，仅放行明确列入直通白名单的紧急故障。",
       "「稍后再看（snooze_question）」仅折叠展示，不改变项目优先级、也不自动关闭待决事项。",
-      "本机零 Token 静默失速看门狗在下游静置超阈值时先静默自动叫醒并进入冷却防抖，仅在自动叫醒达上限仍无新真实心跳或目标宿主离线无法自愈（needs_human_rescue）时才打扰人类。",
       "多工作区严格按单项目隔离，绝不跨项目合并授权或静默回退到错误目录。",
     ]),
   }),
@@ -800,13 +799,6 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
     { method: "POST", path: "/api/exoskeleton/handoff/emit-ready", readOnly: false, purpose: "发出大阶段完工可交接事件，推送至桌面递卡浮岛与手机端。" },
     { method: "GET", path: "/api/exoskeleton/handoff/ready", readOnly: true, purpose: "查询未消解的高价值完工交接列表。" },
     { method: "POST", path: "/api/exoskeleton/handoff/ack-ready", readOnly: false, purpose: "消解指定或全部完工交接通知并全端同步隐藏。" },
-  ]),
-  stallWatchdog: Object.freeze([
-    { method: "GET", path: "/api/exoskeleton/watchdog/status", readOnly: true, purpose: "查询静默失速看门狗 4 态活性全景、自愈统计与待人工接手清单。" },
-    { method: "POST", path: "/api/exoskeleton/watchdog/track", readOnly: false, purpose: "登记或更新看门狗追踪项（含前置依赖 upstreamIds、阈值与自动叫醒目标）。" },
-    { method: "POST", path: "/api/exoskeleton/watchdog/heartbeat", readOnly: false, purpose: "上报真实动作心跳解除失速态，或传 done=true 标记交卷解封下游。" },
-    { method: "POST", path: "/api/exoskeleton/watchdog/scan", readOnly: false, purpose: "立即执行一次确定性扫描与静默自动叫醒（支持 nowMs 与 dryRun）。" },
-    { method: "POST", path: "/api/exoskeleton/watchdog/untrack", readOnly: false, purpose: "取消或清理指定追踪项。" },
   ]),
   reviewAndGuard: Object.freeze([
     { method: "POST", path: "/api/exoskeleton/review/dispatch", readOnly: false, purpose: "异构并发盲审调度引擎（物理隔离、超时容错、自动喂入反回音壁比对）。" },
@@ -1904,95 +1896,6 @@ async function buildGitUndoSnapshot(deps, targetWorkspaceDir, timeoutMs) {
   return inspectGitUndoReadOnly(targetWorkspaceDir, Math.min(timeoutMs, DEFAULT_GIT_TIMEOUT_MS));
 }
 
-async function buildWatchdogSnapshot(deps, targetWorkspaceDir, timeoutMs) {
-  let raw = null;
-  const warnings = [];
-  if (typeof deps.getWatchdogStatus === "function") {
-    const r = await runWithTimeout(() => deps.getWatchdogStatus(targetWorkspaceDir || ""), timeoutMs, "watchdog");
-    if (r.ok && r.value && typeof r.value === "object") raw = r.value;
-    else if (!r.ok) warnings.push(`看门狗状态读取降级：${r.error}`);
-  } else if (deps.exoHome) {
-    const diskPath = join(resolve(deps.exoHome), "tape", "watchdog-state.json");
-    if (existsSync(diskPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(diskPath, "utf8"));
-        const items = Array.isArray(parsed?.items) ? parsed.items : [];
-        const running = items.filter((i) => i && i.status === "running");
-        const needsHumanItems = running.filter((i) => i.state === "needs_human_rescue");
-        raw = {
-          activeMonitorRunning: false,
-          counts: {
-            total: items.length,
-            running: running.length,
-            waitingUpstream: running.filter((i) => i.state === "waiting_upstream").length,
-            active: running.filter((i) => i.state === "active").length,
-            stalledAutoNudged: running.filter((i) => i.state === "stalled_auto_nudged").length,
-            needsHumanRescue: needsHumanItems.length,
-            done: items.filter((i) => i && i.status === "done").length,
-            cancelled: items.filter((i) => i && i.status === "cancelled").length,
-          },
-          stats: parsed?.stats || {},
-          needsHumanCount: needsHumanItems.length,
-          humanAttentionRequired: needsHumanItems.length > 0,
-          needsHumanItems,
-        };
-      } catch { /* ignore unreadable disk cache */ }
-    }
-  }
-
-  if (!raw && warnings.length === 0) {
-    return {
-      status: "idle",
-      activeMonitorRunning: false,
-      counts: { total: 0, running: 0, waitingUpstream: 0, active: 0, stalledAutoNudged: 0, needsHumanRescue: 0, done: 0, cancelled: 0 },
-      stats: { totalAutoNudges: 0, autoRecoveredCount: 0, totalHumanRescues: 0, lastScanAt: null },
-      needsHumanCount: 0,
-      humanAttentionRequired: false,
-      needsHumanItems: [],
-    };
-  }
-
-  const c = raw?.counts || {};
-  const st = raw?.stats || {};
-  const needsItems = Array.isArray(raw?.needsHumanItems) ? raw.needsHumanItems : [];
-  return {
-    status: warnings.length > 0 ? "degraded" : "ok",
-    ...(warnings.length > 0 ? { degradedReason: warnings.join("；") } : {}),
-    activeMonitorRunning: Boolean(raw?.activeMonitorRunning),
-    counts: {
-      total: Number(c.total || 0),
-      running: Number(c.running || 0),
-      waitingUpstream: Number(c.waitingUpstream || 0),
-      active: Number(c.active || 0),
-      stalledAutoNudged: Number(c.stalledAutoNudged || 0),
-      needsHumanRescue: Number(c.needsHumanRescue || needsItems.length || 0),
-      done: Number(c.done || 0),
-      cancelled: Number(c.cancelled || 0),
-    },
-    stats: {
-      totalAutoNudges: Number(st.totalAutoNudges || 0),
-      autoRecoveredCount: Number(st.autoRecoveredCount || 0),
-      totalHumanRescues: Number(st.totalHumanRescues || 0),
-      lastScanAt: st.lastScanAt || null,
-    },
-    needsHumanCount: Number(raw?.needsHumanCount ?? needsItems.length),
-    humanAttentionRequired: Boolean(raw?.humanAttentionRequired ?? needsItems.length > 0),
-    needsHumanItems: needsItems.slice(0, 10).map((it) => ({
-      watchId: clean(it.watchId, 120),
-      label: clean(it.label, 160),
-      ...(clean(it.workspaceDir, 400) ? { workspaceDir: clean(it.workspaceDir, 400) } : {}),
-      ...(clean(it.targetHostId, 80) ? { targetHostId: clean(it.targetHostId, 80) } : {}),
-      ...(clean(it.targetSessionId, 120) ? { targetSessionId: clean(it.targetSessionId, 120) } : {}),
-      idleSeconds: Number(it.idleSeconds || 0),
-      autoNudgeCount: Number(it.autoNudgeCount || 0),
-      maxAutoNudges: Number(it.maxAutoNudges ?? 2),
-      completedUpstreamIds: Array.isArray(it.completedUpstreamIds) ? it.completedUpstreamIds : [],
-      rescueReason: clean(it.rescueReason, 320),
-      ...(clean(it.lastNudgeError, 240) ? { lastNudgeError: clean(it.lastNudgeError, 240) } : {}),
-    })),
-  };
-}
-
 function readActivePreferencesForManifest(deps, limit = 8) {
   let rawPrefs = [];
   if (typeof deps.listPreferences === "function") {
@@ -2228,13 +2131,12 @@ export async function buildAgentManifest(deps = {}) {
   const generatedAt = new Date().toISOString();
 
   // Query independent sections in parallel; workspaces first resolves targetWorkspaceDir for gitUndo
-  const [capabilities, hostsAndModels, workspaces, mobileCompanion, policies, watchdog] = await Promise.all([
+  const [capabilities, hostsAndModels, workspaces, mobileCompanion, policies] = await Promise.all([
     buildCapabilitiesSection(deps, timeoutMs),
     buildHostsAndModelsSnapshot(deps, timeoutMs),
     buildWorkspacesSnapshot(deps, requestedWorkspaceDir, timeoutMs),
     buildMobileSnapshot(deps, timeoutMs),
     buildPoliciesSnapshot(deps, timeoutMs),
-    buildWatchdogSnapshot(deps, requestedWorkspaceDir, timeoutMs),
   ]);
 
   const gitTargetWs = requestedWorkspaceDir || workspaces.targetWorkspaceDir || workspaces.activeWorkspaceDir || "";
@@ -2278,7 +2180,6 @@ export async function buildAgentManifest(deps = {}) {
   if (workspaces.status === "degraded") degradedSources.push("workspaces");
   if (mobileCompanion.status === "degraded") degradedSources.push("mobileCompanion");
   if (policies.status === "degraded") degradedSources.push("policies");
-  if (watchdog.status === "degraded") degradedSources.push("watchdog");
   if (gitUndo.status === "degraded") degradedSources.push("gitUndo");
   if (assetCardsDegraded) degradedSources.push("assetCards");
 
@@ -2317,7 +2218,6 @@ export async function buildAgentManifest(deps = {}) {
       workspaces,
       mobileCompanion,
       policies,
-      watchdog,
       gitUndo,
       activePreferences,
     },

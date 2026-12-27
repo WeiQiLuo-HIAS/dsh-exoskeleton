@@ -166,11 +166,6 @@ describe("External-AI Handoff Pack & High-Signal Classifier (daemon/handoff-pack
           },
         ],
       },
-      watchdogStatus: {
-        needsHumanItems: [
-          { watchId: "WD-9", label: "云端编译节点", idleSeconds: 420, rescueReason: "自动叫醒 2/2 次未恢复" },
-        ],
-      },
     });
 
     expect(pack.ok).toBe(true);
@@ -187,7 +182,6 @@ describe("External-AI Handoff Pack & High-Signal Classifier (daemon/handoff-pack
     expect(pack.copyText).toContain("核心引擎重构");
     expect(pack.copyText).toContain("36/36 用例全部通过");
     expect(pack.copyText).toContain("重试退避策略");
-    expect(pack.copyText).toContain("云端编译节点");
     expect(pack.copyText).not.toContain("sk-live-secret1234567890abcdef");
   });
 
@@ -233,22 +227,6 @@ describe("External-AI Handoff Pack & High-Signal Classifier (daemon/handoff-pack
     expect(conflictRes.category).toBe("blocking_decision");
     expect(conflictRes.blockingCompute).toBe(true);
 
-    const rescueRes = classifyPushCandidate({
-      event: "watchdog.needs_human_rescue",
-      payload: {
-        watchId: "wd-77",
-        label: "端到端回归",
-        idleSeconds: 360,
-        autoNudgeCount: 2,
-        maxAutoNudges: 2,
-        rescueReason: "自动叫醒 2/2 次仍无新心跳",
-      },
-    });
-    expect(rescueRes.shouldPush).toBe(true);
-    expect(rescueRes.category).toBe("blocking_decision");
-    expect(rescueRes.blockingCompute).toBe(true);
-    expect(rescueRes.card?.subkind).toBe("watchdog_rescue");
-
     // 2. High-signal batch_handoff_ready case (blockingCompute: false)
     const handoffRes = classifyPushCandidate({
       event: "task.handoff_ready",
@@ -277,10 +255,6 @@ describe("External-AI Handoff Pack & High-Signal Classifier (daemon/handoff-pack
       { event: "preview.approved", payload: { label: "v2" } },
       { event: "review.compared", payload: { compareId: "cmp-ok", needsHumanDecision: false, conflicts: [] } },
       { event: "review.dispatched", payload: { reviewId: "rev-ok", needsHumanDecision: false } },
-      { event: "watchdog.auto_nudged", payload: { watchId: "wd-1", state: "stalled_auto_nudged", attempt: 1 } },
-      { state: "stalled_auto_nudged", watchId: "wd-2" },
-      { event: "watchdog.tracked", payload: { watchId: "wd-3", state: "active" } },
-      { event: "watchdog.auto_recovered", payload: { watchId: "wd-3" } },
       { event: "surface.updated", payload: { taskGlass: {} } },
       { event: "question.opened", payload: { questionId: "q-snoozed", snoozed: true, topic: "t", question: "q" } },
     ];
@@ -324,10 +298,6 @@ describe("External-AI Handoff Pack & High-Signal Classifier (daemon/handoff-pack
         kind: "",
       });
     }
-    expect(isResolutionEvent({ event: "watchdog.auto_recovered", payload: { watchId: "wd-77" } })).toMatchObject({
-      resolved: true,
-      ids: ["wd:wd-77", "wd-77"],
-    });
     expect(isResolutionEvent({ event: "task.handoff_acked", payload: { handoffId: "HF-1" } })).toMatchObject({
       resolved: true,
       ids: ["hf:HF-1", "HF-1"],

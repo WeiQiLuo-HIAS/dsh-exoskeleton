@@ -165,6 +165,41 @@ export function getSpacesRegistryPath(exoHome) {
 /**
  * Normalize a recipe object against a template fallback.
  */
+function normalizeLayoutPrefs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  const num = (v, min, max) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : undefined);
+  const sw = num(raw.sidebarWidth, 52, 560);
+  if (sw !== undefined) out.sidebarWidth = sw;
+  const ww = num(raw.workbenchWidth, 180, 800);
+  if (ww !== undefined) out.workbenchWidth = ww;
+  if (typeof raw.sidebarCollapsed === "boolean") out.sidebarCollapsed = raw.sidebarCollapsed;
+  if (typeof raw.workbenchCollapsed === "boolean") out.workbenchCollapsed = raw.workbenchCollapsed;
+  if (raw.collapsedWidgets && typeof raw.collapsedWidgets === "object" && !Array.isArray(raw.collapsedWidgets)) {
+    const cw = {};
+    for (const [k, v] of Object.entries(raw.collapsedWidgets).slice(0, 32)) {
+      if (typeof k === "string" && k.trim() && v === true) cw[k.trim().slice(0, 64)] = true;
+    }
+    out.collapsedWidgets = cw;
+  }
+  if (raw.hiddenViews && typeof raw.hiddenViews === "object" && !Array.isArray(raw.hiddenViews)) {
+    const hv = {};
+    for (const [k, v] of Object.entries(raw.hiddenViews).slice(0, 32)) {
+      if (typeof k === "string" && k.trim() && v === true) hv[k.trim().slice(0, 64)] = true;
+    }
+    out.hiddenViews = hv;
+  }
+  if (raw.widgetHeights && typeof raw.widgetHeights === "object" && !Array.isArray(raw.widgetHeights)) {
+    const wh = {};
+    for (const [k, v] of Object.entries(raw.widgetHeights).slice(0, 32)) {
+      const h = num(v, 72, 900);
+      if (typeof k === "string" && k.trim() && h !== undefined) wh[k.trim().slice(0, 64)] = h;
+    }
+    out.widgetHeights = wh;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export function normalizeRecipe(raw = {}, fallbackTemplateId = "blank", source = "saved") {
   const rawObj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const requestedTemplate = clean(rawObj.templateId || fallbackTemplateId, 40).toLowerCase();
@@ -188,6 +223,7 @@ export function normalizeRecipe(raw = {}, fallbackTemplateId = "blank", source =
   const personaNotes = rawObj.personaNotes !== undefined
     ? cleanMultiline(rawObj.personaNotes, 2000)
     : tpl.defaultPersonaNotes;
+  const layout = normalizeLayoutPrefs(rawObj.layout);
 
   return {
     templateId: tpl.id,
@@ -198,6 +234,7 @@ export function normalizeRecipe(raw = {}, fallbackTemplateId = "blank", source =
     replacedDefaults,
     budgetLimitYuan,
     personaNotes,
+    ...(layout ? { layout } : {}),
     updatedAt: clean(rawObj.updatedAt, 64) || null,
     source,
   };
@@ -444,6 +481,7 @@ export function applyRecipePatch(baseRecipe, patch = {}) {
   const replacedDefaults = { ...current.replacedDefaults };
   let budgetLimitYuan = current.budgetLimitYuan;
   let personaNotes = current.personaNotes;
+  let layout = current.layout ? { ...current.layout } : null;
 
   // 1. Optional template switch
   if (typeof p.templateId === "string" && p.templateId.trim()) {
@@ -547,6 +585,9 @@ export function applyRecipePatch(baseRecipe, patch = {}) {
   if (p.personaNotes !== undefined) {
     personaNotes = cleanMultiline(p.personaNotes, 2000);
   }
+  if (p.layout !== undefined) {
+    layout = p.layout === null ? null : normalizeLayoutPrefs({ ...(layout || {}), ...(p.layout && typeof p.layout === "object" ? p.layout : {}) });
+  }
 
   const next = normalizeRecipe(
     {
@@ -558,6 +599,7 @@ export function applyRecipePatch(baseRecipe, patch = {}) {
       replacedDefaults,
       budgetLimitYuan,
       personaNotes,
+      ...(layout ? { layout } : {}),
       updatedAt: new Date().toISOString(),
     },
     templateId,

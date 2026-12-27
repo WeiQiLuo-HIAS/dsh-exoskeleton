@@ -379,13 +379,47 @@ function createMainWindow(opts = {}) {
     if (mainWindow === win) mainWindow = null;
   });
 
-  win.webContents.on("did-fail-load", (_e, code, desc) => {
-    if (code === -3 || win.isDestroyed()) return;
+  let reconnectTimer = null;
+  const clearReconnectTimer = () => {
+    if (reconnectTimer) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+  win.on("closed", clearReconnectTimer);
+  win.webContents.on("did-finish-load", () => {
+    const curUrl = win.webContents.getURL() || "";
+    if (curUrl.startsWith(origin)) clearReconnectTimer();
+  });
+
+  win.webContents.on("did-fail-load", (_e, code, desc, validatedUrl, isMainFrame) => {
+    if (code === -3 || isMainFrame === false || win.isDestroyed()) return;
+    if (typeof validatedUrl === "string" && validatedUrl.startsWith("data:")) return;
+    const retryTarget = (typeof validatedUrl === "string" && validatedUrl.startsWith(origin)) ? validatedUrl : `${origin}/`;
     const fallback = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>外骨骼</title>
 <style>body{margin:0;font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:${getMainBgColor()};color:${nativeTheme.shouldUseDarkColors ? "#eef0f4" : "#15181e"};display:flex;align-items:center;justify-content:center;height:100vh;padding:24px;box-sizing:border-box}
-.card{max-width:420px;line-height:1.7}h2{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 16px;opacity:.8;font-size:14px}button{padding:8px 16px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}</style></head>
-<body><div class="card"><h2>正在连接本机外骨骼</h2><p>页面暂时未能加载（${String(desc || code).replace(/</g, "&lt;")}），你可以稍候点击重试。</p><button onclick="location.href='${origin}/'">重新加载</button></div></body></html>`;
+.card{max-width:420px;line-height:1.7}h2{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 8px;opacity:.8;font-size:14px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:8px;animation:pulse 1.2s ease-in-out infinite}@keyframes pulse{0%,100%{opacity:.3}50%{opacity:1}}</style></head>
+<body><div class="card"><h2><span class="dot"></span>正在自动重连本机外骨骼…</h2><p>核心服务刚刚重载（${String(desc || code).replace(/</g, "&lt;")}），连上后会自动进入工作台，无需手动点击。</p></div></body></html>`;
     void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fallback)}`);
+    if (!reconnectTimer) {
+      let probing = false;
+      reconnectTimer = setInterval(async () => {
+        if (win.isDestroyed()) { clearReconnectTimer(); return; }
+        if (probing) return;
+        probing = true;
+        try {
+          const res = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1200) });
+          if (res.ok && !win.isDestroyed()) {
+            clearReconnectTimer();
+            void win.loadURL(retryTarget);
+          }
+        } catch {
+          try { await coreManager?.ensureCore?.(); } catch {}
+        } finally {
+          probing = false;
+        }
+      }, 700);
+    }
   });
 
   if (targetUrl) {

@@ -144,7 +144,7 @@ function validate(team, actor, action, a, state, now, sessionId) {
     return { ...result, key, source: a.source, quote: text(a.quote, "quote", 2400),
       summary: text(a.summary, "summary", 600), ...(old ? { replaces: old.id } : {}) };
   }
-  if (action === "align") return { action, note: text(a.note, "note", 600) };
+  if (action === "align") return { action, note: text(a.note, "note", 8000) };
   if (action === "propose" || action === "discuss") {
     if (a.inReplyTo !== undefined) {
       const prev = team.events.find(e => e.id === a.inReplyTo &&
@@ -164,7 +164,7 @@ function validate(team, actor, action, a, state, now, sessionId) {
       result.inReplyTo = prev.id;
     }
     const key = action === "propose" ? "plan" : "note";
-    return { ...result, [key]: text(a[key], key, 2400),
+    return { ...result, [key]: text(a[key], key, 8000),
       ...(result.ticketId ? { basisRef: basis(team, state, result.nodeId) } : {}) };
   }
   if (action === "respond") {
@@ -173,14 +173,14 @@ function validate(team, actor, action, a, state, now, sessionId) {
     if (p.ticketId) check(p.basisRef === basis(team, state, p.nodeId), "相关方向已变，请重新提议");
     check(["accept", "decline"].includes(a.response), "response 需为 accept 或 decline");
     return { action, proposalId: p.id, response: a.response, to: p.actor, ticketId: p.ticketId,
-      note: text(a.note, "note", 1200) };
+      note: text(a.note, "note", 8000) };
   }
   if (action === "release") {
     const current = team.claims.get(a.claimId);
     check(current && current.actor === actor, "只能交还自己仍有效的认领");
     const holder = team.events.find(e => e.id === current.id)?.data.participantSessionId;
     check(!holder || holder === sessionId, "只有实际认领的会话可交还该范围");
-    return { action, ticketId: current.ticketId, claimId: current.id, scope: current.scope, note: text(a.note, "note", 1200) };
+    return { action, ticketId: current.ticketId, claimId: current.id, scope: current.scope, note: text(a.note, "note", 4000) };
   }
   check(a.ticketId, "认领须绑定工单");
   if (a.proposalId !== undefined) {
@@ -212,13 +212,14 @@ function validate(team, actor, action, a, state, now, sessionId) {
   const minutes = a.minutes ?? 120;
   check(Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440, "认领时长为 1 至 1440 分钟");
   const until = previous && a.minutes === undefined ? previous.until : new Date(now + minutes * 60000).toISOString();
-  return { ...result, scope, until, note: text(a.note, "note", 1200) };
+  return { ...result, scope, until, note: text(a.note, "note", 4000) };
 }
 
 export function coordinate(api, team, action, input) {
   const { actor, ws, timeline } = api;
   cleanActor(actor);
   const { requestId, directionRef, ...args } = input;
+  const effectiveDirectionRef = (typeof directionRef === "string" && directionRef.trim()) ? directionRef.trim() : team.ref;
   check(typeof requestId === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(requestId), "需提供稳定的 requestId");
   const fingerprint = digest(JSON.stringify(normalize({ action, input })));
   const old = team.events.find(e => e.actor === actor && e.data.requestId === requestId);
@@ -241,14 +242,16 @@ export function coordinate(api, team, action, input) {
     return { ...eventView(old), replay: true, directionRef: team.ref, superseded: old.seq < (team.latest?.seq || 0),
       ...(action === "claim" ? { active: team.claims.has(old.id) } : {}) };
   }
-  if (directionRef !== team.ref) check(false, api.directionNotice?.() || "项目方向已变或缺少 directionRef，请回读 resume");
+  if (directionRef !== undefined && directionRef !== "" && effectiveDirectionRef !== team.ref) {
+    check(false, api.directionNotice?.() || "项目方向已变（directionRef 已过期），请回读 resume");
+  }
   const record = validate(team, actor, action, args, api.kernel.getState(), Date.now(), api.sessionId);
   const label = { direction: "转录机主决定", align: "确认方向", propose: "提议", respond: "答复", claim: "认领", release: "交还", discuss: "讨论" };
   api.assertCurrent();
   const event = timeline.append({
     actor, kind: action === "direction" ? "decision" : "sync", topic: record.ticketId || "project-team",
     summary: label[action] + " · " + (record.summary || record.plan || record.note).slice(0, 280),
-    data: { protocol, team: record, requestId, fingerprint, directionRef,
+    data: { protocol, team: record, requestId, fingerprint, directionRef: effectiveDirectionRef,
       ...(api.sessionId ? { participantSessionId: api.sessionId } : {}) },
   });
   const after = projectTeam(timeline, ws);

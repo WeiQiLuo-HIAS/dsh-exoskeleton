@@ -1502,6 +1502,7 @@ const TOOL_DEFINITIONS = [
           description:
             "操作类型：call（安全调用已挂载扩展器官、外部扩展工具或总线能力）| assemble（显示或收起功能面板并更新任务进度）| pin（固定或取消固定界面模块）| surface_state（查询当前显示的功能面板与任务进度）| review_dispatch（并发向至少 2 个独立宿主模型或扩展器官发盲审并自动反回音壁对照，支持 dryRun=true 零外发预检）| review_compare（记录、查看或传 action=resolve 定案防同模型演双簧的多方独立复核分歧对照）| extensions/register_extension/unregister_extension（查询/热插拔注册/卸载任意自定义可视化视图或本地 RPC 工具扩展）| list（列出已挂载零件、扩展与内置成熟度声明）| adapter_spec（读取宿主自适配契约）。",
         },
+        sessionId: { type: "string", description: "可选：当前调用会话自身的 UUID（共享反重力 MCP 环境无会话环境变量时可直接传入，避免多窗口歧义）。" },
         organId: { type: "string", description: "op=call 时目标扩展器官 ID、内核工具名或总线能力 ID。" },
         action: { type: "string", description: "op=call 时的子动作，或 op=review_compare 时传 resolve 定案。project-team 的 artifact_track、artifact_check、artifact_write 均需在 args 带最新 directionRef，保存需用原版本和摘要。先看 help。" },
         args: { type: "object", additionalProperties: true, description: "op=call 时的结构化参数对象（同时向下兼容 payload）。" },
@@ -2064,6 +2065,7 @@ async function handleExoBus(args = {}) {
   const reqTimeout = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 15000;
   if (op === "ack_delivery") {
     const trustedSid = resolveTrustedSessionId();
+    const UUID_SID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
     for (const key of ["actor", "fromHost", "ackedBy", "hostId"]) {
       if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
       const val = args[key];
@@ -2075,23 +2077,36 @@ async function handleExoBus(args = {}) {
         );
       }
     }
+    let callerSid = "";
     for (const key of ["sessionId", "conversationId", "actorSessionId"]) {
       if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
       const val = args[key];
       if (val === undefined || val === null || val === "") continue;
-      if (!trustedSid) {
-        return errorResult(
-          `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId`,
-          { reason: "session_spoofing_rejected", field: key },
-        );
-      }
-      if (typeof val !== "string" || val.trim() !== trustedSid) {
-        return errorResult(
-          `exo_bus(ack_delivery) 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
-          { reason: "session_spoofing_rejected", field: key },
-        );
+      const trimmed = typeof val === "string" ? val.trim() : "";
+      if (trustedSid) {
+        if (trimmed !== trustedSid) {
+          return errorResult(
+            `exo_bus(ack_delivery) 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+      } else {
+        if (!UUID_SID_RE.test(trimmed)) {
+          return errorResult(
+            `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId（合法 UUID 会话号可直接传入）`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+        if (callerSid && callerSid !== trimmed) {
+          return errorResult(
+            `exo_bus(ack_delivery) 多个会话参数不一致：${key}`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+        callerSid = trimmed;
       }
     }
+    const effectiveSid = trustedSid || callerSid;
     const cleanAckArgs = { ...args };
     delete cleanAckArgs.fromHost;
     delete cleanAckArgs.ackedBy;
@@ -2105,7 +2120,7 @@ async function handleExoBus(args = {}) {
         ...cleanAckArgs,
         op,
         actor: HOST_ID,
-        ...(trustedSid ? { sessionId: trustedSid } : {}),
+        ...(effectiveSid ? { sessionId: effectiveSid } : {}),
       },
       12000,
     );
@@ -2117,7 +2132,7 @@ async function handleExoBus(args = {}) {
       op,
       ...(op === "borrow" || op === "handoff" || op === "send_session" ? { fromHost: args.fromHost || HOST_ID } : {}),
     },
-    op === "borrow" || op === "send_session" || op === "watchdog_scan" || op === "mobile_relay" ? Math.min(60000, Math.max(5000, reqTimeout + 5000)) : 12000,
+    op === "borrow" || op === "send_session" || op === "mobile_relay" ? Math.min(60000, Math.max(5000, reqTimeout + 5000)) : 12000,
   );
 }
 
@@ -2134,8 +2149,10 @@ async function handleProjectTeamOrganCall(args = {}) {
   }
 
   const trustedSid = resolveTrustedSessionId();
+  const UUID_SID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  let callerSid = "";
 
-  // Strictly block actor spoofing at both top-level and inner args
+  // Block actor spoofing; allow caller's own valid UUID sessionId when shared Antigravity MCP has no env trustedSid
   for (const container of [args, rawInner]) {
     for (const key of PROJECT_TEAM_ACTOR_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(container, key)) continue;
@@ -2152,20 +2169,32 @@ async function handleProjectTeamOrganCall(args = {}) {
       if (!Object.prototype.hasOwnProperty.call(container, key)) continue;
       const val = container[key];
       if (val === undefined || val === null || val === "") continue;
-      if (!trustedSid) {
-        return errorResult(
-          `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId`,
-          { reason: "session_spoofing_rejected", field: key },
-        );
-      }
-      if (typeof val !== "string" || val.trim() !== trustedSid) {
-        return errorResult(
-          `project-team 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
-          { reason: "session_spoofing_rejected", field: key },
-        );
+      const trimmed = typeof val === "string" ? val.trim() : "";
+      if (trustedSid) {
+        if (trimmed !== trustedSid) {
+          return errorResult(
+            `project-team 禁止参数冒名：参数 ${key} 与当前可信环境会话编号不一致`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+      } else {
+        if (!UUID_SID_RE.test(trimmed)) {
+          return errorResult(
+            `当前反重力环境未提供可信会话编号，禁止通过参数 ${key} 伪造 sessionId（合法 UUID 会话号可直接传入）`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+        if (callerSid && callerSid !== trimmed) {
+          return errorResult(
+            `project-team 多个会话参数不一致：${key}`,
+            { reason: "session_spoofing_rejected", field: key },
+          );
+        }
+        callerSid = trimmed;
       }
     }
   }
+  const effectiveSid = trustedSid || callerSid;
 
   const rawAction = typeof args.action === "string" && args.action.trim()
     ? args.action.trim()
@@ -2205,13 +2234,13 @@ async function handleProjectTeamOrganCall(args = {}) {
   }
 
   // Exact contract payload: POST /api/exoskeleton/organ/call with outer actor fixed to "antigravity"
-  // and top-level sessionId present ONLY when trusted environment provides one.
+  // and top-level sessionId bound from trusted env or caller's explicit valid UUID (for shared Antigravity MCP).
   const requestBody = {
     organId: "project-team",
     action: rawAction,
     ...(cleanWorkspaceDir ? { workspaceDir: cleanWorkspaceDir } : {}),
     actor: HOST_ID,
-    ...(trustedSid ? { sessionId: trustedSid } : {}),
+    ...(effectiveSid ? { sessionId: effectiveSid } : {}),
     args: cleanInnerArgs,
   };
 
@@ -2238,8 +2267,8 @@ async function handleProjectTeamOrganCall(args = {}) {
     return errorResult(`${msg}（请先查询原件确认当前状态后再决定是否重试）`, resp && typeof resp === "object" ? resp : { ok: false, error: msg });
   }
 
-  if (cleanWorkspaceDir && trustedSid) {
-    recordSessionProjectBinding(resolveExoHome(), trustedSid, cleanWorkspaceDir);
+  if (cleanWorkspaceDir && effectiveSid) {
+    recordSessionProjectBinding(resolveExoHome(), effectiveSid, cleanWorkspaceDir);
   }
 
   const summaryText = typeof resp.reply === "string" && resp.reply.trim()

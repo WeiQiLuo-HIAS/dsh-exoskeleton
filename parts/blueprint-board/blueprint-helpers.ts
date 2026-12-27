@@ -83,7 +83,9 @@ export function validateNode(value: unknown): BlueprintNode {
     }
   }
   if (!DESC_FIELDS.some((f) => typeof node[f] === "string" && node[f]!.trim().length > 0)) {
-    throw new Error("蓝图节点缺少描述内容（至少填写 summary 或 form/scenario/capability 之一）");
+    const displayId = JSON.stringify(id.length > 80 ? id.slice(0, 79) + "…" : id);
+    throw new Error("蓝图节点缺少描述内容（至少填写 summary 或 form/scenario/capability 之一）。请补齐节点 " +
+      displayId + " 的正文，仅改标题无效。");
   }
   const deps = sanitizeStringList(raw.dependsOn);
   if (deps) node.dependsOn = deps.filter((d) => d !== id);
@@ -102,7 +104,7 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 
 export function readJson(path: string): unknown {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) as unknown;
   } catch {
     return undefined;
   }

@@ -15,6 +15,8 @@ export function validateHostSelection(input, {hostId,sessionId} = {}) {
   if (hostId !== "antigravity") return null;
   if (!input || typeof input!=="object" || Array.isArray(input))
     return failure(400,"invalid_selection","请给出完整的会话操作。");
+  // Existing sessions ignore unsupported model/provider/effort fields and proceed.
+  if (sessionId) return null;
   for (const [key,value] of Object.entries(input)) {
     if (!present(value)) continue;
     const name=key.replace(/[\s_.-]/g,"").toLowerCase();
@@ -25,7 +27,6 @@ export function validateHostSelection(input, {hostId,sessionId} = {}) {
       return failure(400,"model_field_unsupported","此入口仅接受明确的 model 字段，未启动任务。");
   }
   if (present(input.model)) {
-    if (sessionId) return failure(422,"existing_model_unchanged","原会话沿用宿主当前设置，不能同时指定新模型，未投递。");
     if (typeof input.model!=="string" || input.model.trim()!==input.model || input.model.length>80 ||
         /[\0-\x1f\x7f]/.test(input.model))
       return failure(400,"invalid_model","请使用不超过 80 个字符的明确型号，未启动任务。");
@@ -36,12 +37,18 @@ export function validateStreamSelection(input,{hostId,sessionId,requestId}={}) {
   if (input?.sessionMode!==undefined || input?.accountScope!==undefined)
     return failure(400,"use_verified_open","指定账号范围或运行模式时，请使用专用的新建会话入口。");
   const {model,provider,...rest}=input;
+  if (input.action==="receipt") {
+    if (present(model) || present(provider) || hasSelection(rest))
+      return failure(400,"invalid_turn","查收不接受模型或供应商参数。");
+    return null;
+  }
+  // Existing sessions ignore extra model/provider/effort hints instead of rejecting with 422.
+  if (sessionId && hostId !== "dsh") return null;
   const ag=validateHostSelection(input,{hostId,sessionId});
   if (ag) return ag;
-  if (hasSelection(rest))
+  if (!sessionId && hasSelection(rest))
     return failure(422,"stream_selection_unsupported","这个通道无法原样传递指定的模型或思考档，未启动任务。");
   if (!present(model) && !present(provider)) return null;
-  if (input.action==="receipt") return failure(400,"invalid_turn","查收不接受模型或供应商参数。");
   if (hostId==="antigravity") {
     if (!requestId || requestId!==input.requestId) return failure(400,"original_id_required","请给出本次创建的原请求号。");
     return null;

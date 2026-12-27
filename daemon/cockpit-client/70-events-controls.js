@@ -152,35 +152,113 @@ function bindDirectControlEvents() {
   });
   if ($("smartSearchBtn")) $("smartSearchBtn").addEventListener("click", function () {
     var q = ($("memSearch") ? $("memSearch").value : "").trim() || "习惯";
+    var st = $("memAssistStatus");
+    if (st) { st.classList.remove("hidden"); st.textContent = "正在检索近义词记忆…"; }
     fetchJson("/api/exoskeleton/memory/smart-search", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: q })
     }).then(function (res) {
-      if ($("memAssistStatus")) {
-        $("memAssistStatus").classList.remove("hidden");
-        $("memAssistStatus").textContent = (res.ok && res.data && res.data.summary) ? res.data.summary : "已完成近义词记忆检索。";
+      if (!st) return;
+      st.classList.remove("hidden");
+      if (!res.ok || !res.data || res.data.ok === false) {
+        var errMsg = (res.data && res.data.error) || "近义词记忆检索失败，请稍后重试。";
+        st.textContent = "检索失败：" + errMsg;
+        showToast(errMsg);
+        return;
       }
+      var d = res.data;
+      if (d.summary) {
+        st.textContent = d.summary;
+        return;
+      }
+      var hits = Array.isArray(d.results) ? d.results : (Array.isArray(d.matches) ? d.matches : (Array.isArray(d.items) ? d.items : []));
+      var cnt = typeof d.count === "number" ? d.count : hits.length;
+      var kw = Array.isArray(d.expandedKeywords) && d.expandedKeywords.length > 0
+        ? ("扩展词：" + d.expandedKeywords.slice(0, 6).join(" / ") + " · ")
+        : "";
+      var top = hits.slice(0, 3).map(function (h) {
+        return String((h && (h.title || h.text || h.summary || h.snippet)) || "").replace(/\s+/g, " ").slice(0, 40);
+      }).filter(Boolean);
+      st.textContent = cnt > 0
+        ? (kw + "命中 " + cnt + " 条：" + (top.length ? top.join("；") : "可在下方记忆卡片查看"))
+        : (kw + "未命中匹配记忆。");
     });
   });
   if ($("compileMemoryBtn")) $("compileMemoryBtn").addEventListener("click", function () {
+    var st = $("memAssistStatus");
+    if (st) { st.classList.remove("hidden"); st.textContent = "正在只读整理近期记录…"; }
     fetchJson("/api/exoskeleton/memory/compile", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
     }).then(function (res) {
-      if ($("memAssistStatus")) {
-        $("memAssistStatus").classList.remove("hidden");
-        $("memAssistStatus").textContent = (res.ok && res.data && res.data.summary) ? res.data.summary : "已完成近期记录只读整理（未改写原文件）。";
+      if (!st) return;
+      st.classList.remove("hidden");
+      if (!res.ok || !res.data || res.data.ok === false) {
+        var errMsg = (res.data && res.data.error) || "近期记录整理失败，请稍后重试。";
+        st.textContent = "整理失败：" + errMsg;
+        showToast(errMsg);
+        return;
       }
+      var d = res.data;
+      if (d.summary) {
+        st.textContent = d.summary;
+      } else {
+        var parts = [];
+        if (typeof d.scannedEvents === "number") parts.push("扫描记录 " + d.scannedEvents + " 条");
+        if (typeof d.extractedCount === "number") parts.push("新提炼 " + d.extractedCount + " 条");
+        if (typeof d.totalFacts === "number") parts.push("累计整理事实 " + d.totalFacts + " 条");
+        st.textContent = parts.length > 0 ? ("只读整理完成：" + parts.join("，") + "（未改写原文件）。") : "只读整理完成（未改写原文件）。";
+      }
+      refreshMemoryCards();
     });
   });
+  function formatSyncErr(raw, fallback) {
+    var s = String(raw || "").trim();
+    if (!s) return fallback;
+    if (/targetDir is required/i.test(s)) return "请先填写本地同步目录路径";
+    if (/remoteUrl is required/i.test(s)) return "请先填写私有 Git 仓库地址";
+    if (/sync mode must be/i.test(s)) return "请先选择同步方式（本地同步目录或私有仓库）";
+    if (/not configured|unconfigured/i.test(s)) return "尚未配置同步目录或仓库，请先保存设置";
+    return s;
+  }
   if ($("memSyncSaveBtn")) $("memSyncSaveBtn").addEventListener("click", function () {
+    var mode = $("memSyncMode") && $("memSyncMode").value ? $("memSyncMode").value : "local-dir";
+    var target = $("memSyncTarget") ? $("memSyncTarget").value.trim() : "";
+    if (mode !== "local-dir" && mode !== "git") {
+      showToast("请先选择同步方式（本地同步目录或私有仓库）");
+      return;
+    }
+    if (!target) {
+      showToast(mode === "git" ? "请先填写私有 Git 仓库地址" : "请先填写本地同步目录路径");
+      return;
+    }
+    var body = { action: "configure", mode: mode, target: target };
+    if (mode === "git") body.remoteUrl = target;
+    else body.targetDir = target;
     fetchJson("/api/exoskeleton/memory/sync", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "configure", mode: $("memSyncMode") ? $("memSyncMode").value : "local-dir", target: $("memSyncTarget") ? $("memSyncTarget").value.trim() : "" })
-    }).then(function (res) { showToast((res.data && res.data.message) || "已保存备份同步设置"); refreshMemoryCards(); });
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      if (!res.ok || !res.data || res.data.ok === false) {
+        showToast(formatSyncErr(res.data && res.data.error, "保存备份同步设置失败，请检查目录或仓库地址"));
+        return;
+      }
+      if ($("memSyncBadge")) $("memSyncBadge").textContent = mode === "git" ? "Git 同步" : "目录同步";
+      showToast(res.data.message || "已保存备份同步设置");
+      refreshMemoryCards();
+    });
   });
   if ($("memSyncRunBtn")) $("memSyncRunBtn").addEventListener("click", function () {
     fetchJson("/api/exoskeleton/memory/sync", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "sync" })
-    }).then(function (res) { showToast((res.data && res.data.message) || "已完成本地记忆同步"); refreshMemoryCards(); });
+    }).then(function (res) {
+      if (!res.ok || !res.data || res.data.ok === false) {
+        showToast(formatSyncErr(res.data && res.data.error, "同步失败，请先确认已配置备份目录或仓库"));
+        return;
+      }
+      var d = res.data;
+      var msg = d.message || (typeof d.copiedFiles === "number" ? ("同步完成，已写入 " + d.copiedFiles + " 份记忆文件") : "已完成本地记忆同步");
+      showToast(msg);
+      refreshMemoryCards();
+    });
   });
 
   // Extension one-click mount form
@@ -476,14 +554,14 @@ function bindKeyboardAndBridgeEvents() {
     }
     if (ev.key === "Escape") {
       if ($("photoModal") && $("photoModal").classList.contains("open")) { closeModal("photoModal"); return; }
-      if (state.previewZoomed) {
-        state.previewZoomed = false;
-        if ($("previewStageWrap")) $("previewStageWrap").classList.remove("is-zoomed");
-        return;
-      }
       var openModals = document.querySelectorAll(".modal-backdrop.open");
       if (openModals.length > 0) {
         for (var i = 0; i < openModals.length; i += 1) openModals[i].classList.remove("open");
+        return;
+      }
+      if (state.previewZoomed) {
+        state.previewZoomed = false;
+        if ($("previewStageWrap")) $("previewStageWrap").classList.remove("is-zoomed");
         return;
       }
       if (state.workbenchDrawerOpen) {

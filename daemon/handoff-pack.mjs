@@ -65,12 +65,6 @@ const IGNORED_EVENTS = new Set([
   "preview.approved",
   "review.passed",
   "verification.passed",
-  "watchdog.tracked",
-  "watchdog.upstream_ready",
-  "watchdog.auto_nudged",
-  "watchdog.auto_recovered",
-  "watchdog.completed",
-  "watchdog.untracked",
   "task.handoff_acked",
   "memory.proposal_decided",
   "cortex.proposal_decided",
@@ -208,9 +202,9 @@ function deriveProjectName(payload, exoHome = "") {
 /**
  * Strict 99%-noise-filter classifier:
  * Only emits cards for:
- *   1. `blocking_decision` (`blockingCompute: true`) — human decision / dual-model conflict / watchdog rescue failure / pending core memory proposal
+ *   1. `blocking_decision` (`blockingCompute: true`) — human decision / dual-model conflict / pending core memory proposal
  *   2. `batch_handoff_ready` (`blockingCompute: false`) — large batch finished & ready for external AI / next stage handoff
- * Everything else (progress, auto-pass, conflict-free reviews, watchdog silent auto-nudge, heartbeats) is dropped.
+ * Everything else (progress, auto-pass, conflict-free reviews, heartbeats) is dropped.
  */
 export function classifyPushCandidate(rawEvent) {
   if (!rawEvent || typeof rawEvent !== "object") {
@@ -233,25 +227,12 @@ export function classifyPushCandidate(rawEvent) {
     return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "already_resolved" };
   }
 
-  // Watchdog state-based hard filter (handles both named events and raw watchdog item snapshots)
-  const wdState = clean(payload?.state || rawEvent.state || "", 40).toLowerCase();
-  if (wdState === "stalled_auto_nudged" || wdState === "active" || wdState === "waiting_upstream" || wdState === "done" || wdState === "cancelled") {
-    return {
-      shouldPush: false,
-      category: "ignored",
-      blockingCompute: false,
-      reason: wdState === "stalled_auto_nudged" ? "watchdog_silent_auto_nudge" : `watchdog_non_blocking_${wdState}`,
-    };
-  }
-
   if (eventName && IGNORED_EVENTS.has(eventName)) {
-    const reason = eventName === "watchdog.auto_nudged"
-      ? "watchdog_silent_auto_nudge"
-      : (eventName.includes("heartbeat") || eventName === "ping" || eventName === "pong"
-          ? "heartbeat_noise"
-          : (eventName.includes("progress") || eventName.startsWith("ticket.")
-              ? "routine_progress_noise"
-              : "non_blocking_event"));
+    const reason = (eventName.includes("heartbeat") || eventName === "ping" || eventName === "pong")
+      ? "heartbeat_noise"
+      : (eventName.includes("progress") || eventName.startsWith("ticket.")
+          ? "routine_progress_noise"
+          : "non_blocking_event");
     return { shouldPush: false, category: "ignored", blockingCompute: false, reason };
   }
 
@@ -410,56 +391,7 @@ export function classifyPushCandidate(rawEvent) {
     };
   }
 
-  // 4. Blocking human decision — watchdog self-heal exhausted (`needs_human_rescue`)
-  if (eventName === "watchdog.needs_human_rescue" || wdState === "needs_human_rescue") {
-    const watchId = clean(payload.watchId || payload.id, 100);
-    if (!watchId) {
-      return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "missing_watch_id" };
-    }
-    const projectName = deriveProjectName(payload);
-    const workspaceDir = clean(payload.workspaceDir, 400);
-    const label = clean(redactSensitiveText(payload.label || "后台任务").text, 80);
-    const idleSec = Math.max(0, Math.floor(Number(payload.idleSeconds ?? payload.secondsSinceLastAction ?? 0)));
-    const nudgeCount = Math.max(0, Math.floor(Number(payload.autoNudgeCount || 0)));
-    const maxNudges = Math.max(0, Math.floor(Number(payload.maxAutoNudges || 0)));
-    const rescueReason = clean(
-      redactSensitiveText(payload.rescueReason || payload.lastNudgeError || "自动戳醒未恢复，需人工接手").text,
-      120,
-    );
-    const summaryLines = normalizeSummaryLines(
-      payload.summaryLines,
-      [
-        `任务「${label}」已静置 ${formatDurationZh(idleSec)}（自动叫醒 ${nudgeCount}/${maxNudges} 次未恢复）`,
-        rescueReason,
-      ],
-      2,
-    );
-    const createdAt = clean(payload.rescueEscalatedAt || payload.at, 60) || new Date().toISOString();
-    return {
-      shouldPush: true,
-      category: "blocking_decision",
-      blockingCompute: true,
-      reason: "watchdog_needs_human_rescue",
-      card: {
-        id: `wd:${watchId}`,
-        watchId,
-        category: "blocking_decision",
-        subkind: "watchdog_rescue",
-        blockingCompute: true,
-        projectName,
-        workspaceDir,
-        batchLabel: "看门狗救场",
-        statusLine: idleSec > 0 ? `停等 ${formatDurationZh(idleSec)} · 自愈失败` : "自愈失败 · 待接手",
-        title: label,
-        summaryLines,
-        options: ["再试唤醒", "暂不追踪"],
-        createdAt,
-        ...(idleSec > 0 ? { sinceMs: Date.now() - idleSec * 1000 } : {}),
-      },
-    };
-  }
-
-  // 5. Blocking human decision — core memory proposal awaiting approval
+  // 4. Blocking human decision — core memory proposal awaiting approval
   if (
     eventName === "memory.proposal_pending"
     || eventName === "cortex.proposal_pending"
@@ -567,11 +499,6 @@ export function isResolutionEvent(rawEvent) {
     }
     const qid = clean(payload?.questionId || payload?.approvalId || payload?.id, 100);
     if (qid) ids.push(`q:${qid}`, qid);
-    return { resolved: ids.length > 0, ids, kind: eventName };
-  }
-  if (eventName === "watchdog.auto_recovered" || eventName === "watchdog.completed" || eventName === "watchdog.untracked") {
-    const wid = clean(payload?.watchId || payload?.id, 100);
-    if (wid) ids.push(`wd:${wid}`, wid);
     return { resolved: ids.length > 0, ids, kind: eventName };
   }
   if (eventName === "task.handoff_acked" || eventName === "handoff.ready_acked") {
@@ -824,7 +751,7 @@ function collectVerificationSummary(stateSnapshot, reviewCompares) {
   };
 }
 
-function collectPendingBlockers(stateSnapshot, watchdogStatus) {
+function collectPendingBlockers(stateSnapshot) {
   const out = [];
   for (const q of Array.isArray(stateSnapshot?.questions) ? stateSnapshot.questions : []) {
     if (!q || typeof q !== "object") continue;
@@ -844,17 +771,6 @@ function collectPendingBlockers(stateSnapshot, watchdogStatus) {
       topic: clean(a.toolName || "敏感操作确认", 80),
       detail: clean(a.reason || "等待人工确认是否继续", 180),
       options: ["同意", "拒绝"],
-    });
-  }
-  const rescueItems = Array.isArray(watchdogStatus?.needsHumanItems) ? watchdogStatus.needsHumanItems : [];
-  for (const w of rescueItems) {
-    if (!w || typeof w !== "object") continue;
-    out.push({
-      kind: "watchdog_rescue",
-      id: clean(w.watchId, 80),
-      topic: clean(w.label || "后台任务失速", 80),
-      detail: clean(w.rescueReason || `已静置 ${w.idleSeconds || 0} 秒，自动叫醒未恢复`, 180),
-      options: [],
     });
   }
   return out.slice(0, 8);
@@ -890,7 +806,7 @@ export function buildHandoffPack(opts = {}) {
   const rawGit = collectGitContext(workspaceDir, gitRunner, maxDiffLines);
   const rawBlueprint = collectBlueprintSummary(workspaceDir, opts.stateSnapshot);
   const rawVerification = collectVerificationSummary(opts.stateSnapshot, opts.reviewCompares);
-  const rawBlockers = collectPendingBlockers(opts.stateSnapshot, opts.watchdogStatus);
+  const rawBlockers = collectPendingBlockers(opts.stateSnapshot);
 
   // Assemble clean, structured pasteable text for GPT / external AI
   const sections = [];
@@ -1061,7 +977,6 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
   const getStateSnapshot = typeof opts.getStateSnapshot === "function" ? opts.getStateSnapshot : null;
   const getActiveWorkspaceDir = typeof opts.getActiveWorkspaceDir === "function" ? opts.getActiveWorkspaceDir : () => process.cwd();
   const getReviewCompares = typeof opts.getReviewCompares === "function" ? opts.getReviewCompares : () => [];
-  const getWatchdogStatus = typeof opts.getWatchdogStatus === "function" ? opts.getWatchdogStatus : () => null;
   const emitEvent = typeof opts.emitEvent === "function" ? opts.emitEvent : () => {};
   const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : undefined;
   const nowFn = typeof opts.nowFn === "function" ? opts.nowFn : () => Date.now();
@@ -1116,8 +1031,6 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     }
     let reviewCompares = [];
     try { reviewCompares = getReviewCompares(targetWs) || []; } catch { /* ignore */ }
-    let watchdogStatus = null;
-    try { watchdogStatus = getWatchdogStatus({ workspaceDir: targetWs }) || null; } catch { /* ignore */ }
 
     const pack = buildHandoffPack({
       workspaceDir: targetWs,
@@ -1128,7 +1041,6 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
       maxCopyChars: query.maxCopyChars ? Number(query.maxCopyChars) : undefined,
       stateSnapshot,
       reviewCompares,
-      watchdogStatus,
       gitRunner,
       nowFn,
     });

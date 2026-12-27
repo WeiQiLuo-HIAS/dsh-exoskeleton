@@ -1580,6 +1580,31 @@ function readPersistedAssetCard(storePath) {
 }
 
 /**
+ * Empirically scan Exoskeleton's own built-in UI modules, workflow loop panels & hot-reload entries
+ * so agents read the asset card first instead of re-grepping the codebase.
+ */
+function scanExoskeletonBuiltins(repoRoot) {
+  const root = repoRoot || DEFAULT_REPO_ROOT;
+  const specs = [
+    { id: "sidebar-sessions", label: "左侧会话与群聊栏", files: ["daemon/cockpit-client/10-hosts-and-sessions.js", "daemon/cockpit-client/40-view-workbench-and-stages.js"], reuseNote: "直接复用左侧「已连接」会话状态与自建群聊列表，勿在群顶重复造条" },
+    { id: "workflow-collab", label: "主脑派活-工人干活-独立验收实时工作流", files: ["daemon/cockpit-client/20-view-overview-blueprint.js", "daemon/surface-routes.mjs", "daemon/team-page.mjs"], reuseNote: "renderCollabStage + surface.taskGlass + 工单看板" },
+    { id: "right-workbench", label: "右侧工作台卡片(待确认/任务进度/快照/循环微调)", files: ["daemon/cockpit-client/40-view-workbench-and-stages.js"], reuseNote: "decisions/progress/snapshots/workflow_loop/telemetry" },
+    { id: "project-room", label: "多AI群聊与双速度渲染", files: ["daemon/project-room.mjs", "daemon/project-room-page.mjs", "daemon/cockpit-client/25-dual-speed-room.js", "daemon/cockpit-client/26-right-drawer-inspector.js"], reuseNote: "SSE 实时推送 + 自动已读 + 三句速览 + 待机主指示" },
+    { id: "ui-hot-reload", label: "前端免重启热更新与SSE总线", files: ["daemon/server-routes-ui.mjs", "daemon/cockpit-client/80-events-delegated-and-bootstrap.js"], reuseNote: "改前端文件自动推送 ui.updated，免重启后端与壳" },
+  ];
+  return specs.map((spec) => {
+    const present = spec.files.filter((rel) => existsSync(join(root, rel)));
+    return {
+      id: spec.id,
+      label: spec.label,
+      status: present.length === spec.files.length ? "verified" : (present.length > 0 ? "detected" : "unknown"),
+      files: present,
+      reuseNote: spec.reuseNote,
+    };
+  });
+}
+
+/**
  * Project full local asset cards into a compact first-screen summary strictly under 2.5KB
  * (2500 bytes UTF-8) for `GET /api/exoskeleton/assets?compact=1` and `manifest?compact=1`.
  */
@@ -1589,6 +1614,7 @@ export function buildCompactAssetSummary(cardData) {
   const rawProjects = Array.isArray(c.projectsAndPlugins?.projects) ? c.projectsAndPlugins.projects : [];
   const rawPlugins = Array.isArray(c.projectsAndPlugins?.installedPlugins) ? c.projectsAndPlugins.installedPlugins : [];
   const rawDrifts = Array.isArray(c.projectsAndPlugins?.driftedPlugins) ? c.projectsAndPlugins.driftedPlugins : [];
+  const rawBuiltins = Array.isArray(c.exoskeletonBuiltins) ? c.exoskeletonBuiltins : [];
   const ledger = c.verifiedFacts && typeof c.verifiedFacts === "object" ? c.verifiedFacts : {};
   const vfStats = countVerifiedFacts(ledger);
 
@@ -1618,6 +1644,15 @@ export function buildCompactAssetSummary(cardData) {
       count: rawPlugins.length,
       ids: rawPlugins.slice(0, 12).map((p) => clean(p.id, 32)),
       drifts: rawDrifts.slice(0, 10).map((d) => `${clean(d.pluginId, 28)}:${clean(d.installedVersion, 16)}->${clean(d.sourceVersion, 16)}`),
+    },
+    ...(rawBuiltins.length > 0 ? {
+      exoUi: rawBuiltins.map((b) => `${clean(b.id, 20)}:${clean(b.files?.[0] || "", 48)}`),
+    } : {}),
+    routes: {
+      rooms: "/api/exoskeleton/project-room",
+      overview: "/api/exoskeleton/mobile/sessions/overview",
+      catchup: "/api/exoskeleton/room/catchup",
+      timeline: "/api/exoskeleton/room/timeline-v2",
     },
     verifiedFacts: {
       total: vfStats.total,
@@ -1662,6 +1697,7 @@ export function buildCompactAssetSummary(cardData) {
     sanitized.plugins.drifts = sanitized.plugins.drifts.slice(0, 5);
   }
   if (byteSize() > COMPACT_ASSET_SUMMARY_MAX_BYTES) {
+    delete sanitized.exoUi;
     sanitized.projects = [];
     sanitized.plugins.ids = [];
   }
@@ -1688,6 +1724,9 @@ export async function loadOrBuildAssetCards(opts = {}) {
     const freshEnough = cacheTtlMs === 0 || (Number.isFinite(updatedMs) && (Date.now() - updatedMs) < cacheTtlMs);
     if (freshEnough) {
       const sanitizedCached = sanitizeAssetPayload(existing);
+      if (!Array.isArray(sanitizedCached.exoskeletonBuiltins) || sanitizedCached.exoskeletonBuiltins.length === 0) {
+        sanitizedCached.exoskeletonBuiltins = scanExoskeletonBuiltins(paths.workbenchRepo);
+      }
       sanitizedCached.storePath = paths.storePath;
       sanitizedCached.fromCache = true;
       return sanitizedCached;
@@ -1722,6 +1761,7 @@ export async function loadOrBuildAssetCards(opts = {}) {
   }
 
   const nowIso = new Date().toISOString();
+  const exoskeletonBuiltins = scanExoskeletonBuiltins(paths.workbenchRepo);
   const payload = sanitizeAssetPayload({
     ok: true,
     schemaVersion: ASSET_CARD_SCHEMA_VERSION,
@@ -1734,6 +1774,7 @@ export async function loadOrBuildAssetCards(opts = {}) {
     fromCache: false,
     harnesses,
     projectsAndPlugins,
+    exoskeletonBuiltins,
     verifiedFacts: existingLedger,
   });
 
@@ -1929,14 +1970,18 @@ export function mountHarnessAssetCardRoutes(webServer, opts = {}) {
   const disposers = [
     reg(ASSETS_ROUTE_PATH, "GET", async (req, res) => {
       let compact = false;
+      let forceRefresh = false;
       try {
         const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
         const compactRaw = (sp.get("compact") || "").trim().toLowerCase();
         compact = compactRaw === "1" || compactRaw === "true" || compactRaw === "yes";
+        const refreshRaw = (sp.get("refresh") || sp.get("force") || "").trim().toLowerCase();
+        forceRefresh = refreshRaw === "1" || refreshRaw === "true" || refreshRaw === "yes";
       } catch {
         compact = false;
+        forceRefresh = false;
       }
-      const card = await store.loadOrBuild({ forceRefresh: false });
+      const card = await store.loadOrBuild({ forceRefresh });
       if (compact) {
         sendJson(res, 200, {
           ok: true,

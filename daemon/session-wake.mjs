@@ -1,7 +1,7 @@
 // On-demand local transport. Never creates another conversation, changes the
 // foreground or starts a plugin. The receiving host owns the command.
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -17,6 +17,8 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const unavailable = reason => ({ state: "unavailable", reason });
 const unknown = reason => ({ state: "unknown", reason });
 const cacheDir = home => join(home, "cache", "receivers");
+const MAX_IPC_BODY = 4200;
+
 export function receiverInfo(home) {
   try {
     const f = join(cacheDir(home), "antigravity.json");
@@ -30,7 +32,20 @@ export function receiverInfo(home) {
 
 function request(receiver, delivery) {
   const { address, id } = receiver;
-  const q = delivery ? { op: "notify", attempt: delivery.wake.attempt, deliveryId: delivery.deliveryId } : { op: "probe" };
+  const rawMsg = typeof delivery?.message === "string" && !delivery.message.includes("\0") ? delivery.message : "";
+  const q = delivery ? {
+    op: "notify",
+    attempt: delivery.wake?.attempt || randomUUID(),
+    deliveryId: delivery.deliveryId,
+    targetSessionId: delivery.targetSessionId,
+    ...(delivery.workspaceDir ? { workspaceDir: delivery.workspaceDir } : {}),
+    ...(delivery.fromHost ? { fromHost: delivery.fromHost } : {}),
+    ...(delivery.title ? { title: delivery.title } : {}),
+    ...(rawMsg ? { message: rawMsg.slice(0, MAX_IPC_BODY), messageLength: rawMsg.length } : {}),
+    ...(delivery.directAsUser === true ? { directAsUser: true } : {}),
+    ...(delivery.model ? { model: delivery.model } : {}),
+    ...(delivery.ticketLink?.ticketId ? { ticketId: delivery.ticketLink.ticketId } : {}),
+  } : { op: "probe" };
   return new Promise(resolve => {
     let socket, raw = "", sent = false, done = false;
     const finish = result => {
@@ -52,7 +67,7 @@ function request(receiver, delivery) {
       });
       socket.setEncoding("utf8");
       socket.on("data", part => {
-        if ((raw += part).length > 1024) return failed();
+        if ((raw += part).length > 4096) return failed();
         if (!raw.includes("\n")) return;
         try {
           const r = JSON.parse(raw);
@@ -83,15 +98,8 @@ export function beginWake({ targetSessionId, workspaceDir, idempotencyKey }) {
 export async function requestWake(home, delivery) {
   const receiver = receiverInfo(home);
   if (!receiver) return unavailable("receiver_not_loaded");
-  const attempt = delivery.wake.attempt;
-  if (!uuid.test(attempt)) return unavailable("invalid_attempt");
-  const file = join(cacheDir(home), attempt + ".pending");
-  try {
-    writeFileSync(file, JSON.stringify({ receiverId: receiver.id, attempt, deliveryId: delivery.deliveryId,
-      targetSessionId: delivery.targetSessionId, at: Date.now() }), { flag: "wx", mode: 0o600 });
-  } catch { return unavailable("cannot_reserve"); }
-  try { return await request(receiver, delivery); }
-  finally { try { unlinkSync(file); } catch {} }
+  if (!uuid.test(delivery?.targetSessionId || "")) return unavailable("uuid_required");
+  return await request(receiver, delivery);
 }
 
 export function explainWake(wake) {

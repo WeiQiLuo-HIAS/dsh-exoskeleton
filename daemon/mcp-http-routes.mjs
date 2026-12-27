@@ -90,7 +90,7 @@ export const MCP_HTTP_TOOLS = Object.freeze([
         topic: { type: "string" }, message: { type: "string" }, to: { type: "string" },
         targetWorkspaceDir: { type: "string" }, targetSessionId: { type: "string" }, conversationId: { type: "string" }, targetRole: { type: "string" },
         mode: { type: "string", enum: ["existing", "new", "auto"] }, model: { type: "string" }, provider: { type: "string" },
-        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 可选。queue 只留信。existing 仅经用户授权后尝试后台提示原会话，需 targetSessionId（UUID）、明确的 workspaceDir 和稳定的 idempotencyKey，可能消耗订阅额度。检查回执确认是否已读。" },
+        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 可选。existing 尝试立即提示/唤醒原会话（推荐用于跨软件协作与回信，避免信件停在信箱里无人察觉）；queue 仅静默留信。" },
         projectId: { type: "string" }, waitForReply: { type: "boolean" }, deliveryId: { type: "string" },
         forHost: { type: "string" }, forSessionId: { type: "string" }, status: { type: "string" },
         actor: { type: "string", description: "ack_delivery 必须由指定收件宿主填写原宿主标识，并提供收件 sessionId、workspaceDir 与签收依据。" },
@@ -785,37 +785,6 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         const d = r.data || {};
         if (r.status >= 400 || d.ok === false) return errTool(d.error || "提交跨会话签收证据失败", d);
         return okTool(d.message || JSON.stringify(d, null, 2), d);
-      }
-      if (op === "watchdog" || op === "watchdog_status" || op === "watchdog_track" || op === "watchdog_heartbeat" || op === "watchdog_scan" || op === "watchdog_untrack") {
-        const sub = op === "watchdog"
-          ? String(args.watchdogAction || args.action || "status").trim().toLowerCase()
-          : op.slice("watchdog_".length);
-        if (sub === "status") {
-          const qs = new URLSearchParams();
-          if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
-          if (args.includeCompleted === false) qs.set("includeCompleted", "false");
-          if (args.nowMs !== undefined && args.nowMs !== "") qs.set("nowMs", String(args.nowMs));
-          const r = await dispatchInternal("GET", `/api/exoskeleton/watchdog/status${qs.toString() ? `?${qs.toString()}` : ""}`);
-          const d = r.data || {};
-          if (r.status >= 400 || d.ok === false) return errTool(d.error || "查询看门狗状态失败", d);
-          return okTool(JSON.stringify(d, null, 2), d);
-        }
-        const routeBySub = {
-          track: "/api/exoskeleton/watchdog/track",
-          heartbeat: "/api/exoskeleton/watchdog/heartbeat",
-          scan: "/api/exoskeleton/watchdog/scan",
-          untrack: "/api/exoskeleton/watchdog/untrack",
-        };
-        const targetRoute = routeBySub[sub];
-        if (!targetRoute) return errTool(`未知的 watchdog 操作：${sub}`);
-        const payload = {
-          ...args,
-          ...(wsCtx.workspaceDir && !args.workspaceDir ? { workspaceDir: wsCtx.workspaceDir } : {}),
-        };
-        const r = await dispatchInternal("POST", targetRoute, payload);
-        const d = r.data || {};
-        if (r.status >= 400 || d.ok === false) return errTool(d.error || `看门狗 ${sub} 操作失败`, d);
-        return okTool(JSON.stringify(d, null, 2), d);
       }
       if (op === "handoff_pack") {
         const qs = new URLSearchParams();

@@ -4,6 +4,23 @@ const receipts = new Set(["direction","align","propose","respond","discuss","cla
   "overview","commit","annotate","draft","preview","dispatch","start","submit","review","rework","open_question","finding",
   "seat_plan","seat_send"]);
 const timeouts = new Set(["ETIMEDOUT","UND_ERR_CONNECT_TIMEOUT","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT"]);
+const recoverTip = "若未在维护，可在外骨骼源码根目录执行 node daemon/ensure-daemon.mjs 后台恢复。看到 ok=true 后用原会话只读回查，勿重发未确认的写入。";
+const recheckTip = "稍后在外骨骼源码根目录用 node shells/codex/client.mjs --doctor 只读复查一次。若仍异常，暂停写入并核对维护状态，勿强制重启。";
+
+export function healthFailure(reason, httpStatus) {
+  const status = Number.isInteger(httpStatus) ? "（HTTP " + httpStatus + "）" : "";
+  const [what,next] = {
+    missing_runtime: ["本机外骨骼离线或缺少运行记录", recoverTip],
+    invalid_runtime: ["本机 runtime.json 无法读取或无效", "请核对原环境的运行记录，不要覆盖或删除。"],
+    invalid_origin: ["需要本机回环中枢", "请核对运行地址，不向该目标发送项目内容。"],
+    not_ready: ["本机中枢有响应，但健康检查未通过" + status, recheckTip],
+    identity_mismatch: ["中枢身份与 runtime.json 不一致", recheckTip],
+  }[reason];
+  const message = what + "，本次业务请求尚未发出。" + next;
+  return Object.assign(Error(message), { structuredContent: {
+    ok:false, error:message, stage:"health", reason, writeOutcome:"not_sent", ...(status ? {httpStatus} : {}),
+  } });
+}
 export function transportTimedOut(error, signal) {
   // A timed-out response body can reject with AbortError. A caller cancelling
   // the request must not trigger a second health check.
@@ -23,7 +40,8 @@ export function transportError(error, {health=false, action, args, read=false, o
   const requestId = typeof args?.requestId === "string" && /^[\w.-]{1,100}$/.test(args.requestId) ? args.requestId : "";
   const lookup = stage === "write" && receipts.has(action) && requestId ?
     {action:"request_status",args:{operation:action,requestId}} : undefined;
-  const message = health ? "本机中枢健康检查" + note + "，本次业务请求尚未发出。请稍后再查服务状态。" :
+  const message = health ? "本机中枢健康检查" + note + "，本次业务请求尚未发出。" +
+    (reason === "refused" ? recoverTip : "请稍后再查服务状态。") :
     stage === "read" ? "本次只读查询" + note + "。请稍后重读，不据此判断上一笔写入结果。" :
     opening ? "开窗结果未确认，请用原 requestId 查询 exo_open_status，勿重复新建。" :
     "写入结果未知，" + note + "。请先查原工单、蓝图或回执，勿盲目重发。" +

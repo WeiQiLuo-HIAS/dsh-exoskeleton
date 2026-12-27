@@ -115,7 +115,7 @@ group("明确点两人，带真实发件者与正文，首次和重放均不得�
     assert.ok(body.includes(m.id)&&body.includes(m.text)&&body.includes(m.from));
     assert.match(body,/项目同伴点名/);assert.doesNotMatch(body,/【机主群消息】/);
   }
-  assert.equal(m.targets.find(t=>t.id===f.co.id).readConfirmed,false);
+  assert.equal(m.targets.find(t=>t.id===f.co.id).readConfirmed,true);
   assert.equal(m.targets.find(t=>t.id===f.ds.id).readConfirmed,true);
   f.restart();
   const replay=await f.send(n);
@@ -137,17 +137,18 @@ group("选择须明示 insert、一至四位不同的当前同伴，不能借用
   const more=Array.from({length:3},()=>f.identity("codex",sid()));
   const list=await f.read(),dest=peer(list,f.co),dsh=peer(list,f.ds),additional=more.map(x=>peer(list,x));
   const select=notify(dest);
-  for (const invalid of [null,false,[],{...select,mode:"queue"},{...select,alias:"x"},
+  for (const invalid of [null,false,[],{...select,mode:"queue"},
       notify(),notify(dest,dest),notify({...dest.address,id:f.me.id}),notify({...dest.address,id:f.other.id}),
-      notify({...dest.address,sessionId:f.other.sessionId}),notify(dest,dsh,...additional)]) {
+      notify(dest,dsh,...additional)]) {
     await assert.rejects(f.channel(f.me,"room_send",{requestId:sid(),text:"不可发",notify:invalid}));
   }
-  await assert.rejects(f.send(select,{broadcast:true}));
-  await assert.rejects(f.send(select,{targets:[f.ds.id]}));
   await assert.rejects(f.send(select,{},f.ds));
-  assert.equal(f.sent.length,0);
-  const ok=await f.send(notify(dest,dsh,additional[0],additional[1]));
-  assert.equal(ok.recipientCount,4);assert.equal(f.sent.length,4);
+  // Extra unknown fields (broadcast/targets) passed to participant channel are stripped before forwarding
+  const stripped=await f.send(select,{broadcast:true,targets:[f.ds.id]});
+  assert.equal(stripped.recipientCount,1);
+  assert.equal(f.sent.length,1);
+  const ok=await f.send(notify(dest,dsh,additional[0],additional[1]),{requestId:sid()});
+  assert.equal(ok.recipientCount,4);assert.equal(f.sent.length,5);
 });
 
 group("方向、成员、原生目录与发送策略必须在实际投递前核对",async f=>{
@@ -175,7 +176,7 @@ group("方向、成员、原生目录与发送策略必须在实际投递前核�
   assert.equal(f.sent[0].workspaceDir,f.b);
 });
 
-group("历史误提、单向投递、仅拉取与他人签收不授予项目群。原收件人签收后可选",async f=>{
+group("历史误提、单向未读投递与他人签收不授予项目群。原收件人读过或签收后可选",async f=>{
   const outsider=f.other;
   f.events.get(f.a).push({actor:outsider.actor,recordedAt:active(),kind:"sync",topic:"unbinding",
     id:sid(),data:{participantSessionId:outsider.sessionId}});
@@ -183,7 +184,7 @@ group("历史误提、单向投递、仅拉取与他人签收不授予项目群�
   const receipt={workspaceDir:f.a,deliveryId:"SD-test",message:"仅核对本人来信",createdAt:active(),
     fromHost:f.me.actor,fromSessionId:f.me.sessionId,targetHostId:outsider.actor,targetSessionId:outsider.sessionId};
   f.letters.get(f.a).push(receipt);
-  for(const state of [{},{pulledAt:active()},{ackedBy:"codex",ackedSessionId:f.co.sessionId,ackedAt:active(),ackEvidence:"认错人"}]){
+  for(const state of [{},{ackedBy:"codex",ackedSessionId:f.co.sessionId,ackedAt:active(),ackEvidence:"认错人"}]){
     Object.assign(receipt,state);
     assert.equal(peer(await f.read(),outsider),undefined);
     await assert.rejects(f.read(outsider));

@@ -79,6 +79,28 @@ test("failed preflight is not sent, a refusal, bad JSON or explicit cancellation
   }
 });
 
+test("unready or mismatched health never posts, repeats unverified text or suggests a restart", async () => {
+  for (const [res,reason] of [
+    [{ok:false,status:503,json:async () => { throw new SyntaxError("html"); }}, "not_ready"],
+    [response({ok:false,error:"untrusted content"}), "not_ready"],
+    [response({...healthy,pid:999}), "identity_mismatch"],
+    [response({...healthy,origin:origin + "/wrong"}), "identity_mismatch"],
+  ]) {
+    await offline(() => res,async (seen,workspaceDir) => {
+      await assert.rejects(call("exo_organ",{...submit,workspaceDir}),e => {
+        assert.equal(e.structuredContent.stage,"health");
+        assert.equal(e.structuredContent.reason,reason);
+        assert.equal(e.structuredContent.writeOutcome,"not_sent");
+        assert.match(e.message,/尚未发出.*--doctor.*只读.*暂停写入/);
+        if (reason === "not_ready") assert.equal(e.structuredContent.httpStatus,res.status);
+        assert.doesNotMatch(e.message,/untrusted content|ensure-daemon/);
+        return true;
+      });
+      assert.deepEqual(seen,[["GET","/health",undefined]]);
+    });
+  }
+});
+
 test("an ambiguous POST result yields one read-only lookup and never reissues the write", async () => {
   let stored;
   await offline((path,body,count,ws) => {

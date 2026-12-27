@@ -40,11 +40,11 @@ function simulate({ stdout = [], stderr = [], code = 0, signal = null, fail = ""
   };
 }
 
-test("模拟 Codex 进程只接收固定 queue、会话、投递和项目指纹，默认不可执行", async () => {
+test("模拟 Codex 进程经 shell:false 透传正文、工作区、投递和项目指纹，超长时截断至 4000 字并提示查原文", async () => {
   const fake = simulate();
   assert.equal((await fake.queue(body, "")).state, "unavailable");
-  for (const change of [{ fromHost: "other" }, { targetHostId: "other" }, { targetSessionId: "" },
-    { deliveryId: "wrong" }, { replyTo: "" }, { workspaceDir: "." }]) {
+  for (const change of [{ fromHost: "" }, { targetHostId: "other" }, { targetSessionId: "" },
+    { deliveryId: "wrong" }, { replyTo: "bad-id" }, { workspaceDir: "." }]) {
     assert.equal((await fake.queue({ ...body, ...change })).state, "rejected");
   }
   assert.equal(fake.calls.length, 0);
@@ -54,8 +54,16 @@ test("模拟 Codex 进程只接收固定 queue、会话、投递和项目指纹�
   assert.deepEqual(args, ["queue", "--thread", body.targetSessionId, "--message", args[4]]);
   assert.equal(opts.windowsHide, true);
   assert.equal(opts.shell, false);
-  for (const field of [body.deliveryId, body.replyTo, projectKey(body.workspaceDir)]) assert.ok(args[4].includes(field));
-  assert.ok(!args[4].includes(body.workspaceDir) && !args[4].includes(body.message));
+  for (const field of [body.deliveryId, body.replyTo, projectKey(body.workspaceDir), body.workspaceDir, body.message]) {
+    assert.ok(args[4].includes(field), "missing field in wake message: " + field);
+  }
+  // Long body truncates to <= 4000 chars and includes read_delivery/inbox hint
+  const longMsg = "长正文".repeat(2000);
+  const longFake = simulate();
+  assert.deepEqual(await longFake.queue({ ...body, message: longMsg }), { state: "queued", reason: "queue_exit_0" });
+  const longArg = longFake.calls[0][1][4];
+  assert.ok(longArg.includes("read_delivery") && longArg.includes("inbox"));
+  assert.ok(!longArg.includes(longMsg));
 });
 
 test("模拟 CLI 正常退出但原会话未恢复时只认排队警告，含跨块和长输出", async () => {
@@ -111,9 +119,8 @@ async function isolated(verify) {
     await mkdir(workspaceDir);
     const original = { fromHost: "codex", fromSessionId: sender, targetHostId: "antigravity", targetSessionId: sid,
       workspaceDir, idempotencyKey: "consent-1", allowReply: true, message: "合成核对邀请", wake: "queue" };
-    assert.equal((await c.relay.sendToSession(original)).ok, false);
-    process.env.CODEX_THREAD_ID = sender;
-    await permitReturn({ bindings: join(home, "cache", "codex-project-hints") }, workspaceDir, sid, original.idempotencyKey);
+    // No .request permit file required anymore; replyPermit is a compatibility no-op returning true
+    assert.equal(replyPermit(home, original), true);
     const result = await c.relay.sendToSession(original);
     assert.equal(result.ok, true);
     const deliveryId = result.deliveryId;
@@ -121,8 +128,6 @@ async function isolated(verify) {
     c.request = { actor: "antigravity", sessionId: sid, deliveryId, workspaceDir, wake: "existing",
       message: "只应出现在项目收件箱的回信", requestId: "result" };
     c.reply = (overrides = {}) => c.relay.replyDelivery({ ...c.request, ...overrides });
-    assert.equal((await c.reply()).ok, false);
-    assert.equal(c.relay.ackDelivery({ deliveryId, actor: "antigravity", sessionId: sid, workspaceDir, summary: "已核原件" }).ok, true);
     await verify(c);
   } finally {
     if (originalEnv === undefined) delete process.env.CODEX_THREAD_ID;
@@ -132,21 +137,31 @@ async function isolated(verify) {
   }
 }
 
-test("回信默认使用原生队列，显式 queue 重试不重复，也不升级为插入", () => isolated(async c => {
+test("回信默认走直插唤醒、旧 queue 传参自动升级为直插、无需先 ack、支持多次新 requestId 回信且同号同参幂等不重复", () => isolated(async c => {
   const first = await c.reply({ wake: undefined });
-  assert.equal(first.wake.mode, "queue");
+  assert.equal(first.wake.mode, "existing");
   assert.equal(first.wake.state, "queued");
   assert.equal(first.readConfirmed, false);
-  assert.deepEqual(c.modes, ["queue"]);
+  assert.deepEqual(c.modes, ["existing"]);
   c.restart();
-  const repeat = await c.reply({ wake: "queue" });
+  const repeat = await c.reply({ wake: "existing" });
   assert.equal(repeat.replay, true);
   assert.equal(repeat.deliveryId, first.deliveryId);
-  assert.equal((await c.reply({ wake: "existing" })).ok, false);
-  assert.deepEqual(c.modes, ["queue"]);
+  // Desktop AI replies unify on direct-insert (existing); legacy wake:"queue" normalizes to existing
+  const normalizedRepeat = await c.reply({ wake: "queue" });
+  assert.equal(normalizedRepeat.ok, true);
+  assert.equal(normalizedRepeat.replay, true);
+  assert.equal(normalizedRepeat.deliveryId, first.deliveryId);
+  // Same requestId with different content still conflicts, while a fresh requestId allows follow-up replies
+  assert.equal((await c.reply({ message: "篡改内容" })).ok, false);
+  const followUp = await c.reply({ requestId: "result-2", wake: "queue", message: "补充第二条回信" });
+  assert.equal(followUp.ok, true);
+  assert.equal(followUp.wake.mode, "existing");
+  assert.notEqual(followUp.deliveryId, first.deliveryId);
+  assert.deepEqual(c.modes, ["existing", "existing"]);
 }));
 
-test("同一原信并发回传、排队警告、异步完成再重启均只有一份", () => isolated(async c => {
+test("同一原信同号并发回传、排队警告、异步完成再重启均只有一份，换新 requestId 允许追加回信", () => isolated(async c => {
   const entered = Promise.withResolvers(), unblock = Promise.withResolvers();
   c.respond = () => { entered.resolve(); return unblock.promise; };
   const first = c.reply();
@@ -162,14 +177,12 @@ test("同一原信并发回传、排队警告、异步完成再重启均只有�
   assert.deepEqual(c.modes, ["existing"]);
   assert.equal(c.calls[0].replyTo, c.original.deliveryId);
   assert.equal(c.inbox.filter(n => n.fromHost === "antigravity").length, 1);
-  assert.equal(replyPermit(c.home, c.original), false);
   unblock.resolve({ state: "queued_warning", reason: "resume_unconfirmed" });
   const response = await first;
   assert.equal(response.wake.state, "queued_warning");
   assert.equal(response.deliveryId, repeat.deliveryId);
   c.restart();
   assert.equal((await c.reply()).deliveryId, response.deliveryId);
-  assert.equal((await c.reply({ requestId: "other" })).ok, false);
   assert.equal(c.calls.length, 1);
   const file = join(c.home, "tape", "session-deliveries.json");
   const records = JSON.parse(await readFile(file, "utf8"));

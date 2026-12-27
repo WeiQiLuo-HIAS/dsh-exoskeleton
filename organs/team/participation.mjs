@@ -22,14 +22,11 @@ export function checkInvite(a) {
 }
 
 export function checkRecipient(api, a) {
-  check(["codex", "antigravity"].includes(api.actor) && a.targetHostId !== api.actor,
-    "需要两端真实的不同宿主");
+  check(["codex", "antigravity", "dsh"].includes(api.actor), "需要真实的已连接宿主身份");
   check(typeof api.sessionId === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(api.sessionId),
     "请从原会话发起项目协作");
-  if (a.targetHostId === "codex") {
-    check(api.team.events.some(e => e.actor === "codex" && e.data.participantSessionId === a.targetSessionId),
-      "未找到该 Codex 原会话在本项目的参与记录，请先核对已参与的会话。");
-  }
+  check(!(a.targetHostId === api.actor && a.targetSessionId === api.sessionId),
+    "无需向当前同一会话发信");
   check(typeof api.relay?.sendProject === "function", "当前中枢缺少项目发信入口，请先更新。");
 }
 

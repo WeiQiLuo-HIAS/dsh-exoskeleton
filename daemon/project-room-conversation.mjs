@@ -8,6 +8,7 @@ import { sameProject } from "./mobile-session-target.mjs";
 const failure = (reason, error, status=409) => ({ok:false,status,reason,error});
 const names = { codex:"Codex", antigravity:"反重力", dsh:"DSH" };
 const allowed = new Set(["action","workspaceDir","participantId","messageId"]);
+const customGroupId = value => typeof value === "string" && /^group-[a-z0-9]{4,32}$/.test(value);
 const directory = value => typeof value === "string" && value.trim()===value && value.length<=400 &&
   isAbsolute(value) && !/[\u0000-\u001f]/.test(value) && !value.split(/[\\/]/).includes("..");
 const unavailable = () => failure("member_unavailable","暂时无法核对这位成员的原会话，请刷新成员列表。");
@@ -33,7 +34,7 @@ function projectSources(p,scopes) {
 
 export function roomConversation(input, {owner, members, hosts, messages, workspaceDir,scopes}) {
   if (!owner) return failure("owner_required","只有机主可以打开成员私聊。",403);
-  const validInputWs = input?.workspaceDir === "@all" || directory(input?.workspaceDir);
+  const validInputWs = input?.workspaceDir === "@all" || customGroupId(input?.workspaceDir) || directory(input?.workspaceDir);
   if (input?.action!=="conversation" || Object.keys(input).some(k=>!allowed.has(k)) ||
       !validInputWs || !sameWorkspace(workspaceDir, input.workspaceDir) || !/^p-[a-f0-9]{22}$/.test(input.participantId) ||
       typeof input.participantId!=="string" || (Object.hasOwn(input,"messageId") &&
@@ -74,7 +75,7 @@ export function roomConversation(input, {owner, members, hosts, messages, worksp
   if (!dir) return unavailable();
   return {ok:true,workspaceDir,participantId,...(messageId?{messageId}:{}),
     ...(source==="project"?{notice:"仅由该原会话的项目记录定位，当前在线和收件能力尚未确认。"}:{}),
-    source,otherWorkspace:workspaceDir!=="@all" && !sameProject(dir,workspaceDir),
+    source,otherWorkspace:workspaceDir!=="@all" && !customGroupId(workspaceDir) && !sameProject(dir,workspaceDir),
     conversation:{ hostId,sessionId:sid,workspaceDir:dir,
       title:(String(p.title||"").replace(/[\r\n\t]/g," ").trim() || names[hostId]+" · "+sid.slice(0,8)).slice(0,120) }};
 }

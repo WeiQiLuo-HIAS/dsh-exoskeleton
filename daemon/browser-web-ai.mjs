@@ -1422,6 +1422,7 @@ export function createBrowserWebAiHost(opts = {}) {
       playwrightPackage: pw?.packageName || "",
       cdp: {
         connected: cdp.reachable,
+        reachable: cdp.reachable,
         port: cdp.port,
         browser: cdp.browser,
         targetCount: targets.length,

@@ -218,7 +218,7 @@ export function renderCockpitStyles() {
   .pill-chip.tool { background: var(--exo-role-tool-soft); color: var(--exo-role-tool); border-radius: 5px; }
   .pill-chip.teal { background: var(--exo-brand-accent-soft); color: var(--exo-brand-accent-ink); }
 
-  /* Multi-AI Role Avatars & 4+1 Watchdog Halos */
+  /* Multi-AI Role Avatars & Presence Halos */
   .exo-avatar {
     position: relative;
     width: 28px;
@@ -900,12 +900,39 @@ export function renderCockpitStyles() {
     padding: 4px 8px 4px 28px;
     border-radius: 7px;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
     font-size: 12px;
     color: var(--exo-ink-secondary);
     text-align: left;
+  }
+  .session-sub-item.has-detail {
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+  .session-sub-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .session-sub-detail {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--exo-ink-tertiary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .session-sub-detail.is-working {
+    color: var(--exo-brand-accent-ink);
+  }
+  .session-sub-detail.is-waiting {
+    color: var(--exo-amber);
+    font-weight: 560;
   }
   .session-sub-item:hover {
     background: var(--exo-bg-surface-hover);
@@ -1691,7 +1718,7 @@ export function renderCockpitStyles() {
   .preview-stage-wrap.is-zoomed {
     position: fixed;
     inset: 0;
-    z-index: 90;
+    z-index: 70;
     background: var(--exo-bg-canvas);
   }
   .preview-thin-bar {
@@ -2384,7 +2411,7 @@ export function renderCockpitStyles() {
     background: var(--exo-bg-scrim);
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
-    z-index: 80;
+    z-index: 900;
     display: none;
     align-items: center;
     justify-content: center;
@@ -2758,7 +2785,7 @@ export function renderCockpitStyles() {
     opacity: 0;
     pointer-events: none;
     cursor: pointer;
-    z-index: 100;
+    z-index: 1000;
     max-width: calc(100vw - 32px);
     transition: opacity var(--exo-dur-fast) var(--exo-ease-out), transform var(--exo-dur-fast) var(--exo-ease-out);
   }
@@ -2772,7 +2799,7 @@ export function renderCockpitStyles() {
   .classic-shell {
     position: fixed;
     inset: 0;
-    z-index: 120;
+    z-index: 820;
     background: var(--dsw-alias-bg-layer-1);
     display: none;
     flex-direction: column;
@@ -2977,9 +3004,16 @@ export function renderCockpitStyles() {
     color: var(--exo-brand-accent-ink);
   }
 
-  /* Draggable Vertical Split Resizers */
+  /* Draggable Vertical Split Resizers (never blocked by iframes during drag) */
+  body.is-resizing,
+  body.is-resizing * {
+    user-select: none !important;
+  }
+  body.is-resizing iframe {
+    pointer-events: none !important;
+  }
   .pane-resizer {
-    width: 6px;
+    width: 8px;
     flex-shrink: 0;
     position: relative;
     cursor: col-resize;
@@ -2987,16 +3021,33 @@ export function renderCockpitStyles() {
     z-index: 42;
     transition: background-color var(--exo-dur-fast) var(--exo-ease-out);
   }
+  .pane-resizer::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 3px;
+    width: 2px;
+    height: 36px;
+    transform: translateY(-50%);
+    border-radius: 99px;
+    background: var(--exo-border-strong);
+    opacity: 0.45;
+    transition: opacity var(--exo-dur-fast) var(--exo-ease-out), height var(--exo-dur-fast) var(--exo-ease-out);
+  }
   .pane-resizer::after {
     content: "";
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 2px;
+    left: 3px;
     width: 2px;
     border-radius: 99px;
     background: transparent;
     transition: background-color var(--exo-dur-fast) var(--exo-ease-out);
+  }
+  .pane-resizer:hover::before,
+  .pane-resizer.is-dragging::before {
+    opacity: 0;
   }
   .pane-resizer:hover::after,
   .pane-resizer.is-dragging::after {
@@ -3010,7 +3061,7 @@ export function renderCockpitStyles() {
   .sidebar {
     width: var(--exo-sidebar-w, 232px);
     min-width: 52px;
-    max-width: 340px;
+    max-width: 520px;
   }
   .sidebar.collapsed {
     display: none;
@@ -3208,7 +3259,7 @@ export function renderCockpitStyles() {
   }
   .space-tabs-badge {
     flex: 0 0 auto;
-    max-width: 120px;
+    max-width: 168px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3219,10 +3270,9 @@ export function renderCockpitStyles() {
     display: flex;
     align-items: center;
     gap: 5px;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    overflow-x: visible;
   }
   .space-tabs-scroll::-webkit-scrollbar {
     display: none;
@@ -3239,10 +3289,10 @@ export function renderCockpitStyles() {
     display: none;
   }
   .space-context-pill {
-    display: inline-block;
-    height: 26px;
-    line-height: 24px;
-    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 10px;
     border-radius: var(--exo-radius-pill);
     background: var(--exo-bg-shell);
     border: 1px solid var(--exo-border-hairline);
@@ -3250,9 +3300,31 @@ export function renderCockpitStyles() {
     font-weight: 560;
     color: var(--exo-ink-primary);
     white-space: nowrap;
-    max-width: 120px;
+    max-width: 150px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .space-primary-label {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.space-primary-tab {
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  button.space-primary-tab:hover {
+    background: var(--exo-bg-surface-hover);
+    border-color: var(--exo-border-strong);
+    color: var(--exo-ink-primary);
+  }
+  button.space-primary-tab.is-active {
+    background: var(--exo-brand-accent-soft);
+    border-color: var(--exo-ok-border);
+    color: var(--exo-brand-accent-ink);
+    font-weight: 620;
   }
   .space-tab-btn {
     display: inline-flex;
@@ -3321,8 +3393,8 @@ export function renderCockpitStyles() {
   /* Right Collapsible Per-Space Side Workbench */
   .side-workbench {
     width: var(--exo-workbench-w, 308px);
-    min-width: 240px;
-    max-width: 520px;
+    min-width: 200px;
+    max-width: 760px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -3428,9 +3500,39 @@ export function renderCockpitStyles() {
     gap: 8px;
     font-size: 12.5px;
     color: var(--exo-ink-secondary);
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
   }
-  .wb-widget.is-folded .wb-widget-body {
+  .wb-widget.is-folded .wb-widget-body,
+  .wb-widget.is-folded .wb-widget-resizer {
     display: none;
+  }
+  .wb-widget-resizer {
+    height: 7px;
+    flex-shrink: 0;
+    cursor: row-resize;
+    position: relative;
+    background: transparent;
+  }
+  .wb-widget-resizer::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 2px;
+    width: 32px;
+    height: 3px;
+    transform: translateX(-50%);
+    border-radius: 99px;
+    background: var(--exo-border-strong);
+    opacity: 0.35;
+    transition: opacity var(--exo-dur-fast) var(--exo-ease-out), background-color var(--exo-dur-fast) var(--exo-ease-out), width var(--exo-dur-fast) var(--exo-ease-out);
+  }
+  .wb-widget-resizer:hover::after,
+  .wb-widget-resizer.is-dragging::after {
+    opacity: 1;
+    width: 52px;
+    background: var(--exo-brand-accent);
   }
   .wb-progress-track {
     width: 100%;
@@ -3814,7 +3916,7 @@ export function renderCockpitStyles() {
     position: fixed;
     inset: 0;
     background: var(--exo-bg-scrim);
-    z-index: 890;
+    z-index: 76;
   }
   .workbench-scrim.open {
     display: block;
@@ -3842,7 +3944,7 @@ export function renderCockpitStyles() {
       width: min(360px, 92vw);
       max-width: 100vw;
       min-width: 0;
-      z-index: 900;
+      z-index: 78;
       box-shadow: var(--exo-shadow-lg);
       border-left: 1px solid var(--exo-border-subtle);
     }

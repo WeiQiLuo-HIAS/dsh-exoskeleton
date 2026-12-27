@@ -6,10 +6,10 @@ import { sameWorkspace } from "../core/shared-text-ws.mjs";
 
 const actions = {
   projects: [],
-  history: ["workspaceDir", "cursor", "messageId"],
+  history: ["workspaceDir", "cursor", "messageId", "sentRequestId"],
   context: ["workspaceDir"],
-  send: ["workspaceDir", "text", "requestId", "replyTo"],
-  reply: ["workspaceDir", "text", "requestId", "replyTo"],
+  send: ["workspaceDir", "text", "requestId", "replyTo", "needsHuman", "milestone", "threadId", "refMessageId", "refVersionId", "placement"],
+  reply: ["workspaceDir", "text", "requestId", "replyTo", "needsHuman", "milestone", "threadId", "refMessageId", "refVersionId", "placement"],
   ack: ["workspaceDir", "messageId", "summary", "requestId"],
 };
 const help = {
@@ -40,7 +40,7 @@ async function run(action) {
   try { args = JSON.parse(raw.replace(/^\uFEFF/, "").trim() || "{}"); }
   catch { throw Error("标准输入需要有效的 UTF-8 JSON 对象。"); }
   only(args, actions[action]);
-  if (action !== "projects" && args.workspaceDir !== "@all") args.workspaceDir = await workspace(args.workspaceDir);
+  if (action !== "projects" && args.workspaceDir !== "@all" && !/^group-[a-z0-9]{4,32}$/.test(String(args.workspaceDir || ""))) args.workspaceDir = await workspace(args.workspaceDir);
   const required = name => check(typeof args[name] === "string" && args[name].trim() && !args[name].includes("\0"),
     "缺少有效的 " + name);
   if (action === "history" && Object.hasOwn(args,"messageId")) {

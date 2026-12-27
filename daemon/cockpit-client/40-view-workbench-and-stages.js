@@ -60,6 +60,32 @@ function getActiveSpaceObject() {
     };
   }
   if (state.activeSpaceId) {
+    var customGroups = Array.isArray(state.customRoomGroups) ? state.customRoomGroups : [];
+    for (var cg = 0; cg < customGroups.length; cg += 1) {
+      if (customGroups[cg] && customGroups[cg].workspaceDir === state.activeSpaceId) {
+        var cgTitle = sanitizePlainCopy(String(customGroups[cg].title || "自建群聊"));
+        return {
+          spaceId: customGroups[cg].workspaceDir,
+          displayName: cgTitle,
+          name: cgTitle,
+          templateId: "research_dev",
+          isAllSpace: false,
+          isCustomGroup: true,
+          isTopicSpace: false,
+          workspaceDir: customGroups[cg].workspaceDir,
+          recipe: {
+            templateId: "research_dev",
+            views: ["blueprint", "preview", "snapshots"],
+            widgets: ["decisions", "progress", "telemetry"],
+            pinned: [],
+            dismissed: [],
+            replacedDefaults: {},
+            budgetLimitYuan: null,
+            personaNotes: ""
+          }
+        };
+      }
+    }
     for (var i = 0; i < spaces.length; i += 1) {
       if (spaces[i] && spaces[i].spaceId === state.activeSpaceId) return spaces[i];
     }
@@ -132,6 +158,27 @@ function renderSidebarSpaces() {
     '</div>'
   );
 
+  // 1.5. Custom groups from /api/exoskeleton/project-room (action: "projects")
+  var customGroups = Array.isArray(state.customRoomGroups) ? state.customRoomGroups : [];
+  for (var cg = 0; cg < customGroups.length; cg += 1) {
+    var grp = customGroups[cg];
+    if (!grp || !grp.workspaceDir) continue;
+    var cgTitle = sanitizePlainCopy(String(grp.title || "自建群聊"));
+    var cgAct = activeSp && activeSp.spaceId === grp.workspaceDir;
+    var cgGlyph = (cgTitle && cgTitle.length > 0) ? cgTitle.slice(0, 1) : "群";
+    rows.push(
+      '<div class="space-item-row is-custom-group' + (cgAct ? ' is-active' : '') + '" data-custom-group-row="' + escapeHtml(grp.workspaceDir) + '">' +
+        '<button type="button" class="space-item-main" data-select-custom-group="' + escapeHtml(grp.workspaceDir) + '" title="' + escapeHtml(cgTitle + " · 自建群聊") + '">' +
+          '<span class="space-badge-glyph">' + escapeHtml(cgGlyph) + '</span>' +
+          '<span class="space-item-meta">' +
+            '<span class="space-item-name">' + escapeHtml(cgTitle) + '</span>' +
+            '<span class="space-tpl-tag">自建群</span>' +
+          '</span>' +
+        '</button>' +
+      '</div>'
+    );
+  }
+
   // 2. Real project spaces + user-created topic spaces
   for (var i = 0; i < spaces.length; i += 1) {
     var sp = spaces[i];
@@ -144,7 +191,7 @@ function renderSidebarSpaces() {
     var glyph = (disp && disp.length > 0) ? disp.slice(0, 1) : tpl.glyph;
     rows.push(
       '<div class="space-item-row' + (isAct ? ' is-active' : '') + '" data-space-row="' + escapeHtml(sp.spaceId) + '">' +
-        '<button type="button" class="space-item-main" data-select-space="' + escapeHtml(sp.spaceId) + '" title="' + escapeHtml(disp + (sp.workspaceDir ? (" · " + sp.workspaceDir) : " · 话题空间")) + '">' +
+        '<button type="button" class="space-item-main" data-select-space="' + escapeHtml(sp.spaceId) + '" title="' + escapeHtml(disp + (sp.isTopicSpace ? " · 话题空间" : " · 项目空间")) + '">' +
           '<span class="space-badge-glyph">' + escapeHtml(glyph) + '</span>' +
           '<span class="space-item-meta">' +
             '<span class="space-item-name">' + escapeHtml(disp) + '</span>' +
@@ -172,7 +219,7 @@ function mapSpaceViewTokenToStage(tok) {
   if (tok === "home") return "home";
   if (tok === "blueprint") return "blueprint";
   if (tok === "preview") return "preview";
-  if (tok === "extensions" || tok === "snapshots") return "vault";
+  if (tok === "extensions" || tok === "snapshots" || tok === "vault") return "vault";
   if (tok === "memory") return "memory";
   if (tok === "local_apps") return "local_apps";
   return "home";
@@ -271,7 +318,16 @@ function renderSpaceTabsBar() {
 
   var dispName = sp.isAllSpace
     ? "全员群聊"
-    : (sp.isTopicSpace ? sanitizePlainCopy(sp.displayName || sp.name) : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir));
+    : (sp.isTopicSpace || sp.isCustomGroup ? sanitizePlainCopy(sp.displayName || sp.name) : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir));
+  var isRoomSpace = Boolean(sp.isAllSpace || sp.isCustomGroup);
+  var primaryTargetView = isRoomSpace
+    ? "rooms"
+    : ((state.lastMainContext && state.lastMainContext.view === "rooms" && (!state.lastMainContext.spaceId || state.lastMainContext.spaceId === sp.spaceId)) ? "rooms" : "home");
+  var primaryActive = isRoomSpace ? (state.activeView === "rooms") : (state.activeView === primaryTargetView);
+  var primaryTitle = isRoomSpace
+    ? ("点击回到「" + dispName + "」群聊")
+    : ("点击回到「" + dispName + "」" + (primaryTargetView === "rooms" ? "群聊" : "总览"));
+  var primaryRoomWs = sp.isAllSpace ? "@all" : (sp.workspaceDir || "");
   var renderedCount = getRenderedWorkbenchWidgetsCount(sp);
   var isNarrow = isNarrowDrawerViewport();
   var wbExpandedWide = !isNarrow && !state.workbenchCollapsed;
@@ -284,7 +340,11 @@ function renderSpaceTabsBar() {
     : '';
 
   bar.innerHTML =
-    '<div class="space-tabs-badge"><span class="space-context-pill" title="' + escapeHtml(sp.workspaceDir || dispName) + '">' + escapeHtml(dispName) + '</span></div>' +
+    '<div class="space-tabs-badge">' +
+      '<button type="button" class="space-context-pill space-primary-tab' + (primaryActive ? ' is-active' : '') + '" data-space-primary-tab="' + escapeHtml(primaryTargetView) + '" data-space-primary-ws="' + escapeHtml(primaryRoomWs) + '" title="' + escapeHtml(primaryTitle) + '">' +
+        '<span class="space-primary-label">' + escapeHtml(dispName) + '</span>' +
+      '</button>' +
+    '</div>' +
     '<div class="space-tabs-scroll">' +
       tabsHtml.join("") +
       '<button type="button" class="space-tab-add" id="spaceTabsAddExtBtn" title="从全部功能中打开更多模块或扩展">添加</button>' +
@@ -344,7 +404,10 @@ function getRenderedWorkbenchWidgetsCount(spaceObj) {
 
 function renderWorkbenchWidgetShell(widgetId, title, badgeHtml, bodyHtml, isPinned) {
   var folded = Boolean(state.collapsedWidgetIds && state.collapsedWidgetIds[widgetId]);
-  return '<section class="wb-widget' + (isPinned ? ' is-pinned' : '') + (folded ? ' is-folded' : '') + '" data-wb-widget="' + escapeHtml(widgetId) + '">' +
+  var customH = (!folded && state.widgetHeights && typeof state.widgetHeights[widgetId] === "number" && state.widgetHeights[widgetId] >= 90)
+    ? Math.round(state.widgetHeights[widgetId]) : 0;
+  var styleAttr = customH ? (' style="height:' + customH + 'px;flex-shrink:0"') : '';
+  return '<section class="wb-widget' + (isPinned ? ' is-pinned' : '') + (folded ? ' is-folded' : '') + '" data-wb-widget="' + escapeHtml(widgetId) + '"' + styleAttr + '>' +
     '<div class="wb-widget-head">' +
       '<div class="wb-widget-title"><span>' + escapeHtml(title) + '</span>' + (badgeHtml || '') + '</div>' +
       '<div class="wb-widget-controls">' +
@@ -354,6 +417,7 @@ function renderWorkbenchWidgetShell(widgetId, title, badgeHtml, bodyHtml, isPinn
       '</div>' +
     '</div>' +
     '<div class="wb-widget-body">' + bodyHtml + '</div>' +
+    '<div class="wb-widget-resizer" data-wb-resize-widget="' + escapeHtml(widgetId) + '" role="separator" aria-orientation="horizontal" title="上下拖动调整卡片高度；双击恢复自适应"></div>' +
   '</section>';
 }
 
@@ -440,6 +504,18 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
         '</div>'
       );
     }
+    var roomAsks = Array.isArray(state.roomNeedsHuman) ? state.roomNeedsHuman : [];
+    for (var ra = 0; ra < roomAsks.length; ra += 1) {
+      var ask = roomAsks[ra];
+      if (!ask) continue;
+      itemsHtml.push(
+        '<div class="wb-decision-mini">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px"><span class="pill-chip amber">群里等你指示</span><span style="font-size:11px;color:var(--exo-ink-tertiary)">' + escapeHtml(ask.from || "群成员") + '</span></div>' +
+          '<div style="font-size:12px;color:var(--exo-ink-primary)">' + escapeHtml(sanitizePlainCopy(ask.summary || "有群内事项等你拍板")) + '</div>' +
+          '<button type="button" class="btn-mini" data-open-rooms="' + escapeHtml(ask.workspaceDir || "@all") + '">去群里回复</button>' +
+        '</div>'
+      );
+    }
     if (itemsHtml.length === 0) {
       if (!isPinned) return "";
       return renderWorkbenchWidgetShell(wid, "待确认", '<span class="pill-chip ok">0 项</span>',
@@ -479,7 +555,7 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
       '</div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
         '<button type="button" class="btn-mini" data-jump-view="blueprint">打开方案</button>' +
-        (lanes.length > 0 ? '<button type="button" class="btn-mini" data-jump-view="collab">查看协同</button>' : '') +
+        '<button type="button" class="btn-mini" data-jump-view="collab">工作流态势</button>' +
       '</div>';
     return renderWorkbenchWidgetShell(wid, "任务进度", '<span class="pill-chip ok">' + pct + '%</span>', body, isPinned);
   }
@@ -542,28 +618,35 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
   }
 
   if (wid === "persona_notes") {
-    var notesVal = typeof recipe.personaNotes === "string" ? recipe.personaNotes : "";
+    var spKey = (sp && sp.spaceId) || getActiveSpaceKey();
+    var hasDirtyNotes = Boolean(state.personaDraftBySpace && Object.prototype.hasOwnProperty.call(state.personaDraftBySpace, spKey));
+    var notesVal = hasDirtyNotes ? String(state.personaDraftBySpace[spKey] || "") : (typeof recipe.personaNotes === "string" ? recipe.personaNotes : "");
     var body =
       '<textarea class="exo-textarea" id="wbPersonaTextarea" rows="3" placeholder="写下这个项目的风格约定、常用提示或协作偏好…">' + escapeHtml(notesVal) + '</textarea>' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
-        '<span style="font-size:11px;color:var(--exo-ink-tertiary)">仅本项目生效</span>' +
+        '<span style="font-size:11px;color:var(--exo-ink-tertiary)">' + (hasDirtyNotes ? '有未保存修改' : '仅本项目生效') + '</span>' +
         '<button type="button" class="btn-mini" id="wbSavePersonaBtn">保存笔记</button>' +
       '</div>';
-    return renderWorkbenchWidgetShell(wid, "风格与约定", '<span class="pill-chip">可编辑</span>', body, isPinned);
+    return renderWorkbenchWidgetShell(wid, "风格与约定", '<span class="pill-chip">' + (hasDirtyNotes ? '待保存' : '可编辑') + '</span>', body, isPinned);
   }
 
   if (wid === "budget_guard") {
     var lim = (recipe.budgetLimitYuan !== null && recipe.budgetLimitYuan !== undefined) ? Number(recipe.budgetLimitYuan) : null;
-    var spent = Number((state.vitals && state.vitals.todayEstimatedCostYuan) || 0);
-    var pct = (lim && lim > 0) ? Math.min(100, Math.round((spent / lim) * 100)) : 0;
+    var rawSpent = state.vitals && state.vitals.todayEstimatedCostYuan;
+    var hasRealSpent = typeof rawSpent === "number" && isFinite(rawSpent);
+    var spent = hasRealSpent ? rawSpent : 0;
+    var pct = (hasRealSpent && lim && lim > 0) ? Math.min(100, Math.round((spent / lim) * 100)) : 0;
     var fillCls = pct >= 100 ? "is-over" : (pct >= 75 ? "is-warn" : "");
     var noExtra = Boolean(state.policies && state.policies.resourceBounds && state.policies.resourceBounds.noExtraCost);
+    var budgetSummaryText = hasRealSpent
+      ? (lim !== null ? ('已用 ¥' + spent.toFixed(2) + ' / 上限 ¥' + lim.toFixed(2)) : ('今日估算 ¥' + spent.toFixed(2)))
+      : (lim !== null ? ('上限 ¥' + lim.toFixed(2) + ' · 暂未接入实时计费') : '未设每日上限 · 按红线提醒');
     var body =
-      '<div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px">' +
         '<span>今日预算提醒</span>' +
-        '<span class="exo-num" style="font-weight:600;color:var(--exo-ink-primary)">' + (lim !== null ? ('已用 ¥' + spent.toFixed(2) + ' / 上限 ¥' + lim.toFixed(2)) : '未设每日上限') + '</span>' +
+        '<span class="exo-num" style="font-weight:600;color:var(--exo-ink-primary);text-align:right">' + escapeHtml(budgetSummaryText) + '</span>' +
       '</div>' +
-      '<div class="wb-progress-track"><div class="wb-progress-fill wb-budget-fill ' + fillCls + '" style="width:' + pct + '%"></div></div>' +
+      (hasRealSpent ? '<div class="wb-progress-track"><div class="wb-progress-fill wb-budget-fill ' + fillCls + '" style="width:' + pct + '%"></div></div>' : '') +
       '<div style="display:flex;align-items:center;gap:6px">' +
         '<input type="number" class="exo-input" id="wbBudgetInput" min="0" step="0.5" style="height:28px" value="' + (lim !== null ? escapeHtml(String(lim)) : '') + '" placeholder="每日上限（元）" />' +
         '<button type="button" class="btn-mini" id="wbSaveBudgetBtn">保存上限</button>' +
@@ -698,22 +781,24 @@ function renderExtensionStage() {
       '</div>' +
     '</div>';
 
+  var desiredFrameSrc = "";
   var stageBody = "";
   if (hostKind === "micro_html") {
-    var microSrc = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(ext.id) +
+    desiredFrameSrc = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(ext.id) +
       "&theme=" + encodeURIComponent(state.theme) +
       "&workspaceDir=" + encodeURIComponent(ws || "") +
       "&slot=stage_tab";
-    stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" src="' + escapeHtml(microSrc) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
+    stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
   } else if (hostKind === "local_web") {
-    var embedUrl = (viewMeta && viewMeta.embedUrl) ? viewMeta.embedUrl : buildExtensionViewUrl(ext);
-    stageBody = embedUrl
-      ? '<iframe id="extStageFrame" class="ext-stage-frame" src="' + escapeHtml(embedUrl) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>'
+    desiredFrameSrc = (viewMeta && viewMeta.embedUrl) ? viewMeta.embedUrl : buildExtensionViewUrl(ext);
+    stageBody = desiredFrameSrc
+      ? '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>'
       : '<div class="mcp-native-host-card"><div style="font-size:14px;font-weight:600">扩展缺少可加载的本机回环地址</div></div>';
   } else {
     var mcpEntry = (viewMeta && viewMeta.mcpApp && viewMeta.mcpApp.entryUrl) || (ext.mcpApp && ext.mcpApp.entryUrl) || ext.url || "";
     if (mcpEntry) {
-      stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" src="' + escapeHtml(mcpEntry) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
+      desiredFrameSrc = mcpEntry;
+      stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
     } else {
       var mcp = (viewMeta && viewMeta.mcpApp) || ext.mcpApp || {};
       stageBody =
@@ -737,6 +822,13 @@ function renderExtensionStage() {
           '</div>' +
         '</div>';
     }
+  }
+
+  var existingFrame = wrap.querySelector("#extStageFrame");
+  if (desiredFrameSrc && existingFrame && existingFrame.getAttribute("data-ext-id") === ext.id && existingFrame.getAttribute("data-loaded-src") === desiredFrameSrc) {
+    var existingBar = wrap.querySelector(".ext-stage-ctx-bar");
+    if (existingBar) existingBar.outerHTML = ctxBar;
+    return;
   }
 
   wrap.innerHTML = ctxBar + stageBody;
@@ -919,12 +1011,14 @@ function renderCompareStage() {
                 return '<span class="compare-metric-chip"><span>' + escapeHtml(m.label || m.name || "") + '</span><strong>' + escapeHtml(String(m.value || "")) + '</strong></span>';
               }).join("") + '</div>'
             : '';
+          var verdictMap = { pass: "通过", passed: "通过", ok: "通过", fail: "未通过", failed: "未通过", warn: "需关注", warning: "需关注", pending: "待复核", blocked: "已阻塞" };
+          var verdictText = op.verdict ? (verdictMap[String(op.verdict).toLowerCase()] || sanitizePlainCopy(String(op.verdict))) : "";
           return '<article class="compare-option-card' + (op.isB ? ' opt-b' : '') + '">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
               '<div style="display:inline-flex;align-items:center;gap:6px">' +
                 '<span class="pill-chip ' + (op.isB ? 'critic' : 'teal') + '">' + escapeHtml(op.label) + '</span>' +
                 '<strong style="font-size:13.5px">' + escapeHtml(op.model) + '</strong>' +
-                (op.verdict ? '<span class="pill-chip">' + escapeHtml(op.verdict) + '</span>' : '') +
+                (verdictText ? '<span class="pill-chip">' + escapeHtml(verdictText) + '</span>' : '') +
               '</div>' +
               drillBtn +
             '</div>' +
@@ -991,13 +1085,23 @@ function renderCompareStage() {
       '<button type="button" class="btn-secondary" data-decide-conflict="' + escapeHtml(cmpId) + '" data-choice="retry"' + busyAttr + '>重新复核</button>' +
       '<button type="button" class="btn-secondary" data-decide-conflict="' + escapeHtml(cmpId) + '" data-choice="dismiss"' + busyAttr + '>归档移除</button>';
 
+  var curNoteInput = $("compareResolveNoteInput");
+  if (curNoteInput && document.activeElement === curNoteInput) {
+    state.compareResolveNoteById[cmpId] = curNoteInput.value;
+    return;
+  }
+  if (curNoteInput && curNoteInput.value) {
+    state.compareResolveNoteById[cmpId] = curNoteInput.value;
+  }
+  var savedResolveNote = (state.compareResolveNoteById && state.compareResolveNoteById[cmpId]) || "";
+
   var resolveBarHtml =
     '<div class="compare-resolve-bar">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
         '<span style="font-size:13px;font-weight:600;color:var(--exo-ink-primary)">确认方案（结果将同步到所有参与的 AI）</span>' +
         '<span style="font-size:11.5px;color:var(--exo-ink-tertiary)">由你最终确认</span>' +
       '</div>' +
-      '<input type="text" class="exo-input" id="compareResolveNoteInput" placeholder="可选：补充确认理由、合并要求或修改意见…" autocomplete="off" />' +
+      '<input type="text" class="exo-input" id="compareResolveNoteInput" value="' + escapeHtml(savedResolveNote) + '" placeholder="可选：补充确认理由、合并要求或修改意见…" autocomplete="off" />' +
       '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' + resolveBtns + '</div>' +
     '</div>';
 

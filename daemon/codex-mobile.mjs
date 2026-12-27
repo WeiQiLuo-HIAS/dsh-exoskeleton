@@ -70,28 +70,47 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     let complete=await call(file,async rpc=>{
       const seen=new Set();
       let cursor;
-      // One authenticated app-server connection, no cross-account fallback.
-      // Exact reads never enumerate the account or follow directory cursors.
+      const fallbackRead = async () => {
+        if (!sessionId || rows.has(sessionId) || conflicts.has(sessionId)) return false;
+        try {
+          const res = await rpc("thread/read", { threadId: sessionId, includeTurns: false });
+          const t = res?.thread ?? (res && typeof res === "object" && typeof res.id === "string" ? res : null);
+          if (t && t.id === sessionId) consume({ data: [t] });
+          return rows.has(sessionId);
+        } catch {
+          return false;
+        }
+      };
+      // Include all non-archived local threads rather than restricting to currentAccountOnly.
+      // When targeting an explicit sessionId, fall back to thread/read if thread/list misses it.
       for (let page=0;page<64;page++) {
         let result;
         try {
           const exactFirst = Boolean(sessionId && page === 0);
-          result=await rpc("thread/list",{currentAccountOnly:true,archived:false,
+          result=await rpc("thread/list",{currentAccountOnly:false,archived:false,
             sortKey:"updated_at",sortDirection:"desc",limit:exactFirst?1:80,
             ...(exactFirst?{includedThreadIds:[sessionId]}:{}), ...(workspaceDir?{cwd:workspaceDir}:{}),
             ...(cursor?{cursor}:{})});
           consume(result);
         } catch (e) {
-          if (!page) throw e;
-          return false;
+          if (!page) {
+            if (await fallbackRead()) return true;
+            throw e;
+          }
+          return (await fallbackRead()) || false;
         }
         cursor=result.nextCursor;
         if (sessionId && rows.has(sessionId)) return true;
-        if (cursor==null) return true;
-        if (typeof cursor!=="string" || !cursor.trim() || cursor.length>8192 || seen.has(cursor)) return false;
+        if (cursor==null) {
+          if (sessionId && !rows.has(sessionId) && !conflicts.has(sessionId)) await fallbackRead();
+          return true;
+        }
+        if (typeof cursor!=="string" || !cursor.trim() || cursor.length>8192 || seen.has(cursor)) {
+          return (await fallbackRead()) || false;
+        }
         seen.add(cursor);
       }
-      return false;
+      return (await fallbackRead()) || false;
     });
     // Single-page transports must pass the same projection. Never expose raw
     // thread records (previews, source fields, etc.) to directory consumers.
@@ -107,11 +126,17 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     try { return file ? {ok:true,...await metadata(workspaceDir)} : unavailable(); }
     catch { return unavailable(); }
   }
-  const selected = async ({deviceId,sessionId,workspaceDir}) => {
+  const selected = async ({deviceId,sessionId,workspaceDir,allowCrossWorkspace=false}) => {
     if (!validDevice(deviceId) || !uuid.test(sessionId)) return;
     if (workspaceDir && !isAbsolute(workspaceDir)) return;
     const [t] = (await metadata(workspaceDir || "", sessionId)).sessions;
     if (t && (!workspaceDir || same(t.workspaceDir,workspaceDir))) return t;
+    // Desktop/room relay may address an explicit Codex thread UUID while passing the active
+    // project workspaceDir, whereas Codex desktop chats often live under Documents\Codex\...
+    if (workspaceDir && allowCrossWorkspace) {
+      const [direct] = (await metadata("", sessionId)).sessions;
+      if (direct && direct.id === sessionId) return direct;
+    }
   };
   async function historyCodexMobile(input) {
     try {

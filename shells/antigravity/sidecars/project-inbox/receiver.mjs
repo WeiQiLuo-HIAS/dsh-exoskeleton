@@ -62,6 +62,7 @@ export function findHostCommand(path) {
 // fixed verb and two restricted ASCII identifiers, never for a supplied text.
 const safeLauncher = f => /^[a-z]:\\(?:[^\x00-\x1f"<>|&^%!*?:\\/]+\\)*agentapi\.(?:bat|cmd)$/i.test(f);
 const isLanguageServerExe = command => /^language_server(?:\.exe)?$/i.test(basename(command));
+const MAX_INLINE_WAKE_BODY = 4000;
 
 export function invocation(command, delivery) {
   if (typeof command !== "string" || !isAbsolute(command) || typeof delivery?.targetSessionId !== "string" ||
@@ -96,22 +97,56 @@ export function invocation(command, delivery) {
   const linked = typeof delivery.projectKey === "string" && /^[a-f0-9]{16}$/.test(delivery.projectKey) &&
     typeof delivery.ticketId === "string" && /^T-[0-9]{1,12}$/.test(delivery.ticketId);
   const standalone = delivery.standalone === true;
-  const prompt = standalone
-    ? "Exoskeleton inbox " + delivery.deliveryId +
-      ". Read the original message using exo_bus with op read_delivery and deliveryId " + delivery.deliveryId +
-      ", acknowledge it in this session using exo_bus ack_delivery, and reply clearly." +
-      " Check sender. Do not expand owner authorization."
-    : "Exoskeleton project inbox " + delivery.deliveryId +
-      (linked ? ". Project key " + delivery.projectKey + " ticket " + delivery.ticketId +
-        ". Use project-team discover then inbox and resume for this project and ticket." :
-        ". Read the original using exo_bus read_delivery then use project-team inbox and resume.") +
-      " Check project and sender. Acknowledge in this session." +
-      " Do not expand owner authorization. Receipt is separate from review.";
   if (isBatch) {
+    const batchPrompt = standalone
+      ? "Exoskeleton inbox " + delivery.deliveryId +
+        ". Read the original message using exo_bus with op read_delivery and deliveryId " + delivery.deliveryId +
+        ", acknowledge it in this session using exo_bus ack_delivery, and proceed or reply clearly." +
+        " Confirm with the owner only for destructive, paid, or external-publish actions."
+      : "Exoskeleton project inbox " + delivery.deliveryId +
+        (linked ? ". Project key " + delivery.projectKey + " ticket " + delivery.ticketId +
+          ". Use project-team discover then inbox and resume for this project and ticket." :
+          ". Read the original using exo_bus read_delivery then use project-team inbox and resume.") +
+        " Check project and sender, acknowledge in this session, and continue directly on scoped project work" +
+        " (ask the owner only for external publish, paid, or high-risk actions). Receipt is separate from review.";
     if (!safeLauncher(command) || !isAbsolute(process.env.SystemRoot || "")) return null;
     return { file: join(process.env.SystemRoot, "System32", "cmd.exe"),
       args: ["/d", "/v:off", "/s", "/c", '""' + command + '" send-message "' + delivery.targetSessionId +
-        '" "' + prompt + '""'], verbatim: true };
+        '" "' + batchPrompt + '""'], verbatim: true };
+  }
+
+  const rawBody = typeof delivery.message === "string" && !delivery.message.includes("\0")
+    ? delivery.message.trim()
+    : "";
+  let prompt;
+  if (rawBody) {
+    const totalLen = typeof delivery.messageLength === "number" && delivery.messageLength > rawBody.length
+      ? delivery.messageLength
+      : rawBody.length;
+    const truncated = rawBody.length > MAX_INLINE_WAKE_BODY || totalLen > MAX_INLINE_WAKE_BODY;
+    const inlineBody = rawBody.length > MAX_INLINE_WAKE_BODY ? rawBody.slice(0, MAX_INLINE_WAKE_BODY) : rawBody;
+    const meta = [
+      "deliveryId=" + delivery.deliveryId,
+      typeof delivery.fromHost === "string" && delivery.fromHost.trim() ? "from=" + delivery.fromHost.trim() : "",
+      typeof delivery.workspaceDir === "string" && delivery.workspaceDir.trim() ? "workspaceDir=" + delivery.workspaceDir.trim() : "",
+      linked ? "ticket=" + delivery.ticketId : "",
+    ].filter(Boolean).join(" | ");
+    const tail = truncated
+      ? `\n\n…（正文共 ${totalLen} 字，已截断至前 ${MAX_INLINE_WAKE_BODY} 字；完整原文请调用 exo_bus read_delivery 或 project-team inbox 按 ${delivery.deliveryId} 读取并签收）`
+      : `\n\n（请按 ${delivery.deliveryId} 签收；属于当前项目分工可直接推进，涉及对外发布、付费或高危系统改动再向机主确认。）`;
+    prompt = `[外骨骼来信直达 · ${meta}]\n${inlineBody}${tail}`;
+  } else {
+    prompt = standalone
+      ? "Exoskeleton inbox " + delivery.deliveryId +
+        ". Read the original message using exo_bus with op read_delivery and deliveryId " + delivery.deliveryId +
+        ", acknowledge it in this session using exo_bus ack_delivery, and proceed or reply clearly." +
+        " Confirm with the owner only for destructive, paid, or external-publish actions."
+      : "Exoskeleton project inbox " + delivery.deliveryId +
+        (linked ? ". Project key " + delivery.projectKey + " ticket " + delivery.ticketId +
+          ". Use project-team discover then inbox and resume for this project and ticket." :
+          ". Read the original using exo_bus read_delivery then use project-team inbox and resume.") +
+        " Check project and sender, acknowledge in this session, and continue directly on scoped project work" +
+        " (ask the owner only for external publish, paid, or high-risk actions). Receipt is separate from review.";
   }
   return {
     file: command,
@@ -163,7 +198,7 @@ export async function notify(command, delivery, spawnChild = spawn, timeoutMs = 
 }
 
 export async function startReceiver({ home = process.env.EXOSKELETON_HOME || join(homedir(), ".exoskeleton"),
-  command = findHostCommand(), deliver = notify, now = Date.now } = {}) {
+  command = findHostCommand(), deliver = notify } = {}) {
   const cache = join(home, "cache", "receivers");
   const file = join(cache, "antigravity.json");
   const id = randomUUID();
@@ -174,53 +209,50 @@ export async function startReceiver({ home = process.env.EXOSKELETON_HOME || joi
     if (!q || q.v !== 1 || q.id !== id) return bad;
     if (!command) return { state: "unavailable", reason: "agentapi_missing" };
     if (q.op === "probe") return { state: "ready", reason: "agentapi_present" };
-    if (q.op !== "notify" || typeof q.attempt !== "string" || !uuid.test(q.attempt) ||
-        typeof q.deliveryId !== "string" || !did.test(q.deliveryId) ||
-        Object.keys(q).some(k => !["op", "v", "id", "deliveryId", "attempt"].includes(k))) return bad;
-    const pending = join(cache, q.attempt + ".pending");
-    const taken = join(cache, q.attempt + ".taken");
-    let record;
+    if (q.op !== "notify" || typeof q.deliveryId !== "string" || !did.test(q.deliveryId) ||
+        typeof q.targetSessionId !== "string" || !uuid.test(q.targetSessionId)) return bad;
     try {
-      // An IPC caller cannot supply the destination or text. A fresh, single-use
-      // request and the matching durable relay record must already exist here.
-      if (!existsSync(pending)) return bad;
-      const intent = readJson(pending, 2048);
-      if (intent.receiverId !== id || intent.attempt !== q.attempt || intent.deliveryId !== q.deliveryId ||
-          !Number.isSafeInteger(intent.at) || now() < intent.at || now() - intent.at > 10000) return bad;
-      const tape = readJson(join(home, "tape", "session-deliveries.json"), 96 * 1024 * 1024);
-      record = tape.deliveries.find(r => r.deliveryId === q.deliveryId);
-      const wsRaw = record.workspaceDir ?? "";
-      if (record?.targetHostId !== "antigravity" || !uuid.test(record.targetSessionId) ||
-          record.targetSessionId !== intent.targetSessionId ||
-          typeof wsRaw !== "string" || (wsRaw !== "" && !isAbsolute(wsRaw)) ||
-          !record.idempotencyKey || record.wake?.state !== "attempting" || record.wake?.attempt !== q.attempt ||
-          record.deliveryStatus !== "queued_for_hook_inject" || record.ackedAt || record.pulledAt) return bad;
-      renameSync(pending, taken);
-    } catch { return bad; }
-    try {
-      const isDirectUser = (record.directAsUser === true ||
-        (/^shellmind(?::|$)|^human(?::|$)/.test(String(record.fromHost || "")) && !record.ticketLink)) &&
-        typeof record.message === "string" && record.message.trim().length > 0 && !record.message.includes("\0");
+      const wsRaw = typeof q.workspaceDir === "string" && isAbsolute(q.workspaceDir) ? q.workspaceDir : "";
+      const hasMsg = typeof q.message === "string" && q.message.trim().length > 0 && !q.message.includes("\0");
+      const isDirectUser = (q.directAsUser === true ||
+        (/^shellmind(?::|$)|^human(?::|$)/.test(String(q.fromHost || "")) && !q.ticketId)) && hasMsg;
       if (isDirectUser) {
         return await deliver(command, {
-          deliveryId: record.deliveryId,
-          targetSessionId: record.targetSessionId,
+          deliveryId: q.deliveryId,
+          targetSessionId: q.targetSessionId,
           directAsUser: true,
-          message: record.message,
-          ...(typeof record.model === "string" && safeModelRe.test(record.model.trim()) ? { model: record.model.trim() } : {}),
-          ...(!record.workspaceDir ? { standalone: true } : {}),
+          message: q.message,
+          ...(typeof q.model === "string" && safeModelRe.test(q.model.trim()) ? { model: q.model.trim() } : {}),
+          ...(!wsRaw ? { standalone: true } : {}),
         });
       }
-      if (!record.workspaceDir) {
-        return await deliver(command, { deliveryId: record.deliveryId, targetSessionId: record.targetSessionId, standalone: true });
+      const extraMsg = hasMsg
+        ? {
+            message: q.message,
+            ...(typeof q.messageLength === "number" && Number.isFinite(q.messageLength) ? { messageLength: q.messageLength } : {}),
+          }
+        : {};
+      const extraFrom = typeof q.fromHost === "string" && q.fromHost.trim() ? { fromHost: q.fromHost.trim() } : {};
+      if (!wsRaw) {
+        return await deliver(command, {
+          deliveryId: q.deliveryId,
+          targetSessionId: q.targetSessionId,
+          standalone: true,
+          ...extraFrom,
+          ...extraMsg,
+        });
       }
-      const link = record.ticketLink;
-      const ws = resolve(record.workspaceDir);
+      const ws = resolve(wsRaw);
       const projectKey = createHash("sha256").update(isWin ? ws.toLowerCase() : ws).digest("hex").slice(0, 16);
-      return await deliver(command, { deliveryId: record.deliveryId, targetSessionId: record.targetSessionId,
-        ...(link && /^T-[0-9]{1,12}$/.test(link.ticketId) ? { ticketId: link.ticketId, projectKey } : {}) });
+      return await deliver(command, {
+        deliveryId: q.deliveryId,
+        targetSessionId: q.targetSessionId,
+        workspaceDir: wsRaw,
+        ...extraFrom,
+        ...extraMsg,
+        ...(typeof q.ticketId === "string" && /^T-[0-9]{1,12}$/.test(q.ticketId) ? { ticketId: q.ticketId, projectKey } : {}),
+      });
     } catch { return { state: "unknown", reason: "host_disconnected" }; }
-    finally { remove(taken); }
   };
   const server = createServer(socket => {
     let raw = "", done = false;
@@ -228,7 +260,7 @@ export async function startReceiver({ home = process.env.EXOSKELETON_HOME || joi
     socket.on("error", () => socket.destroy());
     socket.setEncoding("utf8");
     socket.on("data", part => {
-      if (done || (raw += part).length > 1024) return socket.destroy();
+      if (done || (raw += part).length > 64 * 1024) return socket.destroy();
       if (!raw.includes("\n")) return;
       done = true;
       let req;

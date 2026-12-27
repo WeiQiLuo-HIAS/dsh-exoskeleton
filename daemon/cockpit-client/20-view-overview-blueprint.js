@@ -5,25 +5,12 @@ function getCurrentHomeGate() {
   var qs = (currentWorkspaceReady() && Array.isArray(state.wbState.questions))
     ? state.wbState.questions.filter(function (q) { return q && (!q.workspaceDir || sameWorkspace(q.workspaceDir, target)); })
     : [];
-  var wdRescues = getMergedCollabLanes()
-    .filter(function (l) { return l.watchdogState === "needs_human_rescue" && l.watchId; })
-    .map(function (l) {
-      return {
-        watchId: l.watchId,
-        label: l.name,
-        state: "needs_human_rescue",
-        idleSeconds: l.idleSeconds,
-        autoNudgeCount: l.autoNudgeCount,
-        rescueReason: l.rescueReason
-      };
-    });
   return computeHomeDecisionGate({
     questions: qs,
     snoozedIds: state.snoozedIds,
     proposals: state.pendingProposals,
     handoffs: state.handoffInbox,
     reviewCompares: state.reviewCompares,
-    watchdogRescues: wdRescues,
     policies: state.policies
   });
 }
@@ -70,7 +57,7 @@ function renderHomeStage() {
     quietEl.innerHTML = "";
   }
 
-  // 2. Top Decision / Handoff / Conflict / Watchdog Rescue Cards (Restrained CTA: max 1 primary)
+  // 2. Top Decision / Handoff / Conflict Cards (Restrained CTA: max 1 primary)
   if (decEl) {
     if (!hasAnyBlocker && !folded) {
       decEl.classList.add("hidden");
@@ -83,32 +70,7 @@ function renderHomeStage() {
         return "";
       };
 
-      // 2a. Watchdog self-healing failed -> needs human rescue
-      for (var r = 0; r < gate.watchdogRescues.length; r += 1) {
-        var wd = gate.watchdogRescues[r];
-        cards.push(
-          '<article class="decision-card tone-rescue">' +
-            '<div class="decision-line-1">' +
-              '<div class="decision-title-group">' +
-                '<span class="decision-project">' + escapeHtml(curProjectName) + '</span>' +
-                '<span class="pill-chip alert">待接手</span>' +
-                '<span class="decision-title">' + escapeHtml(sanitizePlainCopy(wd.label || wd.watchId)) + '</span>' +
-              '</div>' +
-              '<span class="pill-chip exo-num">静置 ' + escapeHtml(formatRelativeSec(wd.idleSeconds)) + '</span>' +
-            '</div>' +
-            '<div class="decision-facts">' +
-              '<div>' + escapeHtml(sanitizePlainCopy(wd.rescueReason || ("已自动提醒 " + (wd.autoNudgeCount || 2) + " 次仍未恢复响应。"))) + '</div>' +
-            '</div>' +
-            '<div class="decision-actions">' +
-              '<button type="button" class="btn-mini' + nextPrimaryCls() + '" data-watchdog-ack="' + escapeHtml(wd.watchId) + '">我来接手</button>' +
-              '<button type="button" class="btn-mini" data-watchdog-untrack="' + escapeHtml(wd.watchId) + '">停止提醒</button>' +
-              '<button type="button" class="btn-mini" data-jump-view="collab">查看协同</button>' +
-            '</div>' +
-          '</article>'
-        );
-      }
-
-      // 2b. Review Compare Decision Cards
+      // 2a. Review Compare Decision Cards
       for (var c = 0; c < gate.conflictCompares.length; c += 1) {
         var cmp = gate.conflictCompares[c];
         var cid = String(cmp.compareId || ("cmp-" + c));
@@ -351,7 +313,7 @@ function renderHomeStage() {
       return '<article class="ws-card ' + statusCls + (isCur ? ' is-current' : '') + '">' +
         '<div class="ws-card-bar"></div>' +
         '<div class="ws-card-head">' +
-          '<div class="ws-card-name" title="' + escapeHtml(dir) + '">' + escapeHtml(displayName) + '</div>' +
+          '<div class="ws-card-name" title="' + escapeHtml(displayName) + '">' + escapeHtml(displayName) + '</div>' +
           stateLabel +
         '</div>' +
         '<div class="ws-card-summary">' + escapeHtml(summary.join(" · ")) + '</div>' +
@@ -359,7 +321,9 @@ function renderHomeStage() {
           (isCur
             ? '<button type="button" class="btn-mini" data-jump-view="blueprint">查看方案</button>'
             : '<button type="button" class="btn-mini" data-switch-workspace="' + escapeHtml(dir) + '">打开</button>') +
-          '<button type="button" class="btn-mini" data-jump-view="preview">预览</button>' +
+          (isCur
+            ? '<button type="button" class="btn-mini" data-jump-view="preview">预览</button>'
+            : '<button type="button" class="btn-mini" data-switch-workspace-view="preview" data-workspace-dir="' + escapeHtml(dir) + '">预览</button>') +
           '<button type="button" class="btn-mini" data-open-rooms="' + escapeHtml(dir) + '">群聊</button>' +
         '</div>' +
       '</article>';
@@ -498,7 +462,7 @@ function renderDesktopDiscoveryPortal(el) {
           '<button type="button" class="starter-card" data-starter-action="pref"><div class="starter-card-title">每次换 AI 都要重新交代我的习惯，先帮我记一条</div><div class="starter-card-desc">把常用偏好保存在这台电脑，后续接入的 AI 自动沿用。</div></button>' +
           '<button type="button" class="starter-card" data-starter-action="kits"><div class="starter-card-title">帮我给一段论文或报告去 AI 味儿</div><div class="starter-card-desc">离线论文去 AI 味教具，免联网打开 5 篇教程并当场检测。</div></button>' +
           '<button type="button" class="starter-card" data-starter-action="blueprint"><div class="starter-card-title">我有件要反复微调的活（比如调音场、改长稿）</div><div class="starter-card-desc">查看项目方案、待定草稿和任务进度，给具体章节留批注。</div></button>' +
-          '<button type="button" class="starter-card" id="starterMobileCard" data-starter-action="mobile" data-requires-mobile="1"' + (isMobileOnline() ? '' : ' disabled aria-disabled="true"') + ' title="手机通过局域网、USB 或公网中转连上后自动亮起"><div class="starter-card-title">我想拿手机随时看着电脑干活</div><div class="starter-card-desc">支持局域网直连或公网加密中转，双端同步确认。</div><div class="starter-card-status">' + (isMobileOnline() ? '手机已连接' : '手机通过局域网、USB 或公网中转连上后自动亮起') + '</div></button>' +
+          '<button type="button" class="starter-card" id="starterMobileCard" data-starter-action="mobile" data-requires-mobile="1" title="点击打开手机配对与连接向导"><div class="starter-card-title">我想拿手机随时看着电脑干活</div><div class="starter-card-desc">支持局域网直连或公网加密中转，双端同步确认。</div><div class="starter-card-status">' + (isMobileOnline() ? '手机已连接' : '点击扫码或配置连接向导') + '</div></button>' +
         '</div>' +
       '</div>' +
 
@@ -829,7 +793,7 @@ function renderTicketBoard() {
   }).join("");
 }
 
-/* ===== View 4: Multi-AI Collaboration Stage (4+1 Watchdog States + Artifacts + Causal Rail) ===== */
+/* ===== View 4: Multi-AI Collaboration Stage (Lanes + Artifacts + Causal Rail) ===== */
 function renderCollabStage() {
   var box = $("collabContent");
   if (!box) return;
@@ -838,25 +802,22 @@ function renderCollabStage() {
   var artifacts = Array.isArray(tg.artifacts) ? tg.artifacts : [];
   var handoffs = Array.isArray(state.handoffInbox) ? state.handoffInbox : [];
 
-  var rescueCnt = lanes.filter(function (l) { return l.watchdogState === "needs_human_rescue"; }).length;
-  var nudgedCnt = lanes.filter(function (l) { return l.watchdogState === "stalled_auto_nudged"; }).length;
-  var doneLanes = lanes.filter(function (l) { return l.watchdogState === "done"; });
-  var liveLanes = lanes.filter(function (l) { return l.watchdogState !== "done"; });
+  var stalledCnt = lanes.filter(function (l) { return l.laneState === "stalled"; }).length;
+  var doneLanes = lanes.filter(function (l) { return l.laneState === "done"; });
+  var liveLanes = lanes.filter(function (l) { return l.laneState !== "done"; });
 
   var l0Summary = [];
   if (lanes.length > 0) l0Summary.push("已完成 " + doneLanes.length + "/" + lanes.length);
-  if (rescueCnt > 0) l0Summary.push(rescueCnt + " 路自愈失败待接手");
-  if (nudgedCnt > 0) l0Summary.push(nudgedCnt + " 路看门狗已戳醒观察中");
+  if (stalledCnt > 0) l0Summary.push(stalledCnt + " 路静置中");
   if (l0Summary.length === 0) l0Summary.push("当前无并发协同成员运行");
 
   var l0Html =
     '<div class="section-head">' +
       '<div class="section-title">' +
-        '<button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="回到全部项目">&#8592; 返回</button>' +
+        '<button type="button" class="btn-mini back-home-btn" data-jump-view="home" title="返回上一视图">&#8592; 返回</button>' +
         '<span>任务进度</span>' +
       '</div>' +
       '<div style="display:inline-flex;gap:6px;flex-wrap:wrap">' +
-        '<button type="button" class="btn-mini" id="runWatchdogScanBtn">重新检测</button>' +
         '<button type="button" class="btn-mini wide-popout-hint" data-open-wide="collab">&#8599; 宽屏打开</button>' +
       '</div>' +
     '</div>' +
@@ -880,27 +841,24 @@ function renderCollabStage() {
     : '';
 
   var stateMetaMap = {
-    needs_human_rescue: { label: "自愈失败 · 待接手", pill: "alert", cardCls: "is-rescue" },
-    stalled_auto_nudged: { label: "静默失速 · 看门狗已戳醒", pill: "amber", cardCls: "is-nudged" },
-    active: { label: "真在干活", pill: "ok", cardCls: "" },
-    waiting_upstream: { label: "正常等前置", pill: "", cardCls: "" }
+    stalled: { label: "静置较久", pill: "amber", cardCls: "is-nudged", dotState: "nudged" },
+    active: { label: "真在干活", pill: "ok", cardCls: "", dotState: "active" },
+    waiting: { label: "正常等前置", pill: "", cardCls: "", dotState: "waiting" }
   };
 
   var cardsHtml = liveLanes.length > 0
     ? '<div class="lane-grid">' + liveLanes.map(function (l) {
-        var meta = stateMetaMap[l.watchdogState] || stateMetaMap.active;
+        var meta = stateMetaMap[l.laneState] || stateMetaMap.active;
         var role = resolveRoleTheme(l.hostId || l.name, l.kind);
-        var waitLine = l.watchdogState === "waiting_upstream"
-          ? '豁免失速计时 · 上游交卷后自动激活'
-          : (l.watchdogState === "stalled_auto_nudged"
-            ? ('静置 ' + formatRelativeSec(l.idleSeconds) + ' · 自动戳醒 ' + l.autoNudgeCount + '/' + l.maxAutoNudges)
-            : (l.watchdogState === "active"
-              ? ('上次真实动作：' + formatRelativeSec(l.idleSeconds))
-              : (l.rescueReason || ('静置 ' + formatRelativeSec(l.idleSeconds) + '，自动叫醒未恢复'))));
+        var waitLine = l.laneState === "waiting"
+          ? '等待前置步骤完成'
+          : (l.laneState === "stalled"
+            ? ('已静置 ' + formatRelativeSec(l.idleSeconds))
+            : ('上次真实动作：' + formatRelativeSec(l.idleSeconds)));
         return '<article class="lane-card ' + meta.cardCls + '">' +
           '<div class="lane-card-head">' +
             '<div class="lane-actor">' +
-              '<span class="exo-avatar ' + role.cls + (role.isOrgan ? ' is-organ' : '') + '" data-state="' + escapeHtml(l.watchdogState) + '">' + role.abbr + '<span class="exo-presence-dot"></span></span>' +
+              '<span class="exo-avatar ' + role.cls + (role.isOrgan ? ' is-organ' : '') + '" data-state="' + escapeHtml(meta.dotState) + '">' + role.abbr + '<span class="exo-presence-dot"></span></span>' +
               '<div style="min-width:0">' +
                 '<div class="lane-name">' + escapeHtml(l.name) + '</div>' +
                 '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(l.hostId ? friendlyHostName(l.hostId, l.hostId) : "本机协同") + '</div>' +
@@ -910,12 +868,6 @@ function renderCollabStage() {
           '</div>' +
           '<div class="lane-step">' + escapeHtml(l.step) + '</div>' +
           '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)" class="exo-num">' + escapeHtml(waitLine) + (l.reworkRound > 0 ? (' · 第 ' + l.reworkRound + ' 轮返工') : '') + '</div>' +
-          (l.watchdogState === "needs_human_rescue" && l.watchId
-            ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                '<button type="button" class="btn-mini primary" data-watchdog-ack="' + escapeHtml(l.watchId) + '">我来接手</button>' +
-                '<button type="button" class="btn-mini" data-watchdog-untrack="' + escapeHtml(l.watchId) + '">停止盯防</button>' +
-              '</div>'
-            : '') +
         '</article>';
       }).join("") + '</div>'
     : '<div class="panel-card" style="font-size:13px;color:var(--exo-ink-secondary)">当前所有协同成员均已安静空闲或交卷。</div>';
@@ -949,5 +901,25 @@ function renderCollabStage() {
       : '<div style="font-size:12.5px;color:var(--exo-ink-tertiary)">暂无跨会话交接流转记录。</div>') +
   '</div>';
 
-  box.innerHTML = l0Html + artHtml + cardsHtml + doneFoldHtml + railHtml;
+  var tkSnap = (state.wbState && state.wbState.tickets) || null;
+  var tkCols = (tkSnap && tkSnap.columns && typeof tkSnap.columns === "object") ? tkSnap.columns : {};
+  var tkBacklog = Array.isArray(tkCols.backlog) ? tkCols.backlog.length : 0;
+  var tkInProg = Array.isArray(tkCols.inProgress) ? tkCols.inProgress.length : (Array.isArray(tkCols.in_progress) ? tkCols.in_progress.length : 0);
+  var tkInRev = Array.isArray(tkCols.inReview) ? tkCols.inReview.length : (Array.isArray(tkCols.in_review) ? tkCols.in_review.length : 0);
+  var tkDone = Array.isArray(tkCols.done) ? tkCols.done.length : 0;
+  var tkBlocked = Array.isArray(tkCols.blocked) ? tkCols.blocked.length : 0;
+  var loopRailHtml =
+    '<div class="panel-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">' +
+        '<span class="pill-chip">1. 主脑派活 · 待办 ' + tkBacklog + '</span>' +
+        '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
+        '<span class="pill-chip ' + (tkInProg > 0 ? 'ok' : '') + '">2. 工人干活 · 进行中 ' + tkInProg + '</span>' +
+        '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
+        '<span class="pill-chip ' + (tkInRev > 0 ? 'amber' : 'ok') + '">3. 独立验收 · 待验 ' + tkInRev + ' / 通过 ' + tkDone + '</span>' +
+        (tkBlocked > 0 ? ('<span class="pill-chip alert">卡点 ' + tkBlocked + '</span>') : '') +
+      '</div>' +
+      (tg.lastActionSummary ? ('<span style="font-size:12px;color:var(--exo-ink-secondary)">最新：' + escapeHtml(sanitizePlainCopy(tg.lastActionSummary)) + '</span>') : '') +
+    '</div>';
+
+  box.innerHTML = l0Html + loopRailHtml + artHtml + cardsHtml + doneFoldHtml + railHtml;
 }

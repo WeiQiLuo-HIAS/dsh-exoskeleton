@@ -12,7 +12,7 @@ const fields = {
 };
 const names = { report_devices: "devices", report_status: "status", report_cancel: "cancel", report: "queue" };
 const TRUSTED_DEVICE_ACTORS = new Set(["antigravity", "codex", "dsh", "mcp-http"]);
-const TRUSTED_SESSIONLESS_ROOM_ACTORS = new Set(["antigravity", "mcp-http"]);
+const TRUSTED_SESSIONLESS_ROOM_ACTORS = new Set(["antigravity", "codex", "mcp-http"]);
 const ROOM_READ_ACTIONS = new Set(["room_history", "room_context"]);
 export async function participantChannel(api, action, params, { room, report }) {
   const { actor, sessionId, ws } = api;
@@ -28,10 +28,12 @@ export async function participantChannel(api, action, params, { room, report }) 
       "请在已接入项目的原会话使用群聊和手机汇报。");
   }
   only(params, fields[action]);
+  const allowedKeys = new Set(fields[action] || []);
+  const cleanParams = Object.fromEntries(Object.entries(params).filter(([k]) => allowedKeys.has(k)));
   if (channelWrites.includes(action)) api.assertCurrent();
   if (action.startsWith("room_")) {
     check(typeof room === "function", "当前中枢未接入群聊。");
-    const { global = false, notify, ...args } = params;
+    const { global = false, notify, ...args } = cleanParams;
     check(typeof global === "boolean", "global=true 进入总群，否则只看当前项目。");
     const addressCap = cleanSessionId ? forParticipant(api, action, global, notify) : {};
     const result = await room({
@@ -43,7 +45,7 @@ export async function participantChannel(api, action, params, { room, report }) 
       action: action.slice(5),
     }, isSessionlessRoomRead ? { trustedReadOnlyObserver: true } : undefined);
     check(result.ok, result.error || "未确认群聊结果。");
-    if (action==="room_history" && !global && !params.messageId) {
+    if (action==="room_history" && !global && !cleanParams.messageId) {
       const choices=result.participants?.filter(p=>p.address).length??0;
       return {room:{...result,contact:{choices,guide:choices?
         "room_send 默认发布共享讨论。直接提醒时请明确选择一至四位同伴，将所选 participants[].address 原样放入 notify.recipients，另传 notify.mode=insert。回复默认不唤醒。":
@@ -57,6 +59,8 @@ export async function participantChannel(api, action, params, { room, report }) 
     return { room: result };
   }
   check(typeof report === "function", "当前中枢未接入手机汇报。");
+  // Keep raw params for mobile release/report so security-sensitive extra keys (e.g. spoofed update/url/sessionId)
+  // are strictly rejected by the report handler instead of silently stripped.
   const result = await report({ ...params, action: names[action] }, { hostId: actor, sessionId: cleanSessionId, workspaceDir: ws });
   check(result.ok, result.error || "未核实汇报状态。");
   return { report: result };

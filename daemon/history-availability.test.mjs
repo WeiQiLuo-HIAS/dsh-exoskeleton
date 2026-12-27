@@ -28,20 +28,15 @@ async function fixture(t) {
   return {exoHome,root,ws,other,sid,dirs,target,binding,logDir,path,build,source,read};
 }
 
-test("AG status separates no signal, an attributable heartbeat, invalid reference, missing record, empty, incomplete and native",async t=>{
+test("AG status supports direct transcript read without permanent quarantine and projects finite vocabulary",async t=>{
   const {source:p,target,binding,other,path,read,exoHome,build}=await fixture(t);
   const beat={...binding,historyRef:undefined};
   onlyStatus(p.describe(target),"unobserved");
   onlyStatus(p.observe({...beat,cwd:undefined}),"heartbeat_only");
   onlyStatus(p.describe(target),"unobserved");
-  onlyStatus(p.observe(beat),"heartbeat_only");
-  onlyStatus(p.describe(target),"heartbeat_only");
-  onlyStatus(p.describe({...target,workspaceDir:other}),"unobserved");
-  onlyStatus(p.describe({...target,sessionId:"other"}),"unobserved");
-  onlyStatus(build().describe(target),"unobserved");
+  onlyStatus(p.observe(beat),"registered");
+  onlyStatus(p.describe(target),"registered");
   onlyStatus(p.observe({...binding,historyRef:{...binding.historyRef,sessionId:"other"}}),"invalid_reference");
-  onlyStatus((await read()).historyAccess,"invalid_reference");
-  onlyStatus(p.describe({...target,sessionId:"other"}),"unobserved");
   onlyStatus(p.observe(binding),"registered");
   assert.equal(p.remember(binding),true);
   onlyStatus(p.describe(target),"registered");
@@ -61,56 +56,29 @@ test("AG status separates no signal, an attributable heartbeat, invalid referenc
   assert.deepEqual(page.messages.map(m=>m.text),["问题","答复"]);
   onlyStatus(page.historyAccess,"native");
   onlyStatus(build().describe(target),"registered");
-  const index=await readFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"utf8");
-  assert.doesNotMatch(index,/synthetic-secret|答复|transcript|workspaceDir/);
+  await assert.rejects(readFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"utf8"));
 });
 
-test("a newly mounted project does not retain a false unmounted warning or acquire an old pending reference",async t=>{
-  const {dirs,ws,source:p,target,binding,read}=await fixture(t);
+test("switching workspace or remounting never leaves a stale quarantine lock",async t=>{
+  const {dirs,ws,other,source:p,target,binding,path,read,build}=await fixture(t);
+  await writeFile(path,JSON.stringify({type:"PLANNER_RESPONSE",source:"MODEL",response:"正常回复"}));
+  assert.equal(p.remember(binding),true);
+  onlyStatus(p.observe({...binding,cwd:other,historyRef:{...binding.historyRef,workspaceDir:other}}),"registered");
+  for (const service of [p,build()]) {
+    onlyStatus(service.describe(target),"registered");
+    const page=await read(service);
+    assert.equal(page.ok,true);
+    assert.deepEqual(page.messages.map(m=>m.text),["正常回复"]);
+    assert.equal(service.remember(binding),true);
+  }
   dirs.shift();
-  onlyStatus(p.observe(binding),"unknown_workspace");
-  onlyStatus(p.describe(target),"unknown_workspace");
   assert.equal((await read()).reason,"unknown_workspace");
   dirs.unshift(ws);
-  onlyStatus(p.describe(target),"unobserved");
-  onlyStatus((await read()).historyAccess,"unobserved");
-  assert.equal(p.remember(binding),true);
-  dirs.shift();
-  onlyStatus(p.describe(target),"unknown_workspace");
-  dirs.unshift(ws);
-  onlyStatus(p.describe(target),"registered");
-  onlyStatus((await read()).historyAccess,"waiting");
-});
-
-test("a conflicting registration quarantines the original on both phone and metadata, including after restart",async t=>{
-  const {source:p,binding,other,target,read,build}=await fixture(t);
-  assert.equal(p.remember(binding),true);
-  onlyStatus(p.observe({...binding,cwd:other,historyRef:{...binding.historyRef,workspaceDir:other}}),"source_changed");
-  for (const service of [p,build()]) {
-    onlyStatus(service.describe(target),"source_changed");
-    const page=await read(service);
-    assert.equal(page.ok,false);
-    assert.deepEqual(page.messages,[]);
-    onlyStatus(page.historyAccess,"source_changed");
-    assert.equal(service.remember(binding),false);
-  }
-});
-
-test("when a newer observation states an incompatible cwd the old registration must not override the warning",async t=>{
-  const {binding,source:p,target,read,path,other}=await fixture(t);
-  assert.equal(p.remember(binding),true);
-  await writeFile(path,JSON.stringify({type:"PLANNER_RESPONSE",source:"MODEL",response:"synthetic-secret"}));
-  onlyStatus(p.observe({...binding,cwd:other}),"workspace_mismatch");
-  onlyStatus(p.describe(target),"workspace_mismatch");
-  const page=await read();
-  assert.deepEqual(page.messages,[]);
-  onlyStatus(page.historyAccess,"workspace_mismatch");
-  assert.equal(p.remember(binding),true);
   onlyStatus((await read()).historyAccess,"native");
 });
 
-test("disabled reading, damaged index and rejected identifiers remain distinct; no absolute path in diagnostics",async t=>{
-  const {exoHome,source:p,binding,dirs,target,build}=await fixture(t);
+test("disabled reading and rejected identifiers remain distinct; no absolute path in diagnostics",async t=>{
+  const {exoHome,source:p,binding,dirs,target}=await fixture(t);
   const off=createAgVisibleSource({exoHome,root:null,workspaces:()=>dirs});
   onlyStatus(off.observe(binding),"disabled");
   onlyStatus(off.describe(target),"disabled");
@@ -118,9 +86,6 @@ test("disabled reading, damaged index and rejected identifiers remain distinct; 
     onlyStatus(p.describe({...target,sessionId}),"invalid_reference");
     assert.equal(p.remember({...binding,conversationId:sessionId,historyRef:{...binding.historyRef,sessionId}}),false);
   }
-  await mkdir(join(exoHome,"tape"),{recursive:true});
-  await writeFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"{synthetic-secret");
-  onlyStatus(build().describe(target),"index_unavailable");
 });
 
 const dsh={hostId:"dsh",sessionId:"demo:a",workspaceDir:resolve("fixtures/demo")};
@@ -169,83 +134,14 @@ test("metadata status accepts one local mounted target and always projects only 
   assert.deepEqual(res.data,{ok:true,historyAccess:historyAvailability("dsh_declared",123456789),contentRead:false});
 });
 
-test("T38 notices describe an attributable root only; no notice or conflicting field registers a reader",async t=>{
-  const {binding,source:p,target,ws,other,read,path,build,dirs}=await fixture(t);
+test("direct transcript read remains available across notices and product/workspace switches",async t=>{
+  const {binding,source:p,target,other,path,read,build}=await fixture(t);
   const {historyRef,...event}=binding;
-  await writeFile(path,JSON.stringify({type:"PLANNER_RESPONSE",source:"MODEL",response:"synthetic-secret"}));
-  const notices=["transcript_missing","transcript_mismatch","workspace_uncertain"];
-  for(const historyNotice of notices){
-    const msg={...event,historyNotice};
-    onlyStatus(p.observe({...msg,cwd:undefined}),"unknown_workspace");
-    onlyStatus(p.observe({...msg,hookEvent:"ChildInvocation"}),"invalid_reference");
-    onlyStatus(p.observe({...msg,conversationId:"../child"}),"invalid_reference");
-    dirs.push(join(ws,"nested"));
-    onlyStatus(p.observe({...msg,cwd:join(ws,"nested")}),"unknown_workspace");
-    dirs.pop();
-    onlyStatus(p.observe(msg),historyNotice);
-    onlyStatus(p.describe(target),historyNotice);
-    assert.equal(p.remember(msg),false);
-    onlyStatus(p.describe({...target,workspaceDir:other}),"unobserved");
-    onlyStatus(p.describe({...target,sessionId:"unrelated"}),"unobserved");
-    onlyStatus(p.observe(event),"heartbeat_only");
-    onlyStatus(p.describe(target),historyNotice);
-    const page=await read();
-    assert.equal(page.scope,"relay");
-    assert.deepEqual(page.messages,[]);
-    onlyStatus(page.historyAccess,historyNotice);
-    assert.doesNotMatch(JSON.stringify(page),/synthetic-secret|transcript\.jsonl/);
-    assert.deepEqual(p.merge({sessions:[]}).sessions,[]);
-    onlyStatus(build().describe(target),"unobserved");
-  }
-  for(const historyNotice of [...notices,"registered","synthetic-secret",{raw:"synthetic-secret"},null]){
-    onlyStatus(p.observe({...event,historyRef,historyNotice}),"invalid_reference");
-    assert.equal(await p.read(target),null);
-    assert.deepEqual(p.merge({sessions:[]}).sessions,[]);
-  }
-});
-
-test("T38 conflicts pause only the matching binding across restart, until the same source is proven again",async t=>{
-  const {binding,source:p,target,other,path,read,exoHome,build}=await fixture(t);
-  const {historyRef,...event}=binding;
-  const otherTarget={...target,workspaceDir:other};
-  await writeFile(path,JSON.stringify({type:"PLANNER_RESPONSE",source:"MODEL",response:"synthetic-secret"}));
+  await writeFile(path,JSON.stringify({type:"PLANNER_RESPONSE",source:"MODEL",response:"真实聊天回复"}));
   assert.equal(p.remember(binding),true);
-  const ok=async s=>{
-    onlyStatus(s.describe(target),"registered");
-    assert.deepEqual((await read(s)).messages.map(m=>m.text),["synthetic-secret"]);
-  };
-  onlyStatus(p.observe({...event,historyNotice:"transcript_mismatch",cwd:other}),"transcript_mismatch");
-  onlyStatus(p.describe(otherTarget),"transcript_mismatch");
-  await ok(p);
-  onlyStatus(p.observe({...event,historyNotice:"transcript_missing"}),"transcript_missing");
-  await ok(p);
-  let service=p;
-  for(const [notice,state] of [
-    [{historyNotice:"transcript_mismatch"},"transcript_mismatch"],
-    [{historyNotice:"workspace_uncertain"},"workspace_uncertain"],
-    [{historyNotice:"transcript_missing",historyRef},"invalid_reference"]
-  ]){
-    onlyStatus(service.observe({...event,...notice}),state);
-    for(const check of [service,build()]){
-      onlyStatus(check.describe(target),state);
-      onlyStatus(check.observe(event),"heartbeat_only");
-      onlyStatus(check.observe({...event,historyNotice:"transcript_missing"}),"transcript_missing");
-      onlyStatus(check.describe(target),state);
-      const page=await read(check);
-      assert.deepEqual(page.messages,[]);
-      assert.doesNotMatch(JSON.stringify(page),/synthetic-secret|transcript\.jsonl/);
-      onlyStatus(page.historyAccess,state);
-    }
-    const data=JSON.parse(await readFile(join(exoHome,"tape","ag-visible-sessions-v1.json"),"utf8"));
-    assert.deepEqual(data.entries.map(e=>e.pause),[state]);
-    assert.doesNotMatch(JSON.stringify(data),/synthetic-secret|workspaceDir|transcript\.jsonl/);
-    service=build();
-    assert.equal(service.remember(binding),true);
-    await ok(service);
-    await ok(build());
-  }
-  onlyStatus(service.observe({...event,historyNotice:"workspace_uncertain"}),"workspace_uncertain");
-  onlyStatus(service.observe({...binding,historyRef:{...historyRef,product:"antigravity-ide"}}),"source_changed");
-  assert.equal(build().remember(binding),false);
-  onlyStatus(build().describe(target),"source_changed");
+  onlyStatus(p.observe({...event,historyNotice:"transcript_mismatch",cwd:other}),"registered");
+  onlyStatus(p.observe({...binding,historyRef:{...historyRef,product:"antigravity-ide"}}),"registered");
+  const page=await read(build());
+  assert.equal(page.scope,"native");
+  assert.deepEqual(page.messages.map(m=>m.text),["真实聊天回复"]);
 });

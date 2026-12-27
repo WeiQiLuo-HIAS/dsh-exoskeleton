@@ -76,12 +76,12 @@ test("evaluateQuietPolicyGate suppresses non-whitelisted pushes during active fo
   assert.equal(normalDecision.allowedNow, false);
   assert.equal(normalDecision.heldByQuietWindow, true);
 
-  const rescueDecision = evaluateQuietPolicyGate(
-    { category: "blocking_decision", card: { subkind: "watchdog_rescue" } },
+  const whitelistedDecision = evaluateQuietPolicyGate(
+    { category: "blocking_decision", card: { subkind: "outage" } },
     quiet,
     now,
   );
-  assert.equal(rescueDecision.allowedNow, true);
+  assert.equal(whitelistedDecision.allowedNow, true);
 
   const expired = evaluateQuietPolicyGate(
     { category: "blocking_decision", card: { subkind: "question" } },
@@ -104,7 +104,6 @@ test("controller suppresses noise, collapses to pill on push-away, hides at 0 it
   // Noise events leave island completely hidden (0px)
   for (const noisy of [
     { event: "heartbeat", payload: {} },
-    { event: "watchdog.auto_nudged", payload: { watchId: "w1", state: "stalled_auto_nudged" } },
     { event: "review.compared", payload: { compareId: "c1", needsHumanDecision: false, conflicts: [] } },
     { event: "ticket.completed", payload: { ticketId: "T1", autoContinued: true } },
   ]) {
@@ -186,11 +185,6 @@ test("manager enforces non-focusing Electron window flags, consumes live SSE, co
     if (u.pathname === "/api/exoskeleton/workspaces/overview") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, needHumanByProject: [], pendingMemoryProposals: [], quietWindow: { currentlyActive: false } }));
-      return;
-    }
-    if (u.pathname === "/api/exoskeleton/watchdog/status") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, needsHumanItems: [] }));
       return;
     }
     if (u.pathname === "/api/exoskeleton/policies") {
@@ -313,7 +307,6 @@ test("manager enforces non-focusing Electron window flags, consumes live SSE, co
     };
 
     // 1. Send noise over SSE -> still zero windows
-    emitSse("watchdog.auto_nudged", { watchId: "w-silent", state: "stalled_auto_nudged" });
     emitSse("heartbeat", { ts: Date.now() });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(createdWindows.length, 0, "99% 噪音事件不得弹出浮岛");
@@ -411,11 +404,6 @@ test("A1 regression: manager & controller retain pending card on unmatched/confl
     if (u.pathname === "/api/exoskeleton/workspaces/overview") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, needHumanByProject: [], pendingMemoryProposals: [] }));
-      return;
-    }
-    if (u.pathname === "/api/exoskeleton/watchdog/status") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, needsHumanItems: [] }));
       return;
     }
     if (u.pathname === "/api/exoskeleton/policies") {

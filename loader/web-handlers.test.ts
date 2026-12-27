@@ -312,6 +312,52 @@ describe("two-tier hot swap truth (T-0011)", () => {
     expect(state.emits.filter((e) => e.event === "client.reload")).toHaveLength(1);
   });
 
+  it("fallback previews do not reload, broadcast or claim to own a restart", async () => {
+    const loaderDir = makeLoaderDir();
+    const bootShellHash = computeShellHash(loaderDir);
+    const entry = { workspaceDir: "/ws-preview", loader: { getKernel: () => makeKernel("0011223344ff") } };
+    const state = { activeWs: "/ws-preview", setActive: [], bind: [], emits: [] as Array<{ event: string }> };
+    const pool = poolStub(entry, state);
+    let reloads = 0;
+    pool.reloadAll = async () => { reloads++; };
+    const handlers = handlersFor(pool, { loaderDir, bootShellHash, configPath: join(makeTemp(), "config.json") });
+    for (const mode of ["auto", "hot", "status"]) {
+      const result = await handlers.reloadHost({ mode, dryRun: true });
+      expect(result).toMatchObject({ mode, ok: true, dryRun: true, executed: false, action: "preview",
+        broadcast: false, kernelReloaded: false, kernelReloadAvailable: true, hotReady: true });
+    }
+    for (const dryRun of ["true", "false", 1, null]) {
+      expect(await handlers.reloadHost({ mode: "hot", dryRun })).toMatchObject({ ok: false, executed: false });
+    }
+    for (const body of [{ "dry-run": true }, { dry_run: true }, [{ dryRun: true }], null, { mode: "dry-run" }]) {
+      expect(await handlers.reloadHost(body)).toMatchObject({ ok: false, executed: false });
+    }
+    expect(await handlers.reloadHost({}, undefined, new URL("http://127.0.0.1/reload?dryRun=true")))
+      .toMatchObject({ ok: false, executed: false, error: "invalid-dry-run" });
+    expect(await handlers.reloadHost({ mode: "cancel", dryRun: true })).toMatchObject({
+      ok: false, dryRun: true, cancelled: false, executed: false });
+    writeFileSync(join(loaderDir, "web-handlers.js"), "// changed shell\n", "utf8");
+    for (const mode of ["auto", "restart"]) {
+      expect(await handlers.reloadHost({ mode, dryRun: true })).toMatchObject({
+        ok: false, dryRun: true, needsHostReloader: true, executed: false });
+    }
+    expect(state.emits).toHaveLength(0);
+    expect(reloads).toBe(0);
+    expect(await handlers.reloadHost({ mode: "hot", dryRun: false })).toMatchObject({
+      ok: true, kernelReloaded: true, broadcast: true });
+    expect(reloads).toBe(1);
+    expect(state.emits.map(e => e.event)).toEqual(["client.reload"]);
+  });
+
+  it("a browser-only fallback reports its actual hot-swap scope", async () => {
+    const entry = { workspaceDir: "/ws-web", loader: { getKernel: () => makeKernel("0011223344ff") } };
+    const handlers = handlersFor(poolStub(entry, { activeWs: "/ws-web", setActive: [], bind: [] }));
+    expect(await handlers.reloadHost({ mode: "hot", dryRun: true })).toMatchObject({
+      kernelReloadAvailable: false, kernelReloaded: false, broadcast: false });
+    expect(await handlers.reloadHost({ mode: "hot" })).toMatchObject({
+      kernelReloaded: false, broadcast: true });
+  });
+
   it("never caches the bundle hash: /config and /reload follow a hand-edited client/index.js immediately", async () => {
     const pkgRoot = makeTemp();
     mkdirSync(join(pkgRoot, "client"), { recursive: true });

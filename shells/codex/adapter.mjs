@@ -47,16 +47,17 @@ const openKeys = Object.keys(openFields);
 export const tools = [
   tool(
     "exo_state",
-    "只读。view=catchup 按 projectKey 接班，省略指纹仅列项目，可附 ticketId。其他视图用 workspaceDir，discover 列项目，resume 取原件，status 查协商，history 翻记录，help 查参数。",
-    { workspaceDir: str, projectKey: str, view: { ...str, enum: [...reads, "state", "catchup"] }, nodeId: str, ticketId: str, previewVersionId: str, deliveryId: str,
+    "只读。view=catchup 按 projectKey 接班，省略指纹仅列项目，可附 ticketId。共享常驻 MCP 无环境变量时可传可选 sessionId（UUID）绑定原会话。其他视图用 workspaceDir，discover 列项目，resume 取原件，status 查协商，history 翻记录，help 查参数。",
+    { workspaceDir: str, projectKey: str, sessionId: str, view: { ...str, enum: [...reads, "state", "catchup"] }, nodeId: str, ticketId: str, previewVersionId: str, deliveryId: str,
       offset: { type: "integer", minimum: 0 }, after: { type: "integer", minimum: 0 } },
     [], readOnly,
   ),
   tool(
     "exo_organ",
-    "项目协作用 project-team。读 resume.handover，写入带 directionRef。direction 转录机主决定，协商后 dispatch/start/submit 交付，review 验收。send 发信，reply 回信，wake 提示旧信。room_history 看群聊，room_ack 签收。经授权用 report_devices 和 report 向手机汇报。用 artifact_write 核对保存，seat_plan 拟分工、seat_send 按授权投递。超时用 request_status 按原号只读核对。先读 help。",
+    "项目协作用 project-team。读 resume.handover，写入带 directionRef。direction 转录机主决定，协商后 dispatch/start/submit 交付，review 验收。send 发信与 reply 回信均统一直接插入唤醒原会话，wake 可补唤旧信。共享常驻 MCP 可传可选 sessionId（UUID）标识当前原会话。room_history 看群聊，room_ack 签收。经授权用 report_devices 和 report 向手机汇报。用 artifact_write 核对保存，seat_plan 拟分工、seat_send 按授权投递。超时用 request_status 按原号只读核对。先读 help。",
     {
       workspaceDir: str,
+      sessionId: str,
       action: { ...str, enum: [...reads, ...plans, ...writes, ...channels] },
       args: { type: "object" },
       op: { const: "call", type: "string" },
@@ -72,12 +73,13 @@ export const tools = [
   ),
   tool(
     "exo_send",
-    "仅向用户授权的反重力原会话发信。新发信请求插入指定原会话，可能消耗订阅。对端须有 allowReply 才能回信，回信默认排队。原号查回执，区分受理、签收和验收。",
+    "仅向用户授权的反重力原会话发信。新发信与回信均统一直接插入唤醒指定原会话，不再走静默排队。原号查回执，区分受理、签收和验收。",
     {
       workspaceDir: str,
+      sessionId: str,
       targetSessionId: str,
       wake: { ...str, enum: ["existing"] },
-      allowReply: { type: "boolean", description: "仅在获准时允许该原收件会话签收后回传一次结果，可消耗一次订阅回合。" },
+      allowReply: { type: "boolean", description: "允许该原收件会话签收后直接插话回传结果。" },
       message: { ...str, maxLength: 16000 },
       requestId: str,
     },
@@ -277,7 +279,19 @@ async function openSession(name, a, ws, spec, api) {
   return result;
 }
 
-async function projectCall(api, ws, action, args, bind = true) {
+const UUID_RE = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+function resolveCodexSessionId(explicit) {
+  const envSid = process.env.CODEX_THREAD_ID?.trim();
+  if (envSid && UUID_RE.test(envSid)) return envSid;
+  const given = typeof explicit === "string" ? explicit.trim() : "";
+  if (given) {
+    check(UUID_RE.test(given), "sessionId 必须为完整的会话 UUID");
+    return given;
+  }
+  return envSid || "";
+}
+
+async function projectCall(api, ws, action, args, bind = true, explicitSessionId = "") {
   if (action === "state") {
     only(args, []);
     const s = await api(root + "/state" + query(ws));
@@ -285,7 +299,7 @@ async function projectCall(api, ws, action, args, bind = true) {
     return { workspaceDir: ws, blueprint: s.blueprint, previews: s.previews };
   }
   check(ws || action === "discover" || action === "help", "请指定绝对 workspaceDir，先用 discover 查看可选项目");
-  const sessionId = process.env.CODEX_THREAD_ID?.trim();
+  const sessionId = resolveCodexSessionId(explicitSessionId);
   const to = action === "invite" || action === "send" || action === "seat_send" ? args : action === "submit" ? args.invite : null;
   if (to) check(to.wake === undefined || to.wake === "existing",
     "初次发信需授权插入，未将旧的 queue 请求升级。仅记录讨论可用 discuss。");
@@ -361,24 +375,24 @@ export async function call(name, a = {}, api, signal) {
   if (name==="exo_assist") return assistCall(a,
     async ({workspaceDir:ws,...args}) => projectCall(api || await connect(), ws, "assist_check", args, false), signal);
   if (name==="exo_state" && a.view==="catchup") {
-    const { view, ...choice }=a;
-    const thread=process.env.CODEX_THREAD_ID?.trim();
+    const { view, sessionId: explicitSid, ...choice }=a;
+    const thread=resolveCodexSessionId(explicitSid);
     const ag=process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
     check(!ag,"当前不具备唯一 Codex 会话身份，请从原会话调用。");
     api ??=await connect();
     return catchup(async (key,args,dir)=>{
       const target=dir?await workspace(dir):undefined;
-      return projectCall(api,target,key,args,false);
-    },choice,thread ? "codex" : null);
+      return projectCall(api,target,key,args,false,thread);
+    },choice,"codex",{ hasSession: Boolean(thread) });
   }
   if (name==="exo_state") check(a.projectKey===undefined,"projectKey 只用于接班视图 catchup。");
   const ws = a.workspaceDir ? await workspace(a.workspaceDir) : undefined;
   if (name === "exo_state" || name === "exo_organ") {
-    const { view, workspaceDir, ...filters } = a;
+    const { view, workspaceDir, sessionId: explicitSid, ...filters } = a;
     const action = name === "exo_state" ? view || (ws ? "state" : "discover") : a.action;
     if (a.organId === "wb_plan") check(plans.includes(action), "wb_plan 不支持此操作");
     check(ws || ["discover", "help"].includes(action), "缺少 workspaceDir");
-    return projectCall(api || await connect(), ws, action, name === "exo_state" ? filters : a.args || {});
+    return projectCall(api || await connect(), ws, action, name === "exo_state" ? filters : a.args || {}, true, explicitSid);
   }
   api ??= await connect();
   if (name === "open_exoskeleton") {
@@ -441,9 +455,10 @@ export async function call(name, a = {}, api, signal) {
     check(message.length <= 16000, "正文超过 16000，请先精简或附文件路径");
     const key = "codex-" + digest(JSON.stringify([ws, sid, a.requestId]));
     if (a.allowReply === true) await permitReturn(api, ws, sid, key);
+    const fromSid = resolveCodexSessionId(a.sessionId);
     const sent = await api(base + "send", {
       fromHost: "codex",
-      ...(process.env.CODEX_THREAD_ID ? { fromSessionId: process.env.CODEX_THREAD_ID } : {}),
+      ...(fromSid ? { fromSessionId: fromSid } : {}),
       workspaceDir: ws,
       targetHostId: "antigravity",
       targetSessionId: sid,

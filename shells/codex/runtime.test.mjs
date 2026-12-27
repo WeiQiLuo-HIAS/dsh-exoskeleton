@@ -171,6 +171,74 @@ test("后台提示超时与原会话签收分开，保留各自时间，绝不�
   }
 });
 
+test("常驻 MCP 进程缺少 CODEX_THREAD_ID 时 catchup 走共享只读接班，不报原会话身份不可用", () => fixture(async cwd => {
+  const prevThread = process.env.CODEX_THREAD_ID;
+  const prevAg = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  delete process.env.CODEX_THREAD_ID;
+  delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+  const seen = [];
+  const api = async (path, body) => {
+    seen.push({ path, body });
+    if (path === "/api/exoskeleton/organ/call" && body.action === "discover") {
+      return {
+        ok: true,
+        via: "hot_organ",
+        organId: "project-team",
+        action: "discover",
+        data: { workspaces: [{ name: "demo", workspaceDir: cwd }] },
+      };
+    }
+    if (path === "/api/exoskeleton/organ/call" && body.action === "resume") {
+      const scope = body.sessionId ? "session" : "host";
+      return {
+        ok: true,
+        via: "hot_organ",
+        organId: "project-team",
+        action: "resume",
+        workspaceDir: cwd,
+        data: {
+          ok: true,
+          workspaceDir: cwd,
+          actor: "codex",
+          alignmentScope: scope,
+          directionRef: "d".repeat(24),
+          aligned: true,
+          needsAlignment: false,
+          directions: [],
+          unread: [],
+          unreadCount: 0,
+        },
+      };
+    }
+    return { ok: true };
+  };
+  try {
+    const listed = await call("exo_state", { view: "catchup" }, api);
+    assert.equal(listed.phase, "select");
+    assert.equal(listed.projects.length, 1);
+    const key = listed.projects[0].projectKey;
+
+    const shared = await call("exo_state", { view: "catchup", projectKey: key }, api);
+    assert.equal(shared.phase, "ready");
+    assert.equal(shared.actor, "codex");
+    assert.equal(shared.alignmentScope, "host");
+    assert.equal(shared.sessionIdentity, "shared_mcp_host");
+    assert.equal(seen.some(x => x.path === "/api/exoskeleton/organ/call" && x.body.action === "resume" && x.body.actor === "codex" && !x.body.sessionId), true);
+
+    const sid = "11111111-2222-4333-8444-555555555555";
+    const scoped = await call("exo_state", { view: "catchup", projectKey: key, sessionId: sid }, api);
+    assert.equal(scoped.phase, "ready");
+    assert.equal(scoped.alignmentScope, "session");
+    assert.equal(scoped.sessionIdentity, "session");
+    assert.equal(seen.some(x => x.path === "/api/exoskeleton/organ/call" && x.body.action === "resume" && x.body.sessionId === sid), true);
+  } finally {
+    if (prevThread === undefined) delete process.env.CODEX_THREAD_ID;
+    else process.env.CODEX_THREAD_ID = prevThread;
+    if (prevAg === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+    else process.env.ANTIGRAVITY_CONVERSATION_ID = prevAg;
+  }
+}));
+
 test("离线仍能握手和列能力，不将主机能力清单冒充联机成功", () => fixture(async cwd=>{
   const env=testHostEnv(cwd,{EXOSKELETON_RUNTIME_FILE:join(cwd,"absent.json")});
   const client=await openClient({cwd,env});

@@ -6,7 +6,7 @@
  *  - 0px completely hidden (`show: false`) whenever zero actionable items exist
  *  - Never steals keyboard focus (`focusable: false`, `showInactive()`, `setAlwaysOnTop(true, "floating")`)
  *  - Connects to local Exoskeleton Core SSE stream (`GET /api/workbench-v2/events`) + initial snapshot sync
- *    (`/api/exoskeleton/workspaces/overview`, `/api/exoskeleton/watchdog/status`, `/api/exoskeleton/policies`,
+ *    (`/api/exoskeleton/workspaces/overview`, `/api/exoskeleton/policies`,
  *     `/api/exoskeleton/handoff/ready`)
  *  - Filters 99% noise via `classifyPushCandidate` and honors user quiet-window policies (`policy-rules`)
  *  - Supports one-click external-AI handoff pack copy to Electron clipboard + direct decision submission
@@ -128,7 +128,6 @@ export function evaluateQuietPolicyGate(candidate, quietWindow, nowMs = Date.now
   const subkind = String(candidate?.card?.subkind || "").toLowerCase();
   const category = String(candidate?.category || "").toLowerCase();
   const kindAliases = [category, subkind];
-  if (subkind === "watchdog_rescue") kindAliases.push("outage", "critical_error", "rescue");
   if (category === "blocking_decision") kindAliases.push("decision", "blocking_decision");
   if (category === "batch_handoff_ready") kindAliases.push("handoff", "batch_handoff_ready");
 
@@ -154,10 +153,6 @@ function fallbackClassifyPushCandidate(rawEvent) {
     : ((rawEvent.data && typeof rawEvent.data === "object") ? rawEvent.data : rawEvent);
   if (payload?.snoozed === true || payload?.resolved === true) {
     return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "suppressed" };
-  }
-  const wdState = String(payload?.state || "").toLowerCase();
-  if (wdState === "stalled_auto_nudged" || eventName === "watchdog.auto_nudged") {
-    return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "watchdog_silent_auto_nudge" };
   }
   if (eventName === "task.handoff_ready" || eventName === "handoff.ready") {
     const projectName = String(payload.projectName || (payload.workspaceDir ? basename(payload.workspaceDir) : "当前项目"));
@@ -210,31 +205,6 @@ function fallbackClassifyPushCandidate(rawEvent) {
         summaryLines: [String(payload.question || payload.reason || payload.topic || "需要你的确认")].slice(0, 2),
         options: Array.isArray(payload.options) && payload.options.length ? payload.options.slice(0, 6) : ["同意继续", "暂缓处理"],
         createdAt: String(payload.createdAt || new Date().toISOString()),
-      },
-    };
-  }
-  if (eventName === "watchdog.needs_human_rescue" || wdState === "needs_human_rescue") {
-    const wid = String(payload.watchId || payload.id || "");
-    if (!wid) return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "missing_watch_id" };
-    return {
-      shouldPush: true,
-      category: "blocking_decision",
-      blockingCompute: true,
-      reason: "watchdog_needs_human_rescue",
-      card: {
-        id: `wd:${wid}`,
-        watchId: wid,
-        category: "blocking_decision",
-        subkind: "watchdog_rescue",
-        blockingCompute: true,
-        projectName: String(payload.projectName || (payload.workspaceDir ? basename(payload.workspaceDir) : "当前项目")),
-        workspaceDir: String(payload.workspaceDir || ""),
-        batchLabel: "看门狗救场",
-        statusLine: "自愈失败 · 待接手",
-        title: String(payload.label || "后台任务失速"),
-        summaryLines: [String(payload.rescueReason || "自动叫醒未恢复，需人工接手")].slice(0, 2),
-        options: ["再试唤醒", "暂不追踪"],
-        createdAt: String(payload.rescueEscalatedAt || new Date().toISOString()),
       },
     };
   }
@@ -313,9 +283,6 @@ function fallbackIsResolutionEvent(rawEvent) {
   } else if (eventName === "question.resolved" || (eventName === "question.snoozed" && payload?.snoozed !== false)) {
     const qid = String(payload?.questionId || payload?.approvalId || payload?.id || "").trim();
     if (qid) ids.push(`q:${qid}`, qid);
-  } else if (eventName === "watchdog.auto_recovered" || eventName === "watchdog.completed" || eventName === "watchdog.untracked") {
-    const wid = String(payload?.watchId || payload?.id || "").trim();
-    if (wid) ids.push(`wd:${wid}`, wid);
   } else if (eventName === "task.handoff_acked" || eventName === "handoff.ready_acked") {
     const hid = String(payload?.handoffId || payload?.id || "").trim();
     if (hid) ids.push(hid.startsWith("hf:") ? hid : `hf:${hid}`, hid);
@@ -507,7 +474,7 @@ export function createDecisionIslandController(opts = {}) {
     return { action: "updated", cardId: card.id, state: snapshot() };
   }
 
-  function syncFromSnapshots({ overview = null, watchdog = null, readyItems = [] } = {}) {
+  function syncFromSnapshots({ overview = null, readyItems = [] } = {}) {
     if (overview?.quietWindow) {
       setQuietWindow({
         enabled: Boolean(overview.quietWindow.currentlyActive),
@@ -538,12 +505,7 @@ export function createDecisionIslandController(opts = {}) {
       }
     }
 
-    // 3. Watchdog needs_human_rescue only (never stalled_auto_nudged)
-    for (const w of Array.isArray(watchdog?.needsHumanItems) ? watchdog.needsHumanItems : []) {
-      candidates.push({ event: "watchdog.needs_human_rescue", payload: w });
-    }
-
-    // 4. Unacked batch handoff ready items
+    // 3. Unacked batch handoff ready items
     for (const hr of Array.isArray(readyItems) ? readyItems : []) {
       if (hr?.acked) continue;
       candidates.push({ event: "task.handoff_ready", payload: hr });
@@ -808,9 +770,8 @@ export function createDecisionIslandManager(deps = {}) {
 
   async function syncInitialSnapshots() {
     if (disposed || !coreManager?.getCoreOrigin?.()) return;
-    const [overviewRes, wdRes, polRes, readyRes] = await Promise.all([
+    const [overviewRes, polRes, readyRes] = await Promise.all([
       coreManager.fetchCoreJson("/api/exoskeleton/workspaces/overview", { timeoutMs: 3500 }).catch(() => null),
-      coreManager.fetchCoreJson("/api/exoskeleton/watchdog/status", { timeoutMs: 3500 }).catch(() => null),
       coreManager.fetchCoreJson("/api/exoskeleton/policies", { timeoutMs: 3500 }).catch(() => null),
       coreManager.fetchCoreJson("/api/exoskeleton/handoff/ready", { timeoutMs: 3000 }).catch(() => null),
     ]);
@@ -821,7 +782,6 @@ export function createDecisionIslandManager(deps = {}) {
     }
     controller.syncFromSnapshots({
       overview: overviewRes?.ok ? overviewRes.data : null,
-      watchdog: wdRes?.ok ? wdRes.data : null,
       readyItems: readyRes?.ok && Array.isArray(readyRes.data?.items) ? readyRes.data.items : [],
     });
   }
@@ -956,29 +916,6 @@ export function createDecisionIslandManager(deps = {}) {
           return { ok: false, error: r?.data?.error || "记忆确认提交失败" };
         }
         controller.removeCard(cardId);
-        return { ok: true };
-      }
-
-      if (subkind === "watchdog_rescue" && payload.watchId) {
-        if (/不追踪|取消|忽略/.test(choice)) {
-          const r = await coreManager.fetchCoreJson("/api/exoskeleton/watchdog/untrack", {
-            method: "POST",
-            body: { watchId: String(payload.watchId) },
-            timeoutMs: 5000,
-          });
-          if (!r?.ok || r.data?.ok === false) {
-            return { ok: false, error: r?.data?.error || "取消追踪失败" };
-          }
-          controller.removeCard(cardId);
-          return { ok: true };
-        }
-        const r = await coreManager.fetchCoreJson("/api/exoskeleton/watchdog/scan", {
-          method: "POST",
-          body: { ...(workspaceDir ? { workspaceDir } : {}) },
-          timeoutMs: 6000,
-        });
-        if (!r?.ok) return { ok: false, error: r?.data?.error || "未能触发重新检查" };
-        controller.pushAway(cardId);
         return { ok: true };
       }
 

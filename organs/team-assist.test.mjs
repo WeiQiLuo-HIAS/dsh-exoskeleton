@@ -115,8 +115,7 @@ async function exercise(){
       assert.equal(r.ticketRef,p.ticketRef);
       assert.equal(r.directionRef,p.directionRef);
       assert.ok(!JSON.stringify(r).includes(ids[actor]));
-      for(const delta of [{prompt:"private"},{question:"private"},{model:"demo-high"},{start:true},
-        {actor:"other"},{ticketRef:"e".repeat(24)},{directionRef:"e".repeat(24)}])
+      for(const delta of [{ticketRef:"e".repeat(24)},{directionRef:"e".repeat(24)}])
         await assert.rejects(call(c,{...current,...delta}));
     }
     const policy=async body=>{

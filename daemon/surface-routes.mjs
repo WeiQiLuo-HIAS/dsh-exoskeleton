@@ -286,108 +286,24 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     });
   }
 
-  function mapWatchdogToLane(w, baseLane = null) {
-    const state = w.state || "active";
-    const status = state === "done"
-      ? "done"
-      : (state === "waiting_upstream"
-        ? "waiting"
-        : (state === "stalled_auto_nudged" || state === "needs_human_rescue" ? "stalled" : "running"));
-    const defaultStep = state === "waiting_upstream"
-      ? `等待前置完成：${(w.pendingUpstreamIds || []).join("、") || "上游任务"}`
-      : (state === "stalled_auto_nudged"
-        ? `静置 ${w.idleSeconds || 0}s，看门狗已静默戳醒（${w.autoNudgeCount || 0}/${w.maxAutoNudges ?? 2}）`
-        : (state === "needs_human_rescue"
-          ? (w.rescueReason || `已静置 ${w.idleSeconds || 0}s，自动叫醒未恢复`)
-          : (w.lastHeartbeatSummary || "活跃推进中")));
-    return {
-      ...(baseLane ? baseLane : {
-        id: w.watchId,
-        name: clean(w.label, 60) || w.watchId,
-        source: "watchdog",
-      }),
-      watchId: w.watchId,
-      status,
-      watchdogState: state,
-      step: baseLane?.step && state === "active" ? baseLane.step : defaultStep,
-      lastActionAt: w.lastHeartbeatAt || baseLane?.lastActionAt || null,
-      secondsSinceLastAction: typeof w.idleSeconds === "number" ? w.idleSeconds : 0,
-      idleSeconds: typeof w.idleSeconds === "number" ? w.idleSeconds : 0,
-      autoNudgeCount: Number(w.autoNudgeCount || 0),
-      maxAutoNudges: Number(w.maxAutoNudges ?? 2),
-      ...(Array.isArray(w.pendingUpstreamIds) && w.pendingUpstreamIds.length > 0 ? { waitingOn: w.pendingUpstreamIds } : {}),
-      ...(Array.isArray(w.completedUpstreamIds) && w.completedUpstreamIds.length > 0 ? { completedUpstreamIds: w.completedUpstreamIds } : {}),
-      ...(w.targetHostId ? { targetHostId: w.targetHostId } : {}),
-      ...(w.targetSessionId ? { targetSessionId: w.targetSessionId } : {}),
-      ...(w.cooldownRemainingSeconds > 0 ? { cooldownRemainingSeconds: w.cooldownRemainingSeconds } : {}),
-      ...(state === "needs_human_rescue" ? { needsHumanRescue: true, rescueReason: w.rescueReason || "" } : { needsHumanRescue: false }),
-    };
-  }
-
   function buildTaskGlass(wsDir = "", bucket = buckets.get(DEFAULT_SCOPE_KEY)) {
     const taskGlass = bucket.taskGlass;
     const nowMs = nowFn();
-    let wdSnap = null;
-    if (typeof opts.getWatchdogStatus === "function") {
-      try {
-        wdSnap = opts.getWatchdogStatus({ workspaceDir: wsDir || undefined, nowMs, includeCompleted: true });
-      } catch {
-        wdSnap = null;
-      }
-    }
-    const wdItems = Array.isArray(wdSnap?.items) ? wdSnap.items : [];
-    const watchById = new Map(wdItems.filter((w) => w && w.watchId).map((w) => [w.watchId, w]));
-    const matchedWatchIds = new Set();
 
     const lanes = taskGlass.lanes.map((l) => {
-      const hit = watchById.get(l.watchId || l.id);
-      if (hit) {
-        matchedWatchIds.add(hit.watchId);
-        return mapWatchdogToLane(hit, l);
-      }
       const lm = l.lastActionAt ? Date.parse(l.lastActionAt) : NaN;
       const lStall = l.status === "running" && Number.isFinite(lm) && (nowMs - lm) > stallMs;
       return { ...l, status: lStall ? "stalled" : l.status, secondsSinceLastAction: Number.isFinite(lm) ? Math.max(0, Math.floor((nowMs - lm) / 1000)) : null };
     });
 
-    for (const w of wdItems) {
-      if (!w || w.status !== "running" || matchedWatchIds.has(w.watchId)) continue;
-      lanes.push(mapWatchdogToLane(w, null));
-    }
-
-    lanes.sort((a, b) => {
-      const ra = a.watchdogState === "needs_human_rescue" ? -1 : (LANE_RANK[a.status] ?? 9);
-      const rb = b.watchdogState === "needs_human_rescue" ? -1 : (LANE_RANK[b.status] ?? 9);
-      return ra - rb;
-    });
+    lanes.sort((a, b) => (LANE_RANK[a.status] ?? 9) - (LANE_RANK[b.status] ?? 9));
 
     const lastMs = taskGlass.lastActionAt ? Date.parse(taskGlass.lastActionAt) : NaN;
     const secAgo = Number.isFinite(lastMs) ? Math.max(0, Math.floor((nowMs - lastMs) / 1000)) : null;
-    const runningWdCount = Number(wdSnap?.counts?.running || 0);
-    const waitingUpCount = Number(wdSnap?.counts?.waitingUpstream || 0);
-    const onlyWaitingUpstream = runningWdCount > 0 && runningWdCount === waitingUpCount && !lanes.some((l) => l.status === "stalled");
-    const passiveStalled = taskGlass.attentionState === "hands_off" && Number.isFinite(lastMs) && (nowMs - lastMs) > stallMs && !onlyWaitingUpstream;
-    const needsHumanCount = Number(wdSnap?.needsHumanCount || 0);
+    const passiveStalled = taskGlass.attentionState === "hands_off" && Number.isFinite(lastMs) && (nowMs - lastMs) > stallMs;
 
-    let attentionState = passiveStalled ? "stalled" : taskGlass.attentionState;
-    let attentionText = passiveStalled ? DEFAULT_ATTENTION_TEXT.stalled : (taskGlass.attentionText || DEFAULT_ATTENTION_TEXT[attentionState] || "");
-    if (needsHumanCount > 0) {
-      attentionState = "need_human";
-      attentionText = `有 ${needsHumanCount} 项任务失速自动叫醒未恢复，等你接手`;
-    }
-
-    const watchdogSummary = wdSnap && typeof wdSnap === "object"
-      ? {
-          runningCount: Number(wdSnap.counts?.running || 0),
-          activeCount: Number(wdSnap.counts?.active || 0),
-          waitingUpstreamCount: Number(wdSnap.counts?.waitingUpstream || 0),
-          stalledAutoNudgedCount: Number(wdSnap.counts?.stalledAutoNudged || 0),
-          needsHumanCount,
-          totalAutoNudges: Number(wdSnap.stats?.totalAutoNudges || 0),
-          autoRecoveredCount: Number(wdSnap.stats?.autoRecoveredCount || 0),
-          needsHumanItems: Array.isArray(wdSnap.needsHumanItems) ? wdSnap.needsHumanItems.slice(0, 10) : [],
-        }
-      : null;
+    const attentionState = passiveStalled ? "stalled" : taskGlass.attentionState;
+    const attentionText = passiveStalled ? DEFAULT_ATTENTION_TEXT.stalled : (taskGlass.attentionText || DEFAULT_ATTENTION_TEXT[attentionState] || "");
 
     return {
       attentionState,
@@ -396,11 +312,10 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
       lastActionAt: taskGlass.lastActionAt,
       lastActionSummary: sanitizeSurfaceSummary(taskGlass.lastActionSummary, 160),
       secondsSinceLastAction: secAgo,
-      stalled: attentionState === "stalled" || needsHumanCount > 0,
+      stalled: attentionState === "stalled",
       steps: taskGlass.steps.map((s) => ({ ...s })),
       lanes,
       artifacts: taskGlass.artifacts.map((a) => ({ ...a })),
-      ...(watchdogSummary ? { watchdog: watchdogSummary } : {}),
     };
   }
 

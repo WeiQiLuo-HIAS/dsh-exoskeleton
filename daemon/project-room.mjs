@@ -1,18 +1,23 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { sameWorkspace } from "../core/shared-text-ws.mjs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { normalizeWorkspaceKey, sameWorkspace } from "../core/shared-text-ws.mjs";
 import { addressing } from "../organs/team/room-address.mjs";
 import { sharedRoomRow } from "../organs/team/room-attention.mjs";
 import { basename, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { audienceChange, digest, dispatchRoom, invitationOutcomes, proof } from "./project-room-delivery.mjs";
 import { buildRoomContext } from "./project-room-context.mjs";
 import { roomConversation } from "./project-room-conversation.mjs";
 import { duringRead } from "./mobile-workspace-read.mjs";
 import { inProject } from "./project-room-records.mjs";
 import { validRoomAddress, hash, keyOf, person, indexProject, makePeople, makeFeed, letterReceipt, protocol } from "./project-room-feed.mjs";
+import { bindVersionLockedReference } from "./room-thread-contract.mjs";
 import { filterHumanVisibleWorkspaces, isNoiseProjectLabel, resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 
 const all = "@all";
+const CUSTOM_GROUP_RE = /^group-[a-z0-9]{4,32}$/;
+const isCustomGroupId = ws => typeof ws === "string" && CUSTOM_GROUP_RE.test(ws);
+const isVirtualWs = ws => ws === all || isCustomGroupId(ws);
+const scopeKey = ws => isVirtualWs(ws) ? ws : (normalizeWorkspaceKey(ws) || ws);
 const err = (error,status=409) => ({ok:false,status,error});
 const idOk = s => typeof s==="string" && /^[\w.:-]{1,120}$/.test(s);
 const good = (s,limit) => typeof s==="string" && !!s.trim() && !s.includes("\0") && s.length<=limit;
@@ -21,8 +26,8 @@ const cap = (promise, ms=3200) => new Promise(resolve => {
   const timer=setTimeout(()=>resolve(null),ms);
   Promise.resolve(promise).then(v=>{clearTimeout(timer);resolve(v??null);},()=>{clearTimeout(timer);resolve(null);});
 });
-const globalLog = root => {
-  const dir=join(root,"tape"), file=join(dir,"all-room.jsonl");
+const roomFileLog = (root, filename) => {
+  const dir=join(root,"tape"), file=join(dir,filename);
   return {
     readAll() {
       if (!existsSync(file)) return [];
@@ -33,6 +38,62 @@ const globalLog = root => {
       appendFileSync(file,JSON.stringify({...e,id:randomUUID(),recordedAt:now()})+"\n",{mode:0o600});
     },
   };
+};
+const createRoomRegistry = root => {
+  const dir = join(root, "tape");
+  const file = join(dir, "rooms-registry.json");
+  const empty = () => ({ version: 1, customGroups: [], scopeOverrides: {} });
+  const read = () => {
+    if (!existsSync(file)) return empty();
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      return {
+        version: 1,
+        customGroups: Array.isArray(parsed?.customGroups) ? parsed.customGroups : [],
+        scopeOverrides: parsed?.scopeOverrides && typeof parsed.scopeOverrides === "object" && !Array.isArray(parsed.scopeOverrides)
+          ? parsed.scopeOverrides : {},
+      };
+    } catch {
+      return empty();
+    }
+  };
+  const write = state => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const payload = JSON.stringify({
+      version: 1,
+      customGroups: Array.isArray(state?.customGroups) ? state.customGroups : [],
+      scopeOverrides: state?.scopeOverrides && typeof state.scopeOverrides === "object" ? state.scopeOverrides : {},
+    }, null, 2);
+    const tmp = file + "." + randomBytes(6).toString("hex") + ".tmp";
+    writeFileSync(tmp, payload, { mode: 0o600 });
+    try {
+      renameSync(tmp, file);
+    } catch {
+      writeFileSync(file, payload, { mode: 0o600 });
+      try { unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  };
+  const getOverride = (reg, ws) => {
+    const k = scopeKey(ws);
+    const raw = reg.scopeOverrides?.[k] || (k !== ws ? reg.scopeOverrides?.[ws] : null);
+    return {
+      kicked: raw?.kicked && typeof raw.kicked === "object" && !Array.isArray(raw.kicked) ? raw.kicked : {},
+      muted: raw?.muted && typeof raw.muted === "object" && !Array.isArray(raw.muted) ? raw.muted : {},
+    };
+  };
+  const ensureOverride = (reg, ws) => {
+    const k = scopeKey(ws);
+    if (!reg.scopeOverrides || typeof reg.scopeOverrides !== "object") reg.scopeOverrides = {};
+    if (!reg.scopeOverrides[k] && k !== ws && reg.scopeOverrides[ws]) {
+      reg.scopeOverrides[k] = reg.scopeOverrides[ws];
+      delete reg.scopeOverrides[ws];
+    }
+    const slot = reg.scopeOverrides[k] || (reg.scopeOverrides[k] = { kicked: {}, muted: {} });
+    if (!slot.kicked || typeof slot.kicked !== "object" || Array.isArray(slot.kicked)) slot.kicked = {};
+    if (!slot.muted || typeof slot.muted !== "object" || Array.isArray(slot.muted)) slot.muted = {};
+    return slot;
+  };
+  return { file, read, write, getOverride, ensureOverride };
 };
 const byName = (a,b) => Number(b.active)-Number(a.active) || (b.last||"").localeCompare(a.last||"") || a.id.localeCompare(b.id);
 const receipt = (p,r) => ({id:p.id,name:p.name,readConfirmed:false,...r});
@@ -56,8 +117,46 @@ function sharedMessage(m,people) {
 const recipientRef=(ws,p)=>hash(["room-recipient-v1",ws,p.id,p.hostId,p.sid,p.nativeDir||"",
   p.nativeDir&&p.hostId!=="antigravity"?"":p.workspaceDir||"",!!p.canSend]).slice(0,32);
 const changedTarget=()=>({...err("收件对象或所属项目已变化，未发送。请刷新后重新核对名单。"),reason:"roster_changed"});
-const fields = new Set(["action","workspaceDir","actor","sessionId","requestId","participants","targets","participantId","recipientRefs",
-  "text","summary","broadcast","messageId","replyTo","cursor"]);
+function submittedVersion(m) {
+  const r=m?.record;
+  return m?.kind==="submit" && r?.type==="submit" && ["event","excerpt"].includes(r.origin) &&
+    idOk(r.version) ? r.version : "";
+}
+
+function validateRoomLink(input,messages,agent) {
+  const anchor=input.replyTo, tid=input.threadId, version=input.refVersionId;
+  if (tid!==undefined && !idOk(tid) || version!==undefined && !idOk(version) ||
+      anchor!==undefined && !idOk(anchor)) return err("请核对原消息、讨论串和版本编号。",400);
+  if (input.placement!==undefined && (!tid || !["thread","main"].includes(input.placement)))
+    return err("请在原讨论中选择显示位置。",400);
+  const byId=new Map(messages.map(m=>[m.id,m]));
+  const source=anchor?byId.get(anchor):null;
+  if (anchor && !source) return err("请回复本群已有消息。");
+  if (tid && source?.threadId && tid!==source.threadId) return err("引用与当前讨论不一致，请回到原话。");
+  if (tid && !source && !messages.some(m=>m.threadId===tid))
+    return err("开始讨论需指定本群原话。");
+  if (version) {
+    let current=source;
+    const seen=new Set();
+    while (current?.kind==="group" && current.refVersionId===version && current.replyTo &&
+           !seen.has(current.id)) {
+      seen.add(current.id);
+      current=byId.get(current.replyTo);
+    }
+    const original=submittedVersion(current);
+    if (!original || original!==version) return err("没有核对到所引用的原版本，请重新打开原件。");
+    try {
+      bindVersionLockedReference({messageId:current.id,versionId:version,requireVerified:true,
+        versions:[{messageId:current.id,versionId:original}]});
+    } catch { return err("原件未通过版本核对。"); }
+  }
+  return {ok:true,fields:{
+    ...(tid && {threadId:tid,threadPlacement:agent && input.placement!=="main"?"thread":"main"}),
+    ...(anchor && {refMessageId:anchor}), ...(version && {refVersionId:version})}};
+}
+
+const fields = new Set(["sentRequestId","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","targets","participantId","recipientRefs",
+  "text","summary","broadcast","messageId","replyTo","cursor","title","memberIds","muted","reason"]);
 // A historical identifier can be written by someone else. Only the original
 // participant's project action, signature, or own outgoing letter establishes
 // a project association. Native presence and owner invitations are independent.
@@ -73,7 +172,7 @@ function indexParticipants(ws,entry,people) {
   indexProject(ws,events,letters,people);
 }
 function mergeParticipants(events,people,dir) {
-  const explicit=new Set(), pending=new Map(), addressed=new Map();
+  const explicit=new Set(), pending=new Map(), pendingAt=new Map(), addressed=new Map();
   const outcome=invitationOutcomes(events);
   for (const d of events) {
     if (dir && d.message?.targets?.length) addressed.set(d.message.id,d.message.targets);
@@ -87,12 +186,16 @@ function mergeParticipants(events,people,dir) {
       if (state==="failed") continue;
       const m=people.map.get(p.id) || people.add(p.hostId,p.sid,p.workspaceDir||dir,p.last,p.title);
       if (!m) continue;
-      if (state==="member") { explicit.add(m.id);pending.delete(m.id); }
-      else if (!explicit.has(m.id)) pending.set(m.id,d.message.id);
+      if (state==="member") { explicit.add(m.id);pending.delete(m.id);pendingAt.delete(m.id); }
+      else if (!explicit.has(m.id)) { pending.set(m.id,d.message.id);pendingAt.set(m.id,d.message.at||""); }
     }
   }
   for (const d of events) {
     if (d.detachedReceipt) continue;
+    if (dir && d.message?.kind==="group" && d.sender && validRoomAddress(d.sender.hostId,d.sender.sid) &&
+        keyOf(d.sender.hostId,d.sender.sid)===d.message.fromId && !people.map.has(d.sender.id)) {
+      people.add(d.sender.hostId,d.sender.sid,dir,d.message.at||"");
+    }
     const p=people.map.get(d.message?.fromId || (d.receipt?.readConfirmed ? d.participantId : ""));
     // A confirmed response remains valid project participation even when the
     // host now reports a different native directory for the same session.
@@ -105,12 +208,18 @@ function mergeParticipants(events,people,dir) {
       if (!p.last || at>p.last) p.last=at;
     }
   }
-  return {explicit,pending};
+  return {explicit,pending,pendingAt};
 }
 
-export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath}) {
-  const globalTimeline=globalLog(exoHome);
+export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath,emitEvent}) {
+  const globalTimeline=roomFileLog(exoHome,"all-room.jsonl");
+  const customTimeline=groupId=>roomFileLog(exoHome,"room-"+groupId+".jsonl");
+  const registryStore=createRoomRegistry(exoHome);
   const writing=new Set();
+  const notifyRoom = (targetWs, reason) => {
+    if (typeof emitEvent !== "function") return;
+    try { emitEvent("room.updated", { workspaceDir: targetWs || "@all", reason: reason || "updated", at: now() }); } catch {}
+  };
   let catalogCache;
   const visibleWorkspaces = () => filterHumanVisibleWorkspaces(
     workspaces()?.workspaces || [],
@@ -136,11 +245,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const d=relay.getFullDelivery?.({deliveryId})?.delivery;
     const key="room-"+hash([original.request,p.id]);
     if (!d || d.deliveryId!==deliveryId || d.fromHost!=="project-room" || d.idempotencyKey!==key ||
-        d.targetHostId!==p.hostId || d.targetSessionId!==p.sid || !d.workspaceDir ||
-        (ws!==all && !sameWorkspace(d.workspaceDir, ws)) ||
+        d.targetHostId!==p.hostId || d.targetSessionId!==p.sid || (!isVirtualWs(ws) && !d.workspaceDir) ||
+        (!isVirtualWs(ws) && !sameWorkspace(d.workspaceDir, ws)) ||
         (d.deliveredToSessionId && d.deliveredToSessionId!==p.sid) || (d.ackedSessionId && d.ackedSessionId!==p.sid) ||
         typeof d.message!=="string" || digest(d.message)!==d.messageSha256 ||
-        proof(ws,d.workspaceDir,id,p.id,key,d.messageSha256)!==link.deliveryProof) return;
+        proof(ws,d.workspaceDir || "",id,p.id,key,d.messageSha256)!==link.deliveryProof) return;
     return d;
   }
   function confirmLetter(ws,records,id,p,summary) {
@@ -245,21 +354,28 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (Object.isFrozen(events)) projections.set(events,result);
     return result;
   }
-  function capture(entries) {
+  function capture(entries, reg = registryStore.read()) {
     const relay=getRelay(),groups=relay.roomLetterGroups?.(entries.map(e=>e.workspaceDir));
-    const rows=entries.map(e=>({...e,events:view(e.timeline),
+    const rows=entries.map(e=>({...e,isCustomGroup:false,isVirtual:false,events:view(e.timeline),
       letters:groups ? groups.get(e.workspaceDir)||[] : relay.roomLetters(e.workspaceDir)}));
-    rows.push({workspaceDir:all,title:"全部活跃会话",active:false,timeline:globalTimeline,
-      events:view(globalTimeline),letters:[]});
-    return rows.map(r=>({...r,...roomProjection(r.events,r.workspaceDir)}));
+    for (const cg of reg.customGroups) {
+      if (!cg || !isCustomGroupId(cg.id) || cg.dissolved) continue;
+      const tl=customTimeline(cg.id);
+      rows.push({workspaceDir:cg.id,title:cg.title||"自建群聊",active:false,isCustomGroup:true,isVirtual:true,
+        kind:"custom",createdAt:cg.createdAt||"",customGroup:cg,timeline:tl,events:view(tl),letters:[]});
+    }
+    rows.push({workspaceDir:all,title:"全部活跃会话",active:false,isCustomGroup:false,isVirtual:true,
+      timeline:globalTimeline,events:view(globalTimeline),letters:[]});
+    return { rows: rows.map(r=>({...r,...roomProjection(r.events,r.workspaceDir)})), reg };
   }
   const sharedRows=duringRead(async()=>capture(await mounts()));
-  function index(rows,hosts) {
+  function index(captured,hosts) {
+    const { rows, reg } = Array.isArray(captured) ? { rows: captured, reg: registryStore.read() } : captured;
     // A request owns its membership and mutable receipt view. Only the
     // unmodified input arrays can be shared by two simultaneous reads.
     const people=makePeople(),scopes=new Map();
     for (const entry of rows) {
-      if (entry.workspaceDir!==all) indexParticipants(entry.workspaceDir,entry,people);
+      if (!entry.isVirtual) indexParticipants(entry.workspaceDir,entry,people);
       scopes.set(entry.workspaceDir,{...entry});
     }
     for (const s of hosts) {
@@ -272,11 +388,48 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         /^(RUN_STATE_RUNNING|running|active|inProgress)$/i.test(s.runState || s.status||""));
       if (p && s.workspaceDir) p.nativeDir=s.workspaceDir;
       if (p && /^(RUN_STATE_RUNNING|running|active|inProgress)$/i.test(s.runState || s.status||"")) p.busy=true;
+      const rawActAt = s.updatedAt || s.lastActiveAt || s.updateTime || "";
+      if (p && rawActAt) p.lastActiveAt = String(rawActAt);
+      const rawStep = typeof s.currentStep === "string" && s.currentStep.trim()
+        ? s.currentStep.trim()
+        : (typeof s.statusText === "string" && s.statusText.trim()
+          ? s.statusText.trim()
+          : (typeof s.summary === "string" && s.summary.trim() ? s.summary.trim() : ""));
+      if (p && rawStep) p.liveSummary = rawStep.replace(/\s+/g, " ").slice(0, 60);
       if (p && s.hostId==="dsh") p.canSend=true;
       if (p && cleanTitle) {
         const hostPrefix=({codex:"Codex",antigravity:"反重力",dsh:"DSH"})[p.hostId]||"";
         if (hostPrefix && (cleanTitle.startsWith(hostPrefix+" · ") || cleanTitle.startsWith(hostPrefix+" ") || cleanTitle.startsWith(hostPrefix+"活跃"))) {
           p.name=cleanTitle;
+        }
+      }
+    }
+    for (const cg of reg.customGroups) {
+      if (!cg || cg.dissolved || !Array.isArray(cg.members)) continue;
+      for (const m of cg.members) {
+        if (!m || !validRoomAddress(m.hostId, m.sid) || keyOf(m.hostId, m.sid) !== m.id) continue;
+        const existing = people.map.get(m.id);
+        if (existing) {
+          if (m.workspaceDir) {
+            if (!existing.workspaceDir) existing.workspaceDir = m.workspaceDir;
+            if (!existing.nativeDir) existing.nativeDir = m.workspaceDir;
+            existing.dirs?.add?.(m.workspaceDir);
+            if (!existing.projectName) existing.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
+          }
+          if (existing.hostId === "antigravity" || existing.hostId === "dsh") existing.canSend = true;
+          continue;
+        }
+        const cleanTitle = typeof m.name === "string" ? m.name.replace(/^(?:Codex|反重力|DSH)\s*·\s*/i, "").trim() : "";
+        const p = people.add(m.hostId, m.sid, "", "", cleanTitle, false);
+        if (p) {
+          if (m.workspaceDir) {
+            p.workspaceDir = m.workspaceDir;
+            p.nativeDir = m.workspaceDir;
+            p.dirs?.add?.(m.workspaceDir);
+            p.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
+          }
+          if (p.hostId === "antigravity" || p.hostId === "dsh") p.canSend = true;
+          if (typeof m.name === "string" && m.name.trim()) p.name = m.name.trim();
         }
       }
     }
@@ -286,12 +439,105 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       }
     }
     for (const [ws,g] of scopes) {
-      Object.assign(g,mergeParticipants(g.records,people,ws===all?"":ws));
+      Object.assign(g,mergeParticipants(g.records,people,g.isVirtual?"":ws));
+      g.kicked=new Set();
+      g.kickedAt=new Map();
+      g.muted=new Set();
+      g.customActive=new Set();
+      if (g.isCustomGroup) {
+        for (const m of g.customGroup?.members || []) {
+          if (!m?.id) continue;
+          if (m.status==="active") g.customActive.add(m.id);
+          else if (m.status==="kicked" || m.status==="left") {
+            g.kicked.add(m.id);
+            g.kickedAt.set(m.id, m.updatedAt || "");
+          }
+          if (m.muted===true) g.muted.add(m.id);
+        }
+      } else {
+        const ov=registryStore.getOverride(reg, ws);
+        for (const [pid, meta] of Object.entries(ov.kicked || {})) {
+          g.kicked.add(pid);
+          g.kickedAt.set(pid, meta?.at || "");
+        }
+        for (const [pid, flag] of Object.entries(ov.muted || {})) {
+          if (flag===true) g.muted.add(pid);
+        }
+      }
+      for (const [pid] of [...g.pending.entries()]) {
+        if (!g.kicked.has(pid)) continue;
+        const pAt = g.pendingAt?.get(pid) || "";
+        const kAt = g.kickedAt.get(pid) || "";
+        if (!pAt || (kAt && pAt <= kAt)) g.pending.delete(pid);
+      }
     }
     if (hosts.noCodex) for (const p of people.map.values()) {
       if (p.hostId==="codex") p.canSend=false;
     }
-    return {people,scopes};
+    return {people,scopes,reg};
+  }
+
+  function virtualLettersFor(g, scopes, people) {
+    const ids=new Set(g.records.map(r=>r.receipt?.deliveryId).filter(Boolean));
+    if (!ids.size) return [];
+    const mounted=[...scopes.values()].filter(s=>!s.isVirtual);
+    const found=mounted.flatMap(s=>s.letters).filter(d=>d.fromHost==="project-room" && ids.has(d.deliveryId));
+    if (found.length>=ids.size) return found;
+    const seen=new Set(found.map(d=>d.deliveryId));
+    const mountedDirs=new Set(mounted.map(s=>scopeKey(s.workspaceDir)));
+    const extraDirs=new Set();
+    for (const p of people.map.values()) {
+      const dir=p.nativeDir || p.workspaceDir;
+      if (dir && !mountedDirs.has(scopeKey(dir))) extraDirs.add(dir);
+    }
+    const relay=getRelay();
+    for (const dir of extraDirs) {
+      for (const d of relay.roomLetters?.(dir) || []) {
+        if (d.fromHost==="project-room" && ids.has(d.deliveryId) && !seen.has(d.deliveryId)) {
+          seen.add(d.deliveryId);
+          found.push(d);
+        }
+      }
+    }
+    return found;
+  }
+
+  function markJoinedInRegistry(targetWs, p) {
+    if (!p?.id) return;
+    const reg=registryStore.read();
+    const ts=now();
+    let changed=false;
+    if (isCustomGroupId(targetWs)) {
+      const cg=reg.customGroups.find(x=>x && x.id===targetWs && !x.dissolved);
+      if (cg) {
+        if (!Array.isArray(cg.members)) cg.members=[];
+        const existing=cg.members.find(m=>m.id===p.id);
+        if (existing) {
+          if (existing.status!=="active") {
+            existing.status="active";
+            existing.updatedAt=ts;
+            changed=true;
+          }
+        } else {
+          cg.members.push({
+            id:p.id, hostId:p.hostId, sid:p.sid,
+            workspaceDir:p.nativeDir||p.workspaceDir||"",
+            name:p.name||p.id, status:"active", muted:false,
+            joinedAt:ts, updatedAt:ts,
+          });
+          changed=true;
+        }
+        if (changed) cg.updatedAt=ts;
+      }
+    } else {
+      const key=scopeKey(targetWs);
+      const ov=reg.scopeOverrides[key] || (key!==targetWs ? reg.scopeOverrides[targetWs] : null);
+      if (ov?.kicked && Object.hasOwn(ov.kicked, p.id)) {
+        delete ov.kicked[p.id];
+        changed=true;
+      }
+    }
+    if (changed) registryStore.write(reg);
   }
 
   const receiver=duringRead(async()=>{
@@ -304,7 +550,23 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
 
   async function run(input={},paired={}) {
     if (!input || typeof input!=="object" || Array.isArray(input) || Object.keys(input).some(k=>!fields.has(k))) return err("群聊参数无效",400);
+    if (Object.hasOwn(input,"roomId")) {
+      if (typeof input.roomId !== "string" || !input.roomId.trim()) return err("群聊 roomId 参数无效",400);
+      if (input.workspaceDir !== undefined && input.workspaceDir !== input.roomId) return err("roomId 与 workspaceDir 不一致",400);
+      input = { ...input, workspaceDir: input.roomId.trim() };
+    }
     const {action,workspaceDir:ws,actor,sessionId}=input;
+    const bySenderRequest=Object.hasOwn(input,"sentRequestId");
+    if (bySenderRequest && (action!=="history" || !idOk(input.sentRequestId) ||
+      input.messageId!==undefined || input.cursor!==undefined || input.requestId!==undefined))
+      return err("查询已发记录请只给原发送编号。",400);
+    const linked=["threadId","refMessageId","refVersionId","placement"].some(k=>Object.hasOwn(input,k));
+    if (linked && action!=="send") return err("讨论和版本只能随群消息提交。",400);
+    if (Object.hasOwn(input,"refMessageId")) {
+      if (!idOk(input.refMessageId) || input.replyTo!==undefined && input.replyTo!==input.refMessageId)
+        return err("原话与回复对象不一致。",400);
+      input={...input,replyTo:input.refMessageId};
+    }
     const agent=actor!==undefined||sessionId!==undefined;
     const trustedReadOnlyObserver = Boolean(
       agent
@@ -328,33 +590,111 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         typeof ref!=="string" || !/^[a-f0-9]{32}$/.test(ref))) return changedTarget();
     }
     if (action==="conversation" && !owner) return err("请由机主打开成员私聊。",403);
-    if (!["projects","history","context","conversation","join","send","ack"].includes(action)) return err("未知群操作",400);
-    if (action==="projects" && owner && input.summary!=="overview") return {ok:true,projects:[{workspaceDir:all,title:"全部活跃会话",active:false},...projects()]};
+    const groupMgmtActions=["create_group","kick","mute_member","rename_group","dissolve_group"];
+    if (groupMgmtActions.includes(action) && !owner) return err("群管理操作仅限机主执行。",403);
+    if (!["projects","history","context","conversation","join","send","ack",...groupMgmtActions].includes(action))
+      return err("未知群操作",400);
+    if (action==="projects" && owner && input.summary!=="overview") {
+      const reg=registryStore.read();
+      const customItems=reg.customGroups
+        .filter(cg=>cg && isCustomGroupId(cg.id) && !cg.dissolved)
+        .map(cg=>({workspaceDir:cg.id,title:cg.title||"自建群聊",active:false,isCustomGroup:true,kind:"custom",createdAt:cg.createdAt||""}));
+      return {ok:true,projects:[{workspaceDir:all,title:"全部活跃会话",active:false},...customItems,...projects()]};
+    }
     const reading=["projects","history","context"].includes(action);
     const [hosts,entries]=reading
       ? await Promise.all([agent?agentSessions():serviceSessions(false),sharedRows()])
       : [await serviceSessions(true,action==="conversation"),await mounts()];
     // For writes, take a fresh snapshot after asynchronous discovery. There
     // is no await between this point and the reservation of a new message.
-    const {people,scopes}=index(reading?entries:capture(entries),hosts);
-    const member=(g,p)=>!!p&&!g.pending.has(p.id)&&(g.explicit.has(p.id)||(g.workspaceDir===all ? p.active : p.dirs.has(g.workspaceDir)));
+    const {people,scopes,reg}=index(reading?entries:capture(entries),hosts);
+    const isMuted=(g,pid)=>Boolean(g?.muted?.has(pid));
+    const member=(g,p)=>{
+      if (!p || g.kicked.has(p.id) || g.pending.has(p.id)) return false;
+      if (g.isCustomGroup) return g.customActive.has(p.id) || g.explicit.has(p.id);
+      return g.explicit.has(p.id) || (g.workspaceDir===all ? p.active : p.dirs.has(g.workspaceDir));
+    };
+    const appendSystem=(timeline,title,text,targetWs)=>{
+      const sysMsg={id:"room-"+randomUUID(),at:now(),from:"系统",fromId:"system",kind:"system",title,broadcast:false,text,targets:[]};
+      timeline.append({kind:"sync",actor:"human",topic:"project-room",summary:text,data:{protocol,message:sysMsg}});
+      if (targetWs) notifyRoom(targetWs, title);
+      return sysMsg;
+    };
+    if (action==="create_group") {
+      if (!good(input.title,80)) return err("请输入 1 到 80 字的群名称。",400);
+      if (input.requestId!==undefined && !idOk(input.requestId)) return err("群聊请求号无效。",400);
+      const rawIds=input.memberIds===undefined ? [] : input.memberIds;
+      if (!Array.isArray(rawIds) || rawIds.length>100 || rawIds.some(x=>!idOk(x)))
+        return err("请核对所选成员名单。",400);
+      const uniqueIds=[...new Set(rawIds)];
+      const selectedPeople=uniqueIds.map(id=>people.map.get(id));
+      if (selectedPeople.some(p=>!p)) return err("部分所选会话已不在当前目录，请刷新后重试。",400);
+      const freshReg=registryStore.read();
+      if (input.requestId) {
+        const existing=freshReg.customGroups.find(cg=>cg && !cg.dissolved && cg.createRequestId===input.requestId);
+        if (existing) return {ok:true,replay:true,workspaceDir:existing.id,group:existing};
+      }
+      let groupId="group-"+randomBytes(4).toString("hex");
+      while (freshReg.customGroups.some(cg=>cg?.id===groupId)) groupId="group-"+randomBytes(4).toString("hex");
+      const ts=now();
+      const cleanTitle=input.title.trim();
+      const group={
+        id:groupId,title:cleanTitle,createdAt:ts,updatedAt:ts,dissolved:false,
+        ...(input.requestId?{createRequestId:input.requestId}:{}),
+        members:selectedPeople.map(p=>({
+          id:p.id,hostId:p.hostId,sid:p.sid,workspaceDir:p.nativeDir||p.workspaceDir||"",
+          name:p.name,status:"active",muted:false,joinedAt:ts,updatedAt:ts,
+        })),
+      };
+      freshReg.customGroups.push(group);
+      registryStore.write(freshReg);
+      const message=appendSystem(customTimeline(groupId),"创建群聊",
+        "创建了群聊「"+cleanTitle+"」，拉入 "+group.members.length+" 位成员",groupId);
+      notifyRoom(groupId, "create_group");
+      return {ok:true,workspaceDir:groupId,group,message};
+    }
+    if (action==="rename_group") {
+      if (!isCustomGroupId(ws)) return err("只能修改自建群聊的名称。",400);
+      if (!good(input.title,80)) return err("请输入 1 到 80 字的群名称。",400);
+      const freshReg=registryStore.read();
+      const cg=freshReg.customGroups.find(x=>x && x.id===ws && !x.dissolved);
+      if (!cg) return err("该自建群聊不存在或已解散。",404);
+      const cleanTitle=input.title.trim();
+      cg.title=cleanTitle;
+      cg.updatedAt=now();
+      registryStore.write(freshReg);
+      const message=appendSystem(customTimeline(cg.id),"群名变更","将群名称修改为「"+cleanTitle+"」",cg.id);
+      notifyRoom(cg.id, "rename_group");
+      return {ok:true,workspaceDir:cg.id,title:cleanTitle,group:cg,message};
+    }
+    if (action==="dissolve_group") {
+      if (!isCustomGroupId(ws)) return err("只能解散自建群聊。",400);
+      const freshReg=registryStore.read();
+      const cg=freshReg.customGroups.find(x=>x && x.id===ws && !x.dissolved);
+      if (!cg) return err("该自建群聊不存在或已解散。",404);
+      cg.dissolved=true;
+      cg.updatedAt=now();
+      registryStore.write(freshReg);
+      const message=appendSystem(customTimeline(cg.id),"群聊解散","已解散群聊「"+(cg.title||cg.id)+"」",cg.id);
+      notifyRoom(cg.id, "dissolve_group");
+      return {ok:true,workspaceDir:cg.id,dissolved:true,message};
+    }
     if (action==="projects") {
       if (agent) return {ok:true,projects:[...scopes.values()].filter(g=>member(g,people.map.get(me)))
-        .map(({workspaceDir,title,active})=>({workspaceDir,title,active}))};
-      const globalScope=scopes.get(all);
-      const globalLetters=globalScope ? (() => {
-        const ids=new Set(globalScope.records.map(r=>r.receipt?.deliveryId).filter(Boolean));
-        return [...scopes.values()].filter(s=>s!==globalScope).flatMap(s=>s.letters)
-          .filter(d=>d.fromHost==="project-room" && ids.has(d.deliveryId));
-      })() : [];
-      const baseList=[{workspaceDir:all,title:"全部活跃会话",active:false},...projects()];
+        .map(({workspaceDir,title,active,isCustomGroup})=>({workspaceDir,title,active,
+          ...(isCustomGroup?{isCustomGroup:true,kind:"custom"}:{})}))};
+      const customItems=reg.customGroups
+        .filter(cg=>cg && isCustomGroupId(cg.id) && !cg.dissolved)
+        .map(cg=>({workspaceDir:cg.id,title:cg.title||"自建群聊",active:false,isCustomGroup:true,kind:"custom",createdAt:cg.createdAt||""}));
+      const baseList=[{workspaceDir:all,title:"全部活跃会话",active:false},...customItems,...projects()];
       const confirmedStatus=s=>["已回复","已签收","处理中","已完成"].includes(s);
       const overviewProjects=baseList.map(item=>{
         const g=scopes.get(item.workspaceDir);
         if (!g) return {...item,memberCount:0,activeCount:0,unreadCount:0,pendingInvitationsCount:0,messageCount:0,lastAt:"",lastFrom:"",lastPreview:""};
-        const isGlobal=g.workspaceDir===all;
+        const isVirtual=Boolean(g.isVirtual);
         const gMembers=[...people.map.values()].filter(p=>member(g,p));
-        const feed=makeFeed({workspaceDir:g.workspaceDir,events:isGlobal?[]:g.events,letters:isGlobal?globalLetters:g.letters,people,roomEvents:g.records});
+        const feedLetters=isVirtual ? virtualLettersFor(g,scopes,people) : g.letters;
+        const feed=makeFeed({workspaceDir:g.workspaceDir,events:isVirtual?[]:g.events,letters:feedLetters,people,roomEvents:g.records});
         let unreadCount=0;
         for (const m of feed) {
           if (m.kind!=="group" && m.kind!=="join") continue;
@@ -377,60 +717,217 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         ...(hosts.noCodex?{directoryNote:"本机未发现 Codex 入口，可向其他可用会话群发。"}:{}),
         ...(hosts.directoryWarning?{directoryComplete:false,directoryWarning:hosts.directoryWarning}:{})};
     }
-    const g=scopes.get(ws),global=ws===all;
+    const g=scopes.get(ws),global=ws===all,isCustom=Boolean(g?.isCustomGroup),isVirtual=global||isCustom;
     if (!g) return err("请明确选择已挂载的项目或总群。",404);
-    if (global) {
-      // Global messages may be delivered via the recipient's own workspace.
+    if (action==="kick") {
+      if (!idOk(input.participantId)) return err("请指定要移出的成员。",400);
+      const target=people.map.get(input.participantId);
+      if (!target || !member(g,target)) return err("该成员当前不在本群中。",404);
+      const freshReg=registryStore.read();
+      const ts=now();
+      if (isCustom) {
+        const cg=freshReg.customGroups.find(x=>x && x.id===ws && !x.dissolved);
+        if (!cg) return err("该自建群聊不存在或已解散。",404);
+        if (!Array.isArray(cg.members)) cg.members=[];
+        const existing=cg.members.find(m=>m.id===target.id);
+        if (existing) {
+          existing.status="kicked";
+          existing.updatedAt=ts;
+        } else {
+          cg.members.push({
+            id:target.id,hostId:target.hostId,sid:target.sid,workspaceDir:target.nativeDir||target.workspaceDir||"",
+            name:target.name,status:"kicked",muted:false,joinedAt:ts,updatedAt:ts,
+          });
+        }
+        cg.updatedAt=ts;
+      } else {
+        const ov=registryStore.ensureOverride(freshReg, ws);
+        ov.kicked[target.id]={at:ts,...(good(input.reason,200)?{reason:input.reason.trim()}:{})};
+      }
+      registryStore.write(freshReg);
+      const message=appendSystem(g.timeline,"成员变动","已将 "+target.name+" 移出群聊",ws);
+      notifyRoom(ws, "kick");
+      return {ok:true,workspaceDir:ws,participantId:target.id,kicked:true,message};
+    }
+    if (action==="mute_member") {
+      if (!idOk(input.participantId) || typeof input.muted!=="boolean")
+        return err("请指定成员和免打扰开关状态。",400);
+      const target=people.map.get(input.participantId);
+      if (!target || !member(g,target)) return err("该成员当前不在本群中。",404);
+      const freshReg=registryStore.read();
+      const ts=now();
+      if (isCustom) {
+        const cg=freshReg.customGroups.find(x=>x && x.id===ws && !x.dissolved);
+        if (!cg) return err("该自建群聊不存在或已解散。",404);
+        if (!Array.isArray(cg.members)) cg.members=[];
+        const existing=cg.members.find(m=>m.id===target.id);
+        if (existing) {
+          existing.muted=input.muted;
+          existing.updatedAt=ts;
+        } else {
+          cg.members.push({
+            id:target.id,hostId:target.hostId,sid:target.sid,workspaceDir:target.nativeDir||target.workspaceDir||"",
+            name:target.name,status:"active",muted:input.muted,joinedAt:ts,updatedAt:ts,
+          });
+        }
+        cg.updatedAt=ts;
+      } else {
+        const ov=registryStore.ensureOverride(freshReg, ws);
+        if (input.muted) ov.muted[target.id]=true;
+        else delete ov.muted[target.id];
+      }
+      registryStore.write(freshReg);
+      notifyRoom(ws, "mute_member");
+      return {ok:true,workspaceDir:ws,participantId:target.id,muted:input.muted};
+    }
+    if (isVirtual) {
+      // Global and custom-group messages may be delivered via the recipient's own workspace.
       // Only their linked receipts are visible, never that project's feed.
-      const ids=new Set(g.records.map(r=>r.receipt?.deliveryId).filter(Boolean));
-      g.letters=[...scopes.values()].filter(s=>s!==g).flatMap(s=>s.letters)
-        .filter(d=>d.fromHost==="project-room" && ids.has(d.deliveryId));
+      g.letters=virtualLettersFor(g,scopes,people);
     }
     const invite=me ? g.pending.get(me) : undefined;
     // A fast or late recipient can inspect and sign its own invitation. It
     // does not receive later broadcasts until delivery has been confirmed.
     const followUp=invite && (reading || (action==="ack" && input.messageId===invite) ||
       (action==="send" && input.replyTo===invite));
+    // Allow same-project sessions to auto-join when speaking in their project room,
+    // while keeping explicitly kicked members strictly blocked.
+    if (!isVirtual && agent && !trustedReadOnlyObserver && action==="send" && !g.kicked.has(me) && !g.pending.has(me)) {
+      const existing=people.map.get(me);
+      if (!member(g,existing) && (!existing?.nativeDir || sameWorkspace(existing.nativeDir,ws))) {
+        const joined=existing || people.add(actor,sessionId,ws,now());
+        if (joined) {
+          joined.dirs.add(ws);
+          g.explicit.add(joined.id);
+        }
+      }
+    }
     const outsider=agent&&!trustedReadOnlyObserver&&!followUp&&!member(g,people.map.get(me));
     // Recipients may age out while an insert is in flight. The original
     // target list grants access to that item alone, never to a newer feed.
     const detached=outsider && global && (action==="ack"||action==="history") &&
       idOk(input.messageId) && receivedOriginal(g.records,input.messageId,{id:me,hostId:actor,sid:sessionId});
     if (outsider && !detached) return err("当前原会话未加入该群。",403);
+    const full=makeFeed({workspaceDir:ws,events:isVirtual?[]:g.events,letters:g.letters,people,roomEvents:g.records});
+    for (const m of full) {
+      const version=submittedVersion(m);
+      if (version) m.refVersionId=version;
+      if (m.threadId && (m.threadPlacement==="thread" || m.threadPlacement==="main")) m.visibility=m.threadPlacement;
+    }
     const members=[...people.map.values()].filter(p=>member(g,p)).sort(byName);
     const sharedMembers=members.map(roomPerson);
-    const direct=agent&&!trustedReadOnlyObserver?addressing(input,me,members,!global&&!followUp&&!detached&&!hosts.directoryWarning):null;
-    const ownerView=p=>({...person(p),recipientRef:recipientRef(ws,p)});
+    const direct=agent&&!trustedReadOnlyObserver?addressing(input,me,members,!isVirtual&&!followUp&&!detached&&!hosts.directoryWarning):null;
+    const ownerView=p=>{
+      const lastMsg = [...full].reverse().find(m => m.fromId === p.id && m.kind !== "system");
+      const waitingOwner = Boolean(lastMsg?.needsHuman && !full.some(m => m.replyTo === lastMsg.id && m.fromId === "owner"));
+      const liveState = waitingOwner ? "waiting" : (p.busy ? "working" : (p.active ? "replied" : "offline"));
+      // Empirical reply duration from real past turns in this room (never fabricated)
+      const replyDurations = [];
+      for (const replyMsg of full) {
+        if (replyMsg.fromId !== p.id || !replyMsg.replyTo) continue;
+        const orig = full.find(x => x.id === replyMsg.replyTo);
+        if (!orig?.at || !replyMsg.at) continue;
+        const sec = Math.round((Date.parse(replyMsg.at) - Date.parse(orig.at)) / 1000);
+        if (Number.isFinite(sec) && sec > 0 && sec <= 1800) replyDurations.push(sec);
+      }
+      replyDurations.sort((a, b) => a - b);
+      const typicalReplySec = replyDurations.length
+        ? replyDurations[Math.floor(replyDurations.length / 2)]
+        : null;
+      let activityText = "";
+      if (waitingOwner) activityText = "停下来等你指示";
+      else if (p.busy) {
+        activityText = p.liveSummary
+          ? p.liveSummary
+          : (p.projectName ? ("正在「" + p.projectName + "」处理任务") : "正在运行处理任务");
+      } else if (lastMsg?.milestone) activityText = "刚汇报：" + String(lastMsg.milestone).slice(0, 22);
+      else if (p.active) activityText = lastMsg?.text ? ("活跃 · 最近发过：" + String(lastMsg.text).replace(/\s+/g, " ").slice(0, 20)) : "在线空闲";
+      else activityText = "当前闲置";
+      const lastActiveAt = p.lastActiveAt || lastMsg?.at || p.at || "";
+      return {
+        ...person(p),
+        muted: isMuted(g, p.id),
+        busy: Boolean(p.busy),
+        liveState,
+        activityText,
+        ...(lastActiveAt ? { lastActiveAt } : {}),
+        ...(typicalReplySec != null ? { typicalReplySec } : {}),
+        recipientRef: recipientRef(ws, p),
+      };
+    };
     const participants=owner?members.map(ownerView):direct?sharedMembers.map(p=>{
       const address=direct.address(p.id), last=address?direct.prior(p.id):null;
       return address?{...p,address,
         ...(people.map.get(p.id)?.busy?{busy:true}:{}),
         ...(last?{recentUnconfirmed:last,attentionNote:"前件尚未签收，确有不同的新任务再明确提醒。"}:{})}:p;
     }):sharedMembers;
-    const full=makeFeed({workspaceDir:ws,events:global?[]:g.events,letters:g.letters,people,roomEvents:g.records});
     if (action==="conversation") return roomConversation(input,{owner,members,hosts,messages:full,workspaceDir:ws,scopes});
     let shared;
     const sharedMessages=()=>shared??=full.map(m=>sharedMessage(m,people));
     const messages=owner?full:sharedMessages();
     const context=()=>buildRoomContext({title:g.title,workspaceDir:ws,messages:sharedMessages(),participants:sharedMembers,
-      events:global?[]:g.events,state:global?null:g.kernel.getState(),global});
+      events:isVirtual?[]:g.events,state:isVirtual?null:g.kernel.getState(),global,customGroup:isCustom});
     for (const m of messages) {
       m.self=m.fromId===me;
       if (!m.targets.length) m.broadcast=false;
       for (const t of m.targets) {
-        if (t.readConfirmed===undefined) t.readConfirmed=["已回复","已签收","处理中","已完成"].includes(t.status);
+        if (t.readConfirmed===undefined) t.readConfirmed=["已回复","已签收","已读","处理中","已完成"].includes(t.status);
       }
     }
-    if (action==="context") return {ok:true,workspaceDir:ws,context:context()};
+    // Like human IM apps (WeChat/Feishu/Telegram), opening a room or replying automatically marks unread items read.
+    const autoMarkRead = (targetMessages) => {
+      if (!agent || trustedReadOnlyObserver || !me || !Array.isArray(targetMessages)) return;
+      const selfPerson = people.map.get(me) || { hostId: actor, sid: sessionId, id: me };
+      let markedAny = false;
+      for (const m of targetMessages) {
+        const t = m?.targets?.find(x => x.id === me);
+        if (!t || t.readConfirmed) continue;
+        const ts = now();
+        try {
+          g.timeline.append({
+            kind: "sync",
+            actor,
+            topic: "project-room",
+            summary: "已读",
+            data: {
+              protocol,
+              messageId: m.id,
+              participantId: me,
+              ...(detached ? { detachedReceipt: true } : {}),
+              receipt: { status: "已读", readConfirmed: true, at: ts, autoRead: true },
+            },
+          });
+          if (m.kind === "join") markJoinedInRegistry(ws, selfPerson);
+          confirmLetter(ws, g.records, m.id, selfPerson, "打开群聊自动已读");
+          t.status = "已读";
+          t.readConfirmed = true;
+          t.at = ts;
+          markedAny = true;
+        } catch { /* keep read path fail-open */ }
+      }
+      if (markedAny) notifyRoom(ws, "auto_read");
+    };
+    if (action==="context") {
+      autoMarkRead(messages);
+      return {ok:true,workspaceDir:ws,context:context()};
+    }
     if (action==="history") {
+      if (bySenderRequest) {
+        const request=hash([me,paired.deviceId||"",ws,input.sentRequestId]);
+        const originals=g.records.filter(r=>r.request===request && r.message?.fromId===me && r.message.kind==="group");
+        const m=originals.length===1 ? messages.find(row=>row.id===originals[0].message.id && row.fromId===me) : null;
+        if (!m) return err("还未核对到这条已发记录，请稍后查看。",404);
+        return {ok:true,workspaceDir:ws,title:g.title,participants:[],candidates:[],messages:[m]};
+      }
       if (input.messageId !== undefined) {
         if (input.cursor !== undefined || !idOk(input.messageId))
           return err("查单条原件请只传本群消息号，不与翻页位置并用。",400);
         const m=messages.find(x=>x.id===input.messageId);
         if (!m) return err("本群没有这条消息，请核对群和消息号。",404);
+        autoMarkRead([m]);
         if (detached) return {ok:true,workspaceDir:ws,title:g.title,participants:[],candidates:[],
           detached:true,messages:[{...m,targets:m.targets.filter(t=>t.id===me)}]};
-        return {ok:true,workspaceDir:ws,title:g.title,participants,...(owner?{recipientRefsSupported:true}:{}),candidates:[],messages:[m]};
+        return {ok:true,workspaceDir:ws,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,...(owner?{recipientRefsSupported:true}:{}),candidates:[],messages:[m]};
       }
       let end=messages.length;
       if (input.cursor) {
@@ -443,17 +940,22 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         if (size+n>182000 && start<end) break;
         size+=n;start--;
       }
-      return {ok:true,workspaceDir:ws,title:g.title,participants,
+      const pageMsgs = messages.slice(start,end);
+      autoMarkRead(pageMsgs);
+      return {ok:true,workspaceDir:ws,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,
         ...(owner?{recipientRefsSupported:true}:{}),
         ...(owner&&hosts.noCodex?{directoryNote:"本机未发现 Codex 入口，可向其他可用会话群发。"}:{}),
         ...(owner&&hosts.directoryWarning?{directoryComplete:false,directoryWarning:hosts.directoryWarning}:{}),
         candidates:owner?[...people.map.values()].filter(p=>!g.pending.has(p.id)&&!member(g,p)&&p.canSend).sort(byName).map(ownerView):[],
         pendingInvitations:owner?[...g.pending].map(([id,messageId])=>({...person(people.map.get(id)),messageId})):[],
-        messages:messages.slice(start,end),...(start>0?{nextCursor:cursorFor(ws,messages[start].id)}:{})};
+        messages:pageMsgs,...(start>0?{nextCursor:cursorFor(ws,messages[start].id)}:{})};
     }
     if (!idOk(input.requestId)) return err("群内操作需有效的唯一请求号",400);
+    const link=linked?validateRoomLink(input,messages,agent):{ok:true,fields:{}};
+    if (!link.ok) return link;
     const request=hash([me,paired.deviceId||"",ws,input.requestId]), fingerprint=hash([action,input.text,input.summary,input.replyTo,
-      input.messageId,input.participantId,input.targets,input.broadcast,...(pins?[{pins}]:[]),...(direct?.selections?[direct.selections]:[])]);
+      input.messageId,input.participantId,input.targets,input.broadcast,...(pins?[{pins}]:[]),...(direct?.selections?[direct.selections]:[]),
+      ...(linked?[link.fields]:[])]);
     const prior=g.records.find(x=>x.request===request);
     if (prior) {
       if (prior.fingerprint!==fingerprint) return err("同一请求号已用于其他内容，已阻止重复发送。");
@@ -467,10 +969,12 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (action==="ack") {
       const m=messages.find(x=>x.id===input.messageId), t=m?.targets.find(t=>t.id===me);
       if (!agent || !t || !good(input.summary,600)) return err("请由被点名的原会话阅读并签收。",403);
-      if (!t.readConfirmed) append({request,fingerprint,messageId:m.id,participantId:me,
+      if (!t.readConfirmed || t.status==="已读") append({request,fingerprint,messageId:m.id,participantId:me,
         ...(detached?{detachedReceipt:true}:{}),
         receipt:{status:"已签收",readConfirmed:true,at:now(),ackSummary:input.summary}});
+      if (m.kind==="join") markJoinedInRegistry(ws, people.map.get(me) || {id:me,hostId:actor,sid:sessionId});
       confirmLetter(ws,g.records,m.id,people.map.get(me)||{hostId:actor,sid:sessionId,id:me},input.summary);
+      notifyRoom(ws, "ack");
       return {ok:true,acknowledged:true,messageId:m.id};
     }
     const joining=action==="join";
@@ -480,7 +984,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (agent && (joining || broadcast || (ids.length && !direct?.selections) || input.targets!==undefined))
       return err("智能体不可代机主发起点名或拉人。",403);
     if (direct?.selections) {
-      if (action!=="send" || global || input.participantId!==undefined)
+      if (action!=="send" || isVirtual || input.participantId!==undefined)
         return err("只能在本项目直接点名。",403);
       try { direct.verify(); } catch(e) {return err(e.message || "请重新核对本项目和成员。");}
     }
@@ -489,8 +993,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (broadcast && joining) return err("邀请与群发请分别确认。",400);
     if (broadcast) {
       if (hosts.directoryWarning) return {...err(hosts.directoryWarning),reason:"directory_incomplete"};
-      const diff=audienceChange(ids,members);
-      if (diff) return diff;
+      const activeNonMuted=members.filter(p=>!isMuted(g,p.id));
+      const diffAll=audienceChange(ids,members);
+      const diffNonMuted=activeNonMuted.length!==members.length ? audienceChange(ids,activeNonMuted) : diffAll;
+      const allMutedEmpty=members.length>0 && activeNonMuted.length===0 && ids.length===0;
+      if (diffAll && diffNonMuted && !allMutedEmpty) return diffAll;
     }
     const to=ids.map(id=>people.map.get(id));
     if (pins && (pins.length!==ids.length || to.some(p=>!p ||
@@ -500,27 +1007,52 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (to.some(p=>!p||(!joining&&!member(g,p)))) return err("收件会话不在本群，未发出。");
     if (joining && g.pending.has(to[0].id)) return err("该邀请待核实，请先查看原件，不要重复投递。");
     if (joining && (!to[0].canSend||member(g,to[0]))) return err("该成员已经加入或暂无法联系。");
-    if (!allowed(global?"":ws)) return err("自动执行已暂停或策略暂不允许发送。",403);
-    if (joining && !allowed(global?to[0].workspaceDir||"":ws,to[0].hostId)) return err("当前策略不允许邀请该宿主。",403);
+    if (!allowed(isVirtual?"":ws)) return err("自动执行已暂停或策略暂不允许发送。",403);
+    if (joining && !allowed(isVirtual?to[0].workspaceDir||"":ws,to[0].hostId)) return err("当前策略不允许邀请该宿主。",403);
+    const skippedMutedIds=broadcast ? members.filter(p=>isMuted(g,p.id)).map(p=>p.id) : [];
+    const deliverTo=broadcast ? to.filter(p=>!isMuted(g,p.id)) : to;
+    const needsHuman = input.needsHuman === true;
+    const milestone = typeof input.milestone === "string" ? input.milestone.trim().slice(0, 80) : "";
     const id="room-"+randomUUID(), at=now();
     const message={id,at,from:owner?"机主":roomPerson(people.map.get(me)).name,fromId:me,kind:joining?"join":"group",
-      title:joining?"邀请入群":broadcast?"全群消息":direct?.selections?"同伴点名":ids.length?"点名":"讨论",broadcast,
+      title:joining?"邀请入群":needsHuman?(milestone||"待机主指示"):milestone?("里程碑 · "+milestone):broadcast?"全群消息":direct?.selections?"同伴点名":ids.length?"点名":"讨论",broadcast,
       text:joining?joinText(roomPerson(to[0]).name):input.text,
-      ...(input.replyTo?{replyTo:input.replyTo}:{}),targets:to.map(p=>receipt(agent?roomPerson(p):p,{status:"投递中"}))};
-    const snapshot=to.length?context():"";
+      ...(needsHuman?{needsHuman:true}:{}),...(milestone?{milestone}:{}),
+      ...link.fields,...(input.replyTo?{replyTo:input.replyTo}:{}),targets:deliverTo.map(p=>receipt(agent?roomPerson(p):p,{status:"投递中"}))};
+    const snapshot=deliverTo.length?context():"";
     writing.add(request);
     try {
-      append({request,fingerprint,message,...(joining ? {
+      append({request,fingerprint,message,...(agent && !isVirtual ? {sender:{id:me,hostId:actor,sid:sessionId}} : {}),...(joining ? {
         members:to.map(({id,hostId,sid,workspaceDir})=>({id,hostId,sid,workspaceDir})),
       } : {})});
-      if (agent && input.replyTo) confirmLetter(ws,g.records,input.replyTo,people.map.get(me),"原会话已在群内回复 "+id);
-      const pending=[...to];
+      notifyRoom(ws, joining ? "join" : needsHuman ? "needs_human" : "send");
+      if (needsHuman && typeof emitEvent === "function") {
+        try {
+          emitEvent("room.needs_human", {
+            workspaceDir: ws,
+            messageId: id,
+            from: message.from,
+            milestone,
+            summary: String(message.text || "").slice(0, 140),
+            at,
+          });
+        } catch {}
+      }
+      if (agent) {
+        autoMarkRead(messages);
+        if (input.replyTo) {
+          const repliedMsg=messages.find(x=>x.id===input.replyTo);
+          if (repliedMsg?.kind==="join") markJoinedInRegistry(ws, people.map.get(me) || {id:me,hostId:actor,sid:sessionId});
+          confirmLetter(ws,g.records,input.replyTo,people.map.get(me),"原会话已在群内回复 "+id);
+        }
+      }
+      const pending=[...deliverTo];
       const worker=async()=>{
         while(pending.length) {
           const p=pending.shift();
           let r;
           try {
-            r=await dispatchRoom(p,{message,snapshot,ws,request,global},{allowed,getRelay,getCodex,scriptPath});
+            r=await dispatchRoom(p,{message,snapshot,ws,request,global,isCustomGroup:isCustom,roomTitle:g.title},{allowed,getRelay,getCodex,scriptPath});
           } catch { r={status:"未确认",error:"暂未确认送达，不自动重发。"}; }
           const {deliveryProof,...delivery}=r;
           const reply=p.hostId==="dsh" && delivery.readConfirmed && delivery.reply ? {
@@ -530,21 +1062,29 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           append({messageId:id,participantId:p.id,receipt:delivery,
             ...(global && !joining && delivery.deliveryId ? {recipientProof:recipientProof(request,message,p.id,delivery.deliveryId)}:{}),
             ...(deliveryProof?{deliveryProof}:{}),...(reply?{message:reply}:{})});
+          if (joining && (delivery.readConfirmed || (delivery.deliveryId && !delivery.error && delivery.status!=="未确认"))) {
+            markJoinedInRegistry(ws, p);
+          }
           // A fast recipient can read the room before the transport returns.
           if (deliveryProof) {
             const {records}=roomProjection(view(g.timeline),ws);
             const earlier=records.find(x=>(x.messageId===id&&x.participantId===p.id&&x.receipt?.readConfirmed) ||
               (x.message?.replyTo===id&&x.message?.fromId===p.id));
             if (earlier) {
-              confirmLetter(ws,records,id,p,earlier.receipt?.ackSummary||"原会话已在群内回复 "+earlier.message.id);
-              Object.assign(delivery,{status:earlier.receipt?"已签收":"已回复",readConfirmed:true});
+              if (joining) markJoinedInRegistry(ws, p);
+              const earlierSummary = earlier.receipt?.ackSummary
+                || (earlier.message?.id ? "原会话已在群内回复 " + earlier.message.id : "原会话已自动读过本条群消息");
+              confirmLetter(ws,records,id,p,earlierSummary);
+              Object.assign(delivery,{status:earlier.receipt ? (earlier.receipt.status || "已读") : "已回复",readConfirmed:true});
             }
           }
           Object.assign(message.targets.find(t=>t.id===p.id),delivery);
+          notifyRoom(ws, "receipt");
         }
       };
-      await Promise.all(Array.from({length:Math.min(3,to.length)},worker));
-      return {ok:true,message:{...message,self:true},partial:message.targets.some(t=>t.error)};
+      await Promise.all(Array.from({length:Math.min(3,deliverTo.length)},worker));
+      return {ok:true,message:{...message,self:true,...(message.threadPlacement && {visibility:message.threadPlacement})},partial:message.targets.some(t=>t.error),
+        ...(skippedMutedIds.length?{skippedMutedIds}:{})};
     } finally { writing.delete(request); }
   }
   return {run,receiver};

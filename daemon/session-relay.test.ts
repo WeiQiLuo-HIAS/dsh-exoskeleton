@@ -307,9 +307,10 @@ describe("Cross-Harness Session Directory, Targeted Messaging, Model Routing, an
 
     const stAfterHook = (await mcpCall(origin, "exo_bus", { op: "session_status", deliveryId: toExistingAgy.deliveryId })).structuredContent;
     expect(stAfterHook.deliveryStatus).toBe("injected_via_hook");
-    expect(stAfterHook.delivery?.ackStatus).toBe("unacked");
+    // Hook injection auto-marks read so agents never need a redundant manual read-receipt step
+    expect(stAfterHook.delivery?.ackStatus).toBe("acknowledged");
 
-    // Explicit ack upgrades status to acknowledged with evidence
+    // Explicit ack smoothly upgrades ackSummary while keeping acknowledged status
     const ackRes = (await mcpCall(origin, "exo_bus", {
       op: "ack_delivery",
       deliveryId: toExistingAgy.deliveryId,

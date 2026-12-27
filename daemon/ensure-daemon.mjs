@@ -94,10 +94,11 @@ export function readRuntimeInfo(options = {}) {
   const filePath = resolveRuntimeFilePath(options);
   if (!existsSync(filePath)) return null;
   try {
-    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    const raw = JSON.parse(readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const rawOrigin = typeof raw.origin === "string" ? raw.origin.trim().replace(/\/+$/, "") : "";
     const rawApiBase = typeof raw.apiBase === "string" ? raw.apiBase.trim().replace(/\/+$/, "") : "";
+    if (options?.requireOrigin && !rawOrigin) return null;
     let origin = rawOrigin;
     if (!origin && rawApiBase) {
       try { origin = new URL(rawApiBase).origin; } catch { origin = ""; }
@@ -121,7 +122,7 @@ export function readRuntimeInfo(options = {}) {
  * Probe `GET <origin>/health` within `timeoutMs` (default 350ms).
  * Returns parsed health JSON when status === 200 and `ok === true`, otherwise `null`.
  */
-export function probeDaemonHealth(origin, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
+export function probeDaemonHealth(origin, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS, onError) {
   const cleanOrigin = typeof origin === "string" ? origin.trim().replace(/\/+$/, "") : "";
   if (!cleanOrigin) return Promise.resolve(null);
   let targetUrl;
@@ -149,7 +150,7 @@ export function probeDaemonHealth(origin, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS)
     const req = http.request(
       {
         protocol: targetUrl.protocol,
-        hostname: targetUrl.hostname,
+        hostname: targetUrl.hostname.replace(/^\[|\]$/g, ""),
         port: targetUrl.port || 80,
         path: `${targetUrl.pathname}${targetUrl.search}`,
         method: "GET",
@@ -192,7 +193,10 @@ export function probeDaemonHealth(origin, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS)
     }, budget);
     timer.unref?.();
 
-    req.on("error", () => finish(null));
+    req.on("error", (error) => {
+      if (!settled) onError?.(error);
+      finish(null);
+    });
     req.end();
   });
 }
@@ -309,10 +313,11 @@ function buildServerSpawnArgs(options, runtimeFilePath) {
 
 async function checkLiveDaemon(options, healthTimeoutMs) {
   const runtimeFilePath = resolveRuntimeFilePath(options);
-  const exoHome = dirname(runtimeFilePath);
+  const exoHome = options.gateHome || dirname(runtimeFilePath);
   // 1. OS kernel pipe check first (zero DNS, zero stale file race)
   const gateInfo = await querySingleInstanceGate(exoHome, Math.min(600, Math.max(250, healthTimeoutMs)));
   if (gateInfo && gateInfo.ok === true && gateInfo.origin) {
+    options.checkOrigin?.(gateInfo.origin);
     const health = await probeDaemonHealth(gateInfo.origin, healthTimeoutMs);
     if (health && health.ok === true) {
       return { ...gateInfo, ...health, runtimeFilePath };
@@ -323,6 +328,7 @@ async function checkLiveDaemon(options, healthTimeoutMs) {
   }
   const info = readRuntimeInfo(options);
   if (!info?.origin) return null;
+  options.checkOrigin?.(info.origin);
   const health = await probeDaemonHealth(info.origin, healthTimeoutMs);
   if (!health || health.ok !== true) return null;
   return {
@@ -334,7 +340,7 @@ async function checkLiveDaemon(options, healthTimeoutMs) {
 
 async function isActiveHolderPresent(options, healthTimeoutMs) {
   const runtimeFilePath = resolveRuntimeFilePath(options);
-  const exoHome = dirname(runtimeFilePath);
+  const exoHome = options.gateHome || dirname(runtimeFilePath);
   const gateInfo = await querySingleInstanceGate(exoHome, 450);
   if (gateInfo) {
     if (gateInfo.ok === true && gateInfo.origin) return { alive: true, starting: false, info: { ...gateInfo, runtimeFilePath } };
@@ -342,6 +348,7 @@ async function isActiveHolderPresent(options, healthTimeoutMs) {
   }
   const disk = readRuntimeInfo(options);
   if (disk?.pid && isPidAlive(disk.pid)) {
+    options.checkOrigin?.(disk.origin);
     const slowHealth = await probeDaemonHealth(disk.origin, Math.max(healthTimeoutMs, 2000));
     if (slowHealth && slowHealth.ok === true) {
       return { alive: true, starting: false, info: { ...disk, ...slowHealth, runtimeFilePath: disk.runtimeFilePath } };
@@ -352,7 +359,7 @@ async function isActiveHolderPresent(options, healthTimeoutMs) {
 }
 
 function terminateOrphanSpawn(child) {
-  if (!child || !child.pid) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (isPidAlive(child.pid)) process.kill(child.pid, "SIGTERM");
   } catch { /* ignore */ }
@@ -367,6 +374,7 @@ function terminateOrphanSpawn(child) {
  */
 export async function ensureExoskeletonDaemon(options = {}) {
   const runtimeFilePath = resolveRuntimeFilePath(options);
+  const discovery = { runtimeFilePath, gateHome: options.gateHome, checkOrigin: options.checkOrigin };
   const lockFilePath = resolveLockFilePath({ ...options, runtimeFilePath });
   const healthTimeoutMs =
     typeof options.healthTimeoutMs === "number" && options.healthTimeoutMs > 0
@@ -390,7 +398,7 @@ export async function ensureExoskeletonDaemon(options = {}) {
       : DEFAULT_SERVER_SCRIPT;
 
   // 1. Fast path: reuse an already-healthy daemon (via OS gate or runtime.json).
-  const existing = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+  const existing = await checkLiveDaemon(discovery, healthTimeoutMs);
   if (existing) {
     return { ...existing, reused: true };
   }
@@ -399,7 +407,7 @@ export async function ensureExoskeletonDaemon(options = {}) {
   const deadline = Date.now() + startTimeoutMs;
 
   while (Date.now() < deadline) {
-    const holder = await isActiveHolderPresent({ runtimeFilePath }, healthTimeoutMs);
+    const holder = await isActiveHolderPresent(discovery, healthTimeoutMs);
     if (holder.alive) {
       if (!holder.starting && holder.info?.origin) {
         return { ...holder.info, reused: true };
@@ -415,12 +423,12 @@ export async function ensureExoskeletonDaemon(options = {}) {
       let succeeded = false;
       try {
         // Double-check after acquiring the lock in case another process just acquired the OS gate.
-        const raced = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+        const raced = await checkLiveDaemon(discovery, healthTimeoutMs);
         if (raced) {
           succeeded = true;
           return { ...raced, reused: true };
         }
-        const holderAfterLock = await isActiveHolderPresent({ runtimeFilePath }, healthTimeoutMs);
+        const holderAfterLock = await isActiveHolderPresent(discovery, healthTimeoutMs);
         if (holderAfterLock.alive) {
           if (!holderAfterLock.starting && holderAfterLock.info?.origin) {
             succeeded = true;
@@ -437,11 +445,19 @@ export async function ensureExoskeletonDaemon(options = {}) {
           windowsHide: true,
           env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         });
+        let spawnFailure;
+        spawnedChild.once("error", (error) => { spawnFailure = error; });
         spawnedChild.unref();
 
         while (Date.now() < deadline) {
           await sleep(pollIntervalMs);
-          const ready = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+          if (spawnFailure) throw spawnFailure;
+          if (spawnedChild.exitCode || spawnedChild.signalCode) {
+            throw Object.assign(new Error("Daemon exited during startup"), {
+              code: "DAEMON_EARLY_EXIT", exitCode: spawnedChild.exitCode, signal: spawnedChild.signalCode,
+            });
+          }
+          const ready = await checkLiveDaemon(discovery, healthTimeoutMs);
           if (ready) {
             succeeded = true;
             return { ...ready, reused: ready.pid !== spawnedChild.pid };
@@ -459,7 +475,7 @@ export async function ensureExoskeletonDaemon(options = {}) {
     // Another shell holds the lock: wait for the daemon it is starting to pass health check.
     while (Date.now() < deadline) {
       await sleep(pollIntervalMs);
-      const ready = await checkLiveDaemon({ runtimeFilePath }, healthTimeoutMs);
+      const ready = await checkLiveDaemon(discovery, healthTimeoutMs);
       if (ready) {
         return { ...ready, reused: true };
       }
@@ -475,4 +491,14 @@ export async function ensureExoskeletonDaemon(options = {}) {
   }
 
   throw new Error(`Timed out after ${startTimeoutMs}ms ensuring Exoskeleton daemon (${runtimeFilePath})`);
+}
+
+// Importing the launcher from a host must never start a server.
+if (import.meta.main ?? isSameFsPath(process.argv[1], fileURLToPath(import.meta.url))) {
+  import("./ensure-command.mjs")
+    .then(({ runEnsureCommand }) => runEnsureCommand({ ensureExoskeletonDaemon, probeDaemonHealth, readRuntimeInfo, resolveRuntimeFilePath }))
+    .catch(() => {
+      console.error(JSON.stringify({ ok: false, reason: "launcher_unavailable", message: "恢复入口不可用。请核对本机源码版本。" }));
+      process.exitCode = 1;
+    });
 }

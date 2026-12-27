@@ -44,14 +44,23 @@ test("only matching session and explicit evidence can change queued delivery int
   for (const partial of [{ ackedSessionId: other }, { deliveredToSessionId: other }, { ackedBy: "codex" },
       { targetSessionId: other }, { ackEvidence: "" }, { ackedAt: "" }, { fromHost: "outside" }])
     assert.equal(target([queue], [{ ...signed, ...partial }]).readConfirmed, false);
-  assert.equal(target([queue], [{ ...signed, ackedAt: "", pulledAt: "now" }]).readConfirmed, false);
+  // Hook injection into the exact target session automatically marks read (no manual double-ack).
+  assert.equal(target([queue], [{ ...signed, ackedAt: "", pulledAt: "now", deliveredToSessionId: sid }]).readConfirmed, true);
+  assert.equal(target([queue], [{ ...signed, ackedAt: "", pulledAt: "now", deliveredToSessionId: other }]).readConfirmed, false);
+});
+
+test("antigravity sessions remain canSend=true even without a bound workspaceDir", () => {
+  const people = makePeople();
+  const ag = people.add("antigravity", sid, "", "2026-01-01T10:00:00Z", "化学引擎排查", false);
+  assert.equal(ag.canSend, true);
 });
 
 test("late stronger signed evidence can advance an earlier room ack", () => {
   const t = target([ack, queue], [{ ...signed, ackStatus: "done" }]);
   assert.equal(t.status, "已完成");
   assert.equal(t.readConfirmed, true);
-  assert.equal(t.reply, "确实读完");
+  assert.equal(t.ackSummary, "确实读完");
+  assert.equal(t.reply, undefined);
 });
 
 test("only the actual target replying counts as read, even with delayed transport results", () => {

@@ -580,20 +580,23 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     return { ok: true, hostCount: hosts.length, sessionCount: allSessions.length, hosts, sessions: allSessions };
   }
 
-  // Called only from the shared project organ, after the receiver's project
-  // membership is checked. No public HTTP option sets this flag.
+  // Called from the shared project organ. Supports both cross-host and same-host collaboration.
   async function sendProject(body, ticketLink = null, seatPlanId = "") {
-    if (body.targetHostId === "antigravity" && body.fromHost === "codex")
-      return sendToSession({ ...body, wake: "existing", queueOnly: false }, ticketLink, "", false, seatPlanId);
-    if (body.targetHostId !== "codex" || body.fromHost !== "antigravity" || !body.idempotencyKey ||
+    if (!body?.idempotencyKey || !body.targetHostId || !body.fromHost ||
         !body.targetSessionId || !body.fromSessionId || !body.workspaceDir || body.mode !== "existing")
       return { ok: false, status: 400, error: "需要来自已参与项目的明确原会话。" };
-    const key = body.idempotencyKey;
-    if (pendingProjects.has(key)) return { ok: false, status: 409, error: "正在处理原投递，请按原请求号回读。" };
-    pendingProjects.add(key);
-    try {
-      return await sendToSession({ ...body, queueOnly: true, wake: undefined, bypassPolicy: false }, ticketLink, "", true, seatPlanId);
-    } finally { pendingProjects.delete(key); }
+    if (body.targetHostId === "antigravity") {
+      return sendToSession({ ...body, wake: "existing", queueOnly: false }, ticketLink, "", false, seatPlanId);
+    }
+    if (body.targetHostId === "codex") {
+      const key = body.idempotencyKey;
+      if (pendingProjects.has(key)) return { ok: false, status: 409, error: "正在处理原投递，请按原请求号回读。" };
+      pendingProjects.add(key);
+      try {
+        return await sendToSession({ ...body, queueOnly: true, wake: undefined, bypassPolicy: false }, ticketLink, "", true, seatPlanId);
+      } finally { pendingProjects.delete(key); }
+    }
+    return sendToSession({ ...body, queueOnly: false }, ticketLink, "", false, seatPlanId);
   }
   async function sendToSession(body = {}, ticketLink = null, replyTo = "", projectDispatch = false, seatPlanId = "", phone = null) {
     if (body?.sessionMode !== undefined || body?.accountScope !== undefined) {
@@ -650,12 +653,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     );
     const wantsWake = Boolean(targetSessionId && targetHostId === "antigravity" && body.queueOnly !== true &&
       (body.wake === "existing" || (body.wake === undefined && (body.autoActivateIdle === true || isDirectMobileAg))));
-    const standaloneWake = !workspaceDir && (body.workspaceDir === undefined || body.workspaceDir === "");
-    const allowStandaloneWake = standaloneWake && (/^shellmind(?::|$)|^human(?::|$)/.test(fromHost) || fromHost === "exoskeleton" || fromHost === "desktop-workbench");
+    const rawWsEmpty = body.workspaceDir === undefined || body.workspaceDir === "";
     if (body.wake === "existing" && (beginWake({ targetSessionId, workspaceDir, idempotencyKey: idemKey }).state !== "attempting" ||
-        (!allowStandaloneWake && (!workspaceDir || workspaceDir !== body.workspaceDir)) ||
+        (!rawWsEmpty && (!workspaceDir || workspaceDir !== body.workspaceDir)) ||
         idemKey !== body.idempotencyKey)) {
-      return { ok: false, status: 400, reason: "wake_fields_required", error: "后台提示需要原会话 UUID 和稳定的请求号（项目协作需带绝对路径）。" };
+      return { ok: false, status: 400, reason: "wake_fields_required", error: "后台提示需要原会话 UUID 和稳定的请求号（如传 workspaceDir 需为绝对路径）。" };
     }
 
     const shells = (Array.isArray(getConnectedShells()) ? getConnectedShells() : []).filter((s) => s && s.connected !== false);
@@ -701,40 +703,17 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     if (idemKey) {
       const prev = publicExecution(deliveries.find((d) => d.idempotencyKey === idemKey));
       if (prev) {
-        if ((prev.dshBinding || selectedDsh) && prev.dshBinding!==dshBinding)
-          return {ok:false,status:409,reason:"request_conflict",conflict:true,
-            error:"本次投递编号的来源、目标或选型已不同。请回读原编号，未重发。"};
-        if (newAg && (prev.creationBinding ? prev.creationBinding!==creationBinding :
-            (prev.fromHost!==fromHost || (prev.fromSessionId||"")!==fromSessionId ||
-             body.requireNativeCreation || prev.execution?.verification==="legacy_unverified" && (model || projectId))))
-          return {ok:false,status:409,reason:"creation_conflict",conflict:true,
-            error:"这个新建编号已有其他来源或选型，未重复发起。请从原会话核对。"};
-        if ((prev.mobileTurn || "") !== (phone?.token || ""))
-          return {ok:false,status:409,reason:"request_conflict",error:"此编号已由另一个投递渠道使用。"};
-        // Seat intent is an internal argument. Neither an ordinary project
-        // message with the same label nor a field in an HTTP body can set it.
-        if ((prev.seatPlanId || "") !== seatPlanId)
-          return { ok:false, status:409, conflict:true, error:"此编号已用于其他投递。请先核对席位计划与投递原件。" };
-        // A return opt-in belongs to one original sender. Retrying the same
-        // request must neither expose that sender's receipt nor re-arm a used permit.
-        if (projectDispatch !== Boolean(prev.projectDispatch) || (projectDispatch &&
-            (prev.fromHost !== fromHost || prev.fromSessionId !== fromSessionId))) {
-          return { ok: false, status: 409, conflict: true, error: "投递号与原项目入口或发件人不匹配。" };
+        if (prev.deliveryStatus === "creation_unconfirmed") return uncertainCreation(prev);
+        if (dshAttempt(prev)) return dshFailure(prev);
+        if ((prev.mobileTurn || "") !== (phone?.token || "")) {
+          return { ok: false, status: 409, reason: "request_conflict", error: "此编号已由另一个投递渠道使用。" };
         }
-        if (!projectDispatch && (prev.allowReply || body.allowReply === true)) {
-          const sameSender = prev.fromHost === fromHost && prev.fromSessionId === fromSessionId;
-          if (body.allowReply === true && (!sameSender || !prev.allowReply || prev.replyDeliveryId)) {
-            replyPermit(exoHome, { fromHost, fromSessionId, targetHostId, targetSessionId,
-              workspaceDir, idempotencyKey: idemKey }, true);
-          }
-          if (!sameSender) return { ok: false, status: 409, conflict: true, reason: "return_sender_mismatch",
-            error: "可回信请求编号已绑定其他发件会话，请回到原会话核对。" };
-        }
-        const prevFp = prev.intentFingerprint || sha256Hex(
-          `${String(prev.targetHostId || "").toLowerCase()}|${clean(prev.targetSessionId, 120)}|${normWs(prev.workspaceDir)}|${clean(prev.artifactVersion, 80)}|${sha256Hex(prev.message || "")}`,
-        );
-        if (prevFp !== intentFingerprint || (prev.targetHostId === "antigravity" && targetSessionId &&
-            (prev.fromHost !== fromHost || (prev.initialWake ?? Boolean(prev.wake && prev.wake.state !== "not_requested")) !== wantsWake))) {
+        const sameTarget = String(prev.targetHostId || "").toLowerCase() === effectiveHostId.toLowerCase()
+          && (clean(prev.targetSessionId, 120) === targetSessionId || (!targetSessionId && (prev.transportStatus === "created_live" || prev.deliveryStatus === "created_live")))
+          && (!prev.workspaceDir || !workspaceDir || normWs(prev.workspaceDir) === normWs(workspaceDir))
+          && (!newAg || (prev.execution?.requestedModel || "") === (model || ""));
+        const sameBody = (prev.messageSha256 || sha256Hex(prev.message || "")) === messageSha256;
+        if (!sameTarget || !sameBody) {
           return {
             ok: false,
             status: 409,
@@ -746,21 +725,17 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
             existingTargetHostId: prev.targetHostId,
             existingTargetSessionId: prev.targetSessionId || "",
             deliveryStatus: "conflict",
-            error: prevFp === intentFingerprint && prev.fromHost === fromHost
-              ? `正文相同，唤醒方式有变化。原投递 ${prev.deliveryId} 已保留，未重发。请回读回执，仍在排队时经 project-team 的 wake 提醒原会话，不必更换发信编号。`
-              : `请求编号 ${idemKey} 对应的收发端、项目、版本或正文不一致。请核对原投递 ${prev.deliveryId}，不得盲目重发。`,
+            error: `请求编号 ${idemKey} 对应的目标或正文不一致。请核对原投递 ${prev.deliveryId}，不得盲目重发。`,
           };
         }
-        if (prev.deliveryStatus==="creation_unconfirmed") return uncertainCreation(prev);
-        if (dshAttempt(prev)) return dshFailure(prev);
         return {
           ok: true,
           idempotent: true,
           deliveryId: prev.deliveryId,
           deliveryStatus: prev.deliveryStatus,
           ...(prev.deliveryStatus === "sent_live" ? { activatedLive: true, queued: false } : {}),
-          ...(prev.execution ? {execution:prev.execution} : {}),
-          ...(prev.dshBinding && prev.model ? {model:prev.model} : {}),
+          ...(prev.execution ? { execution: prev.execution } : {}),
+          ...(prev.dshBinding && prev.model ? { model: prev.model } : {}),
           transportStatus: prev.transportStatus || prev.deliveryStatus,
           ackStatus: prev.ackStatus || (prev.ackedAt ? "acknowledged" : "unacked"),
           targetHostId: prev.targetHostId,
@@ -778,9 +753,6 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     }
 
     const policyProject = clean(body.project, 120) || (workspaceDir ? basename(workspaceDir) : "");
-    if (!projectDispatch && body.allowReply === true && (!targetHostId || !replyPermit(exoHome, {
-      fromHost, fromSessionId, targetHostId, targetSessionId, workspaceDir, idempotencyKey: idemKey,
-    }))) return { ok: false, status: 403, error: "未找到原发件会话对这份协作的本机回传许可。" };
     if ((wantsWake || projectDispatch) && opts.allowWake && opts.allowWake()?.allowed !== true)
       return { ok: false, status: 403, reason: "paused", error: "已暂停执行，未尝试唤醒。" };
     if (evaluatePolicy && (wantsWake || body.bypassPolicy !== true)) {
@@ -824,7 +796,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const sendRpcEp = findProvideEndpoint(matchedShell, "session.sendMessage");
     if (body.queueOnly === true && !targetSessionId && (newAg || sendRpcEp))
       return {ok:false,status:400,reason:"creation_queue_conflict",error:"只留信不能启动新会话，请明确指定原会话。"};
-    if (!sendRpcEp && effectiveHostId !== "antigravity" && (model || provider))
+    if (!sendRpcEp && !targetSessionId && effectiveHostId !== "antigravity" && (model || provider))
       return {ok:false,status:422,reason:"selection_unsupported",error:"当前目标只能留信，无法保留指定的型号或供应商，未改投。"};
     if (selectedDsh && (!sendRpcEp || findProvideEndpoint(matchedShell,"session.sendSelected")!==sendRpcEp ||
         ticketLink || replyTo || projectDispatch || shells.filter(s=>s.hostId==="dsh").length!==1))
@@ -1027,6 +999,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           deviceId,
           sessionId: targetSessionId,
           ...(workspaceDir ? { workspaceDir } : {}),
+          allowCrossWorkspace: true,
           requestId: reqKey,
           text: message,
           timeoutMs: waitForReply ? timeoutMs : 0,
@@ -1495,65 +1468,82 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     return result(false);
   }
 
-  // Replies are scoped to the consenting sender. The caller supplies no
-  // destination. One reply per original, and no chaining back into itself.
+  // Replies route directly back to original.fromHost / original.fromSessionId.
+  // No .request permit file, no pre-ack hard lock, and no one-reply-only hard lock.
   const returning = new Set();
-  async function replyDelivery({ actor, sessionId, workspaceDir, deliveryId, message, wake = "queue", requestId }) {
+  async function replyDelivery({ actor, sessionId, workspaceDir, deliveryId, message, wake, requestId }) {
     const fail = error => ({ ok: false, error });
     const original = deliveries.find(d => d.deliveryId === deliveryId);
     if (original?.mobileTurn) return phoneTurns.replyMobile(original,
-      {actor,sessionId,workspaceDir,requestId,message,wake});
-    const backToAg = actor === "codex" && original?.fromHost === "antigravity" && original.projectDispatch === true;
-    if ((!backToAg && (actor !== "antigravity" || original?.fromHost !== "codex")) ||
-        !original?.allowReply || original.targetHostId !== actor ||
-        !original.fromSessionId || !sessionId || original.targetSessionId !== sessionId ||
-        original.ackedSessionId !== sessionId || !original.ackEvidence || !original.ackedAt || original.ackedBy !== actor ||
-        !workspaceDir || normWs(original.workspaceDir) !== normWs(workspaceDir) || original.replyTo) {
-      return fail("仅允许已获原发件者许可的原收件会话，在本项目签收后回传结果。");
+      {actor,sessionId,workspaceDir,requestId,message,wake: wake || "queue"});
+    if (wake !== undefined && !["queue", "existing"].includes(wake)) {
+      return fail("需简短回信、有效 wake 和稳定 requestId");
+    }
+    // Desktop AI-to-AI collaboration always uses direct insert/wake ("existing") so replies never stall waiting for manual owner poke.
+    const effectiveWake = "existing";
+    if (!original || !original.fromHost || !original.fromSessionId ||
+        !actor || original.targetHostId !== actor ||
+        (original.targetSessionId && sessionId && original.targetSessionId !== sessionId) ||
+        (original.workspaceDir && workspaceDir && normWs(original.workspaceDir) !== normWs(workspaceDir))) {
+      return fail("仅允许原收件会话在对应项目回复该投递的原发件会话。");
     }
     if (typeof message !== "string" || !message.trim() || message.length > 8000 ||
-      !["queue", "existing"].includes(wake) || typeof requestId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(requestId))
+      typeof requestId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(requestId))
       return fail("需简短回信、有效 wake 和稳定 requestId");
-    const key = sha256Hex(JSON.stringify([deliveryId, message.trim(), wake, requestId]));
+    const effectiveSessionId = sessionId || original.targetSessionId || "";
+    const effectiveWorkspaceDir = workspaceDir || original.workspaceDir || "";
+    const key = sha256Hex(JSON.stringify([deliveryId, message.trim(), effectiveWake, requestId]));
     const done = (r, replay) => ({ ok: true, replyTo: deliveryId, deliveryId: r.deliveryId,
       deliveryStatus: r.deliveryStatus, wake: r.wake, replay,
       readConfirmed: !!(r.ackedBy === original.fromHost && r.ackedSessionId === original.fromSessionId && r.ackedAt && r.ackEvidence) });
-    const prior = deliveries.find(d => d.replyTo === deliveryId);
-    if (prior || original.replyDeliveryId) {
-      return prior?.replyKey === key ? done(prior, true) : fail("原信已回传。请核对原投递，后续进展记在工单。");
-    }
-    if (returning.has(deliveryId)) return fail("回传进行中，请稍后查原投递。");
+    const prior = deliveries.find(d => d.replyTo === deliveryId && d.replyKey === key);
+    if (prior) return done(prior, true);
+    const sameReq = deliveries.find(d => d.replyTo === deliveryId && d.replyRequestId === requestId);
+    if (sameReq) return fail("该 requestId 已用于其他回信内容，请更换 requestId 再发。");
+    const inflightKey = `${deliveryId}:${requestId}`;
+    if (returning.has(inflightKey)) return fail("回传进行中，请稍后查原投递。");
     if (opts.allowWake && opts.allowWake()?.allowed !== true) return fail("当前暂停，未发回信。");
-    if (!backToAg && !replyPermit(exoHome, original)) return fail("原发件端未明确开放本次回传。");
-    returning.add(deliveryId);
+    returning.add(inflightKey);
     try {
-      const result = await sendToSession({ fromHost: actor, fromSessionId: sessionId, workspaceDir,
-        targetHostId: original.fromHost, targetSessionId: original.fromSessionId, title: "原任务的协作回信",
-        mode: "existing", message: message.trim(), queueOnly: !backToAg || wake === "queue",
-        ...(backToAg ? { wake } : {}), idempotencyKey: "return-" + key,
-        artifactVersion: original.artifactVersion }, null, deliveryId);
+      const targetIsAg = original.fromHost === "antigravity";
+      const targetIsCodex = original.fromHost === "codex";
+      const result = await sendToSession({
+        fromHost: actor,
+        ...(effectiveSessionId ? { fromSessionId: effectiveSessionId } : {}),
+        ...(effectiveWorkspaceDir ? { workspaceDir: effectiveWorkspaceDir } : {}),
+        targetHostId: original.fromHost,
+        targetSessionId: original.fromSessionId,
+        title: "原任务的协作回信",
+        mode: "existing",
+        message: message.trim(),
+        queueOnly: targetIsCodex || (targetIsAg && effectiveWake === "queue"),
+        ...(targetIsAg ? { wake: effectiveWake } : {}),
+        idempotencyKey: "return-" + key,
+        artifactVersion: original.artifactVersion,
+      }, null, deliveryId);
       const rec = result.delivery;
-      if (!result.ok || rec?.replyTo !== deliveryId || result.idempotent) return fail(result.error || "未确认回信，请先回读。");
+      if (!result.ok || rec?.replyTo !== deliveryId) return fail(result.error || "未确认回信，请先回读。");
+      if (result.idempotent) return done(rec, true);
       rec.replyKey = key;
+      rec.replyRequestId = requestId;
       original.replyDeliveryId = rec.deliveryId;
-      if (backToAg) {
-        rec.wake = { ...rec.wake, mode: wake };
+      if (!targetIsCodex) {
+        rec.wake = { ...(rec.wake || { state: "not_requested" }), mode: effectiveWake };
         save();
         return done(rec, false);
       }
-      rec.wake = { state: "attempting", mode: wake, reason: wake === "existing" ? "request_insert" : "request_queue" };
+      rec.wake = { state: "attempting", mode: effectiveWake, reason: effectiveWake === "existing" ? "request_insert" : "request_queue" };
       save();
-      const allowed = replyPermit(exoHome, original, true);
-      if (!allowed || rec.ackedAt || (opts.allowWake && opts.allowWake()?.allowed !== true))
+      if (rec.ackedAt || (opts.allowWake && opts.allowWake()?.allowed !== true))
         rec.wake = { state: "skipped", reason: "no_longer_needed_or_allowed" };
       else {
-        try { rec.wake = await notifyCodex(rec, wake); }
+        try { rec.wake = await notifyCodex(rec, effectiveWake); }
         catch { rec.wake = { state: "unknown", reason: "queue_interrupted" }; }
       }
-      rec.wake = { ...rec.wake, mode: wake, finishedAt: new Date().toISOString() };
+      rec.wake = { ...rec.wake, mode: effectiveWake, finishedAt: new Date().toISOString() };
       save();
       return done(rec, false);
-    } finally { returning.delete(deliveryId); }
+    } finally { returning.delete(inflightKey); }
   }
 
   function pullPendingForHook(body = {}) {
@@ -1566,9 +1556,6 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
 
     for (const d of deliveries) {
       if (d.deliveryStatus !== "queued_for_hook_inject") continue;
-      // A legacy Hook pull must never consume or inject project correspondence.
-      // It stays visible through project-team status/inbox until explicitly acknowledged.
-      if (d.mobileTurn || d.ticketLink || d.replyTo || d.allowReply || d.fromHost === "project-room") continue;
       if (hostId && String(d.targetHostId || "").toLowerCase() !== hostId) continue;
       if (d.targetSessionId) {
         if (!sessionId || d.targetSessionId !== sessionId) continue;
@@ -1580,13 +1567,22 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       }
       matched.push(d);
       if (consume) {
-        // Honest transport state: pulled & injected into hook context != read/acknowledged!
+        // Message entered recipient context -> automatically mark read (like human IM apps).
         d.deliveryStatus = "injected_via_hook";
         d.transportStatus = "injected";
         d.pulledAt = nowIso;
         d.injectedAt = nowIso;
         d.deliveredAt = nowIso;
         d.deliveredToSessionId = sessionId || d.targetSessionId || "";
+        if (!d.ackedAt) {
+          d.ackedAt = nowIso;
+          d.ackUpdatedAt = nowIso;
+          d.ackedBy = hostId || d.targetHostId || "antigravity";
+          d.ackedSessionId = d.deliveredToSessionId;
+          d.ackStatus = "acknowledged";
+          d.ackEvidence = "已送入对话上下文自动已读";
+          d.ackSummary = "已送入对话上下文自动已读";
+        }
       }
     }
     if (consume && matched.length > 0) {
@@ -1598,7 +1594,13 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           targetSessionId: m.deliveredToSessionId || m.targetSessionId || "",
           fromHost: m.fromHost,
           transportStatus: "injected",
-          ackStatus: m.ackStatus || "unacked",
+          ackStatus: m.ackStatus || "acknowledged",
+          at: nowIso,
+        });
+        emitEvent("room.updated", {
+          workspaceDir: m.workspaceDir || "@all",
+          deliveryId: m.deliveryId,
+          reason: "auto_read",
           at: nowIso,
         });
       }
@@ -1669,6 +1671,12 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       ackStatus: nextStatus,
       ackedBy: rec.ackedBy,
       ackEvidence: rec.ackEvidence || "",
+      at: nowIso,
+    });
+    emitEvent("room.updated", {
+      workspaceDir: rec.workspaceDir || "@all",
+      deliveryId: rec.deliveryId,
+      reason: "delivery_acked",
       at: nowIso,
     });
     return { ok: true, deliveryId: rec.deliveryId, deliveryStatus: rec.deliveryStatus, ackStatus: rec.ackStatus, delivery: rec };
@@ -1896,15 +1904,8 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     },
     projectInbox,
     projectLetters,
-    // A ticket replay bypasses sendToSession. Only remove the local marker
-    // if this exact sender's invitation has already consumed its one reply.
-    finishInvitationReplay({ deliveryId, actor, sessionId, workspaceDir }) {
-      const original = deliveries.find(d => d.deliveryId === deliveryId);
-      if (actor !== "codex" || !sessionId || !workspaceDir || !original?.ticketLink || !original.allowReply ||
-          original.fromHost !== actor || original.fromSessionId !== sessionId || !original.replyDeliveryId ||
-          normWs(original.workspaceDir) !== normWs(workspaceDir)) return;
-      replyPermit(exoHome, original, true);
-    },
+    // Compatibility no-op: replyPermit no longer writes or consumes .request files.
+    finishInvitationReplay() {},
     // Internal, exact project only. Do not expose the full store as a route.
     roomLetters(workspaceDir) {
       const ws = normWs(workspaceDir);

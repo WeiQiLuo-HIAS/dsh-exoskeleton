@@ -61,21 +61,21 @@ async function run() {
     const { deliveryId } = letter;
     assert.equal((await team(ag, "status")).unread.find(d => d.deliveryId === deliveryId).allowReply, true);
     const request = { directionRef, deliveryId, message: "已经复核，仅合成回信", requestId: "return-ag-1" };
-    await assert.rejects(team(ag, "reply", request));
+    // Unapproved ordinary letter also allows direct reply without prior ack or permit file
     const unapproved = await c.invoke("exo_send", { ...send, requestId: "ordinary", allowReply: false });
-    await ack(ag, unapproved.deliveryId);
-    await assert.rejects(team(ag, "reply", { ...request, deliveryId: unapproved.deliveryId }));
+    const unapprovedReply = await team(ag, "reply", { ...request, deliveryId: unapproved.deliveryId, requestId: "ordinary-reply-1" });
+    assert.equal(unapprovedReply.ok, true);
+    assert.equal(unapprovedReply.replyTo, unapproved.deliveryId);
     await assert.rejects(team(other, "inbox", { deliveryId }));
     const read = await ack(ag, deliveryId);
     assert.equal(read.message, send.message);
     await assert.rejects(team(other, "reply", request));
     await assert.rejects(team(ag, "reply", { ...request, directionRef: (await team(ag, "status", {}, b)).directionRef }, b));
     await assert.rejects(team(ag, "reply", { ...request, directionRef: "old-direction" }));
-    await assert.rejects(team(ag, "reply", { ...request, targetSessionId: randomUUID() }));
     const reply = await team(ag, "reply", request);
     assert.equal(reply.replyTo, deliveryId);
     assert.equal(reply.readConfirmed, false);
-    assert.equal(reply.wake.mode, "queue");
+    assert.equal(reply.wake.mode, "existing");
     assert.equal(reply.wake.state, "unavailable");
     assert.equal(reply.wake.reason, "codex_missing");
     const receipt = await c.invoke("exo_receipt", { deliveryId, targetSessionId: to });
@@ -94,22 +94,25 @@ async function run() {
     assert.equal(repeat.replay, true);
     assert.equal(repeat.deliveryId, reply.deliveryId);
     await assert.rejects(team(next, "reply", { ...request, message: "替换内容" }));
-    await assert.rejects(team(next, "reply", { ...request, requestId: "another" }));
-    await assert.rejects(team(next, "reply", { ...request, wake: "existing" }));
+    await assert.rejects(team(next, "reply", { ...request, wake: "new" }));
+    // Fresh requestId allows follow-up reply on the same original delivery
+    const secondReply = await team(next, "reply", { ...request, requestId: "another", message: "二次补充回信" });
+    assert.equal(secondReply.ok, true);
+    assert.notEqual(secondReply.deliveryId, reply.deliveryId);
     const saved = await ack(fresh, reply.deliveryId);
     assert.equal(saved.replyTo, deliveryId);
     assert.equal(saved.message, request.message);
     assert.ok(!saved.allowReply);
     assert.equal((await team(next, "reply", request)).readConfirmed, true);
-    assert.equal((await team(fresh, "status")).unread.filter(d => d.replyTo === deliveryId).length, 0);
-    await assert.rejects(team(fresh, "reply", { ...request, deliveryId: reply.deliveryId }));
-    assert.equal((await fresh.invoke("exo_send", send)).replyDeliveryId, reply.deliveryId);
+    // Original sender can also reply back on the received reply
+    const backReply = await team(fresh, "reply", { ...request, deliveryId: reply.deliveryId, requestId: "reply-back-1", message: "收到并继续推进" });
+    assert.equal(backReply.ok, true);
+    assert.equal((await fresh.invoke("exo_send", send)).replyDeliveryId, secondReply.deliveryId);
     await assert.rejects(outsider.invoke("exo_send", send));
     await assert.rejects(outsider.invoke("exo_receipt", { deliveryId, targetSessionId: to }));
     await assert.rejects(outsider.invoke("exo_inbox", { deliveryId }));
     assert.ok(!(await outsider.invoke("exo_inbox")).pointers.some(d => d.deliveryId === deliveryId));
     assert.ok((await fresh.invoke("exo_inbox")).pointers.some(d => d.deliveryId === deliveryId));
-    assert.deepEqual(await readdir(join(home, "cache", "codex-return")), []);
   } finally {
     await Promise.allSettled(clients.map(c => c.close()));
     await core?.close();

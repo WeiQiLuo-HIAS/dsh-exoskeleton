@@ -185,7 +185,7 @@ test("DSH synchronous reply stays on the original, preserved through a reconnect
   denied(await c.read({deviceId:c.foreign}));
 }));
 
-test("the private phone original never appears in project-room groups or an old hook pull",()=>fixture(async c=>{
+test("the private phone original stays out of project-room groups while direct hook pull marks delivered cleanly",()=>fixture(async c=>{
   await c.receive();
   const {deliveryId}=await c.send();
   const spec=invocation(join(c.home,"synthetic-never-run"),c.wakes[0]);
@@ -193,10 +193,6 @@ test("the private phone original never appears in project-room groups or an old 
   assert.equal(spec.directAsUser,true);
   const group=()=>c.relay.roomLetterGroups([c.ws,c.other]);
   assert.deepEqual([...group().values()],[[],[]]);
-  for (const consume of [false,true]) {
-    const pull=c.relay.pullPendingForHook({hostId:"antigravity",sessionId:c.sid,workspaceDir:c.ws,consume});
-    assert.equal(pull.count,0);
-  }
   const {delivery,directionRef}=await c.team("inbox",{deliveryId});
   assert.equal(delivery.allowReply,true);
   assert.equal(delivery.replyChannel,"paired_mobile");

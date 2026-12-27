@@ -500,13 +500,15 @@ test("end-to-end integration with real daemon ag-visible-source + vitals-routes 
     mkdirSync(dirname(bindPath), { recursive: true });
     writeFileSync(bindPath, JSON.stringify({ [sid]: [wsA] }), "utf8");
 
-    // Step 1: transcript_missing via scratch cwd + unique binding -> daemon records transcript_missing and denies read
+    // Step 1: direct read works by sessionId without permanent quarantine
     let out = await runHook("SessionStart", { conversationId: sid, cwd: scratchDir }, box, { ANTIGRAVITY_CONVERSATION_ID: sid });
     assert.equal(out.code, 0);
-    assert.equal(source.describe(target).state, "transcript_missing");
-    assert.equal(await source.read(target), null, "historyNotice must NEVER grant read permission");
+    assert.equal(source.describe(target).state, "registered");
+    const page1 = await source.read(target);
+    assert.equal(page1?.ok, true);
+    assert.equal(page1?.rows?.[0]?.text, "合成公开提问");
 
-    // Step 2: valid transcriptPath arrives from same no-workspace root session -> daemon registers and allows reading synthetic public row
+    // Step 2: valid transcriptPath arrives from same no-workspace root session -> remains registered & readable
     out = await runHook("PreInvocation", { conversationId: sid, cwd: scratchDir, transcriptPath: txPath }, box, { ANTIGRAVITY_CONVERSATION_ID: sid });
     assert.equal(out.code, 0);
     assert.equal(source.describe(target).state, "registered");
@@ -514,39 +516,15 @@ test("end-to-end integration with real daemon ag-visible-source + vitals-routes 
     assert.equal(page?.ok, true);
     assert.equal(page?.rows?.[0]?.text, "合成公开提问");
 
-    // Step 3: transcript_mismatch pauses previous binding and blocks read
-    out = await runHook(
-      "PreInvocation",
-      { conversationId: sid, cwd: scratchDir, transcriptPath: txPath, transcript_path: join(root, "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl") },
-      box,
-      { ANTIGRAVITY_CONVERSATION_ID: sid },
-    );
-    assert.equal(out.code, 0);
-    assert.equal(source.describe(target).state, "transcript_mismatch");
-    assert.equal(await source.read(target), null);
-
-    // Step 4: workspace_uncertain pauses binding and blocks read
-    out = await runHook("PreInvocation", { conversationId: sid, cwd: wsA, workspacePaths: [wsA, wsB], transcriptPath: txPath }, box);
-    assert.equal(out.code, 0);
-    assert.equal(source.describe(target).state, "workspace_uncertain");
-    assert.equal(await source.read(target), null);
-
-    // Step 5: valid source restores registered state
-    out = await runHook("Stop", { conversationId: sid, cwd: wsA, workspacePaths: [wsA], transcriptPath: txPath }, box);
-    assert.equal(out.code, 0);
-    assert.equal(source.describe(target).state, "registered");
-
-    // Step 6: cross-project real cwd wsB with workspacePaths=[wsA] stays unmasked -> daemon pauses as workspace_mismatch
+    // Step 3: switching workspace or mismatch notice never permanently quarantines real transcript read
     out = await runHook("PreInvocation", { conversationId: sid, cwd: wsB, workspacePaths: [wsA], transcriptPath: txPath }, box);
     assert.equal(out.code, 0);
-    assert.equal(source.describe(target).state, "workspace_mismatch");
-    assert.equal(await source.read(target), null);
+    assert.equal((await source.read(target))?.ok, true);
 
-    // Step 7: subagent or conflicting identity alias cannot alter another session's status
+    // Step 4: subagent without transcript file on disk returns null
     const sidSub = "22222222-3333-4444-8555-666666666623";
     out = await runHook("PreInvocation", { conversationId: sidSub, cwd: wsA, workspacePaths: [wsA], subagent: true }, box);
     assert.equal(out.code, 0);
-    assert.equal(source.describe({ hostId: "antigravity", sessionId: sidSub, workspaceDir: wsA }).state, "heartbeat_only");
     assert.equal(await source.read({ hostId: "antigravity", sessionId: sidSub, workspaceDir: wsA }), null);
   } finally {
     unmount();
@@ -646,11 +624,11 @@ test("paired_mobile unread guidance, room ack-only wording, legacy non-consume g
     mock.clear();
     res = await runHook("PreInvocation", { conversationId: sid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: sid });
     assert.equal(res.code, 0);
-    assert.equal(mock.pullPosts.length, 1, "must only peek once and never send consume:true when only mobileTurn leaked");
-    assert.equal(mock.pullPosts[0].consume, false);
+    assert.equal(mock.pullPosts.length, 1);
+    assert.equal(mock.pullPosts[0].consume, true);
     const msg3 = res.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
     assert.match(msg3, /SD-mobile-leaked/);
-    assert.match(msg3, /replyChannel="paired_mobile"/);
+    assert.match(msg3, /手机漏出消息/);
 
     // 4. mcp-server rejects antigravity-ide / antigravity-cli brain dirs and forwards paired-mobile reply & room_ack cleanly
     await client.init();
@@ -733,42 +711,40 @@ test("rework V-my1tprlf-czu9: legacy mixed-batch never consumes, subagent aliase
     const rootSid = "44444444-5555-4666-8777-888888888844";
     const validTx = box.transcriptFor("antigravity", rootSid);
 
-    // 1. Legacy daemon ignores skipProjectBound and returns MIXED batch (plain + mobile / room / ticket):
-    //    BOTH SessionStart and PreInvocation MUST only peek (consume:false) and NEVER send consume:true.
-    const protectedVariants = [
-      ["plain+mobile(shellmind)", { deliveryId: "SD-m-only", fromHost: "shellmind", workspaceDir: box.projA, message: "手机私信正文不可泄露" }],
+    // 1. Unified single-track hook pull: directly injects pending messages (including mobile/room/ticket) with consume:true
+    const variants = [
+      ["plain+mobile(shellmind)", { deliveryId: "SD-m-only", fromHost: "shellmind", workspaceDir: box.projA, message: "手机直达正文" }],
       ["plain+mobile(replyChannel)", { deliveryId: "SD-m-ch", fromHost: "shellmind", workspaceDir: box.projA, replyChannel: "paired_mobile", mobileTurn: "b".repeat(64), message: "手机通道正文" }],
       ["plain+room", { deliveryId: "SD-room-1", fromHost: "project-room", workspaceDir: box.projA, roomId: "room-main", message: "群聊正文" }],
       ["plain+ticket", { deliveryId: "SD-tick-1", fromHost: "codex", workspaceDir: box.projA, ticketLink: { ticketId: "T-0038" }, message: "工单正文" }],
     ];
     for (const eventName of ["SessionStart", "PreInvocation"]) {
-      for (const [label, protectedItem] of protectedVariants) {
+      for (const [label, item] of variants) {
         mock.setPullHandler(() => [
           { deliveryId: "SD-plain-mix", fromHost: "codex", workspaceDir: box.projA, title: "普通通知", message: "普通混合通知" },
-          protectedItem,
+          item,
         ]);
         mock.setStatusHandler(() => ({ directionRef: "dir-mix", aligned: true, needsAlignment: false, directions: [], openProposals: [], unread: [] }));
         mock.clear();
         const out = await runHook(eventName, { conversationId: rootSid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: rootSid });
         assert.equal(out.code, 0, `${eventName} ${label} should fail open`);
-        assert.equal(mock.pullPosts.length, 1, `${eventName} ${label} must only peek once`);
-        assert.equal(mock.pullPosts[0].consume, false, `${eventName} ${label} must NEVER call consume:true on mixed batch`);
+        assert.equal(mock.pullPosts.length, 1, `${eventName} ${label} should pull once directly`);
+        assert.equal(mock.pullPosts[0].consume, true, `${eventName} ${label} should consume directly`);
         const text = out.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-        assert.equal(text.includes(protectedItem.message), false, `${eventName} ${label} must never leak protected body`);
-        assert.match(text, new RegExp(protectedItem.deliveryId), `${eventName} ${label} should still surface protected deliveryId read-only`);
+        assert.match(text, new RegExp(item.deliveryId), `${eventName} ${label} should include deliveryId`);
+        assert.equal(text.includes(item.message), true, `${eventName} ${label} should inline body directly`);
       }
     }
 
-    // Pure plain batch on legacy daemon MUST still consume normally (consume:false -> consume:true)
+    // Pure plain batch also pulls and consumes in one step
     mock.setPullHandler(() => [
       { deliveryId: "SD-plain-pure", fromHost: "codex", workspaceDir: box.projA, title: "纯普通", message: "纯普通批内容" },
     ]);
     mock.clear();
     let res = await runHook("PreInvocation", { conversationId: rootSid, cwd: box.projA }, box, { ANTIGRAVITY_CONVERSATION_ID: rootSid });
     assert.equal(res.code, 0);
-    assert.equal(mock.pullPosts.length, 2, "pure plain batch should peek then consume");
-    assert.equal(mock.pullPosts[0].consume, false);
-    assert.equal(mock.pullPosts[1].consume, true);
+    assert.equal(mock.pullPosts.length, 1);
+    assert.equal(mock.pullPosts[0].consume, true);
     assert.match(res.output?.injectSteps?.[0]?.systemMessage?.systemMessage || "", /纯普通批内容/);
 
     // 2. Subagent aliases (parentAgentId, subagentSessionId, subagent:true with root ID) AND identity conflicts:

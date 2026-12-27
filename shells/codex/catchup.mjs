@@ -2,7 +2,8 @@
 import { isAbsolute } from "node:path";
 import { check as ensure, projectKey } from "./runtime.mjs";
 
-export async function catchup(invoke, input, actor) {
+export async function catchup(invoke, input, actor, opts = {}) {
+  const hasSession = opts.hasSession !== false;
   const { projectKey: requested, ticketId } = input;
   ensure(Object.keys(input).every(k=>["projectKey","ticketId"].includes(k)),
     "catchup 只接收 projectKey 和可选 ticketId。未指定时只列项目。");
@@ -25,7 +26,10 @@ export async function catchup(invoke, input, actor) {
   ensure(actor, "原会话身份不可用。请从发起工作的原会话调用，未切换项目。");
   const { workspaceDir }=selected[0];
   const detail=await invoke("resume", ticketId ? { ticketId } : {}, workspaceDir);
-  ensure(detail?.ok!==false && detail?.actor===actor && detail.alignmentScope==="session" && detail.workspaceDir===workspaceDir,
+  const scopeOk = hasSession
+    ? detail?.alignmentScope === "session"
+    : (detail?.alignmentScope === "session" || detail?.alignmentScope === "host");
+  ensure(detail?.ok!==false && detail?.actor===actor && scopeOk && detail.workspaceDir===workspaceDir,
     "未核对到同一个项目和实际会话，接班中止。");
   const t=detail.ticket;
   if(ticketId)ensure(t?.ticketId===ticketId,"未核对到指定工单，请用原项目的 resume 确认。");
@@ -51,7 +55,8 @@ export async function catchup(invoke, input, actor) {
       candidates:summary.candidates?.map(row=>current(row)?{...row,phase}:row),
       pendingReviews:summary.pendingReviews?.map(row=>current(row)?{...row,phase,blocked}:row)};
   }
-  return { phase:"ready", ...selected[0], actor, alignmentScope:detail.alignmentScope, readOnly:true,
+  return { phase:"ready", ...selected[0], actor, alignmentScope:detail.alignmentScope,
+    sessionIdentity: hasSession ? "session" : "shared_mcp_host", readOnly:true,
     directionRef:detail.directionRef, aligned:detail.aligned, needsAlignment:detail.needsAlignment,
     directionCount:directions.length,
     directions:directions.slice(-4).map(({id,key,nodeId,at,summary})=>({id,key,nodeId,at,summary})),

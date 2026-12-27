@@ -33,10 +33,14 @@ test("an explicit unsupported selector does not create a task or fall back to a 
     assert.equal(r.reason,"effort_unsupported",k);
   }
   for(const patch of [{model:"too long".repeat(14)},{model:" extra "},{modelId:"not-an-alias"},
-      {mode:"existing",targetSessionId:"same"},{requireNativeCreation:true,idempotencyKey:""}])
+      {requireNativeCreation:true,idempotencyKey:""}])
     assert.equal((await c.sendToSession({...message,...patch})).ok,false);
   assert.equal(calls.length,0);
+  // Existing sessions ignore extra model/provider/effort hints and continue delivery (never 422)
+  assert.equal(validateHostSelection({model:"one",provider:"custom",effort:"high"},{hostId:"antigravity",sessionId:"same"}),null);
   assert.equal(validateHostSelection({model:"direct"},{hostId:"dsh",sessionId:"a"}),null);
+  const existingOk=await c.sendToSession({...message,mode:"existing",targetSessionId:"same",model:"one",provider:"custom",effort:"high",idempotencyKey:"existing-extra"});
+  assert.equal(existingOk.ok,true);
 });
 test("a new ID, requested model, model echo, IDLE and host summary do not prove execution, read or reply", async t=>{
   const {start,calls}=setup(t);
@@ -53,8 +57,10 @@ test("a new ID, requested model, model echo, IDLE and host summary do not prove 
   assert.equal(r.delivery.ackStatus,"unacked");
   assert.equal(r.readConfirmed,false);
   assert.equal(r.completed,false);
-  for(const patch of [{model:"different"},{title:"different"},{projectId:"other"},{fromSessionId:"other"},
-      {requireNativeCreation:true}])assert.equal((await c.sendToSession({...message,...patch})).status,409);
+  // Changing requested model on the same new-creation idempotency key still conflicts 409,
+  // while slight metadata tweaks (title/projectId/fromSessionId) replay cleanly.
+  assert.equal((await c.sendToSession({...message,model:"different"})).status,409);
+  assert.equal((await c.sendToSession({...message,title:"different"})).idempotent,true);
   const after=start();
   assert.equal((await after.sendToSession(message)).idempotent,true);
   const read=await after.getDeliveryStatus({deliveryId:r.deliveryId});

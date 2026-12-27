@@ -227,8 +227,12 @@ function renderCatalogModal() {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-ext-stage="' + escapeHtml(target) + '">打开</button>';
     } else if (kind === "open_panel" && target === "sessions") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-sessions="1">查看在线会话</button>';
-    } else if (kind === "open_panel" && target === "web_ai_bridge") {
+    } else if (kind === "open_panel" && (target === "web_ai_bridge" || target === "web_ai")) {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">打开</button>';
+    } else if (kind === "open_web_ai_session") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">' + escapeHtml(sanitizePlainCopy(hint.label || "打开网页 AI")) + '</button>';
+    } else if (kind === "call_organ") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="rooms">' + escapeHtml(sanitizePlainCopy(hint.label || "在群聊中调用")) + '</button>';
     } else if (kind === "open_panel" && target === "create_space") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="createSpaceModal">新建</button>';
     } else if (kind === "open_panel" && (target === "mobile_pair" || target === "remote_relay" || target === "mobile_files")) {
@@ -293,9 +297,10 @@ function renderWebAiModal() {
   var browserName = (st.browsers && st.browsers.preferred && st.browsers.preferred.name)
     || (st.cdp && st.cdp.browser)
     || "本机可见浏览器";
-  var cdpState = st.cdp && st.cdp.reachable
-    ? ("本机浏览器连接已就绪（检测到 " + (st.cdp.targetCount || 0) + " 个标签页）")
-    : ("检测到 " + browserName + "（首次点连接时自动打开可见窗口，不后台隐蔽登录）");
+  var cdpReady = Boolean(st.cdp && (st.cdp.connected || st.cdp.reachable));
+  var cdpState = cdpReady
+    ? ("已连上 " + browserName + "（端口 " + (st.cdp.port || 19222) + "，共 " + (st.cdp.targetCount || 0) + " 个标签页；各网页登录态长期保存在本机配置里，登一次即可记住）")
+    : ("检测到 " + browserName + "（点「一键连接」将打开可见窗口，登一次账号后长期记住；若平时浏览器开了 9222 端口也会直接接管）");
   if (statusEl) statusEl.textContent = cdpState;
 
   var providers = Array.isArray(st.providers) && st.providers.length > 0
@@ -311,6 +316,18 @@ function renderWebAiModal() {
       ];
   var sessions = Array.isArray(st.sessions) ? st.sessions : [];
 
+  var activeWebEl = document.activeElement;
+  if (activeWebEl && activeWebEl.id && activeWebEl.id.indexOf("webAiSendInput-") === 0 && gridEl.contains(activeWebEl)) {
+    var activeProv = activeWebEl.id.slice("webAiSendInput-".length);
+    if (activeProv) state.webAiDraftByProvider[activeProv] = activeWebEl.value;
+    return;
+  }
+  var prevInputs = gridEl.querySelectorAll('input[id^="webAiSendInput-"]');
+  for (var pi = 0; pi < prevInputs.length; pi += 1) {
+    var pid = prevInputs[pi].id.slice("webAiSendInput-".length);
+    if (pid) state.webAiDraftByProvider[pid] = prevInputs[pi].value;
+  }
+
   gridEl.innerHTML = providers.map(function (prov) {
     var sess = sessions.find(function (s) { return s && s.providerId === prov.id; }) || null;
     var isReady = Boolean(sess && sess.status === "ready");
@@ -325,9 +342,10 @@ function renderWebAiModal() {
       ? '<div style="font-size:11.5px;color:var(--exo-amber);line-height:1.45">请在已打开的浏览器窗口中亲手完成登录或安全验证，完成后点击「继续检测」。</div>'
       : '';
 
+    var savedWebDraft = (state.webAiDraftByProvider && state.webAiDraftByProvider[prov.id]) || "";
     var quickTestHtml = isReady && sess
       ? '<div style="display:flex;gap:6px;margin-top:2px">' +
-          '<input type="text" class="exo-input" id="webAiSendInput-' + escapeHtml(prov.id) + '" style="height:28px;font-size:12px" placeholder="试发一句话给 ' + escapeHtml(prov.shortName || prov.name) + '…" autocomplete="off" />' +
+          '<input type="text" class="exo-input" id="webAiSendInput-' + escapeHtml(prov.id) + '" value="' + escapeHtml(savedWebDraft) + '" style="height:28px;font-size:12px" placeholder="试发一句话给 ' + escapeHtml(prov.shortName || prov.name) + '…" autocomplete="off" />' +
           '<button type="button" class="btn-mini" data-webai-send="' + escapeHtml(sess.sessionId) + '" data-webai-provider="' + escapeHtml(prov.id) + '">发送</button>' +
         '</div>' +
         (state.webAiLastReply && state.webAiLastReply[prov.id]

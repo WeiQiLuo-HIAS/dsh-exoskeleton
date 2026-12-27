@@ -580,13 +580,41 @@ export function createWebServerHandlers({
      * Human/CLI reload entry: report staleness, hot-swap the browser bundle, or refuse honestly.
      * A process restart is deliberately NOT performed here — that belongs to host-reloader.
      */
-    async reloadHost(body) {
+    async reloadHost(body, _request, url) {
+      const previewKey = name => /^dry[-_ ]?run$/i.test(name.trim());
+      if ((body !== undefined && (!body || typeof body !== "object" || Array.isArray(body))) ||
+          Object.keys(body || {}).some(k => k !== "dryRun" && previewKey(k)) ||
+          [...(url?.searchParams?.keys() ?? [])].some(previewKey) ||
+          (body?.dryRun !== undefined && typeof body.dryRun !== "boolean")) {
+        return { ok: false, executed: false, error: "invalid-dry-run", detail: "预演请在 JSON 正文传入布尔值 dryRun，未执行操作。" };
+      }
       const raw = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "auto";
-      const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
+      if ((body?.mode !== undefined && typeof body.mode !== "string") ||
+          !["auto", "hot", "restart", "status", "cancel"].includes(raw)) {
+        return { ok: false, executed: false, error: "invalid-reload-mode", detail: "请选择 auto、hot、restart、status 或 cancel。" };
+      }
+      const mode = raw;
       const shell = shellFingerprint();
       const hash = clientBundleHash();
+      if (body?.dryRun === true) {
+        // This route is also installed when the restart controller is absent.
+        // Do not even emit reload.status for a preview.
+        const hot = mode === "hot" || (mode === "auto" && !shell.shellDirty);
+        const plan = { mode, ...shell, dryRunVersion: 1, dryRun: true, executed: false, action: "preview",
+          scope: "all-workspaces", clientBundleHash: hash, hotReady: Boolean(hash),
+          kernelReloadAvailable: Boolean(configPath && typeof pool.reloadAll === "function"),
+          broadcast: false, kernelReloaded: false, tier: hot ? "hot" : null,
+          warnings: ["此入口只支持工作区和网页热更新，无法更新中枢常驻的项目协作模块。"] };
+        if (mode === "status") return { ...plan, ok: true };
+        if (mode === "cancel") return { ...plan, ok: false, cancelled: false,
+          error: "备用入口无法确认或取消主机重启，请从原主机查看状态。" };
+        if (!hot) return { ...plan, ok: false, tier: "restart", needsHostReloader: true,
+          error: "备用入口无法预演主机重启，请使用 host-reloader。" };
+        if (!hash) return { ...plan, ok: false, error: "尚未找到网页构建产物，无法热更新。" };
+        return { ...plan, ok: true };
+      }
       if (mode === "status") {
-        const status = { ok: true, mode, clientBundleHash: hash, ...shell, hotReady: Boolean(hash) };
+        const status = { ok: true, mode, dryRunVersion: 1, clientBundleHash: hash, ...shell, hotReady: Boolean(hash) };
         try { pool.emitAll?.("reload.status", { event: "reload.status", ...status, at: new Date().toISOString() }); } catch { /* best effort */ }
         return status;
       }
@@ -597,7 +625,7 @@ export function createWebServerHandlers({
           await pool.reloadAll((wsDir) => buildBootOpts(wsDir, diskCfg, wsDir === pool.primary.workspaceDir));
         }
         const sent = broadcastClientReload(mode === "hot" ? "manual-hot" : "auto-hot");
-        return { ok: true, mode, ...shell, clientBundleHash: hash, kernelReloaded: true, broadcast: true, reached: sent.reached, at: sent.at };
+        return { ok: true, mode, ...shell, clientBundleHash: hash, kernelReloaded: Boolean(configPath), broadcast: true, reached: sent.reached, at: sent.at };
       }
       if (mode === "restart") {
         return {

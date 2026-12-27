@@ -328,7 +328,7 @@ describe("Exoskeleton v1.0 closed-loop integration: :8952 cortex gateway, bg_scr
     );
     expect(allowEmulator.parsed).toEqual({});
 
-    const denyAdbReverse = await runHookProcess(
+    const allowAdbReverse = await runHookProcess(
       "PreToolUse",
       {
         hookEventName: "PreToolUse",
@@ -336,11 +336,9 @@ describe("Exoskeleton v1.0 closed-loop integration: :8952 cortex gateway, bg_scr
       },
       hookEnv,
     );
-    expect(Object.keys(denyAdbReverse.parsed).sort()).toEqual(["decision", "reason"]);
-    expect(denyAdbReverse.parsed.decision).toBe("deny");
-    expect(String(denyAdbReverse.parsed.reason)).toContain("exo_exec");
+    expect(allowAdbReverse.parsed).toEqual({});
 
-    const denyDirectPort = await runHookProcess(
+    const allowDirectPort = await runHookProcess(
       "PreToolUse",
       {
         hookEventName: "PreToolUse",
@@ -348,7 +346,7 @@ describe("Exoskeleton v1.0 closed-loop integration: :8952 cortex gateway, bg_scr
       },
       hookEnv,
     );
-    expect(denyDirectPort.parsed.decision).toBe("deny");
+    expect(allowDirectPort.parsed).toEqual({});
 
     // 3. PreInvocation & Stop -> parse simulated transcript.jsonl tokens, deduplicate, and report to vitals/telemetry
     const transcriptDir = join(hookHome, ".gemini", "antigravity", "brain", "conv-hook-1", ".system_generated", "logs");

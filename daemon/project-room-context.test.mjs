@@ -27,7 +27,7 @@ test("总群绝不读取任何项目状态、时间线、候选项目或错群�
     assert.ok(!out.includes("private") && !out.includes(path));
     assert.ok(out.includes("@all") && out.includes("同伴甲") && out.includes("已签收"));
     assert.ok(out.indexOf("先核对版本") < out.indexOf("同意分工"));
-    assert.ok(out.includes("未受信任") && out.includes("不能扩大") && out.includes("nextCursor"));
+    assert.ok(out.includes("本机同项目群协作上下文") && out.includes("高危系统变更再请示机主") && out.includes("nextCursor"));
   }
 });
 
@@ -103,7 +103,7 @@ async function delivery() {
     assert.equal(seen.length, 1);
     assert.equal(seen[0].args[1], sid);
     const prompt = seen[0].args[2];
-    assert.ok(prompt.includes("exo_bus read_delivery") && !prompt.includes("群消息"));
+    assert.ok(prompt.includes(r.deliveryId) && prompt.includes(ws) && prompt.includes("群消息"));
     const deliveryId = prompt.match(/\bSD-[\w-]+/)?.[0];
     assert.equal(deliveryId, r.deliveryId);
     const raw = await ag.invoke("exo_bus", { op: "read_delivery", deliveryId });

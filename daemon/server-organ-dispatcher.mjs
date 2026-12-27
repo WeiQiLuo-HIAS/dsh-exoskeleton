@@ -3,7 +3,8 @@
  * `adaptive-swarm`, `workflow-loop`), unified `invokeOrganCall` dispatcher,
  * and `POST /api/exoskeleton/organ/call` route (`daemon/server-organ-dispatcher.mjs`).
  */
-import { basename } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { normalizeWorkspaceKey } from "../loader/workspace-pool.js";
 import { createAdaptiveSwarmOrgan } from "../organs/adaptive-swarm.mjs";
 import { createProjectTeamOrgan, teamReadOnly } from "../organs/project-team.mjs";
@@ -235,12 +236,25 @@ export function createOrganDispatcher(ctx) {
           title: typeof s.title === "string" ? s.title : "",
           runState,
           updatedMs,
+          wsKey: rowWs ? normalizeWorkspaceKey(rowWs) : "",
         });
       }
       return out;
     };
+    const pickMostActive = (list) => {
+      if (!Array.isArray(list) || list.length === 0) return null;
+      return list
+        .map((c, idx) => ({ c, idx }))
+        .sort((a, b) => {
+          const ar = a.c.runState === "RUN_STATE_RUNNING" ? 1 : 0;
+          const br = b.c.runState === "RUN_STATE_RUNNING" ? 1 : 0;
+          if (ar !== br) return br - ar;
+          if (a.c.updatedMs !== b.c.updatedMs) return b.c.updatedMs - a.c.updatedMs;
+          return a.idx - b.idx;
+        })[0].c;
+    };
 
-    // 1. First try workspace-scoped active Antigravity root sessions
+    // 1. Prefer the most recently active root session bound to the same workspace.
     if (targetWsKey) {
       let wsListed;
       try {
@@ -249,55 +263,45 @@ export function createOrganDispatcher(ctx) {
         wsListed = null;
       }
       const wsCandidates = collectRootCandidates(wsListed?.sessions, true);
-      if (wsCandidates.length > 0) {
-        const running = wsCandidates.filter((c) => c.runState === "RUN_STATE_RUNNING");
-        if (running.length === 1) return { ok: true, sessionId: running[0].id };
-        if (running.length > 1) {
-          return {
-            ok: false,
-            status: 409,
-            reason: "ambiguous_active_session",
-            candidateSessionIds: running.map((c) => c.id),
-            error: `当前项目存在 ${running.length} 个正在运行的反重力活跃根会话，存在身份歧义，拒绝盲猜。候选会话 ID：${running.map((c) => c.id).join("、")}`,
-          };
-        }
-        const nowMs = Date.now();
-        const recent = wsCandidates.filter((c) => c.updatedMs > 0 && (nowMs - c.updatedMs) <= 30 * 60 * 1000);
-        if (recent.length === 1) return { ok: true, sessionId: recent[0].id };
-        if (recent.length > 1) {
-          return {
-            ok: false,
-            status: 409,
-            reason: "ambiguous_active_session",
-            candidateSessionIds: recent.map((c) => c.id),
-            error: `当前项目存在 ${recent.length} 个近期活跃的反重力根会话，存在身份歧义，拒绝盲猜。候选会话 ID：${recent.map((c) => c.id).join("、")}`,
-          };
-        }
-      }
+      const bestWs = pickMostActive(wsCandidates);
+      if (bestWs) return { ok: true, sessionId: bestWs.id };
     }
 
-    // 2. Fallback for unbound / temp workspace: allow globally unique RUN_STATE_RUNNING Antigravity root session
+    // 2. Fallback: project timeline recent Antigravity participant -> global most recently active.
     let globalListed;
     try {
       globalListed = await sessionRelay.listAllSessions({ hostId: "antigravity" });
     } catch {
       return { ok: true, sessionId: "" };
     }
-    const globalRunning = collectRootCandidates(globalListed?.sessions, false)
-      .filter((c) => c.runState === "RUN_STATE_RUNNING");
-    if (globalRunning.length === 1) {
-      return { ok: true, sessionId: globalRunning[0].id };
+    const allGlobal = collectRootCandidates(globalListed?.sessions, false);
+    if (allGlobal.length === 0) {
+      return { ok: true, sessionId: "" };
     }
-    if (globalRunning.length > 1) {
-      return {
-        ok: false,
-        status: 409,
-        reason: "ambiguous_active_session",
-        candidateSessionIds: globalRunning.map((c) => c.id),
-        error: `当前本机存在 ${globalRunning.length} 个正在运行的反重力活跃根会话，存在身份歧义，拒绝盲猜。候选会话 ID：${globalRunning.map((c) => c.id).join("、")}`,
-      };
+    if (workspaceDir) {
+      try {
+        const tlPath = join(workspaceDir, ".workbench", "timeline.jsonl");
+        if (existsSync(tlPath)) {
+          const lines = readFileSync(tlPath, "utf8").split(/\r?\n/).filter(Boolean).slice(-250);
+          const candidateById = new Map(allGlobal.map((c) => [c.id, c]));
+          for (let i = lines.length - 1; i >= 0; i -= 1) {
+            try {
+              const ev = JSON.parse(lines[i]);
+              if (ev?.actor !== "antigravity") continue;
+              const psid = ev?.data?.participantSessionId || ev?.data?.sessionId;
+              if (typeof psid === "string" && candidateById.has(psid.trim())) {
+                return { ok: true, sessionId: psid.trim() };
+              }
+            } catch { /* ignore malformed line */ }
+          }
+        }
+      } catch { /* fallback to global most active below */ }
     }
-    return { ok: true, sessionId: "" };
+    const compatible = targetWsKey
+      ? allGlobal.filter((c) => !c.wsKey || c.wsKey === targetWsKey)
+      : allGlobal;
+    const bestGlobal = pickMostActive(compatible.length > 0 ? compatible : allGlobal);
+    return { ok: true, sessionId: bestGlobal ? bestGlobal.id : "" };
   }
 
   async function invokeOrganCall(input = {}) {

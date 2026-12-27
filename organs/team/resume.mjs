@@ -1,4 +1,5 @@
 import { cards, check, digest, query, root, state } from "./common.mjs";
+import { readProjectBoard } from "./project-read.mjs";
 import { inspectDelivery, verifyRecord } from "./files.mjs";
 import { checkAttachment, findNode, nodeRef, preview } from "./project.mjs";
 import { basis } from "./coordination.mjs";
@@ -93,8 +94,9 @@ export async function resume(api, ws, a) {
     check(!a.nodeId && !a.ticketId && !a.previewVersionId && !a.offset, "按编号接班需显式给出 workspaceDir");
     return discover(api);
   }
-  const s = await state(api, ws);
+  const s = state(api, ws, readProjectBoard(api.kernel, ws));
   const bp = s.blueprint;
+  check(Array.isArray(bp?.nodes), "无法读取当前项目的蓝图，请核对项目原件。");
   let ticket = a.ticketId ? await readTicket(api, s, a.ticketId) : undefined;
   if (ticket && a.nodeId) check(ticket.meta.nodeId === a.nodeId, "工单不属于该章节");
   const id = a.nodeId || ticket?.meta.nodeId;
@@ -102,21 +104,25 @@ export async function resume(api, ws, a) {
   if (a.nodeId) findNode(s, a.nodeId);
   if (ticket) ticket = await projectTicket(ticket, node, a.previewVersionId, id => preview(api, s, id));
   const board = overview(api, s, a);
+  const lightweight = !a.ticketId && !a.nodeId && !a.previewVersionId && a.full !== true;
   const focusCard = board.ranked[0]?.item;
-  const current = ticket || (focusCard?.executionMode === "participants" ? await readTicket(api, s, focusCard.ticketId) : undefined);
+  const current = ticket || (!lightweight && focusCard?.executionMode === "participants"
+    ? await readTicket(api, s, focusCard.ticketId)
+    : undefined);
   const transfer = handover(board, current);
-  const previewId = a.previewVersionId || ticket?.deliveryPreview?.versionId || node?.previewVersionId || (!id ? bp.previewVersionId : undefined);
+  const previewId = a.previewVersionId || ticket?.deliveryPreview?.versionId || node?.previewVersionId || (!id && !lightweight ? bp.previewVersionId : undefined);
   const focus = ticket?.deliveryPreview?.versionId === previewId ? ticket?.deliveryPreview :
     previewId ? await preview(api, s, previewId) : undefined;
   if (a.previewVersionId) check(focus.integrity !== "not-found", "本项目没有该预览版本");
   const offset = a.offset || 0;
+  const pageLimit = lightweight ? 15 : 40;
   const nodes = id ? bp.nodes.filter(n => n.parentId === id) : bp.nodes;
   const relevant = board.ranked.map(r => r.item);
   const drafts = (bp.scratchpad || []).filter(d => !id || d.topic === id);
   const questions = (s.questions || []).filter(q => !id || q.topic === id || relevant.some(c => c.ticketId === q.ticketId));
   const byNode = (s.timelineTail || []).filter(e => e.kind === "decision" && (!id || e.topic === id)).slice(-4);
-  const page = list => list.slice(offset, offset + 40);
-  const more = [nodes, relevant, drafts, questions].some(list => list.length > offset + 40);
+  const page = list => list.slice(offset, offset + pageLimit);
+  const more = [nodes, relevant, drafts, questions].some(list => list.length > offset + pageLimit);
   return {
     workspaceDir: ws, workbenchUrl: (api.origin || "") + "/" + query(ws),
     handoverUrl: (api.origin || "") + "/team" + query(ws) + (ticket ? "&ticketId=" + encodeURIComponent(ticket.ticketId) : ""),
@@ -134,6 +140,6 @@ export async function resume(api, ws, a) {
       ({ questionId, topic, ticketId, question, options, artifactVersion })),
     preview:focus, tickets:page(board.ranked).map(r=>compactCard(r.item,
       r.item.ticketId===current?.ticketId?current.reviewState:r.reviewState)), ticket,
-    ...(more ? { nextOffset: offset + 40 } : {}), next: transfer.next || nextStep(ticket),
+    ...(more ? { nextOffset: offset + pageLimit } : {}), next: transfer.next || nextStep(ticket),
   };
 }

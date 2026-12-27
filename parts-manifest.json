@@ -994,14 +994,14 @@
     {
       "name": "wb_reload",
       "partId": "host-reloader",
-      "description": "工作台双层热更新与静默重启：auto 默认先原地热换芯，只有静态外壳变更才在双空闲后静默重启；status 查看待命/倒计时，cancel 取消，dryRun 只校验计划。",
+      "description": "更新影响同一宿主的所有工作区。status 查看计划，cancel 取消，dryRun=true 仅预演。独立中枢热切不更新常驻模块，忙碌计数无法证明可安全重启。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "mode": {
           "type": "string",
-          "description": "auto（默认：99% 直接原地热换芯，仅外壳变了才静默重启）| hot | restart | status | cancel",
+          "description": "auto（按外壳标记选择热切或重启）| hot | restart | status | cancel",
           "required": true
         },
         "quietWindowSec": {
@@ -1021,7 +1021,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "只校验启动计划并写 dryRun 预览，绝不真杀进程/真重启"
+          "description": "true 仅预演，不热切、不广播、不改变重启计划。重启预演校验后只写预览文件。"
         }
       }
     },

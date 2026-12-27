@@ -100,12 +100,18 @@ export function configureSync(homeDir, options = {}) {
   };
 
   if (mode === "local-dir") {
-    const targetDir = typeof options.targetDir === "string" && options.targetDir.trim() ? resolve(options.targetDir.trim()) : "";
+    const rawDir = typeof options.targetDir === "string" && options.targetDir.trim()
+      ? options.targetDir.trim()
+      : (typeof options.target === "string" && options.target.trim() ? options.target.trim() : "");
+    const targetDir = rawDir ? resolve(rawDir) : "";
     if (!targetDir) throw new Error("targetDir is required for local-dir sync");
     mkdirSync(targetDir, { recursive: true });
     next.targetDir = targetDir;
   } else {
-    const remoteUrl = typeof options.remoteUrl === "string" ? options.remoteUrl.trim() : "";
+    const rawRemote = typeof options.remoteUrl === "string" && options.remoteUrl.trim()
+      ? options.remoteUrl.trim()
+      : (typeof options.target === "string" && options.target.trim() ? options.target.trim() : "");
+    const remoteUrl = rawRemote;
     if (!remoteUrl) throw new Error("remoteUrl is required for git sync");
     next.remoteUrl = remoteUrl;
     if (!isGitRepo(cortexDir)) {

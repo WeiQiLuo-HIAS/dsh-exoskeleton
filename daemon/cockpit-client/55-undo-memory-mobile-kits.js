@@ -369,8 +369,10 @@ function renderPairingModalState() {
   }
   var starterMob = $("starterMobileCard");
   if (starterMob) {
-    starterMob.disabled = !mobOn;
-    starterMob.setAttribute("aria-disabled", mobOn ? "false" : "true");
+    starterMob.disabled = false;
+    starterMob.removeAttribute("aria-disabled");
+    var stEl = starterMob.querySelector(".starter-card-status");
+    if (stEl) stEl.textContent = mobOn ? "手机已连接" : "点击扫码或配置连接向导";
   }
   var smRow = $("pairShellMindRow");
   var smLink = $("openShellMindModalLink");
@@ -468,10 +470,11 @@ function refreshFrpConfig() {
       state.frpAvailable = true;
       state.frpConfig = res.data;
       var cfg = res.data.config || res.data;
-      if ($("frpServerAddrInput") && cfg.serverAddr) $("frpServerAddrInput").value = cfg.serverAddr;
-      if ($("frpServerPortInput") && cfg.serverPort) $("frpServerPortInput").value = cfg.serverPort;
-      if ($("frpRemotePortInput") && cfg.remotePort) $("frpRemotePortInput").value = cfg.remotePort;
-      if ($("frpCustomDomainInput") && cfg.customDomain) $("frpCustomDomainInput").value = cfg.customDomain;
+      var activeFrp = document.activeElement;
+      if ($("frpServerAddrInput") && cfg.serverAddr && activeFrp !== $("frpServerAddrInput") && !$("frpServerAddrInput").value) $("frpServerAddrInput").value = cfg.serverAddr;
+      if ($("frpServerPortInput") && cfg.serverPort && activeFrp !== $("frpServerPortInput") && !$("frpServerPortInput").value) $("frpServerPortInput").value = cfg.serverPort;
+      if ($("frpRemotePortInput") && cfg.remotePort && activeFrp !== $("frpRemotePortInput") && !$("frpRemotePortInput").value) $("frpRemotePortInput").value = cfg.remotePort;
+      if ($("frpCustomDomainInput") && cfg.customDomain && activeFrp !== $("frpCustomDomainInput") && !$("frpCustomDomainInput").value) $("frpCustomDomainInput").value = cfg.customDomain;
     } else {
       state.frpAvailable = false;
       state.frpConfig = null;

@@ -620,7 +620,6 @@
       function cardTone(item) {
         if (!item) return "decision";
         if (item.category === "batch_handoff_ready") return "handoff";
-        if (item.subkind === "watchdog_rescue") return "rescue";
         return "decision";
       }
 
@@ -654,9 +653,8 @@
         root.setAttribute("data-mode", mode);
 
         if (mode === "pill") {
-          const hasRescue = currentState.items.some((x) => x.subkind === "watchdog_rescue");
           const hasDecision = currentState.items.some((x) => x.category === "blocking_decision");
-          pillEl.setAttribute("data-tone", hasRescue ? "rescue" : (hasDecision ? "decision" : "handoff"));
+          pillEl.setAttribute("data-tone", hasDecision ? "decision" : "handoff");
           pillCountEl.textContent = String(count);
           pillEl.title = `${count} 项待处理，点击展开`;
           return;
@@ -921,22 +919,6 @@
                   "后台审校与图注生成正等待确认，拍板后立即续跑",
                 ],
                 options: ["选方案 A", "选方案 B", "暂缓处理"],
-              },
-              {
-                id: "wd:demo-2",
-                watchId: "demo-2",
-                category: "blocking_decision",
-                subkind: "watchdog_rescue",
-                blockingCompute: true,
-                projectName: "ShellMind",
-                batchLabel: "看门狗救场",
-                statusLine: "停等 6 分钟 · 自愈失败",
-                title: "Gradle 回归构建无响应",
-                summaryLines: [
-                  "自动叫醒 2/2 次未恢复，当前无新心跳",
-                  "可再试唤醒或打开主窗口查看详情",
-                ],
-                options: ["再试唤醒", "暂不追踪"],
               },
             ],
           });

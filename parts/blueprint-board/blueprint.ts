@@ -13,7 +13,6 @@ import {
   readJson,
   sanitizeStringList,
   validateNode,
-  writeJsonAtomic,
   type AdoptDraftInput,
   type Blueprint,
   type BlueprintNode,
@@ -26,6 +25,7 @@ import {
   type PreviewVersion,
   type SetOverviewInput,
 } from "./blueprint-helpers.ts";
+import { createRotatingBackupGuard, type BackupRecord, type RotatingBackupGuard } from "./blueprint-backup.ts";
 import { buildDefaultPreviewVersionId, preparePreviewRegistration } from "./preview-gallery.ts";
 
 export {
@@ -52,6 +52,7 @@ export class BlueprintStore {
   readonly workspaceDir: string;
   readonly blueprintPath: string;
   readonly previewPath: string;
+  private readonly backupGuard: RotatingBackupGuard;
 
   constructor(source: string | BlueprintStoreOptions = process.cwd()) {
     const opts: BlueprintStoreOptions =
@@ -71,6 +72,7 @@ export class BlueprintStore {
     this.workspaceDir = resolve(workspace ?? inferredWorkspace);
     this.blueprintPath = resolvedExplicit ?? resolveBlueprintPath(this.workspaceDir);
     this.previewPath = resolvePreviewIndexPath(this.workspaceDir);
+    this.backupGuard = createRotatingBackupGuard({ maxBackups: 8 });
   }
 
   /** Read living blueprint truth. A missing file is a valid empty blueprint. */
@@ -92,9 +94,13 @@ export class BlueprintStore {
     return bp;
   }
 
-  private save(next: Blueprint): Blueprint {
-    writeJsonAtomic(this.blueprintPath, next);
+  private save(next: Blueprint, options?: { allowRegression?: boolean; reason?: string }): Blueprint {
+    this.backupGuard.writeJsonGuarded(this.blueprintPath, next, options);
     return next;
+  }
+
+  listBackups(target: "blueprint" | "preview" = "blueprint"): BackupRecord[] {
+    return this.backupGuard.listBackups(target === "preview" ? this.previewPath : this.blueprintPath);
   }
 
   getNode(nodeId: string): BlueprintNode | undefined {
@@ -148,7 +154,10 @@ export class BlueprintStore {
       return copy;
     });
     if (filtered.length === current.nodes.length) return { removed: false, blueprint: current };
-    const next = this.save({ ...current, version: current.version + 1, updatedAt: new Date().toISOString(), nodes: filtered });
+    const next = this.save(
+      { ...current, version: current.version + 1, updatedAt: new Date().toISOString(), nodes: filtered },
+      { allowRegression: true, reason: `显式移除单个蓝图节点 ${id}` },
+    );
     return { removed: true, blueprint: next };
   }
 
@@ -320,7 +329,7 @@ export class BlueprintStore {
     } else {
       throw new Error(`未知的预览操作：${String(input.op)}`);
     }
-    writeJsonAtomic(this.previewPath, state);
+    this.backupGuard.writeJsonGuarded(this.previewPath, state);
     return state;
   }
 }

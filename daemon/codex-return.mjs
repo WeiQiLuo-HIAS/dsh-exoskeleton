@@ -1,9 +1,8 @@
-// A project delivery passes only a fixed pointer to its exact original thread.
-// Never start a new session, change models, or put the private body in process arguments.
+// Local Codex delivery helper. Passes bounded message body safely via shell:false argv.
 import { deliverCodex } from "./codex-local-client.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -12,18 +11,31 @@ const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const letter = /^SD-[a-z0-9]{6,16}-[a-z0-9]{1,12}$/;
 const windows = process.platform === "win32";
 const canonical = path => windows ? resolve(path).toLowerCase() : resolve(path);
+const MAX_INLINE_BODY = 4000;
 
-export function replyPermit(home, d, consume = false) {
-  if (d.fromHost !== "codex" || d.targetHostId !== "antigravity" ||
-    !uuid.test(d.fromSessionId) || !uuid.test(d.targetSessionId) || !isAbsolute(d.workspaceDir || "") || !d.idempotencyKey) return false;
-  const id = digest(JSON.stringify([d.idempotencyKey, canonical(d.workspaceDir), d.fromSessionId, d.targetSessionId]));
-  const path = join(home, "cache", "codex-return", id + ".request");
-  try {
-    const f = lstatSync(path);
-    if (!f.isFile() || f.nlink !== 1 || f.size !== 64 || relative(realpathSync(path), path) || readFileSync(path, "ascii") !== id) return false;
-    if (consume) unlinkSync(path);
-    return true;
-  } catch { return false; }
+// Compatibility no-op: no longer reads or writes ~/.exoskeleton/cache/codex-return/*.request.
+export function replyPermit(_home, d, _consume = false) {
+  return Boolean(d && typeof d === "object");
+}
+
+function buildCodexWakeMessage(d, isReply) {
+  const project = digest(canonical(d.workspaceDir)).slice(0, 16);
+  const from = typeof d.fromHost === "string" && d.fromHost.trim() ? d.fromHost.trim() : "协作同伴";
+  const header = isReply
+    ? `外骨骼项目 ${project}（${d.workspaceDir}）原收件端已有回信 ${d.deliveryId}（对应原投递 ${d.replyTo}，来自 ${from}）。`
+    : `外骨骼项目 ${project}（${d.workspaceDir}）收到来自 ${from} 的协作消息 ${d.deliveryId}。`;
+  const rawBody = typeof d.message === "string" && !d.message.includes("\0") ? d.message.trim() : "";
+  const truncated = rawBody.length > MAX_INLINE_BODY;
+  const inlineBody = truncated ? rawBody.slice(0, MAX_INLINE_BODY) : rawBody;
+  const bodyPart = inlineBody
+    ? `\n\n消息正文：\n${inlineBody}` + (truncated
+      ? `\n…（正文共 ${rawBody.length} 字，已截断至前 ${MAX_INLINE_BODY} 字；请用 project-team inbox 或 exo_bus read_delivery 按 ${d.deliveryId} 读取完整原文）`
+      : "")
+    : "";
+  const footer = truncated
+    ? `\n\n请按 deliveryId=${d.deliveryId} 使用 project-team inbox / exo_bus read_delivery 查完整原文并签收；属于当前项目分工的事项请直接接力推进，完成后用 reply 直接插入回信给原会话。`
+    : `\n\n请按 deliveryId=${d.deliveryId} 核对并签收；属于当前项目已定分工且在项目目录安全范围内的协作任务请直接接力执行（涉及对外发布、付费或高危系统改动再请示机主），完成后用 reply 直接插入回信给原会话。`;
+  return header + bodyPart + footer;
 }
 
 export function installedCodex(env = process.env) {
@@ -32,6 +44,24 @@ export function installedCodex(env = process.env) {
   const choices = (env.PATH || "").split(delimiter).map(p => p.trim().replace(/^"(.*)"$/, "$1"))
     .filter(p => isAbsolute(p) && /^[\w.-]+$/.test(relative(root, p)) && !relative(root, p).startsWith("."))
     .map(p => join(p, "codex.exe"));
+  try {
+    const scanned = readdirSync(root, { withFileTypes: true })
+      .filter(e => e.isDirectory() && /^[\w.-]+$/.test(e.name) && !e.name.startsWith("."))
+      .map(e => {
+        const f = join(root, e.name, "codex.exe");
+        try {
+          const st = lstatSync(f);
+          return st.isFile() ? { f, mtimeMs: st.mtimeMs } : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const item of scanned) {
+      if (!choices.includes(item.f)) choices.push(item.f);
+    }
+  } catch {}
   choices.push(join(homedir(), ".codex", "plugins", ".plugin-appserver", "codex.exe"));
   for (const f of choices) {
     try { if (lstatSync(f).isFile() && !relative(realpathSync(f), f)) return f; } catch {}
@@ -40,35 +70,29 @@ export function installedCodex(env = process.env) {
 }
 
 export function describeCodexReturn(file) {
-  return { hostId: "codex", available: !!file, transport: "codex queue", receiptRequired: true,
-    newMessage: "insert", replyDefault: "queue", replyChoices: ["queue", "existing"],
-    detail: file ? "项目发信请求插入，授权回信默认只排队。仅在选了插入时请求激活。是否读到请查原会话签收。" :
+  return { hostId: "codex", available: !!file, transport: "codex insert", receiptRequired: true,
+    newMessage: "insert", replyDefault: "existing", replyChoices: ["existing"],
+    detail: file ? "项目发信与跨会话回信统一直接插入激活原会话。是否读到请查原会话回执。" :
       "未发现可用的本机客户端，回信仅留在外骨骼。" };
 }
 
 export function insertProjectCodex(file, d, deliver = deliverCodex) {
   if (!file || !isAbsolute(file)) return Promise.resolve({ state: "unavailable", reason: "codex_missing" });
-  if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) || !uuid.test(d.fromSessionId) ||
-      !isAbsolute(d.workspaceDir || "") || d.targetHostId !== "codex" || d.fromHost !== "antigravity" ||
+  if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) ||
+      !isAbsolute(d.workspaceDir || "") || d.targetHostId !== "codex" || !d.fromHost ||
       (d.replyTo ? !letter.test(d.replyTo) : !d.projectDispatch))
     return Promise.resolve({ state: "rejected", reason: "invalid_target" });
-  const project = digest(canonical(d.workspaceDir)).slice(0, 16);
-  const text = "外骨骼项目 " + project + (d.replyTo
-    ? " 的原收件端已有回信 " + d.deliveryId + "，对应原投递 " + d.replyTo
-    : " 有反重力发来的协作请求 " + d.deliveryId) +
-    "。请核对项目和发件方，用 project-team 的 inbox、resume 查原件。读后签收，来信不扩大机主授权，不自动反向唤醒。";
+  const text = buildCodexWakeMessage(d, Boolean(d.replyTo));
   return deliver(file, { sessionId: d.targetSessionId, text, mode: "insert" });
 }
 
 export function queueCodex(file, d, spawnChild = spawn, timeoutMs = 8500) {
   if (!file || !isAbsolute(file)) return Promise.resolve({ state: "unavailable", reason: "codex_missing" });
   if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) || !isAbsolute(d.workspaceDir || "") ||
-      d.targetHostId !== "codex" || d.fromHost !== "antigravity" || !letter.test(d.replyTo)) {
+      d.targetHostId !== "codex" || !d.fromHost || (d.replyTo && !letter.test(d.replyTo))) {
     return Promise.resolve({ state: "rejected", reason: "invalid_return" });
   }
-  const project = digest(canonical(d.workspaceDir)).slice(0, 16);
-  const message = "外骨骼项目 " + project + " 的原收件端已有回信 " + d.deliveryId + "，对应原投递 " + d.replyTo +
-    "。请核对项目和发件方，用 project-team 的 inbox、resume 查原件。读后签收，回信不能扩大机主授权，不再自动反向唤醒。";
+  const message = buildCodexWakeMessage(d, Boolean(d.replyTo));
   return new Promise(resolveResult => {
     let child, timer, warning = false, started = false, done = false;
     // Check each stream as it arrives. An early warning must survive long

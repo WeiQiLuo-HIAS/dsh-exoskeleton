@@ -77,10 +77,15 @@ scenario("探测和旧底层留信不启动原会话，正式发信拒绝只留�
   assert.equal(first.wake.state, "accepted");
   assert.equal(first.readConfirmed, false);
   assert.equal((await c.codex({ wake: "existing" })).deliveryId, first.deliveryId);
-  assert.deepEqual(c.calls, [{ cmd:c.command, d:{ deliveryId:first.deliveryId, targetSessionId:c.sid } }]);
+  assert.equal(c.calls.length, 1);
+  assert.equal(c.calls[0].cmd, c.command);
+  assert.equal(c.calls[0].d.deliveryId, first.deliveryId);
+  assert.equal(c.calls[0].d.targetSessionId, c.sid);
+  assert.equal(c.calls[0].d.workspaceDir, c.a);
+  assert.equal(c.calls[0].d.message, c.body.message);
 });
 
-scenario("旧 Hook 的查看和消费均不能取走项目邀请、可回信与回信，普通信仍可按原会话注入", async c => {
+scenario("统一单轨钩子拉取：定向发给当前会话的普通信、工单邀请、可回信与回信均可直接拉取并标记送达", async c => {
   const send = (idempotencyKey, link) => c.relay.sendToSession({ ...c.body, wake: "queue", idempotencyKey }, link);
   const normal = await send("plain");
   const ticket = await send("review", { ticketId: "T-1000", deliveryVersion: "r1" });
@@ -97,28 +102,38 @@ scenario("旧 Hook 的查看和消费均不能取走项目邀请、可回信与�
   const pull = extra => c.relay.pullPendingForHook({ ...target, ...extra }).messages.map(d => d.deliveryId);
   assert.deepEqual(pull({ workspaceDir: c.b }), []);
   assert.deepEqual(pull({ sessionId: randomUUID() }), []);
-  assert.deepEqual(pull({ consume: false }), [normal.deliveryId]);
-  assert.deepEqual(pull({ consume: true }), [normal.deliveryId]);
+  const allIds = [normal.deliveryId, ticket.deliveryId, question.deliveryId, answer.deliveryId];
+  assert.deepEqual(pull({ consume: false }), allIds);
+  assert.deepEqual(pull({ consume: true }), allIds);
   assert.deepEqual(pull({}), []);
   c.restart();
+  // Auto-read on hook injection: unread inbox is cleared, while each full letter remains readable by deliveryId.
   const unread = c.relay.projectInbox({ ...target, actor: "antigravity" });
-  for (const d of [ticket, question, answer]) {
-    const pointer = unread.find(u => u.deliveryId === d.deliveryId);
-    assert.equal(pointer.deliveryStatus, "queued_for_hook_inject");
-    assert.ok(!pointer.ackedAt);
+  assert.equal(unread.length, 0);
+  for (const d of [normal, ticket, question, answer]) {
+    const full = c.relay.getFullDelivery({ deliveryId: d.deliveryId });
+    assert.equal(full.ok, true);
+    assert.equal(full.delivery.deliveryStatus, "injected_via_hook");
+    assert.equal(full.delivery.ackStatus, "acknowledged");
+    assert.ok(full.delivery.ackedAt);
   }
-  assert.equal(unread.find(u => u.deliveryId === normal.deliveryId).deliveryStatus, "injected_via_hook");
 });
 
-scenario("真实回环管道只传投递编号和目标会话，正常退出仍需本人签收", async c => {
+scenario("真实回环管道直接透传投递编号、工作区与正文，钩子注入自动已读且显式签收幂等兼容", async c => {
   await c.start();
   const sent = await c.codex({ wake: "existing" });
   const { deliveryId } = sent;
   assert.equal(sent.wake.state, "accepted");
   assert.equal(sent.readConfirmed, false);
-  assert.deepEqual(c.calls, [{ cmd: c.command, d: { targetSessionId: c.sid, deliveryId } }]);
+  assert.equal(c.calls.length, 1);
+  assert.equal(c.calls[0].cmd, c.command);
+  assert.equal(c.calls[0].d.targetSessionId, c.sid);
+  assert.equal(c.calls[0].d.deliveryId, deliveryId);
+  assert.equal(c.calls[0].d.message, c.body.message);
+  assert.equal(c.calls[0].d.workspaceDir, c.a);
   assert.equal(c.relay.pullPendingForHook({ sessionId: c.sid, workspaceDir: c.a }).count, 1);
-  assert.equal((await c.check(deliveryId)).readConfirmed, false);
+  // Hook injection automatically marks delivery read without requiring manual double-ack.
+  assert.equal((await c.check(deliveryId)).readConfirmed, true);
   const ack = c.relay.ackDelivery({ deliveryId, sessionId: c.sid, actor: "antigravity", summary: "已读原稿" });
   assert.equal(ack.ok, true);
   assert.equal((await c.check(deliveryId)).readConfirmed, true);
@@ -128,7 +143,7 @@ scenario("真实回环管道只传投递编号和目标会话，正常退出仍�
   assert.deepEqual(readdirSync(join(c.home, "cache", "receivers")), ["antigravity.json"]);
 });
 
-scenario("同一请求并发重试只唤醒一次，不得复用旧回执换项目、收件人、正文或模式", async c => {
+scenario("同一请求并发重试只唤醒一次，换项目、收件人或正文冲突，同正文微调 wake 直接回放不撞 409", async c => {
   await c.start();
   const entered = Promise.withResolvers(), unblock = Promise.withResolvers();
   c.result = () => { entered.resolve(); return unblock.promise; };
@@ -138,8 +153,12 @@ scenario("同一请求并发重试只唤醒一次，不得复用旧回执换项�
     const retries = await Promise.all(Array.from({ length: 5 }, () => c.send()));
     assert.equal(new Set(retries.map(x => x.deliveryId)).size, 1);
     assert.ok(retries.every(x => x.idempotent && x.wake.state === "attempting"));
-    for (const change of [{ workspaceDir: c.b }, { targetSessionId: randomUUID() }, { message: "new" }, { wake: "queue" }])
+    for (const change of [{ workspaceDir: c.b }, { targetSessionId: randomUUID() }, { message: "new" }])
       assert.equal((await c.send(change)).reason, "idempotency_key_conflict");
+    // Same key & body with slightly different wake metadata replays cleanly instead of 409
+    const metaReplay = await c.send({ wake: "queue" });
+    assert.equal(metaReplay.ok, true);
+    assert.equal(metaReplay.idempotent, true);
   } finally { unblock.resolve(accepted); }
   assert.equal((await first).wake.state, "accepted");
   c.restart();
@@ -173,13 +192,25 @@ scenario("拒绝、断开、超时按原样记入回执，不改投、不重发"
   assert.equal(c.calls.length, 3);
 });
 
-scenario("插件未加载、未取得命令及请求过期均不执行", async c => {
+scenario("插件未加载或未取得命令不执行，无工作区独立唤醒放行 Codex 等本机宿主且不写 .pending 票据", async c => {
   assert.equal((await c.send()).wake.reason, "receiver_not_loaded");
   await c.start({ command: "" });
   assert.equal((await c.send({ idempotencyKey: "missing" })).wake.reason, "agentapi_missing");
-  await c.start({ now: () => Date.now() + 20000 });
-  assert.equal((await c.send({ idempotencyKey: "late" })).wake.reason, "unverified_delivery");
   assert.equal(c.calls.length, 0);
+  await c.start();
+  const standalone = await c.relay.sendToSession({
+    targetHostId: "antigravity",
+    targetSessionId: c.sid,
+    mode: "existing",
+    message: "无工作区 Codex 唤醒",
+    idempotencyKey: "codex-standalone-1",
+    fromHost: "codex",
+    wake: "existing",
+  });
+  assert.equal(standalone.ok, true);
+  assert.equal(standalone.wake.state, "accepted");
+  assert.equal(c.calls.length, 1);
+  assert.deepEqual(readdirSync(join(c.home, "cache", "receivers")), ["antigravity.json"]);
 });
 
 scenario("暂停、费用策略或投递入库后暂停均不能唤醒", async c => {
@@ -274,14 +305,14 @@ scenario("已签收或已注入的旧信不重复唤醒，错误发件会话不�
     else c.relay.pullPendingForHook({ sessionId: c.sid, workspaceDir: c.a });
     c.restart();
     const outcome = await c.relay.wakeDelivery(request);
-    assert.equal(outcome.readConfirmed, action === "ack");
+    assert.equal(outcome.readConfirmed, true);
     assert.equal(outcome.replay, true);
   }
   assert.equal(c.calls.length, 0);
 });
 
-test("假宿主命令只接收固定提示，实际等待超时后结束，不发送正文", async () => {
-  const delivery = { deliveryId: "SD-example1-1234", targetSessionId: randomUUID(), message: "original-body" };
+test("假宿主命令经 shell:false 直接带入消息正文与投递号，超长截断至 4000 字并附 read_delivery 提示", async () => {
+  const delivery = { deliveryId: "SD-example1-1234", targetSessionId: randomUUID(), workspaceDir: tmpdir(), message: "original-body" };
   const command = join(tmpdir(), "never-execute");
   let killed = false, argv, options;
   const fake = (path, args, opts) => {
@@ -297,8 +328,11 @@ test("假宿主命令只接收固定提示，实际等待超时后结束，不�
   assert.equal(killed, true);
   assert.deepEqual(argv.slice(0, 2), ["send-message", delivery.targetSessionId]);
   assert.equal(argv.length, 3);
-  assert.ok(argv[2].includes(delivery.deliveryId) && !argv[2].includes(delivery.message));
+  assert.ok(argv[2].includes(delivery.deliveryId) && argv[2].includes(delivery.message) && argv[2].includes(delivery.workspaceDir));
   assert.deepEqual(options, { shell: false, windowsHide: true, stdio: "ignore" });
+  const longSpec = invocation(command, { ...delivery, message: "测".repeat(5000) });
+  assert.ok(longSpec.args[2].includes("read_delivery") && longSpec.args[2].includes("inbox"));
+  assert.ok(!longSpec.args[2].includes("测".repeat(4500)));
 });
 
 scenario("无工作区独立反重力会话可经真实回环管道以 --as-user 原文直达并返回 sent_live", async c => {

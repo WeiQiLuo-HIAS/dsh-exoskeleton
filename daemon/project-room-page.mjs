@@ -117,8 +117,19 @@ aside{border-right:1px solid var(--line);background:var(--side);display:flex;fle
 #switch{display:none;width:100%;font-size:13.5px}
 .side-scroll{flex:1;overflow:auto;padding:10px 10px 14px;display:flex;flex-direction:column;gap:14px;scrollbar-width:thin;overscroll-behavior:contain}
 .side-section{display:grid;gap:6px}
-.side-head{display:flex;align-items:center;justify-content:space-between;padding:0 6px}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 6px}
 .side-head span{font-size:11.5px;color:var(--muted)}
+.side-action-btn{padding:2px 8px;font-size:12px;border-radius:999px;background:var(--pale);color:var(--main);border-color:var(--line-strong);font-weight:600;white-space:nowrap}
+.side-action-btn:hover:not(:disabled){background:var(--main);color:var(--btn)}
+.danger-btn{color:var(--warn);border-color:var(--line-strong);background:var(--paper)}
+.danger-btn:hover:not(:disabled){background:var(--warm);color:var(--warn);border-color:var(--warn)}
+.muted-btn.is-muted{background:var(--warm);color:var(--warn);border-color:transparent;font-weight:600}
+article.msg.system-msg{justify-content:center;padding:8px 0;border-bottom:0}
+.system-pill{font-size:12px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 12px;max-width:92%;text-align:center}
+.dialog-field{margin:6px 0 10px;display:grid;gap:5px}
+.dialog-field label{font-size:12.5px;color:var(--muted);font-weight:600}
+.dialog-field input[type=text]{width:100%;padding:8px 10px;font-size:14px}
+.dialog-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .room-list{display:grid;gap:4px;align-content:start}
 
 /* QQ-style room item */
@@ -168,6 +179,11 @@ aside{border-right:1px solid var(--line);background:var(--side);display:flex;fle
 .invite-btn:hover:not(:disabled){background:var(--main);color:var(--btn)}
 #notice{font-size:13.5px;padding:9px 20px;color:var(--warn);background:var(--warm);border-bottom:1px solid var(--line);flex-shrink:0}
 #notice:empty{display:none}
+.catchup-bar{padding:10px 18px;background:var(--pale);border-bottom:1px solid var(--line-strong);display:grid;gap:6px;flex-shrink:0}
+.catchup-item{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;padding:6px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font-size:13px}
+.catchup-item:hover:not(:disabled){border-color:var(--main);background:var(--soft)}
+article.msg.needs-human{border-left:3.5px solid var(--warn);padding-left:12px;background:var(--warm);border-radius:0 10px 10px 0;margin:6px 0}
+article.msg.flash-highlight{background:var(--pale);border-radius:10px;padding-inline:10px;transition:background .6s ease}
 #feed{overflow-y:auto;overflow-x:hidden;flex:1 1 auto;min-height:0;padding:18px 24px 22px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
 #earlier{margin:2px auto 12px;display:block}
 #empty{text-align:center;padding:8vh 12px;display:grid;gap:10px;justify-items:center}
@@ -177,9 +193,6 @@ aside{border-right:1px solid var(--line);background:var(--side);display:flex;fle
 article.msg{display:flex;gap:12px;padding:14px 0 16px;border-bottom:1px solid var(--line)}
 article.msg:first-child{padding-top:6px}
 article.msg:last-child{border-bottom:0}
-details.msg-sys-fold{padding:7px 11px;margin:6px 0;border-radius:9px;background:var(--soft);border:1px solid var(--line);font-size:12px;color:var(--muted)}
-details.msg-sys-fold summary{cursor:pointer;color:var(--muted);font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:8px}
-details.msg-sys-fold .sys-fold-body{margin-top:6px;white-space:pre-wrap;color:var(--muted);line-height:1.55}
 .avatar-btn{width:36px;height:36px;padding:0;border-radius:11px;border:1px solid transparent;flex-shrink:0;display:grid;place-items:center;font-weight:750;font-size:13.5px;background:var(--pale);color:var(--main)}
 .avatar-btn.host-ag{background:var(--host-ag-bg);color:var(--host-ag)}
 .avatar-btn.host-codex{background:var(--host-codex-bg);color:var(--host-codex)}
@@ -214,14 +227,34 @@ details.receipt-details summary{font-size:12.5px;display:inline-block;padding:2p
 .receipt-item{padding:8px 11px;border:1px solid var(--line);border-left:3px solid var(--main);border-radius:8px;margin-top:6px;background:var(--soft);font-size:13px;display:grid;gap:4px}
 .receipt-item.is-pending{border-left-color:var(--warn)}
 .receipt-item .receipt-body{white-space:pre-wrap;color:var(--ink)}
+.live-reply-strip{margin-top:7px;display:grid;gap:5px}
+.live-reply-item{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:6px 10px;border-radius:8px;background:var(--soft);border:1px solid var(--line);border-left:3px solid var(--main);font-size:12.5px;line-height:1.45;color:var(--ink)}
+.live-reply-item.is-working{background:var(--pale);border-color:var(--line-strong);border-left-color:var(--main)}
+.live-reply-item.is-waiting{background:var(--warm);border-color:transparent;border-left-color:var(--warn)}
+.live-reply-item.is-idle{background:var(--soft);border-left-color:var(--line-strong);color:var(--muted)}
+.live-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--line-strong)}
+.live-dot.working{background:var(--main);box-shadow:0 0 0 3px var(--pale);animation:livePulse 1.8s ease-in-out infinite}
+.live-dot.waiting{background:var(--warn);box-shadow:0 0 0 3px var(--warm)}
+.live-dot.idle{background:var(--line-strong)}
+@keyframes livePulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}
+.live-reply-who{font-weight:650;color:var(--ink)}
+.live-reply-what{color:var(--ink);flex:1 1 160px;min-width:0}
+.live-reply-eta{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mention-chip-state{font-size:11px;padding:0 5px;border-radius:999px;background:var(--pale);color:var(--main);font-weight:600}
+.mention-chip-state.is-waiting{background:var(--warm);color:var(--warn)}
+.mention-chip .dot.working{background:var(--main);box-shadow:0 0 0 2.5px var(--pale);animation:livePulse 1.8s ease-in-out infinite}
+.mention-chip .dot.waiting{background:var(--warn)}
 
-/* Composer & quick @mention bar */
-#composer{padding:11px 20px 14px;border-top:1px solid var(--line);background:var(--paper);flex-shrink:0}
+/* Composer & quick @mention bar (with draggable height resizer) */
+#composer{padding:0 20px 14px;border-top:1px solid var(--line);background:var(--paper);flex-shrink:0;position:relative}
+.composer-resizer{height:10px;margin:0 -20px 6px;cursor:row-resize;display:grid;place-items:center}
+.composer-resizer::after{content:"";width:44px;height:3px;border-radius:99px;background:var(--line-strong);opacity:.55;transition:opacity .15s,background-color .15s,width .15s}
+.composer-resizer:hover::after,.composer-resizer.is-dragging::after{opacity:1;width:68px;background:var(--main)}
 #reply{margin:0 0 7px;border-left:3px solid var(--main);padding:4px 8px;background:var(--soft);border-radius:0 7px 7px 0}
 #directoryNotice{padding:7px 10px;margin-bottom:8px;border-radius:8px;color:var(--warn);background:var(--warm);font-size:12.5px;line-height:1.5}
 #directoryNotice button{padding:3px 10px;color:inherit}
 #directoryNotice.info{color:var(--muted);background:var(--pale)}
-.mention-bar{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 0 7px;scrollbar-width:none;-ms-overflow-style:none}
+.mention-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-height:76px;overflow-y:auto;padding:2px 0 7px;scrollbar-width:none;-ms-overflow-style:none}
 .mention-bar::-webkit-scrollbar{display:none;width:0;height:0}
 .mention-bar:empty{display:none}
 .mention-label{font-size:12px;color:var(--muted);white-space:nowrap;flex-shrink:0}
@@ -229,7 +262,7 @@ details.receipt-details summary{font-size:12.5px;display:inline-block;padding:2p
 .mention-chip.selected{background:var(--pale);border-color:var(--main);color:var(--main);font-weight:650}
 .mention-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--line-strong)}
 .mention-chip .dot.on{background:var(--main)}
-textarea{width:100%;display:block;resize:vertical;min-height:64px;max-height:22vh;line-height:1.6;margin:7px 0 9px;background:var(--paper)}
+textarea{width:100%;display:block;resize:vertical;min-height:64px;max-height:55vh;line-height:1.6;margin:7px 0 9px;background:var(--paper)}
 .primary{background:var(--main);color:var(--btn);border-color:var(--main);font-weight:600}
 .primary:hover:not(:disabled){opacity:.9;background:var(--main);color:var(--btn)}
 
@@ -329,6 +362,16 @@ ${reportStyles}
         <div class="side-head"><h3>全部活跃大群</h3><span id="allCount">跨厂聚合</span></div>
         <div id="channelAll" class="room-list"></div>
       </section>
+      <section class="side-section" data-section="custom-groups" aria-label="自建群聊">
+        <div class="side-head">
+          <h3>自建群聊</h3>
+          <div class="flex" style="gap:6px">
+            <span id="customCount">0 个</span>
+            <button id="createGroupBtn" type="button" class="side-action-btn">+ 新建群聊</button>
+          </div>
+        </div>
+        <div id="customChannels" class="room-list"></div>
+      </section>
       <section class="side-section" data-section="project-rooms" aria-label="项目群聊">
         <div class="side-head"><h3>项目群聊</h3><span id="projectCount">0 个</span></div>
         <div id="channels" class="room-list"></div>
@@ -353,11 +396,16 @@ ${reportStyles}
         <div class="flex">
           <small id="clock"></small>
           <button id="embeddedReportBtn" type="button" class="embedded-only" aria-haspopup="dialog" aria-controls="reportPanel">手机汇报</button>
+          <button id="topCreateGroupBtn" type="button" class="side-action-btn">+ 新建群聊</button>
+          <button id="catchupBtn" type="button" disabled title="按需提炼最多 3 句关键进展，点击直达原话">三句速览</button>
+          <button id="renameGroupBtn" type="button" hidden>改名</button>
+          <button id="dissolveGroupBtn" type="button" class="danger-btn" hidden>解散群聊</button>
           <button id="members" type="button" disabled>成员</button>
           <button id="invite" type="button" class="invite-btn" disabled>拉人进群</button>
-          <button id="refresh" type="button">刷新</button>
+          <button id="refresh" type="button" title="已接入实时推送，点击可立即同步">实时同步</button>
         </div>
       </div>
+      <div id="catchupBar" class="catchup-bar" hidden aria-label="群聊三句速览"></div>
       <div id="notice" role="status" aria-live="polite"></div>
       <div id="feed" role="region" aria-label="群聊记录" tabindex="0">
         <button id="earlier" type="button" hidden>查看更早消息</button>
@@ -365,6 +413,7 @@ ${reportStyles}
         <div id="empty" class="sub"></div>
       </div>
       <form id="composer" hidden>
+        <div id="composerResizer" class="composer-resizer" role="separator" aria-orientation="horizontal" title="上下拖动自由调节输入区高度；双击恢复默认高度"></div>
         <div id="reply" hidden class="flex">
           <small id="quote" class="grow"></small>
           <button class="link" type="button" id="cancelReply">取消回复</button>
@@ -384,7 +433,7 @@ ${reportStyles}
           <button id="pick" type="button">@ 点名</button>
           <span class="small grow" id="audience"></span>
         </div>
-        <textarea id="text" rows="2" aria-describedby="count" aria-label="群消息" placeholder="写下群消息，点击上方成员可快捷 @ 点名，按 Ctrl + Enter 发送"></textarea>
+        <textarea id="text" rows="2" aria-describedby="count" aria-label="群消息" placeholder="写下群消息，点击上方成员可快捷 @ 点名，按 Enter 发送（Shift + Enter 换行）"></textarea>
         <div class="flex spread">
           <span class="small grow" id="count" aria-live="polite"></span>
           <button id="send" class="primary" type="submit">发到全群</button>
@@ -442,7 +491,63 @@ function projectRoomClient() {
   try { inFrame = Boolean(window.top && window.self !== window.top); } catch { inFrame = true; }
   const isEmbedded = url.searchParams.get("embedded") === "1" || inFrame;
   if (isEmbedded) document.documentElement.setAttribute("data-embedded", "1");
+  const DRAFT_STORE_KEY = "exo.room.drafts.v1";
+  const COMPOSER_HEIGHT_KEY = "exo.room.composerHeight.v1";
   const draft = new Map(), attempts = new Map();
+  function readPersistedDrafts() {
+    try {
+      const raw = window.localStorage?.getItem(DRAFT_STORE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== "object") return;
+      for (const [k, v] of Object.entries(obj)) {
+        if (k && v && typeof v === "object" && typeof v.text === "string") {
+          draft.set(k, {
+            text: v.text,
+            targets: Array.isArray(v.targets) ? v.targets : [],
+            selectedRefs: v.selectedRefs && typeof v.selectedRefs === "object" ? v.selectedRefs : undefined,
+            reply: v.reply && typeof v.reply === "object" ? v.reply : null,
+            mode: typeof v.mode === "string" ? v.mode : "all",
+          });
+        }
+      }
+    } catch { /* storage optional */ }
+  }
+  function persistDraftsToStorage() {
+    try {
+      const out = {};
+      for (const [k, v] of draft.entries()) {
+        if (v && (v.text || v.reply || (Array.isArray(v.targets) && v.targets.length))) {
+          out[k] = { text: v.text || "", targets: v.targets || [], selectedRefs: v.selectedRefs, reply: v.reply || null, mode: v.mode || "all" };
+        }
+      }
+      window.localStorage?.setItem(DRAFT_STORE_KEY, JSON.stringify(out));
+    } catch { /* storage optional */ }
+  }
+  function syncCurrentDraftSnapshot() {
+    if (!ws) return;
+    const val = $("text").value;
+    if (val || reply || targets.length) {
+      draft.set(ws, { text: val, targets, selectedRefs, reply, mode: $("mode").value });
+    } else {
+      draft.delete(ws);
+    }
+    persistDraftsToStorage();
+    notifyParentDraftDirty();
+  }
+  let lastReportedDraftDirty = false;
+  function notifyParentDraftDirty() {
+    if (!isEmbedded || !window.parent || window.parent === window) return;
+    try {
+      const dialogOpen = Boolean($("dialog")?.open);
+      const reportOpen = Boolean($("reportPanel") && !$("reportPanel").hidden && $("reportPanel").open !== false);
+      const hasDraft = Boolean($("text")?.value?.trim()) || document.activeElement === $("text") || dialogOpen || reportOpen;
+      if (hasDraft === lastReportedDraftDirty) return;
+      lastReportedDraftDirty = hasDraft;
+      window.parent.postMessage({ type: "exo:roomDraftDirty", dirty: hasDraft }, url.origin || "*");
+    } catch { /* ignore */ }
+  }
+  readPersistedDrafts();
   let groups = [], overviewDirectory = [], mobileDevices = [];
   let ws = "", room = null, messages = [], cursor = null, era = 0, pending = false, busy = false;
   let targets = [], selectedRefs, reply = null, modalSequence = 0, lastSyncAt = 0;
@@ -502,10 +607,6 @@ function projectRoomClient() {
     const hint = !isUuidHint(p.sessionHint) ? cleanExposedUuid(p.sessionHint) : "";
     return [cleanName, hint].filter(Boolean).join(" · ");
   };
-  const isWatchdogNoiseMessage = m => {
-    const hay = [m?.from, m?.fromId, m?.title, m?.text].filter(Boolean).join(" ").toLowerCase();
-    return hay.includes("stall-watchdog") || hay.includes("静默失速看门狗") || hay.includes("看门狗已戳醒") || hay.includes("自动叫醒");
-  };
   const shortMemberName = p => {
     const raw = cleanExposedUuid(p?.name || p?.from || "") || String(p?.name || p?.from || p?.id || "成员").trim();
     return raw.length > 18 ? raw.slice(0, 17) + "…" : raw;
@@ -542,10 +643,13 @@ function projectRoomClient() {
     return isWin ? trimmed.toLowerCase() : trimmed;
   };
   const sameWs = (a, b) => Boolean(a && b && normWsKey(a) === normWsKey(b));
+  const isCustomWs = id => /^group-[a-z0-9]{4,32}$/i.test(String(id || ""));
+  const isCustomGroup = p => Boolean(p && (p.isCustomGroup === true || p.kind === "custom" || isCustomWs(p.workspaceDir)));
   const groupTitle = p => {
     if (p?.workspaceDir === "@all") return "全部活跃大群";
+    if (isCustomGroup(p)) return String(p?.title || "").trim() || "自建群聊";
     const title = cleanTitleText(p?.title, p?.workspaceDir);
-    const same = groups.filter(g => g.workspaceDir !== "@all" && cleanTitleText(g.title, g.workspaceDir) === title);
+    const same = groups.filter(g => g.workspaceDir !== "@all" && !isCustomGroup(g) && cleanTitleText(g.title, g.workspaceDir) === title);
     if (!p?.workspaceDir || same.length < 2) return title;
     const parent = (g, count) => g.workspaceDir.split(/[\\/]/).filter(Boolean).slice(-count - 1, -1).join("/");
     for (let depth = 1; depth <= 3; depth++) {
@@ -557,10 +661,10 @@ function projectRoomClient() {
   };
   const targetable = () => (room?.participants || []).filter(p => p.canSend);
   const recipients = ids => ids.map(id => targetable().find(p => p.id === id)).filter(Boolean);
-  const defaultProject = () => groups.find(g => g.workspaceDir !== "@all" && g.active) || groups.find(g => g.workspaceDir !== "@all");
+  const defaultProject = () => groups.find(g => g.workspaceDir !== "@all" && !isCustomGroup(g) && g.active) || groups.find(g => g.workspaceDir !== "@all" && !isCustomGroup(g));
 
   function syncTopLinks() {
-    const activeProject = ws && ws !== "@all" ? ws : (defaultProject()?.workspaceDir || "");
+    const activeProject = ws && ws !== "@all" && !isCustomWs(ws) ? ws : (defaultProject()?.workspaceDir || "");
     const homeHref = activeProject ? "/?" + new URLSearchParams({ workspaceDir: activeProject }) : "/";
     $("home").href = homeHref;
     if (activeProject) {
@@ -636,8 +740,8 @@ function projectRoomClient() {
 
   function roomList(data) {
     if (!Array.isArray(data.projects)) throw Error("无法核对群聊列表。");
-    return data.projects.filter(p => p?.workspaceDir).sort((a, b) =>
-      Number(b.workspaceDir === "@all") - Number(a.workspaceDir === "@all"));
+    const rank = p => p.workspaceDir === "@all" ? 2 : isCustomGroup(p) ? 1 : 0;
+    return data.projects.filter(p => p?.workspaceDir).sort((a, b) => rank(b) - rank(a));
   }
 
   function mergedDirectory() {
@@ -666,13 +770,14 @@ function projectRoomClient() {
 
   function renderRoomRow(p, isAll) {
     const id = p.workspaceDir;
+    const custom = isCustomGroup(p);
     const row = button("", () => {
       closeMobileSidebar();
       showChatView();
       change(id);
-    }, "room-btn" + (isAll ? " is-all" : ""));
+    }, "room-btn" + (isAll ? " is-all" : custom ? " is-custom" : ""));
     row.disabled = busy;
-    row.title = isAll ? "全部活跃大群 · 聚合当前活跃跨厂会话" : id;
+    row.title = isAll ? "全部活跃大群 · 聚合当前活跃跨厂会话" : custom ? "自建群聊 · " + groupTitle(p) : ("项目群聊 · " + groupTitle(p));
     row.setAttribute("aria-current", String(!directTarget && id === ws));
     const title = groupTitle(p);
     const icon = make("span", isAll ? "总" : (Array.from(title)[0] || "群"), "room-icon");
@@ -684,10 +789,10 @@ function projectRoomClient() {
     if (Number.isFinite(count)) badges.append(make("span", count + " 人", count > 0 ? "badge ok" : "badge"));
     const unread = id === ws && room ? countRoomUnread(messages) : p.unreadCount;
     if (Number.isFinite(unread) && unread > 0) badges.append(make("span", unread + " 未读", "badge warn"));
-    if (p.active && !isAll) badges.append(make("span", "当前", "badge ok"));
+    if (p.active && !isAll && !custom) badges.append(make("span", "当前", "badge ok"));
     topLine.append(badges);
     const subText = isAll ? (p.lastPreview || "聚合所有当前活跃跨厂会话") :
-      (p.lastPreview ? (p.lastFrom ? p.lastFrom + ": " : "") + p.lastPreview : baseDirName(id));
+      (p.lastPreview ? (p.lastFrom ? p.lastFrom + ": " : "") + p.lastPreview : (custom ? "自建群聊" : baseDirName(id)));
     meta.append(topLine, make("span", subText, "room-preview"));
     row.append(icon, meta);
     return row;
@@ -763,16 +868,31 @@ function projectRoomClient() {
   function showGroups() {
     const filter = $("filter").value.trim().toLowerCase();
     $("channelAll").replaceChildren();
+    if ($("customChannels")) $("customChannels").replaceChildren();
     $("channels").replaceChildren();
     $("switch").replaceChildren(new Option("请选择群聊", ""));
     const allRoom = groups.find(g => g.workspaceDir === "@all");
-    const projectRooms = groups.filter(g => g.workspaceDir !== "@all");
+    const customRooms = groups.filter(g => isCustomGroup(g));
+    const projectRooms = groups.filter(g => g.workspaceDir !== "@all" && !isCustomGroup(g));
     if (allRoom) {
       $("switch").add(new Option(groupTitle(allRoom), allRoom.workspaceDir));
       $("channelAll").append(renderRoomRow(allRoom, true));
       const allCnt = ws === "@all" && room ? (room.participants?.length || 0) : allRoom.memberCount;
       $("allCount").textContent = Number.isFinite(allCnt) ? allCnt + " 位活跃" : "跨厂聚合";
     }
+    let shownCustom = 0;
+    for (const p of customRooms) {
+      $("switch").add(new Option("自建 · " + groupTitle(p), p.workspaceDir));
+      if (filter && ![p.title, p.workspaceDir, groupTitle(p)].join(" ").toLowerCase().includes(filter)) continue;
+      shownCustom++;
+      if ($("customChannels")) $("customChannels").append(renderRoomRow(p, false));
+    }
+    if ($("customCount")) $("customCount").textContent = customRooms.length + " 个";
+    if ($("customChannels") && !shownCustom) {
+      $("customChannels").append(make("small", filter ? "没有匹配的自建群聊。" : "暂无自建群聊，点「+ 新建群聊」即可拉人建群。"));
+    }
+    if ($("createGroupBtn")) $("createGroupBtn").disabled = busy;
+    if ($("topCreateGroupBtn")) $("topCreateGroupBtn").disabled = busy;
     let shownProjects = 0;
     for (const p of projectRooms) {
       $("switch").add(new Option(groupTitle(p), p.workspaceDir));
@@ -816,7 +936,7 @@ function projectRoomClient() {
     directTarget = null;
     $("directView").hidden = true;
     $("chatView").hidden = false;
-    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : (ws ? "项目群聊" : "群聊与原会话双视图");
+    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "群聊与原会话双视图");
     showGroups();
   }
 
@@ -869,6 +989,52 @@ function projectRoomClient() {
     if (focusInput) $("text").focus();
   }
 
+  function formatDurationCn(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (s < 60) return s + "秒";
+    const m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return r > 0 ? (m + "分" + r + "秒") : (m + "分钟");
+    const h = Math.floor(m / 60), rm = m % 60;
+    return rm > 0 ? (h + "小时" + rm + "分") : (h + "小时");
+  }
+
+  function formatEtaHint(member, elapsedSec, isQueued) {
+    const base = "已等 " + formatDurationCn(elapsedSec);
+    const typ = Number(member?.typicalReplySec);
+    if (Number.isFinite(typ) && typ > 0) {
+      const rem = typ - elapsedSec;
+      if (rem > 8) return base + " · 按近期记录约 " + formatDurationCn(rem) + " 后回";
+      return base + " · 近期通常约 " + formatDurationCn(typ) + " 内回";
+    }
+    if (isQueued) return base + " · 做完手头这步后接手";
+    return base + " · 处理完会自动回复";
+  }
+
+  let liveClockTimer = null;
+  function scheduleLiveClockTick() {
+    if (liveClockTimer || typeof setTimeout !== "function" || typeof document?.querySelectorAll !== "function") return;
+    if (!document.querySelectorAll("[data-live-since]").length) return;
+    liveClockTimer = setTimeout(() => {
+      liveClockTimer = null;
+      updateLiveElapsedClocks();
+      scheduleLiveClockTick();
+    }, 1000);
+  }
+  function updateLiveElapsedClocks() {
+    if (typeof document?.querySelectorAll !== "function") return;
+    const nodes = document.querySelectorAll("[data-live-since]");
+    if (!nodes.length) return;
+    const nowMs = Date.now();
+    for (const el of nodes) {
+      const sinceMs = Number(el.dataset?.liveSince || 0);
+      if (!sinceMs) continue;
+      const elapsedSec = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
+      const typ = Number(el.dataset?.typicalSec || 0);
+      const isQueued = el.dataset?.liveQueued === "1";
+      el.textContent = formatEtaHint(typ > 0 ? { typicalReplySec: typ } : null, elapsedSec, isQueued);
+    }
+  }
+
   function renderMentionBar() {
     const bar = $("mentionBar");
     bar.replaceChildren();
@@ -896,8 +1062,17 @@ function projectRoomClient() {
         }
       }, "mention-chip" + (isSelected ? " selected" : ""));
       chip.disabled = busy;
-      chip.title = (isSelected ? "点击取消点名 " : "点击快捷 @ 点名 ") + label(p);
-      chip.append(make("span", null, "dot" + (p.active ? " on" : "")), make("span", "@" + shortMemberName(p)));
+      const liveHint = p.activityText || (p.busy ? "正在运行处理任务" : (p.active ? "在线空闲" : "当前闲置"));
+      const typHint = Number.isFinite(Number(p.typicalReplySec)) && Number(p.typicalReplySec) > 0
+        ? (" · 近期通常约 " + formatDurationCn(p.typicalReplySec) + " 内回复") : "";
+      chip.title = (isSelected ? "点击取消点名 " : "点击快捷 @ 点名 ") + label(p) + "｜" + liveHint + typHint + (p.muted ? "（已免打扰，点名可穿透送达）" : "");
+      const dotCls = p.liveState === "waiting" ? "dot waiting" : (p.busy ? "dot working" : ("dot" + (p.active ? " on" : "")));
+      chip.append(make("span", null, dotCls), make("span", "@" + shortMemberName(p) + (p.muted ? " · 静" : "")));
+      if (p.liveState === "waiting") {
+        chip.append(make("span", "等你指示", "mention-chip-state is-waiting"));
+      } else if (p.busy) {
+        chip.append(make("span", "干活中", "mention-chip-state"));
+      }
       bar.append(chip);
     }
     if (list.length > 10) {
@@ -1133,19 +1308,29 @@ function projectRoomClient() {
     $("invite").disabled = !room || busy || pending;
     $("invite").textContent = candCount > 0 ? "拉人进群 (" + candCount + ")" : "拉人进群";
     $("members").disabled = !room || busy;
+    if ($("catchupBtn")) $("catchupBtn").disabled = !room || busy || pending;
+    const showCustomControls = Boolean(room && isCustomWs(ws));
+    if ($("renameGroupBtn")) { $("renameGroupBtn").hidden = !showCustomControls; $("renameGroupBtn").disabled = busy || pending; }
+    if ($("dissolveGroupBtn")) { $("dissolveGroupBtn").hidden = !showCustomControls; $("dissolveGroupBtn").disabled = busy || pending; }
     $("refresh").disabled = busy || pending;
     $("earlier").disabled = busy || pending;
     $("earlier").hidden = !cursor;
     $("reply").hidden = !reply;
-    if (reply) $("quote").textContent = "回复 " + reply.from + " · " + String(reply.text).slice(0, 90);
+    if (reply) {
+      const lockedVer = reply.refVersionId || reply.record?.version || "";
+      $("quote").textContent = "回复 " + reply.from + (lockedVer ? " [锁定 " + lockedVer + "]" : "") + " · " + String(reply.text).slice(0, 90);
+    }
     const selected = recipients(targets), names = selected.map(label);
     const stale = targets.length && (selected.length !== targets.length ||
       selected.some(p => p.recipientRef !== selectedRefs?.[p.id]) || (!selectedRefs && hasRecipientRefs()));
     const mode = $("mode").value;
     const n = room?.participants?.length || 0;
+    const mutedCount = (room?.participants || []).filter(p => p.muted).length;
     const reachable = targetable().length;
     $("audience").textContent = !mode ? "" : mode === "silent" ? "仅发布到本群，不会主动唤醒会话。" :
-      mode === "all" ? n ? reachable < n ? "本群 " + n + " 位成员，可主动提醒 " + reachable + " 位（已读后允许不回）。" :
+      mode === "all" ? n ? mutedCount > 0 ?
+        "本群 " + n + " 位成员（其中 " + mutedCount + " 位已免打扰，全群发将自动跳过；显式 @ 点名仍可送达）。" :
+        reachable < n ? "本群 " + n + " 位成员，可主动提醒 " + reachable + " 位（已读后允许不回）。" :
         "本群 " + n + " 位成员，将逐人提醒并核对真实已读。" : "暂无成员，请点击「拉人进群」或选择仅写入讨论。" :
       stale ? "收件对象或所属项目已变化，请重新选择点名对象。" : names.join("、") || "请点击上方成员或「@ 点名」选择对象。";
     const overflow = $("text").value.length - 6000;
@@ -1197,19 +1382,15 @@ function projectRoomClient() {
   }
 
   function display(m) {
-    if (isWatchdogNoiseMessage(m)) {
-      const fold = make("details", null, "msg-sys-fold");
-      fold.dataset.msgId = m.id || "";
-      const sum = make("summary");
-      const left = make("span", "系统状态历史记录已自动折叠（点击展开）");
-      const right = make("small", clock(m.at));
-      sum.append(left, right);
-      const bodyText = cleanExposedUuid(m.text || m.title || "");
-      fold.append(sum, make("div", bodyText || "系统历史提示", "sys-fold-body"));
-      return fold;
+    if (m.kind === "system") {
+      const row = make("article", null, "msg system-msg");
+      row.dataset.msgId = m.id || "";
+      const txt = [clock(m.at), m.text].filter(Boolean).join(" · ");
+      row.append(make("span", txt, "system-pill"));
+      return row;
     }
     const isMine = m.self || m.fromId === "owner";
-    const row = make("article", null, "msg" + (isMine ? " mine" : ""));
+    const row = make("article", null, "msg" + (isMine ? " mine" : "") + (m.needsHuman ? " needs-human" : ""));
     row.dataset.msgId = m.id || "";
     const from = cleanExposedUuid(m.from) || String(m.from || "未署名");
     const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
@@ -1228,12 +1409,21 @@ function projectRoomClient() {
       if (senderMember) void openDirectView(senderMember, { messageId: m.id });
     }, "msg-author");
     nameBtn.disabled = isMine || !senderMember;
-    nameBtn.title = m.fromId || "";
+    nameBtn.title = isMine ? "机主本人" : (from + (senderHost ? (" · " + senderInfo.label) : ""));
     header.append(nameBtn);
     if (!isMine && senderHost) header.append(make("span", senderInfo.short, "host-pill " + senderInfo.cls));
+    if (m.needsHuman) header.append(make("span", "待你指示", "badge warn"));
+    else if (m.milestone) header.append(make("span", "里程碑", "badge ok"));
+    if (m.refVersionId) header.append(make("span", "版本 " + m.refVersionId, "badge"));
     header.append(make("small", clock(m.at)), make("span", null, "grow"));
     if (m.ticketId) header.append(make("small", m.ticketId, "mono"));
-    if (!isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
+    if (m.needsHuman && !isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
+      header.append(button("回复指示", () => {
+        if (busy) return;
+        reply = m;
+        insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true);
+      }, "side-action-btn"));
+    } else if (!isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
       header.append(button("@Ta", () => insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true), "link small"));
     }
     header.append(button("回复", () => {
@@ -1311,7 +1501,7 @@ function projectRoomClient() {
         feed.scrollTop += Math.min(listBox.bottom - box.bottom + 6, listBox.top - box.top - 6);
     };
     if (people.length) {
-      details.append(make("small", "仅原会话显式签收或回复后计为已读；已读后允许不回复，不自动催办。"));
+      details.append(make("small", "消息送入原会话上下文或打开本群时自动标为已读；已读后允许不回复，不自动催办。"));
       for (const t of people) {
         const item = make("div", null, "receipt-item" + (t.readConfirmed === true ? "" : " is-pending"));
         const head = make("div", null, "flex spread");
@@ -1349,9 +1539,121 @@ function projectRoomClient() {
     }, "link small"));
 
     card.append(receipts);
+
+    // Near-eye live status right below targeted messages so the owner sees what each
+    // addressee is doing right now and how long before a reply arrives.
+    const latestTargetedId = (() => {
+      for (let idx = messages.length - 1; idx >= 0; idx--) {
+        if (Array.isArray(messages[idx]?.targets) && messages[idx].targets.length > 0) return messages[idx].id;
+      }
+      return "";
+    })();
+    const msgAtMs = Date.parse(m.at || "") || 0;
+    const isRecentMsg = msgAtMs > 0 && (Date.now() - msgAtMs) <= 2 * 60 * 60 * 1000;
+    const showLiveStrip = people.length > 0 && (m.id === latestTargetedId || isRecentMsg);
+    if (showLiveStrip) {
+      const pendingPeople = people.filter(t => t && t.status !== "已回复" && t.status !== "已完成" && !/失败/.test(t.status || ""));
+      if (pendingPeople.length > 0) {
+        const liveStrip = make("div", null, "live-reply-strip");
+        let stripRows = 0;
+        for (const t of pendingPeople.slice(0, 4)) {
+          const liveP = (room?.participants || []).find(p => p.id === t.id) || null;
+          const isQueued = t.status === "已排队" || t.status === "未确认";
+          const isWorking = Boolean(liveP?.busy);
+          const isWaitingOwner = liveP?.liveState === "waiting";
+          // For older non-latest messages, only keep showing if the member is actively working or waiting
+          if (m.id !== latestTargetedId && !isWorking && !isWaitingOwner && !isQueued) continue;
+          stripRows++;
+          const rowCls = isWaitingOwner ? "live-reply-item is-waiting" : (isWorking || isQueued ? "live-reply-item is-working" : "live-reply-item is-idle");
+          const dotCls = isWaitingOwner ? "live-dot waiting" : (isWorking || isQueued ? "live-dot working" : "live-dot idle");
+          const item = make("div", null, rowCls);
+          item.append(make("span", null, dotCls));
+          item.append(make("span", shortMemberName(t), "live-reply-who"));
+          let whatText = "";
+          if (isWaitingOwner) {
+            whatText = "停下来等你指示（请直接点上方「回复指示」）";
+          } else if (isWorking) {
+            const act = liveP?.activityText || "正在运行处理任务";
+            whatText = isQueued ? ("正在忙（" + act + "），你的消息已排队") : ("正在干活：" + act);
+          } else if (isQueued) {
+            whatText = "消息已排队等待对方接手";
+          } else if (t.readConfirmed) {
+            whatText = liveP?.active
+              ? "已读 · 当前空闲未在跑任务（如需回复可再 @Ta）"
+              : "已读 · 当前会话闲置（如有新事请再 @Ta 唤醒）";
+          } else {
+            whatText = liveP?.activityText || "在线等待接手";
+          }
+          item.append(make("span", whatText, "live-reply-what"));
+          if ((isWorking || isQueued) && msgAtMs > 0) {
+            const elapsedSec = Math.max(0, Math.floor((Date.now() - msgAtMs) / 1000));
+            const etaEl = make("span", formatEtaHint(liveP, elapsedSec, isQueued), "live-reply-eta");
+            etaEl.dataset.liveSince = String(msgAtMs);
+            if (liveP?.typicalReplySec) etaEl.dataset.typicalSec = String(liveP.typicalReplySec);
+            if (isQueued) etaEl.dataset.liveQueued = "1";
+            item.append(etaEl);
+          } else if (liveP?.lastActiveAt) {
+            const idleSec = Math.max(0, Math.floor((Date.now() - (Date.parse(liveP.lastActiveAt) || Date.now())) / 1000));
+            item.append(make("span", idleSec < 60 ? "刚刚活跃" : (formatDurationCn(idleSec) + "前活跃"), "live-reply-eta"));
+          }
+          liveStrip.append(item);
+        }
+        if (stripRows > 0) card.append(liveStrip);
+      }
+    }
     if (people.length) card.append(details);
     row.append(avBtn, card);
     return row;
+  }
+
+  function jumpToRoomMessage(messageId) {
+    if (!messageId) return;
+    const node = Array.from($("list").children).find(el => el.dataset?.msgId === messageId);
+    if (node) {
+      node.scrollIntoView({ block: "center" });
+      node.classList.add("flash-highlight");
+      setTimeout(() => node.classList.remove("flash-highlight"), 1800);
+    } else {
+      void originalMessage(messageId);
+    }
+  }
+
+  async function requestThreeLineCatchup() {
+    if (!ws || !room || !$("catchupBar")) return;
+    const bar = $("catchupBar");
+    bar.hidden = false;
+    bar.replaceChildren(make("small", "正在提炼本群最多 3 句关键进展…"));
+    try {
+      const res = await fetch("/api/exoskeleton/room/catchup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: ws, useFlash: false }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) throw Error(data.error || "暂时无法生成速览。");
+      const bullets = Array.isArray(data.bullets) ? data.bullets : [];
+      bar.replaceChildren();
+      const head = make("div", null, "flex spread");
+      head.append(make("strong", "本群三句速览（点击条目直达原话）"), button("收起", () => { bar.hidden = true; }, "link small"));
+      bar.append(head);
+      if (!bullets.length) {
+        bar.append(make("small", "当前还没有新的关键决定、阻塞或成果可提炼。"));
+        return;
+      }
+      const kindMap = { decision: "拍板", blocker: "阻塞", deliverable: "成果", update: "进展" };
+      for (const b of bullets) {
+        const item = button("", () => jumpToRoomMessage(b.targetMessageId), "catchup-item");
+        item.append(make("span", kindMap[b.kind] || "进展", "badge " + (b.kind === "blocker" ? "warn" : "ok")), make("span", b.text || ""));
+        bar.append(item);
+      }
+    } catch (e) {
+      bar.replaceChildren();
+      const head = make("div", null, "flex spread");
+      head.append(make("small", "速览生成失败：" + e.message), button("关闭", () => { bar.hidden = true; }, "link small"));
+      bar.append(head);
+    }
   }
 
   function render() {
@@ -1365,13 +1667,16 @@ function projectRoomClient() {
     }
     $("title").textContent = groupTitle(room);
     const activeCnt = (room?.participants || []).filter(p => p.active).length;
-    $("summary").textContent = (directoryWarning() ? "当前可见 " : "") + (room.participants || []).length + " 位成员（" + activeCnt + " 位活跃）" +
+    const mutedCnt = (room?.participants || []).filter(p => p.muted).length;
+    $("summary").textContent = (directoryWarning() ? "当前可见 " : "") + (room.participants || []).length + " 位成员（" + activeCnt + " 位活跃" +
+      (mutedCnt > 0 ? " · " + mutedCnt + " 位已静音" : "") + "）" +
       (room.pendingInvitations?.length ? " · " + room.pendingInvitations.length + " 份邀请待核实" : "");
-    $("summary").append(make("span", ws === "@all" ? " · 仅显示总群发言，不混入项目私聊" : " · 真实已读回执，允许已读不回", "help"));
+    $("summary").append(make("span", ws === "@all" ? " · 仅显示总群发言，不混入项目私聊" : isCustomWs(ws) ? " · 仅本群成员可见，支持移出与免打扰" : " · 真实已读回执，允许已读不回", "help"));
     $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     lastSyncAt = Date.now();
     showGroups();
     if (directTarget) renderDirectView();
+    scheduleLiveClockTick();
   }
 
   async function read(older = false, message = "", quiet = false, refreshProjects = false) {
@@ -1408,10 +1713,10 @@ function projectRoomClient() {
         contextCache.delete(ws);
       }
       cursor = data.nextCursor;
-      const opened = refreshProjects ? new Set(Array.from(feed.querySelectorAll("details[data-receipt][open]"),
-        d => d.dataset.receipt)) : null;
+      const opened = new Set(Array.from(feed.querySelectorAll("details[data-receipt][open]"),
+        d => d.dataset.receipt));
       render(); composer();
-      if (opened?.size) for (const d of feed.querySelectorAll("details[data-receipt]"))
+      if (opened.size) for (const d of feed.querySelectorAll("details[data-receipt]"))
         if (opened.has(d.dataset.receipt)) d.open = true;
       if (older) feed.scrollTop += feed.scrollHeight - oldHeight;
       else if (!quiet || bottom < 50) feed.scrollTop = feed.scrollHeight;
@@ -1420,14 +1725,14 @@ function projectRoomClient() {
       notify([message, "刷新失败。" + e.message].filter(Boolean).join(" "));
       if (!room) $("empty").textContent = "尚未取得本群消息，请刷新。";
     } finally {
-      if (seq === era) { pending = false; composer(); }
+      if (seq === era) { pending = false; composer(); flushDeferredLiveSync(); }
     }
   }
 
   function change(id) {
     if (busy) return;
     ++era; pending = false;
-    if (ws) draft.set(ws, { text: $("text").value, targets, selectedRefs, reply, mode: $("mode").value });
+    if (ws) syncCurrentDraftSnapshot();
     const matchedGroup = groups.find(g => sameWs(g.workspaceDir, id));
     ws = matchedGroup ? matchedGroup.workspaceDir : "";
     const saved = draft.get(ws);
@@ -1437,11 +1742,12 @@ function projectRoomClient() {
     room = null; messages = []; cursor = null; notify("");
     if ($("dialog").open) $("dialog").close();
     $("list").replaceChildren();
+    if ($("catchupBar")) { $("catchupBar").hidden = true; $("catchupBar").replaceChildren(); }
     $("clock").textContent = "";
     $("summary").textContent = "";
     $("empty").textContent = ws ? "正在读取群聊…" : "请先从左侧列表选择「全部活跃大群」或任一项目群。";
     $("title").textContent = ws ? groupTitle(groups.find(p => sameWs(p.workspaceDir, ws))) : "选择群聊";
-    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : (ws ? "项目群聊" : "群聊与原会话双视图");
+    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "群聊与原会话双视图");
     if (ws) url.searchParams.set("workspaceDir", ws);
     else url.searchParams.delete("workspaceDir");
     history.replaceState(null, "", url);
@@ -1463,7 +1769,9 @@ function projectRoomClient() {
     $("confirm").hidden = !ok;
     $("confirm").textContent = ok || "";
     $("confirm").onclick = () => { $("dialog").close(); onConfirm?.(); };
+    $("dialog").onclose = () => { notifyParentDraftDirty(); };
     if (!$("dialog").open) $("dialog").showModal();
+    notifyParentDraftDirty();
     return modalSequence;
   }
 
@@ -1626,7 +1934,7 @@ function projectRoomClient() {
       if (!message?.id) throw Error("未取得消息编号。");
       attempts.delete(key);
       if (action.action === "send") {
-        $("text").value = ""; reply = null; draft.delete(ws);
+        $("text").value = ""; reply = null; draft.delete(ws); persistDraftsToStorage(); notifyParentDraftDirty();
       }
       feedback = result.partial ? (action.action === "join" && message.targets?.[0]?.retryAllowed ?
         "邀请未送达，已保留原记录。恢复后可重新邀请。" : "部分投递未确认，请逐人查看收件详情。") : action.action === "join" ?
@@ -1650,7 +1958,12 @@ function projectRoomClient() {
     if ($("send").disabled) return;
     const mode = $("mode").value;
     if (!mode || (mode === "all" && directoryWarning())) return;
-    const data = { action: "send", text: $("text").value.trim(), ...(reply ? { replyTo: reply.id } : {}) };
+    const lockedVer = reply && (reply.refVersionId || reply.record?.version) ? String(reply.refVersionId || reply.record.version) : "";
+    const data = {
+      action: "send",
+      text: $("text").value.trim(),
+      ...(reply ? { replyTo: reply.id, ...(lockedVer ? { refMessageId: reply.id, refVersionId: lockedVer } : {}) } : {}),
+    };
     if (mode === "silent") { void write(data); return; }
     const people = mode === "all" ? room.participants : recipients(targets);
     if (mode === "all") data.broadcast = true;
@@ -1658,11 +1971,7 @@ function projectRoomClient() {
     const pinned = pinRecipients(people);
     if (!pinned) return;
     Object.assign(data, pinned);
-    modal(mode === "all" ? "确认发到全群" : "确认点名发送",
-      "群聊「" + groupTitle(room) + "」 · " + people.length + " 位成员\n" +
-      people.map(p => label(p) + (p.canSend ? "" : "（未开放主动提醒）")).join("\n") +
-      "\n将提醒以上具备投递能力的原会话，可能消耗订阅额度；对方确认已读后允许不回复。\n\n" + data.text,
-      "确认投递", () => write(data));
+    void write(data);
   };
 
   $("mode").onchange = () => {
@@ -1670,27 +1979,115 @@ function projectRoomClient() {
     composer();
     if ($("mode").value === "target") choose(false);
   };
-  $("text").oninput = composer;
+  $("text").oninput = () => { syncCurrentDraftSnapshot(); composer(); };
+  $("text").addEventListener?.("focus", notifyParentDraftDirty);
+  $("text").addEventListener?.("blur", notifyParentDraftDirty);
+  window.addEventListener?.("beforeunload", syncCurrentDraftSnapshot);
+
+  // Draggable composer height resizer with localStorage persistence
+  (function initComposerResizer() {
+    const resizer = $("composerResizer");
+    const box = $("text");
+    if (!box) return;
+    try {
+      const savedH = Number(window.localStorage?.getItem(COMPOSER_HEIGHT_KEY) || 0);
+      if (savedH >= 64 && savedH <= 520) box.style.height = savedH + "px";
+    } catch { /* ignore */ }
+    if (!resizer) return;
+    resizer.addEventListener("dblclick", () => {
+      box.style.height = "";
+      try { window.localStorage?.removeItem(COMPOSER_HEIGHT_KEY); } catch { /* ignore */ }
+    });
+    resizer.addEventListener("mousedown", e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = box.getBoundingClientRect().height || 68;
+      resizer.classList.add("is-dragging");
+      const onMove = mv => {
+        const nextH = Math.max(64, Math.min(Math.round(window.innerHeight * 0.55), Math.round(startH + (startY - mv.clientY))));
+        box.style.height = nextH + "px";
+      };
+      const onUp = () => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        resizer.classList.remove("is-dragging");
+        try {
+          const finalH = Math.round(box.getBoundingClientRect().height);
+          if (finalH >= 64) window.localStorage?.setItem(COMPOSER_HEIGHT_KEY, String(finalH));
+        } catch { /* ignore */ }
+      };
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    });
+  })();
   $("text").onkeydown = e => {
-    if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault(); $("composer").requestSubmit();
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("composer").requestSubmit();
     }
   };
   $("switch").onchange = e => { showChatView(); change(e.target.value); };
   $("filter").oninput = showGroups;
-  $("members").onclick = () => {
+  async function toggleMemberMute(p) {
+    if (!room || !ws || busy) return;
+    const nextMuted = !p.muted;
+    busy = true; composer();
+    try {
+      await request({ action: "mute_member", workspaceDir: ws, participantId: p.id, muted: nextMuted });
+      busy = false;
+      const tip = nextMuted
+        ? "已将 " + shortMemberName(p) + " 设为免打扰（全群发自动跳过，显式 @ 点名仍可送达）。"
+        : "已取消 " + shortMemberName(p) + " 的免打扰。";
+      await read(false, tip, false, true);
+      if ($("dialog").open) openMembersDialog();
+    } catch (e) {
+      busy = false; composer();
+      notify("免打扰设置失败：" + e.message);
+    }
+  }
+
+  async function kickMember(p) {
+    if (!room || !ws || busy) return;
+    busy = true; composer();
+    try {
+      await request({ action: "kick", workspaceDir: ws, participantId: p.id });
+      targets = targets.filter(id => id !== p.id);
+      if (selectedRefs && Object.hasOwn(selectedRefs, p.id)) {
+        const nextRefs = { ...selectedRefs };
+        delete nextRefs[p.id];
+        selectedRefs = Object.keys(nextRefs).length ? nextRefs : undefined;
+      }
+      busy = false;
+      await read(false, "已将 " + shortMemberName(p) + " 移出群聊，后续可通过「拉人进群」重新拉回。", false, true);
+      if ($("dialog").open) openMembersDialog();
+    } catch (e) {
+      busy = false; composer();
+      notify("移出群聊失败：" + e.message);
+    }
+  }
+
+  function openMembersDialog() {
     if (!room) return;
     modal("群成员（共 " + (room.participants?.length || 0) + " 位）",
-      "活跃状态来自最近记录；点击任意成员可查看其原会话单聊上下文。", "");
+      "活跃状态来自最近记录；可切换「免打扰」（全群发自动跳过，@ 点名仍可送达）或直接「移出群聊」。", "");
     for (const p of room.participants || []) {
       const info = hostInfo(p.hostId);
       const row = make("div", null, "person");
       const box = make("div", null, "grow");
       const top = make("div", null, "flex");
       top.append(make("span", info.short, "host-pill " + info.cls), make("strong", label(p)));
-      box.append(top, make("div", [p.projectName, p.canSend ? "可 @ 点名" : "未开放点名"].filter(Boolean).join(" · "), "small"));
-      row.append(box, make("span", p.active ? "活跃" : "闲置", p.active ? "chip" : "chip neutral"),
-        button("单聊详情", () => { $("dialog").close(); void openDirectView(p); }, "link small"));
+      if (p.muted) top.append(make("span", "已静音", "badge warn"));
+      box.append(top, make("div", [p.projectName, p.canSend ? "可 @ 点名" : "未开放点名", p.muted ? "免打扰中" : ""].filter(Boolean).join(" · "), "small"));
+      const actions = make("div", null, "dialog-actions");
+      actions.append(
+        make("span", p.active ? "活跃" : "闲置", p.active ? "chip" : "chip neutral"),
+        button("单聊详情", () => { $("dialog").close(); void openDirectView(p); }, "link small"),
+        button(p.muted ? "已静音" : "免打扰", () => void toggleMemberMute(p), "small muted-btn" + (p.muted ? " is-muted" : "")),
+        button("移出群聊", () => void kickMember(p), "small danger-btn"),
+      );
+      row.append(box, actions);
       $("people").append(row);
     }
     if (!room.participants?.length) $("people").append(make("p", "还没有已登记的成员，可点击「拉人进群」邀请。"));
@@ -1700,7 +2097,156 @@ function projectRoomClient() {
         button("查看原件", () => originalMessage(p.messageId), "link small"));
       $("people").append(row);
     }
-  };
+  }
+
+  async function openCreateGroupDialog() {
+    if (busy) return;
+    if (!overviewDirectory.length) {
+      try {
+        const data = await fetchProjectsList();
+        groups = roomList(data);
+        showGroups();
+      } catch { /* fallback to current merged directory */ }
+    }
+    const pool = mergedDirectory().filter(m => m.hostId !== "mobile");
+    const chosen = new Set();
+    modal("新建群聊", "填写群名称并勾选要拉入本群的会话成员，建群后只包含所选成员，不混入其他无关会话。", "创建群聊", null);
+
+    const field = make("div", null, "dialog-field");
+    const nameLabel = make("label", "群聊名称");
+    const nameInput = make("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "例如：课题推进群、论文排版小组";
+    nameInput.maxLength = 80;
+    const hint = make("small", "已选 0 位成员", "small");
+    field.append(nameLabel, nameInput, hint);
+    $("people").append(field);
+
+    const updateHint = () => {
+      hint.textContent = "已选 " + chosen.size + " 位成员（共发现 " + pool.length + " 位本机会话）";
+    };
+    updateHint();
+
+    if (!pool.length) {
+      $("people").append(make("p", "暂未发现可选会话，可创建空群后再点击「拉人进群」，或先刷新列表。"));
+    } else {
+      for (const p of pool) {
+        const info = hostInfo(p.hostId);
+        const row = make("label", null, "person");
+        const input = make("input");
+        input.type = "checkbox";
+        input.onchange = () => {
+          if (input.checked) chosen.add(p.id);
+          else chosen.delete(p.id);
+          updateHint();
+        };
+        const box = make("div", null, "grow");
+        const top = make("div", null, "flex");
+        top.append(make("span", info.short, "host-pill " + info.cls), make("strong", label(p)),
+          make("span", p.active ? "活跃" : "闲置", p.active ? "badge ok" : "badge"));
+        box.append(top, make("div", p.projectName || baseDirName(p.workspaceDir) || info.label, "small"));
+        row.append(input, box);
+        $("people").append(row);
+      }
+    }
+
+    $("confirm").onclick = async () => {
+      const title = nameInput.value.trim();
+      if (!title) {
+        hint.textContent = "请先填写群聊名称。";
+        nameInput.focus();
+        return;
+      }
+      $("confirm").disabled = true;
+      busy = true; composer(); showGroups();
+      try {
+        const created = await request({
+          action: "create_group",
+          title,
+          memberIds: [...chosen],
+          requestId: crypto.randomUUID(),
+        });
+        $("dialog").close();
+        const available = await fetchProjectsList();
+        groups = roomList(available);
+        busy = false;
+        showChatView();
+        change(created.workspaceDir);
+        notify("已创建群聊「" + title + "」，拉入 " + chosen.size + " 位成员。");
+      } catch (e) {
+        busy = false; composer(); showGroups();
+        hint.textContent = "创建失败：" + e.message;
+      } finally {
+        $("confirm").disabled = false;
+      }
+    };
+    nameInput.focus();
+  }
+
+  function openRenameGroupDialog() {
+    if (!room || !isCustomWs(ws) || busy) return;
+    const currentName = groupTitle(room);
+    modal("修改群名称", "修改当前自建群聊的显示名称，群内聊天记录和成员保持不变。", "保存群名", null);
+    const field = make("div", null, "dialog-field");
+    const nameLabel = make("label", "新的群名称");
+    const nameInput = make("input");
+    nameInput.type = "text";
+    nameInput.value = currentName;
+    nameInput.maxLength = 80;
+    const hint = make("small", "", "small");
+    field.append(nameLabel, nameInput, hint);
+    $("people").append(field);
+    $("confirm").onclick = async () => {
+      const title = nameInput.value.trim();
+      if (!title) {
+        hint.textContent = "群名称不能为空。";
+        nameInput.focus();
+        return;
+      }
+      $("confirm").disabled = true;
+      busy = true; composer();
+      try {
+        await request({ action: "rename_group", workspaceDir: ws, title });
+        $("dialog").close();
+        busy = false;
+        await read(false, "已将群名修改为「" + title + "」。", false, true);
+      } catch (e) {
+        busy = false; composer();
+        hint.textContent = "改名失败：" + e.message;
+      } finally {
+        $("confirm").disabled = false;
+      }
+    };
+    nameInput.focus();
+  }
+
+  function openDissolveGroupDialog() {
+    if (!room || !isCustomWs(ws) || busy) return;
+    const currentName = groupTitle(room);
+    const targetWs = ws;
+    modal("确认解散群聊", "确定要解散「" + currentName + "」吗？解散后该群将从群列表隐藏，本地历史聊天记录仍会保留。", "确认解散", async () => {
+      busy = true; composer(); showGroups();
+      try {
+        await request({ action: "dissolve_group", workspaceDir: targetWs });
+        const available = await fetchProjectsList();
+        groups = roomList(available);
+        busy = false;
+        showChatView();
+        change(groups.some(g => g.workspaceDir === "@all") ? "@all" : (groups[0]?.workspaceDir || ""));
+        notify("已解散群聊「" + currentName + "」。");
+      } catch (e) {
+        busy = false; composer(); showGroups();
+        notify("解散群聊失败：" + e.message);
+      }
+    });
+  }
+
+  $("members").onclick = openMembersDialog;
+  if ($("catchupBtn")) $("catchupBtn").onclick = () => void requestThreeLineCatchup();
+  if ($("createGroupBtn")) $("createGroupBtn").onclick = () => void openCreateGroupDialog();
+  if ($("topCreateGroupBtn")) $("topCreateGroupBtn").onclick = () => void openCreateGroupDialog();
+  if ($("renameGroupBtn")) $("renameGroupBtn").onclick = openRenameGroupDialog;
+  if ($("dissolveGroupBtn")) $("dissolveGroupBtn").onclick = openDissolveGroupDialog;
   $("pick").onclick = () => choose(false);
   $("invite").onclick = () => choose(true);
   $("cancel").onclick = () => $("dialog").close();
@@ -1712,6 +2258,74 @@ function projectRoomClient() {
     else void initialize();
   };
   $("retryDirectory").onclick = () => read(false, "", false, true);
+
+  // Live SSE event stream: zero manual refreshing for messages, read receipts, members & UI hot-updates.
+  let sseSource = null, sseTimer = null, sseDirty = false, sseDirtyProjects = false, uiReloadPending = false;
+  const isEditingComposer = () => {
+    const active = document.activeElement;
+    if (!active) return false;
+    const tag = String(active.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(active.isContentEditable);
+  };
+  function maybeAutoReloadUi() {
+    if (!uiReloadPending) return;
+    if (busy || pending || $("dialog").open || $("reportPanel")?.open || isEditingComposer() || $("text").value.trim()) return;
+    uiReloadPending = false;
+    try { location.reload(); } catch { /* ignore */ }
+  }
+  function scheduleLiveSync(refreshProjects = false) {
+    sseDirty = true;
+    if (refreshProjects) sseDirtyProjects = true;
+    if (sseTimer) return;
+    sseTimer = setTimeout(() => {
+      sseTimer = null;
+      if (!sseDirty) return;
+      if (!ws || busy || pending || $("dialog").open || $("reportPanel")?.open) return;
+      const needProjects = sseDirtyProjects;
+      sseDirty = false;
+      sseDirtyProjects = false;
+      void read(false, "", true, needProjects);
+    }, 180);
+  }
+  function flushDeferredLiveSync() {
+    if (uiReloadPending) { maybeAutoReloadUi(); return; }
+    if (sseDirty && ws && !busy && !pending && !$("dialog").open && !$("reportPanel")?.open) {
+      scheduleLiveSync(sseDirtyProjects);
+    }
+  }
+  if ($("dialog")) $("dialog").addEventListener?.("close", flushDeferredLiveSync);
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("focusout", () => { setTimeout(maybeAutoReloadUi, 260); });
+  }
+  function connectRoomSse() {
+    if (typeof EventSource !== "function" || sseSource) return;
+    try {
+      const es = new EventSource("/api/workbench-v2/events");
+      sseSource = es;
+      let openedOnce = false;
+      es.onopen = () => {
+        if ($("refresh")) $("refresh").textContent = "实时同步";
+        if (openedOnce) scheduleLiveSync(true);
+        openedOnce = true;
+      };
+      es.onerror = () => {
+        if ($("refresh")) $("refresh").textContent = "重连中…";
+      };
+      const onRoomEvent = () => scheduleLiveSync(true);
+      es.addEventListener("room.updated", onRoomEvent);
+      es.addEventListener("session.message_sent", onRoomEvent);
+      es.addEventListener("session.message_queued", onRoomEvent);
+      es.addEventListener("session.message_injected", onRoomEvent);
+      es.addEventListener("session.delivery_acked", onRoomEvent);
+      es.addEventListener("shell.updated", onRoomEvent);
+      es.addEventListener("state.changed", () => scheduleLiveSync(false));
+      es.addEventListener("ui.updated", () => {
+        uiReloadPending = true;
+        maybeAutoReloadUi();
+      });
+      window.addEventListener?.("beforeunload", () => { try { es.close(); } catch { /* ignore */ } });
+    } catch { /* EventSource optional */ }
+  }
 
   // Event-driven sync when returning to tab (no polling timers)
   document.addEventListener("visibilitychange", () => {
@@ -1791,8 +2405,10 @@ function projectRoomClient() {
     } catch (e) {
       if (seq === era) notify("读取群聊列表失败。" + e.message + " 请刷新。");
     } finally {
-      if (seq === era) { pending = false; composer(); }
+      if (seq === era) { pending = false; composer(); flushDeferredLiveSync(); }
     }
   }
   initialize();
+  connectRoomSse();
+  window.addEventListener?.("beforeunload", () => { if (liveClockTimer && typeof clearTimeout === "function") clearTimeout(liveClockTimer); });
 }

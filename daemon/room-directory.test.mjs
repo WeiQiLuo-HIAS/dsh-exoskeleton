@@ -31,7 +31,7 @@ function sample(title, body) {
         assert.equal(file,"fixture");f.connections++;
         return operation(async(method,args)=>{
           assert.equal(method,"thread/list");
-          assert.equal(args.currentAccountOnly,true);
+          assert.equal(args.currentAccountOnly,false);
           assert.equal(args.archived,false);
           f.calls.push(args);
           return emit(args,f.calls.length);
@@ -42,8 +42,10 @@ function sample(title, body) {
       listCodexMobile:async()=>f.catalog,
       sendCodexMobile:async input=>{
         f.pushed.push(input);
-        return f.reject ? {ok:false,reason:"paused"} :
-          {ok:true,sessionId:input.sessionId,hostId:"codex",deliveryId:"SD-"+randomUUID(),wakeState:"inserted"};
+        if (f.reject) return {ok:false,reason:"paused"};
+        return f.queuedOnly
+          ? {ok:true,sessionId:input.sessionId,hostId:"codex",deliveryId:"SD-"+randomUUID(),queued:true}
+          : {ok:true,sessionId:input.sessionId,hostId:"codex",deliveryId:"SD-"+randomUUID(),wakeState:"inserted"};
       }
     };
     const relay=mountSessionRelayRoutes({register:()=>()=>{}},{exoHome:home,allowWake:()=>({allowed:false}),
@@ -176,19 +178,21 @@ sample("已确认过的原号重放不重发；新请求不能使用缺失名单
   assert.equal(f.pushed.length,2);
 });
 
-sample("总群原收件人失活只能查本人一条原件、按原号签收并重放，不因签收回群",async f=>{
+sample("总群原收件人失活只能查本人一条原件、打开即自动已读，显式签收幂等重放，不因签收回群",async f=>{
+  f.queuedOnly=true;
   const first=await f.post({targets:[uid(f.root),uid(f.guest)],broadcast:true});
   const mid=first.message.id;
   const second=await f.post({targets:[uid(f.guest)],text:"无关新消息"});
   f.catalog={sessions:[f.row(f.root,f.a,idle),f.row(f.guest,f.b)]};
   f.restart();
+  assert.equal((await f.slot(mid)).readConfirmed,false);
   const open=await f.me("history",{messageId:mid});
   assert.equal(open.detached,true);
   assert.deepEqual(open.participants,[]);assert.deepEqual(open.candidates,[]);
   assert.equal(open.messages.length,1);assert.equal(open.messages[0].text,"收件原文");
   assert.deepEqual(open.messages[0].targets.map(t=>t.id),[uid(f.root)]);
   assert.doesNotMatch(JSON.stringify(open),/无关新消息|原会话私有标题/);
-  assert.equal((await f.slot(mid)).readConfirmed,false);
+  assert.equal((await f.slot(mid)).readConfirmed,true);
   for(const [action,args] of [["history",{}],["context",{}],["history",{messageId:second.message.id}],
     ["send",{text:"不在群中",replyTo:mid,requestId:"x"}],["join",{participantId:uid(f.guest),requestId:"new"}]]) {
     assert.equal((await f.me(action,args)).ok,false,action);
@@ -241,6 +245,7 @@ sample("迟签核对反重力收件人、投递原件与会话号，同号的其
   assert.equal((await f.me("history",{},f.root,"antigravity")).ok,false);
 });
 sample("独立原件的收件证明不可挪给另一封同内容或同名收件人",async f=>{
+  f.queuedOnly=true;
   const first=await f.post(), second=await f.post();
   f.catalog={sessions:[]};
   const a=first.message.id,b=second.message.id;
@@ -277,6 +282,7 @@ sample("未安装 Codex 可继续群发给其他宿主，入口查询失败不�
 });
 
 sample("旧版总群实交原件无新增字段也可迟签，不能把旧收据转授相同内容的第二条",async f=>{
+  f.queuedOnly=true;
   const first=await f.post(),second=await f.post();
   f.catalog={sessions:[]};
   const data=readFileSync(f.log,"utf8").trim().split(/\r?\n/).map(JSON.parse);
@@ -303,7 +309,7 @@ sample("末页第十七个闲置会话只能由机主按原号单独邀请，重
   assert.equal((await f.me("join",args,rows[0].id)).ok,false);
   assert.equal(f.pushed.length,0);
   const sent=await f.run("join",args);
-  assert.ok(sent.ok);assert.equal(sent.message.targets[0].readConfirmed,false);
+  assert.ok(sent.ok);assert.equal(sent.message.targets[0].readConfirmed,true);
   assert.equal((await f.run("join",args)).replay,true);
   assert.equal(f.pushed.length,1);
   assert.equal(f.pushed[0].sessionId,last.id);

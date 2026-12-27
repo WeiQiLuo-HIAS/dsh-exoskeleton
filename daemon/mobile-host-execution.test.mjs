@@ -64,12 +64,11 @@ test("missing, oversized, conflicting or unrelated host IDs never produce a crea
     assert.ok(!r.conversationId);noAnswer(r);
   }
 });
-test("HTTP rejects unsupported explicit selectors before delegation, materials, memory or timeline",async()=>{
+test("HTTP rejects unsupported explicit selectors on NEW creations, while existing sessions ignore extra model/effort hints",async()=>{
   const {api,run,history}=chatHarness();
   const patches=[{tier:"high"},{effort:"low"},{modelReasoningEffort:"high"},{thinking_level:"low"},
     {reasoning:{effort:"high"}},{"service-tier":"low"},{modelId:"other"},{model:"x".repeat(81)},
-    {sessionId:"old",mode:"existing"},{targetSessionId:"old",mode:"existing"},
-    {conversationId:"old",mode:"existing"},{targetHostId:"auto"},{targetHostId:"dsh"},
+    {targetHostId:"auto"},{targetHostId:"dsh"},
     {targetHostId:"codex"},{provider:"other"},{profile:"high"},{generationConfig:{thinkingConfig:{budget:5}}},
     {modelProfile:"high"},{requestId:undefined}];
   for(const patch of patches){

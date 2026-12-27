@@ -30,7 +30,7 @@ export function makePeople() {
     if (!p.last || at > p.last) p.last = at;
     p.title = clean(title).slice(0,100) || p.title;
     p.name = hostName(hostId) + " · " + (p.title || short(sid));
-    p.canSend = p.canSend === true || hostId === "codex" || (hostId==="antigravity" && !!p.workspaceDir);
+    p.canSend = p.canSend === true || hostId === "codex" || hostId === "antigravity";
     map.set(id,p);
     return p;
   };
@@ -49,23 +49,34 @@ export function indexProject(dir,events,letters,people) {
     people.add(d.targetHostId,d.targetSessionId,dir,d.ackedAt || d.pulledAt);
   }
 }
+const automaticReads = new Set(["已送入对话上下文自动已读","打开群聊自动已读","原会话已自动读过本条群消息"]);
 export function letterReceipt(d) {
   let status = "已排队";
   const signed = d.ackedBy===d.targetHostId && d.ackedAt && d.ackEvidence?.trim() &&
     d.targetSessionId && (d.ackedSessionId || d.deliveredToSessionId)===d.targetSessionId &&
     (!d.deliveredToSessionId || d.deliveredToSessionId===d.targetSessionId);
-  if (signed) status=d.replyDeliveryId?"已回复": d.ackStatus==="done"?"已完成":d.ackStatus==="in_progress"?"处理中":"已签收";
-  else if (d.pulledAt) status="已注入，未签收";
-  else if (d.wake?.state==="accepted") status="已受理，未签收";
+  const sessionMatches = (!d.deliveredToSessionId || d.deliveredToSessionId === d.targetSessionId)
+    && (!d.ackedSessionId || d.ackedSessionId === d.targetSessionId);
+  const autoRead = Boolean(
+    !signed && d.targetSessionId && sessionMatches && (
+      (d.deliveredToSessionId===d.targetSessionId && (d.pulledAt || d.deliveryStatus==="injected_via_hook"))
+      || (d.targetHostId === "codex" && d.wake?.state === "inserted")
+    ),
+  );
+  if (signed) status=d.replyDeliveryId?"已回复": d.ackStatus==="done"?"已完成":d.ackStatus==="in_progress"?"处理中":automaticReads.has(d.ackEvidence)?"已读":"已签收";
+  else if (autoRead) status="已读";
   else if (["unknown","unavailable","rejected","skipped"].includes(d.wake?.state)) status="已排队，未确认唤醒";
   else if (d.deliveryStatus==="sent_live") status="已送达";
-  return {status,readConfirmed:Boolean(signed),deliveryId:d.deliveryId,...(signed?{at:d.ackUpdatedAt || d.ackedAt,reply:d.ackEvidence}:{})};
+  const readConfirmed = Boolean(signed || autoRead);
+  return {status,readConfirmed,deliveryId:d.deliveryId,
+    ...(readConfirmed && {at:d.ackUpdatedAt || d.ackedAt || d.pulledAt || d.wake?.finishedAt || d.deliveredAt || d.createdAt}),
+    ...(signed && !automaticReads.has(d.ackEvidence) && {ackSummary:d.ackEvidence})};
 }
 const kinds = {direction:"机主方向",align:"对齐方向",claim:"认领",release:"交还",propose:"提议",respond:"答复",discuss:"讨论"};
 // The original recipient may finish before the transport returns its first receipt.
 function mergeReceipt(slot, receipt) {
   if (!slot || !receipt) return;
-  const rank = r => !r.readConfirmed ? 0 : ({ "已签收":1, "处理中":2, "已完成":3, "已回复":4 })[r.status] || 1;
+  const rank = r => !r.readConfirmed ? 0 : ({ "已读":1, "已签收":2, "处理中":3, "已完成":4, "已回复":5 })[r.status] || 1;
   if (rank(slot) > rank(receipt)) {
     if (!slot.deliveryId && receipt.deliveryId) slot.deliveryId = receipt.deliveryId;
     return;
@@ -75,8 +86,9 @@ function mergeReceipt(slot, receipt) {
 }
 
 export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {
+  const isVirtualRoom = workspaceDir === "@all" || /^group-[a-z0-9]{4,32}$/i.test(String(workspaceDir || ""));
   events=events.filter(e=>inProject(workspaceDir,e));
-  letters=letters.filter(d=>workspaceDir==="@all" ? d.fromHost==="project-room" && !d.mobileTurn : inProject(workspaceDir,d));
+  letters=letters.filter(d=>isVirtualRoom ? d.fromHost==="project-room" && !d.mobileTurn : inProject(workspaceDir,d));
   const records=roomRecords(events);
   const feed=[], index=new Map();
   const label = (host,sid) => people.map.get(keyOf(host,sid))?.name || hostName(host)+(sid?" · "+short(sid):"");
@@ -115,7 +127,17 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {
     if (data.message) push(structuredClone(data.message));
     const source=index.get(data.messageId);
     const slot=source?.targets.find(x=>x.id===data.participantId);
-    mergeReceipt(slot,data.receipt);
+    const receipt=data.receipt;
+    // Older dispatchers called a successful wake a read. Correct only the
+    // original transport event, before merging any independent open or reply.
+    const d=data.deliveryProof && receipt?.deliveryId && letterById.get(receipt.deliveryId);
+    if (slot && d?.fromHost==="project-room" && d.targetHostId==="antigravity" &&
+        d.targetSessionId && keyOf(d.targetHostId,d.targetSessionId)===slot.id &&
+        receipt.readConfirmed===true && receipt.status==="已读" && !receipt.autoRead && !receipt.ackSummary && !receipt.reply &&
+        d.wake?.state==="accepted" && d.deliveryStatus==="queued_for_hook_inject" && d.ackStatus==="unacked" &&
+        !d.ackedAt && !d.ackEvidence && !d.replyDeliveryId && !d.pulledAt && !d.deliveredToSessionId) {
+      mergeReceipt(slot,letterReceipt(d));
+    } else mergeReceipt(slot,receipt);
   }
   for (const m of feed) {
     if (m.kind==="group" || m.kind==="join") {
@@ -132,5 +154,8 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {
       mergeReceipt(slot,{status:"已回复",readConfirmed:true,at:m.at,reply:m.text});
     }
   }
-  return feed.sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+  // A room log is already in append order. UUIDs are random, so an id tie-break
+  // can put a reply before its parent. Stable sorting retains the source order
+  // for equal timestamps, with project events, letters, then room entries.
+  return feed.sort((a,b)=>a.at.localeCompare(b.at));
 }

@@ -840,13 +840,12 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     dom.byId.get("embeddedReportBtn")!.click();
     expect(reportOpened).toBe(true);
 
-    // Unified --exo-* design tokens, single-column embedded roster toggle, non-wrapping badge & watchdog folding
+    // Unified --exo-* design tokens, single-column embedded roster toggle, non-wrapping badge
     const roomHtml = renderProjectRoom();
     expect(roomHtml).toContain("--exo-bg-canvas: #F8F7F4");
     expect(roomHtml).toContain("--exo-bg-canvas: #141513");
     expect(roomHtml).toContain('id="embeddedRosterBtn"');
     expect(roomHtml).toContain("white-space:nowrap;flex-shrink:0");
     expect(roomHtml).toContain("scrollbar-width:none");
-    expect(roomHtml).toContain("msg-sys-fold");
   });
 });

@@ -108,6 +108,7 @@ const BOOL_FLAGS = new Set(["json", "hold", "pinned", "focus-window", "all", "he
 function parseCli(argv) {
   const positional = [];
   const flags = {};
+  const repeated = new Set();
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "-h") {
@@ -117,8 +118,10 @@ function parseCli(argv) {
     if (a.startsWith("--")) {
       const raw = a.slice(2);
       const eq = raw.indexOf("=");
+      const key = eq >= 0 ? raw.slice(0, eq) : raw;
+      if (Object.hasOwn(flags, key)) repeated.add(key);
       if (eq >= 0) {
-        flags[raw.slice(0, eq)] = raw.slice(eq + 1);
+        flags[key] = raw.slice(eq + 1);
         continue;
       }
       if (BOOL_FLAGS.has(raw)) {
@@ -132,7 +135,7 @@ function parseCli(argv) {
       positional.push(a);
     }
   }
-  return { positional, flags };
+  return { positional, flags, repeated };
 }
 
 function withWs(base, path, ws) {
@@ -140,14 +143,14 @@ function withWs(base, path, ws) {
   return `${base}${path}${ws ? `${sep}workspaceDir=${encodeURIComponent(ws)}` : ""}`;
 }
 
-async function reqJson(apiBase, path, ws, method = "GET", body, extraHeaders) {
+async function reqJson(apiBase, path, ws, method = "GET", body, extraHeaders, redirect = "follow") {
   const headers = {
     "x-workbench-client": "1",
     ...(body !== undefined ? { "content-type": "application/json" } : {}),
     ...(extraHeaders && typeof extraHeaders === "object" ? extraHeaders : {}),
   };
   const res = await fetch(withWs(apiBase, path, ws), {
-    method,
+    method, redirect,
     headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -209,22 +212,98 @@ function focusDshWindow(pid) {
   });
 }
 
+function reloadPayload(positional, flags, repeated) {
+  const accepted = new Set(["api", "endpoint", "workspace", "actor", "json", "hot", "mode", "dry-run", "quiet-window", "countdown"]);
+  const unknown = Object.keys(flags).find((key) => !accepted.has(key));
+  if (unknown !== undefined) throw new Error(`无法识别 reload 参数 --${unknown}，未执行操作。`);
+  if (repeated.size) throw new Error(`reload 参数重复 --${[...repeated].join(" --")}，未执行操作。`);
+  for (const key of ["api", "endpoint", "workspace"]) {
+    if (flags[key] !== undefined && (typeof flags[key] !== "string" || !flags[key].trim())) {
+      throw new Error(`--${key} 缺少目标，未执行操作。`);
+    }
+  }
+  for (const key of ["dry-run", "hot"]) {
+    if (flags[key] !== undefined && flags[key] !== true && flags[key] !== "true") {
+      throw new Error(`仅接受 --${key} 或 --${key}=true，未执行操作。`);
+    }
+  }
+  const choices = [flags.mode, flags.hot ? "hot" : undefined, ...positional.slice(1)].filter((v) => v !== undefined);
+  const mode = choices.length ? String(choices[0]).trim().toLowerCase() : "auto";
+  if (choices.length > 1 || !["auto", "hot", "restart", "status", "cancel"].includes(mode)) {
+    throw new Error("请指定一种 reload 模式 auto、hot、restart、status 或 cancel，未执行操作。");
+  }
+  const payload = { mode };
+  if (flags["dry-run"] !== undefined) payload.dryRun = true;
+  for (const [flag, key] of [["quiet-window", "quietWindowSec"], ["countdown", "countdownSec"]]) {
+    if (flags[flag] === undefined) continue;
+    const value = flags[flag];
+    if (typeof value !== "string" || !value.trim() || !Number.isFinite(Number(value))) {
+      throw new Error(`--${flag} 需要指定秒数，未执行操作。`);
+    }
+    payload[key] = Number(value);
+  }
+  return payload;
+}
+
+async function requestReload(apiBase, ws, payload) {
+  const send = (redirect) => reqJson(apiBase, "/reload", ws, "POST", payload, { "x-workbench-reload": "1" }, redirect);
+  if (!payload.dryRun) return send();
+  const refused = {
+    ok: false, mode: payload.mode, dryRun: true, executed: false, error: "dry-run-unsupported",
+    detail: "无法确认宿主支持安全预演，未发送维护请求。",
+  };
+  // The capability must belong to the same endpoint and workspace that will handle the preview.
+  let state;
+  try {
+    state = await reqJson(apiBase, "/reload/state", ws, "GET", undefined, undefined, "error");
+  } catch (error) {
+    return { ...refused, detail: `${refused.detail} 读取状态失败（${error.message}）。` };
+  }
+  if (state?.ok !== true) return refused;
+  if (payload.mode === "status") return { ...state, mode: "status", action: "preview", dryRun: true, executed: false };
+  if (state.dryRunVersion !== 1) return refused;
+  const unconfirmed = {
+    ok: false, mode: payload.mode, error: "dry-run-unconfirmed", detail: "无法确认预演回执，请先查看状态，未自动重试。",
+  };
+  try {
+    const out = await send("error");
+    if (typeof out?.ok !== "boolean" || out.mode !== payload.mode || out.dryRun !== true || out.executed !== false ||
+        out.broadcast || out.kernelReloaded || out.cancelled) return unconfirmed;
+    return out;
+  } catch (error) {
+    return { ...unconfirmed, detail: `${unconfirmed.detail}（${error.message}）` };
+  }
+}
+
 function formatReload(out) {
   const lines = [`reload mode: ${out?.mode ?? "auto"}`];
+  if (out?.dryRun === true && out.executed === false) {
+    lines.push("dryRun 仅预演，本次未热切、未广播，也未改变重启计划。");
+    if (out.previewPath) lines.push(`重启预览文件 ${out.previewPath}`);
+    if (typeof out.wouldCancel === "boolean") lines.push(out.wouldCancel ? "有可取消的重启计划，已原样保留。" : "当前没有可取消的重启计划。");
+  }
+  if (out?.scope === "all-workspaces") lines.push("影响范围为同一宿主的所有工作区。");
+  if (out?.tier === "hot" && typeof out.kernelReloadAvailable === "boolean") {
+    lines.push(out.kernelReloadAvailable ? "宿主提供内核热切能力。" : "宿主未提供内核热切能力。");
+  }
+  if (out?.tier === "hot" && typeof out.hotReady === "boolean") lines.push(out.hotReady ? "浏览器包已就绪。" : "浏览器包未就绪。");
   if (out?.clientBundleHash) lines.push(`clientBundleHash: ${out.clientBundleHash}`);
   if (out?.shellHash || out?.diskShellHash) {
     lines.push(`shell: boot=${out.shellHash || "(未构建)"} disk=${out.diskShellHash || "(缺失)"}`);
   }
-  lines.push(`shellDirty: ${out?.shellDirty === true ? "true（静态外壳已变，需重启进程）" : "false"}`);
+  if (typeof out?.shellDirty === "boolean") lines.push(`shellDirty: ${out.shellDirty ? "true（静态外壳已变，需重启进程）" : "false"}`);
   if (out?.tier) lines.push(`tier: ${out.tier === "hot" ? "原地热换芯（不重启）" : "静默重启"}`);
   if (out?.phase) lines.push(`phase: ${out.phase}${out.countingUntil ? `（倒计时至 ${out.countingUntil}）` : ""}`);
-  if (out?.dryRun === true) lines.push(`dryRun: 仅校验启动计划，未杀进程；预览 ${out.previewPath ?? "(见 dryRun 预览文件)"}`);
   if (out?.busy && typeof out.busy === "object") {
     const b = out.busy;
     lines.push(`busy: sessions=${b.sessions ?? 0} jobs=${b.jobs ?? 0} in-progress=${b.inProgress ?? 0} in-review=${b.inReview ?? 0}`);
   }
-  if (out?.broadcast) lines.push(`已广播 client.reload 到 ${out.reached ?? 0} 个工作区`);
+  if (Array.isArray(out?.warnings)) lines.push(...out.warnings);
+  if (out?.broadcast) lines.push(`已广播 client.reload${typeof out.reached === "number" ? ` 到 ${out.reached} 个工作区` : ""}`);
+  if (out?.cancelled === true) lines.push("已取消重启计划。");
   if (out?.error) lines.push(`说明: ${out.error}`);
+  if (out?.detail) lines.push(out.detail);
+  if (Array.isArray(out?.errors)) lines.push(...out.errors);
   return lines.join("\n");
 }
 
@@ -537,7 +616,7 @@ const SUBCOMMAND_HELP = {
   resolve: "wb resolve <questionId> <answer>\n  提交人类对指定待裁决问题的答案。",
   surface: "wb surface [present|dismiss] [panelId] [--ticket <id>] [--pinned] [--focus-window]\n  控制 DSH 右下角工作台浮动面板。",
   watch: "wb watch [--timeout <s>] [--all] [--since <seq>] [--reset-cursor] [--endpoint <file>]\n  阻塞监听 SSE 里程碑事件，DSH 换端口后 1~2 秒内自动重连补齐时间轴。",
-  reload: "wb reload [--mode auto|hot|restart|status|cancel] [--dry-run] [--json]\n  查看/触发前后端双层热更新或静默重启。",
+  reload: "wb reload [--mode auto|hot|restart|status|cancel] [--dry-run] [--json]\n  同一宿主的所有工作区都会受影响。--dry-run 或 --dry-run=true 仅预演，重启预演会写预览文件。无法确认宿主支持时不发送维护请求。",
   doctor: "wb doctor [--json] [--workspace <dir>] [--endpoint <file>] [--api <url>]\n  体检 DSH 宿主焊点：端点连通性、sessionController/llm 就绪态、16 零件清单与外壳新鲜度。",
 };
 
@@ -570,7 +649,7 @@ function printGeneralHelp() {
 }
 
 async function main() {
-  const { positional, flags } = parseCli(process.argv.slice(2));
+  const { positional, flags, repeated } = parseCli(process.argv.slice(2));
   const cmd = positional[0] || "help";
   if (cmd === "help" || flags.help === true) {
     if (cmd !== "help" && SUBCOMMAND_HELP[cmd]) {
@@ -596,6 +675,7 @@ async function main() {
     return;
   }
 
+  const reload = cmd === "reload" ? reloadPayload(positional, flags, repeated) : null;
   const { apiBase, pid } = readEndpoint(
     typeof flags.api === "string" ? flags.api : undefined,
     typeof flags.endpoint === "string" ? flags.endpoint : undefined,
@@ -629,24 +709,10 @@ async function main() {
     console.log(flags.json ? JSON.stringify(s, null, 2) : formatStatus(s, flags.all === true));
     return;
   }
-  if (cmd === "reload") {
-    const raw =
-      flags.hot === true
-        ? "hot"
-        : typeof flags.mode === "string" && flags.mode.trim()
-          ? flags.mode.trim().toLowerCase()
-          : typeof positional[1] === "string" && positional[1].trim()
-            ? positional[1].trim().toLowerCase()
-            : "auto";
-    const mode = ["auto", "hot", "restart", "status", "cancel"].includes(raw) ? raw : "auto";
-    const payload = { mode };
-    if (flags["dry-run"] === true) payload.dryRun = true;
-    if (flags["quiet-window"] !== undefined) payload.quietWindowSec = Number(flags["quiet-window"]);
-    if (flags["countdown"] !== undefined) payload.countdownSec = Number(flags["countdown"]);
-    const out = await reqJson(apiBase, "/reload", ws, "POST", payload, { "x-workbench-reload": "1" });
+  if (reload) {
+    const out = await requestReload(apiBase, ws, reload);
     console.log(flags.json ? JSON.stringify(out, null, 2) : formatReload(out));
-    // status is informational; every other mode that could not act reports an honest failure.
-    if (mode !== "status" && out?.ok === false) process.exitCode = 1;
+    if ((reload.dryRun || reload.mode !== "status") && out?.ok === false) process.exitCode = 1;
     return;
   }
   if (cmd === "ticket") {

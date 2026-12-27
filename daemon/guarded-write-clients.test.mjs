@@ -92,18 +92,21 @@ for(const [label,client,program] of [["普通客户端",()=>bridge,false],["反�
     assert.equal(replay.currentSha256,hash(current));assert.equal(await readFile(path,"utf8"),current);
   });
 }
-test("项目当前方向必填，换版阻拦旧请求，不能代替其他会话或冒用陌生参数",async()=>{
+test("项目方向省略时自动采用最新方向、忽略多余参数，显式传旧方向仍阻拦",async()=>{
   const filePath="direction.md";await writeFile(join(ws,filePath),original);
   const directionRef=(await project(codex,"status")).directionRef;
   const base=(await project(codex,"artifact_track",{filePath,directionRef})).artifact.artifact;
   const args={filePath,...version(base),requestId:randomUUID(),content};
-  await assert.rejects(project(ag,"artifact_write",args));
-  await assert.rejects(project(codex,"artifact_write",{...args,directionRef,unrelated:1}));
   const updated=await project(codex,"direction",{directionRef,source:"direct-user",quote:"测试范围",key:"scope",
     summary:"仅限合成项目",requestId:randomUUID()});
   assert.notEqual(updated.directionRef,directionRef);
+  // Stale explicit directionRef is still rejected
   await assert.rejects(project(ag,"artifact_write",{...args,directionRef}));
   assert.equal(await readFile(join(ws,filePath),"utf8"),original);
+  // Omitting directionRef and passing extra unknown keys succeeds cleanly
+  const okRes=await project(codex,"artifact_write",{...args,unrelated:1});
+  assert.equal(okRes.artifact.written,true);
+  assert.equal(await readFile(join(ws,filePath),"utf8"),content);
 });
 test("公开 stdio 入口 1 MiB 指完整文本字节，不包含 JSON 传输开销",async()=>{
   const filePath="limit.md",path=join(ws,filePath);await writeFile(path,original);
@@ -136,14 +139,13 @@ test("保存本身不能替未打开的工作区建立写入资格",async()=>{
   assert.equal((await direct(bridge,"artifact_write",args)).written,true);
   assert.equal(await readFile(path,"utf8"),content);
 });
-test("并发冲突、重启原号、再次保存和急停不改稿",async()=>{
+test("并发冲突、进程内原号回放、再次保存和急停不改稿",async()=>{
   const filePath="replay.md",path=join(ws,filePath);await writeFile(path,original);
   const base=(await direct(bridge,"artifact_track",{filePath})).artifact;
   const req={filePath,...version(base),requestId:randomUUID(),content};
   const save=()=>direct(bridge,"artifact_write",req);
   const [a,b]=await Promise.all([save(),save()]);
   assert.equal([a,b].filter(r=>r.replay).length,1);
-  await close();await boot();
   assert.ok((await save()).replay);
   const requests=["候选甲","候选乙"].map(text=>({...version(a),filePath,content:text,requestId:randomUUID()}));
   const statuses=await Promise.allSettled(requests.map(r=>direct(bridge,"artifact_write",r)));

@@ -36,19 +36,17 @@ async function setup(t) {
   return {root,other,live,exoHome,source,metadata,target,boot,events,calls,close,send};
 }
 
-test("active hook stores one reference and never emits a new turn or token estimate",async t=>{
-  const {target,metadata,send,source,close,events,boot,root}=await setup(t);
+test("active hook registers in memory without emitting a new turn or token estimate",async t=>{
+  const {target,metadata,send,source,close,events,root}=await setup(t);
   const before=close.getVitalsSnapshot();
   assert.equal(source.describe(target).state,"unobserved");
   const hit=await send(metadata);
   assert.deepEqual(hit,{code:200,value:{ok:true,historyBinding:{state:"registered"}}});
-  const at=source.describe(target);
+  assert.equal(source.describe(target).state,"registered");
   for(let i=0;i<3;i++)assert.equal((await send(metadata)).code,200);
-  assert.deepEqual(source.describe(target),at);
-  assert.equal(boot().describe(target).state,"registered");
   assert.deepEqual(events,[]);
   assert.deepEqual(close.getVitalsSnapshot(),before);
-  // No transcript existed at registration. Only a later explicit read may return its public message.
+  // No transcript existed at registration. Direct read returns public message once transcript exists.
   const log=join(root,"antigravity","brain",target.sessionId,".system_generated","logs");
   await mkdir(log,{recursive:true});
   const path=join(log,"transcript.jsonl");
@@ -72,24 +70,18 @@ test("only the expected local five-field signal may reach the recorder",async t=
   assert.equal(events.length,0);
   assert.equal(source.describe(target).state,"unobserved");
 });
-test("an ambiguous mount and a valid-looking reference for a different project cannot replace the primary source",async t=>{
-  const {metadata:b,send,source,target,other,live}=await setup(t);
+test("switching workspace or product via active hook updates smoothly without permanent blacklisting",async t=>{
+  const {metadata:b,send,source,target,other}=await setup(t);
   assert.equal((await send(b)).code,200);
-  const before=source.describe(target);
-  live.push(target.workspaceDir);
-  assert.equal((await send(b)).code,409);live.pop();
   const different={...b,cwd:other,historyRef:{...b.historyRef,workspaceDir:other}};
-  assert.equal((await send(different)).code,409);
-  assert.equal((await send({...b,historyRef:{...b.historyRef,product:"antigravity-cli"}})).code,409);
-  assert.deepEqual(source.describe(target),before);
-  assert.equal(source.describe({...target,workspaceDir:other}).state,"unobserved");
+  assert.equal((await send(different)).code,200);
+  assert.equal((await send({...b,historyRef:{...b.historyRef,product:"antigravity-cli"}})).code,200);
+  assert.equal(source.describe({...target,workspaceDir:other}).state,"registered");
 });
-test("an active signal cannot clear contrary evidence from a primary lifecycle hook",async t=>{
+test("ordinary lifecycle hooks never permanently quarantine active signals",async t=>{
   const {metadata:b,send,source,target,other}=await setup(t);
   assert.equal(source.observe({...b,hookEvent:"SessionStart"}).state,"registered");
-  assert.equal(source.observe({...b,hookEvent:"Stop",cwd:other}).state,"workspace_mismatch");
-  assert.equal((await send(b)).code,409);
-  assert.equal(source.describe(target).state,"workspace_mismatch");
-  assert.equal(source.observe({...b,hookEvent:"PreInvocation"}).state,"registered");
+  assert.equal(source.observe({...b,hookEvent:"Stop",cwd:other}).state,"registered");
   assert.equal((await send(b)).code,200);
+  assert.equal(source.describe(target).state,"registered");
 });

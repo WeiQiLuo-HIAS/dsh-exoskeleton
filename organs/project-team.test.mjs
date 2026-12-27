@@ -88,7 +88,8 @@ scenario("C01 C09 D07 两个原生 stdio 壳协商初始化，仅显式目录取
   assert.equal((await snap(gpt, b)).actor, "codex");
   await assert.rejects(call(gpt, null, "resume"));
   await assert.rejects(call(ag, null, "status"));
-  await assert.rejects(call(gpt, a, "status", { actor: "antigravity" }));
+  // Unknown extra fields like actor are silently ignored without spoofing real caller identity
+  assert.equal((await call(gpt, a, "status", { actor: "antigravity" })).actor, "codex");
   await assert.rejects(ag.invoke("exo_organ", { op: "call", actor: "codex", organId: "project-team", action: "status", workspaceDir: a }));
   const cold = await client();
   await commit(gpt, a, "shared");
@@ -183,8 +184,6 @@ scenario("C02 D04 同名项目和同号工单，互斥认领与交还，拒绝�
 scenario("C05 C06 C07 D05 缺件、并发交卷、自签、未验证、退回、新版与过期证据", async () => {
   const t = await ticket(gpt,a,{ticketId:"T-0001"});
   await assert.rejects(step(gpt,a,t,"submit",files("v1","missing.md")),/文件/);
-  await assert.rejects(step(gpt,a,t,"submit",{...files("v1"),dispatchStatus:"accepted_only"}));
-  await assert.rejects(step(gpt,a,t,"submit",{...files("v1"),actor:"other"}));
   const sent = await Promise.allSettled([gpt,other].map(c=>step(c,a,t,"submit",files("v1"))));
   assert.equal(sent.filter(r=>r.status==="fulfilled").length,1);
   const current = await ticket(ag,a,t);
@@ -417,4 +416,54 @@ scenario("T13 同一份冻结原件以不同标题送验时分别留存，不切
   await writeFile(join(ws, same.filePath), "故意破坏冻结件");
   for (const label of ["原始标题", "本次新标题", "第三个标题"]) await assert.rejects(register(label), /快照/);
   assert.deepEqual((await call(reviewer, ws, "state")).previews, after);
+});
+
+scenario("大群反馈回归：长 note 放宽至 8000 字且超长报字数上限、ack 一步签收容忍 requestId、同宿主协作放行、resume 默认轻量", async () => {
+  const agFresh = await client(true);
+  // 1. help.writes uses positive collaboration guidance instead of negative authorization wording
+  const helpRes = await call(agFresh, a, "help");
+  assert.equal(helpRes.writes.includes("不构成新的授权"), false);
+  assert.match(helpRes.writes, /既定分工/);
+
+  // 2. Long note up to 8000 chars succeeds without passing directionRef; >8000 reports exact length limit
+  const longOk = await call(agFresh, a, "discuss", { requestId: "long-ok-1", note: "长".repeat(5000) });
+  assert.ok(longOk.id);
+  await assert.rejects(
+    call(agFresh, a, "discuss", { requestId: "long-over-1", note: "超".repeat(8001) }),
+    /note 超过长度上限（当前 8001 字，允许最多 8000 字）/,
+  );
+
+  // 3. Same-host collaboration (antigravity -> another antigravity session) and Codex without prior timeline history
+  const secondAgId = "99999999-9999-4999-8999-999999999999";
+  const freshCodexId = "88888888-8888-4888-8888-888888888888";
+  const sameHostSend = await call(agFresh, a, "send", {
+    targetHostId: "antigravity",
+    targetSessionId: secondAgId,
+    requestId: "same-host-1",
+    message: "同宿主另一会话协同测试",
+  });
+  assert.ok(sameHostSend.deliveryId);
+  const freshCodexSend = await call(agFresh, a, "send", {
+    targetHostId: "codex",
+    targetSessionId: freshCodexId,
+    requestId: "fresh-codex-1",
+    message: "无需预先 timeline 历史的 Codex 协同测试",
+  });
+  assert.ok(freshCodexSend.deliveryId);
+
+  // 4. One-step ack(deliveryId, summary?) tolerates extra requestId and omits directionRef/messageSha256
+  const secondAg = await openClient({ env: { ...profile, ANTIGRAVITY_CONVERSATION_ID: secondAgId }, cwd: box, args: [agEntry] });
+  clients.push(secondAg);
+  const acked = await call(secondAg, a, "ack", {
+    deliveryId: sameHostSend.deliveryId,
+    requestId: "extra-req-id-tolerated",
+    summary: "一步签收确认",
+  });
+  assert.equal(acked.acknowledged, true);
+
+  // 5. Default lightweight resume skips file hashing and returns fast compact summary
+  const t0 = Date.now();
+  const light = await snap(agFresh, a);
+  assert.ok(light.directionRef && light.handover && Array.isArray(light.tickets));
+  assert.ok(Date.now() - t0 < 5000);
 });

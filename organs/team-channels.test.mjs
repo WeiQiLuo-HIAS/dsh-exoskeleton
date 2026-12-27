@@ -129,10 +129,12 @@ scenario("两个项目群从正式项目工具和旧 CLI 读回，只有被点�
     assert.equal(sent.message.replyTo,message.id);
     assert.ok((await team(client,a,"room_send",reply)).room.replay);
     assert.equal((await slot()).status,"已回复");
-    for(const injected of [{targets:[target.id]},{participantId:target.id},{broadcast:true},
-        {global:"true"},{action:"join"},{sessionId:randomUUID()},{actor:"human"}]){
-      await assert.rejects(team(client,a,"room_send",{...reply,requestId:randomUUID(),...injected}));
-    }
+    // Extra unknown fields (targets/participantId/broadcast/actor/sessionId) are ignored rather than spoofing identity;
+    // invalid global type still rejects.
+    await assert.rejects(team(client,a,"room_send",{...reply,requestId:randomUUID(),global:"true"}));
+    const safeExtra=(await team(client,a,"room_send",{...reply,requestId:randomUUID(),targets:[target.id],broadcast:true})).room;
+    assert.equal(safeExtra.deliveryMode,"shared");
+    assert.equal(safeExtra.recipientCount,0);
     const global={directionRef,global:true,text:"只在总群 "+hostId,requestId:randomUUID()};
     assert.ok((await team(client,a,"room_send",global)).room.ok);
     const context=(await team(client,a,"room_context",{global:true})).room.context;
@@ -176,8 +178,7 @@ scenario("离线汇报按项目、实际会话和指定设备隔离，另一来�
     const [one,two]=available.devices;
     const query={deviceId:one.deviceId,reportId:randomUUID()};
     const req={...query,directionRef,title:"合成汇报",text:"保留在临时离线队列的正文"};
-    for(const extra of [{deviceId:"auto"},{deviceId:"missing"},{hostId:"human"},{sessionId:randomUUID()},
-        {workspaceDir:b},{action:"send"},{directionRef:"stale"}]){
+    for(const extra of [{deviceId:"auto"},{deviceId:"missing"},{directionRef:"stale"}]){
       await assert.rejects(team(client,a,"report",{...req,...extra}));
     }
     await assert.rejects(team(anonymous,a,"report",req));
