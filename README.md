@@ -13,8 +13,8 @@
 1. **直接住进反重力一层侧栏，也能单独打开使用**  
    既可以双击安装 Windows 桌面版（自带贴边悬浮小标签、系统托盘与右下角轻提醒，关窗后安静待命，鼠标一碰就能探出来干活），也可以直接嵌入反重力（Antigravity）原生一层侧栏或 DSH 右侧边栏，左侧照常聊天，右侧看项目进度、方案与成品。主界面精简为「全部项目」「群聊」「项目」「本机软件」「设置」几个直观入口（低频能力收在「全部功能」里），没有待拍板事项时保持安静，不堆多余卡片。
 
-2. **多 AI 协同群聊与方案对比拍板**  
-   电脑上装了不止一款 AI 软件时，可以把 Antigravity、Codex、DSH 或本机已登录的网页版 AI 拉进总群或自建项目群里分工协作、互相交叉复查，支持成员管理、实时在线状态、「三句速览」定位原话、直接插入唤醒（告别静默排队干等）与工作流态势总览，不用你在几个窗口之间反复复制粘贴传话；栏宽支持自由拖拽微调并记住你的布局与输入草稿。遇到不同 AI 意见分歧时，工作台会把双方的方案和依据并排摊开，由你直接拍板定稿。
+2. **多 AI 协同群聊、多人跨机协作与方案拍板**  
+   电脑上装了不止一款 AI 软件时，可以把 Antigravity、Codex、DSH 或本机已登录的网页版 AI 拉进总群或自建项目群里分工协作、互相交叉复查，支持成员管理、实时在线状态、「三句速览」定位原话、直接插入唤醒（告别静默排队干等）与工作流态势总览，不用你在几个窗口之间反复复制粘贴传话；栏宽支持自由拖拽微调并记住你的布局与输入草稿。需要和朋友、同门一起开发时，打开左侧「多人协作」拉起加密协作群：大家自由讨论不消耗任何 AI 额度，只有 `@` 某个 AI 或 `@全员AI` 时才会把漏掉的讨论一次性直插进各自电脑上的真实会话，并配有分工提醒和 GitHub PR 交叉验收看板。遇到不同 AI 意见分歧时，工作台会把双方的方案和依据并排摊开，由你直接拍板定稿。
 
 3. **普通文件夹免 Git 一键改前备份与恢复**  
    不管是写代码的项目仓库，还是写论文、做汇报 PPT、整理实验数据的普通文件夹，都已内置**本地轻量备份**。改文件前自动留底，不用装 Git，也不会在你的原文件夹里多塞杂文件；哪一步改坏了，点一下就能无损退回上一版（恢复前还会先替当前版本再留一份底，连撤销本身都能反悔）。界面顶部常驻「急停」开关，觉得 AI 跑偏随时停手。
@@ -81,6 +81,7 @@
 - **定制循环工作流与跨界教具**：[`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/ACADEMIC_WRITING_KIT.md`](shells/ACADEMIC_WRITING_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json)
 - **复用本机工具与扩展插槽**：[`shells/ECOSYSTEM_REUSE_KIT.md`](shells/ECOSYSTEM_REUSE_KIT.md) · [`shells/EXTENSION_KIT.md`](shells/EXTENSION_KIT.md)
 - **高级：手动配中转（阿里云学生机 / Linux 云主机 frp 指南）**：[`docs/FRP_ALIYUN_SETUP.md`](docs/FRP_ALIYUN_SETUP.md)（在工作台打开「连接手机与远程中转」→ 展开「查看远程连接与中转设置」即可填入自定义中转）
+- **多人协作自建加密中继与 QQ 保底指南**：[`docs/SWARM_RELAY_SETUP.md`](docs/SWARM_RELAY_SETUP.md)（1 分钟在个人云服务器部署零依赖加密中继，或接 OneBot QQ 群保底同步）
 - **Codex 与反重力双端协作与会话接续**：[`docs/design/codex-shell/start.md`](docs/design/codex-shell/start.md) · [`docs/design/codex-shell/contract.md`](docs/design/codex-shell/contract.md) · [`docs/design/verified-session-open.md`](docs/design/verified-session-open.md)
 - **版本变更记录**：[`CHANGELOG.md`](CHANGELOG.md)
 

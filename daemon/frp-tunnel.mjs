@@ -138,12 +138,32 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     frpcBinPath: c.frpcBinPath, hasAuthToken: Boolean(c.authToken), authTokenPreview: maskAuthToken(c.authToken), updatedAt: c.updatedAt,
   });
   const resolveFrpcBin = () => (cfg.frpcBinPath ? (existsSync(cfg.frpcBinPath) ? cfg.frpcBinPath : "") : (findFrpcFn() || ""));
+  const resolveRelayKeeper = () => {
+    if (!exoHome) return "";
+    const p = join(exoHome, "bin", "start-aliyun-relay.mjs");
+    return existsSync(p) ? p : "";
+  };
+  const readLiveRelayPid = () => {
+    if (!exoHome) return 0;
+    const pidPath = join(exoHome, "aliyun-relay.pid");
+    if (!existsSync(pidPath)) return 0;
+    try {
+      const pid = Number(readFileSync(pidPath, "utf8").trim());
+      if (!Number.isInteger(pid) || pid <= 0) return 0;
+      process.kill(pid, 0);
+      return pid;
+    } catch { return 0; }
+  };
 
   function getStatus() {
     const binPath = resolveFrpcBin();
+    const relayKeeper = binPath ? "" : resolveRelayKeeper();
+    const externalRelayPid = !procState.running && relayKeeper ? readLiveRelayPid() : 0;
+    const effectiveRunning = procState.running || externalRelayPid > 0;
+    const effectivePid = procState.running ? procState.pid : externalRelayPid;
     return {
       ok: true, config: sanitizeConfig(cfg),
-      frpc: { installed: Boolean(binPath), binPath, running: procState.running, pid: procState.pid, startedAt: procState.startedAt, lastExitCode: procState.lastExitCode, error: procState.error, logTail: procState.logTail, installHint: FRPC_INSTALL_HINT },
+      frpc: { installed: Boolean(binPath || relayKeeper), binPath: binPath || relayKeeper, mode: binPath ? "frpc" : (relayKeeper ? "ssh-relay" : "none"), running: effectiveRunning, pid: effectivePid, startedAt: procState.startedAt, lastExitCode: procState.lastExitCode, error: procState.error, logTail: procState.logTail, installHint: FRPC_INSTALL_HINT },
       ingress: { listening: Boolean(ingress.server && ingress.port > 0), port: ingress.port, error: ingress.error },
       probe: { ...lastProbe },
     };
@@ -198,11 +218,32 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   async function startFrpc() {
     if (!cfg.serverAddr) return { status: 400, body: { ...getStatus(), ok: false, error: "请先填写个人中转服务器的公网 IP 或域名" } };
     const bin = resolveFrpcBin();
-    if (!bin) return { status: 200, body: { ...getStatus(), ok: false, error: `本机未检测到 frpc 客户端。${FRPC_INSTALL_HINT}` } };
+    const relayKeeper = bin ? "" : resolveRelayKeeper();
+    if (!bin && !relayKeeper) return { status: 200, body: { ...getStatus(), ok: false, error: `本机未检测到 frpc 客户端。${FRPC_INSTALL_HINT}` } };
     if (procState.running && procState.proc) return { status: 200, body: getStatus() };
     stopFrpc();
     let activePort = cfg.localIngressPort;
     try { activePort = await ensureIngressListening(); } catch (err) { return { status: 500, body: { ...getStatus(), ok: false, error: `本地受限入口监听失败：${err.message}` } }; }
+    if (relayKeeper) {
+      const livePid = readLiveRelayPid();
+      if (livePid > 0) {
+        onPublicUrlChanged(cfg.publicBaseUrl, cfg);
+        emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort, mode: "ssh-relay", reused: true });
+        return { status: 200, body: getStatus() };
+      }
+      procState.error = ""; procState.logTail = ""; procState.lastExitCode = null;
+      const relayProc = spawnFn(process.execPath, [relayKeeper], {
+        stdio: "ignore",
+        windowsHide: true,
+        env: { ...process.env, EXOSKELETON_HOME: exoHome, EXO_RELAY_HOST: cfg.serverAddr, EXO_RELAY_REMOTE_PORT: String(cfg.remotePort), EXO_RELAY_LOCAL_PORT: String(activePort) },
+      });
+      procState.proc = relayProc; procState.running = true; procState.pid = Number(relayProc?.pid || 0); procState.startedAt = new Date().toISOString();
+      relayProc.once("error", (e) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.error = e.message; });
+      relayProc.once("exit", (code) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.lastExitCode = code ?? -1; });
+      onPublicUrlChanged(cfg.publicBaseUrl, cfg);
+      emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort, mode: "ssh-relay" });
+      return { status: 200, body: getStatus() };
+    }
     const targetToml = runtimeTomlPath || join(process.cwd(), ".frpc.runtime.toml");
     mkdirSync(dirname(targetToml), { recursive: true });
     writeFileSync(targetToml, buildFrpcToml(cfg, { localPort: activePort }), { encoding: "utf8", mode: 0o600 });
@@ -312,7 +353,15 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     regLocal("/api/exoskeleton/remote/frp/probe", "POST", async (req, res) => { let body = {}; try { body = await readJsonBody(req); } catch {} const probe = await probePublicEndpoint(body.url, body.timeoutMs); sendJson(res, 200, { ...probe, status: getStatus() }); }),
   ];
 
-  if (cfg.enabled && opts.autoStartIngress !== false) { void ensureIngressListening().catch(() => {}); if (cfg.publicBaseUrl) onPublicUrlChanged(cfg.publicBaseUrl, cfg); }
+  if (cfg.enabled && opts.autoStartIngress !== false) {
+    const ingressReady = ensureIngressListening().catch(() => {});
+    if (cfg.publicBaseUrl) onPublicUrlChanged(cfg.publicBaseUrl, cfg);
+    if (opts.autoStartTunnel === true && cfg.serverAddr) {
+      void ingressReady.then(() => {
+        if (resolveFrpcBin() || resolveRelayKeeper()) void startFrpc().catch(() => {});
+      });
+    }
+  }
 
   return {
     getConfig: () => sanitizeConfig(cfg), getPublicBaseUrl: () => (cfg.enabled && cfg.publicBaseUrl ? cfg.publicBaseUrl : ""),

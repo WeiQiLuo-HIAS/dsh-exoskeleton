@@ -10,6 +10,7 @@ import { renderCornerDecisionHtml, renderPeekHtml } from "./peek-ui.mjs";
 import { renderProjectRoom } from "./project-room-page.mjs";
 import { renderStandaloneHtml, UI_SOURCE_FILES } from "./standalone-ui.mjs";
 import { renderTeamPage } from "./team-page.mjs";
+import { renderTeamSwarmPage } from "./team-swarm-page.mjs";
 import {
   API_PREFIX,
   VENDOR_MIME,
@@ -90,6 +91,12 @@ const hotTeamRenderer = createHotModuleRenderer(
   "renderTeamPage",
   renderTeamPage,
   ["team-page.mjs"],
+);
+const hotTeamSwarmRenderer = createHotModuleRenderer(
+  "team-swarm-page.mjs",
+  "renderTeamSwarmPage",
+  renderTeamSwarmPage,
+  ["team-swarm-page.mjs", "cockpit-styles-tokens.mjs"],
 );
 
 const FAVICON_SVG = Buffer.from(
@@ -301,6 +308,28 @@ export function mountCoreUiRoutes(webServer, ctx) {
         res.setHeader("Content-Security-Policy", STRICT_PAGE_CSP);
         const renderTeamFn = await hotTeamRenderer.getLatest();
         sendHtml(res, 200, renderTeamFn(allWs.length === 0 ? { defaultWorkspaceDir: resolvedWs } : undefined));
+      },
+    }),
+  );
+
+  disposers.push(
+    webServer.register({
+      kind: "exact",
+      path: "/swarm",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        if ((req.method || "GET").toUpperCase() !== "GET") {
+          res.setHeader("allow", "GET");
+          sendJson(res, 405, { ok: false, error: "多人协作页只允许读取。" });
+          return;
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Content-Security-Policy", STRICT_PAGE_CSP);
+        const renderSwarmFn = await hotTeamSwarmRenderer.getLatest();
+        sendHtml(res, 200, renderSwarmFn());
       },
     }),
   );

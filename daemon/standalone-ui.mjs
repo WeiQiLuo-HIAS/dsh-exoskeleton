@@ -229,6 +229,12 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             </span>
             <span class="nav-count hidden" id="navRoomsBadge"></span>
           </button>
+          <button type="button" class="nav-item" id="navSwarmItem" data-view="swarm" title="多人与多本机 AI 实时加密同群协作、@ 直插唤醒与分工 PR 验收">
+            <span class="nav-item-left">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19a6 6 0 0 1 12 0M15 19a4.5 4.5 0 0 1 6-4.2"/></svg>
+              <span class="nav-item-label">多人协作</span>
+            </span>
+          </button>
           <button type="button" class="nav-item" id="navCollabItem" data-view="collab" title="查看主脑派活、工人干活与独立验收实时态势">
             <span class="nav-item-left">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 10.9 15.7 7.1M8.3 13.1l7.4 3.8"/></svg>
@@ -320,6 +326,17 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             <div style="font-size:12.5px;color:var(--exo-ink-tertiary)">项目群聊与各软件会话将直接在此处展示。</div>
           </div>
           <iframe id="roomsEmbeddedFrame" class="rooms-embedded-iframe" title="外骨骼群聊" loading="lazy"></iframe>
+        </div>
+      </section>
+
+      <!-- View 1.6: Embedded Multi-Person + Multi-AI Team Swarm Stage -->
+      <section class="stage-view is-flush" id="viewSwarm" data-stage-view="swarm" aria-label="多人协作">
+        <div class="rooms-stage-wrap" id="swarmStageWrap">
+          <div class="rooms-loading-fallback" id="swarmFallback">
+            <div style="font-size:14px;font-weight:560;color:var(--exo-ink-primary)">正在打开多人协作…</div>
+            <div style="font-size:12.5px;color:var(--exo-ink-tertiary)">支持 3 人及以上各自带着本机 AI 同群讨论、@ 直插唤醒与分工验收。</div>
+          </div>
+          <iframe id="swarmEmbeddedFrame" class="rooms-embedded-iframe" title="外骨骼多人协作" loading="lazy"></iframe>
         </div>
       </section>
 

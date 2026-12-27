@@ -399,6 +399,20 @@ function forceKillProcessTree(pid) {
   }
 }
 
+export function resolveRequestedCorePort(options = {}, env = process.env, isIsolated = false) {
+  if (Number.isInteger(options.port) && options.port >= 0) {
+    return options.port;
+  }
+  const rawEnv = typeof env?.EXOSKELETON_PORT === "string" ? env.EXOSKELETON_PORT.trim() : "";
+  if (rawEnv) {
+    const parsed = Number(rawEnv);
+    if (Number.isInteger(parsed) && parsed >= 0) return parsed;
+  }
+  // In production (non-isolated) mode, omit --port so daemon/server.mjs binds its fixed
+  // DEFAULT_PRODUCTION_PORT (18956, with automatic ephemeral fallback only on collision).
+  return isIsolated ? 0 : null;
+}
+
 export function createCoreManager(options = {}) {
   const env = options.env || process.env;
   const minVersion = String(options.minVersion || options.desktopVersion || "0.7.0");
@@ -541,16 +555,12 @@ export function createCoreManager(options = {}) {
     }
 
     mkdirSync(exoHome, { recursive: true });
-    const requestedPort = Number.isInteger(options.port) && options.port >= 0
-      ? options.port
-      : (env?.EXOSKELETON_PORT !== undefined && Number.isInteger(Number(env.EXOSKELETON_PORT)) && Number(env.EXOSKELETON_PORT) >= 0
-          ? Number(env.EXOSKELETON_PORT)
-          : 0);
+    const requestedPort = resolveRequestedCorePort(options, env, isIsolated);
 
     const args = [
       daemonScript,
       "--host", "127.0.0.1",
-      "--port", String(requestedPort),
+      ...(requestedPort !== null ? ["--port", String(requestedPort)] : []),
       "--home", exoHome,
       "--runtime-file", runtimeFilePath,
     ];

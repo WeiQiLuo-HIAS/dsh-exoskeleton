@@ -19,7 +19,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCoreManager, readLiveRuntimeInfo, resolveCorePaths } from "../src/core-manager.mjs";
+import { createCoreManager, readLiveRuntimeInfo, resolveCorePaths, resolveRequestedCorePort } from "../src/core-manager.mjs";
 import { installShortcuts, planShortcuts, readShortcutInfo } from "../scripts/install-shortcuts.mjs";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -130,7 +130,11 @@ async function run() {
     });
     assert.equal(paths.coreSource, "live-repo", "packaged non-isolated cold-start should prefer live source repo");
     assert.equal(paths.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
-    console.log("[pass] 2. resolveCorePaths prefers live source repo over stale packaged core");
+    assert.equal(resolveRequestedCorePort({}, {}, false), null, "production cold-start must omit --port 0 so daemon binds fixed 18956");
+    assert.equal(resolveRequestedCorePort({}, {}, true), 0, "isolated test mode should keep ephemeral port 0");
+    assert.equal(resolveRequestedCorePort({ port: 19999 }, {}, false), 19999, "explicit options.port should win");
+    assert.equal(resolveRequestedCorePort({}, { EXOSKELETON_PORT: "18999" }, false), 18999, "EXOSKELETON_PORT env should win");
+    console.log("[pass] 2. resolveCorePaths and fixed-18956 production port resolution verified");
 
     // 4. install-shortcuts.mjs --dry-run does not touch disk
     const fakeDesktop = join(tmpRoot, "Desktop");

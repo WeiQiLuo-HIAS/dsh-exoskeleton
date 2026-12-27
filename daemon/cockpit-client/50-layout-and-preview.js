@@ -69,6 +69,45 @@ function ensureRoomsFrameLoaded(workspaceDir) {
   if (targetWs) postRoomSelectToFrame(targetWs);
 }
 
+function buildSwarmEmbeddedUrl() {
+  var base = state.daemonOrigin ? (state.daemonOrigin + "/swarm") : "/swarm";
+  return base + "?embedded=1&theme=" + encodeURIComponent(state.theme);
+}
+
+function postThemeToSwarmFrame() {
+  var frame = $("swarmEmbeddedFrame");
+  if (!frame || !frame.contentWindow || !state.swarmFrameLoaded) return;
+  try {
+    frame.contentWindow.postMessage({ type: "exo:theme", theme: state.theme }, getRoomsTargetOrigin());
+  } catch (e) {}
+}
+
+function ensureSwarmFrameLoaded() {
+  var frame = $("swarmEmbeddedFrame");
+  var fallback = $("swarmFallback");
+  if (!frame) return;
+  if (!state.swarmFrameLoaded) {
+    if (isEmbeddedHost() && !state.daemonOrigin) {
+      if (fallback) fallback.classList.remove("hidden");
+      return;
+    }
+    var url = buildSwarmEmbeddedUrl();
+    if (frame.getAttribute("data-loaded-src") !== url) {
+      if (fallback) fallback.classList.remove("hidden");
+      frame.setAttribute("data-loaded-src", url);
+      frame.onload = function () {
+        state.swarmFrameLoaded = true;
+        if (fallback) fallback.classList.add("hidden");
+        postThemeToSwarmFrame();
+      };
+      frame.src = url;
+    }
+    return;
+  }
+  if (fallback) fallback.classList.add("hidden");
+  postThemeToSwarmFrame();
+}
+
 function applyTheme(nextTheme, persist) {
   var t = nextTheme === "dark" ? "dark" : "light";
   state.theme = t;
@@ -79,6 +118,7 @@ function applyTheme(nextTheme, persist) {
   if ($("modalThemeVal")) $("modalThemeVal").textContent = t === "dark" ? "深墨夜" : "暖纸白";
   postContextToPreviewFrame();
   postThemeToRoomsFrame();
+  postThemeToSwarmFrame();
   broadcastToExtensionFrames("exo:theme.sync", { theme: t });
 }
 
@@ -403,10 +443,10 @@ function restoreWorkbenchAfterCompare() {
 
 function setActiveView(viewId, opts) {
   hideToast();
-  var valid = { home: 1, rooms: 1, blueprint: 1, preview: 1, collab: 1, memory: 1, vault: 1, local_apps: 1, connect: 1, ext_stage: 1, compare_stage: 1, empty_stage: 1 };
+  var valid = { home: 1, rooms: 1, swarm: 1, blueprint: 1, preview: 1, collab: 1, memory: 1, vault: 1, local_apps: 1, connect: 1, ext_stage: 1, compare_stage: 1, empty_stage: 1 };
   var next = valid[viewId] ? viewId : "home";
   var prevView = state.activeView;
-  if ((prevView === "rooms" || prevView === "home" || prevView === "collab") && next !== prevView && next !== "rooms" && next !== "home" && next !== "collab") {
+  if ((prevView === "rooms" || prevView === "swarm" || prevView === "home" || prevView === "collab") && next !== prevView && next !== "rooms" && next !== "swarm" && next !== "home" && next !== "collab") {
     var activeSpForReturn = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
     state.lastMainContext = {
       view: prevView,
@@ -460,6 +500,7 @@ function setActiveView(viewId, opts) {
     }
     ensureRoomsFrameLoaded(opts && opts.workspaceDir);
   }
+  if (next === "swarm") ensureSwarmFrameLoaded();
   if (next === "preview") refreshActivePreviewSurface(false);
   if (next === "collab") renderCollabStage();
   if (next === "vault") {

@@ -60,6 +60,8 @@ import { ALREADY_RUNNING_CODE, acquireSingleInstanceGate } from "./single-instan
 import { mountSpaceRecipeRoutes } from "./space-recipe.mjs";
 import { computeUiBuildId } from "./standalone-ui.mjs";
 import { mountSurfaceRoutes } from "./surface-routes.mjs";
+import { createTeamSwarmManager } from "./team-swarm.mjs";
+import { mountTeamSwarmRoutes } from "./team-swarm-routes.mjs";
 import { mountUsbIgniteRoutes } from "./usb-ignite.mjs";
 import { mountVitalsRoutes } from "./vitals-routes.mjs";
 import {
@@ -705,6 +707,7 @@ export async function startExoskeletonDaemon(options = {}) {
       onPublicUrlChanged: (url) => remoteTunnel.setFrpPublicUrl(url),
       handleStreamUpgrade: (req, socket, head) => (e2eeStream ? e2eeStream.handleUpgrade(req, socket, head) : false),
       emitEvent: emitDaemonEvent,
+      autoStartTunnel: !isIsolated && !liveHostDiscoveryBlocked,
       ...(options.frpOptions && typeof options.frpOptions === "object" ? options.frpOptions : {}),
       readJsonBody,
       sendJson,
@@ -809,6 +812,20 @@ export async function startExoskeletonDaemon(options = {}) {
 
     const projectRoomRoutes = mountProjectRoomRoutes(webServer, { group });
     daemonDisposers.push(() => projectRoomRoutes.dispose());
+
+    const teamSwarm = createTeamSwarmManager({
+      exoHome,
+      getRelay: () => sessionRelay,
+      getOrigin: () => origin,
+      allowExecution: () => safety.checkExecutionAllowed({ readOnly: false }),
+      emitEvent: emitDaemonEvent,
+    });
+    const teamSwarmRoutes = mountTeamSwarmRoutes(webServer, {
+      teamSwarm,
+      getRelay: () => sessionRelay,
+    });
+    daemonDisposers.push(() => teamSwarmRoutes.dispose());
+    daemonDisposers.push(() => teamSwarm.dispose());
 
     // Harness v2 (F1): Dual-speed timeline v2, sessions overview, on-demand 3-line catchup & mobile session delegate
     const roomSummary = createRoomSummaryHandlers({

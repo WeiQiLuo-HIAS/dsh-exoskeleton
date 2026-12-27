@@ -1068,7 +1068,7 @@ function init() {
   applyAdvancedPrefs();
 
   var qView = params.get("viewTab") || params.get("panel") || "";
-  var initialView = (qView === "rooms" || qView === "blueprint" || qView === "preview" || qView === "collab" || qView === "memory" || qView === "vault" || qView === "local_apps" || qView === "connect")
+  var initialView = (qView === "rooms" || qView === "swarm" || qView === "blueprint" || qView === "preview" || qView === "collab" || qView === "memory" || qView === "vault" || qView === "local_apps" || qView === "connect")
     ? qView : "home";
   setSidebarOpen(!isEmbeddedHost() && !isNarrowDrawerViewport());
 

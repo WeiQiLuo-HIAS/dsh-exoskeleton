@@ -13,8 +13,8 @@
 1. **Native side-pane inside Antigravity, or a standalone desktop app**  
    Install the standalone Windows app in two clicks (bundled runtime, edge quick-chat tab, system tray, and bottom-right gentle alerts—no Node.js required), or open the identical unified interface directly inside Antigravity's native side pane or DSH's right sidebar. The screen stays quiet when nothing needs your attention and only surfaces real decisions or finished results.
 
-2. **Multi-AI group chat and side-by-side decision review**  
-   Bring multiple AI apps running on your computer (Antigravity, Codex, DSH, or logged-in browser web AIs) into the all-hands room or custom project rooms to split tasks and cross-check work without copy-pasting back and forth. Rooms support member management, live status indicators, 3-line catchup summaries with jump-to-original anchors, direct insert wakeup (no silent queue stalls), workflow progress overview, resizable columns, and automatic draft persistence. When two models disagree, Exoskeleton lays out both sides and their evidence side by side so you make the final call.
+2. **Multi-AI group chat, multi-person team rooms & side-by-side review**  
+   Bring multiple AI apps running on your computer (Antigravity, Codex, DSH, or logged-in browser web AIs) into the all-hands room or custom project rooms to split tasks and cross-check work without copy-pasting back and forth. Rooms support member management, live status indicators, 3-line catchup summaries with jump-to-original anchors, direct insert wakeup (no silent queue stalls), workflow progress overview, resizable columns, and automatic draft persistence. When collaborating with teammates across computers, open **Team Swarm** from the sidebar: free human chat costs zero AI tokens, and mentioning any bound AI (or `@all`) packages all missed discussion and injects it directly into that teammate's real local session alongside a lightweight task & GitHub PR cross-review board. When two models disagree, Exoskeleton lays out both sides and their evidence side by side so you make the final call.
 
 3. **One-click pre-edit backup and undo — even without Git**  
    Whether you are working inside a Git code repo or a regular folder of papers, slides, and spreadsheets, Exoskeleton automatically takes lossless local snapshots before edits—completely **without Git** and without cluttering your folder. Restore an earlier copy in one click (your current copy is backed up first so even undo is reversible), or hit the top-bar Emergency Stop at any time.
@@ -76,6 +76,7 @@ Read AGENTS.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, install Exos
 - **Workflow & Academic Writing Kits**: [`shells/WORKFLOW_KIT.md`](shells/WORKFLOW_KIT.md) · [`shells/ACADEMIC_WRITING_KIT.md`](shells/ACADEMIC_WRITING_KIT.md) · [`shells/examples/workflows/acoustic-tuning-loop.json`](shells/examples/workflows/acoustic-tuning-loop.json)
 - **Ecosystem Reuse & Extension Slots**: [`shells/ECOSYSTEM_REUSE_KIT.md`](shells/ECOSYSTEM_REUSE_KIT.md) · [`shells/EXTENSION_KIT.md`](shells/EXTENSION_KIT.md)
 - **Optional Self-Hosted Relay Guide (`frp`)**: [`docs/FRP_ALIYUN_SETUP.md`](docs/FRP_ALIYUN_SETUP.md)
+- **Multi-Person E2EE Swarm Relay & QQ Bridge Guide**: [`docs/SWARM_RELAY_SETUP.md`](docs/SWARM_RELAY_SETUP.md)
 - **Codex & Antigravity Shared Project Setup**: [`docs/design/codex-shell/start.md`](docs/design/codex-shell/start.md) · [`docs/design/codex-shell/contract.md`](docs/design/codex-shell/contract.md) · [`docs/design/verified-session-open.md`](docs/design/verified-session-open.md)
 - **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
 
