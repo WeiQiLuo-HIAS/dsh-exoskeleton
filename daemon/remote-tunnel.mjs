@@ -9,6 +9,7 @@ import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import {
   atomicWriteJson,
+  buildCleanTunnelEnv,
   computeKeyId,
   createSleepGuard,
   decodePairUri,
@@ -27,6 +28,7 @@ import {
 export { computeKeyId, encryptE2eeEnvelope, decryptE2eeEnvelope, encodePairUri, decodePairUri };
 
 const E2EE_ENC_HEADER = "aes-256-gcm-v1";
+const E2EE_ENVELOPE_MAX_BYTES = 20 * 1024 * 1024; // 20 MiB outer envelope (accommodates 10 MiB raw attachments -> base64 -> GCM)
 const REPLAY_WINDOW_MS = 300_000;
 const NONCE_TTL_MS = 600_000;
 const MAX_NONCE_CACHE = 4096;
@@ -61,6 +63,7 @@ const E2EE_ALLOWED_EXACT = new Set([
   "/api/exoskeleton/mobile/usb-ignite",
   "/api/exoskeleton/mobile/files/recent",
   "/api/exoskeleton/mobile/files/download",
+  "/api/exoskeleton/project-room/upload",
   "/api/exoskeleton/workspaces/overview",
   "/api/exoskeleton/project/resume",
   "/api/exoskeleton/questions/snooze",
@@ -85,7 +88,10 @@ const E2EE_ALLOWED_EXACT = new Set([
   "/api/workbench-v2/state",
   "/api/workbench-v2/capabilities",
 ]);
-const E2EE_ALLOWED_PREFIXES = ["/api/workbench-v2/mobile/"];
+const E2EE_ALLOWED_PREFIXES = [
+  "/api/workbench-v2/mobile/",
+  "/api/exoskeleton/project-room/upload/",
+];
 
 export function isAllowedE2eeInnerPath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.startsWith("/") || rawPath.startsWith("//")) return null;
@@ -112,6 +118,7 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
   const netIfFn = typeof opts.networkInterfacesFn === "function" ? opts.networkInterfacesFn : networkInterfaces;
   const findCfFn = typeof opts.findCloudflaredFn === "function" ? opts.findCloudflaredFn : findCloudflaredBinary;
   const spawnFn = typeof opts.spawnFn === "function" ? opts.spawnFn : spawn;
+  const onE2eeVerified = typeof opts.onE2eeVerified === "function" ? opts.onE2eeVerified : null;
   const hostName = (typeof opts.hostName === "string" && opts.hostName.trim() ? opts.hostName.trim() : hostname()).slice(0, 64) || "Exoskeleton-PC";
   const statePath = typeof opts.exoHome === "string" && opts.exoHome.trim() ? join(opts.exoHome.trim(), "remote-tunnel.json") : "";
   const { sendJson, readJsonBody } = opts;
@@ -122,15 +129,33 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
   const cf = { proc: null, running: false, publicUrl: "", error: "" };
   const udp = { socket: null, port: 0 };
   let frpPublicUrl = "";
+  let unifiedRelayPublicUrl = "";
 
   function setFrpPublicUrl(rawUrl) {
     const clean = typeof rawUrl === "string" ? rawUrl.trim().replace(/\/+$/, "") : "";
     if (!clean) { frpPublicUrl = ""; return frpPublicUrl; }
     try {
       const u = new URL(clean);
-      if (u.protocol === "http:" || u.protocol === "https:") { frpPublicUrl = u.origin; return frpPublicUrl; }
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        const basePath = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "";
+        frpPublicUrl = `${u.origin}${basePath}`;
+        return frpPublicUrl;
+      }
     } catch {}
     return frpPublicUrl;
+  }
+
+  function setUnifiedRelayPublicUrl(rawUrl) {
+    const clean = typeof rawUrl === "string" ? rawUrl.trim().replace(/\/+$/, "") : "";
+    if (!clean) { unifiedRelayPublicUrl = ""; return unifiedRelayPublicUrl; }
+    try {
+      const u = new URL(clean);
+      if (u.protocol === "http:" || u.protocol === "https:") {
+        unifiedRelayPublicUrl = u.toString().replace(/\/+$/, "");
+        return unifiedRelayPublicUrl;
+      }
+    } catch {}
+    return unifiedRelayPublicUrl;
   }
 
   const persistState = () => {
@@ -148,16 +173,20 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
     const daemonPort = Number(getPort() || 0);
     const explicitCompanion = Number(getCompanionPort() || 0);
     const snapCompanion = mc.lanListening && typeof mc.lanPort === "number" && mc.lanPort > 0 ? mc.lanPort : 0;
-    const effectivePort = explicitCompanion > 0 ? explicitCompanion : (snapCompanion > 0 ? snapCompanion : daemonPort);
-    return { mc, lanPort: effectivePort, daemonPort: daemonPort || effectivePort, hasCompanionPort: explicitCompanion > 0 || snapCompanion > 0 };
+    const companionPort = explicitCompanion > 0 ? explicitCompanion : snapCompanion;
+    const hasCompanionPort = companionPort > 0;
+    return { mc, lanPort: hasCompanionPort ? companionPort : 0, daemonPort, hasCompanionPort };
   }
 
   function scanUrls() {
-    const { mc, lanPort, hasCompanionPort } = resolvePorts();
+    const { mc, lanPort, daemonPort, hasCompanionPort } = resolvePorts();
     const mcCandidates = hasCompanionPort ? mc.candidateUrls : [];
-    const scanned = scanInterfaceEndpoints(netIfFn, lanPort, mcCandidates);
-    const remoteUrls = [...new Set([frpPublicUrl, cf.publicUrl, keyState.customRemoteUrl, ...scanned.tailscaleUrls, ...scanned.ipv6Urls].filter(Boolean))];
-    const usbUrl = lanPort > 0 ? `http://127.0.0.1:${lanPort}` : "";
+    const scanned = hasCompanionPort
+      ? scanInterfaceEndpoints(netIfFn, lanPort, mcCandidates)
+      : { lanUrls: [], tailscaleUrls: [], ipv6Urls: [] };
+    const remoteUrls = [...new Set([unifiedRelayPublicUrl, frpPublicUrl, cf.publicUrl, keyState.customRemoteUrl, ...scanned.tailscaleUrls, ...scanned.ipv6Urls].filter(Boolean))];
+    const usbPort = daemonPort > 0 ? daemonPort : lanPort;
+    const usbUrl = usbPort > 0 ? `http://127.0.0.1:${usbPort}` : "";
     return { ...scanned, usbUrl, remoteUrls };
   }
 
@@ -172,13 +201,15 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
         let p;
         try { p = JSON.parse(msg.toString("utf8")); } catch { return; }
         if (!p || p.type !== "exo_discover" || p.v !== 1) return;
-        const { lanPort } = resolvePorts();
+        const { lanPort, hasCompanionPort } = resolvePorts();
         const u = scanUrls();
-        const matchedIp = matchInterfaceIpForPeer(rinfo.address, netIfFn);
-        const lanUrls = [...new Set([...(matchedIp && lanPort > 0 ? [`http://${matchedIp}:${lanPort}`] : []), ...u.lanUrls])];
+        const matchedIp = hasCompanionPort ? matchInterfaceIpForPeer(rinfo.address, netIfFn) : "";
+        const lanUrls = hasCompanionPort
+          ? [...new Set([...(matchedIp && lanPort > 0 ? [`http://${matchedIp}:${lanPort}`] : []), ...u.lanUrls])]
+          : [];
         const ack = Buffer.from(JSON.stringify({
           type: "exo_discover_ack", v: 1, nonce: typeof p.nonce === "string" ? p.nonce : "",
-          hostId: keyState.hostId, hostName, port: lanPort, lanUrls, usbUrl: u.usbUrl,
+          hostId: keyState.hostId, hostName, port: hasCompanionPort ? lanPort : 0, lanUrls, usbUrl: u.usbUrl,
           e2eeEnabled: true, keyId: keyState.keyId, pairRequired: true,
         }), "utf8");
         try { sock.send(ack, rinfo.port, rinfo.address); } catch {}
@@ -225,6 +256,7 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
       ok: true, hostId: keyState.hostId, hostName, ...u, discoveryPort: udp.port,
       cloudflare: { installed: Boolean(findCfFn()), running: cf.running, publicUrl: cf.publicUrl, error: cf.error },
       frpPublicUrl,
+      ...(unifiedRelayPublicUrl ? { unifiedRelayPublicUrl } : {}),
       customRemoteUrl: keyState.customRemoteUrl, sleepGuard: sleepGuard.status(),
       e2ee: { enabled: true, keyId: keyState.keyId },
     };
@@ -232,10 +264,10 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
 
   async function buildPairBundle(authHeader = "") {
     const u = scanUrls();
-    const { lanPort, hasCompanionPort } = resolvePorts();
+    const { hasCompanionPort } = resolvePorts();
     const pass = (await dispatchInternal("GET", "/api/workbench-v2/mobile/precomputed-pass", undefined, authHeader)).data || {};
     const fallbackPassLan = hasCompanionPort && typeof pass.lanUrl === "string" && pass.lanUrl.trim() ? [pass.lanUrl.trim()] : [];
-    const lanUrls = u.lanUrls.length > 0 ? u.lanUrls : (fallbackPassLan.length > 0 ? fallbackPassLan : (lanPort > 0 ? [`http://127.0.0.1:${lanPort}`] : []));
+    const lanUrls = hasCompanionPort ? (u.lanUrls.length > 0 ? u.lanUrls : fallbackPassLan) : [];
     const payload = {
       v: 1, hostId: keyState.hostId, hostName, lanUrls, usbUrl: u.usbUrl, remoteUrls: u.remoteUrls,
       token: getRemoteToken(), e2eeKey: keyState.e2eeKey, keyId: keyState.keyId, pairCode: String(pass.precomputedPairCode || ""),
@@ -259,7 +291,11 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
     return new Promise((done) => {
       let settled = false, errBuf = "";
       const finish = (res) => { if (settled) return; settled = true; clearTimeout(timer); done(res); };
-      const proc = spawnFn(bin, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const proc = spawnFn(bin, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: buildCleanTunnelEnv(process.env),
+      });
       cf.proc = proc; cf.running = true; cf.error = "";
       const onChunk = (c) => {
         const txt = String(c); errBuf = (errBuf + txt).slice(-1200);
@@ -268,8 +304,14 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
       };
       proc.stderr?.on("data", onChunk);
       proc.stdout?.on("data", onChunk);
-      proc.once("error", (e) => { stopCloudflare(); cf.error = e.message; finish({ status: 200, body: { ok: false, installed: true, running: false, error: e.message } }); });
-      proc.once("exit", () => { const prevUrl = cf.publicUrl; cf.proc = null; cf.running = false; if (!prevUrl) { cf.error = "cloudflared 已退出"; finish({ status: 200, body: { ok: false, installed: true, running: false, error: errBuf.trim() || "cloudflared 启动后提前退出" } }); } });
+      proc.once("error", (e) => { if (cf.proc === proc) { stopCloudflare(); cf.error = e.message; } finish({ status: 200, body: { ok: false, installed: true, running: false, error: e.message } }); });
+      proc.once("exit", () => {
+        if (cf.proc !== proc) return;
+        const prevUrl = cf.publicUrl;
+        cf.proc = null; cf.running = false; cf.publicUrl = "";
+        cf.error = "cloudflared 已退出";
+        if (!prevUrl) { finish({ status: 200, body: { ok: false, installed: true, running: false, error: errBuf.trim() || "cloudflared 启动后提前退出" } }); }
+      });
       const timer = setTimeout(() => { stopCloudflare(); cf.error = "等待加密隧道分配公网地址超时"; finish({ status: 200, body: { ok: false, installed: true, running: false, error: cf.error } }); }, 15_000);
       timer.unref?.();
     });
@@ -290,7 +332,7 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
         if (!/^Bearer\s+/i.test(auth) || !verifyBearerToken(auth.replace(/^Bearer\s+/i, "").trim())) { sendJson(res, 401, { ok: false, error: "访问密钥无效" }); return; }
         if (headerValue(req, "x-exo-enc").toLowerCase() !== E2EE_ENC_HEADER) { sendJson(res, 400, { ok: false, error: "缺少或不支持 X-Exo-Enc 请求头" }); return; }
         if (headerValue(req, "x-exo-key-id") !== keyState.keyId) { sendJson(res, 401, { ok: false, error: "加密密钥标识不匹配，请重新扫码配对" }); return; }
-        let env; try { env = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+        let env; try { env = await readJsonBody(req, E2EE_ENVELOPE_MAX_BYTES); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
         const now = nowFn();
         for (const [k, t] of usedNonces) if (now - t > NONCE_TTL_MS) usedNonces.delete(k);
         const nonce = typeof env.nonce === "string" ? env.nonce.trim() : "";
@@ -300,6 +342,13 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
         usedNonces.set(nonce, now);
         if (usedNonces.size > MAX_NONCE_CACHE) usedNonces.delete(usedNonces.keys().next().value);
         sleepGuard.touch();
+        try {
+          onE2eeVerified?.({
+            via: headerValue(req, "x-exo-via") || "e2ee",
+            keyId: keyState.keyId,
+            verifiedAt: new Date(now).toISOString(),
+          });
+        } catch {}
         const m = String(inner.method || "GET").toUpperCase();
         const safePath = (m === "GET" || m === "POST") ? isAllowedE2eeInnerPath(inner.path) : null;
         const result = safePath ? await dispatchInternal(m, safePath, m === "POST" ? inner.body : undefined, auth, true) : { status: 403, data: { ok: false, error: "该接口未开放远程加密派发" } };
@@ -367,6 +416,7 @@ export function mountRemoteTunnelRoutes(webServer, opts = {}) {
     getDiscoveryPort: () => udp.port,
     getRemoteStatus,
     setFrpPublicUrl,
+    setUnifiedRelayPublicUrl,
     getPairMeta: () => ({ hostId: keyState.hostId, hostName, keyId: keyState.keyId, e2eeKey: keyState.e2eeKey, ...scanUrls() }),
     touchActivity: () => sleepGuard.touch(),
     enforceRemoteE2eeGuard(req, res) {

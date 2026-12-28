@@ -26,6 +26,7 @@ import { mountBrowserWebAiRoutes } from "./browser-web-ai.mjs";
 import { mountBuiltinKitsRoutes } from "./builtin-kits-routes.mjs";
 import { mountCapabilityRegistryRoutes } from "./capability-registry.mjs";
 import { createCodexMobile } from "./codex-mobile.mjs";
+import { createCodexReconnectWatcher, mountCodexBackgroundReceiveRoutes } from "./codex-reconnect-watcher.mjs";
 import { mountCortexRoutes } from "./cortex-routes.mjs";
 import { createE2eeStreamServer } from "./e2ee-stream.mjs";
 import { createE2eeStreamHandlers } from "./e2ee-stream-handlers.mjs";
@@ -142,6 +143,9 @@ export async function startExoskeletonDaemon(options = {}) {
     gateReleased = true;
     await instanceGate.release().catch(() => {});
   };
+  const daemonDisposers = [];
+  let pool = null;
+  let cortex = null;
 
   try {
     const configPath = join(workbenchHome, "config.json");
@@ -180,7 +184,6 @@ export async function startExoskeletonDaemon(options = {}) {
     const webServer = createHttpWebServerAdapter();
     const { dispatchInternalPostJson, dispatchInternalGetJson } = createInternalJsonDispatcher(webServer);
     const daemonEventListeners = new Set();
-    const daemonDisposers = [];
 
     let lastSessionId = null;
     let actualPort = requestedPort;
@@ -188,7 +191,6 @@ export async function startExoskeletonDaemon(options = {}) {
     let origin = "";
     let apiBase = "";
     let uiUrl = "";
-    let pool = null;
     let surface = null;
     let remoteTunnel = null;
     let e2eeStream = null;
@@ -420,7 +422,7 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => surface.dispose());
 
-    const cortex = createExocortex({
+    cortex = createExocortex({
       homeDir: exoHome,
       legacyMemoryDir: isIsolated ? undefined : join(homedir(), ".dsh", "memory"),
     });
@@ -528,6 +530,11 @@ export async function startExoskeletonDaemon(options = {}) {
     const resourceGovernor = createResourceGovernor({
       isPidAlive,
       getActiveSessionsCount: () => (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false).length,
+      getLiveTopology: () => ({
+        hosts: (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false).map((s) => ({
+          hostId: s.hostId, hostName: s.hostName || s.hostId, connected: true, activeSessions: 1,
+        })),
+      }),
       ...(typeof options.systemMetricsFn === "function" ? { systemMetricsFn: options.systemMetricsFn } : {}),
     });
     daemonDisposers.push(
@@ -595,45 +602,60 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => safety.dispose());
 
-    // 5. Hot-pluggable organs & unified organ dispatcher
-    const organsRegistry = createHotOrgansRegistry({
+    // Mount policyRules, extensionSlots, browserWebAi & handoffInbox BEFORE booting kernels,
+    // rooms, session relay, watchers or tunnels so no startup callback ever sees null references.
+    policyRules = mountPolicyRoutes(webServer, {
       exoHome,
-      version,
+      checkAccess: checkLocalDaemonAccess,
+      emitEvent: emitDaemonEvent,
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => policyRules.dispose());
+
+    extensionSlots = mountExtensionSlotRoutes(webServer, {
+      exoHome,
+      checkAccess: checkLocalDaemonAccess,
       getOrigin: () => origin,
-      getPool: () => pool,
-      getInitialWorkspaceDir: () => initialWorkspaceDir,
-      resolveWorkspaceEntry,
-      cortex,
-      safety,
-      getPolicyRules: () => policyRules,
-      getReviewAndGuard: () => reviewAndGuard,
-      getProjectRoom: () => group,
-      getMobileRelay: () => mobileRelay,
-      getSessionRelay: () => sessionRelay,
-      projectAccess,
-      dispatchInternalGetJson,
-      dispatchInternalPostJson,
-      emitDaemonEvent,
+      getAllowedWorkspaces: () => pool?.listWorkspaces?.() || [initialWorkspaceDir],
+      emitEvent: emitDaemonEvent,
+      readJsonBody,
+      sendJson,
     });
-    const { warRoomOrgan, adaptiveSwarmOrgan, isArtifactWorkspaceOpen } = organsRegistry;
-    workflowLoopOrgan = organsRegistry.workflowLoopOrgan;
-    hotOrgans = organsRegistry.hotOrgans;
-    daemonDisposers.push(() => organsRegistry.dispose());
+    daemonDisposers.push(() => extensionSlots.dispose());
 
-    const { invokeOrganCall } = createOrganDispatcher({
-      organsRegistry,
-      resolveWorkspaceEntry,
-      invokeKernelToolWithShortcuts,
-      getSafety: () => safety,
-      getPolicyRules: () => policyRules,
-      getSessionRelay: () => sessionRelay,
-      getExtensionSlots: () => extensionSlots,
-      snapshotShells,
-      dispatchInternalPostJson,
-      emitDaemonEvent,
+    const browserWebAi = mountBrowserWebAiRoutes(webServer, {
+      exoHome,
+      checkAccess: checkLocalDaemonAccess,
+      emitEvent: emitDaemonEvent,
+      ...(options.browserWebAiOpts && typeof options.browserWebAiOpts === "object" ? options.browserWebAiOpts : {}),
+      readJsonBody,
+      sendJson,
     });
+    daemonDisposers.push(() => browserWebAi.dispose());
 
-    // Auto-sense kernel events (mobile / preview / fleet / approval) into surface pulse (never loops on surface.updated).
+    const handoffInbox = mountHandoffInboxRoutes(webServer, {
+      exoHome,
+      checkAccess: checkLocalDaemonAccess,
+      resolveWorkspace: resolveWorkspaceEntry,
+      emitEvent: (ev, payload) => {
+        emitDaemonEvent(ev, payload);
+        if (ev === "handoff.queued" || ev === "handoff.delivered") {
+          surface.recordAutoPulse({
+            actionSummary: `收到交接便笺：${payload?.title || "新消息"}（来自 ${payload?.fromHost || "协作助手"}，未改动当前文稿）`,
+            reason: "跨会话交接便笺",
+          });
+        }
+      },
+      // Post through the same target-aware relay as an ordinary letter.
+      // A project-only note stays in the project inbox.
+      tryLiveDeliver: (note) => sessionRelay?.sendHandoffToSession?.(note),
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => handoffInbox.dispose());
+
+    // 5. Auto-sense kernel events & boot primary workspace kernel before mounting dependent services.
     const offSurfaceSense = pool.subscribeAllEvents((eventName, payload) => {
       if (!eventName || eventName === "surface.updated") return;
       if (eventName === "mobile.updated" || eventName === "mobile.pair_request") {
@@ -698,14 +720,16 @@ export async function startExoskeletonDaemon(options = {}) {
       throw new Error(bootResult?.error || "Failed to boot Exoskeleton workbench kernel");
     }
 
-    // 7. Mount remote tunnel, FRP, mobile relay, project rooms & mobile host routes
+    // 7. Mount remote tunnel, mobile relay, codexMobile & sessionRelay BEFORE rooms/watchers/swarm
     remoteTunnel = mountRemoteTunnelRoutes(webServer, {
       exoHome,
       checkLocalAccess: checkLocalDaemonAccess,
       verifyBearerToken: (tok) => remoteTokenReader.verifyToken(tok),
       getRemoteToken: () => remoteTokenReader.getToken(),
       getPort: () => actualPort,
+      ...(typeof options.getCompanionPort === "function" ? { getCompanionPort: options.getCompanionPort } : {}),
       getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
+      onE2eeVerified: (info) => frpTunnel?.recordPairedHostVerified?.(info),
       discoveryPort: options.discoveryPort !== undefined ? options.discoveryPort : (isIsolated ? null : 8956),
       sleepGuardDriver: options.sleepGuardDriver ?? (isIsolated ? { start() {}, stop() {} } : undefined),
       ...(typeof options.findCloudflaredFn === "function" ? { findCloudflaredFn: options.findCloudflaredFn } : {}),
@@ -716,19 +740,6 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => remoteTunnel.dispose());
 
-    frpTunnel = mountFrpTunnelRoutes(webServer, {
-      exoHome,
-      checkLocalAccess: checkLocalDaemonAccess,
-      onPublicUrlChanged: (url) => remoteTunnel.setFrpPublicUrl(url),
-      handleStreamUpgrade: (req, socket, head) => (e2eeStream ? e2eeStream.handleUpgrade(req, socket, head) : false),
-      emitEvent: emitDaemonEvent,
-      autoStartTunnel: !isIsolated && !liveHostDiscoveryBlocked,
-      ...(options.frpOptions && typeof options.frpOptions === "object" ? options.frpOptions : {}),
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => frpTunnel.dispose());
-
     const firstUpgrade = createFirstUpgrade({ exoHome });
     mobileRelay = mountMobileRelayRoutes(webServer, {
       exoHome,
@@ -737,7 +748,7 @@ export async function startExoskeletonDaemon(options = {}) {
       checkMobileAccess: checkCortexAccess,
       getE2eeStream: () => e2eeStream,
       emitEvent: emitDaemonEvent,
-      touchActivity: () => remoteTunnel.touchActivity(),
+      touchActivity: () => remoteTunnel?.touchActivity?.(),
       readJsonBody,
       sendJson,
     });
@@ -746,9 +757,36 @@ export async function startExoskeletonDaemon(options = {}) {
     const codexMobile = (isIsolated || liveHostDiscoveryBlocked) ? null : createCodexMobile({
       exoHome,
       allowed: (workspaceDir) =>
-        safety.checkExecutionAllowed({ readOnly: false })?.allowed === true
-        && policyRules.checkAction({ project: basename(workspaceDir), provider: "codex" })?.allowed === true,
+        Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
+        && Boolean(policyRules?.checkAction?.({ project: basename(workspaceDir), provider: "codex" })?.allowed === true),
     });
+
+    sessionRelay = mountSessionRelayRoutes(webServer, {
+      codexReturnEnabled: !isIsolated && !liveHostDiscoveryBlocked,
+      ...(allowDirectNativeHistory ? { dshRoot: join(homedir(), ".dsh") } : {}),
+      codexMobile,
+      browserWebAi,
+      projectAccess,
+      exoHome,
+      allowWake: () => (safety ? safety.checkExecutionAllowed({ readOnly: false }) : { allowed: false, reason: "not_ready", message: "安全模块尚未就绪" }),
+      checkAccess: checkLocalDaemonAccess,
+      getConnectedShells: () => snapshotShells().connectedShells,
+      getAntigravityApi: () => mobileHost?.antigravityApi || null,
+      handoffInbox,
+      evaluatePolicy: (o) => (policyRules ? policyRules.checkAction(o) : { ok: true, allowed: false, reason: "policy_not_ready", message: "策略模块尚未就绪" }),
+      emitEvent: (ev, payload) => {
+        emitDaemonEvent(ev, payload);
+        if (ev === "session.message_sent" || ev === "session.message_injected") {
+          surface.recordAutoPulse({
+            actionSummary: `跨软件消息${ev === "session.message_injected" ? "已注入" : "已提交至"} ${payload?.targetHostId || "目标宿主"}${payload?.targetSessionId ? ` (${payload.targetSessionId.slice(0, 12)})` : ""}`,
+            reason: "跨会话通信",
+          });
+        }
+      },
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => sessionRelay.dispose());
 
     group = createProjectRoom({
       exoHome,
@@ -766,9 +804,10 @@ export async function startExoskeletonDaemon(options = {}) {
       getRelay: () => sessionRelay,
       getCodex: () => codexMobile,
       allowed: (dir, provider = "project-room") =>
-        safety.checkExecutionAllowed({ readOnly: false })?.allowed === true
-        && policyRules.checkAction({ project: basename(dir), provider })?.allowed === true,
+        Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
+        && Boolean(policyRules?.checkAction?.({ project: basename(dir), provider })?.allowed === true),
       scriptPath: join(PKG_ROOT, "scripts", "exo-room.mjs"),
+      getComputeBrief: () => resourceGovernor.formatRoomBrief(),
       emitEvent: (ev, payload) => {
         emitDaemonEvent(ev, payload);
         if (ev === "room.needs_human" && surface) {
@@ -794,8 +833,8 @@ export async function startExoskeletonDaemon(options = {}) {
       projectReceiver,
       getDirect: () => aiDiscovery.getDirectBrainState(),
       allowed: (dir, provider) =>
-        safety.checkExecutionAllowed({ readOnly: false })?.allowed === true
-        && policyRules.checkAction({ project: basename(dir), provider })?.allowed === true,
+        Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
+        && Boolean(policyRules?.checkAction?.({ project: basename(dir), provider })?.allowed === true),
     });
     daemonDisposers.push(
       mountPeekMaterialRoute(webServer, {
@@ -825,14 +864,14 @@ export async function startExoskeletonDaemon(options = {}) {
         dirs: pool.listWorkspaces(),
       });
 
-    const projectRoomRoutes = mountProjectRoomRoutes(webServer, { group });
+    const projectRoomRoutes = mountProjectRoomRoutes(webServer, { group, exoHome });
     daemonDisposers.push(() => projectRoomRoutes.dispose());
 
     const teamSwarm = createTeamSwarmManager({
       exoHome,
       getRelay: () => sessionRelay,
       getOrigin: () => origin,
-      allowExecution: () => safety.checkExecutionAllowed({ readOnly: false }),
+      allowExecution: () => (safety ? safety.checkExecutionAllowed({ readOnly: false }) : { allowed: false, reason: "not_ready" }),
       emitEvent: emitDaemonEvent,
     });
     const teamSwarmRoutes = mountTeamSwarmRoutes(webServer, {
@@ -843,8 +882,14 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => teamSwarm.dispose());
 
     // Open-source pluggable public transport registry & 4-verb external IM bridge hub
-    const relayTransports = createRelayTransportRegistry({ exoHome });
-    daemonDisposers.push(() => { void relayTransports.stopAll().catch(() => {}); });
+    const relayTransports = createRelayTransportRegistry({
+      exoHome,
+      ...(options.relayTransportOptions && typeof options.relayTransportOptions === "object" ? options.relayTransportOptions : {}),
+    });
+    daemonDisposers.push(() => {
+      remoteTunnel?.setUnifiedRelayPublicUrl?.("");
+      void relayTransports.stopAll().catch(() => {});
+    });
     daemonDisposers.push(
       webServer.register({
         kind: "exact",
@@ -875,11 +920,25 @@ export async function startExoskeletonDaemon(options = {}) {
         emitDaemonEvent("im_bridge.inbound", msg);
         if (msg?.roomId && teamSwarm && typeof teamSwarm.postMessage === "function") {
           try {
+            const originTag = typeof msg.origin === "string" && msg.origin.trim()
+              ? msg.origin.trim()
+              : `im:${msg.adapterId || "bridge"}`;
+            const rawExternalId = typeof msg.senderId === "string" && msg.senderId.trim() ? msg.senderId.trim() : "external";
+            const externalSenderId = rawExternalId.startsWith("im:") ? rawExternalId : `${originTag}:${rawExternalId}`;
+            const externalSenderName = (typeof msg.senderName === "string" && msg.senderName.trim())
+              || (typeof msg.adapterId === "string" && msg.adapterId.trim())
+              || "外部成员";
             await teamSwarm.postMessage({
               roomId: msg.roomId,
+              ...(msg.eventId ? { eventId: msg.eventId } : {}),
               text: msg.text,
-              senderName: msg.senderName || msg.adapterId,
-              source: msg.origin || `im:${msg.adapterId}`,
+              senderId: externalSenderId,
+              senderName: externalSenderName,
+              asName: externalSenderName,
+              source: originTag,
+              origin: originTag,
+              external: true,
+              isExternal: true,
               mentions: Array.isArray(msg.mentions) ? msg.mentions : [],
             });
           } catch { /* room may not be a swarm room or offline */ }
@@ -897,10 +956,10 @@ export async function startExoskeletonDaemon(options = {}) {
     // Harness v2 (F1): Dual-speed timeline v2, sessions overview, on-demand 3-line catchup & mobile session delegate
     const roomSummary = createRoomSummaryHandlers({
       checkAccess: checkCortexAccess,
-      getSessions: async (q) => sessionRelay.listAllSessions({
+      getSessions: async (q) => (sessionRelay ? sessionRelay.listAllSessions({
         ...(q?.hostId ? { hostId: q.hostId } : {}),
         ...(q?.workspaceDir ? { workspaceDir: q.workspaceDir } : {}),
-      }),
+      }) : { ok: true, hosts: [], sessions: [] }),
       getRooms: async () => group.run({ action: "projects", summary: "overview" }),
       pairedPhone: () => {
         const st = remoteTunnel?.getRemoteStatus?.();
@@ -973,91 +1032,49 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => mobileHost.dispose());
 
-    // 8. Organ call route, builtin kits, handoff inbox, policies, web-AI, session relay & review guard
-    const organRoute = mountOrganCallRoute(webServer, { invokeOrganCall });
-    daemonDisposers.push(() => organRoute.dispose());
-
-    const builtinKits = mountBuiltinKitsRoutes(webServer, {
-      pkgRoot: PKG_ROOT,
-      checkAccess: checkLocalDaemonAccess,
-      invokeOrganCall,
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => builtinKits.dispose());
-
-    const handoffInbox = mountHandoffInboxRoutes(webServer, {
+    // 8. Hot-pluggable organs, unified organ dispatcher, review guard, builtin kits & organ call route
+    const organsRegistry = createHotOrgansRegistry({
       exoHome,
-      checkAccess: checkLocalDaemonAccess,
-      resolveWorkspace: resolveWorkspaceEntry,
-      emitEvent: (ev, payload) => {
-        emitDaemonEvent(ev, payload);
-        if (ev === "handoff.queued" || ev === "handoff.delivered") {
-          surface.recordAutoPulse({
-            actionSummary: `收到交接便笺：${payload?.title || "新消息"}（来自 ${payload?.fromHost || "协作助手"}，未改动当前文稿）`,
-            reason: "跨会话交接便笺",
-          });
-        }
-      },
-      // Post through the same target-aware relay as an ordinary letter.
-      // A project-only note stays in the project inbox.
-      tryLiveDeliver: note => sessionRelay?.sendHandoffToSession(note),
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => handoffInbox.dispose());
-
-    policyRules = mountPolicyRoutes(webServer, {
-      exoHome,
-      checkAccess: checkLocalDaemonAccess,
-      emitEvent: emitDaemonEvent,
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => policyRules.dispose());
-
-    const browserWebAi = mountBrowserWebAiRoutes(webServer, {
-      exoHome,
-      checkAccess: checkLocalDaemonAccess,
-      emitEvent: emitDaemonEvent,
-      ...(options.browserWebAiOpts && typeof options.browserWebAiOpts === "object" ? options.browserWebAiOpts : {}),
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => browserWebAi.dispose());
-
-    sessionRelay = mountSessionRelayRoutes(webServer, {
-      codexReturnEnabled: !isIsolated && !liveHostDiscoveryBlocked,
-      ...(allowDirectNativeHistory ? { dshRoot: join(homedir(), ".dsh") } : {}),
-      codexMobile,
-      browserWebAi,
+      version,
+      getOrigin: () => origin,
+      getPool: () => pool,
+      getInitialWorkspaceDir: () => initialWorkspaceDir,
+      resolveWorkspaceEntry,
+      cortex,
+      safety,
+      getPolicyRules: () => policyRules,
+      getReviewAndGuard: () => reviewAndGuard,
+      getProjectRoom: () => group,
+      getMobileRelay: () => mobileRelay,
+      getSessionRelay: () => sessionRelay,
       projectAccess,
-      exoHome,
-      allowWake: () => safety.checkExecutionAllowed({ readOnly: false }),
-      checkAccess: checkLocalDaemonAccess,
-      getConnectedShells: () => snapshotShells().connectedShells,
-      getAntigravityApi: () => mobileHost?.antigravityApi || null,
-      handoffInbox,
-      evaluatePolicy: (o) => policyRules.checkAction(o),
-      emitEvent: (ev, payload) => {
-        emitDaemonEvent(ev, payload);
-        if (ev === "session.message_sent" || ev === "session.message_injected") {
-          surface.recordAutoPulse({
-            actionSummary: `跨软件消息${ev === "session.message_injected" ? "已注入" : "已提交至"} ${payload?.targetHostId || "目标宿主"}${payload?.targetSessionId ? ` (${payload.targetSessionId.slice(0, 12)})` : ""}`,
-            reason: "跨会话通信",
-          });
-        }
-      },
-      readJsonBody,
-      sendJson,
+      dispatchInternalGetJson,
+      dispatchInternalPostJson,
+      emitDaemonEvent,
     });
-    daemonDisposers.push(() => sessionRelay.dispose());
+    const { warRoomOrgan, adaptiveSwarmOrgan, isArtifactWorkspaceOpen } = organsRegistry;
+    workflowLoopOrgan = organsRegistry.workflowLoopOrgan;
+    hotOrgans = organsRegistry.hotOrgans;
+    daemonDisposers.push(() => organsRegistry.dispose());
+
+    const { invokeOrganCall } = createOrganDispatcher({
+      organsRegistry,
+      resolveWorkspaceEntry,
+      invokeKernelToolWithShortcuts,
+      getSafety: () => safety,
+      getPolicyRules: () => policyRules,
+      getSessionRelay: () => sessionRelay,
+      getExtensionSlots: () => extensionSlots,
+      snapshotShells,
+      dispatchInternalPostJson,
+      emitDaemonEvent,
+    });
 
     reviewAndGuard = mountReviewAndGuardRoutes(webServer, {
       allowArtifactWrite: (dir) =>
         isArtifactWorkspaceOpen(dir)
-        && safety.checkExecutionAllowed({ readOnly: false })?.allowed === true
-        && policyRules.checkAction({ project: basename(dir), provider: "artifact" })?.allowed === true,
+        && Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
+        && Boolean(policyRules?.checkAction?.({ project: basename(dir), provider: "artifact" })?.allowed === true),
       exoHome,
       checkAccess: checkLocalDaemonAccess,
       dispatchToHost: (payload) => sessionRelay.sendToSession(payload),
@@ -1065,7 +1082,7 @@ export async function startExoskeletonDaemon(options = {}) {
       listAllSessions: (q) => sessionRelay.listAllSessions(q || {}),
       getConnectedShells: () => snapshotShells().connectedShells,
       getHotOrganIds: () => [...hotOrgans.keys()],
-      listExtensions: () => (extensionSlots ? extensionSlots.listExtensions() : { extensions: [] }),
+      listExtensions: (q) => (extensionSlots ? extensionSlots.listExtensions(q || {}) : { extensions: [] }),
       getWorkspacePreviews: (wsDir) => {
         try {
           const entry = resolveWorkspaceEntrySync({ workspaceDir: wsDir });
@@ -1114,7 +1131,19 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => reviewAndGuard.dispose());
 
-    // 9. Project resume, extensions, spaces, capability registry, handoff pack, USB & mobile file share
+    const organRoute = mountOrganCallRoute(webServer, { invokeOrganCall });
+    daemonDisposers.push(() => organRoute.dispose());
+
+    const builtinKits = mountBuiltinKitsRoutes(webServer, {
+      pkgRoot: PKG_ROOT,
+      checkAccess: checkLocalDaemonAccess,
+      invokeOrganCall,
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => builtinKits.dispose());
+
+    // 9. Project resume, spaces, capability registry, handoff pack, USB & mobile file share
     const projectResume = mountProjectResumeRoutes(webServer, {
       exoHome,
       checkAccess: checkLocalDaemonAccess,
@@ -1130,17 +1159,6 @@ export async function startExoskeletonDaemon(options = {}) {
       sendJson,
     });
     daemonDisposers.push(() => projectResume.dispose());
-
-    extensionSlots = mountExtensionSlotRoutes(webServer, {
-      exoHome,
-      checkAccess: checkLocalDaemonAccess,
-      getOrigin: () => origin,
-      getAllowedWorkspaces: () => pool?.listWorkspaces?.() || [initialWorkspaceDir],
-      emitEvent: emitDaemonEvent,
-      readJsonBody,
-      sendJson,
-    });
-    daemonDisposers.push(() => extensionSlots.dispose());
 
     const spaceRecipes = mountSpaceRecipeRoutes(webServer, {
       exoHome,
@@ -1247,6 +1265,7 @@ export async function startExoskeletonDaemon(options = {}) {
       verifyBearerToken: (tok) => remoteTokenReader.verifyToken(tok),
       emitEvent: emitDaemonEvent,
       touchActivity: () => remoteTunnel.touchActivity(),
+      onE2eeVerified: (info) => frpTunnel?.recordPairedHostVerified?.(info),
       onSessionAttach: streamHandlers.onSessionAttach,
       onSessionSend: streamHandlers.onSessionSend,
       onDecisionResolve: streamHandlers.onDecisionResolve,
@@ -1288,6 +1307,38 @@ export async function startExoskeletonDaemon(options = {}) {
         },
       }),
     );
+
+    // Start background reconnect watcher & FRP tunnel only AFTER all core dependencies
+    // (policyRules, sessionRelay, safety, reviewAndGuard, e2eeStream) are mounted and ready.
+    const codexReconnectWatcher = codexMobile ? createCodexReconnectWatcher({
+      exoHome,
+      codexMobile,
+      emitEvent: emitDaemonEvent,
+    }) : null;
+    if (codexReconnectWatcher) daemonDisposers.push(() => codexReconnectWatcher.dispose());
+    const codexBgRoutes = mountCodexBackgroundReceiveRoutes(webServer, {
+      exoHome,
+      codexMobile,
+      watcher: codexReconnectWatcher,
+      checkLocalAccess: checkLocalDaemonAccess,
+      readJsonBody,
+      sendJson,
+      emitEvent: emitDaemonEvent,
+    });
+    daemonDisposers.push(() => codexBgRoutes.dispose());
+
+    frpTunnel = mountFrpTunnelRoutes(webServer, {
+      exoHome,
+      checkLocalAccess: checkLocalDaemonAccess,
+      onPublicUrlChanged: (url) => remoteTunnel.setFrpPublicUrl(url),
+      handleStreamUpgrade: (req, socket, head) => (e2eeStream ? e2eeStream.handleUpgrade(req, socket, head) : false),
+      emitEvent: emitDaemonEvent,
+      autoStartTunnel: !isIsolated && !liveHostDiscoveryBlocked,
+      ...(options.frpOptions && typeof options.frpOptions === "object" ? options.frpOptions : {}),
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => frpTunnel.dispose());
 
     const harnessAssets = mountHarnessAssetCardRoutes(webServer, {
       exoHome,
@@ -1402,6 +1453,10 @@ export async function startExoskeletonDaemon(options = {}) {
     // 11. HTTP Server & WebSocket Upgrade listener
     const slowTraceMs = Number(process.env.EXO_TRACE_SLOW_MS || 0);
     const server = http.createServer((req, res) => {
+      if (closed) {
+        sendJson(res, 503, { ok: false, error: "Exoskeleton daemon is shutting down" });
+        return;
+      }
       if (slowTraceMs > 0) {
         const t0 = performance.now();
         res.once("finish", () => {
@@ -1415,6 +1470,10 @@ export async function startExoskeletonDaemon(options = {}) {
       void webServer.dispatch(req, res);
     });
     server.on("upgrade", (req, socket, head) => {
+      if (closed) {
+        try { socket.destroy(); } catch { /* ignore */ }
+        return;
+      }
       if (e2eeStream && e2eeStream.handleUpgrade(req, socket, head)) return;
       const hasRemoteHdr = Boolean(
         headerValue(req, "cf-connecting-ip")
@@ -1482,6 +1541,51 @@ export async function startExoskeletonDaemon(options = {}) {
 
     syncRuntimeFiles();
 
+    // On-demand unified-relay auto-start (strictly opt-in: never starts unless explicitly enabled in config)
+    let unifiedRelayCfg = null;
+    if (options.unifiedRelayConfig && typeof options.unifiedRelayConfig === "object") {
+      unifiedRelayCfg = options.unifiedRelayConfig;
+    } else if (!isIsolated && !liveHostDiscoveryBlocked) {
+      const unifiedRelayCfgPath = join(exoHome, "unified-relay.json");
+      if (existsSync(unifiedRelayCfgPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(unifiedRelayCfgPath, "utf8"));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) unifiedRelayCfg = parsed;
+        } catch {}
+      }
+    }
+    if (unifiedRelayCfg && unifiedRelayCfg.enabled === true && typeof unifiedRelayCfg.relayUrl === "string" && unifiedRelayCfg.relayUrl.trim()) {
+      const relayHostId = (typeof unifiedRelayCfg.hostId === "string" && unifiedRelayCfg.hostId.trim())
+        ? unifiedRelayCfg.hostId.trim()
+        : remoteTunnel.getKeyMeta().hostId;
+      const relayHostToken = typeof unifiedRelayCfg.hostToken === "string" ? unifiedRelayCfg.hostToken.trim() : "";
+      if (relayHostToken.length >= 16) {
+        void relayTransports.start("unified-relay", {
+          relayUrl: unifiedRelayCfg.relayUrl.trim(),
+          hostId: relayHostId,
+          hostToken: relayHostToken,
+          localPort: actualPort,
+          backgroundReconnect: true,
+          ...(Number(unifiedRelayCfg.connectTimeoutMs) > 0 ? { connectTimeoutMs: Number(unifiedRelayCfg.connectTimeoutMs) } : {}),
+          ...(Number(unifiedRelayCfg.pingIntervalMs) > 0 ? { pingIntervalMs: Number(unifiedRelayCfg.pingIntervalMs) } : {}),
+          ...(Number(unifiedRelayCfg.pongTimeoutMs) > 0 ? { pongTimeoutMs: Number(unifiedRelayCfg.pongTimeoutMs) } : {}),
+          ...(Array.isArray(unifiedRelayCfg.reconnectDelaysMs) ? { reconnectDelaysMs: unifiedRelayCfg.reconnectDelaysMs } : {}),
+          onStatus: (st) => {
+            if (st?.connected && st.publicBaseUrl) remoteTunnel.setUnifiedRelayPublicUrl(st.publicBaseUrl);
+            else if (st?.state === "stopped" || st?.state === "auth_failed") remoteTunnel.setUnifiedRelayPublicUrl("");
+            emitDaemonEvent("unified_relay.status", {
+              state: st?.state || "",
+              connected: Boolean(st?.connected),
+              publicBaseUrl: st?.publicBaseUrl || "",
+              ...(st?.lastError ? { error: st.lastError } : {}),
+            });
+          },
+        }).then((started) => {
+          if (started?.publicBaseUrl) remoteTunnel.setUnifiedRelayPublicUrl(started.publicBaseUrl);
+        }).catch(() => {});
+      }
+    }
+
     const cleanupRuntimeFile = () => {
       try {
         if (!existsSync(runtimeFilePath)) return;
@@ -1517,20 +1621,29 @@ export async function startExoskeletonDaemon(options = {}) {
         closed = true;
         detachSignals();
         cleanupRuntimeFile();
-        for (const dispose of daemonDisposers) {
-          try { await Promise.resolve(dispose()); } catch { /* ignore */ }
+        // 1. Stop accepting new HTTP/WS connections and close active sockets first,
+        //    so in-flight requests never collide with already-disposed dependencies.
+        await new Promise((resolveClose) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolveClose();
+          };
+          try {
+            server.close(() => finish());
+            if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+            if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+          } catch {
+            finish();
+          }
+        });
+        // 2. Dispose mounted routes/watchers/tunnels/organs in strict reverse (LIFO) order.
+        for (let i = daemonDisposers.length - 1; i >= 0; i -= 1) {
+          try { await Promise.resolve(daemonDisposers[i]()); } catch { /* ignore */ }
         }
         daemonDisposers.length = 0;
         daemonEventListeners.clear();
-        await new Promise((resolveClose) => {
-          try {
-            if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
-            if (typeof server.closeAllConnections === "function") server.closeAllConnections();
-            server.close(() => resolveClose());
-          } catch {
-            resolveClose();
-          }
-        });
         await pool.stopAll().catch(() => {});
         try { cortex.close(); } catch { /* ignore */ }
         await releaseGateSafe();
@@ -1565,13 +1678,21 @@ export async function startExoskeletonDaemon(options = {}) {
       remoteTunnel,
       e2eeStream,
       frpTunnel,
+      relayTransports,
       mobileRelay,
       handoffPack,
       mobileHost,
+      aiDiscovery,
       getCapabilities: getCapabilitiesPayload,
       close,
     };
   } catch (bootErr) {
+    for (let i = daemonDisposers.length - 1; i >= 0; i -= 1) {
+      try { await Promise.resolve(daemonDisposers[i]()); } catch { /* ignore */ }
+    }
+    daemonDisposers.length = 0;
+    try { await pool?.stopAll?.(); } catch { /* ignore */ }
+    try { cortex?.close?.(); } catch { /* ignore */ }
     await releaseGateSafe();
     throw bootErr;
   }
@@ -1607,6 +1728,21 @@ if (isDirectCliRun()) {
       console.log(
         `[exoskeleton-daemon] listening on ${daemon.origin} (pid=${daemon.pid}, ui=${daemon.uiUrl}, runtime=${daemon.runtimeFilePath})`,
       );
+      if (cliOpts.isolated !== true && daemon.aiDiscovery) {
+        try { daemon.aiDiscovery.recordRepoRoot?.(); } catch {}
+        try {
+          const info = daemon.aiDiscovery.discoverAis?.();
+          const missing = (info?.detected || []).filter(
+            (x) => x && x.canAutoConnect && (!x.installed || x.incomplete),
+          );
+          if (missing.length > 0) {
+            const names = missing.map((x) => x.name || x.id).join("、");
+            console.log(
+              `[exoskeleton-daemon] 检测到本机已安装 ${names} 但尚未装入完整外骨骼插件；请运行 "node scripts/bootstrap.mjs"（或在 ${daemon.uiUrl}「本机软件」点击一键接入）后重启对应软件即可连上。`,
+            );
+          }
+        } catch {}
+      }
     })
     .catch((err) => {
       if (err && typeof err === "object" && err.code === ALREADY_RUNNING_CODE) {

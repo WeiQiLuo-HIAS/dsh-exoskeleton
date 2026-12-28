@@ -3,12 +3,14 @@
 import { check, only } from "./common.mjs";
 import { forParticipant } from "./room-address.mjs";
 export const channelReads = ["room_history", "room_context", "report_devices", "report_status"];
-export const channelWrites = ["room_send", "room_ack", "report", "report_cancel"];
+export const channelWrites = ["room_send", "room_ack", "room_status", "report", "report_cancel"];
 const fields = {
   room_history: ["global", "groupId", "cursor", "messageId", "sentRequestId"], room_context: ["global", "groupId"],
   room_send: ["global", "groupId", "notify", "text", "replyTo", "requestId", "needsHuman", "milestone",
-    "threadId", "refMessageId", "refVersionId", "placement"],
+    "threadId", "refMessageId", "refVersionId", "placement", "nextWork",
+    "autoReplyTarget", "keepWorking", "done", "attachments", "mentionTargets"],
   room_ack: ["global", "groupId", "messageId", "summary", "requestId"],
+  room_status: ["global", "groupId", "scope", "task", "etaMinutes", "etaText", "requestId"],
   report_devices: [], report_status: ["deviceId", "reportId"], report_cancel: ["deviceId", "reportId"],
   report: ["deviceId", "reportId", "title", "text", "updateSha256"],
 };
@@ -26,7 +28,8 @@ const identityKeys = ["actor","actorHost","fromHost","hostId","sessionId","actor
 // The shared only() tolerates extra metadata. Validate selectors before that
 // metadata is stripped, since a default history read can open an entire page.
 const selectors = ["groupId","global","sentRequestId","messageId","cursor","requestId","replyTo",
-  "refMessageId","refVersionId","threadId","placement","notify"];
+  "refMessageId","refVersionId","threadId","placement","notify",
+  "autoReplyTarget","keepWorking","done","attachments","mentionTargets"];
 const protocolFields = {groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
 export function checkRoomIntent(action, params) {
   const has = key => Object.hasOwn(params,key);
@@ -36,10 +39,21 @@ export function checkRoomIntent(action, params) {
   check(!has("args") && !has("payload"), "请将群参数放在同一个对象中，不能嵌套 args 或 payload。");
   const targets=["targets","targetIds","participantId","mentionSessionIds","mentions","mentionIds","recipients","recipientRefs","requireAddressed","broadcast","targetHostId","targetSessionId"];
   if (targets.some(has)) throw new Error("点名未发送。请先用 room_history 取本群 participants[].address，再把选中的完整对象放进 notify.recipients，指定 notify.mode=insert。");
-  if (action==="room_send" && !has("text")) throw new Error("room_send 需 text 和 requestId。正文写名字不会点名。");
+  if (action==="room_send" && !has("text") && !has("attachments")) throw new Error("room_send 需 text 和 requestId。正文写名字不会点名。");
   if (action==="room_history") check(!has("requestId"), "按本人已发请求号回查请传 sentRequestId。");
   for (const key of selectors) {
     if (has(key)) check(fields[action]?.includes(key), action+" 不支持 "+key+"，请核对群动作。");
+  }
+  for (const key of ["autoReplyTarget", "keepWorking", "done"]) {
+    if (has(key)) check(typeof params[key] === "boolean", key + " 须为布尔值。");
+  }
+  if (has("mentionTargets")) {
+    check(Array.isArray(params.mentionTargets) && params.mentionTargets.length >= 1 && params.mentionTargets.length <= 4 &&
+      params.mentionTargets.every(id => typeof id === "string" && /^p-[a-f0-9]{22}$/.test(id)),
+      "mentionTargets 须为 1 至 4 位本群成员编号。");
+  }
+  if (has("attachments")) {
+    check(Array.isArray(params.attachments) && params.attachments.length <= 6, "单条消息最多附带 6 个附件。");
   }
   if (has("global")) check(typeof params.global==="boolean", "global=true 进入总群。");
   if (has("groupId")) check(!params.global && typeof params.groupId==="string" && /^group-[a-z0-9]{4,32}$/.test(params.groupId),
@@ -118,11 +132,13 @@ export async function participantChannel(api, action, params, { room, report }) 
     }
     if (action==="room_send") {
       const n=result.message?.targets?.length??0;
+      const waiting=Array.isArray(result.waitingHostTargets) && result.waitingHostTargets.length > 0;
       return {room:{...result,deliveryMode:n?"addressed":"shared",recipientCount:n,
+        ...(waiting ? { notDelivered: true } : {}),
         roomLookup:{action:"room_history",args:{sentRequestId:args.requestId,
           ...(groupId?{groupId}:global?{global:true}:{})}},
-        deliveryNote:n?"已记录点名，请按原请求号用 sentRequestId 核对每人投递与签收。":
-          "已写入群讨论，未主动唤醒其他会话。正文写名字不会点名，无需签收。需要回应时请回复原消息。"}};
+        deliveryNote:result.deliveryNote || (n?"已记录点名，请按原请求号用 sentRequestId 核对每人投递与签收。":
+          "已写入群讨论，未主动唤醒其他会话。正文写名字不会点名，无需签收。需要回应时请回复原消息。")}};
     }
     return { room: result };
   }

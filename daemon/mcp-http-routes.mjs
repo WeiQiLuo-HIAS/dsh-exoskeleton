@@ -24,16 +24,17 @@ const CORE_TOOL_PRIORITY = Object.freeze(["wb_plan", "wb_ticket", "wb_sync", "wb
 export const MCP_HTTP_TOOLS = Object.freeze([
   {
     name: "exo_memory",
-    description: "读写本机三轨无向量记忆与偏好分层：search(检索/支持盲审)、probe(隔离只读历史钻取)、read(按行精读)、tree(目录树)、propose(演进/提案)、mark_stale(标过时归档)、save_preference/list_preferences/revoke_preference(长期偏好)、save_ephemeral(单次事实隔离记录)、recall_recipe(按「照上次的来」安全召回偏好并列出必须重核的单次事实)、sync(换机同步)、hygiene(4阶上下文减脂)、handoff(生成洁净切窗包)。",
+    description: "读写本机三轨无向量记忆与偏好分层：search(检索/支持盲审)、probe(隔离只读历史钻取)、read(按行精读)、tree(目录树)、propose(演进/提案)、save(快捷保存文档或追加事件记录)、mark_stale(标过时归档)、save_preference/list_preferences/revoke_preference(长期偏好)、save_ephemeral(单次事实隔离记录)、recall_recipe(按「照上次的来」安全召回偏好并列出必须重核的单次事实)、sync(换机同步)、hygiene(4阶上下文减脂)、handoff(生成洁净切窗包)。",
     inputSchema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: ["search", "probe", "read", "tree", "propose", "mark_stale", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff"] },
+        op: { type: "string", enum: ["search", "probe", "read", "tree", "propose", "save", "mark_stale", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff"] },
         query: { type: "string" }, queries: { type: "array", items: { type: "string" } },
         path: { type: "string" }, lineStart: { type: "number" }, lineEnd: { type: "number" }, maxChars: { type: "number" },
         since: { type: "string" }, until: { type: "string" }, project: { type: "string" }, maxHits: { type: "number" },
         blindReview: { type: "boolean" }, whitelist: { type: "array", items: { type: "string" } },
-        content: { type: "string" }, mode: { type: "string" }, domain: { type: "string" }, reason: { type: "string" },
+        content: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, actor: { type: "string" },
+        mode: { type: "string" }, domain: { type: "string" }, reason: { type: "string" },
         includeArchive: { type: "boolean" }, includeTape: { type: "boolean" },
         supersededBy: { type: "string" }, confirmed: { type: "boolean" },
         title: { type: "string" }, rule: { type: "string" }, rules: { type: "array", items: { type: "string" } },
@@ -265,7 +266,7 @@ function extractOrganArgs(args = {}) {
   return base;
 }
 
-function buildCompactSessionsPayload(raw = {}) {
+export function buildCompactSessionsPayload(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
   const rawSessions = Array.isArray(src.sessions) ? src.sessions : [];
   const rawHosts = Array.isArray(src.hosts) ? src.hosts : [];
@@ -281,6 +282,19 @@ function buildCompactSessionsPayload(raw = {}) {
     workspaceDir: trimStr(s?.workspaceDir || s?.cwd, 180),
     updatedAt: trimStr(s?.updatedAt || s?.updateTime, 48),
   });
+  const runStateRank = (runState) => {
+    const upper = String(runState || "").trim().toUpperCase();
+    if (upper === "RUN_STATE_RUNNING" || upper === "RUNNING" || upper === "WORKING" || upper === "BUSY") return 2;
+    if (upper === "RUN_STATE_WAITING" || upper === "WAITING" || upper === "ACTIVE") return 1;
+    return 0;
+  };
+  const updatedAtMs = (val) => {
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+    const s = String(val || "").trim();
+    if (!s) return 0;
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) ? ms : 0;
+  };
   const compactHosts = rawHosts.map((h) => {
     const dedupModels = [];
     const seenKeys = new Set();
@@ -310,7 +324,13 @@ function buildCompactSessionsPayload(raw = {}) {
       ...(dedupModels.length > 0 ? { models: dedupModels } : {}),
     };
   });
-  const allProjected = rawSessions.map(projectSession);
+  const allProjected = rawSessions.map(projectSession).sort((a, b) => {
+    const rankDiff = runStateRank(b.runState) - runStateRank(a.runState);
+    if (rankDiff !== 0) return rankDiff;
+    const timeDiff = updatedAtMs(b.updatedAt) - updatedAtMs(a.updatedAt);
+    if (timeDiff !== 0) return timeDiff;
+    return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+  });
   const assemble = (sessions, hosts, truncated = false) => ({
     ok: src.ok !== false,
     compact: true,
@@ -720,7 +740,8 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
     if (name === "exo_bus") {
       if (op === "manifest") {
         const qs = new URLSearchParams();
-        if (args.compact === true && args.full !== true) qs.set("compact", "1");
+        const wantFull = args.full === true || args.compact === false;
+        if (!wantFull) qs.set("compact", "1");
         if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
         const r = await dispatchInternal("GET", `/api/exoskeleton/agent/manifest${qs.toString() ? `?${qs.toString()}` : ""}`);
         const d = r.data || {};
@@ -1189,6 +1210,7 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
       if (op === "extensions") {
         const qs = new URLSearchParams();
         if (args.slot) qs.set("slot", String(args.slot));
+        if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
         if (args.includeBuiltin === true || args.full === true) qs.set("includeBuiltin", "1");
         const query = qs.toString() ? `?${qs.toString()}` : "";
         const r = await dispatchInternal("GET", `/api/exoskeleton/extensions${query}`);
@@ -1207,7 +1229,10 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         return okTool(`已卸载扩展 ${d.id}。`, d);
       }
       if (op === "call" && callOrgan) {
-        const d = await callOrgan({ ...args, args: extractOrganArgs(args), ...wsCtx });
+        const { bypassPolicy: _ignoredBypass, ...safeArgs } = args;
+        const organArgs = extractOrganArgs(safeArgs);
+        if (organArgs && typeof organArgs === "object") delete organArgs.bypassPolicy;
+        const d = await callOrgan({ ...safeArgs, args: organArgs, ...wsCtx });
         if (d?.ok === false) return errTool(d.error || "扩展器官调用失败", d);
         const hitWs = String(d?.workspaceDir || d?.data?.workspaceDir || wsCtx.workspaceDir || "");
         const outObj = hitWs && d && typeof d === "object" && !d.workspaceDir ? { ...d, workspaceDir: hitWs } : d;

@@ -69,28 +69,52 @@ export function installedCodex(env = process.env) {
   return null;
 }
 
+export function isLegacyQueueEnabled(d, options = {}, env = process.env) {
+  return Boolean(
+    options?.allowLegacyQueue === true
+    || options?.allowQueueFallback === true
+    || d?.allowLegacyQueue === true
+    || d?.allowQueueFallback === true
+    || d?.deliveryPolicy === "legacy_queue"
+    || env?.EXO_CODEX_LEGACY_QUEUE === "1",
+  );
+}
+
 export function describeCodexReturn(file) {
-  return { hostId: "codex", available: !!file, transport: "codex insert", receiptRequired: true,
-    newMessage: "insert", replyDefault: "existing", replyChoices: ["existing"],
-    detail: file ? "桌面项目发信与跨会话回信统一直接插入唤醒原会话，不再静默排队。是否读到请查原会话签收。" :
+  return { hostId: "codex", available: !!file, transport: "codex direct_only", receiptRequired: true,
+    newMessage: "direct", replyDefault: "existing", replyChoices: ["existing"],
+    detail: file ? "桌面项目发信与跨会话回信默认遵守 direct_only 单一投递账本，不再旁路写入原生排队栏。是否读到请查原会话签收。" :
       "未发现可用的本机 Codex 客户端，回信仅留在外骨骼。" };
 }
 
-export function insertProjectCodex(file, d, deliver = deliverCodex) {
+export function insertProjectCodex(file, d, deliver = deliverCodex, options = {}) {
   if (!file || !isAbsolute(file)) return Promise.resolve({ state: "unavailable", reason: "codex_missing" });
   if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) ||
       !isAbsolute(d.workspaceDir || "") || d.targetHostId !== "codex" || !d.fromHost || !d.fromSessionId ||
       (d.replyTo ? !letter.test(d.replyTo) : !d.projectDispatch))
     return Promise.resolve({ state: "rejected", reason: "invalid_target" });
   const text = buildCodexWakeMessage(d, Boolean(d.replyTo));
-  return deliver(file, { sessionId: d.targetSessionId, text, mode: "insert" });
+  const mode = isLegacyQueueEnabled(d, options) ? "insert" : "direct";
+  return deliver(file, {
+    sessionId: d.targetSessionId,
+    text,
+    mode,
+    ...(typeof d.clientUserMessageId === "string" && d.clientUserMessageId.trim()
+      ? { clientUserMessageId: d.clientUserMessageId.trim() }
+      : {}),
+  });
 }
 
-export function queueCodex(file, d, spawnChild = spawn, timeoutMs = 8500) {
+export function queueCodex(file, d, spawnChild = spawn, timeoutMs = 8500, options = {}) {
   if (!file || !isAbsolute(file)) return Promise.resolve({ state: "unavailable", reason: "codex_missing" });
   if (!letter.test(d.deliveryId) || !uuid.test(d.targetSessionId) || !isAbsolute(d.workspaceDir || "") ||
       d.targetHostId !== "codex" || !d.fromHost || (d.replyTo && !letter.test(d.replyTo))) {
     return Promise.resolve({ state: "rejected", reason: "invalid_return" });
+  }
+  // Enforce `direct_only` single-delivery ledger by default: never bypass directly into native `codex queue`
+  // unless an explicit legacy/fallback switch is enabled.
+  if (!isLegacyQueueEnabled(d, options)) {
+    return Promise.resolve({ state: "waiting_host", reason: "direct_only_queue_blocked" });
   }
   const message = buildCodexWakeMessage(d, Boolean(d.replyTo));
   return new Promise(resolveResult => {

@@ -608,6 +608,7 @@ async function run() {
 
       // Defense layer 2: end-to-end with real createCodexMobile + deliverCodex spawn-only (0 reads)
       let readCalls = 0;
+      let queueSpawns = 0;
       const codex = createCodexMobile({
         exoHome: codexHome,
         allowed: () => true,
@@ -619,6 +620,7 @@ async function run() {
         deliver: async (file, input) => deliverCodex(file, input, {
           call: async () => { throw new Error("synthetic proxy unavailable"); },
           spawnChild: () => {
+            queueSpawns += 1;
             const child = new EventEmitter();
             child.unref = () => {};
             queueMicrotask(() => child.emit("spawn"));
@@ -635,9 +637,10 @@ async function run() {
         getCodex: () => codex,
       });
       assert.equal(readCalls, 0);
-      assert.equal(outcome.readConfirmed, false, "spawn-only handoff without reading body MUST NOT claim readConfirmed: true");
-      assert.notEqual(outcome.status, "已读", "spawn-only handoff MUST NEVER display 已读");
-      assert.ok(["已送达待读", "已排队", "未确认"].includes(outcome.status), `unexpected status: ${outcome.status}`);
+      assert.equal(queueSpawns, 0, "room dispatch MUST NEVER fall back to native codex queue");
+      assert.equal(outcome.readConfirmed, false, "offline room handoff without reading body MUST NOT claim readConfirmed: true");
+      assert.notEqual(outcome.status, "已读", "offline room handoff MUST NEVER display 已读");
+      assert.equal(outcome.status, "等待原会话接入", `unexpected status: ${outcome.status}`);
       console.log("[pass] 8. Regression 3: 5-state delivery evidence eliminates fake '已读' on queued/spawned handoffs");
     }
 

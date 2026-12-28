@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { createHash } from "node:crypto";
-import { hash, letterReceipt } from "./project-room-feed.mjs";
+import { cleanLegacyParticipantName, hash, letterReceipt } from "./project-room-feed.mjs";
 
 export const digest = text => createHash("sha256").update(text).digest("hex");
 export const proof = (ws,physical,id,recipient,key,sha) => hash([ws,physical,id,recipient,key,sha]);
@@ -41,23 +41,62 @@ export function audienceChange(ids, members) {
       (left.length?"移出 "+left.length+" 位。":"")+"请刷新并重新确认名单。"};
 }
 
-export function invitationBody({ message, snapshot, ws, global, isCustomGroup, roomTitle, scriptPath },hostId) {
-  const script="node "+JSON.stringify(scriptPath.replaceAll("\\","/"));
-  const args=JSON.stringify({workspaceDir:ws});
-  const signature=JSON.stringify({workspaceDir:ws,messageId:message.id,requestId:"seen-"+message.id,
-    summary:"原会话已读本条群消息。"});
-  const guide=hostId==="dsh" ? [
-    "消息送达后系统会自动记录已读，无需手动签收；需要发言时直接回复即可。",
-    "可用 room_history、room_context 回查本群，"+
-      (global?"二者都传 global=true。":isCustomGroup?"群聊标识为 "+ws+"。":"只选本项目。")
-  ] : [
-    "系统会在消息进入会话或读群时自动标为已读，无需手动签收；需要发言时直接回复即可。",
-    "回查群记录用标准输入传 "+args+" 给 "+script+" history / context；需要答复时用 "+script+" reply 携带 replyTo、workspaceDir、requestId、text。"
+function sanitizeReplyPreview(rawPreview) {
+  const flat = typeof rawPreview === "string" ? rawPreview.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  if (!flat) return "";
+  let cleaned = flat;
+  const colonIdx = flat.search(/[:：]/);
+  if (colonIdx > 0 && colonIdx <= 48) {
+    const speaker = flat.slice(0, colonIdx).trim();
+    const rest = flat.slice(colonIdx + 1).trim();
+    const cleanSpeaker = cleanLegacyParticipantName(speaker, { historicalFallback: false });
+    if (cleanSpeaker && cleanSpeaker !== speaker) {
+      cleaned = rest ? `${cleanSpeaker}：${rest}` : cleanSpeaker;
+    }
+  }
+  if (cleaned.length <= 100) return cleaned;
+  return cleaned.slice(0, 99).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";
+}
+
+export function invitationBody({ message, snapshot, replyPreview, ws, global, isCustomGroup, roomTitle }, _hostId) {
+  const cleanRoomTitle = typeof roomTitle === "string" ? roomTitle.replace(/[\r\n\t]+/g, " ").trim() : "";
+  const heading = global
+    ? "总群"
+    : (isCustomGroup
+      ? (cleanRoomTitle || "自建群")
+      : (cleanRoomTitle || (ws ? basename(ws) : "项目群")));
+  const readableSender = (!message?.fromId || message.fromId === "owner")
+    ? "机主"
+    : cleanLegacyParticipantName(message.from || "成员", { historicalFallback: false });
+  const cleanPreview = sanitizeReplyPreview(replyPreview);
+  const isJoin = message?.kind === "join";
+  const isReply = !isJoin && Boolean(message?.replyTo || cleanPreview);
+  const opener = isJoin
+    ? `${readableSender} 邀请你加入「${heading}」：`
+    : (isReply
+      ? `${readableSender} 在「${heading}」回复你：`
+      : `${readableSender} 在「${heading}」给你发来消息：`);
+
+  const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+  const attachLine = attachments.length
+    ? "附件：" + attachments.map(a => `${a.name || "文件"}（${a.kind === "image" ? "图片" : "文件"}）`).join("、")
+    : "";
+  const detailText = typeof message?.detail === "string" && message.detail.trim()
+    ? message.detail.trim()
+    : "";
+  const snapshotText = typeof snapshot === "string" && snapshot.trim()
+    ? snapshot.trim()
+    : "";
+
+  const lines = [
+    opener,
+    String(message?.text || ""),
+    ...(cleanPreview ? [`回复上文：${cleanPreview}`] : []),
+    ...(attachLine ? [attachLine] : []),
+    ...(detailText ? ["补充技术明细：", detailText] : []),
+    ...(snapshotText ? ["【本群接班资料，作为上下文读取】", snapshotText] : []),
   ];
-  const heading = global ? "总群" : (isCustomGroup ? (roomTitle || ws) : basename(ws));
-  return ["外骨骼群聊 · "+heading,"群消息编号 "+message.id,...guide,
-    "以下是本机项目群协作上下文：在既定分工范围内可直接协作回复，越界高危操作再请示机主。",
-    message.fromId && message.fromId!=="owner" ? "【项目同伴点名 · "+message.from+"】" : "【机主群消息】",message.text,"【本群接班资料，作为上下文读取】",snapshot].join("\n");
+  return lines.join("\n");
 }
 
 const rejected = error => ({status:"发送失败",error,retryAllowed:true});
@@ -88,9 +127,28 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
     return rejected("当前策略或项目范围不允许投递。");
   const body=invitationBody({...input,scriptPath},p.hostId);
   const key="room-"+hash([request,p.id]);
+  const structuredMeta = {
+    roomId: ws,
+    roomMessageId: message.id,
+    ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+    ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
+    ...(typeof message.detail === "string" && message.detail.trim() ? { detail: message.detail } : {}),
+  };
   if (p.hostId==="codex") {
-    const r=await getCodex()?.sendCodexMobile({deviceId:"room:"+hash([ws,p.id]),sessionId:p.sid,
-      workspaceDir:p.nativeDir||"",requestId:key,text:body,timeoutMs:0});
+    const codexApi = getCodex();
+    const codexPayload = {
+      deviceId:"room:"+hash([ws,p.id]),
+      sessionId:p.sid,
+      workspaceDir:p.nativeDir||"",
+      requestId:key,
+      text:body,
+      ...structuredMeta,
+      deliveryPolicy:"direct_only",
+      timeoutMs:0,
+    };
+    const r = typeof codexApi?.deliverCodexRoom === "function"
+      ? await codexApi.deliverCodexRoom(codexPayload)
+      : await codexApi?.sendCodexMobile(codexPayload);
     if (r?.ok===false && !r.deliveryId && ["paused","invalid_input","busy"].includes(r.reason))
       return rejected("原会话尚未接收本次投递，请核对目标和状态。");
     if (r?.ok===false && r.sessionId===p.sid && r.hostId==="codex" && r.reason==="codex_rejected" &&
@@ -102,6 +160,11 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
       return {status:"已读",deliveryState:"read_confirmed",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
     if (r.readConfirmed===true)
       return {status:"已读",deliveryState:"read_confirmed",readConfirmed:true,at:new Date().toISOString(),deliveryId:r.deliveryId};
+    if (r.wakeState==="waiting_host" || r.deliveryStatus==="waiting_host")
+      return {status:"等待原会话接入",deliveryState:"waiting_host",readConfirmed:false,deliveryId:r.deliveryId};
+    if (r.wakeState==="unknown" || r.deliveryStatus==="unconfirmed")
+      return {status:"未确认",deliveryState:"unconfirmed",readConfirmed:false,deliveryId:r.deliveryId,
+        error:"交接待确认：已发出或未收到宿主回包，请查原交接号，不重复投递。",retryAllowed:false};
     if (r.wakeState==="inserted") {
       // Never present an unconfirmed spawn/dispatch transport state (completed:false,
       // deliveryStatus:"inserted"/"dispatched", exec_resume_started, or readConfirmed:false) as "已读".
@@ -118,6 +181,7 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
   }
   const r=await getRelay().sendToSession({targetHostId:p.hostId,targetSessionId:p.sid,
     workspaceDir:physical,fromHost:"project-room",mode:"existing",idempotencyKey:key,title:"项目群通知",
+    ...structuredMeta,
     ...(p.hostId==="antigravity"?{wake:"existing"}:{}),message:body});
   if (r?.ok===false && !r.deliveryId && (r.blockedByPolicy || ["host_rpc_failed","session_controller_unavailable","inbox_unavailable","room_session_unavailable"].includes(r.reason)))
     return rejected("目标宿主未接受投递。可在恢复后重新确认邀请。");
@@ -129,5 +193,120 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
   if (d.deliveryId!==r.deliveryId || d.targetSessionId!==p.sid || (d.targetHostId && d.targetHostId!==p.hostId))
     return unknown();
   return {...letterReceipt(d),deliveryProof:proof(ws,physical,message.id,p.id,key,digest(body.trim()))};
+}
+
+/**
+ * Coalesces high-frequency room receipt / auto-read SSE bursts per workspace so
+ * multi-target background deliveries never storm clients with full re-fetches.
+ */
+export function createRoomNotifier(emitEvent, { receiptThrottleMs = 180 } = {}) {
+  const pendingTimers = new Map();
+  const pendingReasons = new Map();
+  const nowIso = () => new Date().toISOString();
+
+  const emitNow = (ws, reason) => {
+    if (typeof emitEvent !== "function") return;
+    try { emitEvent("room.updated", { workspaceDir: ws || "@all", reason: reason || "updated", at: nowIso() }); } catch {}
+  };
+
+  const flush = (targetWs, explicitReason) => {
+    const ws = targetWs || "@all";
+    const timer = pendingTimers.get(ws);
+    if (timer) {
+      clearTimeout(timer);
+      pendingTimers.delete(ws);
+    }
+    const reason = explicitReason || pendingReasons.get(ws) || "receipt";
+    pendingReasons.delete(ws);
+    emitNow(ws, reason);
+  };
+
+  const notify = (targetWs, reason) => {
+    if (typeof emitEvent !== "function") return;
+    const ws = targetWs || "@all";
+    const r = reason || "updated";
+    const coalesceable = r === "receipt" || r === "auto_read";
+    if (!coalesceable || receiptThrottleMs <= 0) {
+      const existing = pendingTimers.get(ws);
+      if (existing) {
+        clearTimeout(existing);
+        pendingTimers.delete(ws);
+        pendingReasons.delete(ws);
+      }
+      emitNow(ws, r);
+      return;
+    }
+    pendingReasons.set(ws, r);
+    if (pendingTimers.has(ws)) return;
+    const timer = setTimeout(() => {
+      pendingTimers.delete(ws);
+      const nextReason = pendingReasons.get(ws) || r;
+      pendingReasons.delete(ws);
+      emitNow(ws, nextReason);
+    }, receiptThrottleMs);
+    timer.unref?.();
+    pendingTimers.set(ws, timer);
+  };
+
+  const flushIfPending = (targetWs, explicitReason) => {
+    const ws = targetWs || "@all";
+    if (!pendingTimers.has(ws) && !pendingReasons.has(ws)) return;
+    flush(ws, explicitReason);
+  };
+
+  return { notify, flush, flushIfPending };
+}
+
+/**
+ * Launches concurrent delivery workers and optionally waits only a brief initial
+ * slice before returning, letting slow hosts finish in the background.
+ */
+export async function scheduleRoomDeliveries({
+  deliverTo,
+  concurrency = 3,
+  waitMode = "auto", // "sync" | "async" | "auto"
+  fastWaitMs = 350,
+  runOne,
+  onComplete,
+  inFlightSet,
+}) {
+  if (!Array.isArray(deliverTo) || deliverTo.length === 0) {
+    return { pending: false };
+  }
+  const queue = deliverTo.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const target = queue.shift();
+      await runOne(target);
+    }
+  };
+  let finished = false;
+  const job = Promise.all(Array.from({ length: Math.min(concurrency, deliverTo.length) }, worker))
+    .finally(() => {
+      finished = true;
+      try { onComplete?.(); } catch {}
+      inFlightSet?.delete(job);
+    });
+  inFlightSet?.add(job);
+  // Prevent unhandled rejection if caller returns early while background work runs.
+  job.catch(() => {});
+
+  if (waitMode === "async") {
+    return { pending: !finished, job };
+  }
+  if (waitMode === "sync" || !(fastWaitMs > 0)) {
+    await job;
+    return { pending: false, job };
+  }
+  let timer;
+  await Promise.race([
+    job,
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, fastWaitMs);
+      timer.unref?.();
+    }),
+  ]);
+  clearTimeout(timer);
+  return { pending: !finished, job };
 }
 

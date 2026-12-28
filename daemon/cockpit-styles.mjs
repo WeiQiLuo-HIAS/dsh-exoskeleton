@@ -18,6 +18,10 @@ export function renderCockpitStyles() {
     user-select: none !important;
     cursor: col-resize !important;
   }
+  body.is-resizing.is-resizing-row,
+  body.is-resizing.is-resizing-row * {
+    cursor: row-resize !important;
+  }
   body.is-resizing iframe {
     pointer-events: none !important;
   }
@@ -3004,14 +3008,7 @@ export function renderCockpitStyles() {
     color: var(--exo-brand-accent-ink);
   }
 
-  /* Draggable Vertical Split Resizers (never blocked by iframes during drag) */
-  body.is-resizing,
-  body.is-resizing * {
-    user-select: none !important;
-  }
-  body.is-resizing iframe {
-    pointer-events: none !important;
-  }
+  /* Draggable Vertical Split Resizers (iframe protection unified in Section 0) */
   .pane-resizer {
     width: 8px;
     flex-shrink: 0;
@@ -3055,6 +3052,15 @@ export function renderCockpitStyles() {
   }
   .pane-resizer.is-hidden {
     display: none;
+  }
+  .pane-resizer.is-collapsed-edge {
+    width: 10px;
+    background: var(--exo-bg-subtle);
+    border-left: 1px solid var(--exo-border-hairline);
+  }
+  .pane-resizer.is-collapsed-edge::before {
+    height: 44px;
+    opacity: 0.7;
   }
 
   /* Left Sidebar 52px Ultra-Slim Icon Rail Mode */

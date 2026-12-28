@@ -3,7 +3,7 @@
 // Strictly isolated in temporary directories; never touches host registry or live Codex Desktop.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -35,7 +35,7 @@ import {
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 
 const FAKE_APP_SERVER_SOURCE = `
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const state = {
   pid: process.pid,
@@ -789,5 +789,282 @@ internal static class FakeCodex {
       await new Promise((r) => setTimeout(r, 150));
     }
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("高吞吐零阻塞压测：连续灌入 44MB+ 多条 2MB~8MB 大 JSON 行时字节级保真透传，且并发 TCP auth/ping 延迟 < 200ms", { timeout: 25000 }, async () => {
+  // 1. Direct O(N) chunk-queue framer micro-benchmark (12MB split into 64KB chunks + CRLF boundary + multi-byte UTF-8)
+  const chunkSize = 64 * 1024;
+  const bigUtf8Tail = "中文多字节校验🚀";
+  const bigRaw = Buffer.concat([
+    Buffer.from("A".repeat(12 * 1024 * 1024)),
+    Buffer.from(bigUtf8Tail, "utf8"),
+    Buffer.from("\r\n"),
+  ]);
+  const receivedFrames = [];
+  const framer = createLineFramer((buf) => receivedFrames.push(buf));
+  const tFramerStart = performance.now();
+  for (let off = 0; off < bigRaw.length; off += chunkSize) {
+    framer.push(bigRaw.subarray(off, Math.min(off + chunkSize, bigRaw.length)));
+  }
+  const framerMs = performance.now() - tFramerStart;
+  assert.equal(receivedFrames.length, 1);
+  assert.equal(receivedFrames[0].length, bigRaw.length - 2);
+  assert.equal(receivedFrames[0].subarray(receivedFrames[0].length - Buffer.byteLength(bigUtf8Tail)).toString("utf8"), bigUtf8Tail);
+  assert.ok(framerMs < 500, `O(N) framer should process 12MB in <500ms, got ${framerMs.toFixed(1)}ms`);
+
+  // 2. End-to-end 44MB+ multi-line flood through codex-mux-bridge with concurrent TCP auth + ping probes
+  const root = await mkdtemp(join(tmpdir(), "exo-mux-throughput-"));
+  const floodServerScript = join(root, "fake-flood-app-server.mjs");
+  await writeFile(
+    floodServerScript,
+    `
+import { createHash } from "node:crypto";
+
+let initialized = false;
+let initCount = 0;
+let chunks = [];
+let pending = 0;
+
+function writeLine(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+
+function streamRawInChunks(buf, step = 65536) {
+  return new Promise((resolve) => {
+    let off = 0;
+    const pump = () => {
+      while (off < buf.length) {
+        const end = Math.min(off + step, buf.length);
+        const ok = process.stdout.write(buf.subarray(off, end));
+        off = end;
+        if (!ok) {
+          process.stdout.once("drain", pump);
+          return;
+        }
+      }
+      resolve();
+    };
+    pump();
+  });
+}
+
+async function handle(msg) {
+  const { id, method, params = {} } = msg;
+  if (method === "initialize") {
+    initCount += 1;
+    if (initialized) return writeLine({ id, error: { code: -32600, message: "Already initialized" } });
+    initialized = true;
+    return writeLine({ id, result: { userAgent: "fake-flood/1.0", initCount } });
+  }
+  if (method === "initialized") return;
+  if (method === "test/ping") {
+    return writeLine({ id, result: { tag: params.tag, seenRawId: id } });
+  }
+  if (method === "test/flood") {
+    const sizesMb = Array.isArray(params.sizesMb) ? params.sizesMb : [4, 6, 8];
+    const manifest = [];
+    for (let i = 0; i < sizesMb.length; i++) {
+      const targetBytes = sizesMb[i] * 1024 * 1024;
+      const body = ("x".repeat(1020) + "中文\\"method\\"测试").repeat(Math.ceil(targetBytes / 1044)).slice(0, targetBytes);
+      const lineStr = JSON.stringify({
+        id: "desktop-flood-" + params.round + "-" + i,
+        result: { round: params.round, index: i, bytes: targetBytes, body },
+      });
+      const lineBuf = Buffer.from(lineStr + "\\n", "utf8");
+      const sha256 = createHash("sha256").update(lineStr, "utf8").digest("hex");
+      manifest.push({ index: i, bytes: Buffer.byteLength(lineStr, "utf8"), sha256 });
+      await streamRawInChunks(lineBuf, 65536);
+      if (params.emitNoticeAfterEach) {
+        writeLine({ method: "item/agentMessage/delta", params: { round: params.round, index: i, delta: "ok-" + i } });
+      }
+    }
+    return writeLine({ id, result: { ok: true, round: params.round, count: manifest.length, manifest } });
+  }
+  writeLine({ id, error: { code: -32601, message: "unknown: " + method } });
+}
+
+let chain = Promise.resolve();
+process.stdin.on("data", (piece) => {
+  let start = 0;
+  let nl;
+  while ((nl = piece.indexOf(0x0a, start)) !== -1) {
+    const seg = piece.subarray(start, nl);
+    let lineBuf;
+    if (chunks.length === 0) lineBuf = seg;
+    else {
+      if (seg.length > 0) chunks.push(seg);
+      lineBuf = Buffer.concat(chunks, pending + seg.length);
+      chunks = [];
+      pending = 0;
+    }
+    start = nl + 1;
+    const text = lineBuf.toString("utf8").trim();
+    if (!text) continue;
+    const msg = JSON.parse(text);
+    chain = chain.then(() => handle(msg));
+  }
+  if (start < piece.length) {
+    const tail = start === 0 ? piece : Buffer.from(piece.subarray(start));
+    chunks.push(tail);
+    pending += tail.length;
+  }
+});
+`,
+    "utf8",
+  );
+
+  const hostInput = new PassThrough();
+  const hostOutput = new PassThrough();
+  const hostError = new PassThrough();
+
+  // Raw byte-fidelity desktop collector (hashes every flood line without blocking)
+  let desktopSeq = 0;
+  const desktopPending = new Map();
+  const desktopFloodHashes = [];
+  const desktopNotifications = [];
+  const desktopRawResponses = [];
+
+  const desktopFramer = createLineFramer((lineBuf) => {
+    if (lineBuf.length === 0) return;
+    if (lineBuf.length > 512 * 1024) {
+      desktopFloodHashes.push({
+        bytes: lineBuf.length,
+        sha256: createHash("sha256").update(lineBuf).digest("hex"),
+      });
+      return;
+    }
+    const msg = JSON.parse(lineBuf.toString("utf8"));
+    const hasId = Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined && msg.id !== null;
+    const hasMethod = typeof msg.method === "string" && msg.method.length > 0;
+    if (!hasId && hasMethod) {
+      desktopNotifications.push(msg);
+      return;
+    }
+    if (hasId && !hasMethod) {
+      desktopRawResponses.push(msg);
+      const job = desktopPending.get(msg.id);
+      if (job) {
+        desktopPending.delete(msg.id);
+        if (msg.error) job.reject(Error(msg.error.message || "rpc_error"));
+        else job.resolve(msg.result);
+      }
+    }
+  });
+  hostOutput.on("data", (chunk) => desktopFramer.push(chunk));
+
+  const desktopRpc = (method, params) => new Promise((resolve, reject) => {
+    const id = ++desktopSeq;
+    desktopPending.set(id, { resolve, reject });
+    hostInput.write(`${JSON.stringify({ id, method, params })}\n`);
+  });
+
+  const bridge = await startCodexMuxBridge({
+    codexBin: process.execPath,
+    argv: [floodServerScript],
+    exoHome: root,
+    hostInput,
+    hostOutput,
+    hostError,
+  });
+
+  const probeAuthAndPing = () => new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    let authMs = -1;
+    const socket = createConnection({ host: "127.0.0.1", port: bridge.meta.port });
+    socket.setNoDelay(true);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("tcp_auth_ping_timeout"));
+    }, 2000);
+    const pf = createLineFramer((lineBuf) => {
+      const m = JSON.parse(lineBuf.toString("utf8"));
+      if (m.type === "auth_result") {
+        assert.equal(m.ok, true);
+        authMs = performance.now() - t0;
+        socket.write(`${JSON.stringify({ type: "ping" })}\n`);
+      } else if (m.type === "pong") {
+        const totalMs = performance.now() - t0;
+        clearTimeout(timer);
+        socket.destroy();
+        resolve({ authMs, pingMs: totalMs - authMs, totalMs });
+      }
+    });
+    socket.on("data", (c) => pf.push(c));
+    socket.once("error", (err) => { clearTimeout(timer); reject(err); });
+    socket.once("connect", () => {
+      socket.write(`${JSON.stringify({ type: "auth", token: bridge.meta.token })}\n`);
+    });
+  });
+
+  try {
+    const initRes = await desktopRpc("initialize", { clientInfo: { name: "desktop-perf" } });
+    hostInput.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
+    assert.equal(initRes.initCount, 1);
+
+    // Round 1 (no subscribers): flood 28MB (4+6+8+4+6 MB) while probing auth/ping concurrently
+    const round1Sizes = [4, 6, 8, 4, 6];
+    const tFloodStart = performance.now();
+    const probeResults = [];
+    const flood1Promise = desktopRpc("test/flood", { round: 1, sizesMb: round1Sizes, emitNoticeAfterEach: false });
+    for (let k = 0; k < 5; k++) {
+      probeResults.push(await probeAuthAndPing());
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const flood1Res = await flood1Promise;
+
+    // Round 2 (with active subscribed client + in-flight exo_mux_ RPC): flood another 18MB (2+8+8 MB) => 46MB+ total
+    const exoClient = await connectRawMuxClient(bridge.meta.port);
+    exoClient.send({ type: "auth", token: bridge.meta.token, subscribe: true });
+    await waitFor(() => exoClient.frames.some((f) => f.type === "auth_result" && f.ok === true));
+
+    // Verify initialize cache deduplication still works
+    exoClient.send({ id: 777, method: "initialize", params: { clientInfo: { name: "exo-perf" } } });
+    const cachedInit = await waitFor(() => exoClient.frames.find((f) => f.id === 777 && f.result));
+    assert.equal(cachedInit.result.initCount, 1);
+
+    const desktopRespBeforeExo = desktopRawResponses.length;
+    const round2Sizes = [2, 8, 8];
+    const flood2Promise = desktopRpc("test/flood", { round: 2, sizesMb: round2Sizes, emitNoticeAfterEach: true });
+    exoClient.send({ id: 888, method: "test/ping", params: { tag: "under-flood" } });
+    for (let k = 0; k < 4; k++) {
+      probeResults.push(await probeAuthAndPing());
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const flood2Res = await flood2Promise;
+    const exoPingRes = await waitFor(() => exoClient.frames.find((f) => f.id === 888 && f.result));
+    const totalFloodMs = performance.now() - tFloodStart;
+
+    // 1. Byte-level fidelity across all 8 giant lines (46MB+)
+    const expectedManifest = [...flood1Res.manifest, ...flood2Res.manifest];
+    const totalBytes = expectedManifest.reduce((acc, m) => acc + m.bytes, 0);
+    assert.ok(totalBytes > 44 * 1024 * 1024, `expected >44MB transferred, got ${totalBytes}`);
+    assert.equal(desktopFloodHashes.length, expectedManifest.length);
+    for (let i = 0; i < expectedManifest.length; i++) {
+      assert.equal(desktopFloodHashes[i].bytes, expectedManifest[i].bytes, `line ${i} byte length mismatch`);
+      assert.equal(desktopFloodHashes[i].sha256, expectedManifest[i].sha256, `line ${i} SHA-256 mismatch`);
+    }
+
+    // 2. Concurrent TCP auth & ping latency strictly < 200ms under heavy 46MB+ load
+    const maxAuthMs = Math.max(...probeResults.map((r) => r.authMs));
+    const maxPingMs = Math.max(...probeResults.map((r) => r.pingMs));
+    assert.ok(maxAuthMs < 200, `TCP auth latency must stay <200ms under flood, got ${maxAuthMs.toFixed(1)}ms`);
+    assert.ok(maxPingMs < 200, `TCP ping latency must stay <200ms under flood, got ${maxPingMs.toFixed(1)}ms`);
+
+    // 3. Semantic invariants: exo_mux_ isolation + notification mirroring
+    assert.equal(exoPingRes.result.tag, "under-flood");
+    assert.match(String(exoPingRes.result.seenRawId), /^exo_mux_/);
+    assert.equal(desktopRawResponses.slice(desktopRespBeforeExo).some((r) => r.result?.tag === "under-flood"), false);
+    await waitFor(() => exoClient.frames.filter((f) => f.method === "item/agentMessage/delta" && f.params?.round === 2).length === round2Sizes.length);
+    assert.equal(desktopNotifications.filter((n) => n.method === "item/agentMessage/delta" && n.params?.round === 2).length, round2Sizes.length);
+
+    console.log(
+      `[MUX_THROUGHPUT_PROOF] totalMB=${(totalBytes / (1024 * 1024)).toFixed(1)} totalMs=${totalFloodMs.toFixed(0)} framer12MBMs=${framerMs.toFixed(1)} maxAuthMs=${maxAuthMs.toFixed(1)} maxPingMs=${maxPingMs.toFixed(1)} probes=${probeResults.length}`,
+    );
+
+    exoClient.close();
+  } finally {
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

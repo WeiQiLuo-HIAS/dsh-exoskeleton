@@ -13,7 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,19 @@ import { fileURLToPath } from "node:url";
 const WINDOWS = process.platform === "win32";
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 const AUTH_TIMEOUT_MS = 5000;
+const ORPHAN_EXO_TTL_MS = 60_000;
+const DEFAULT_EXO_REQUEST_TIMEOUT_MS = 120_000;
+const DEFAULT_POINTER_PROBE_TIMEOUT_MS = 500;
+const MAX_ACTIVE_SESSIONS = 64;
+const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 const EXO_ID_PREFIX = "exo_mux_";
+const EXO_ID_PREFIX_BUF = Buffer.from(EXO_ID_PREFIX, "utf8");
+const INIT_METHOD_BUF = Buffer.from('"initialize', "utf8");
+const METHOD_FIELD_BUF = Buffer.from('"method"', "utf8");
+const NEWLINE_BUF = Buffer.from("\n");
+const NON_NULL_ID_HEAD_RE = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(?:-?\d|")/;
+const TOP_METHOD_HEAD_RE = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?(?:"id"\s*:\s*(?:-?\d+|"(?:[^"\\]|\\.)*")\s*,\s*)?"method"\s*:\s*"([^"]+)"/;
 const LAUNCHER_BASENAME = "exo-codex-bridge.exe";
 
 const GLOBAL_VALUE_FLAGS = new Set([
@@ -84,6 +96,151 @@ export function defaultExoHome(env = process.env) {
 
 export function bridgeMetaPath(exoHome = defaultExoHome()) {
   return join(exoHome, "runtime", "codex-bridge.json");
+}
+
+export function bridgeRegistryDir(exoHome = defaultExoHome()) {
+  return join(exoHome, "runtime", "codex-bridges");
+}
+
+export function bridgeInstanceMetaPath(exoHome = defaultExoHome(), pid = process.pid) {
+  return join(bridgeRegistryDir(exoHome), `bridge-${pid}.json`);
+}
+
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function isDirectMain(metaUrl) {
+  if (import.meta.main === true) return true;
+  if (!process.argv[1]) return false;
+  const selfPath = canonicalReal(fileURLToPath(metaUrl));
+  const entryPath = canonicalReal(process.argv[1]);
+  return Boolean(selfPath && entryPath && selfPath === entryPath);
+}
+
+function inferBridgeIdentity(argv, env = process.env, explicitRole, explicitKind) {
+  const args = Array.isArray(argv) ? argv.map((x) => String(x ?? "")) : [];
+  const hasDesktopMarkers = args.some((a) => (
+    a === "--analytics-default-enabled"
+    || a === "--plugin-mcp-launch-cwd"
+    || a === "--mcp-launch-cwd"
+    || a.startsWith("--analytics-client-name")
+  ));
+  const envRole = typeof env?.EXO_BRIDGE_ROLE === "string" ? env.EXO_BRIDGE_ROLE.trim().toLowerCase() : "";
+  const envKind = typeof env?.EXO_BRIDGE_KIND === "string" ? env.EXO_BRIDGE_KIND.trim().toLowerCase() : "";
+  const role = (typeof explicitRole === "string" && explicitRole.trim())
+    || envRole
+    || (hasDesktopMarkers ? "primary" : "instance");
+  const kind = (typeof explicitKind === "string" && explicitKind.trim())
+    || envKind
+    || (hasDesktopMarkers ? "desktop" : "app-server");
+  return { role, kind };
+}
+
+function parseBridgeMetaFile(filePath) {
+  try {
+    const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return null;
+    const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
+    if (!LOOPBACK_HOSTS.has(host)) return null;
+    if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+    if (!Number.isInteger(parsed.port) || parsed.port <= 0 || parsed.port > 65535) return null;
+    if (typeof parsed.token !== "string" || parsed.token.length < 16) return null;
+    return { ...parsed, host };
+  } catch {
+    return null;
+  }
+}
+
+export function probeBridgeMeta(meta, timeoutMs = DEFAULT_POINTER_PROBE_TIMEOUT_MS, connectFn = createConnection) {
+  return new Promise((resolveProbe) => {
+    if (!meta || !Number.isInteger(meta.port) || meta.port <= 0 || typeof meta.token !== "string") {
+      return resolveProbe(false);
+    }
+    const host = typeof meta.host === "string" && meta.host.trim() ? meta.host.trim() : "127.0.0.1";
+    if (!LOOPBACK_HOSTS.has(host)) return resolveProbe(false);
+    let settled = false;
+    let buf = "";
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolveProbe(ok);
+    };
+    let socket;
+    try {
+      socket = connectFn({ host, port: meta.port });
+    } catch {
+      return resolveProbe(false);
+    }
+    const timer = setTimeout(() => finish(false), Math.max(80, Number(timeoutMs) || DEFAULT_POINTER_PROBE_TIMEOUT_MS));
+    timer.unref?.();
+    socket.once("connect", () => {
+      try {
+        socket.write(`${JSON.stringify({ type: "auth", token: meta.token })}\n`);
+      } catch {
+        finish(false);
+      }
+    });
+    socket.setEncoding?.("utf8");
+    socket.on("data", (chunk) => {
+      buf += String(chunk);
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      try {
+        const msg = JSON.parse(buf.slice(0, nl));
+        finish(msg?.type === "auth_result" && msg?.ok === true);
+      } catch {
+        finish(false);
+      }
+    });
+    socket.once("error", () => finish(false));
+    socket.once("close", () => finish(false));
+  });
+}
+
+function listSurvivingRegistryMetas(exoHome, { excludePid = null, excludeToken = "", pruneDead = true } = {}) {
+  const dir = bridgeRegistryDir(exoHome);
+  let entries = [];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const alive = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^bridge-\d+\.json$/i.test(entry.name)) continue;
+    const fullPath = join(dir, entry.name);
+    const parsed = parseBridgeMetaFile(fullPath);
+    if (!parsed) continue;
+    if (excludePid !== null && parsed.pid === excludePid && (!excludeToken || parsed.token === excludeToken)) {
+      continue;
+    }
+    if (!isPidAlive(parsed.pid)) {
+      if (pruneDead) {
+        try { unlinkSync(fullPath); } catch {}
+      }
+      continue;
+    }
+    alive.push({ ...parsed, metaFile: fullPath });
+  }
+  alive.sort((a, b) => {
+    const aPrimary = a.role === "primary" || a.kind === "desktop" ? 0 : 1;
+    const bPrimary = b.role === "primary" || b.kind === "desktop" ? 0 : 1;
+    if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+    const aTs = Date.parse(a.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    const bTs = Date.parse(b.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    return aTs - bTs;
+  });
+  return alive;
 }
 
 function canonical(filePath) {
@@ -293,44 +450,83 @@ export function shouldEnableMux(argv) {
 }
 
 /**
- * Byte-safe NDJSON line framer. Splits strictly on 0x0A (`\n`) at the Buffer level
- * so multi-byte UTF-8 sequences split across chunks are never corrupted.
+ * O(N) byte-safe NDJSON chunk-queue line framer.
+ * Scans only each newly arrived chunk for 0x0A (`\n`) without rescanning or
+ * repeatedly copying buffered prefix chunks, preserving exact multi-byte UTF-8
+ * boundaries and enforcing `MAX_LINE_BYTES`.
  */
 export function createLineFramer(onLine, onOverflow) {
-  let buf = Buffer.alloc(0);
+  let chunks = [];
+  let pendingBytes = 0;
   return {
     push(chunk) {
       const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
       if (piece.length === 0) return;
-      buf = buf.length === 0 ? piece : Buffer.concat([buf, piece]);
-      if (buf.length > MAX_LINE_BYTES) {
-        buf = Buffer.alloc(0);
-        onOverflow?.();
-        return;
-      }
-      let offset = 0;
+      let start = 0;
       let nl;
-      while ((nl = buf.indexOf(0x0a, offset)) !== -1) {
-        let end = nl;
-        if (end > offset && buf[end - 1] === 0x0d) end -= 1;
-        const lineBuf = buf.subarray(offset, end);
-        offset = nl + 1;
+      while ((nl = piece.indexOf(0x0a, start)) !== -1) {
+        const segLen = nl - start;
+        if (pendingBytes + segLen + 1 > MAX_LINE_BYTES) {
+          chunks = [];
+          pendingBytes = 0;
+          onOverflow?.();
+          return;
+        }
+        let lineBuf;
+        if (chunks.length === 0) {
+          let end = nl;
+          if (end > start && piece[end - 1] === 0x0d) end -= 1;
+          lineBuf = piece.subarray(start, end);
+        } else {
+          if (segLen > 0) chunks.push(piece.subarray(start, nl));
+          lineBuf = Buffer.concat(chunks, pendingBytes + segLen);
+          chunks = [];
+          pendingBytes = 0;
+          if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+            lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+          }
+        }
+        start = nl + 1;
         onLine(lineBuf);
       }
-      if (offset > 0) {
-        buf = offset < buf.length ? Buffer.from(buf.subarray(offset)) : Buffer.alloc(0);
+      if (start < piece.length) {
+        const tailLen = piece.length - start;
+        if (pendingBytes + tailLen > MAX_LINE_BYTES) {
+          chunks = [];
+          pendingBytes = 0;
+          onOverflow?.();
+          return;
+        }
+        const tail = start === 0 ? piece : Buffer.from(piece.subarray(start));
+        chunks.push(tail);
+        pendingBytes += tailLen;
       }
     },
     flush() {
-      if (buf.length > 0) {
-        let end = buf.length;
-        if (buf[end - 1] === 0x0d) end -= 1;
-        const lineBuf = buf.subarray(0, end);
-        buf = Buffer.alloc(0);
+      if (pendingBytes > 0) {
+        let lineBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, pendingBytes);
+        chunks = [];
+        pendingBytes = 0;
+        if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+          lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+        }
         if (lineBuf.length > 0) onLine(lineBuf);
       }
     },
   };
+}
+
+function startsWithNonNullId(lineBuf) {
+  if (lineBuf.length < 7) return false;
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 128)).toString("latin1");
+  return NON_NULL_ID_HEAD_RE.test(head);
+}
+
+function isNonInitHeadMethod(lineBuf) {
+  if (lineBuf.length < 14) return false;
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 160)).toString("latin1");
+  const m = TOP_METHOD_HEAD_RE.exec(head);
+  return Boolean(m && m[1] !== "initialize" && m[1] !== "initialized");
 }
 
 function safeWrite(stream, data) {
@@ -339,6 +535,20 @@ function safeWrite(stream, data) {
     stream.write(data);
     return true;
   } catch {
+    return false;
+  }
+}
+
+function safeWriteLineBuf(stream, lineBuf) {
+  if (!stream || stream.destroyed || stream.writableEnded) return false;
+  try {
+    stream.cork?.();
+    stream.write(lineBuf);
+    stream.write(NEWLINE_BUF);
+    stream.uncork?.();
+    return true;
+  } catch {
+    try { stream.uncork?.(); } catch {}
     return false;
   }
 }
@@ -380,6 +590,56 @@ function removeBridgeMetaIfOwned(metaFile, expectedPid, expectedToken) {
   return false;
 }
 
+function isBridgeMetaOwned(metaFile, expectedPid, expectedToken) {
+  const parsed = parseBridgeMetaFile(metaFile);
+  return Boolean(parsed && parsed.pid === expectedPid && parsed.token === expectedToken);
+}
+
+function syncPromoteOrClearPrimaryPointer(exoHome, metaFile, expectedPid, expectedToken) {
+  if (!isBridgeMetaOwned(metaFile, expectedPid, expectedToken)) return false;
+  const survivors = listSurvivingRegistryMetas(exoHome, {
+    excludePid: expectedPid,
+    excludeToken: expectedToken,
+    pruneDead: true,
+  });
+  if (survivors.length > 0) {
+    const { metaFile: _mf, ...nextMeta } = survivors[0];
+    try {
+      writeBridgeMetaAtomic(metaFile, nextMeta);
+      return true;
+    } catch { /* fall through to unlink if promotion fails */ }
+  }
+  return removeBridgeMetaIfOwned(metaFile, expectedPid, expectedToken);
+}
+
+async function asyncPromoteOrClearPrimaryPointer(
+  exoHome,
+  metaFile,
+  expectedPid,
+  expectedToken,
+  probeTimeoutMs = DEFAULT_POINTER_PROBE_TIMEOUT_MS,
+) {
+  if (!isBridgeMetaOwned(metaFile, expectedPid, expectedToken)) return false;
+  const survivors = listSurvivingRegistryMetas(exoHome, {
+    excludePid: expectedPid,
+    excludeToken: expectedToken,
+    pruneDead: true,
+  });
+  for (const cand of survivors) {
+    if (await probeBridgeMeta(cand, probeTimeoutMs)) {
+      if (!isBridgeMetaOwned(metaFile, expectedPid, expectedToken)) return false;
+      const { metaFile: _mf, ...nextMeta } = cand;
+      try {
+        writeBridgeMetaAtomic(metaFile, nextMeta);
+        return true;
+      } catch {
+        break;
+      }
+    }
+  }
+  return removeBridgeMetaIfOwned(metaFile, expectedPid, expectedToken);
+}
+
 /**
  * Pass-through execution for non-mux Codex CLI subcommands.
  */
@@ -415,9 +675,19 @@ export async function startCodexMuxBridge({
   bindHost = "127.0.0.1",
   bindPort = 0,
   token = randomBytes(32).toString("hex"),
+  instancePid = process.pid,
+  ppid = process.ppid,
+  role,
+  kind,
+  activeSessionIds = [],
+  exoRequestTimeoutMs = DEFAULT_EXO_REQUEST_TIMEOUT_MS,
+  pointerProbeTimeoutMs = DEFAULT_POINTER_PROBE_TIMEOUT_MS,
 } = {}) {
   const realBin = codexBin || resolveRealCodexBin({ env });
   const metaFile = bridgeMetaPath(exoHome);
+  const registryDir = bridgeRegistryDir(exoHome);
+  const instanceMetaFile = bridgeInstanceMetaPath(exoHome, instancePid);
+  const identity = inferBridgeIdentity(argv, env, role, kind);
 
   // Strip recursion helper from child env if desired, keep everything Desktop passed intact
   const childEnv = { ...env };
@@ -437,11 +707,73 @@ export async function startCodexMuxBridge({
   let cachedInitResult = null;
   let codexInitialized = false;
   let initInFlight = false;
+  let subscribedClientCount = 0;
+  let metaRef = null;
+  let sessionSyncTimer = null;
+  const activeSessionSet = new Set();
+  for (const sid of Array.isArray(activeSessionIds) ? activeSessionIds : []) {
+    if (typeof sid === "string" && UUID_RE.test(sid.trim())) activeSessionSet.add(sid.trim());
+  }
   const desktopInitIds = new Set();
   const waitingInitCallers = []; // { target: "desktop" | "exo", client?, origId }
-  const pendingExoRequests = new Map(); // muxId -> { client, origId, method }
+  const pendingExoRequests = new Map(); // muxId -> { client, origId, method, timer, createdAt }
+  const orphanedExoIds = new Map(); // muxId -> cleanup timer (blocks late replies from disconnected clients)
   const clients = new Set();
   let hostEndTimer = null;
+
+  const persistActiveSessions = () => {
+    if (closed || !metaRef) return;
+    metaRef.activeSessionIds = [...activeSessionSet];
+    try {
+      writeBridgeMetaAtomic(instanceMetaFile, metaRef);
+      if (isBridgeMetaOwned(metaFile, instancePid, token)) {
+        writeBridgeMetaAtomic(metaFile, metaRef);
+      }
+    } catch { /* best-effort metadata refresh */ }
+  };
+
+  const trackActiveSession = (threadId) => {
+    if (typeof threadId !== "string") return;
+    const clean = threadId.trim();
+    if (!UUID_RE.test(clean)) return;
+    if (activeSessionSet.has(clean)) {
+      // Refresh recency order without rewriting disk unnecessarily
+      activeSessionSet.delete(clean);
+      activeSessionSet.add(clean);
+      return;
+    }
+    activeSessionSet.add(clean);
+    while (activeSessionSet.size > MAX_ACTIVE_SESSIONS) {
+      const oldest = activeSessionSet.values().next().value;
+      activeSessionSet.delete(oldest);
+    }
+    if (metaRef && !sessionSyncTimer && !closed) {
+      sessionSyncTimer = setTimeout(() => {
+        sessionSyncTimer = null;
+        persistActiveSessions();
+      }, 250);
+      sessionSyncTimer.unref?.();
+    }
+  };
+
+  const setClientSubscribed = (client, next) => {
+    const prev = Boolean(client.authenticated && client.subscribed);
+    client.subscribed = Boolean(next);
+    const curr = Boolean(client.authenticated && client.subscribed);
+    if (prev !== curr) {
+      subscribedClientCount += curr ? 1 : -1;
+      if (subscribedClientCount < 0) subscribedClientCount = 0;
+    }
+  };
+
+  const trackOrphanedExoId = (muxId) => {
+    if (orphanedExoIds.has(muxId)) return;
+    const t = setTimeout(() => {
+      orphanedExoIds.delete(muxId);
+    }, ORPHAN_EXO_TTL_MS);
+    t.unref?.();
+    orphanedExoIds.set(muxId, t);
+  };
 
   const flushWaitingInit = (result, error) => {
     initInFlight = false;
@@ -456,22 +788,54 @@ export async function startCodexMuxBridge({
     }
   };
 
-  // Forward a single line from codex.exe stdout
+  // Forward a single line from codex.exe stdout with Zero-Parse Fast Paths
   const codexStdoutFramer = createLineFramer(
     (lineBuf) => {
       if (closed || lineBuf.length === 0) return;
+
+      const hasExoInFlight = pendingExoRequests.size > 0 || orphanedExoIds.size > 0;
+      const needDesktopInit = desktopInitIds.size > 0;
+      const hasSubscribedClients = subscribedClientCount > 0;
+
+      // Fast Path 1: No in-flight exo_mux_ requests, no pending Desktop initialize,
+      // and no subscribed clients -> direct O(1) pass-through with zero decode/JSON.parse.
+      if (!hasExoInFlight && !needDesktopInit && !hasSubscribedClients) {
+        safeWriteLineBuf(hostOutput, lineBuf);
+        return;
+      }
+
+      // Fast Path 2: No pending Desktop initialize and no subscribed clients,
+      // and line does not contain `exo_mux_` -> cannot match any Exoskeleton request.
+      if (!needDesktopInit && !hasSubscribedClients && lineBuf.indexOf(EXO_ID_PREFIX_BUF) === -1) {
+        safeWriteLineBuf(hostOutput, lineBuf);
+        return;
+      }
+
+      // Fast Path 3: Subscribed clients exist, no Desktop initialize pending, and line
+      // cannot match an Exoskeleton response -> skip JSON.parse on responses/server requests
+      // (which have a non-null `id` or lack `"method"`), forwarding byte-for-byte to Desktop.
+      if (
+        !needDesktopInit
+        && hasSubscribedClients
+        && (!hasExoInFlight || lineBuf.indexOf(EXO_ID_PREFIX_BUF) === -1)
+        && (startsWithNonNullId(lineBuf) || lineBuf.indexOf(METHOD_FIELD_BUF) === -1)
+      ) {
+        safeWriteLineBuf(hostOutput, lineBuf);
+        return;
+      }
+
       const text = lineBuf.toString("utf8");
       let msg;
       try {
         msg = JSON.parse(text);
       } catch {
         // Non-JSON diagnostic line on stdout: pass through transparently to Desktop
-        safeWrite(hostOutput, Buffer.concat([lineBuf, Buffer.from("\n")]));
+        safeWriteLineBuf(hostOutput, lineBuf);
         return;
       }
 
       if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
-        safeWrite(hostOutput, Buffer.concat([lineBuf, Buffer.from("\n")]));
+        safeWriteLineBuf(hostOutput, lineBuf);
         return;
       }
 
@@ -480,17 +844,19 @@ export async function startCodexMuxBridge({
 
       // Case 1: ServerRequest (both `id` and `method`) -> exclusively to Desktop
       if (hasId && hasMethod) {
-        safeWrite(hostOutput, Buffer.concat([lineBuf, Buffer.from("\n")]));
+        safeWriteLineBuf(hostOutput, lineBuf);
         return;
       }
 
       // Case 2: Notification (`method` without `id`) -> 100% to Desktop + mirror to subscribed Exoskeleton clients
       if (!hasId && hasMethod) {
-        const rawLine = Buffer.concat([lineBuf, Buffer.from("\n")]);
-        safeWrite(hostOutput, rawLine);
-        for (const client of clients) {
-          if (client.authenticated && client.subscribed) {
-            safeWrite(client.socket, rawLine);
+        if (msg.params?.threadId) trackActiveSession(msg.params.threadId);
+        safeWriteLineBuf(hostOutput, lineBuf);
+        if (subscribedClientCount > 0) {
+          for (const client of clients) {
+            if (client.authenticated && client.subscribed) {
+              safeWriteLineBuf(client.socket, lineBuf);
+            }
           }
         }
         return;
@@ -500,8 +866,14 @@ export async function startCodexMuxBridge({
       if (hasId && !hasMethod) {
         // Strictly isolate any Exoskeleton-prefixed response ID so it NEVER leaks to Desktop
         if (typeof msg.id === "string" && msg.id.startsWith(EXO_ID_PREFIX)) {
+          const orphanTimer = orphanedExoIds.get(msg.id);
+          if (orphanTimer) {
+            clearTimeout(orphanTimer);
+            orphanedExoIds.delete(msg.id);
+          }
           const pending = pendingExoRequests.get(msg.id);
           if (pending) {
+            if (pending.timer) clearTimeout(pending.timer);
             pendingExoRequests.delete(msg.id);
             if (pending.method === "initialize") {
               if (!msg.error && msg.result !== undefined) {
@@ -512,7 +884,7 @@ export async function startCodexMuxBridge({
                 flushWaitingInit(null, msg.error || { code: -32603, message: "initialize_failed" });
               }
             }
-            if (!pending.client.closed) {
+            if (pending.client && !pending.client.closed) {
               safeWriteJsonLine(pending.client.socket, { ...msg, id: pending.origId });
             }
           }
@@ -531,12 +903,12 @@ export async function startCodexMuxBridge({
             flushWaitingInit(null, msg.error || { code: -32603, message: "initialize_failed" });
           }
         }
-        safeWrite(hostOutput, Buffer.concat([lineBuf, Buffer.from("\n")]));
+        safeWriteLineBuf(hostOutput, lineBuf);
         return;
       }
 
       // Fallback: unknown JSON shape -> pass through to Desktop
-      safeWrite(hostOutput, Buffer.concat([lineBuf, Buffer.from("\n")]));
+      safeWriteLineBuf(hostOutput, lineBuf);
     },
     () => { /* overflow guard */ },
   );
@@ -545,10 +917,17 @@ export async function startCodexMuxBridge({
     child.stdout.on("data", (chunk) => codexStdoutFramer.push(chunk));
   }
 
-  // Forward Desktop stdin -> codex.exe stdin transparently (preserving raw IDs and UTF-8)
+  // Forward Desktop stdin -> codex.exe stdin transparently (Zero-Parse Fast Path)
   const hostInputFramer = createLineFramer(
     (lineBuf) => {
       if (closed || lineBuf.length === 0) return;
+      if (
+        (codexInitialized && (isNonInitHeadMethod(lineBuf) || lineBuf.indexOf(INIT_METHOD_BUF) === -1))
+        || lineBuf.indexOf(INIT_METHOD_BUF) === -1
+      ) {
+        safeWriteLineBuf(child.stdin, lineBuf);
+        return;
+      }
       const text = lineBuf.toString("utf8");
       try {
         const msg = JSON.parse(text);
@@ -571,7 +950,7 @@ export async function startCodexMuxBridge({
           }
         }
       } catch { /* pass through raw even if malformed */ }
-      safeWrite(child.stdin, Buffer.concat([lineBuf, Buffer.from("\n")]));
+      safeWriteLineBuf(child.stdin, lineBuf);
     },
     () => { /* overflow guard */ },
   );
@@ -644,12 +1023,16 @@ export async function startCodexMuxBridge({
           }
           clearTimeout(authTimer);
           client.authenticated = true;
-          client.subscribed = Boolean(msg.subscribe);
+          setClientSubscribed(client, Boolean(msg.subscribe));
           safeWriteJsonLine(socket, {
             type: "auth_result",
             ok: true,
-            pid: process.pid,
+            pid: instancePid,
+            ppid,
             codexPid: child.pid ?? null,
+            role: identity.role,
+            kind: identity.kind,
+            activeSessionIds: [...activeSessionSet],
             initialized: codexInitialized,
           });
           return;
@@ -658,13 +1041,20 @@ export async function startCodexMuxBridge({
         // Bridge control frames
         if (typeof msg.type === "string" && !msg.method) {
           if (msg.type === "subscribe") {
-            client.subscribed = true;
+            setClientSubscribed(client, true);
             safeWriteJsonLine(socket, { type: "subscribed", ok: true });
           } else if (msg.type === "unsubscribe") {
-            client.subscribed = false;
+            setClientSubscribed(client, false);
             safeWriteJsonLine(socket, { type: "unsubscribed", ok: true });
           } else if (msg.type === "ping") {
-            safeWriteJsonLine(socket, { type: "pong", ts: Date.now() });
+            safeWriteJsonLine(socket, {
+              type: "pong",
+              ts: Date.now(),
+              pid: instancePid,
+              role: identity.role,
+              kind: identity.kind,
+              activeSessionIds: [...activeSessionSet],
+            });
           }
           return;
         }
@@ -673,6 +1063,7 @@ export async function startCodexMuxBridge({
         const hasId = Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined && msg.id !== null;
         const hasMethod = typeof msg.method === "string" && msg.method.length > 0;
         if (!hasMethod) return;
+        if (msg.params?.threadId) trackActiveSession(msg.params.threadId);
 
         // Deduplicate `initialize` / `initialized` when app-server is already initialized or initializing
         if (msg.method === "initialize" && hasId) {
@@ -695,7 +1086,31 @@ export async function startCodexMuxBridge({
 
         if (hasId) {
           const muxId = `${EXO_ID_PREFIX}${++muxSeq}`;
-          pendingExoRequests.set(muxId, { client, origId: msg.id, method: msg.method });
+          const reqTimeout = Number(exoRequestTimeoutMs);
+          let reqTimer = null;
+          if (Number.isFinite(reqTimeout) && reqTimeout > 0) {
+            reqTimer = setTimeout(() => {
+              const timedOut = pendingExoRequests.get(muxId);
+              if (!timedOut) return;
+              pendingExoRequests.delete(muxId);
+              trackOrphanedExoId(muxId);
+              const errPayload = { code: -32000, message: "exo_request_timeout" };
+              if (timedOut.method === "initialize") {
+                flushWaitingInit(null, errPayload);
+              }
+              if (timedOut.client && !timedOut.client.closed) {
+                safeWriteJsonLine(timedOut.client.socket, { id: timedOut.origId, error: errPayload });
+              }
+            }, reqTimeout);
+            reqTimer.unref?.();
+          }
+          pendingExoRequests.set(muxId, {
+            client,
+            origId: msg.id,
+            method: msg.method,
+            timer: reqTimer,
+            createdAt: Date.now(),
+          });
           safeWriteJsonLine(child.stdin, { ...msg, id: muxId });
         } else {
           // Notification from Exoskeleton client
@@ -710,13 +1125,21 @@ export async function startCodexMuxBridge({
     socket.on("data", (chunk) => framer.push(chunk));
     const cleanupClient = () => {
       if (client.closed) return;
+      setClientSubscribed(client, false);
       client.closed = true;
       clearTimeout(authTimer);
       clients.delete(client);
-      // Drop pending references for this client (responses with EXO_ID_PREFIX are still blocked from Desktop)
+      // Drop pending references for this client while keeping orphaned muxIds tracked
+      // so late responses with EXO_ID_PREFIX are still strictly blocked from Desktop.
       for (const [muxId, pending] of pendingExoRequests) {
         if (pending.client === client) {
-          pendingExoRequests.delete(muxId);
+          if (pending.method === "initialize") {
+            pending.client = null;
+          } else {
+            if (pending.timer) clearTimeout(pending.timer);
+            pendingExoRequests.delete(muxId);
+            trackOrphanedExoId(muxId);
+          }
         }
       }
     };
@@ -736,16 +1159,36 @@ export async function startCodexMuxBridge({
   const port = typeof addr === "object" && addr ? addr.port : bindPort;
   const meta = {
     version: 1,
-    pid: process.pid,
+    pid: instancePid,
+    ppid,
     codexPid: child.pid ?? null,
     host: bindHost,
     port,
     token,
     codexBin: realBin,
+    role: identity.role,
+    kind: identity.kind,
+    activeSessionIds: [...activeSessionSet],
     startedAt: new Date().toISOString(),
   };
+  metaRef = meta;
 
-  writeBridgeMetaAtomic(metaFile, meta);
+  // Always write this instance's dedicated registry file (`codex-bridges/bridge-<pid>.json`)
+  writeBridgeMetaAtomic(instanceMetaFile, meta);
+
+  // Backward-compatible primary pointer (`codex-bridge.json`):
+  // NEVER overwrite a living, healthy primary desktop bridge!
+  let shouldUpdatePrimaryPointer = true;
+  const existingPrimary = parseBridgeMetaFile(metaFile);
+  if (existingPrimary && isPidAlive(existingPrimary.pid)) {
+    const existingHealthy = await probeBridgeMeta(existingPrimary, pointerProbeTimeoutMs);
+    if (existingHealthy) {
+      shouldUpdatePrimaryPointer = false;
+    }
+  }
+  if (shouldUpdatePrimaryPointer) {
+    writeBridgeMetaAtomic(metaFile, meta);
+  }
 
   let exitResolve;
   const exitPromise = new Promise((res) => { exitResolve = res; });
@@ -757,19 +1200,32 @@ export async function startCodexMuxBridge({
       clearTimeout(hostEndTimer);
       hostEndTimer = null;
     }
+    if (sessionSyncTimer) {
+      clearTimeout(sessionSyncTimer);
+      sessionSyncTimer = null;
+    }
     if (hostInput) {
       hostInput.off("data", onHostData);
       hostInput.off("end", onHostEnd);
     }
     waitingInitCallers.length = 0;
     for (const client of [...clients]) {
+      setClientSubscribed(client, false);
       client.closed = true;
       try { client.socket.destroy(); } catch {}
     }
     clients.clear();
+    subscribedClientCount = 0;
+    for (const pending of pendingExoRequests.values()) {
+      if (pending.timer) clearTimeout(pending.timer);
+    }
     pendingExoRequests.clear();
+    for (const timer of orphanedExoIds.values()) clearTimeout(timer);
+    orphanedExoIds.clear();
     try { await new Promise((r) => server.close(() => r())); } catch {}
-    removeBridgeMetaIfOwned(metaFile, process.pid, token);
+    // Always remove our own dedicated instance file; only clear/promote primary pointer if owned by us.
+    removeBridgeMetaIfOwned(instanceMetaFile, instancePid, token);
+    await asyncPromoteOrClearPrimaryPointer(exoHome, metaFile, instancePid, token, pointerProbeTimeoutMs);
     try { child.stdin?.end?.(); } catch {}
     if (child.exitCode === null && child.signalCode === null) {
       try { child.kill(); } catch {}
@@ -788,16 +1244,22 @@ export async function startCodexMuxBridge({
   return {
     meta,
     metaFile,
+    instanceMetaFile,
+    registryDir,
     child,
     server,
     exitPromise,
+    getPendingExoRequestCount: () => pendingExoRequests.size,
     close: () => shutdown(0),
-    cleanupMeta: () => removeBridgeMetaIfOwned(metaFile, process.pid, token),
+    cleanupMeta: () => {
+      removeBridgeMetaIfOwned(instanceMetaFile, instancePid, token);
+      syncPromoteOrClearPrimaryPointer(exoHome, metaFile, instancePid, token);
+    },
   };
 }
 
-// CLI entrypoint
-if (import.meta.main) {
+// CLI entrypoint (Node 20/22+ compatible)
+if (isDirectMain(import.meta.url)) {
   const args = process.argv.slice(2);
   let realBin;
   try {

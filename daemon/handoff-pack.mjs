@@ -870,7 +870,10 @@ function collectPendingBlockers(stateSnapshot) {
   return out.slice(0, 8);
 }
 
-function resolveHandoffPackInputs(opts = {}) {
+function resolveHandoffPackInputs(rawOpts = {}) {
+  const opts = typeof rawOpts === "string"
+    ? { workspaceDir: rawOpts }
+    : (rawOpts && typeof rawOpts === "object" ? rawOpts : {});
   const workspaceDir = typeof opts.workspaceDir === "string" && opts.workspaceDir.trim()
     ? resolve(opts.workspaceDir.trim())
     : process.cwd();
@@ -1059,10 +1062,11 @@ function assembleHandoffPack({ opts, workspaceDir, projectName, maxCopyChars, no
  * with parallelized git queries so the daemon event loop is never blocked).
  */
 export async function buildHandoffPackAsync(opts = {}) {
-  const inputs = resolveHandoffPackInputs(opts);
-  const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : defaultGitRunnerAsync;
+  const normalizedOpts = typeof opts === "string" ? { workspaceDir: opts } : (opts && typeof opts === "object" ? opts : {});
+  const inputs = resolveHandoffPackInputs(normalizedOpts);
+  const gitRunner = typeof normalizedOpts.gitRunner === "function" ? normalizedOpts.gitRunner : defaultGitRunnerAsync;
   const rawGit = await collectGitContextAsync(inputs.workspaceDir, gitRunner, inputs.maxDiffLines);
-  return assembleHandoffPack({ opts, ...inputs, rawGit });
+  return assembleHandoffPack({ opts: normalizedOpts, ...inputs, rawGit });
 }
 
 /**
@@ -1070,11 +1074,14 @@ export async function buildHandoffPackAsync(opts = {}) {
  * Live daemon routes use `buildHandoffPackAsync` to avoid blocking the event loop.
  */
 export function buildHandoffPack(opts = {}) {
-  const inputs = resolveHandoffPackInputs(opts);
-  const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : defaultGitRunner;
+  const normalizedOpts = typeof opts === "string" ? { workspaceDir: opts } : (opts && typeof opts === "object" ? opts : {});
+  const inputs = resolveHandoffPackInputs(normalizedOpts);
+  const gitRunner = typeof normalizedOpts.gitRunner === "function" ? normalizedOpts.gitRunner : defaultGitRunner;
   const rawGit = collectGitContext(inputs.workspaceDir, gitRunner, inputs.maxDiffLines);
-  return assembleHandoffPack({ opts, ...inputs, rawGit });
+  return assembleHandoffPack({ opts: normalizedOpts, ...inputs, rawGit });
 }
+
+export const buildPack = buildHandoffPack;
 
 /**
  * Mount external-AI handoff pack & high-signal handoff-ready notification routes onto Exoskeleton WebServer.
@@ -1113,7 +1120,10 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     });
   };
 
-  async function buildPack(query = {}) {
+  async function buildPack(rawQuery = {}) {
+    const query = typeof rawQuery === "string"
+      ? { workspaceDir: rawQuery }
+      : (rawQuery && typeof rawQuery === "object" ? rawQuery : {});
     const rawWs = typeof query.workspaceDir === "string" ? query.workspaceDir.trim() : "";
     let targetWs = rawWs ? resolve(rawWs) : resolve(getActiveWorkspaceDir() || process.cwd());
     let stateSnapshot = null;
@@ -1337,6 +1347,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
 
   return {
     buildPack,
+    buildHandoffPack: buildPack,
     emitReady,
     listReady,
     ackReady,

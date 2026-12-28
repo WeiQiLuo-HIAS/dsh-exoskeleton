@@ -7,7 +7,7 @@
  * and delivering targeted hook-injections to existing sessions that cannot be externally woken.
  * Pure Node ESM, zero external dependencies.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { zstdDecompress } from "node:zlib";
 import { dshPublicRecord } from "../loader/dsh-visible-history.js";
@@ -18,12 +18,12 @@ import { validateHostSelection, requestedExecution, publicExecution, uncertainCr
 import { validateDshIntent, confirmedDsh, dshEvidence, dshAttempt, rejectDsh, dshFailure } from "./dsh-delivery.mjs";
 import { beginWake, explainWake, probeReceiver, requestWake, DIRECT_BODY_LIMIT } from "./session-wake.mjs";
 import { describeCodexReturn, installedCodex, queueCodex, insertProjectCodex, replyPermit } from "./codex-return.mjs";
+import { markConsumedByRoom } from "../shells/codex/delivery-claim.mjs";
 import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { atomicWriteJson } from "../core/shared-fs.mjs";
 import { normalizeLoopbackUrl } from "../core/shared-http.mjs";
 import { normalizeWorkspaceKey } from "../core/shared-text-ws.mjs";
 
@@ -157,10 +157,43 @@ async function readVerifiedDshLocalHistory({ dshRoot, listEndpoint, sessionId, w
 }
 
 const MAX_DELIVERIES = 240;
+const MAX_RETIRED_KEYS = 8000;
+const EXPIRED_NON_PENDING_MS = 7 * 24 * 60 * 60 * 1000;
+const TICKET_TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const WIN_RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EEXIST"]);
 const MAX_FULL_MESSAGE_CHARS = 100_000;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_TIMEOUT_MS = 60_000;
 const sha256Hex = (s) => createHash("sha256").update(String(s || ""), "utf8").digest("hex");
+
+function sleepBackoffSync(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { /* short synchronous backoff for transient Windows locks */ }
+}
+
+function writeStoreJsonAtomic(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const salt = randomBytes(4).toString("hex");
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${salt}.tmp`;
+  const serialized = `${JSON.stringify(data, null, 2)}\n`;
+  try {
+    writeFileSync(tmpPath, serialized, "utf8");
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        renameSync(tmpPath, filePath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (!WIN_RETRYABLE_FS_CODES.has(err?.code) || attempt === 5) break;
+        sleepBackoffSync(Math.min(120, 20 * (attempt + 1)));
+      }
+    }
+    throw lastErr || new Error("写入投递存储失败");
+  } finally {
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore temp cleanup failure */ }
+  }
+}
 
 const clean = (v, max = 300) => {
   const s = typeof v === "string" ? v.trim() : "";
@@ -260,12 +293,55 @@ function codexReceiptFields(d) {
     queued:["queued_codex","queued_warning"].includes(d.deliveryStatus),
   };
 }
-function retireable(d) {
-  if (d.mobileTurn || d.ticketLink || d.seatPlanId || d.replyTo || d.replyDeliveryId ||
-      d.projectDispatch || d.idempotencyKey?.startsWith("note-") || d.fromHost==="project-room" ||
-      d.fromHost?.startsWith("room:") || d.wake?.state==="attempting") return false;
-  return (d.ackStatus==="done" && !!d.ackedAt && !!d.ackEvidence) ||
-    (d.deliveryStatus==="replied" && !!d.reply);
+function retireable(d, nowMs = Date.now()) {
+  if (!d || typeof d !== "object") return true;
+  if (d.wake?.state === "attempting") return false;
+  if (["creation_unconfirmed", "dsh_unconfirmed", "selection_unconfirmed"].includes(d.deliveryStatus)) return false;
+
+  const isDone = d.ackStatus === "done" && !!d.ackedAt && !!d.ackEvidence;
+  const isAcked = d.ackStatus === "acknowledged" && !!d.ackedAt;
+  const isReplied = d.deliveryStatus === "replied" && !!d.reply;
+  const isInjected = d.deliveryStatus === "injected_via_hook" && Boolean(d.ackedAt || d.injectedAt || d.pulledAt);
+  const tsRaw = d.ackUpdatedAt || d.ackedAt || d.deliveredAt || d.createdAt || "";
+  const tsMs = Date.parse(tsRaw);
+  const ageMs = Number.isFinite(tsMs) ? Math.max(0, nowMs - tsMs) : 0;
+
+  // Active ticket/seat links stay in hot storage until terminal AND aged past retention window.
+  if (d.ticketLink || d.seatPlanId) {
+    return (isDone || isReplied || isAcked) && ageMs >= TICKET_TERMINAL_RETENTION_MS;
+  }
+
+  // Standard terminal exchanges retire once outside the hot MAX_DELIVERIES window.
+  if (isDone || isReplied) return true;
+
+  // Everyday high-volume deliveries (mobileTurn / replyTo / projectDispatch / project-room / room:* / note-*)
+  // retire to the archive log once they reach a confirmed terminal state instead of growing unbounded.
+  const isDailyRoutine = Boolean(
+    d.mobileTurn
+    || d.replyTo
+    || d.replyDeliveryId
+    || d.projectDispatch
+    || d.idempotencyKey?.startsWith("note-")
+    || d.fromHost === "project-room"
+    || d.fromHost?.startsWith("room:")
+    || d.fromHost === "team-swarm",
+  );
+  if (isDailyRoutine) {
+    const mobileClosed = Boolean(d.mobileTurn) && (d.mobileDirect === true || Boolean(d.mobileReply) || isAcked || isInjected);
+    const roomClosed = (d.fromHost === "project-room" || d.fromHost?.startsWith("room:") || d.fromHost === "team-swarm")
+      && (isAcked || isInjected || (d.deliveryStatus === "sent_live" && d.confirmedTarget === true));
+    const routineAcked = isAcked || isInjected;
+    if (mobileClosed || roomClosed || routineAcked) return true;
+  }
+
+  // Aged-out non-pending records (not waiting in unread hook/inbox queues) can also safely retire.
+  const isPendingTodo = d.deliveryStatus === "queued_for_hook_inject"
+    || d.deliveryStatus === "queued_in_inbox"
+    || d.deliveryStatus === "queued_codex"
+    || d.deliveryStatus === "waiting_host";
+  if (!isPendingTodo && ageMs >= EXPIRED_NON_PENDING_MS) return true;
+
+  return false;
 }
 
 function findProvideEndpoint(shell, capId) {
@@ -280,6 +356,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   }
   const exoHome = typeof opts.exoHome === "string" && opts.exoHome.trim() ? resolve(opts.exoHome.trim()) : process.cwd();
   const storePath = join(exoHome, "tape", "session-deliveries.json");
+  const archivePath = join(exoHome, "tape", "session-deliveries-archive.jsonl");
+  const writeStore = typeof opts.writeStoreFile === "function" ? opts.writeStoreFile : writeStoreJsonAtomic;
+  const maxHotDeliveries = Number.isSafeInteger(opts.maxDeliveries) && opts.maxDeliveries > 0
+    ? opts.maxDeliveries
+    : MAX_DELIVERIES;
   const checkAccess = typeof opts.checkAccess === "function" ? opts.checkAccess : () => ({ ok: true, status: 200, error: "" });
   const getConnectedShells = typeof opts.getConnectedShells === "function" ? opts.getConnectedShells : () => [];
   const getAntigravityApi = typeof opts.getAntigravityApi === "function" ? opts.getAntigravityApi : () => null;
@@ -292,23 +373,78 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
 
   const tape = readDeliveryStore(storePath);
   let deliveries = tape.deliveries;
+  const appendArchive = (rows) => {
+    if (!rows.length) return;
+    mkdirSync(dirname(archivePath), { recursive: true });
+    const archivedAt = new Date().toISOString();
+    const lines = rows.map((d) => JSON.stringify({ archivedAt, ...d })).join("\n") + "\n";
+    appendFileSync(archivePath, lines, "utf8");
+  };
   const save = () => {
     if (tape.locked) throw new Error(storeProblem().error);
-    const cutoff=deliveries.length - MAX_DELIVERIES;
-    if (cutoff>0) deliveries=deliveries.filter((d,i)=>{
-      if (i>=cutoff || !retireable(d)) return true;
-      if (typeof d.idempotencyKey==="string" && d.idempotencyKey) tape.retired.add(sha256Hex(d.idempotencyKey));
-      return false;
-    });
+    const nowMs = Date.now();
+    const cutoff = deliveries.length - maxHotDeliveries;
+    const retiredRows = [];
+    const nextRetired = new Set(tape.retired);
+    let nextDeliveries = deliveries;
+    if (cutoff > 0) {
+      nextDeliveries = [];
+      for (let i = 0; i < deliveries.length; i += 1) {
+        const d = deliveries[i];
+        if (i < cutoff && retireable(d, nowMs)) {
+          retiredRows.push(d);
+          if (typeof d.idempotencyKey === "string" && d.idempotencyKey) {
+            nextRetired.add(sha256Hex(d.idempotencyKey));
+          }
+        } else {
+          nextDeliveries.push(d);
+        }
+      }
+      if (nextRetired.size > MAX_RETIRED_KEYS) {
+        const trimmed = [...nextRetired].slice(-MAX_RETIRED_KEYS);
+        nextRetired.clear();
+        for (const h of trimmed) nextRetired.add(h);
+      }
+    }
+    if (retiredRows.length) {
+      try {
+        appendArchive(retiredRows);
+      } catch {
+        // Keep rows in hot storage if archive append transiently fails, never drop them silently.
+        nextDeliveries = deliveries;
+        nextRetired.clear();
+        for (const h of tape.retired) nextRetired.add(h);
+      }
+    }
+    const payload = {
+      schemaVersion: 1,
+      updatedAt: new Date().toISOString(),
+      deliveries: nextDeliveries,
+      ...(nextRetired.size ? { retired: [...nextRetired] } : {}),
+    };
     try {
-      tape.deliveries=deliveries;
-      atomicWriteJson(storePath,{schemaVersion:1,updatedAt:new Date().toISOString(),deliveries,
-        ...(tape.retired.size ? {retired:[...tape.retired]} : {})});
+      writeStore(storePath, payload);
+      deliveries = nextDeliveries;
+      tape.deliveries = deliveries;
+      tape.retired = nextRetired;
+      tape.lastWriteError = null;
     } catch (e) {
-      tape.locked=true;
-      throw e;
+      // Transient Windows file lock / I/O jitter must fail ONLY this write and NEVER
+      // permanently lock tape.locked = true into an unrecoverable HTTP 503 state.
+      const msg = e instanceof Error ? e.message : String(e);
+      tape.lastWriteError = msg;
+      const errObj = e instanceof Error ? e : new Error(msg);
+      errObj.isDeliveryStoreWriteError = true;
+      throw errObj;
     }
   };
+  const transientWriteFailure = (e) => ({
+    ok: false,
+    status: 503,
+    reason: "delivery_store_write_failed",
+    transient: true,
+    error: `本次投递记录写盘失败（${e instanceof Error ? e.message : String(e)}），系统未锁死，请稍后重试或复核原件。`,
+  });
 
   // A crash after submission cannot prove that a native turn was never started.
   for (const d of deliveries) if (d.wake?.state === "attempting") {
@@ -680,16 +816,24 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   const writingLetters = new Map();
   async function sendToSession(body = {}, ticketLink = null, replyTo = "", projectDispatch = false, seatPlanId = "", phone = null, replyMeta = null) {
     if (tape.locked) return storeProblem();
+    const runSend = async () => {
+      try {
+        return await sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+      } catch (e) {
+        if (e?.isDeliveryStoreWriteError) return transientWriteFailure(e);
+        throw e;
+      }
+    };
     // Existing-session transports can await the host before they have a delivery row.
     // Serialize one intent, with no second submit on a concurrent retry.
     const key = body.idempotencyKey;
-    if (!key || typeof key !== "string") return sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+    if (!key || typeof key !== "string") return runSend();
     if (key.length > 120 || key.trim() !== key)
       return {ok:false,status:400,reason:"invalid_request_id",error:"原请求号需为不超过 120 字的非空文本，不能含首尾空格。"};
     // A durable in-flight row can answer immediately, even while the native
     // notifier is waiting. sendOnce validates ownership before replaying it.
     if (deliveries.some(d=>d.idempotencyKey===key))
-      return sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+      return runSend();
     const pending = writingLetters.get(key);
     const binding = sha256Hex(JSON.stringify([body, ticketLink, replyTo, projectDispatch, seatPlanId, phone?.token]));
     if (pending) {
@@ -698,7 +842,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       const result = await pending.job;
       return result.ok ? { ...result, idempotent:true } : result;
     }
-    const job=sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+    const job=runSend();
     writingLetters.set(key,{job,binding});
     try { return await job; } finally { writingLetters.delete(key); }
   }
@@ -966,7 +1110,13 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     const reserveCreation=()=>{
       if ((!newAg && !isDsh) || !idemKey) return;
       deliveries.push(pending);
-      save();
+      try {
+        save();
+      } catch (e) {
+        const idx = deliveries.indexOf(pending);
+        if (idx >= 0) deliveries.splice(idx, 1);
+        throw e;
+      }
     };
     const confirmDelivery=rec=>{
       const i=(newAg || isDsh) && idemKey ? deliveries.indexOf(pending) : -1;
@@ -1153,16 +1303,22 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       }
       const reqKey = idemKey || deliveryId;
       const deviceId = fromHost.startsWith("room:") ? fromHost : "desktop:peek";
+      const isAutomatedCollab = fromHost.startsWith("room:") || ["project-room", "team-swarm", "antigravity", "codex", "dsh"].includes(fromHost);
+      const useDirectOnly = (isAutomatedCollab || body.deliveryPolicy === "direct_only") && body.wake !== "queue";
       let codexRes;
       try {
-        codexRes = await codexMobile.sendCodexMobile({
+        const codexSendPayload = {
           deviceId,
           sessionId: targetSessionId,
           ...(workspaceDir ? { projectWorkspaceDir: workspaceDir } : {}),
           requestId: reqKey,
           text: message,
+          ...(useDirectOnly ? { deliveryPolicy: "direct_only" } : {}),
           timeoutMs: waitForReply ? timeoutMs : 0,
-        });
+        };
+        codexRes = (useDirectOnly && typeof codexMobile.deliverCodexRoom === "function")
+          ? await codexMobile.deliverCodexRoom(codexSendPayload)
+          : await codexMobile.sendCodexMobile(codexSendPayload);
       } catch (err) {
         return {
           ok: false,
@@ -1200,8 +1356,9 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       const completed = hasRealReply && codexRes.completed === true && codexRes.partial !== true;
       const deliveryStatus = completed ? "replied" : hasRealReply ? "in_progress" :
         (codexRes.wakeState === "inserted" ? "inserted" :
-          (["queued_codex","queued_warning","inserted","in_progress","unconfirmed"].includes(codexRes.deliveryStatus)
-            ? codexRes.deliveryStatus : codexRes.queued===true ? "queued_codex" : "unconfirmed"));
+          (["queued_codex","queued_warning","inserted","in_progress","waiting_host","unconfirmed"].includes(codexRes.deliveryStatus)
+            ? codexRes.deliveryStatus : codexRes.wakeState === "waiting_host" ? "waiting_host"
+            : codexRes.queued===true ? "queued_codex" : "unconfirmed"));
       const rec = {
         deliveryId: actualDeliveryId,
         ...(replyMeta?.handoffNoteId ? {handoffNoteId:replyMeta.handoffNoteId} : {}),
@@ -1422,7 +1579,16 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       rec.wake = wantsWake ? beginWake(rec) : { state: "not_requested", reason: "queue_only" };
       bindReply(rec);
       deliveries.push(rec);
-      save();
+      try {
+        save();
+      } catch (e) {
+        const idx = deliveries.indexOf(rec);
+        if (idx >= 0) deliveries.splice(idx, 1);
+        if (replyMeta?.original?.replyDeliveryId === rec.deliveryId) {
+          delete replyMeta.original.replyDeliveryId;
+        }
+        throw e;
+      }
       emitEvent("session.message_queued", rec);
       if (handoffInbox && workspaceDir && !rec.handoffNoteId) {
         try {
@@ -1898,6 +2064,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     if (rec.ackedAt && states.indexOf(nextStatus) < states.indexOf(rec.ackStatus)) {
       return { ok: false, status: 409, reason: "stale_ack", error: "签收进度已更新，请读取当前回执。" };
     }
+    const prevSnap = structuredClone(rec);
     const nowIso = new Date().toISOString();
     if (body.autoRead===true && nextStatus==="acknowledged") rec.autoRead=true;
     else if (rec.autoRead) {
@@ -1916,7 +2083,29 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     if (!target) rec.deliveredToSessionId=sid;
     if (evidence) rec.ackEvidence = evidence;
     if (body.reply && !rec.codexRequestId) rec.reply = String(body.reply).trim().slice(0, 8000);
-    save();
+    try {
+      save();
+    } catch (e) {
+      for (const k of Object.keys(rec)) delete rec[k];
+      Object.assign(rec, prevSnap);
+      if (e?.isDeliveryStoreWriteError) return transientWriteFailure(e);
+      throw e;
+    }
+    if (rec.targetHostId === "codex" && sid) {
+      const claimPayload = {
+        sessionId: sid,
+        deliveryIds: [rec.deliveryId],
+        state: nextStatus === "done" ? "replied" : "claimed",
+        by: "relay:ack",
+      };
+      try {
+        if (typeof opts.codexMobile?.markCodexRoomConsumed === "function") {
+          opts.codexMobile.markCodexRoomConsumed(claimPayload);
+        } else {
+          markConsumedByRoom(exoHome, claimPayload);
+        }
+      } catch {}
+    }
     if (rec.handoffNoteId && handoffInbox?.ackHandoff) {
       try {
         handoffInbox.ackHandoff({

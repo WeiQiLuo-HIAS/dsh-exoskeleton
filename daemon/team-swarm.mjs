@@ -15,7 +15,7 @@
  *   `interrupt_active` (requests host interruption of currently running bound turns).
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -46,6 +46,7 @@ import { startSwarmRelayServer } from "../scripts/swarm-relay-server.mjs";
 const MAX_AI_RELAY_HOPS = 4;
 const MAX_CONTEXT_MESSAGES = 120;
 const MAX_CONTEXT_CHARS = 48_000;
+export const MAX_WAKE_PACKET_BYTES = 14 * 1024;
 const SYNC_PAGE_SIZE = 500;
 const MAX_SYNC_PAGES = 50; // Up to 25,000 events per sync catch-up, prevents infinite loops
 const MAX_DELIVERED_KEYS = 400;
@@ -53,6 +54,78 @@ const MAX_PENDING_WAKES = 80;
 const MAX_WAKE_LOG = 80;
 const ALL_MENTION_TOKENS = new Set(["@all", "all", "@所有人", "所有人", "@全体", "全体", "@全员", "全员", "@全员ai", "全员ai"]);
 const PR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+(?:\/.*)?$/i;
+const WIN_RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EEXIST"]);
+
+function sleepSync(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { /* short backoff for transient Windows locks */ }
+}
+
+function renameSyncWithRetry(src, dest, maxAttempts = 8) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      renameSync(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!WIN_RETRYABLE_FS_CODES.has(err?.code) || attempt === maxAttempts - 1) break;
+      sleepSync(Math.min(80, 15 * (attempt + 1)));
+    }
+  }
+  throw lastErr || new Error("原子写替换失败");
+}
+
+function utf8ByteLength(str) {
+  return Buffer.byteLength(String(str || ""), "utf8");
+}
+
+function sliceUtf8Prefix(str, maxBytes) {
+  const s = String(str || "");
+  if (maxBytes <= 0 || !s) return "";
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (utf8ByteLength(s.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  // Avoid splitting a UTF-16 surrogate pair
+  if (lo > 0 && s.charCodeAt(lo - 1) >= 0xd800 && s.charCodeAt(lo - 1) <= 0xdbff) lo -= 1;
+  return s.slice(0, lo);
+}
+
+function sliceUtf8Suffix(str, maxBytes) {
+  const s = String(str || "");
+  if (maxBytes <= 0 || !s) return "";
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (utf8ByteLength(s.slice(mid)) <= maxBytes) hi = mid;
+    else lo = mid + 1;
+  }
+  if (lo < s.length && s.charCodeAt(lo) >= 0xdc00 && s.charCodeAt(lo) <= 0xdfff) lo += 1;
+  return s.slice(lo);
+}
+
+/**
+ * Selects host-appropriate delivery & wake options.
+ * Never passes `wake: "existing"` blindly to DSH or web-ai, and enforces Codex `direct_only`.
+ */
+export function buildHostDeliveryOptions(hostId) {
+  const host = String(hostId || "").trim().toLowerCase();
+  if (host === "antigravity") {
+    return { mode: "existing", wake: "existing", queueOnly: false };
+  }
+  if (host === "codex") {
+    return { mode: "existing", wake: "existing", queueOnly: false, deliveryPolicy: "direct_only" };
+  }
+  // DSH, web-ai, and generic RPC/CDP bridges reject antigravity/codex-only `wake` fields.
+  return { mode: "existing", queueOnly: false };
+}
 
 function clean(v, max = 200) {
   if (typeof v !== "string") return "";
@@ -117,14 +190,29 @@ export function buildFullContextWakeMessage({
   contextEvents,
   board,
   origin,
+  maxBytes = MAX_WAKE_PACKET_BYTES,
+  sourceArchivePath = "",
 }) {
-  const lines = [];
-  lines.push(`【多人协作群 @ 点名 · 房间「${roomName}」(${roomId})】`);
-  lines.push(`你是本机绑定的「${binding.alias}」（${binding.hostId}）。${triggerEvent.senderName} 在多人协作群中 @ 了你。`);
-  lines.push("以下是自你上次参与以来的全量群讨论上下文（人类平时的讨论未逐轮打扰你，这次一并同步给你）：");
-  lines.push("");
+  const headerLines = [
+    `【多人协作群 @ 点名 · 房间「${roomName}」(${roomId})】`,
+    `你是本机绑定的「${binding.alias}」（${binding.hostId}）。${triggerEvent.senderName} 在多人协作群中 @ 了你。`,
+    "以下是自你上次参与以来的全量群讨论上下文（人类平时的讨论未逐轮打扰你，这次一并同步给你）：",
+    "",
+  ];
 
-  const chatSlice = contextEvents.slice(-MAX_CONTEXT_MESSAGES);
+  const footerLines = [
+    "",
+    "【回群与协作方式】",
+    "请结合你当前电脑里的真实仓库、未提交改动与历史经验直接回应、讨论分工或动手在本机分支/worktree实现并跑测试。",
+    "回复到多人协作群时，请直接执行：",
+    `  node scripts/exo-swarm.mjs reply --room "${roomId}" --as "${binding.alias}" --text "你的回复内容"`,
+    `（如需直接唤醒另一位同伴的 AI 接力讨论或验收，可追加 --mention "对方AI别名"；如已提交 GitHub PR，可用 node scripts/exo-swarm.mjs pr --room "${roomId}" --url "PR链接" --commit "提交号" --summary "说明" 登记。）`,
+    ...(origin
+      ? [`也可直接 POST ${origin}/api/exoskeleton/team-swarm 传 {"action":"ai_reply","roomId":"${roomId}","alias":"${binding.alias}","text":"..."}。`]
+      : []),
+  ];
+
+  const chatSlice = (Array.isArray(contextEvents) ? contextEvents : []).slice(-MAX_CONTEXT_MESSAGES);
   let charBudget = MAX_CONTEXT_CHARS;
   const renderedMsgs = [];
   for (let i = chatSlice.length - 1; i >= 0; i--) {
@@ -138,45 +226,118 @@ export function buildFullContextWakeMessage({
     charBudget -= row.length + 2;
     renderedMsgs.unshift(row);
   }
-  lines.push(...(renderedMsgs.length ? renderedMsgs : [`#${triggerEvent.seq} [${triggerEvent.senderName}]: ${triggerEvent.payload?.text || ""}`]));
+  const msgLines = renderedMsgs.length
+    ? renderedMsgs
+    : [`#${triggerEvent.seq} [${triggerEvent.senderName}]: ${triggerEvent.payload?.text || ""}`];
 
-  if (board.members.length > 0) {
-    lines.push("");
-    lines.push("【群内成员与各自绑定的 AI】");
+  const boardLines = [];
+  if (board?.members?.length > 0) {
+    boardLines.push("");
+    boardLines.push("【群内成员与各自绑定的 AI】");
     for (const m of board.members) {
       const aiDesc = m.ais.length ? m.ais.map((a) => `@${a.alias}(${a.hostId}${a.projectName ? "·" + a.projectName : ""})`).join("、") : "暂未绑定 AI";
-      lines.push(`- ${m.displayName}：${aiDesc}`);
+      boardLines.push(`- ${m.displayName}：${aiDesc}`);
     }
   }
 
-  const activeTasks = board.tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
+  const activeTasks = (board?.tasks || []).filter((t) => t.status !== "done" && t.status !== "dropped");
   if (activeTasks.length > 0) {
-    lines.push("");
-    lines.push("【当前进行中分工】");
+    boardLines.push("");
+    boardLines.push("【当前进行中分工】");
     for (const t of activeTasks.slice(0, 12)) {
-      lines.push(`- [${t.status}] ${t.title}（负责：${t.owner || "待定"}，验收：${t.reviewer || "待定"}${t.branch ? "，分支：" + t.branch : ""}）`);
+      boardLines.push(`- [${t.status}] ${t.title}（负责：${t.owner || "待定"}，验收：${t.reviewer || "待定"}${t.branch ? "，分支：" + t.branch : ""}）`);
     }
   }
 
-  const openPrs = board.prs.filter((p) => p.latestReview?.verdict !== "pass" || p.staleReview);
+  const openPrs = (board?.prs || []).filter((p) => p.latestReview?.verdict !== "pass" || p.staleReview);
   if (openPrs.length > 0) {
-    lines.push("");
-    lines.push("【待复验 GitHub PR】");
+    boardLines.push("");
+    boardLines.push("【待复验 GitHub PR】");
     for (const p of openPrs.slice(0, 8)) {
-      lines.push(`- ${p.title || p.url} (${p.url})${p.commitSha ? " @" + p.commitSha.slice(0, 8) : ""}${p.staleReview ? " [代码已更新需复验]" : ""}`);
+      boardLines.push(`- ${p.title || p.url} (${p.url})${p.commitSha ? " @" + p.commitSha.slice(0, 8) : ""}${p.staleReview ? " [代码已更新需复验]" : ""}`);
     }
   }
 
-  lines.push("");
-  lines.push("【回群与协作方式】");
-  lines.push("请结合你当前电脑里的真实仓库、未提交改动与历史经验直接回应、讨论分工或动手在本机分支/worktree实现并跑测试。");
-  lines.push("回复到多人协作群时，请直接执行：");
-  lines.push(`  node scripts/exo-swarm.mjs reply --room "${roomId}" --as "${binding.alias}" --text "你的回复内容"`);
-  lines.push("（如需直接唤醒另一位同伴的 AI 接力讨论或验收，可追加 --mention \"对方AI别名\"；如已提交 GitHub PR，可用 node scripts/exo-swarm.mjs pr --room \"" + roomId + "\" --url \"PR链接\" --commit \"提交号\" --summary \"说明\" 登记。）");
-  if (origin) {
-    lines.push(`也可直接 POST ${origin}/api/exoskeleton/team-swarm 传 {"action":"ai_reply","roomId":"${roomId}","alias":"${binding.alias}","text":"..."}。`);
+  const fullText = [...headerLines, ...msgLines, ...boardLines, ...footerLines].join("\n");
+  const byteCap = Number.isFinite(maxBytes) && maxBytes >= 1024 ? Math.floor(maxBytes) : MAX_WAKE_PACKET_BYTES;
+  if (utf8ByteLength(fullText) <= byteCap) {
+    return fullText;
   }
-  return lines.join("\n");
+
+  // Fit strictly within the 14KB UTF-8 wire budget while preserving header, footer,
+  // reference path/sync pointer, and head/tail of the latest triggering discussion.
+  const refHint = sourceArchivePath
+    ? `完整唤醒原文已落盘：${sourceArchivePath}（也可用 node scripts/exo-swarm.mjs sync --room "${roomId}" 查原件）`
+    : `完整群记录请执行：node scripts/exo-swarm.mjs sync --room "${roomId}"（触发事件 ${triggerEvent.eventId || "#" + triggerEvent.seq}）`;
+  const headerStr = headerLines.join("\n");
+  const footerStr = footerLines.join("\n");
+  const baseOverhead = utf8ByteLength(headerStr) + utf8ByteLength(footerStr) + 8;
+  const noticeLine = `[已按 ${Math.floor(byteCap / 1024)}KB 上限截断超长唤醒包；${refHint}]`;
+  const bodyBudget = Math.max(256, byteCap - baseOverhead - utf8ByteLength(noticeLine) - 8);
+
+  // Keep as many most-recent messages as fit in the remaining byte budget.
+  const keptMsgs = [];
+  let usedBytes = 0;
+  let droppedCount = 0;
+  for (let i = msgLines.length - 1; i >= 0; i -= 1) {
+    const row = msgLines[i];
+    const rowBytes = utf8ByteLength(row) + 1;
+    if (usedBytes + rowBytes <= bodyBudget) {
+      keptMsgs.unshift(row);
+      usedBytes += rowBytes;
+    } else if (keptMsgs.length === 0) {
+      // Single giant message (e.g. >14KB pasted log): preserve both head and tail.
+      const marker = `\n... [本条正文过长已省略中间部分；${refHint}] ...\n`;
+      const avail = Math.max(120, bodyBudget - utf8ByteLength(marker) - 4);
+      const headBudget = Math.floor(avail * 0.65);
+      const tailBudget = Math.max(40, avail - headBudget);
+      const clipped = `${sliceUtf8Prefix(row, headBudget)}${marker}${sliceUtf8Suffix(row, tailBudget)}`;
+      keptMsgs.unshift(clipped);
+      usedBytes += utf8ByteLength(clipped) + 1;
+      droppedCount += i;
+      break;
+    } else {
+      droppedCount += i + 1;
+      break;
+    }
+  }
+
+  const parts = [
+    headerStr,
+    ...(droppedCount > 0 ? [`[已省略更早 ${droppedCount} 条上下文；${refHint}]`] : [noticeLine]),
+    ...keptMsgs,
+  ];
+  // Append compact board lines only if budget still allows.
+  let assembled = [...parts, footerStr].join("\n");
+  if (boardLines.length > 0 && utf8ByteLength(assembled) < byteCap - 128) {
+    const remaining = byteCap - utf8ByteLength(assembled) - 4;
+    const fittedBoard = [];
+    let bUsed = 0;
+    for (const line of boardLines) {
+      const lb = utf8ByteLength(line) + 1;
+      if (bUsed + lb > remaining) break;
+      fittedBoard.push(line);
+      bUsed += lb;
+    }
+    if (fittedBoard.length > 1) {
+      assembled = [...parts, ...fittedBoard, footerStr].join("\n");
+    }
+  }
+
+  // Final hard safety guard: guarantee UTF-8 bytes <= byteCap even with huge room names/origins.
+  if (utf8ByteLength(assembled) > byteCap) {
+    const safeFooter = [
+      "",
+      `[${refHint}]`,
+      `回复命令：node scripts/exo-swarm.mjs reply --room "${roomId}" --as "${binding.alias}" --text "你的回复内容"`,
+    ].join("\n");
+    const safeHeadMax = Math.max(256, byteCap - utf8ByteLength(safeFooter) - 16);
+    assembled = `${sliceUtf8Prefix(assembled, safeHeadMax)}\n${safeFooter}`;
+    if (utf8ByteLength(assembled) > byteCap) {
+      assembled = sliceUtf8Prefix(assembled, byteCap);
+    }
+  }
+  return assembled;
 }
 
 function ensureBindingState(b, { fallbackDeviceId = "local-device", fallbackOwnerMemberId = "", fallbackSeq = 0 } = {}) {
@@ -207,32 +368,43 @@ export function createTeamSwarmManager({
 }) {
   const dir = join(exoHome, "team-swarm");
   const profilePath = join(dir, "profile.json");
+  const profileBakPath = `${profilePath}.bak`;
+  const overflowDir = join(dir, "wake-overflow");
   const localDeviceId = clean(hostname(), 64) || "local-device";
 
-  function loadProfile() {
-    if (existsSync(profilePath)) {
-      try {
-        const d = JSON.parse(readFileSync(profilePath, "utf8"));
-        if (d && typeof d === "object") {
-          const memberId = clean(d.memberId, 64) || `u-${randomBytes(5).toString("hex")}`;
-          const deviceId = clean(d.deviceId, 64) || localDeviceId;
-          const rooms = Array.isArray(d.rooms) ? d.rooms : [];
-          for (const r of rooms) {
-            if (!Array.isArray(r.bindings)) r.bindings = [];
-            for (const b of r.bindings) {
-              ensureBindingState(b, { fallbackDeviceId: deviceId, fallbackOwnerMemberId: memberId, fallbackSeq: 0 });
-            }
-          }
-          return {
-            version: 2,
-            deviceId,
-            memberId,
-            displayName: clean(d.displayName, 40) || "我",
-            rooms,
-          };
+  function parseProfileFile(pathToRead) {
+    if (!existsSync(pathToRead)) return null;
+    try {
+      const raw = readFileSync(pathToRead, "utf8");
+      if (!raw.trim()) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+      const memberId = clean(d.memberId, 64) || `u-${randomBytes(5).toString("hex")}`;
+      const deviceId = clean(d.deviceId, 64) || localDeviceId;
+      const rooms = Array.isArray(d.rooms) ? d.rooms : [];
+      for (const r of rooms) {
+        if (!Array.isArray(r.bindings)) r.bindings = [];
+        for (const b of r.bindings) {
+          ensureBindingState(b, { fallbackDeviceId: deviceId, fallbackOwnerMemberId: memberId, fallbackSeq: 0 });
         }
-      } catch {}
+      }
+      return {
+        version: 2,
+        deviceId,
+        memberId,
+        displayName: clean(d.displayName, 40) || "我",
+        rooms,
+      };
+    } catch {
+      return null;
     }
+  }
+
+  function loadProfile() {
+    const primary = parseProfileFile(profilePath);
+    if (primary) return primary;
+    const backup = parseProfileFile(profileBakPath);
+    if (backup) return backup;
     return {
       version: 2,
       deviceId: localDeviceId,
@@ -243,13 +415,64 @@ export function createTeamSwarmManager({
   }
 
   const profile = loadProfile();
-  // roomId -> { channel, unsub, events[], serverLatestSeq, localSyncedSeq, latestSeq, status, wakeLog[], deliveryLedger: Map, bindingQueues: Map, hostedRelay }
+  // roomId -> { channel, unsub, events[], serverLatestSeq, localSyncedSeq, latestSeq, status, wakeLog[], deliveryLedger: Map, bindingQueues: Map, interruptEpochs: Map, lastInterrupt, hostedRelay }
   const activeHandles = new Map();
   const roomListeners = new Set();
+  let savingProfile = false;
+  let profileSaveDirty = false;
 
   function saveProfile() {
-    mkdirSync(dirname(profilePath), { recursive: true });
-    writeFileSync(profilePath, JSON.stringify(profile, null, 2), "utf8");
+    if (savingProfile) {
+      profileSaveDirty = true;
+      return;
+    }
+    savingProfile = true;
+    try {
+      do {
+        profileSaveDirty = false;
+        mkdirSync(dirname(profilePath), { recursive: true });
+        const serialized = `${JSON.stringify(profile, null, 2)}\n`;
+        if (existsSync(profilePath) && parseProfileFile(profilePath)) {
+          const bakTmp = `${profileBakPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+          try {
+            copyFileSync(profilePath, bakTmp);
+            renameSyncWithRetry(bakTmp, profileBakPath, 6);
+          } catch {
+            try { unlinkSync(bakTmp); } catch {}
+          }
+        }
+        const tmp = `${profilePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
+        writeFileSync(tmp, serialized, "utf8");
+        try {
+          renameSyncWithRetry(tmp, profilePath, 8);
+        } catch (err) {
+          try { unlinkSync(tmp); } catch {}
+          throw err;
+        }
+      } while (profileSaveDirty);
+    } finally {
+      savingProfile = false;
+    }
+  }
+
+  function saveOverflowArchive(roomId, eventId, fullPacket) {
+    try {
+      mkdirSync(overflowDir, { recursive: true });
+      const safeRoom = clean(roomId, 64).replace(/[^a-zA-Z0-9._-]/g, "_") || "room";
+      const safeEv = clean(eventId, 64).replace(/[^a-zA-Z0-9._-]/g, "_") || randomBytes(4).toString("hex");
+      const target = join(overflowDir, `${safeRoom}-${safeEv}.txt`);
+      const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      writeFileSync(tmp, String(fullPacket || ""), "utf8");
+      try {
+        renameSyncWithRetry(tmp, target, 6);
+      } catch {
+        try { unlinkSync(tmp); } catch {}
+        return "";
+      }
+      return target;
+    } catch {
+      return "";
+    }
   }
 
   function notifyUi(roomId, type, extra = {}) {
@@ -449,8 +672,17 @@ export function createTeamSwarmManager({
     const normMentions = new Set(ev.mentions.map(normMention).filter(Boolean));
     const hitsAll = [...normMentions].some((m) => ALL_MENTION_TOKENS.has(m));
     const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
-    const isLocalSender = ev.senderId === profile.memberId
-      || bindings.some((b) => b.bindingId === ev.senderId);
+    const evSource = clean(ev.payload?.source || ev.payload?.origin || "", 80).toLowerCase();
+    const isExplicitExternal = ev.payload?.external === true
+      || ev.payload?.isExternal === true
+      || evSource === "im-bridge"
+      || evSource.startsWith("im:")
+      || String(ev.senderId || "").startsWith("im:")
+      || String(ev.senderId || "").startsWith("external:");
+    const isLocalSender = !isExplicitExternal && (
+      ev.senderId === profile.memberId
+      || bindings.some((b) => b.bindingId === ev.senderId)
+    );
 
     const matched = [];
     for (const b of bindings) {
@@ -519,78 +751,157 @@ export function createTeamSwarmManager({
       }
     }
 
-    await Promise.all(matched.map(({ binding: b }) => enqueueBindingTask(handle, b.bindingId, async () => {
-      ensureBindingState(b, {
-        fallbackDeviceId: profile.deviceId,
-        fallbackOwnerMemberId: profile.memberId,
-        fallbackSeq: 0,
-      });
-      const generation = Math.max(1, Number(b.generation) || 1);
-      const dedupeKey = makeDeliveryDedupeKey({ eventId: ev.eventId, bindingId: b.bindingId, generation });
-
-      // Idempotent guard: never re-deliver an event already confirmed delivered for this (eventId, bindingId, generation)
-      if (b.deliveredKeys.includes(dedupeKey)) return;
-
-      const deliveredSeq = Number(b.lastDeliveredSeq || 0);
-      const hasPendingSame = b.pendingWake.some((x) => x.eventId === ev.eventId);
-      if (ev.seq <= deliveredSeq && !hasPendingSame) return;
-
-      const latestBoard = projectRoomBoard(handle.events);
-      const contextEvents = handle.events.filter(
-        (x) => x.seq > deliveredSeq && x.seq <= ev.seq && ["chat", "ai_reply"].includes(x.kind),
-      );
-      const packet = buildFullContextWakeMessage({
-        roomName: cfg.roomName,
-        roomId: cfg.roomId,
-        binding: b,
-        triggerEvent: ev,
-        contextEvents,
-        board: latestBoard,
-        origin: getOrigin(),
-      });
-
-      const wakeEntry = {
-        eventId: ev.eventId,
-        seq: ev.seq,
-        bindingId: b.bindingId,
-        bindingGeneration: generation,
-        dedupeKey,
-        alias: b.alias,
-        hostId: b.hostId,
-        sessionId: b.sessionId,
-        status: "dispatching",
-        deliveryState: "fetched",
-        readConfirmed: false,
-        label: "正在投递",
-        detail: `正在投递给 ${b.alias}（携带 ${contextEvents.length} 条上下文）…`,
-        at: new Date().toISOString(),
-      };
-      pushWakeLog(handle, wakeEntry);
-      notifyUi(cfg.roomId, "wake_status", { wakeEntry });
-
-      try {
-        const res = await relay.sendToSession({
-          fromHost: "team-swarm",
-          fromSessionId: cfg.roomId,
-          targetHostId: b.hostId,
-          targetSessionId: b.sessionId,
-          ...(b.workspaceDir ? { workspaceDir: b.workspaceDir } : {}),
-          mode: "existing",
-          wake: "existing",
-          queueOnly: false,
-          title: `多人协作群 @ 点名 · ${cfg.roomName}`,
-          message: packet,
-          idempotencyKey: `tswarm-${cfg.roomId}-${ev.eventId}-${b.bindingId}-g${generation}`.slice(0, 100),
+    await Promise.all(matched.map(({ binding: b }) => {
+      const capturedInterruptEpoch = handle.interruptEpochs?.get(b.bindingId) || 0;
+      return enqueueBindingTask(handle, b.bindingId, async () => {
+        if ((handle.interruptEpochs?.get(b.bindingId) || 0) !== capturedInterruptEpoch) {
+          pushWakeLog(handle, {
+            eventId: ev.eventId,
+            seq: ev.seq,
+            bindingId: b.bindingId,
+            bindingGeneration: Math.max(1, Number(b.generation) || 1),
+            alias: b.alias,
+            hostId: b.hostId,
+            sessionId: b.sessionId,
+            ok: false,
+            status: "interrupted",
+            deliveryState: "fetched",
+            readConfirmed: false,
+            label: DELIVERY_STATE_LABELS.interrupted || "已中断",
+            detail: `排队中的唤醒任务已被中断请求取消（${b.alias}）`,
+            at: new Date().toISOString(),
+          });
+          notifyUi(cfg.roomId, "wake_status");
+          return;
+        }
+        ensureBindingState(b, {
+          fallbackDeviceId: profile.deviceId,
+          fallbackOwnerMemberId: profile.memberId,
+          fallbackSeq: 0,
         });
+        const generation = Math.max(1, Number(b.generation) || 1);
+        const dedupeKey = makeDeliveryDedupeKey({ eventId: ev.eventId, bindingId: b.bindingId, generation });
 
-        if (!res?.ok) {
-          // IRON LAW: Failed wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
-          const errMsg = res?.error || res?.reason || `未能唤醒 ${b.alias}`;
+        // Idempotent guard: never re-deliver an event already confirmed delivered for this (eventId, bindingId, generation)
+        if (b.deliveredKeys.includes(dedupeKey)) return;
+
+        const deliveredSeq = Number(b.lastDeliveredSeq || 0);
+        const hasPendingSame = b.pendingWake.some((x) => x.eventId === ev.eventId);
+        if (ev.seq <= deliveredSeq && !hasPendingSame) return;
+
+        const latestBoard = projectRoomBoard(handle.events);
+        const contextEvents = handle.events.filter(
+          (x) => x.seq > deliveredSeq && x.seq <= ev.seq && ["chat", "ai_reply"].includes(x.kind),
+        );
+        const packetBaseInput = {
+          roomName: cfg.roomName,
+          roomId: cfg.roomId,
+          binding: b,
+          triggerEvent: ev,
+          contextEvents,
+          board: latestBoard,
+          origin: getOrigin(),
+        };
+        const rawUnbounded = buildFullContextWakeMessage({ ...packetBaseInput, maxBytes: Number.MAX_SAFE_INTEGER });
+        let packet = rawUnbounded;
+        if (utf8ByteLength(rawUnbounded) > MAX_WAKE_PACKET_BYTES) {
+          const sourceArchivePath = saveOverflowArchive(cfg.roomId, ev.eventId, rawUnbounded);
+          packet = buildFullContextWakeMessage({
+            ...packetBaseInput,
+            maxBytes: MAX_WAKE_PACKET_BYTES,
+            sourceArchivePath,
+          });
+        }
+
+        const wakeEntry = {
+          eventId: ev.eventId,
+          seq: ev.seq,
+          bindingId: b.bindingId,
+          bindingGeneration: generation,
+          dedupeKey,
+          alias: b.alias,
+          hostId: b.hostId,
+          sessionId: b.sessionId,
+          status: "dispatching",
+          deliveryState: "fetched",
+          readConfirmed: false,
+          label: "正在投递",
+          detail: `正在投递给 ${b.alias}（携带 ${contextEvents.length} 条上下文）…`,
+          at: new Date().toISOString(),
+        };
+        pushWakeLog(handle, wakeEntry);
+        notifyUi(cfg.roomId, "wake_status", { wakeEntry });
+
+        try {
+          const hostDeliveryOpts = buildHostDeliveryOptions(b.hostId);
+          const res = await relay.sendToSession({
+            fromHost: "team-swarm",
+            fromSessionId: cfg.roomId,
+            targetHostId: b.hostId,
+            targetSessionId: b.sessionId,
+            ...(b.workspaceDir ? { workspaceDir: b.workspaceDir } : {}),
+            ...hostDeliveryOpts,
+            title: `多人协作群 @ 点名 · ${cfg.roomName}`,
+            message: packet,
+            idempotencyKey: `tswarm-${cfg.roomId}-${ev.eventId}-${b.bindingId}-g${generation}`.slice(0, 100),
+          });
+
+          if (!res?.ok) {
+            // IRON LAW: Failed wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
+            const errMsg = res?.error || res?.reason || `未能唤醒 ${b.alias}`;
+            enqueuePendingWake(b, { eventId: ev.eventId, seq: ev.seq, generation, error: errMsg });
+            saveProfile();
+
+            wakeEntry.ok = false;
+            wakeEntry.deliveryId = res?.deliveryId || "";
+            wakeEntry.status = "failed";
+            wakeEntry.deliveryState = "failed";
+            wakeEntry.readConfirmed = false;
+            wakeEntry.label = DELIVERY_STATE_LABELS.failed;
+            wakeEntry.error = errMsg;
+            wakeEntry.detail = `唤醒失败待补发（${b.alias}）：${errMsg}`;
+            upsertDeliveryLedger(handle, wakeEntry);
+          } else {
+            // Confirmed handoff to host: now safe to advance lastDeliveredSeq & record dedupe key
+            if (ev.seq > (Number(b.lastDeliveredSeq) || 0)) {
+              b.lastDeliveredSeq = ev.seq;
+              b.lastTriggeredSeq = b.lastDeliveredSeq;
+            }
+            markBindingDeliveredKey(b, dedupeKey);
+            settlePendingWakesUpTo(b, ev.seq, generation);
+
+            const evidence = classifyDeliveryEvidence(res);
+            const finalState = evidence.state === "fetched" ? "dispatched" : evidence.state;
+            const readConfirmed = evidence.readConfirmed === true;
+            if (readConfirmed && ev.seq > (Number(b.ackedSeq) || 0)) {
+              b.ackedSeq = ev.seq;
+            }
+            saveProfile();
+
+            wakeEntry.ok = true;
+            wakeEntry.deliveryId = res?.deliveryId || "";
+            wakeEntry.wakeState = res?.wake?.state || res?.wakeState || "";
+            wakeEntry.wakeReason = res?.wake?.reason || res?.wakeReason || "";
+            wakeEntry.deliveryState = finalState;
+            wakeEntry.status = finalState;
+            wakeEntry.readConfirmed = readConfirmed;
+            wakeEntry.label = DELIVERY_STATE_LABELS[finalState] || finalState;
+            wakeEntry.detail = finalState === "read_confirmed"
+              ? `目标已签收 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
+              : finalState === "replied"
+                ? `已回复 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
+                : finalState === "verified"
+                  ? `已同版验收 · ${b.alias}`
+                  : `已送达待读 · ${b.alias}（已交宿主处理，附 ${contextEvents.length} 条上下文，等待目标签收）`;
+            upsertDeliveryLedger(handle, wakeEntry);
+          }
+        } catch (err) {
+          // IRON LAW: Exception during wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
+          const errMsg = err instanceof Error ? err.message : `唤醒 ${b.alias} 失败`;
           enqueuePendingWake(b, { eventId: ev.eventId, seq: ev.seq, generation, error: errMsg });
           saveProfile();
 
           wakeEntry.ok = false;
-          wakeEntry.deliveryId = res?.deliveryId || "";
           wakeEntry.status = "failed";
           wakeEntry.deliveryState = "failed";
           wakeEntry.readConfirmed = false;
@@ -598,57 +909,10 @@ export function createTeamSwarmManager({
           wakeEntry.error = errMsg;
           wakeEntry.detail = `唤醒失败待补发（${b.alias}）：${errMsg}`;
           upsertDeliveryLedger(handle, wakeEntry);
-        } else {
-          // Confirmed handoff to host: now safe to advance lastDeliveredSeq & record dedupe key
-          if (ev.seq > (Number(b.lastDeliveredSeq) || 0)) {
-            b.lastDeliveredSeq = ev.seq;
-            b.lastTriggeredSeq = b.lastDeliveredSeq;
-          }
-          markBindingDeliveredKey(b, dedupeKey);
-          settlePendingWakesUpTo(b, ev.seq, generation);
-
-          const evidence = classifyDeliveryEvidence(res);
-          const finalState = evidence.state === "fetched" ? "dispatched" : evidence.state;
-          const readConfirmed = evidence.readConfirmed === true;
-          if (readConfirmed && ev.seq > (Number(b.ackedSeq) || 0)) {
-            b.ackedSeq = ev.seq;
-          }
-          saveProfile();
-
-          wakeEntry.ok = true;
-          wakeEntry.deliveryId = res?.deliveryId || "";
-          wakeEntry.wakeState = res?.wake?.state || res?.wakeState || "";
-          wakeEntry.wakeReason = res?.wake?.reason || res?.wakeReason || "";
-          wakeEntry.deliveryState = finalState;
-          wakeEntry.status = finalState;
-          wakeEntry.readConfirmed = readConfirmed;
-          wakeEntry.label = DELIVERY_STATE_LABELS[finalState] || finalState;
-          wakeEntry.detail = finalState === "read_confirmed"
-            ? `目标已签收 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
-            : finalState === "replied"
-              ? `已回复 · ${b.alias}（附 ${contextEvents.length} 条上下文）`
-              : finalState === "verified"
-                ? `已同版验收 · ${b.alias}`
-                : `已送达待读 · ${b.alias}（已交宿主处理，附 ${contextEvents.length} 条上下文，等待目标签收）`;
-          upsertDeliveryLedger(handle, wakeEntry);
         }
-      } catch (err) {
-        // IRON LAW: Exception during wake MUST NOT advance lastDeliveredSeq / lastTriggeredSeq!
-        const errMsg = err instanceof Error ? err.message : `唤醒 ${b.alias} 失败`;
-        enqueuePendingWake(b, { eventId: ev.eventId, seq: ev.seq, generation, error: errMsg });
-        saveProfile();
-
-        wakeEntry.ok = false;
-        wakeEntry.status = "failed";
-        wakeEntry.deliveryState = "failed";
-        wakeEntry.readConfirmed = false;
-        wakeEntry.label = DELIVERY_STATE_LABELS.failed;
-        wakeEntry.error = errMsg;
-        wakeEntry.detail = `唤醒失败待补发（${b.alias}）：${errMsg}`;
-        upsertDeliveryLedger(handle, wakeEntry);
-      }
-      notifyUi(cfg.roomId, "wake_status", { wakeEntry });
-    })));
+        notifyUi(cfg.roomId, "wake_status", { wakeEntry });
+      });
+    }));
   }
 
   function mergeEvent(cfg, handle, ev, { allowTrigger = true } = {}) {
@@ -732,6 +996,8 @@ export function createTeamSwarmManager({
       wakeLog: [],
       deliveryLedger: new Map(),
       bindingQueues: new Map(),
+      interruptEpochs: new Map(),
+      lastInterrupt: null,
       unsub: null,
       hostedRelay: null,
     };
@@ -1190,13 +1456,38 @@ export function createTeamSwarmManager({
     const parsedMentions = extractMentionsFromText(text);
     const mentions = [...new Set([...explicitMentions, ...parsedMentions])];
 
+    const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
+    const rawSource = clean(input.source || input.origin || "", 80);
+    const rawSourceLower = rawSource.toLowerCase();
+    const rawSenderId = clean(input.senderId || "", 120);
+    const isExternalBridge = !isAi && (
+      input.external === true
+      || input.isExternal === true
+      || rawSourceLower === "im-bridge"
+      || rawSourceLower.startsWith("im:")
+      || rawSenderId.startsWith("im:")
+      || rawSenderId.startsWith("external:")
+      || (Boolean(rawSenderId) && rawSenderId !== profile.memberId && !bindings.some((b) => b.bindingId === rawSenderId))
+    );
+
     let senderId = profile.memberId;
-    let senderName = clean(input.asName, 40) || profile.displayName;
+    let senderName = clean(input.asName || input.senderName, 40) || profile.displayName;
     if (isAi) {
       const alias = clean(input.alias || input.senderName, 40) || "本机 AI";
-      const matchedBinding = (cfg.bindings || []).find((b) => normMention(b.alias) === normMention(alias));
+      const matchedBinding = bindings.find((b) => normMention(b.alias) === normMention(alias));
       senderId = matchedBinding?.bindingId || `ai:${alias}`;
       senderName = matchedBinding?.alias || alias;
+    } else if (isExternalBridge) {
+      // Strictly preserve external identity and NEVER fall back to local profile.memberId
+      // so external IM bridges cannot spoof local owner privileges or bypass allowExternalAllWake: false.
+      const collidesLocal = !rawSenderId
+        || rawSenderId === profile.memberId
+        || bindings.some((b) => b.bindingId === rawSenderId);
+      const originTag = rawSourceLower || "im-bridge";
+      senderId = collidesLocal
+        ? `external:${originTag}:${rawSenderId || "member"}`
+        : rawSenderId;
+      senderName = clean(input.senderName || input.asName, 40) || "外部成员";
     }
 
     const { event, replay } = await handle.channel.append({
@@ -1208,6 +1499,7 @@ export function createTeamSwarmManager({
       mentions,
       payload: {
         text,
+        ...(isExternalBridge ? { external: true, isExternal: true, ...(rawSource ? { source: rawSource } : { source: "im-bridge" }) } : {}),
         ...(Number.isSafeInteger(input.hopCount) ? { hopCount: input.hopCount } : {}),
         ...(input.replyToSeq ? { replyToSeq: Number(input.replyToSeq) } : {}),
       },
@@ -1433,6 +1725,7 @@ export function createTeamSwarmManager({
     bindingIds = [],
     reason = "人类请求中断当前活跃轮次",
     alsoStopRelay = false,
+    clearPendingWake = true,
   }) {
     const cfg = findRoomConfig(roomId);
     if (!cfg) throw new Error("未找到该协作房间");
@@ -1450,8 +1743,20 @@ export function createTeamSwarmManager({
         ? relay.abortSession.bind(relay)
         : (typeof relay?.cancelSessionTurn === "function" ? relay.cancelSessionTurn.bind(relay) : null));
 
+    let cancelledQueuedCount = 0;
+    let clearedPendingCount = 0;
+    let profileTouched = false;
     const results = [];
     for (const b of targets) {
+      // Advance interrupt epoch so any still-queued wake task for this binding cancels before dispatch.
+      const prevEpoch = handle.interruptEpochs?.get(b.bindingId) || 0;
+      handle.interruptEpochs?.set(b.bindingId, prevEpoch + 1);
+      if (handle.bindingQueues?.has(b.bindingId)) cancelledQueuedCount += 1;
+      if (clearPendingWake !== false && Array.isArray(b.pendingWake) && b.pendingWake.length > 0) {
+        clearedPendingCount += b.pendingWake.length;
+        b.pendingWake = [];
+        profileTouched = true;
+      }
       if (!interruptFn) {
         const item = {
           bindingId: b.bindingId,
@@ -1518,8 +1823,18 @@ export function createTeamSwarmManager({
         results.push({ bindingId: b.bindingId, alias: b.alias, hostId: b.hostId, sessionId: b.sessionId, ok: false, state: "failed", detail });
       }
     }
+    if (profileTouched) saveProfile();
 
-    notifyUi(cfg.roomId, "wake_status", { control: "interrupt_active" });
+    handle.lastInterrupt = {
+      at: new Date().toISOString(),
+      reason: clean(reason, 200),
+      targetCount: targets.length,
+      interruptedCount: results.filter((r) => r.ok).length,
+      cancelledQueuedCount,
+      clearedPendingCount,
+      alsoStopRelay: alsoStopRelay === true,
+    };
+    notifyUi(cfg.roomId, "wake_status", { control: "interrupt_active", lastInterrupt: handle.lastInterrupt });
     return {
       ok: true,
       action: "interrupt_active",
@@ -1528,6 +1843,9 @@ export function createTeamSwarmManager({
       interruptedCount: results.filter((r) => r.ok).length,
       unsupportedCount: results.filter((r) => r.state === "unsupported").length,
       failedCount: results.filter((r) => !r.ok && r.state !== "unsupported").length,
+      cancelledQueuedCount,
+      clearedPendingCount,
+      alsoStopRelay: alsoStopRelay === true,
       results,
       snapshot: getRoomSnapshot(cfg.roomId),
     };

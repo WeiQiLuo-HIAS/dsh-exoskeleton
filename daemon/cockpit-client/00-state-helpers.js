@@ -8,9 +8,18 @@ var state = {
   theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
   activeView: "home",           // home | rooms | blueprint | preview | collab | memory | vault | local_apps | connect | ext_stage | compare_stage
   roomsFrameLoaded: false,
+  swarmFrameLoaded: false,
   roomsDraftDirty: false,
   pendingRoomSelectWs: "",
   newerUiBuildId: "",
+  layoutSyncTimer: null,
+  pendingLayoutSyncSpaceId: "",
+  sseUnloadHooked: false,
+  savingPrefBusy: false,
+  blindReviewBusy: false,
+  extRegisterBusy: false,
+  frpSaveBusy: false,
+  frpProbeBusy: false,
   hostPopoverOpen: false,
   localAssets: null,
   assetsRefreshing: false,
@@ -289,8 +298,23 @@ function withWorkspaceQuery(url, explicitWs) {
 }
 
 function fetchJson(url, opts) {
-  return fetch(url, opts || {}).then(function (res) {
+  var cfg = opts ? Object.assign({}, opts) : {};
+  var timeoutMs = typeof cfg.timeoutMs === "number" ? cfg.timeoutMs : 20000;
+  delete cfg.timeoutMs;
+  var controller = null;
+  var timer = null;
+  var timedOut = false;
+  if (timeoutMs > 0 && !cfg.signal && typeof AbortController === "function") {
+    controller = new AbortController();
+    cfg.signal = controller.signal;
+    timer = setTimeout(function () {
+      timedOut = true;
+      try { controller.abort(); } catch (e) {}
+    }, timeoutMs);
+  }
+  return fetch(url, cfg).then(function (res) {
     return res.text().then(function (txt) {
+      if (timer) { clearTimeout(timer); timer = null; }
       var data = null;
       if (txt) {
         try { data = JSON.parse(txt); } catch (e) { data = { rawText: txt }; }
@@ -298,7 +322,15 @@ function fetchJson(url, opts) {
       return { ok: res.ok, status: res.status, data: data };
     });
   }).catch(function (err) {
-    return { ok: false, status: 0, data: null, error: String((err && err.message) || err || "network") };
+    if (timer) { clearTimeout(timer); timer = null; }
+    var isTimeout = timedOut || (err && err.name === "AbortError" && timeoutMs > 0);
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      timedOut: Boolean(isTimeout),
+      error: isTimeout ? "请求超时，请检查本地服务状态后重试" : String((err && err.message) || err || "network")
+    };
   });
 }
 

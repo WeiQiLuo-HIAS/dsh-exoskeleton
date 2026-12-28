@@ -82,7 +82,7 @@ isolated("129 次手机直发后重启，断线首号只读，整段提示一致
   const lookup=reads[0];
   assert.equal(lookup.expectedPrompt,undefined);
   assert.equal(lookup.expectedPromptDigest,hash(JSON.stringify(original)));
-  for (const wrong of [original.slice(0,-1),original+"!",original.replace(a.deliveryId,"SD-other000-aa")]) {
+  for (const wrong of [original.slice(0,-1),original+"!",original.replace("来自手机","来自其他手机")]) {
     const v=await readCodexMobile(file,lookup,peer(q.sessionId,wrong));
     assert.equal(v.state,"pending");
     assert.ok(!v.reply);

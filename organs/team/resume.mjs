@@ -1,9 +1,9 @@
 import { cards, check, digest, query, root, state } from "./common.mjs";
 import { readProjectBoard } from "./project-read.mjs";
-import { inspectDelivery, verifyRecord } from "./files.mjs";
+import { evaluatePassValidity, inspectDelivery, verifyRecord } from "./files.mjs";
 import { checkAttachment, findNode, nodeRef, preview } from "./project.mjs";
 import { basis } from "./coordination.mjs";
-import { handover, overview } from "./handover.mjs";
+import { blocking, handover, overview, reports } from "./handover.mjs";
 import { reviewState, checkedSummary } from "./review-state.mjs";
 import { projectTicket } from "./prototypes.mjs";
 import { resolve } from "node:path";
@@ -78,12 +78,38 @@ export async function readTicket(api, s, ticketId) {
   await checkAttachment(api, s, integrity);
   const directionCurrent = integrity.basisRef === basis(api.team, s, m.nodeId);
   const last = m.lastVerification;
-  const stale = !!last && (last.staleForCurrentVersion === true || last.testedVersion !== m.deliveryVersion ||
-    integrity.integrity !== "matched" || !directionCurrent || t.column === "in-progress");
-  const currentPass = !!(t.column === "done" && !stale && last?.verdict === "pass" && last.actor?.trim() &&
-    m.deliveredBy?.trim() && last.actor.trim().toLowerCase() !== m.deliveredBy.trim().toLowerCase());
-  const detail={ ...t, ...integrity, directionCurrent, stale, currentPass };
-  return {...detail,reviewState:reviewState({...m,column:t.column},detail)};
+  const openBlockingCount = blocking(reports(api, t.ticketId), m).length;
+  const passEval = evaluatePassValidity({
+    column: t.column,
+    requireDone: true,
+    deliveryState: m.deliveryState,
+    deliveryVersion: m.deliveryVersion,
+    deliveredBy: m.deliveredBy,
+    testedVersion: last?.testedVersion,
+    verdict: last?.verdict,
+    reviewerActor: last?.actor,
+    staleForCurrentVersion: last?.staleForCurrentVersion === true,
+    integrity: integrity.integrity,
+    directionCurrent,
+    requiredScope: t.requiredScope || [],
+    coveredScope: last?.coveredScope,
+    uncoveredScope: last?.uncoveredScope || [],
+    missingBlocks: last?.missingBlocks || [],
+    openBlockingCount,
+    requireBlueprintCheck: false,
+  });
+  const stale = !!last && passEval.stale;
+  const currentPass = passEval.valid;
+  const detail = {
+    ...t,
+    ...integrity,
+    directionCurrent,
+    stale,
+    currentPass,
+    ...(passEval.reasons.length ? { passReasons: passEval.reasons } : {}),
+    ...(passEval.omittedScope.length ? { omittedScope: passEval.omittedScope } : {}),
+  };
+  return { ...detail, reviewState: reviewState({ ...m, column: t.column }, detail) };
 }
 
 const entry = (s, n) => ({ id: n.id, title: cut(n.title, 150), parentId: n.parentId,

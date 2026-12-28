@@ -33,6 +33,14 @@ import {
   mountRemoteTunnelRoutes,
 } from "./remote-tunnel.mjs";
 import {
+  computeClientHelloAuthTag,
+  createE2eeStreamServer,
+  decryptStreamFrame,
+  deriveStreamKeys,
+  encryptStreamFrame,
+  verifyHelloOkAuthTag,
+} from "./e2ee-stream.mjs";
+import {
   createCloudE2eeSwarmChannel,
   decryptSwarmPayload,
   encryptSwarmPayload,
@@ -1095,5 +1103,197 @@ describe("Unified Cloud Relay + Pluggable Transports + IM Bridges End-to-End", (
     const mobileResp = await callPromise;
     assert.equal(mobileResp.status, 200);
     assert.deepEqual(await mobileResp.json(), { ok: true, via: "http-long-poll" });
+  });
+
+  it("detects blackhole heartbeat pongTimeout, closes stale socket, and reconnects automatically", async () => {
+    const events = [];
+    let attempt = 0;
+    const closedSockets = [];
+
+    class FakeBlackholeWs extends EventTarget {
+      static OPEN = 1;
+      static CLOSED = 3;
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = FakeBlackholeWs.OPEN;
+        this.attemptIndex = ++attempt;
+        this.sent = [];
+        queueMicrotask(() => {
+          this.dispatchEvent(new Event("open"));
+        });
+      }
+      send(raw) {
+        this.sent.push(raw);
+        let msg = null;
+        try { msg = JSON.parse(raw); } catch {}
+        // First connection is a network blackhole (drops all pings, never replies pong).
+        // Second connection replies pong normally.
+        if (this.attemptIndex >= 2 && msg?.type === "ping") {
+          queueMicrotask(() => {
+            if (this.readyState === FakeBlackholeWs.OPEN) {
+              this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "pong", ts: Date.now() }) }));
+            }
+          });
+        }
+      }
+      close(code, reason) {
+        this.readyState = FakeBlackholeWs.CLOSED;
+        closedSockets.push({ attemptIndex: this.attemptIndex, code, reason });
+        // Intentionally do NOT emit "close" immediately on blackhole socket to prove timeout handler does not hang.
+      }
+    }
+
+    const client = createUnifiedRelayClient({
+      relayUrl: "http://127.0.0.1:18960",
+      hostId: "pc-pong-timeout",
+      hostToken: "pong-timeout-host-token-123456",
+      localPort: 18956,
+      pingIntervalMs: 35,
+      pongTimeoutMs: 90,
+      reconnectDelaysMs: [30, 60],
+      WebSocketImpl: FakeBlackholeWs,
+      onStatus: (st) => events.push(st.state),
+    });
+    cleanups.push(() => client.stop());
+
+    client.start();
+    await client.waitUntilConnected(1000);
+    assert.equal(attempt, 1);
+
+    // Wait for pongTimeout to fire and trigger reconnect to attempt #2
+    await new Promise((resolveWait, rejectWait) => {
+      const deadline = Date.now() + 2000;
+      const tick = () => {
+        if (attempt >= 2 && client.status().connected && client.status().heartbeatTimeouts >= 1) return resolveWait();
+        if (Date.now() > deadline) return rejectWait(new Error(`expected heartbeat timeout reconnect, got attempt=${attempt}, status=${JSON.stringify(client.status())}`));
+        setTimeout(tick, 20);
+      };
+      tick();
+    });
+
+    assert.ok(closedSockets.some((c) => c.attemptIndex === 1 && c.reason === "heartbeat_timeout"));
+    assert.ok(events.includes("reconnecting"));
+    assert.ok(client.status().heartbeatTimeouts >= 1);
+    assert.equal(client.status().connected, true);
+
+    // Hold open > 150ms on healthy connection #2 to verify normal pong prevents spurious timeouts
+    const timeoutsBefore = client.status().heartbeatTimeouts;
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(client.status().heartbeatTimeouts, timeoutsBefore);
+    assert.equal(client.status().connected, true);
+    await client.stop();
+  });
+
+  it("forwards /api/exoskeleton/v1/e2ee/stream WebSocket upgrade end-to-end through unified relay with strict path & auth enforcement", async () => {
+    const observedFrames = [];
+    const relay = await startUnifiedRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      onTunnelFrame: (info) => observedFrames.push(JSON.stringify(info)),
+    });
+    cleanups.push(() => relay.close());
+
+    const remoteToken = `stream-bearer-${randomBytes(12).toString("hex")}`;
+    const e2eeKeyBuf = randomBytes(32);
+    const e2eeKeyB64 = e2eeKeyBuf.toString("base64");
+    const keyId = computeKeyId(e2eeKeyBuf);
+
+    const e2eeStream = createE2eeStreamServer({
+      getKeyMeta: () => ({ keyBuf: e2eeKeyBuf, e2eeKey: e2eeKeyB64, keyId }),
+      verifyBearerToken: (tok) => tok === remoteToken,
+      pingIntervalMs: 0,
+    });
+    cleanups.push(() => e2eeStream.dispose());
+
+    const localHostSrv = await startHttpServer((_req, res) => {
+      sendJson(res, 426, { ok: false, error: "exo-e2ee-v1 required" });
+    });
+    e2eeStream.attachUpgradeHandler(localHostSrv.server);
+
+    const hostId = "pc-stream-relay-01";
+    const hostToken = `stream-host-tok-${randomBytes(12).toString("hex")}`;
+    const tunnelClient = createUnifiedRelayClient({
+      relayUrl: relay.url,
+      hostId,
+      hostToken,
+      localPort: localHostSrv.port,
+      reconnectDelaysMs: [60, 120],
+    });
+    cleanups.push(() => tunnelClient.stop());
+    tunnelClient.start();
+    await tunnelClient.waitUntilConnected(3000);
+
+    const wsRelayBase = relay.url.replace("http://", "ws://");
+
+    // 1. Disallowed WS path MUST be rejected (403)
+    await assert.rejects(
+      () => new Promise((ok, fail) => {
+        const badPathWs = new WebSocket(`${wsRelayBase}/tunnel/call/${hostId}/api/exoskeleton/other/ws`, {
+          headers: { Authorization: `Bearer ${remoteToken}` },
+        });
+        badPathWs.addEventListener("open", () => { badPathWs.close(); ok(); });
+        badPathWs.addEventListener("error", () => fail(new Error("forbidden")));
+      }),
+    );
+
+    // 2. Wrong Bearer token MUST be rejected by local e2ee-stream (401 propagated)
+    await assert.rejects(
+      () => new Promise((ok, fail) => {
+        const badAuthWs = new WebSocket(`${wsRelayBase}/tunnel/call/${hostId}/api/exoskeleton/v1/e2ee/stream`, {
+          headers: { Authorization: "Bearer wrong-token" },
+        });
+        badAuthWs.addEventListener("open", () => { badAuthWs.close(); ok(); });
+        badAuthWs.addEventListener("error", () => fail(new Error("unauthorized")));
+      }),
+    );
+
+    // 3. Valid Bearer token completes full RFC 6455 + HKDF/GCM E2EE handshake & encrypted ping/pong over unified relay
+    const mobileWs = new WebSocket(`${wsRelayBase}/tunnel/call/${hostId}/api/exoskeleton/v1/e2ee/stream`, {
+      headers: { Authorization: `Bearer ${remoteToken}` },
+    });
+    cleanups.push(() => { try { mobileWs.close(); } catch {} });
+
+    await new Promise((ok, fail) => {
+      mobileWs.addEventListener("open", () => ok(), { once: true });
+      mobileWs.addEventListener("error", () => fail(new Error("mobile stream failed to open")), { once: true });
+    });
+
+    const deviceId = "phone-stream-01";
+    const clientNonceB64 = randomBytes(32).toString("base64");
+    const clientAuthTagB64 = computeClientHelloAuthTag({ keyBuf: e2eeKeyBuf, clientNonceB64, deviceId });
+
+    const nextMsg = () => new Promise((resolveMsg, rejectMsg) => {
+      const timer = setTimeout(() => rejectMsg(new Error("stream message timeout")), 3000);
+      mobileWs.addEventListener("message", (ev) => {
+        clearTimeout(timer);
+        resolveMsg(JSON.parse(String(ev.data)));
+      }, { once: true });
+    });
+
+    const helloOkPromise = nextMsg();
+    mobileWs.send(JSON.stringify({ type: "hello", v: 1, deviceId, keyId, clientNonceB64, clientAuthTagB64 }));
+    const helloOk = await helloOkPromise;
+    assert.equal(helloOk.type, "hello_ok");
+    const keys = deriveStreamKeys({ keyBuf: e2eeKeyBuf, clientNonce: clientNonceB64, serverNonce: helloOk.serverNonceB64 });
+    assert.equal(verifyHelloOkAuthTag({ s2cKey: keys.s2cKey, clientNonceB64, serverNonceB64: helloOk.serverNonceB64, deviceId, authTagB64: helloOk.authTagB64 }), true);
+
+    const pongPromise = nextMsg();
+    const encPing = encryptStreamFrame({
+      keyBuf: keys.c2sKey,
+      direction: "c2s",
+      seq: 1,
+      deviceId,
+      payloadObj: { type: "ping", ts: 123456789, secretTag: "STREAM_SECRET_MARKER_9911" },
+    });
+    mobileWs.send(JSON.stringify(encPing));
+    const encPong = await pongPromise;
+    const decPong = decryptStreamFrame({ keyBuf: keys.s2cKey, direction: "s2c", deviceId, envelope: encPong });
+    assert.equal(decPong.payload.type, "pong");
+    assert.equal(decPong.payload.ts, 123456789);
+
+    // Zero-knowledge check: relay never saw inner encrypted payload marker
+    assert.equal(observedFrames.join("\n").includes("STREAM_SECRET_MARKER_9911"), false);
+    mobileWs.close(1000, "done");
   });
 });

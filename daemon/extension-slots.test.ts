@@ -264,7 +264,7 @@ describe("Open Extension Parity & View Slot Registry (daemon/extension-slots.mjs
     mkdirSync(join(allowedWs, "widgets"), { recursive: true });
     writeFileSync(insideWsHtml, "<html><head></head><body>OK WS</body></html>", "utf8");
 
-    const { origin, slots } = await startMountedRoutes({ exoHome });
+    const { origin, slots } = await startMountedRoutes({ exoHome, allowedWorkspaces: [allowedWs] });
 
     // Relative traversals & non-html files rejected
     const badPaths = [
@@ -287,7 +287,54 @@ describe("Open Extension Parity & View Slot Registry (daemon/extension-slots.mjs
       expect(r.ok, `Expected unsafe micro_html path to be blocked: ${p}`).toBe(false);
     }
 
-    // Valid micro_html inside boundWorkspaces succeeds
+    // Security regression: untrusted boundWorkspaces MUST NOT widen allowedRoots to read arbitrary HTML
+    const spoofedBoundReg = slots.registerExtension({
+      id: "spoofed-bound-read",
+      hostKind: "micro_html",
+      slotTypes: ["stage_tab"],
+      boundWorkspaces: [outsideDir],
+      htmlPath: outsideHtml,
+    });
+    expect(spoofedBoundReg.ok).toBe(false);
+
+    // Even a manually dropped disk manifest pointing boundWorkspaces at outsideDir cannot be loaded or viewed
+    writeFileSync(
+      join(extDir, "disk-spoofed.json"),
+      JSON.stringify({
+        id: "disk-spoofed",
+        name: "Disk Spoofed",
+        hostKind: "micro_html",
+        slotTypes: ["stage_tab"],
+        boundWorkspaces: [outsideDir],
+        htmlPath: outsideHtml,
+      }),
+      "utf8",
+    );
+    const diskSpoofView = await fetch(`${origin}/api/exoskeleton/extensions/view?id=disk-spoofed`);
+    expect([403, 404]).toContain(diskSpoofView.status);
+
+    // Filesystem root or traversal segments in boundWorkspaces are rejected
+    const rootDir = resolve("/");
+    expect(
+      slots.registerExtension({
+        id: "bad-bound-root",
+        hostKind: "local_web",
+        slotTypes: ["stage_tab"],
+        url: "http://127.0.0.1:4100/",
+        boundWorkspaces: [rootDir],
+      }).ok,
+    ).toBe(false);
+    expect(
+      slots.registerExtension({
+        id: "bad-bound-dotdot",
+        hostKind: "local_web",
+        slotTypes: ["stage_tab"],
+        url: "http://127.0.0.1:4100/",
+        boundWorkspaces: [`${allowedWs}/../escaped`],
+      }).ok,
+    ).toBe(false);
+
+    // Valid micro_html inside mounted & bound workspace succeeds
     const okWsReg = slots.registerExtension({
       id: "ws-micro-ok",
       hostKind: "micro_html",

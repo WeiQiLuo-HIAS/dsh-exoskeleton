@@ -472,14 +472,18 @@ export function createHostBridge({
       const model = typeof modelRaw === "string" ? modelRaw : (typeof modelRaw?.model === "string" ? modelRaw.model : "");
       const roleId = sessionRoleCache.get(id) || "";
       const turnState = getHostSessionTurnState(id);
+      const isBusy = typeof turnState === "string"
+        ? (turnState === "running" || turnState === "awaiting_approval")
+        : Boolean(turnState?.busy);
       out.push({
         id,
         title,
         workspaceDir: cwd,
         ...(roleId ? { roleId } : {}),
         ...(model ? { model } : {}),
-        running: Boolean(turnState?.busy),
-        runState: turnState?.busy ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
+        turnState: typeof turnState === "string" ? turnState : (isBusy ? "running" : "idle"),
+        running: isBusy,
+        runState: isBusy ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
         updatedAt: new Date().toISOString(),
       });
     }

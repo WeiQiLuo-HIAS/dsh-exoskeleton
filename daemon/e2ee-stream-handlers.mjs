@@ -18,6 +18,9 @@ import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
 
 const MAX_STREAM_VISIBLE_SESSIONS = 60;
+const DEFAULT_CODEX_STREAM_TIMEOUT_MS = 24_000;
+const MAX_CODEX_STREAM_TIMEOUT_MS = 40_000;
+const CODEX_PROGRESS_HEARTBEAT_MS = 6_000;
 
 function parseSessionTs(raw) {
   const s = cleanStr(raw, 80);
@@ -178,7 +181,7 @@ export function createE2eeStreamHandlers(deps = {}) {
     const draftList = Array.isArray(stateSnap?.blueprint?.scratchpad) ? stateSnap.blueprint.scratchpad : [];
     const pendingDecisions = collectPendingDecisions({ ...stateSnap, workspaceDir: overviewWsDir }, overview, rows);
     const previews = Array.isArray(stateSnap?.previews?.versions) ? stateSnap.previews.versions : [];
-    let messages = isStandaloneSession ? [] : mapTimelineToMessages(stateSnap?.timelineTail, tailLimit);
+    let messages = (isStandaloneSession || isCodex) ? [] : mapTimelineToMessages(stateSnap?.timelineTail, tailLimit);
     let historyInfo;
     if (paired && deviceId && sessionId && deps.sessionHistory && ["antigravity", "dsh"].includes(picked?.hostId)) {
       if (targetWs || picked?.hostId === "antigravity") {
@@ -303,11 +306,34 @@ export function createE2eeStreamHandlers(deps = {}) {
         if (problem) return problem;
       }
       const read = !material && codexReadCommand(text);
-      emitDelta?.({ kind: "stage", stage: "dispatched", text: read ? "正在查询原对话回复…" : "正在交给选中的 Codex 原对话…" });
-      const turn = await mobileCodexTurn(deps.codexMobile, {
-        deviceId, sessionId, workspaceDir, mode, text, requestId: read ? "" : requestId,
-        timeoutMs: 102000, read, allowLast: true, queueOnly,
-      });
+      const codexTimeoutMs = typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+        ? Math.max(1000, Math.min(MAX_CODEX_STREAM_TIMEOUT_MS, Math.floor(input.timeoutMs)))
+        : DEFAULT_CODEX_STREAM_TIMEOUT_MS;
+      emitDelta?.({ kind: "stage", stage: "dispatched", stageLabel: read ? "正在查询原对话回复…" : "正在交给选中的 Codex 原对话…", text: read ? "正在查询原对话回复…" : "正在交给选中的 Codex 原对话…" });
+      let progressTick = 0;
+      const progressTimer = !read && typeof emitDelta === "function"
+        ? setInterval(() => {
+          progressTick += 1;
+          try {
+            emitDelta({
+              kind: "stage",
+              stage: "working",
+              stageLabel: "Codex 仍在处理中…",
+              text: `Codex 正在处理中（已等待 ${progressTick * Math.round(CODEX_PROGRESS_HEARTBEAT_MS / 1000)} 秒）…`,
+            });
+          } catch {}
+        }, CODEX_PROGRESS_HEARTBEAT_MS)
+        : null;
+      progressTimer?.unref?.();
+      let turn;
+      try {
+        turn = await mobileCodexTurn(deps.codexMobile, {
+          deviceId, sessionId, workspaceDir, mode, text, requestId: read ? "" : requestId,
+          timeoutMs: codexTimeoutMs, read, allowLast: true, queueOnly,
+        });
+      } finally {
+        if (progressTimer) clearInterval(progressTimer);
+      }
       if (turn.completed || turn.partial) emitDelta?.({ kind: "token", stage: turn.partial ? "progress" : "reply", text: turn.reply, delta: turn.reply, done: false });
       emitDelta?.({ kind: "done", stage: turn.completed ? "completed" : turn.ok ? (turn.partial ? "progress" : turn.deliveryStatus || "queued") : "failed",
         ok: turn.ok, done: true, summary: cleanStr(turn.reply || turn.error, 180),
@@ -608,8 +634,17 @@ export function createE2eeStreamHandlers(deps = {}) {
       return { ok: true, overview: projectResume.buildWorkspacesOverview() };
     }
 
-    if (act === "handoff_pack" && handoffPack?.buildHandoffPack) {
-      return { ok: true, pack: handoffPack.buildHandoffPack(targetWs) };
+    if (act === "handoff_pack") {
+      const builder = handoffPack?.buildHandoffPack || handoffPack?.buildPack;
+      if (typeof builder !== "function") return { ok: false, error: "交接包模块未挂载" };
+      const focus = cleanStr(payload.focus || payload.focusHint, 200);
+      const out = await builder({
+        workspaceDir: targetWs,
+        ...(focus ? { focus, focusHint: focus } : {}),
+        ...(payload.projectName ? { projectName: cleanStr(payload.projectName, 80) } : {}),
+      });
+      if (out && out.ok === false) return out;
+      return { ok: true, pack: out?.pack || out };
     }
 
     if (act === "usb_ignite_bg_display" || act === "usb_ignite") {
@@ -649,50 +684,107 @@ export function createE2eeStreamHandlers(deps = {}) {
 
   function forwardDaemonEventToStream(e2eeStream, eventName, payload) {
     if (!e2eeStream || !payload || typeof payload !== "object") return;
+    // Keep project-scoped events scoped and global approvals strictly global (no active-workspace fallback).
+    const explicitWsDir = cleanStr(payload.workspaceDir || "", 400);
+    const fallbackWsDir = explicitWsDir || cleanStr(getActiveWorkspaceDir?.() || "", 400);
     if (eventName === "question.opened") {
+      const qid = cleanStr(payload.questionId || payload.eventId || payload.id, 100);
       e2eeStream.pushDecisionSync("*", {
         action: "opened",
-        questionId: cleanStr(payload.questionId || payload.eventId, 100),
+        ...(qid ? { eventId: qid, questionId: qid } : {}),
         topic: cleanStr(payload.topic, 100),
         question: cleanStr(payload.question || payload.summary, 400),
         ...(payload.artifactVersion ? { artifactVersion: cleanStr(payload.artifactVersion, 80) } : {}),
         options: Array.isArray(payload.options) ? payload.options.slice(0, 6) : ["同意", "拒绝"],
-        ...(payload.workspaceDir ? { workspaceDir: cleanStr(payload.workspaceDir, 400) } : {}),
+        ...(explicitWsDir ? { workspaceDir: explicitWsDir } : {}),
+      });
+    } else if (eventName === "remote.approval") {
+      const qid = cleanStr(payload.questionId || payload.approvalId || payload.eventId || payload.id, 100);
+      if (!qid) return;
+      e2eeStream.pushDecisionSync("*", {
+        action: "opened",
+        eventName: "remote.approval",
+        kind: "remote_approval",
+        eventId: qid,
+        questionId: qid,
+        approvalId: qid,
+        topic: cleanStr(payload.topic || payload.toolName || "高危操作待审批", 100),
+        question: cleanStr(payload.question || payload.reason || payload.summary || payload.command || "桌面端有高危操作待你确认", 400),
+        ...(payload.artifactVersion ? { artifactVersion: cleanStr(payload.artifactVersion, 80) } : {}),
+        options: Array.isArray(payload.options) && payload.options.length > 0 ? payload.options.slice(0, 6) : ["同意", "拒绝"],
+        ...(fallbackWsDir ? { workspaceDir: fallbackWsDir } : {}),
+        ...(payload.actor || payload.escalatedBy ? { actor: cleanStr(payload.actor || payload.escalatedBy, 80) } : {}),
       });
     } else if (eventName === "question.resolved") {
+      const qid = cleanStr(payload.questionId || payload.approvalId || payload.eventId, 100);
       e2eeStream.pushDecisionSync("*", {
         action: "resolved",
-        questionId: cleanStr(payload.questionId, 100),
+        ...(qid ? { eventId: qid, questionId: qid } : {}),
         choice: cleanStr(payload.answer || payload.choice, 120),
-        ...(payload.workspaceDir ? { workspaceDir: cleanStr(payload.workspaceDir, 400) } : {}),
+        ...(explicitWsDir ? { workspaceDir: explicitWsDir } : {}),
         resolvedBy: cleanStr(payload.actor || "desktop", 80),
         status: "applied",
         resolved: true,
         matched: true,
       });
     } else if (eventName === "mobile.approval" && payload.resolved === true && payload.matched === true) {
+      const qid = cleanStr(payload.questionId || payload.approvalId || payload.eventId, 100);
       e2eeStream.pushDecisionSync("*", {
         action: "resolved",
-        questionId: cleanStr(payload.questionId, 100),
+        ...(qid ? { eventId: qid, questionId: qid } : {}),
         choice: cleanStr(payload.choice, 120),
-        ...(payload.workspaceDir ? { workspaceDir: cleanStr(payload.workspaceDir, 400) } : {}),
+        ...(explicitWsDir ? { workspaceDir: explicitWsDir } : {}),
         resolvedBy: cleanStr(payload.resolvedBy || "mobile", 80),
         status: cleanStr(payload.status || "applied", 40),
         resolved: true,
         matched: true,
       });
-    } else if (eventName === "safety.stopped" || eventName === "safety.resumed") {
+    } else if (eventName === "safety.emergency_stop" || eventName === "safety.stopped") {
+      const evId = cleanStr(payload.eventId || payload.questionId || payload.id, 100) || `safety_stop:${cleanStr(payload.at, 60) || Date.now()}`;
+      const reason = cleanStr(payload.reason, 200);
       e2eeStream.pushDecisionSync("*", {
-        action: eventName,
-        halted: eventName === "safety.stopped",
-        reason: cleanStr(payload.reason, 200),
+        action: "safety.emergency_stop",
+        eventName,
+        eventId: evId,
+        questionId: evId,
+        halted: true,
+        topic: "安全急停已触发",
+        question: reason || "桌面端已触发安全急停，请确认处理后再恢复。",
+        reason,
+        options: ["恢复运行", "保持急停"],
+        ...(fallbackWsDir ? { workspaceDir: fallbackWsDir } : {}),
+        ...(payload.actor ? { actor: cleanStr(payload.actor, 80) } : {}),
+        ...(payload.at ? { at: cleanStr(payload.at, 60) } : {}),
       });
-    } else if (eventName === "handoff.ready") {
+    } else if (eventName === "safety.resumed") {
+      const evId = cleanStr(payload.eventId || payload.questionId || payload.id, 100) || `safety_resume:${cleanStr(payload.at, 60) || Date.now()}`;
+      e2eeStream.pushDecisionSync("*", {
+        action: "safety.resumed",
+        eventName: "safety.resumed",
+        eventId: evId,
+        questionId: evId,
+        halted: false,
+        reason: cleanStr(payload.reason, 200),
+        ...(fallbackWsDir ? { workspaceDir: fallbackWsDir } : {}),
+        ...(payload.actor ? { actor: cleanStr(payload.actor, 80) } : {}),
+        ...(payload.at ? { at: cleanStr(payload.at, 60) } : {}),
+      });
+    } else if (eventName === "task.handoff_ready" || eventName === "handoff.ready") {
+      const handoffId = cleanStr(payload.handoffId || payload.eventId || payload.questionId || payload.id, 100) || `handoff:${cleanStr(payload.at, 60) || Date.now()}`;
+      const projectName = cleanStr(payload.projectName || payload.project, 120);
+      const summary = cleanStr(payload.summary || payload.question || payload.message || (projectName ? `${projectName} 阶段交接已就绪` : "桌面端阶段交接已就绪"), 300);
       e2eeStream.pushDecisionSync("*", {
         action: "handoff_ready",
-        handoffId: cleanStr(payload.handoffId, 100),
-        projectName: cleanStr(payload.projectName, 120),
-        summary: cleanStr(payload.summary, 300),
+        eventName: "task.handoff_ready",
+        eventId: handoffId,
+        questionId: handoffId,
+        handoffId,
+        projectName,
+        topic: projectName ? `阶段交接就绪 · ${projectName}` : "阶段交接就绪",
+        question: summary,
+        summary,
+        options: ["查看交接包", "稍后处理"],
+        ...(fallbackWsDir ? { workspaceDir: fallbackWsDir } : {}),
       });
     }
   }

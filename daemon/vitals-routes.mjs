@@ -228,12 +228,18 @@ function computeLatencySummary(samples) {
       minMs: null,
       maxMs: null,
       availabilityPct: null,
+      externalAvailabilityPct: null,
+      selfProbeOnly: true,
+      externalVerified: false,
+      scopeLabel: "尚未探活",
       sampleCount: 0,
       lastCheckedAt: null,
       lastOk: null,
     };
   }
   const okSamples = samples.filter((s) => s.ok && typeof s.ms === "number" && Number.isFinite(s.ms));
+  const externalSamples = samples.filter((s) => s.selfProbe !== true && s.target !== "local-daemon");
+  const okExternal = externalSamples.filter((s) => s.ok && typeof s.ms === "number" && Number.isFinite(s.ms));
   const last = samples[samples.length - 1];
   const avgMs =
     okSamples.length > 0
@@ -242,12 +248,19 @@ function computeLatencySummary(samples) {
   const minMs = okSamples.length > 0 ? Math.min(...okSamples.map((s) => s.ms)) : null;
   const maxMs = okSamples.length > 0 ? Math.max(...okSamples.map((s) => s.ms)) : null;
   const availabilityPct = Math.round((okSamples.length / samples.length) * 1000) / 10;
+  const externalAvailabilityPct =
+    externalSamples.length > 0 ? Math.round((okExternal.length / externalSamples.length) * 1000) / 10 : null;
+  const selfProbeOnly = externalSamples.length === 0;
   return {
     currentMs: last && typeof last.ms === "number" ? last.ms : null,
     avgMs,
     minMs,
     maxMs,
     availabilityPct,
+    externalAvailabilityPct,
+    selfProbeOnly,
+    externalVerified: okExternal.length > 0,
+    scopeLabel: selfProbeOnly ? "仅本地回环自检（未验证外部/跨端链路）" : "已含外部链路实测",
     sampleCount: samples.length,
     lastCheckedAt: last?.at || null,
     lastOk: last ? Boolean(last.ok) : null,
@@ -264,6 +277,8 @@ function defaultLoopbackProbe(port, timeoutMs = 2500) {
       ok: false,
       statusCode: 0,
       target: "local-daemon",
+      selfProbe: true,
+      probeScope: "local_self",
       error: "本地中枢端口尚未就绪",
     });
   }
@@ -277,17 +292,28 @@ function defaultLoopbackProbe(port, timeoutMs = 2500) {
         headers: { "cache-control": "no-store" },
       },
       (res) => {
-        res.resume();
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { if (body.length < 4096) body += c; });
         res.on("end", () => {
           const ms = Math.max(0.1, Math.round(Number(process.hrtime.bigint() - startedNs) / 1e5) / 10);
-          const ok = (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 400;
+          let payloadOk = true;
+          if (body.trim()) {
+            try {
+              const parsed = JSON.parse(body);
+              if (parsed && typeof parsed === "object" && parsed.ok === false) payloadOk = false;
+            } catch { /* non-JSON health body allowed for legacy health checks */ }
+          }
+          const ok = (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 400 && payloadOk;
           resolveProbe({
             at,
             ms,
             ok,
             statusCode: res.statusCode || 0,
             target: "local-daemon",
-            ...(ok ? {} : { error: `探活返回 HTTP ${res.statusCode}` }),
+            selfProbe: true,
+            probeScope: "local_self",
+            ...(ok ? {} : { error: !payloadOk ? "本地中枢 /health 返回 ok:false" : `探活返回 HTTP ${res.statusCode}` }),
           });
         });
       },
@@ -303,6 +329,8 @@ function defaultLoopbackProbe(port, timeoutMs = 2500) {
         ok: false,
         statusCode: 0,
         target: "local-daemon",
+        selfProbe: true,
+        probeScope: "local_self",
         error: err instanceof Error ? err.message : String(err),
       });
     });
@@ -1072,12 +1100,16 @@ export function mountVitalsRoutes(webServer, opts = {}) {
     if (typeof opts.runProbeFn === "function") {
       try {
         const res = await opts.runProbeFn(port);
+        const target = typeof res?.target === "string" && res.target.trim() ? res.target.trim() : "local-daemon";
+        const selfProbe = res?.selfProbe !== undefined ? Boolean(res.selfProbe) : target === "local-daemon";
         rawSample = {
           at: toIsoDate(res?.at) || new Date().toISOString(),
           ms: typeof res?.ms === "number" && Number.isFinite(res.ms) && res.ms >= 0 ? Math.round(res.ms * 10) / 10 : 0,
           ok: Boolean(res?.ok),
           statusCode: typeof res?.statusCode === "number" ? res.statusCode : res?.ok ? 200 : 0,
-          target: typeof res?.target === "string" && res.target.trim() ? res.target.trim() : "local-daemon",
+          target,
+          selfProbe,
+          probeScope: selfProbe ? "local_self" : "external",
           ...(res?.error ? { error: String(res.error) } : {}),
         };
       } catch (err) {
@@ -1087,6 +1119,8 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           ok: false,
           statusCode: 0,
           target: "local-daemon",
+          selfProbe: true,
+          probeScope: "local_self",
           error: err instanceof Error ? err.message : String(err),
         };
       }
@@ -1099,7 +1133,9 @@ export function mountVitalsRoutes(webServer, opts = {}) {
       latencyHistory.splice(0, latencyHistory.length - MAX_LATENCY_SAMPLES);
     }
     pushInternalEvent(
-      rawSample.ok ? "链路探活正常" : "链路探活异常",
+      rawSample.ok
+        ? (rawSample.selfProbe ? "本地回环自检正常" : "外部链路探活正常")
+        : (rawSample.selfProbe ? "本地回环自检异常" : "外部链路探活异常"),
       rawSample.ok ? `往返耗时 ${rawSample.ms} ms` : (rawSample.error || "连接未响应"),
       rawSample.ok ? "ok" : "error",
     );

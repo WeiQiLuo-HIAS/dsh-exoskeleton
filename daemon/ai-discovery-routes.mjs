@@ -6,7 +6,8 @@
 import { callDirectModel, prepareDirectDraft, readDirectJsonBody } from "./direct-media.mjs";
 import { readJsonBody as readJsonBodyShared, sendJson as sendJsonDefault } from "../core/shared-http.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,109 @@ import { atomicWriteText, buildLocalEndpointInfo, copyDirFiltered, detectAntigra
 
 const DEFAULT_PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_BODY_BYTES = 1024 * 1024;
-const SKIP_COPY_DIRS = new Set(["ui-src", "node_modules", ".shots"]);
+const SKIP_COPY_DIRS = new Set(["ui-src", "node_modules", ".shots", "test", "tests", "__tests__"]);
+export const ANTIGRAVITY_REQUIRED_FILES = Object.freeze([
+  "plugin.json",
+  "mcp_config.json",
+  "hooks.json",
+  join("hooks", "exo-hook.mjs"),
+  join("server", "mcp-server.mjs"),
+  join("sidecars", "project-inbox", "receiver.mjs"),
+  join("sidecars", "project-inbox", "sidecar.json"),
+  join("sidecars", "workbench-ui", "proxy.mjs"),
+  join("sidecars", "workbench-ui", "sidecar.json"),
+  join("skills", "exoskeleton", "SKILL.md"),
+  join("ui", "bridge.bundle.js"),
+]);
+export const CODEX_PLUGIN_SYNC_FILES = Object.freeze([
+  "index.mjs",
+  "adapter.mjs",
+  "client.mjs",
+  "runtime.mjs",
+  "delivery-claim.mjs",
+  join("hooks", "live-steer.mjs"),
+  join("hooks", "direction.mjs"),
+]);
+
+function sha256File(filePath) {
+  try {
+    return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+function inspectPluginFilesIntegrity(targetDir, requiredFiles, sourceDir = "") {
+  const missingFiles = [];
+  const outdatedFiles = [];
+  const hasSource = Boolean(sourceDir && existsSync(sourceDir));
+  for (const rel of requiredFiles) {
+    const dst = join(targetDir, rel);
+    if (!existsSync(dst)) {
+      missingFiles.push(rel);
+      continue;
+    }
+    if (hasSource) {
+      const src = join(sourceDir, rel);
+      if (existsSync(src)) {
+        const srcHash = sha256File(src);
+        const dstHash = sha256File(dst);
+        if (srcHash && dstHash && srcHash !== dstHash) {
+          outdatedFiles.push(rel);
+        }
+      }
+    }
+  }
+  return {
+    ok: missingFiles.length === 0,
+    missingFiles,
+    outdatedFiles,
+    upToDate: missingFiles.length === 0 && outdatedFiles.length === 0,
+  };
+}
+
+export function inspectAntigravityPluginIntegrity(targetDir, sourceDir = "") {
+  return inspectPluginFilesIntegrity(targetDir, ANTIGRAVITY_REQUIRED_FILES, sourceDir);
+}
+
+function findCodexPluginCacheDirs(codexHome) {
+  const cacheRoot = join(codexHome, "plugins", "cache");
+  if (!existsSync(cacheRoot)) return [];
+  const hits = [];
+  try {
+    for (const market of readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (!market?.isDirectory()) continue;
+      const pluginBase = join(cacheRoot, market.name, "exoskeleton-codex");
+      if (!existsSync(pluginBase)) continue;
+      for (const ver of readdirSync(pluginBase, { withFileTypes: true })) {
+        if (!ver?.isDirectory()) continue;
+        hits.push(join(pluginBase, ver.name));
+      }
+    }
+  } catch {}
+  return hits;
+}
+
+function disableCodexPluginSections(rawText) {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let inExoPlugin = false;
+  for (const line of lines) {
+    const trimmed = line.replace(/#.*$/, "").trim();
+    const secMatch = trimmed.match(/^\[(.+)\]$/);
+    if (secMatch) {
+      inExoPlugin = /^plugins\.(?:"exoskeleton-codex(?:@[^"]+)?"|'exoskeleton-codex(?:@[^']+)?'|exoskeleton-codex)$/i.test(secMatch[1].trim());
+      out.push(line);
+      continue;
+    }
+    if (inExoPlugin && /^enabled\s*=\s*true\s*$/i.test(trimmed)) {
+      out.push(line.replace(/true/i, "false"));
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 const ALLOWED_CONNECT_IDS = new Set(["antigravity", "dsh", "codex", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
 const LOOPBACK_CB_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
 const isShellDispatchable = (shell) => Boolean(shell && shell.connected !== false && (shell.callable === true || (typeof shell.callbackUrl === "string" && LOOPBACK_CB_RE.test(shell.callbackUrl.trim()))));
@@ -121,8 +224,7 @@ export function detectDirectProvider({ apiKey = "", provider = "", baseUrl = "",
   return { provider: id, providerName: preset.name, baseUrl: resolvedBase, model: rawModel || preset.model };
 }
 
-export function mountAiDiscoveryRoutes(webServer, opts = {}) {
-  if (!webServer || typeof webServer.register !== "function") throw new TypeError("mountAiDiscoveryRoutes requires WebServer.register()");
+export function createDesktopAiManager(opts = {}) {
   const exoHome = resolve(String(opts.exoHome || join(homedir(), ".exoskeleton")));
   const pkgRoot = resolve(String(opts.pkgRoot || DEFAULT_PKG_ROOT));
   const runtimeFilePath = resolve(String(opts.runtimeFilePath || join(exoHome, "runtime.json")));
@@ -137,22 +239,16 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     ? resolve(String(opts.localAppDataDir))
     : (platform === "darwin" ? join(homeDir, "Library", "Application Support") : (platform === "win32" ? resolve((!hasCustomHome && env.LOCALAPPDATA) || join(homeDir, "AppData", "Local")) : join(homeDir, ".local", "share")));
   const execPath = String(opts.execPath || process.execPath);
-  const getOrigin = typeof opts.getOrigin === "function" ? opts.getOrigin : () => (typeof webServer.getOrigin === "function" ? webServer.getOrigin() : "");
-  const checkAccess = typeof opts.checkAccess === "function" ? opts.checkAccess : () => ({ ok: true, status: 200, error: "" });
-  const readJsonBody = typeof opts.readJsonBody === "function" ? opts.readJsonBody : readJsonDefault;
-  const readDirectBody = typeof opts.readDirectBody === "function"
-    ? opts.readDirectBody
-    : (typeof opts.readJsonBody === "function" ? opts.readJsonBody : readDirectJsonBody);
-  const sendJson = typeof opts.sendJson === "function" ? opts.sendJson : sendJsonDefault;
+  const getOrigin = typeof opts.getOrigin === "function" ? opts.getOrigin : () => "";
   const getConnectedShells = typeof opts.getConnectedShells === "function" ? opts.getConnectedShells : () => [];
   const isHostDispatchable = typeof opts.isHostDispatchable === "function" ? opts.isHostDispatchable : () => false;
-  const fetchImpl = typeof opts.fetchFn === "function" ? opts.fetchFn : globalThis.fetch;
-  const cortex = opts.cortex || null, surface = opts.surface || null;
 
   const backupsIndexPath = join(exoHome, "desktop-ai-backups.json");
   const brainConfigPath = join(exoHome, "desktop-brain.json");
+  const repoRootPointerPath = join(exoHome, "repo-root.txt");
   const bridgeScriptPath = join(pkgRoot, "scripts", "mcp-bridge.mjs");
-  const codexEntryScriptPath = join(pkgRoot, "shells", "codex", "index.mjs");
+  const codexSourceDir = join(pkgRoot, "shells", "codex");
+  const codexEntryScriptPath = join(codexSourceDir, "index.mjs");
   const agySourceDir = join(pkgRoot, "shells", "antigravity");
 
   const readBackupsIndex = () => readJsonObjSafe(backupsIndexPath) || {};
@@ -160,6 +256,11 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const all = readBackupsIndex();
     all[id] = { ...rec, updatedAt: new Date().toISOString() };
     atomicWriteText(backupsIndexPath, `${JSON.stringify(all, null, 2)}\n`);
+  };
+  const recordRepoRoot = () => {
+    if (!existsSync(join(pkgRoot, "daemon", "server.mjs"))) return "";
+    atomicWriteText(repoRootPointerPath, `${pkgRoot}\n`);
+    return repoRootPointerPath;
   };
 
   function getLiveShellMap() {
@@ -185,7 +286,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       { id: "antigravity", name: "Antigravity", tier: "primary", mode: "plugin", configPath: agyInfo.targetDir, canAutoConnect: agyInfo.canAutoConnect, exists: () => agyInfo.detected, installed: () => agyInfo.installed },
       { id: "dsh", name: "DeepSeek Harness (DSH)", tier: "primary", mode: "plugin", dshDir: dshInfo.dshDir, configPath: dshInfo.configPath, canAutoConnect: dshInfo.canAutoConnect, exists: () => dshInfo.detected, installed: () => dshInfo.installed },
       {
-        id: "codex", name: "Codex", tier: "primary", mode: "mcp", configPath: codexConfigToml, canAutoConnect: true,
+        id: "codex", name: "Codex", tier: "primary", mode: "mcp", codexHome, configPath: codexConfigToml, canAutoConnect: true,
         exists: () => existsSync(codexLocalAppDir) || existsSync(codexHome) || Boolean(codexCliPath),
         installed: () => { const st = parseCodexExoState(codexConfigToml); return st.pluginEnabled || st.directMcpConfigured; },
       },
@@ -200,17 +301,49 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const liveMap = getLiveShellMap();
     const detected = getTargets().filter((t) => t.exists()).map((t) => {
       const installed = Boolean(t.installed()), liveShell = liveMap.get(t.id) || null, live = Boolean(liveShell);
+      const agyIntegrity = t.id === "antigravity" && installed ? inspectAntigravityPluginIntegrity(t.configPath, agySourceDir) : null;
+      let codexPluginMeta = null;
+      if (t.id === "codex" && installed) {
+        const st = parseCodexExoState(t.configPath);
+        if (st.pluginEnabled && t.codexHome) {
+          const cacheDirs = findCodexPluginCacheDirs(t.codexHome);
+          const outdatedFiles = new Set();
+          for (const dir of cacheDirs) {
+            const check = inspectPluginFilesIntegrity(dir, CODEX_PLUGIN_SYNC_FILES, codexSourceDir);
+            for (const f of [...check.missingFiles, ...check.outdatedFiles]) outdatedFiles.add(f);
+          }
+          codexPluginMeta = {
+            pluginMode: true,
+            pluginCacheDirs: cacheDirs,
+            outdated: outdatedFiles.size > 0,
+            outdatedFiles: [...outdatedFiles],
+          };
+        }
+      }
       return {
         id: t.id, name: t.name, tier: t.tier, mode: t.mode, configPath: t.configPath,
         canAutoConnect: Boolean(t.canAutoConnect), installReady: Boolean(t.canAutoConnect),
-        installed, live, dispatchable: isShellDispatchable(liveShell) || Boolean(isHostDispatchable(t.id, liveShell)), connected: installed || live, needsRestart: installed && !live,
+        installed, configured: installed,
+        ...(agyIntegrity ? {
+          incomplete: !agyIntegrity.ok,
+          missingFiles: agyIntegrity.missingFiles,
+          outdated: !agyIntegrity.upToDate,
+          outdatedFiles: agyIntegrity.outdatedFiles,
+        } : {}),
+        ...(codexPluginMeta || {}),
+        live, dispatchable: isShellDispatchable(liveShell) || Boolean(isHostDispatchable(t.id, liveShell)),
+        connected: live,
+        needsRestart: installed && !live,
       };
     });
     const localEndpoint = buildLocalEndpointInfo({ origin: getOrigin(), runtimeFilePath, pkgRoot });
     return {
       ok: true, detected, localEndpoint,
-      detectedCount: detected.length, installedCount: detected.filter((x) => x.installed).length,
-      liveCount: detected.filter((x) => x.live).length, dispatchableCount: detected.filter((x) => x.dispatchable).length,
+      detectedCount: detected.length,
+      installedCount: detected.filter((x) => x.installed).length,
+      configuredCount: detected.filter((x) => x.configured).length,
+      liveCount: detected.filter((x) => x.live).length,
+      dispatchableCount: detected.filter((x) => x.dispatchable).length,
       connectedCount: detected.filter((x) => x.connected).length,
     };
   }
@@ -223,7 +356,8 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const ts = makeTsTag(), live = getLiveShellMap().has(id);
     if (id === "dsh") {
       const res = installDshPlugin({ dshDir: target.dshDir || join(homeDir, ".dsh"), customDir, pkgRoot, platform, tsTag: ts, saveBackupRecord, atomicWriteText });
-      return { ok: true, id: "dsh", name: "DeepSeek Harness (DSH)", installed: true, live, connected: true, needsRestart: !live, configPath: res.configPath, backupPath: res.backupPath, message: "外骨骼插件已经帮你装进 DSH 了（原有配置已自动备份）。现在重启一次 DSH 就能自动连上。" };
+      recordRepoRoot();
+      return { ok: true, id: "dsh", name: "DeepSeek Harness (DSH)", installed: true, configured: true, live, connected: live, needsRestart: !live, configPath: res.configPath, backupPath: res.backupPath, message: "外骨骼插件已经帮你装进 DSH 了（原有配置已自动备份）。现在重启一次 DSH 就能自动连上。" };
     }
     if (id === "antigravity") {
       if (!existsSync(agySourceDir) || !statSync(agySourceDir).isDirectory()) throw new Error("未找到随包附带的 Antigravity 插件目录");
@@ -233,7 +367,10 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       atomicWriteText(backupPath, existedBefore ? readFileSync(join(targetDir, "plugin.json"), "utf8") : `${JSON.stringify({ existedBefore: false }, null, 2)}\n`);
       saveBackupRecord(id, { id, configPath: targetDir, backupPath, existedBefore });
       copyDirFiltered(agySourceDir, targetDir, SKIP_COPY_DIRS);
-      return { ok: true, id, name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: targetDir, backupPath, message: `已将外骨骼插件装入 ${target.name}（原有配置已自动留存备份），重启或刷新插件后即可连上。` };
+      const integrity = inspectAntigravityPluginIntegrity(targetDir, agySourceDir);
+      if (!integrity.ok) throw new Error(`装入 ${target.name} 插件后缺少关键文件（${integrity.missingFiles.join("、")}），请检查源码目录完整性`);
+      const repoPointer = recordRepoRoot();
+      return { ok: true, id, name: target.name, installed: true, configured: true, incomplete: false, outdated: !integrity.upToDate, outdatedFiles: integrity.outdatedFiles, live, connected: live, needsRestart: !live, configPath: targetDir, backupPath, ...(repoPointer ? { repoRootPointerPath: repoPointer } : {}), message: `已将外骨骼插件装入 ${target.name}（原有配置已自动留存备份），重启或刷新插件后即可连上。` };
     }
     if (id === "codex") {
       const cfgPath = target.configPath;
@@ -242,18 +379,30 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       const codexState = parseCodexExoState(cfgPath);
       const backupPath = join(dirname(cfgPath), `${basename(cfgPath)}.exo-backup-${ts}.toml`);
       atomicWriteText(backupPath, rawOrig);
-      saveBackupRecord(id, { id, configPath: cfgPath, backupPath, existedBefore });
-      if (!codexState.pluginEnabled) {
+      saveBackupRecord(id, { id, configPath: cfgPath, backupPath, existedBefore, pluginMode: codexState.pluginEnabled });
+      const syncedPluginCacheDirs = [];
+      if (codexState.pluginEnabled) {
+        if (target.codexHome && existsSync(codexSourceDir)) {
+          for (const cacheDir of findCodexPluginCacheDirs(target.codexHome)) {
+            copyDirFiltered(codexSourceDir, cacheDir, SKIP_COPY_DIRS);
+            syncedPluginCacheDirs.push(cacheDir);
+          }
+        }
+      } else {
         const entryScript = existsSync(codexEntryScriptPath) ? codexEntryScriptPath : bridgeScriptPath;
         const cleaned = removeTomlSections(rawOrig, (sec) => /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(sec));
         const block = `[mcp_servers.exo_codex]\ncommand = ${JSON.stringify(execPath)}\nargs = [${JSON.stringify(entryScript)}]\n`;
         const nextText = cleaned ? `${cleaned}\n\n${block}` : block;
         atomicWriteText(cfgPath, nextText);
       }
+      recordRepoRoot();
       return {
-        ok: true, id: "codex", name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: cfgPath, backupPath,
+        ok: true, id: "codex", name: target.name, installed: true, configured: true, live, connected: live, needsRestart: !live, configPath: cfgPath, backupPath,
+        ...(codexState.pluginEnabled ? { pluginMode: true, syncedPluginCacheDirs } : {}),
         message: codexState.pluginEnabled
-          ? `检测到 ${target.name} 已启用外骨骼本地插件（原有配置已备份）。`
+          ? (syncedPluginCacheDirs.length > 0
+            ? `已同步 ${target.name} 外骨骼插件缓存（${syncedPluginCacheDirs.length} 处）并留存配置备份，重启或新开会话后生效。`
+            : `检测到 ${target.name} 已启用外骨骼本地插件（原有配置已备份）。`)
           : (live ? `已连上 ${target.name}，原有配置已自动留存备份。` : `已写入 ${target.name} 配置并保留备份，重启或新开会话后即可生效。`),
       };
     }
@@ -273,7 +422,8 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     const prevServers = existingObj.mcpServers && typeof existingObj.mcpServers === "object" && !Array.isArray(existingObj.mcpServers) ? { ...existingObj.mcpServers } : {};
     prevServers.exoskeleton = { command: execPath, args: [bridgeScriptPath] };
     atomicWriteText(cfgPath, `${JSON.stringify({ ...existingObj, mcpServers: prevServers }, null, 2)}\n`);
-    return { ok: true, id, name: target.name, installed: true, live, connected: true, needsRestart: !live, configPath: cfgPath, backupPath, message: live ? `已连上 ${target.name}，原有配置已自动留存备份。` : `已写入 ${target.name} 配置并保留备份，尚未确认在线。` };
+    recordRepoRoot();
+    return { ok: true, id, name: target.name, installed: true, configured: true, live, connected: live, needsRestart: !live, configPath: cfgPath, backupPath, message: live ? `已连上 ${target.name}，原有配置已自动留存备份。` : `已写入 ${target.name} 配置并保留备份，尚未确认在线。` };
   }
 
   function disconnectAi(id) {
@@ -286,13 +436,14 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     if (id === "antigravity") {
       const rmTarget = rec?.configPath && existsSync(rec.configPath) ? rec.configPath : target.configPath;
       if (existsSync(rmTarget)) rmSync(rmTarget, { recursive: true, force: true });
-      return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: Boolean(rec), message: `已安全断开 ${target.name}，未影响其他插件。` };
+      return { ok: true, id, name: target.name, installed: false, live, connected: live, needsRestart: false, restoredFromBackup: Boolean(rec), message: `已安全断开 ${target.name}，未影响其他插件。` };
     }
     if (id === "codex") {
       const cfgPath = target.configPath;
-      if (!existsSync(cfgPath)) return { ok: true, id: "codex", name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
+      if (!existsSync(cfgPath)) return { ok: true, id: "codex", name: target.name, installed: false, live, connected: live, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
       const curRaw = readFileSync(cfgPath, "utf8");
-      const cleaned = removeTomlSections(curRaw, (sec) => /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(sec));
+      const withoutMcp = removeTomlSections(curRaw, (sec) => /^mcp_servers\.(?:exo_codex|exoskeleton|"exo_codex"|"exoskeleton")$/i.test(sec));
+      const cleaned = disableCodexPluginSections(withoutMcp);
       let restoredFromBackup = false;
       if (rec?.existedBefore === false && !cleaned) {
         rmSync(cfgPath, { force: true });
@@ -308,7 +459,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       } else {
         atomicWriteText(cfgPath, cleaned ? `${cleaned}\n` : "");
       }
-      return { ok: true, id: "codex", name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
+      return { ok: true, id: "codex", name: target.name, installed: false, live, connected: live, needsRestart: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
     }
     const cfgPath = target.configPath;
     if (!existsSync(cfgPath)) return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup: false, message: `已安全断开 ${target.name}。` };
@@ -337,6 +488,23 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     if (!raw?.apiKey?.trim?.()) return { configured: false, provider: "", providerName: "", baseUrl: "", model: "", maskedKey: "" };
     return { configured: true, provider: String(raw.provider || ""), providerName: String(raw.providerName || ""), baseUrl: String(raw.baseUrl || ""), model: String(raw.model || ""), maskedKey: maskApiKey(raw.apiKey) };
   };
+
+  return { exoHome, pkgRoot, runtimeFilePath, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, recordRepoRoot };
+}
+
+export function mountAiDiscoveryRoutes(webServer, opts = {}) {
+  if (!webServer || typeof webServer.register !== "function") throw new TypeError("mountAiDiscoveryRoutes requires WebServer.register()");
+  const getOrigin = typeof opts.getOrigin === "function" ? opts.getOrigin : () => (typeof webServer.getOrigin === "function" ? webServer.getOrigin() : "");
+  const manager = createDesktopAiManager({ ...opts, getOrigin });
+  const { exoHome, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, recordRepoRoot } = manager;
+  const checkAccess = typeof opts.checkAccess === "function" ? opts.checkAccess : () => ({ ok: true, status: 200, error: "" });
+  const readJsonBody = typeof opts.readJsonBody === "function" ? opts.readJsonBody : readJsonDefault;
+  const readDirectBody = typeof opts.readDirectBody === "function"
+    ? opts.readDirectBody
+    : (typeof opts.readJsonBody === "function" ? opts.readJsonBody : readDirectJsonBody);
+  const sendJson = typeof opts.sendJson === "function" ? opts.sendJson : sendJsonDefault;
+  const fetchImpl = typeof opts.fetchFn === "function" ? opts.fetchFn : globalThis.fetch;
+  const cortex = opts.cortex || null, surface = opts.surface || null;
 
   function maybeSaveMemory(userMessage, modelReply) {
     let cleanReply = String(modelReply || ""), title = "", content = "";
@@ -432,5 +600,5 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       });
     }),
   ];
-  return { discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, dispose() { while (disposers.length) { try { disposers.pop()?.(); } catch {} } } };
+  return { discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, recordRepoRoot, dispose() { while (disposers.length) { try { disposers.pop()?.(); } catch {} } } };
 }

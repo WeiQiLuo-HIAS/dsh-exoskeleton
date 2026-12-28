@@ -28,17 +28,17 @@ async function changePreview(api, s, a) {
   const op = a.op || "register";
   let args, snap;
   if (op === "register") {
-    only(a, ["op", "versionId", "filePath", "kind", "label", "attachment"]);
+    only(a, ["op", "versionId", "filePath", "kind", "label", "attachment", "items"]);
     if ("attachment" in a) {
       only(a.attachment, ["name", "utf8"]);
-      check(a.filePath === undefined, "只能提供项目路径或单文件内容中的一种");
+      check(a.filePath === undefined && a.items === undefined, "只能提供项目路径、图片集 items 或单文件内容中的一种");
     }
     if (a.versionId !== undefined) {
       check(typeof a.versionId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(a.versionId), "预览版本号无效");
       check(!s.previews.versions.some(v => v.versionId === a.versionId), "预览版本已存在，请使用新版本号");
     }
     const label = a.label === undefined ? "" : text(a.label, "label", 160);
-    snap = await snapshot(ws, a.filePath, a.kind, a.attachment);
+    snap = await snapshot(ws, a.filePath, a.kind, a.attachment, a.items);
     let versionId = a.versionId || "preview-" + digest(snap.sourceFile + "|" + snap.sha256).slice(0, 24);
     let existing = s.previews.versions.find(v => v.versionId === versionId);
     // Keep the original automatic ID for untitled requests and the first label.
@@ -54,7 +54,14 @@ async function changePreview(api, s, a) {
       check(existing.filePath === snap.filePath && (!label || existing.label === label), "预览版本冲突");
       return { workspaceDir: ws, reused: true, ...await checkPreview(api, s, versionId) };
     }
-    args = { op, versionId, filePath: snap.filePath, kind: snap.kind, label: label || snap.sourceFile };
+    args = {
+      op,
+      versionId,
+      filePath: snap.filePath,
+      kind: snap.kind,
+      label: label || snap.sourceFile,
+      ...(Array.isArray(snap.items) && snap.items.length ? { items: snap.items } : {}),
+    };
   } else {
     only(a, ["op", "versionId"]);
     check(op === "switch", "仅支持 register 和 switch，批准须由机主决定");

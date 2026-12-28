@@ -36,6 +36,8 @@ const DEFAULT_WS_PING_INTERVAL_MS = 25_000;
 const DEFAULT_WS_PONG_TIMEOUT_MS = 65_000;
 const DEFAULT_POLL_WAIT_MS = 25_000;
 const DEFAULT_MAX_BULK_CONCURRENCY = 6;
+const DEFAULT_WS_STREAM_OPEN_TIMEOUT_MS = 12_000;
+const ALLOWED_TUNNEL_WS_STREAM_PATH = "/api/exoskeleton/v1/e2ee/stream";
 const MAX_EVENTS_PER_ROOM = 10_000;
 
 const HOST_ID_RE = /^[a-zA-Z0-9._-]{3,64}$/;
@@ -398,6 +400,11 @@ export function openUnifiedSwarmStore(dbPath) {
       PRIMARY KEY (room_id, seq),
       UNIQUE (room_id, event_id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS host_bindings (
+      host_id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      bound_at TEXT NOT NULL
+    ) STRICT;
   `);
 
   const cols = db.prepare("PRAGMA table_info(events)").all().map((c) => c.name);
@@ -405,6 +412,8 @@ export function openUnifiedSwarmStore(dbPath) {
     db.exec("ALTER TABLE events ADD COLUMN envelope_version INTEGER NOT NULL DEFAULT 1");
   }
 
+  const stmtListHostBindings = db.prepare("SELECT host_id, token_hash FROM host_bindings");
+  const stmtUpsertHostBinding = db.prepare("INSERT OR IGNORE INTO host_bindings (host_id, token_hash, bound_at) VALUES (?, ?, ?)");
   const stmtGetRoom = db.prepare("SELECT room_id, token_hash, room_name, created_at FROM rooms WHERE room_id = ?");
   const stmtCreateRoom = db.prepare("INSERT INTO rooms (room_id, token_hash, room_name, created_at) VALUES (?, ?, ?, ?)");
   const stmtFindEvent = db.prepare("SELECT * FROM events WHERE room_id = ? AND event_id = ?");
@@ -579,6 +588,8 @@ export function openUnifiedSwarmStore(dbPath) {
     authorizeRoom,
     appendEvent,
     listEvents,
+    listHostBindings: () => stmtListHostBindings.all(),
+    saveHostBinding: (hostId, tokenHash) => stmtUpsertHostBinding.run(hostId, tokenHash, new Date().toISOString()),
     close: () => db.close(),
   };
 }
@@ -592,6 +603,8 @@ export async function startUnifiedRelayServer(options = {}) {
   const dbPath = options.dbPath || (dataDir ? join(dataDir, "unified-relay.sqlite") : ":memory:");
   const adminToken = cleanStr(options.adminToken || "", 256);
   const globalHostToken = cleanStr(options.relayHostToken || "", 256);
+  const isLoopbackBind = host === "127.0.0.1" || host === "::1" || host === "localhost";
+  const allowOpenTofu = options.allowOpenTofu !== undefined ? Boolean(options.allowOpenTofu) : isLoopbackBind;
   const maxTunnelBodyBytes = Number(options.maxTunnelBodyBytes) > 0 ? Number(options.maxTunnelBodyBytes) : DEFAULT_MAX_TUNNEL_BODY_BYTES;
   const maxWsFrameBytes = Number(options.maxWsFrameBytes) > 0
     ? Number(options.maxWsFrameBytes)
@@ -622,9 +635,15 @@ export async function startUnifiedRelayServer(options = {}) {
 
   // Channel 1 state
   const hostTokenHashes = new Map(presetHostTokenHashes);
-  const knownHosts = new Set(presetHostTokenHashes.keys());
+  for (const row of store.listHostBindings()) {
+    if (HOST_ID_RE.test(row.host_id) && typeof row.token_hash === "string" && row.token_hash.length === 64 && !hostTokenHashes.has(row.host_id)) {
+      hostTokenHashes.set(row.host_id, row.token_hash);
+    }
+  }
+  const knownHosts = new Set(hostTokenHashes.keys());
   const activeHosts = new Map(); // hostId -> session
   const pendingRequests = new Map(); // reqId -> { hostId, priority, resolve, reject, timer }
+  const activeWsStreams = new Map(); // streamId -> { hostId, socket, wsKey, head, opened, closed, timer }
 
   function verifyOrBindHostToken(hostId, token) {
     if (!HOST_ID_RE.test(hostId)) return { ok: false, status: 400, error: "主机 ID 格式无效" };
@@ -647,12 +666,53 @@ export async function startUnifiedRelayServer(options = {}) {
       return { ok: true };
     }
     const existingHash = hostTokenHashes.get(hostId);
-    if (existingHash && !safeEqualHex(existingHash, gotHash)) {
-      return { ok: false, status: 403, error: "主机 ID 已绑定其他令牌，拒绝冒用替换" };
+    if (existingHash) {
+      if (!safeEqualHex(existingHash, gotHash)) {
+        return { ok: false, status: 403, error: "主机 ID 已绑定其他令牌，拒绝冒用替换" };
+      }
+      knownHosts.add(hostId);
+      return { ok: true };
+    }
+    if (!allowOpenTofu) {
+      return {
+        ok: false,
+        status: 403,
+        error: "中继服务未配置主机访问令牌（UNIFIED_RELAY_HOST_TOKEN / hostTokens），已禁用不安全的开放抢注",
+      };
     }
     hostTokenHashes.set(hostId, gotHash);
+    try { store.saveHostBinding(hostId, gotHash); } catch {}
     knownHosts.add(hostId);
     return { ok: true };
+  }
+
+  function closeWsStream(streamId, { notifyHost = false, code = 1000, reason = "", httpStatus = 502, httpError = "隧道实时流已断开" } = {}) {
+    const stream = activeWsStreams.get(streamId);
+    if (!stream) return;
+    activeWsStreams.delete(streamId);
+    if (stream.closed) return;
+    stream.closed = true;
+    if (stream.timer) { clearTimeout(stream.timer); stream.timer = null; }
+    if (notifyHost) {
+      const hostSession = activeHosts.get(stream.hostId);
+      if (hostSession && !hostSession.isClosed()) {
+        hostSession.enqueueFrame({ type: "ws_close", streamId, code, reason }, { priority: true });
+      }
+    }
+    if (stream.opened) {
+      try { if (!stream.socket.destroyed) stream.socket.end(encodeWsClose(code, reason)); } catch {}
+      try { stream.socket.destroy(); } catch {}
+    } else {
+      const reasonText = httpStatus === 401 ? "Unauthorized" : httpStatus === 403 ? "Forbidden" : httpStatus === 404 ? "Not Found" : httpStatus === 426 ? "Upgrade Required" : httpStatus === 504 ? "Gateway Timeout" : "Bad Gateway";
+      writeHttpReject(stream.socket, httpStatus, reasonText, { ok: false, error: httpError });
+    }
+  }
+
+  function closeWsStreamsForHost(hostId, { code = 1001, reason = "host_disconnected", httpStatus = 502, httpError = "目标电脑隧道已断开" } = {}) {
+    for (const [streamId, stream] of [...activeWsStreams.entries()]) {
+      if (stream.hostId !== hostId) continue;
+      closeWsStream(streamId, { notifyHost: false, code, reason, httpStatus, httpError });
+    }
   }
 
   function failPendingForHost(hostId, reason) {
@@ -662,6 +722,112 @@ export async function startUnifiedRelayServer(options = {}) {
       clearTimeout(pending.timer);
       pending.onRelease?.();
       pending.reject(Object.assign(new Error(reason), { status: 502, code: "HOST_DISCONNECTED" }));
+    }
+    closeWsStreamsForHost(hostId, { code: 1001, reason: "host_disconnected", httpStatus: 502, httpError: reason });
+  }
+
+  function handleHostWsControlFrame(hostId, msg) {
+    const streamId = cleanStr(msg?.streamId, 128);
+    if (!streamId) return;
+    const stream = activeWsStreams.get(streamId);
+    if (!stream || stream.hostId !== hostId || stream.closed) return;
+
+    if (msg.type === "ws_open_err") {
+      const status = Number.isInteger(msg.status) && msg.status >= 400 && msg.status <= 599 ? msg.status : 502;
+      closeWsStream(streamId, { notifyHost: false, httpStatus: status, httpError: cleanStr(msg.error, 400) || "主机拒绝实时流升级" });
+      return;
+    }
+
+    if (msg.type === "ws_open_ok") {
+      if (stream.opened) return;
+      if (stream.timer) { clearTimeout(stream.timer); stream.timer = null; }
+      stream.opened = true;
+      const accept = computeWsAccept(stream.wsKey);
+      stream.socket.setNoDelay?.(true);
+      try {
+        stream.socket.write([
+          "HTTP/1.1 101 Switching Protocols",
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Accept: ${accept}`,
+          "",
+          "",
+        ].join("\r\n"));
+      } catch {
+        closeWsStream(streamId, { notifyHost: true, code: 1006, reason: "client_write_failed" });
+        return;
+      }
+
+      const clientParser = createWsFrameParser({
+        maxFrameBytes: maxWsFrameBytes,
+        requireMask: true,
+        onProtocolError(code, reason) {
+          closeWsStream(streamId, { notifyHost: true, code, reason });
+        },
+        onFrame({ opcode, payload }) {
+          if (stream.closed) return;
+          if (opcode === 0x8) {
+            let code = 1000;
+            let reason = "";
+            if (payload.length >= 2) {
+              code = payload.readUInt16BE(0);
+              reason = payload.subarray(2).toString("utf8");
+            }
+            closeWsStream(streamId, { notifyHost: true, code, reason });
+            return;
+          }
+          if (opcode === 0x9) {
+            try { if (!stream.socket.destroyed) stream.socket.write(encodeWsFrame(0xA, payload)); } catch {}
+            return;
+          }
+          if (opcode === 0xA) return;
+          if (opcode === 0x1 || opcode === 0x2) {
+            const hostSession = activeHosts.get(hostId);
+            if (!hostSession || hostSession.isClosed()) {
+              closeWsStream(streamId, { notifyHost: false, code: 1001, reason: "host_offline" });
+              return;
+            }
+            hostSession.enqueueFrame({
+              type: "ws_frame",
+              streamId,
+              opcode,
+              payloadB64: payload.length > 0 ? payload.toString("base64") : "",
+            }, { priority: true });
+          }
+        },
+      });
+
+      stream.socket.on("data", (chunk) => { if (!stream.closed) clientParser(chunk); });
+      if (stream.head && stream.head.length > 0) {
+        const pendingHead = stream.head;
+        stream.head = null;
+        clientParser(pendingHead);
+      }
+      return;
+    }
+
+    if (msg.type === "ws_frame") {
+      if (!stream.opened || stream.socket.destroyed) return;
+      const opcode = Number(msg.opcode);
+      if (opcode !== 0x1 && opcode !== 0x2) return;
+      const payload = typeof msg.payloadB64 === "string" && msg.payloadB64.length > 0
+        ? Buffer.from(msg.payloadB64, "base64")
+        : Buffer.alloc(0);
+      onTunnelFrame?.({ direction: "host_to_relay", hostId, frame: msg });
+      try {
+        stream.socket.write(encodeWsFrame(opcode, payload));
+      } catch {
+        closeWsStream(streamId, { notifyHost: true, code: 1006, reason: "client_write_failed" });
+      }
+      return;
+    }
+
+    if (msg.type === "ws_close") {
+      closeWsStream(streamId, {
+        notifyHost: false,
+        code: Number(msg.code) || 1000,
+        reason: cleanStr(msg.reason, 120),
+      });
     }
   }
 
@@ -859,6 +1025,10 @@ export async function startUnifiedRelayServer(options = {}) {
         if (closed) return;
         closed = true;
         while (pollWaiters.length) pollWaiters.shift()?.([]);
+        while (bulkWaiters.length) {
+          const w = bulkWaiters.shift();
+          try { w(); } catch {}
+        }
       },
     };
   }
@@ -1071,7 +1241,11 @@ export async function startUnifiedRelayServer(options = {}) {
       // 1B. Optional HTTP long-poll fallback for proxies that strip WebSocket upgrades
       const pollMatch = /^\/tunnel\/host\/([^/]+)\/(poll|reply)$/.exec(pathname);
       if (pollMatch && method === "POST") {
-        const hostId = decodeURIComponent(pollMatch[1]);
+        let hostId = "";
+        try { hostId = decodeURIComponent(pollMatch[1]); } catch {
+          sendJson(res, 400, { ok: false, code: "INVALID_HOST_ID", error: "主机 ID 编码无效" });
+          return;
+        }
         const action = pollMatch[2];
         const token = extractToken(req, ["x-relay-host-token"]);
         const auth = verifyOrBindHostToken(hostId, token);
@@ -1082,7 +1256,10 @@ export async function startUnifiedRelayServer(options = {}) {
         if (action === "poll") {
           let session = activeHosts.get(hostId);
           if (!session || session.kind !== "poll" || session.isClosed()) {
-            if (session && session.kind === "ws") session.close(1000, "replaced_by_poll");
+            if (session && session.kind === "ws") {
+              closeWsStreamsForHost(hostId, { code: 1001, reason: "replaced_by_poll", httpStatus: 502, httpError: "主机已切换为长轮询模式，请重连实时流" });
+              session.close(1000, "replaced_by_poll");
+            }
             session = createPollHostSession(hostId);
             activeHosts.set(hostId, session);
           }
@@ -1172,13 +1349,104 @@ export async function startUnifiedRelayServer(options = {}) {
     }
   });
 
-  // Channel 1 WebSocket Upgrade: WS /tunnel/host/:hostId
+  // Channel 1 WebSocket Upgrade:
+  //   A. Host registration: WS /tunnel/host/:hostId
+  //   B. Mobile E2EE realtime stream passthrough: WS /tunnel/call/:hostId/api/exoskeleton/v1/e2ee/stream
   server.on("upgrade", (req, socket, head) => {
     let parsed;
     try {
       parsed = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     } catch {
       writeHttpReject(socket, 400, "Bad Request", { ok: false, error: "请求地址无效" });
+      return;
+    }
+
+    const callMatch = /^\/tunnel\/call\/([^/]+)(\/.*)$/.exec(parsed.pathname);
+    if (callMatch) {
+      const upgradeHdr = headerStr(req.headers, "upgrade").toLowerCase();
+      const wsKey = headerStr(req.headers, "sec-websocket-key");
+      if (upgradeHdr !== "websocket" || !wsKey) {
+        writeHttpReject(socket, 400, "Bad Request", { ok: false, error: "缺少有效 WebSocket 握手头" });
+        return;
+      }
+      let hostId = "";
+      try { hostId = decodeURIComponent(callMatch[1]); } catch {
+        writeHttpReject(socket, 400, "Bad Request", { ok: false, code: "INVALID_HOST_ID", error: "主机 ID 编码无效" });
+        return;
+      }
+      if (!HOST_ID_RE.test(hostId)) {
+        writeHttpReject(socket, 400, "Bad Request", { ok: false, code: "INVALID_HOST_ID", error: "主机 ID 格式无效" });
+        return;
+      }
+      const rawUrlStr = String(req.url || "/");
+      const qIdx = rawUrlStr.indexOf("?");
+      const rawPathname = qIdx >= 0 ? rawUrlStr.slice(0, qIdx) : rawUrlStr;
+      const rawSearch = qIdx >= 0 ? rawUrlStr.slice(qIdx) : "";
+      const rawRest = rawPathname.startsWith("/tunnel/call/")
+        ? rawPathname.slice("/tunnel/call/".length)
+        : parsed.pathname.slice("/tunnel/call/".length);
+      const slashIdx = rawRest.indexOf("/");
+      const rawInnerPathname = slashIdx >= 0 ? rawRest.slice(slashIdx) : "/";
+      const innerPath = `${rawInnerPathname}${rawSearch}`;
+      if (!isAllowedTunnelPath(innerPath) || rawInnerPathname !== ALLOWED_TUNNEL_WS_STREAM_PATH) {
+        writeHttpReject(socket, 403, "Forbidden", {
+          ok: false,
+          code: "TUNNEL_WS_PATH_FORBIDDEN",
+          error: `隧道 WebSocket 仅允许升级 ${ALLOWED_TUNNEL_WS_STREAM_PATH}`,
+        });
+        return;
+      }
+      const session = activeHosts.get(hostId);
+      if (!session || session.isClosed()) {
+        if (knownHosts.has(hostId)) {
+          writeHttpReject(socket, 502, "Bad Gateway", { ok: false, code: "HOST_OFFLINE", hostId, error: "目标电脑当前离线" });
+        } else {
+          writeHttpReject(socket, 404, "Not Found", { ok: false, code: "HOST_NOT_FOUND", hostId, error: "未找到该电脑节点" });
+        }
+        return;
+      }
+      if (session.kind !== "ws") {
+        writeHttpReject(socket, 501, "Not Implemented", { ok: false, code: "HOST_WS_STREAM_UNSUPPORTED", error: "当前主机长轮询模式暂不支持 WebSocket 实时流" });
+        return;
+      }
+
+      const streamId = randomUUID();
+      const forwardedHeaders = sanitizeForwardedHeaders(req.headers);
+      const clientIp = headerStr(req.headers, "x-forwarded-for")
+        || headerStr(req.headers, "x-real-ip")
+        || String(req.socket?.remoteAddress || "").replace(/^::ffff:/i, "");
+      const streamEntry = {
+        streamId,
+        hostId,
+        socket,
+        wsKey,
+        head: head && head.length > 0 ? Buffer.from(head) : null,
+        opened: false,
+        closed: false,
+        timer: setTimeout(() => {
+          closeWsStream(streamId, { notifyHost: true, httpStatus: 504, httpError: "等待目标电脑实时流握手超时" });
+        }, Math.min(tunnelTimeoutMs, DEFAULT_WS_STREAM_OPEN_TIMEOUT_MS)),
+      };
+      streamEntry.timer.unref?.();
+      activeWsStreams.set(streamId, streamEntry);
+
+      const onClientDrop = () => {
+        closeWsStream(streamId, { notifyHost: true, code: 1000, reason: "client_disconnected" });
+      };
+      socket.on("close", onClientDrop);
+      socket.on("end", onClientDrop);
+      socket.on("error", onClientDrop);
+
+      const sent = session.enqueueFrame({
+        type: "ws_open",
+        streamId,
+        path: innerPath,
+        headers: forwardedHeaders,
+        ...(clientIp ? { clientIp } : {}),
+      }, { priority: true });
+      if (!sent) {
+        closeWsStream(streamId, { notifyHost: false, httpStatus: 502, httpError: "向电脑端投递实时流握手帧失败" });
+      }
       return;
     }
 
@@ -1195,7 +1463,13 @@ export async function startUnifiedRelayServer(options = {}) {
       return;
     }
 
-    const hostId = decodeURIComponent(match[1]);
+    let hostId = "";
+    try {
+      hostId = decodeURIComponent(match[1]);
+    } catch {
+      writeHttpReject(socket, 400, "Bad Request", { ok: false, code: "INVALID_HOST_ID", error: "主机 ID 编码无效" });
+      return;
+    }
     const token = extractToken(req, ["x-relay-host-token"]);
     const auth = verifyOrBindHostToken(hostId, token);
     if (!auth.ok) {
@@ -1221,6 +1495,7 @@ export async function startUnifiedRelayServer(options = {}) {
     const session = createWsHostSession(hostId, socket);
     activeHosts.set(hostId, session);
     if (prevSession && prevSession !== session) {
+      closeWsStreamsForHost(hostId, { code: 1001, reason: "host_reconnected", httpStatus: 502, httpError: "目标电脑已重连，请重新建立实时流" });
       prevSession.close(1000, "replaced_by_new_connection");
     }
 
@@ -1253,6 +1528,8 @@ export async function startUnifiedRelayServer(options = {}) {
           if (!msg || typeof msg !== "object") return;
           if (msg.type === "http_res") {
             completePendingResponse(hostId, msg);
+          } else if (msg.type === "ws_open_ok" || msg.type === "ws_open_err" || msg.type === "ws_frame" || msg.type === "ws_close") {
+            handleHostWsControlFrame(hostId, msg);
           } else if (msg.type === "ping") {
             session.enqueueFrame({ type: "pong", ts: Date.now() }, { priority: true });
           } else if (msg.type === "pong") {
@@ -1321,6 +1598,9 @@ export async function startUnifiedRelayServer(options = {}) {
         session.close(1001, "server_shutdown");
         failPendingForHost(hostId, "云节点正在关闭");
       }
+      for (const streamId of [...activeWsStreams.keys()]) {
+        closeWsStream(streamId, { notifyHost: false, code: 1001, reason: "server_shutdown", httpStatus: 503, httpError: "云节点正在关闭" });
+      }
       for (const clients of sseClientsByRoom.values()) {
         for (const r of clients) {
           try { r.end(); } catch {}
@@ -1350,8 +1630,9 @@ if (isMain) {
   const dataDir = readFlag("--data", process.env.UNIFIED_RELAY_DATA || join(process.cwd(), "unified-relay-data"));
   const adminToken = readFlag("--admin-token", process.env.UNIFIED_RELAY_ADMIN_TOKEN || "");
   const relayHostToken = readFlag("--host-token", process.env.UNIFIED_RELAY_HOST_TOKEN || "");
+  const allowOpenTofu = args.includes("--allow-open-tofu") || process.env.UNIFIED_RELAY_ALLOW_OPEN_TOFU === "1" ? true : undefined;
 
-  const relay = await startUnifiedRelayServer({ host, port, dataDir, adminToken, relayHostToken });
+  const relay = await startUnifiedRelayServer({ host, port, dataDir, adminToken, relayHostToken, allowOpenTofu });
   console.log(`[exo-unified-relay] listening on http://${host}:${relay.port} (data=${resolve(dataDir)}, capabilities=host_e2ee_tunnel+swarm_e2ee_rooms)`);
   const shutdown = async () => {
     await relay.close().catch(() => {});

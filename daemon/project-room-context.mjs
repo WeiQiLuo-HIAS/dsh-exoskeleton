@@ -123,6 +123,9 @@ export function buildRoomContext(input = {}) {
       custom ? ["群方向 · 只按本自建群内明确约定协商，不含其他项目工单或私聊。"] :
       project(ws, input.state, input.events, messages)),
     section("成员（本群登记 " + people.length + " 位）", people, virtual ? 1030 : 550, "暂无登记成员。"),
+    ...(typeof input.computeBrief === "string" && input.computeBrief.trim()
+      ? [section("本机算力与各家实时并发（供各 Agent 自主分配子体，无硬拦截）", [input.computeBrief.trim()], 480, "")]
+      : []),
   ];
   // Keep the newest discussion and the exact lookup route even when a long
   // workspace name and an unusually large board compete for the page.

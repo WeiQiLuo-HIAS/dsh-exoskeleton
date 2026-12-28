@@ -1,7 +1,7 @@
 import { cards, check, only, organ, state, text } from "./common.mjs";
 import { ticketDetail } from "./resume.mjs";
 import { checkAttachment, findNode, nodeRef, plan, preview } from "./project.mjs";
-import { inspectDelivery, manifest, recordDelivery, stamp, verifyRecord } from "./files.mjs";
+import { evaluatePassValidity, inspectDelivery, manifest, prepareDeliveryRecord, recordDelivery, stamp, verifyRecord } from "./files.mjs";
 import { basis } from "./coordination.mjs";
 import { reports, blocking } from "./handover.mjs";
 import { receiptForReview } from "./participation.mjs";
@@ -75,10 +75,10 @@ async function submit(api, s, t, a) {
   const binding = await manifest(s.workspaceDir, a.deliverables);
   let tag = "";
   if (a.preview !== undefined) {
-    only(a.preview, ["versionId", "filePath", "label", "attachment"]);
+    only(a.preview, ["versionId", "filePath", "label", "attachment", "kind", "items"]);
     const before = s.previews?.currentVersionId;
     const ref = a.preview;
-    const id = ref.filePath !== undefined || ref.attachment !== undefined
+    const id = ref.filePath !== undefined || ref.attachment !== undefined || ref.items !== undefined
       ? (await plan(api, s.workspaceDir, "preview", { ...ref, op: "register" })).versionId
       : text(ref.versionId, "preview.versionId", 100);
     const refreshed = await state(api, s.workspaceDir);
@@ -93,6 +93,16 @@ async function submit(api, s, t, a) {
   const usageGuide = guide + tag + "\n\n<!-- exo-versions " + [...versions].join(",") +
     " -->\n<!-- exo-basis " + direction + " -->\n" + stamp(version, binding.sha256);
   check(usageGuide.length < 65000, "使用说明和版本记录过长");
+  // Persist the binding credential BEFORE moving the ticket column via wb_submit,
+  // eliminating any crash window where a moved ticket could be judged unbound.
+  prepareDeliveryRecord(api, t, {
+    deliveryVersion: version,
+    deliveredBy: api.actor,
+    basisRef: direction,
+    sha256: binding.sha256,
+    previewRef: binding.previewRef,
+    usageGuide,
+  });
   const r = await organ(api, s, "wb_submit", { ticketId: t.ticketId, usageGuide, deliveryVersion: version,
     deliverables: binding.files, dispatchStatus: "delivered" }, "worker");
   check(r.column === "in-review" && !r.acceptedOnly && r.deliveryVersion === version && r.deliveredBy === api.actor,
@@ -122,16 +132,32 @@ async function review(api, s, t, a) {
     ? "\n\n## 本单以外或另验的范围\n\n" + outsideScope.map(item => "- " + item).join("\n") : "");
   check(report.length <= 48000, "报告与单外说明合计至多 48000 字");
   if (required) {
-    check(!blocking(reports(api, t.ticketId), m).length, "同版仍有未解除的初步阻塞，请先核对，或判失败后返工");
-    check(missingBlocks.length + uncoveredScope.length === 0,
-      "尚有未覆盖范围，不可通过。uncoveredScope 只写本单未验。确属单外或另验的事项列入 outsideScope 并说明理由，不能移出本单要求。");
-    const omitted = mustTest.filter(k => !coveredScope.includes(k));
-    check(!omitted.length, "尚未逐项覆盖本单要求，请在 coveredScope 使用原名称并在报告说明证据 · " + omitted.join("、"));
-    check(text(a.blueprintCheck, "blueprintCheck").length >= 10, "需提供蓝图核对证据");
+    const blueprintCheck = text(a.blueprintCheck, "blueprintCheck");
     const info = verifyRecord(api, t, await inspectDelivery(s.workspaceDir, m, t.usageGuideMd));
     await checkAttachment(api, s, info);
-    check(info.integrity === "matched", "无法核对原件或成品已改变，拒绝通过");
-    check(info.basisRef === basis(api.team, s, m.nodeId), "此交付所依据的方向或蓝图已变化，请复核并重新交卷");
+    const directionCurrent = info.basisRef === basis(api.team, s, m.nodeId);
+    const openBlockingCount = blocking(reports(api, t.ticketId), m).length;
+    const passCheck = evaluatePassValidity({
+      column: t.column,
+      requireDone: false,
+      deliveryState: m.deliveryState,
+      deliveryVersion: m.deliveryVersion,
+      deliveredBy: m.deliveredBy,
+      testedVersion: a.testedVersion,
+      verdict,
+      reviewerActor: api.actor,
+      staleForCurrentVersion: false,
+      integrity: info.integrity,
+      directionCurrent,
+      requiredScope: mustTest,
+      coveredScope,
+      uncoveredScope,
+      missingBlocks,
+      openBlockingCount,
+      blueprintCheck,
+      requireBlueprintCheck: true,
+    });
+    check(passCheck.valid, passCheck.reasons[0] || "不满足独立验收通过条件");
   }
   await organ(api, s, "wb_review", { ticketId: t.ticketId, testedVersion: m.deliveryVersion, verdict, report,
     environment, operations, coveredScope, uncoveredScope, missingBlocks, blueprintCheck: a.blueprintCheck }, "qa");

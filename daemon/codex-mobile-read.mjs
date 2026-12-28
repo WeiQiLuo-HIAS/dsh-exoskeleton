@@ -18,19 +18,30 @@ const turnStates = new Set(["inProgress", "completed", "failed", "interrupted"])
 export function promptDigest(text) {
   return createHash("sha256").update(JSON.stringify(normalize(text))).digest("hex");
 }
-export function isDeliveryPrompt(text, deliveryId) {
+export function isDeliveryPrompt(text, deliveryId, format) {
   if (typeof text !== "string" || text.length > 100000 || !letter.test(deliveryId)) return false;
   const prompt = normalize(text);
+  if (format === "plain") return prompt.length > 0;
+  if (format === "dated") return /^(来自电脑|来自手机) · [^\n]+\n./s.test(prompt);
   return ["ShellMind 手机来信", "外骨骼桌面来信", "外骨骼群消息"].some(origin =>
     prompt.startsWith("【" + origin + " " + deliveryId + "】\n"));
 }
-function matches(item, receipt) {
+function matches(item, receipt, turnId) {
   const parts = item.content;
   if (!Array.isArray(parts) || !parts.length ||
       !parts.every(p => p?.type === "text" && typeof p.text === "string")) return false;
   const text = parts.map(p => p.text).join("");
+  if (receipt.plain) {
+    if (receipt.turn && receipt.turn !== turnId) return false;
+    // A steer may share its turn and body with another delivery.
+    // A new turn, unlike a steer, has its own server-issued identity.
+    if (item.clientUserMessageId != null) {
+      if (item.clientUserMessageId !== receipt.deliveryId) return false;
+    } else if (item.id !== receipt.deliveryId && !(receipt.startsTurn && receipt.turn === turnId)) return false;
+    return promptDigest(text) === receipt.digest;
+  }
   return receipt.prompt !== undefined ? normalize(text) === receipt.prompt :
-    isDeliveryPrompt(text, receipt.deliveryId) && promptDigest(text) === receipt.digest;
+    isDeliveryPrompt(text, receipt.deliveryId, receipt.format) && promptDigest(text) === receipt.digest;
 }
 
 function visible(item) {
@@ -43,8 +54,24 @@ function visible(item) {
 // Items arrive newest first. A later input, another turn, or a hidden answer
 // prevents unrelated content becoming the reply to an older receipt.
 function scan(receipt) {
+  const visit = scanItems(receipt);
+  if (!receipt.plain || !receipt.startsTurn || !receipt.turn) return visit;
+  // Items are newest first. Only the oldest input of this turn can be the
+  // turn/start reservation. A later identical steer must not take its reply.
+  let candidate;
+  const firstInput = (entry, statuses, threadStatus) => {
+    if (entry.turnId !== receipt.turn) return candidate;
+    if (entry.item?.type !== "userMessage") return visit(entry, statuses, threadStatus);
+    candidate = visit(entry, statuses, threadStatus);
+    visit.endInput();
+  };
+  firstInput.finish = () => candidate;
+  return firstInput;
+}
+
+function scanItems(receipt) {
   let turn, message, boundary;
-  return ({ turnId, item }, statuses, threadStatus) => {
+  const visit = ({ turnId, item }, statuses, threadStatus) => {
     if (!item || typeof turnId !== "string") return fail("invalid_items");
     if (turn !== turnId) {
       turn = turnId;
@@ -55,9 +82,8 @@ function scan(receipt) {
       message = visible(item) ? { phase: item.phase, text: item.text } : { hidden: true };
     }
     if (item.type !== "userMessage") return;
-    if (!matches(item, receipt)) {
-      message = null;
-      boundary = true;
+    if (!matches(item, receipt, turnId)) {
+      visit.endInput();
       return;
     }
     const header = statuses.get(turn);
@@ -80,6 +106,8 @@ function scan(receipt) {
     return final ? { state: "replied", reason: "final_answer", turnStatus, reply }
       : { state: "pending", partial: true, reason: "progress", turnStatus, reply };
   };
+  visit.endInput = () => { message = null; boundary = true; };
+  return visit;
 }
 
 // app-server summary omits queued inputs inside an existing turn. Read only
@@ -90,11 +118,14 @@ export function readCodexMobile(file, d, spawnChild = spawn, timeoutMs = 8500) {
   const full = expectedPrompt !== undefined;
   if (typeof threadId !== "string" || typeof deliveryId !== "string" || !uuid.test(threadId) ||
       !letter.test(deliveryId) || (full
-        ? expectedPromptDigest !== undefined || !isDeliveryPrompt(expectedPrompt, deliveryId)
+        ? expectedPromptDigest !== undefined || !isDeliveryPrompt(expectedPrompt, deliveryId, d.promptFormat)
         : typeof expectedPromptDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedPromptDigest))) {
     return Promise.resolve({ state: "rejected", reason: "invalid_receipt" });
   }
-  const receipt = full ? { prompt: normalize(expectedPrompt) } : { deliveryId, digest: expectedPromptDigest };
+  const receipt = d.promptFormat === "plain"
+    ? {plain:true, deliveryId, turn:d.expectedTurnId, startsTurn:d.startsTurn === true,
+       digest: full ? promptDigest(expectedPrompt) : expectedPromptDigest}
+    : full ? { prompt: normalize(expectedPrompt) } : { deliveryId, digest: expectedPromptDigest, format:d.promptFormat };
   return readClient(file, threadId, scan(receipt), null, spawnChild, timeoutMs);
 }
 
@@ -159,7 +190,7 @@ function readClient(file, threadId, visit, history, spawnChild, timeoutMs) {
           if (answer) return finish(answer);
         }
         if (typeof result.nextCursor === "string" && result.nextCursor) next(result.nextCursor);
-        else finish({ state: "pending", reason: "prompt_not_seen" });
+        else finish(visit.finish?.() ?? { state: "pending", reason: "prompt_not_seen" });
       }
     };
     try {

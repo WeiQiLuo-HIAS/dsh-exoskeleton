@@ -16,6 +16,19 @@ const user = (text = expectedPrompt) => ({ type: "userMessage", content: [{ type
 const row = (item, id = turnId) => ({ turnId: id, item });
 const page = (...items) => items.map(item => row(item));
 
+test("纯正文同文直插按原号、轮次与全文核对，不能串回执", async () => {
+  const text = "请继续，原话 SD-123 保留";
+  const input = {...d, expectedPrompt:text, promptFormat:"plain",expectedTurnId:turnId};
+  const read = (extra, change={}) => peer({pages:[page(agent("收到"),{...user(text),...extra})]}).read({...input,...change});
+  assert.equal((await read({clientUserMessageId:deliveryId})).reply,"收到");
+  for (const mismatch of [{},{clientUserMessageId:"other"},{clientUserMessageId:deliveryId,content:user("别的").content}])
+    assert.equal((await read(mismatch)).state,"pending");
+  assert.equal((await read({id:deliveryId},{expectedTurnId:otherId})).state,"pending");
+  assert.equal((await read({},{startsTurn:true})).reply,"收到");
+  const duplicate = peer({pages:[page(agent("后一次回答"),user(text)),page(agent("原回答"),user(text))]});
+  assert.equal((await duplicate.read({...input,startsTurn:true})).reply,"原回答");
+});
+
 function peer(options = {}) {
   const writes = [], calls = [];
   let ended = false;

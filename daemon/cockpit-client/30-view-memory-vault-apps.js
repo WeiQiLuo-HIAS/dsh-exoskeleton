@@ -734,7 +734,7 @@ function renderSidePeek() {
       var sid = String(s.sessionId || s.id || "");
       var sel = sid === state.selectedSessionId ? ' selected' : '';
       var displayTitle = sanitizeSessionDisplayTitle(s.title || s.name || "", hostId, s);
-      return '<option value="' + escapeHtml(sid) + '"' + sel + '>' + escapeHtml(displayTitle || sid) + '</option>';
+      return '<option value="' + escapeHtml(sid) + '"' + sel + '>' + escapeHtml(displayTitle || (hostTitle + " · 活跃会话")) + '</option>';
     }).join("");
 
     var modelOptions = '<option value="">默认模型</option>' + models.map(function (m) {

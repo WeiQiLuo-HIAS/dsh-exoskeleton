@@ -132,13 +132,22 @@ export function createHotOrgansRegistry(ctx) {
     war: warRoomOrgan,
     artifact: (action, args, author) => {
       const rg = getReviewAndGuard();
+      if (!rg) throw new Error("成品守卫模块尚未就绪，请稍后重试");
       if (action === "artifact_track") return rg.trackArtifact({ ...args, actor: author });
       if (action === "artifact_check") return rg.checkArtifactGuard(args);
       return rg.writeArtifact(args, author);
     },
     projectAccess,
-    room: (input, roomCtx) => getProjectRoom().run(input, roomCtx),
-    report: (input, source) => getMobileRelay().reportDesk(input, source),
+    room: (input, roomCtx) => {
+      const pr = getProjectRoom();
+      if (!pr) throw new Error("项目群聊模块尚未就绪，请稍后重试");
+      return pr.run(input, roomCtx);
+    },
+    report: (input, source) => {
+      const mr = getMobileRelay();
+      if (!mr) throw new Error("手机中转模块尚未就绪，请稍后重试");
+      return mr.reportDesk(input, source);
+    },
     version,
     getOrigin,
     get: (path) => dispatchInternalGetJson(path),
@@ -200,7 +209,7 @@ export function createOrganDispatcher(ctx) {
     isArtifactWorkspaceOpen,
   } = organsRegistry;
 
-  async function invokeOrganCall(input = {}) {
+  async function invokeOrganCall(input = {}, internalOpts = {}) {
     const organId = typeof input.organId === "string" ? input.organId.trim() : "";
     const action = typeof input.action === "string" ? input.action.trim() : "";
     const rawArgs = input.args && typeof input.args === "object" && !Array.isArray(input.args)
@@ -384,8 +393,9 @@ export function createOrganDispatcher(ctx) {
 
     // 2. Fall back to cross-host / external organ borrow bus (matches capability ID or targetHostId)
     const policyRules = getPolicyRules();
+    const allowTrustedPolicyBypass = Boolean(internalOpts && internalOpts.allowPolicyBypass === true);
     const extPolicyCheck = () => {
-      if (!policyRules || input.bypassPolicy === true) return null;
+      if (!policyRules || (allowTrustedPolicyBypass && input.bypassPolicy === true)) return null;
       const wsName = resolvedWs.workspaceDir ? resolvedWs.workspaceDir.split(/[\\/]+/).filter(Boolean).pop() || "" : "";
       const pol = policyRules.checkAction({
         project: typeof input.project === "string" && input.project.trim() ? input.project.trim() : wsName,
@@ -443,7 +453,9 @@ export function createOrganDispatcher(ctx) {
 
     // 2.5. Try user/3rd-party registered local loopback extension (`slot: "organ" | "tool"`)
     const extensionSlots = getExtensionSlots();
-    const extList = extensionSlots ? extensionSlots.listExtensions().extensions : [];
+    const extList = extensionSlots
+      ? extensionSlots.listExtensions({ workspaceDir: resolvedWs.workspaceDir }).extensions
+      : [];
     const matchedExt = extList.find((e) => e && (e.id === organId || (Array.isArray(e.capabilities) && e.capabilities.includes(organId))) && e.endpoint);
     if (matchedExt) {
       const blockedByPol = extPolicyCheck();
@@ -510,8 +522,18 @@ export function mountOrganCallRoute(webServer, { invokeOrganCall }) {
         sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
         return;
       }
+      const sanitizedBody = body && typeof body === "object" && !Array.isArray(body) ? { ...body } : {};
+      delete sanitizedBody.bypassPolicy;
+      if (sanitizedBody.args && typeof sanitizedBody.args === "object" && !Array.isArray(sanitizedBody.args) && Object.prototype.hasOwnProperty.call(sanitizedBody.args, "bypassPolicy")) {
+        sanitizedBody.args = { ...sanitizedBody.args };
+        delete sanitizedBody.args.bypassPolicy;
+      }
+      if (sanitizedBody.payload && typeof sanitizedBody.payload === "object" && !Array.isArray(sanitizedBody.payload) && Object.prototype.hasOwnProperty.call(sanitizedBody.payload, "bypassPolicy")) {
+        sanitizedBody.payload = { ...sanitizedBody.payload };
+        delete sanitizedBody.payload.bypassPolicy;
+      }
       try {
-        const result = await invokeOrganCall(body);
+        const result = await invokeOrganCall(sanitizedBody);
         const status = result.reason === "invalid_organ_id"
           ? 400
           : (result.ok === false && typeof result.status === "number" ? result.status : 200);

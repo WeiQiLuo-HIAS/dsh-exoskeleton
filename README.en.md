@@ -1,6 +1,6 @@
-# Exoskeleton (dsh-exoskeleton) — v0.8.0
+# Exoskeleton (dsh-exoskeleton) — v0.8.1
 
-[Download Windows Installer (v0.8.0)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [Android Companion: ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [简体中文](README.md) · [AI Assistant Guide](AGENTS.md)
+[Download Windows Installer (v0.8.1)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [Android Companion: ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [简体中文](README.md) · [AI Assistant Guide](AGENTS.md)
 
 **Exoskeleton** is a free, open-source local collaboration workbench that sits alongside the AI apps you already use (Antigravity, Codex, DSH, browser web AIs, and more). It does not replace your existing tools or force new habits. **If anything looks unfamiliar during setup, just paste your question and this repo link to the AI you are already using.**
 
@@ -8,13 +8,13 @@
 
 ---
 
-## 1. What It Helps You Do (v0.8.0)
+## 1. What It Helps You Do (v0.8.1)
 
 1. **Native side-pane inside Antigravity, or a standalone desktop app**  
    Install the standalone Windows app in two clicks (bundled runtime, edge quick-chat tab, system tray, and bottom-right gentle alerts—no Node.js required), or open the identical unified interface directly inside Antigravity's native side pane or DSH's right sidebar. The screen stays quiet when nothing needs your attention and only surfaces real decisions or finished results.
 
 2. **Multi-AI group chat, multi-person team rooms & open pluggable bridges**  
-   Bring multiple AI apps running on your computer (Antigravity, Codex, DSH, or logged-in browser web AIs) into the all-hands room or custom project rooms to split tasks and cross-check work without copy-pasting back and forth. Rooms support member management, live status indicators, 3-line catchup summaries with jump-to-original anchors, honest delivery badges with real mid-run injection (supporting shared mux steering plus dual PreToolUse/PostToolUse hooks), workflow progress overview, resizable columns, and automatic draft persistence. When collaborating with teammates across computers, open **Team Swarm** (or cryptographically upgrade a private room with a fresh E2EE key so prior private messages stay strictly isolated), deploy the single-port unified encrypted relay in one click, or plug in any community transport/IM bridge (SSH, frp, Cloudflare, OneBot QQ, generic webhooks for Feishu/DingTalk/Discord/Telegram—with explicit trust & plaintext boundary notices): free human chat costs zero AI tokens, and mentioning any bound AI (or `@all`) packages all missed discussion and injects it directly into that teammate's real local session alongside a collapsible task & GitHub PR cross-review board. When two models disagree, Exoskeleton lays out both sides and their evidence side by side so you make the final call.
+   Bring multiple AI apps running on your computer (Antigravity, Codex, DSH, or logged-in browser web AIs) into the all-hands room or custom project rooms to split tasks and cross-check work without copy-pasting back and forth. Rooms feature clean human-readable names (zero raw UUID/hex noise, collapsed routine transfer logs, and expandable technical details), member management, live status indicators, 3-line catchup summaries with jump-to-original anchors, honest delivery badges with real mid-run injection (including multi-instance transparent mux steering, instant long-session resume, and dual PreToolUse/PostToolUse hooks), workflow progress overview, resizable columns, and automatic draft persistence. When collaborating with teammates across computers, open **Team Swarm** (or cryptographically upgrade a private room with a fresh E2EE key so prior private messages stay strictly isolated), deploy the single-port unified encrypted relay in one click, or plug in any community transport/IM bridge (SSH, frp, Cloudflare, OneBot QQ, generic webhooks for Feishu/DingTalk/Discord/Telegram—with explicit trust & plaintext boundary notices): free human chat costs zero AI tokens, and mentioning any bound AI (or `@all`) packages all missed discussion and injects it directly into that teammate's real local session alongside a collapsible task & GitHub PR cross-review board. When two models disagree, Exoskeleton lays out both sides and their evidence side by side so you make the final call.
 
 3. **One-click pre-edit backup and undo — even without Git**  
    Whether you are working inside a Git code repo or a regular folder of papers, slides, and spreadsheets, Exoskeleton automatically takes lossless local snapshots before edits—completely **without Git** and without cluttering your folder. Restore an earlier copy in one click (your current copy is backed up first so even undo is reversible), or hit the top-bar Emergency Stop at any time.
@@ -34,7 +34,7 @@
 
 ### Option 1: Windows One-Click Installer (Recommended)
 
-1. **Download & install**: Grab `Exoskeleton-Setup-0.8.0.exe` (or the portable `.zip`) from [GitHub Releases](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest). Avoid the green "Code -> Download ZIP" source archive.
+1. **Download & install**: Grab `Exoskeleton-Setup-0.8.1.exe` (or the portable `.zip`) from [GitHub Releases](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest). Avoid the green "Code -> Download ZIP" source archive.
 2. **Auto-discover local AI apps**: Launch **Exoskeleton**; it automatically detects installed desktop AI apps for one-click connection. Even without any desktop AI installed, you can open the bundled offline kits and local writing checker right away.
 3. **Optional phone pairing**: Install the Android `.apk` from [ShellMind Releases](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest), open phone pairing on your PC, and scan the QR code or paste the pairing link.
 
@@ -96,13 +96,16 @@ dsh-exoskeleton/
 └── docs/                        # Architecture map, GitHub Pages demo, relay setup & design contracts
 ```
 
-### Run & Verify From Source (Node.js >= 24)
+### Run & Auto-Install Plugins From Source (Node.js >= 24)
+
+After cloning the repository, run one command to register your clone path, automatically back up & install plugins for detected local AI apps (Antigravity, Codex, DSH, Cursor, Claude), and start the single-instance background core (no `npm install` required for runtime):
 
 ```bash
-npm install
-npm run build
-npm run daemon
+node scripts/bootstrap.mjs
+# Same as `npm run setup` or `npm start`; pass `--check` for read-only check or `--sync` to refresh plugins
 ```
+
+> Use `npm run daemon` only when debugging the core daemon directly (it does not install host plugins). For local development and tests, run `npm install && npm run build`.
 
 Verification suite:
 

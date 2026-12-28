@@ -17,12 +17,16 @@
  *    `X-Exo-Priority: high`) bypass bulk concurrency limits and jump to the front of WS replies.
  * 4. Exponential reconnect backoff (`1s -> 2s -> 5s -> 15s`) and graceful shutdown.
  */
+import { randomBytes } from "node:crypto";
 import http from "node:http";
+import { computeWsAccept, createWsFrameParser, E2EE_STREAM_PATH, encodeWsClose, encodeWsFrame } from "./e2ee-stream.mjs";
 
 const DEFAULT_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 15000];
 const DEFAULT_PING_INTERVAL_MS = 25_000;
+const DEFAULT_PONG_TIMEOUT_MS = 65_000;
 const DEFAULT_LOCAL_TIMEOUT_MS = 40_000;
 const DEFAULT_MAX_BULK_CONCURRENCY = 6;
+const DEFAULT_MAX_WS_STREAM_BYTES = 1024 * 1024;
 const HOST_ID_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -225,6 +229,9 @@ export function createUnifiedRelayClient(options = {}) {
     ? options.reconnectDelaysMs.map((n) => Math.max(20, Number(n) || 1000))
     : DEFAULT_RECONNECT_DELAYS_MS;
   const pingIntervalMs = Number(options.pingIntervalMs) > 0 ? Number(options.pingIntervalMs) : DEFAULT_PING_INTERVAL_MS;
+  const pongTimeoutMs = Number(options.pongTimeoutMs) > 0
+    ? Math.max(20, Number(options.pongTimeoutMs))
+    : Math.max(DEFAULT_PONG_TIMEOUT_MS, pingIntervalMs * 2 + 5_000);
   const localTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : DEFAULT_LOCAL_TIMEOUT_MS;
   const maxBulkConcurrency = Number(options.maxBulkConcurrency) > 0 ? Number(options.maxBulkConcurrency) : DEFAULT_MAX_BULK_CONCURRENCY;
   const WebSocketCtor = options.WebSocketImpl || globalThis.WebSocket;
@@ -241,10 +248,14 @@ export function createUnifiedRelayClient(options = {}) {
   let reconnectAttempt = 0;
   let reconnectTimer = null;
   let pingTimer = null;
+  let pongTimer = null;
+  let lastPongAtMs = 0;
+  let heartbeatTimeouts = 0;
   let lastError = "";
   let connectedAt = "";
   let requestsHandled = 0;
   let priorityRequestsHandled = 0;
+  const localWsStreams = new Map(); // streamId -> { req, socket, closed }
 
   // Bulk concurrency limiter (priority requests bypass this completely)
   let bulkInFlight = 0;
@@ -411,9 +422,205 @@ export function createUnifiedRelayClient(options = {}) {
     }
   }
 
+  function closeLocalWsStream(streamId, { notifyRelay = false, code = 1000, reason = "" } = {}) {
+    const entry = localWsStreams.get(streamId);
+    if (!entry) return;
+    localWsStreams.delete(streamId);
+    if (entry.closed) return;
+    entry.closed = true;
+    if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+    if (entry.socket) {
+      try {
+        if (!entry.socket.destroyed) entry.socket.write(encodeWsClose(code, reason, { mask: true }));
+      } catch {}
+      try { entry.socket.end(); } catch {}
+      try { entry.socket.destroy(); } catch {}
+    } else if (entry.req) {
+      try { entry.req.destroy(); } catch {}
+    }
+    if (notifyRelay) {
+      sendFrame({ type: "ws_close", streamId, code, reason }, { priority: true });
+    }
+  }
+
+  function closeAllLocalWsStreams(code = 1001, reason = "tunnel_disconnected") {
+    for (const streamId of [...localWsStreams.keys()]) {
+      closeLocalWsStream(streamId, { notifyRelay: false, code, reason });
+    }
+  }
+
+  function handleIncomingWsOpen(frame) {
+    const streamId = String(frame.streamId || "").trim();
+    if (!streamId) return;
+    const rawPath = String(frame.path || "/");
+    let pathname = "/";
+    try { pathname = new URL(rawPath, "http://127.0.0.1").pathname; } catch { pathname = ""; }
+    if (!isSafeRelativePath(rawPath) || pathname !== E2EE_STREAM_PATH) {
+      sendFrame({
+        type: "ws_open_err",
+        streamId,
+        status: 403,
+        error: "本地隧道客户端仅允许升级 /api/exoskeleton/v1/e2ee/stream 通道",
+      }, { priority: true });
+      return;
+    }
+
+    closeLocalWsStream(streamId, { notifyRelay: false, code: 1000, reason: "replaced" });
+    const localHostHeader = `${localTarget.hostname}:${localTarget.port}`;
+    const wsKey = randomBytes(16).toString("base64");
+    const forwardHeaders = buildLocalForwardHeaders(frame.headers, frame.clientIp, localHostHeader);
+    forwardHeaders.upgrade = "websocket";
+    forwardHeaders.connection = "Upgrade";
+    forwardHeaders["sec-websocket-version"] = "13";
+    forwardHeaders["sec-websocket-key"] = wsKey;
+
+    const entry = { req: null, socket: null, closed: false, timer: null };
+    localWsStreams.set(streamId, entry);
+
+    const req = http.request({
+      hostname: localTarget.hostname,
+      port: localTarget.port,
+      path: rawPath,
+      method: "GET",
+      headers: forwardHeaders,
+    });
+    entry.req = req;
+
+    const failOpen = (status, error) => {
+      if (entry.closed) return;
+      entry.closed = true;
+      localWsStreams.delete(streamId);
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+      try { req.destroy(); } catch {}
+      sendFrame({ type: "ws_open_err", streamId, status, error }, { priority: true });
+    };
+
+    entry.timer = setTimeout(() => {
+      failOpen(504, "本地实时流握手超时");
+    }, Math.min(15_000, localTimeoutMs));
+    entry.timer.unref?.();
+
+    req.on("error", (err) => {
+      failOpen(502, `本地实时流连接失败：${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    req.on("response", (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8").trim();
+        failOpen(res.statusCode || 502, text || `本地实时流拒绝升级（HTTP ${res.statusCode || 502}）`);
+      });
+      res.on("error", () => failOpen(res.statusCode || 502, "本地实时流握手响应异常"));
+    });
+
+    req.on("upgrade", (res, localSocket, head) => {
+      if (entry.closed) {
+        try { localSocket.destroy(); } catch {}
+        return;
+      }
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+      const expectedAccept = computeWsAccept(wsKey);
+      const gotAccept = String(res.headers["sec-websocket-accept"] || "").trim();
+      if (gotAccept !== expectedAccept) {
+        try { localSocket.destroy(); } catch {}
+        failOpen(502, "本地实时流 WebSocket Accept 校验失败");
+        return;
+      }
+
+      entry.socket = localSocket;
+      localSocket.setNoDelay?.(true);
+      sendFrame({ type: "ws_open_ok", streamId }, { priority: true });
+
+      const parser = createWsFrameParser({
+        maxFrameBytes: DEFAULT_MAX_WS_STREAM_BYTES,
+        requireMask: false,
+        onProtocolError(code, reason) {
+          closeLocalWsStream(streamId, { notifyRelay: true, code, reason });
+        },
+        onFrame({ opcode, payload }) {
+          if (entry.closed) return;
+          if (opcode === 0x8) {
+            let code = 1000;
+            let reason = "";
+            if (payload.length >= 2) {
+              code = payload.readUInt16BE(0);
+              reason = payload.subarray(2).toString("utf8");
+            }
+            closeLocalWsStream(streamId, { notifyRelay: true, code, reason });
+            return;
+          }
+          if (opcode === 0x9) {
+            try {
+              if (!localSocket.destroyed) localSocket.write(encodeWsFrame(0xA, payload, { mask: true }));
+            } catch {}
+            return;
+          }
+          if (opcode === 0xA) return;
+          if (opcode === 0x1 || opcode === 0x2) {
+            sendFrame({
+              type: "ws_frame",
+              streamId,
+              opcode,
+              payloadB64: payload.length > 0 ? payload.toString("base64") : "",
+            }, { priority: true });
+          }
+        },
+      });
+
+      localSocket.on("data", (chunk) => { if (!entry.closed) parser(chunk); });
+      localSocket.on("close", () => closeLocalWsStream(streamId, { notifyRelay: true, code: 1000, reason: "local_closed" }));
+      localSocket.on("end", () => closeLocalWsStream(streamId, { notifyRelay: true, code: 1000, reason: "local_ended" }));
+      localSocket.on("error", () => closeLocalWsStream(streamId, { notifyRelay: true, code: 1006, reason: "local_error" }));
+      if (head && head.length > 0) parser(head);
+    });
+
+    req.end();
+  }
+
+  function handleIncomingWsFrame(frame) {
+    const streamId = String(frame.streamId || "").trim();
+    const entry = localWsStreams.get(streamId);
+    if (!entry || entry.closed || !entry.socket || entry.socket.destroyed) {
+      if (streamId) {
+        sendFrame({ type: "ws_close", streamId, code: 1001, reason: "unknown_stream" }, { priority: true });
+      }
+      return;
+    }
+    const opcode = Number(frame.opcode);
+    if (opcode !== 0x1 && opcode !== 0x2) return;
+    const payload = typeof frame.payloadB64 === "string" && frame.payloadB64.length > 0
+      ? Buffer.from(frame.payloadB64, "base64")
+      : Buffer.alloc(0);
+    try {
+      entry.socket.write(encodeWsFrame(opcode, payload, { mask: true }));
+    } catch {
+      closeLocalWsStream(streamId, { notifyRelay: true, code: 1006, reason: "local_write_failed" });
+    }
+  }
+
   function clearTimers() {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+  }
+
+  function clearHeartbeatTimers() {
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+  }
+
+  function handleHeartbeatTimeout(socket) {
+    if (ws !== socket || stopping || !running) return;
+    heartbeatTimeouts += 1;
+    lastError = `云节点心跳超时（>${pongTimeoutMs}ms 未收到 pong），正在自动重连`;
+    ws = null;
+    connected = false;
+    clearHeartbeatTimers();
+    closeAllLocalWsStreams(1001, "heartbeat_timeout");
+    try { socket.terminate?.(); } catch {}
+    try { socket.close(4000, "heartbeat_timeout"); } catch {}
+    scheduleReconnect();
   }
 
   function scheduleReconnect() {
@@ -458,13 +665,30 @@ export function createUnifiedRelayClient(options = {}) {
       lastError = "";
       reconnectAttempt = 0;
       connectedAt = new Date().toISOString();
+      lastPongAtMs = Date.now();
       highOutQueue.length = 0;
       bulkOutQueue.length = 0;
 
-      if (pingTimer) clearInterval(pingTimer);
+      clearHeartbeatTimers();
       pingTimer = setInterval(() => {
-        if (ws === socket && socket.readyState === WebSocketCtor.OPEN) {
+        if (ws !== socket || stopping || !running) return;
+        const elapsed = Date.now() - lastPongAtMs;
+        if (elapsed >= pongTimeoutMs) {
+          handleHeartbeatTimeout(socket);
+          return;
+        }
+        if (socket.readyState === WebSocketCtor.OPEN) {
           sendFrame({ type: "ping", ts: Date.now() }, { priority: true });
+          if (!pongTimer) {
+            const remainMs = Math.max(10, pongTimeoutMs - elapsed);
+            pongTimer = setTimeout(() => {
+              pongTimer = null;
+              if (ws === socket && !stopping && running && Date.now() - lastPongAtMs >= pongTimeoutMs) {
+                handleHeartbeatTimeout(socket);
+              }
+            }, remainMs);
+            pongTimer.unref?.();
+          }
         }
       }, pingIntervalMs);
       pingTimer.unref?.();
@@ -475,6 +699,8 @@ export function createUnifiedRelayClient(options = {}) {
 
     socket.addEventListener("message", (event) => {
       if (ws !== socket) return;
+      lastPongAtMs = Date.now();
+      if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
       const raw = typeof event.data === "string"
         ? event.data
         : Buffer.isBuffer(event.data)
@@ -492,8 +718,17 @@ export function createUnifiedRelayClient(options = {}) {
       if (msg.type === "http_req") {
         // Non-blocking concurrent dispatch — never await sequentially!
         void handleIncomingHttpReq(msg);
+      } else if (msg.type === "ws_open") {
+        handleIncomingWsOpen(msg);
+      } else if (msg.type === "ws_frame") {
+        handleIncomingWsFrame(msg);
+      } else if (msg.type === "ws_close") {
+        const sid = String(msg.streamId || "").trim();
+        if (sid) closeLocalWsStream(sid, { notifyRelay: false, code: Number(msg.code) || 1000, reason: String(msg.reason || "") });
       } else if (msg.type === "ping") {
         sendFrame({ type: "pong", ts: Date.now() }, { priority: true });
+      } else if (msg.type === "pong") {
+        lastPongAtMs = Date.now();
       }
     });
 
@@ -506,7 +741,8 @@ export function createUnifiedRelayClient(options = {}) {
       if (ws !== socket) return;
       ws = null;
       connected = false;
-      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      clearHeartbeatTimers();
+      closeAllLocalWsStreams(1001, "tunnel_closed");
       const code = Number(event?.code || 0);
       if (code === 4001 || code === 4003) {
         lastError = `主机令牌认证被拒绝（关闭码 ${code}）`;
@@ -556,6 +792,7 @@ export function createUnifiedRelayClient(options = {}) {
       running = false;
       connected = false;
       clearTimers();
+      closeAllLocalWsStreams(1001, "client_shutdown");
       resolveConnectedWaiters(new Error("客户端已停止"));
       const cur = ws;
       ws = null;
@@ -583,10 +820,14 @@ export function createUnifiedRelayClient(options = {}) {
         wsUrl,
         publicBaseUrl,
         connectedAt,
+        lastPongAt: lastPongAtMs > 0 ? new Date(lastPongAtMs).toISOString() : "",
+        pongTimeoutMs,
+        heartbeatTimeouts,
         reconnectAttempt,
         lastError,
         requestsHandled,
         priorityRequestsHandled,
+        activeWsStreams: localWsStreams.size,
       };
     },
   };

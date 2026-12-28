@@ -188,14 +188,29 @@ export function mountTeamSwarmRoutes(webServer, { teamSwarm, getRelay, deployRel
           if (action === "sync" || action === "state") { sendJson(res, 200, await teamSwarm.syncRoom(body.roomId)); return; }
           if (action === "bind_ai") { sendJson(res, 200, await teamSwarm.bindAiSession(body)); return; }
           if (action === "unbind_ai") { sendJson(res, 200, await teamSwarm.unbindAiSession(body)); return; }
-          if (action === "send") { sendJson(res, 200, await teamSwarm.postMessage({ ...body, senderKind: "human" })); return; }
-          if (action === "ai_reply") { sendJson(res, 200, await teamSwarm.postMessage({ ...body, senderKind: "ai" })); return; }
+          if (action === "send") {
+            const { senderKind: _ignoredKind, ...rest } = body;
+            sendJson(res, 200, await teamSwarm.postMessage({ ...rest, senderKind: "human" }));
+            return;
+          }
+          if (action === "ai_reply") {
+            const { senderKind: _ignoredKind, ...rest } = body;
+            sendJson(res, 200, await teamSwarm.postMessage({ ...rest, senderKind: "ai" }));
+            return;
+          }
           if (action === "ack_delivery" || action === "ack") { sendJson(res, 200, await teamSwarm.ackDelivery(body)); return; }
           if (action === "task") { sendJson(res, 200, await teamSwarm.upsertTask(body)); return; }
           if (action === "pr") { sendJson(res, 200, await teamSwarm.registerPr(body)); return; }
           if (action === "review") { sendJson(res, 200, await teamSwarm.submitPrReview(body)); return; }
           if (action === "stop" || action === "stop_relay") { sendJson(res, 200, await teamSwarm.stopRelayChain(body)); return; }
-          if (action === "interrupt_active") { sendJson(res, 200, await teamSwarm.interruptActiveBindings(body)); return; }
+          if (action === "interrupt_active" || action === "interrupt") {
+            if (!String(body.roomId || "").trim()) {
+              sendJson(res, 400, { ok: false, error: "中断活跃轮次需要提供有效的 roomId。" });
+              return;
+            }
+            sendJson(res, 200, await teamSwarm.interruptActiveBindings(body));
+            return;
+          }
           if (action === "auto_wake") { sendJson(res, 200, await teamSwarm.setAutoWake(body)); return; }
           if (action === "set_name") { sendJson(res, 200, await teamSwarm.setDisplayName(body)); return; }
           if (action === "auto_bind") {

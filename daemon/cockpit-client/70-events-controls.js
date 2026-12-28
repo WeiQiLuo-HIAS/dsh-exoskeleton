@@ -260,8 +260,17 @@ function bindDirectControlEvents() {
   };
   if ($("uiUpdateBannerTop")) $("uiUpdateBannerTop").addEventListener("click", handleSmoothReload);
   if ($("uiUpdateBannerFooter")) $("uiUpdateBannerFooter").addEventListener("click", handleSmoothReload);
-  document.addEventListener("focusin", syncUiUpdateBanner);
-  document.addEventListener("focusout", function () { setTimeout(syncUiUpdateBanner, 0); });
+  if ($("inputPromptConfirmBtn")) $("inputPromptConfirmBtn").addEventListener("click", submitInputPromptModal);
+  if ($("inputPromptCopyBtn")) $("inputPromptCopyBtn").addEventListener("click", function () {
+    var val = $("inputPromptField") ? $("inputPromptField").value : "";
+    if (val) copyToClipboard(val, "已复制到剪贴板");
+  });
+  if ($("inputPromptField")) $("inputPromptField").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      submitInputPromptModal();
+    }
+  });
   if ($("refreshUndoBtn")) $("refreshUndoBtn").addEventListener("click", function () { refreshUndoList(); showToast("已刷新本地版本留档"); });
   if ($("previewRevertBtn")) $("previewRevertBtn").addEventListener("click", function () { executeRevert("", ""); });
   if ($("previewPopoutBtn")) $("previewPopoutBtn").addEventListener("click", function () { window.open(getBuiltinPreviewUrl(), "_blank", "noopener"); });
@@ -319,38 +328,63 @@ function bindDirectControlEvents() {
   });
   if ($("cancelNewPrefBtn")) $("cancelNewPrefBtn").addEventListener("click", function () { if ($("addPrefForm")) $("addPrefForm").classList.add("hidden"); });
   if ($("saveNewPrefBtn")) $("saveNewPrefBtn").addEventListener("click", function () {
+    if (state.savingPrefBusy) return;
     var val = $("newPrefInput") ? $("newPrefInput").value.trim() : "";
     if (!val) { showToast("请先输入偏好内容"); return; }
+    state.savingPrefBusy = true;
+    var btn = $("saveNewPrefBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/memory/preferences", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: val.length > 36 ? (val.slice(0, 35) + "…") : val, summary: val, rules: [val], category: "workflow" })
     }).then(function (res) {
+      state.savingPrefBusy = false;
+      if (btn) btn.disabled = false;
       if (res.ok && res.data && res.data.ok !== false) {
         if ($("newPrefInput")) $("newPrefInput").value = "";
         if ($("addPrefForm")) $("addPrefForm").classList.add("hidden");
         showToast("已保存跨软件长期偏好");
         refreshMemoryCards();
-      } else showToast((res.data && res.data.error) || "保存偏好失败");
+      } else showToast((res.data && res.data.error) || res.error || "保存偏好失败");
     });
   });
   if ($("blindReviewBtn")) $("blindReviewBtn").addEventListener("click", function () {
+    if (state.blindReviewBusy) return;
     var nextOn = !(state.blindReview && state.blindReview.enabled);
+    state.blindReviewBusy = true;
+    var btn = $("blindReviewBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/memory/blind-review", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: nextOn })
-    }).then(function () { refreshBlindReview(); showToast(nextOn ? "已开启屏蔽旧思路" : "已关闭屏蔽旧思路"); });
+    }).then(function (res) {
+      state.blindReviewBusy = false;
+      if (btn) btn.disabled = false;
+      if (res.ok && res.data && res.data.ok !== false) {
+        refreshBlindReview();
+        showToast(nextOn ? "已开启屏蔽旧思路" : "已关闭屏蔽旧思路");
+      } else {
+        showToast((res.data && res.data.error) || res.error || "切换屏蔽旧思路失败");
+      }
+    });
   });
   if ($("smartSearchBtn")) $("smartSearchBtn").addEventListener("click", function () {
+    if (state.memAssistBusy) return;
     var q = ($("memSearch") ? $("memSearch").value : "").trim() || "习惯";
     var st = $("memAssistStatus");
+    var btn = $("smartSearchBtn");
+    state.memAssistBusy = true;
+    if (btn) btn.disabled = true;
     if (st) { st.classList.remove("hidden"); st.textContent = "正在检索近义词记忆…"; }
     fetchJson("/api/exoskeleton/memory/smart-search", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: q })
     }).then(function (res) {
+      state.memAssistBusy = false;
+      if (btn) btn.disabled = false;
       if (!st) return;
       st.classList.remove("hidden");
       if (!res.ok || !res.data || res.data.ok === false) {
-        var errMsg = (res.data && res.data.error) || "近义词记忆检索失败，请稍后重试。";
+        var errMsg = (res.data && res.data.error) || res.error || "近义词记忆检索失败，请稍后重试。";
         st.textContent = "检索失败：" + errMsg;
         showToast(errMsg);
         return;
@@ -374,15 +408,21 @@ function bindDirectControlEvents() {
     });
   });
   if ($("compileMemoryBtn")) $("compileMemoryBtn").addEventListener("click", function () {
+    if (state.memAssistBusy) return;
     var st = $("memAssistStatus");
+    var btn = $("compileMemoryBtn");
+    state.memAssistBusy = true;
+    if (btn) btn.disabled = true;
     if (st) { st.classList.remove("hidden"); st.textContent = "正在只读整理近期记录…"; }
     fetchJson("/api/exoskeleton/memory/compile", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({})
     }).then(function (res) {
+      state.memAssistBusy = false;
+      if (btn) btn.disabled = false;
       if (!st) return;
       st.classList.remove("hidden");
       if (!res.ok || !res.data || res.data.ok === false) {
-        var errMsg = (res.data && res.data.error) || "近期记录整理失败，请稍后重试。";
+        var errMsg = (res.data && res.data.error) || res.error || "近期记录整理失败，请稍后重试。";
         st.textContent = "整理失败：" + errMsg;
         showToast(errMsg);
         return;
@@ -411,6 +451,7 @@ function bindDirectControlEvents() {
   }
   if ($("memSyncMode")) $("memSyncMode").addEventListener("change", syncMemSyncDirPickerVisibility);
   if ($("memSyncSaveBtn")) $("memSyncSaveBtn").addEventListener("click", function () {
+    if (state.memorySyncBusy) return;
     var mode = $("memSyncMode") && $("memSyncMode").value ? $("memSyncMode").value : "local-dir";
     var target = $("memSyncTarget") ? $("memSyncTarget").value.trim() : "";
     if (mode !== "local-dir" && mode !== "git") {
@@ -424,12 +465,17 @@ function bindDirectControlEvents() {
     var body = { action: "configure", mode: mode, target: target };
     if (mode === "git") body.remoteUrl = target;
     else body.targetDir = target;
+    state.memorySyncBusy = true;
+    var btn = $("memSyncSaveBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/memory/sync", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify(body)
     }).then(function (res) {
+      state.memorySyncBusy = false;
+      if (btn) btn.disabled = false;
       if (!res.ok || !res.data || res.data.ok === false) {
-        showToast(formatSyncErr(res.data && res.data.error, "保存备份同步设置失败，请检查目录或仓库地址"));
+        showToast(formatSyncErr((res.data && res.data.error) || res.error, "保存备份同步设置失败，请检查目录或仓库地址"));
         return;
       }
       if ($("memSyncBadge")) $("memSyncBadge").textContent = mode === "git" ? "Git 同步" : "目录同步";
@@ -438,11 +484,17 @@ function bindDirectControlEvents() {
     });
   });
   if ($("memSyncRunBtn")) $("memSyncRunBtn").addEventListener("click", function () {
+    if (state.memorySyncBusy) return;
+    state.memorySyncBusy = true;
+    var btn = $("memSyncRunBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/memory/sync", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "sync" })
     }).then(function (res) {
+      state.memorySyncBusy = false;
+      if (btn) btn.disabled = false;
       if (!res.ok || !res.data || res.data.ok === false) {
-        showToast(formatSyncErr(res.data && res.data.error, "同步失败，请先确认已配置备份目录或仓库"));
+        showToast(formatSyncErr((res.data && res.data.error) || res.error, "同步失败，请先确认已配置备份目录或仓库"));
         return;
       }
       var d = res.data;
@@ -510,6 +562,7 @@ function bindDirectControlEvents() {
 
   // Extension one-click mount form
   if ($("extRegisterBtn")) $("extRegisterBtn").addEventListener("click", function () {
+    if (state.extRegisterBusy) return;
     var id = $("extIdInput") ? $("extIdInput").value.trim() : "";
     var name = $("extNameInput") ? $("extNameInput").value.trim() : "";
     var slot = $("extSlotSelect") ? $("extSlotSelect").value : "view";
@@ -529,16 +582,21 @@ function bindDirectControlEvents() {
       body.endpoint = rawUrl;
     }
     if (rep) { body.replaces = "preview"; body.replacesDefaultView = "preview"; }
+    state.extRegisterBusy = true;
+    var btn = $("extRegisterBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/extensions", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
     }).then(function (res) {
+      state.extRegisterBusy = false;
+      if (btn) btn.disabled = false;
       if (res.ok && res.data && res.data.ok !== false) {
         if ($("extIdInput")) $("extIdInput").value = "";
         if ($("extNameInput")) $("extNameInput").value = "";
         if ($("extUrlInput")) $("extUrlInput").value = "";
         showToast(res.data.message || "扩展已挂载");
         refreshCrossHarnessExtras();
-      } else showToast((res.data && res.data.error) || "挂载扩展失败");
+      } else showToast((res.data && res.data.error) || res.error || "挂载扩展失败");
     });
   });
 
@@ -677,6 +735,7 @@ function bindDirectControlEvents() {
 
   // FRP controls (gracefully compatible whether backend mounted or not)
   if ($("frpSaveBtn")) $("frpSaveBtn").addEventListener("click", function () {
+    if (state.frpSaveBusy) return;
     var payload = {
       enabled: true,
       serverAddr: $("frpServerAddrInput") ? $("frpServerAddrInput").value.trim() : "",
@@ -685,19 +744,25 @@ function bindDirectControlEvents() {
       customDomain: $("frpCustomDomainInput") ? $("frpCustomDomainInput").value.trim() : "",
       useTls: true
     };
+    state.frpSaveBusy = true;
+    var btn = $("frpSaveBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/remote/frp/config", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
     }).then(function (res) {
+      state.frpSaveBusy = false;
+      if (btn) btn.disabled = false;
       if (res.ok && res.data && res.data.ok !== false) {
         showToast("已保存自建公网中转配置");
         refreshFrpConfig();
         refreshPairUri();
       } else {
-        showToast((res.data && res.data.error) || "公网中转接口待后台模块就绪");
+        showToast((res.data && res.data.error) || res.error || "公网中转接口待后台模块就绪");
       }
     });
   });
   if ($("frpToggleBtn")) $("frpToggleBtn").addEventListener("click", function () {
+    if (state.frpBusy) return;
     var raw = state.frpConfig || {};
     var running = Boolean(raw.frpc && raw.frpc.running);
     state.frpBusy = true;
@@ -706,13 +771,19 @@ function bindDirectControlEvents() {
       method: "POST", headers: { "content-type": "application/json" }, body: "{}"
     }).then(function (res) {
       state.frpBusy = false;
-      showToast((res.ok && res.data && res.data.ok !== false) ? (running ? "已停止内置中转程序" : "已启动内置中转程序") : ((res.data && res.data.error) || "远程中转服务暂未就绪"));
+      showToast((res.ok && res.data && res.data.ok !== false) ? (running ? "已停止内置中转程序" : "已启动内置中转程序") : ((res.data && res.data.error) || res.error || "远程中转服务暂未就绪"));
       refreshFrpConfig();
     });
   });
   if ($("frpProbeBtn")) $("frpProbeBtn").addEventListener("click", function () {
+    if (state.frpProbeBusy) return;
+    state.frpProbeBusy = true;
+    var btn = $("frpProbeBtn");
+    if (btn) btn.disabled = true;
     fetchJson("/api/exoskeleton/remote/frp/probe", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).then(function (res) {
-      showToast((res.ok && res.data && res.data.ok) ? "本次公网入口探测可达" : ((res.data && res.data.error) || "公网中转暂不可达或未挂载"));
+      state.frpProbeBusy = false;
+      if (btn) btn.disabled = false;
+      showToast((res.ok && res.data && res.data.ok) ? "本次公网入口探测可达" : ((res.data && res.data.error) || res.error || "公网中转暂不可达或未挂载"));
       refreshFrpConfig();
     });
   });
@@ -767,7 +838,8 @@ function bindDirectControlEvents() {
     fetchJson("/api/exoskeleton/remote/frp/auto-deploy", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      timeoutMs: 90000
     }).then(function (res) {
       state.frpAutoDeploying = false;
       if (passEl) passEl.value = "";
@@ -946,20 +1018,24 @@ function bindKeyboardAndBridgeEvents() {
       var chatText = String(p.text || "").trim() || [cardTitle, cardSummary].filter(Boolean).join("：");
       var targetRoomWs = String(p.workspaceDir || curWs || "@all").trim();
       if (!chatText) { replyToExt({ ok: false, error: "消息内容为空" }); return; }
+      var extReqId = (typeof p.requestId === "string" && p.requestId.trim())
+        ? p.requestId.trim()
+        : ("ext-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8));
       fetchJson("/api/exoskeleton/project-room", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action: "send",
           workspaceDir: targetRoomWs,
+          requestId: extReqId,
           text: "[" + String(msg.extensionId || "扩展") + "] " + chatText
         })
       }).then(function (r) {
         if (r.ok && r.data && r.data.ok !== false) {
           showToast("扩展消息已同步到群聊");
-          replyToExt({ ok: true, messageId: r.data.message && r.data.message.id });
+          replyToExt({ ok: true, requestId: extReqId, messageId: r.data.message && r.data.message.id });
         } else {
-          replyToExt({ ok: false, error: (r.data && r.data.error) || "发送群聊消息未成功" });
+          replyToExt({ ok: false, error: (r.data && r.data.error) || r.error || "发送群聊消息未成功" });
         }
       });
       return;
@@ -1016,9 +1092,10 @@ function bindKeyboardAndBridgeEvents() {
     }
   });
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden && Date.now() - state.lastVisibleRefreshMs > 2500) {
+    if (!document.hidden && Date.now() - state.lastVisibleRefreshMs >= 15000) {
       state.lastVisibleRefreshMs = Date.now();
-      triggerFullRefresh();
+      if (typeof triggerVisibleRefresh === "function") triggerVisibleRefresh();
+      else triggerFullRefresh();
     }
   });
   try {

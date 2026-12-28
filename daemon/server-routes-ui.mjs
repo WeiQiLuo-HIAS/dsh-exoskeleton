@@ -2,7 +2,8 @@
  * Core UI, health, vendor asset, team progress & project-room routes
  * extracted from `daemon/server.mjs` (`daemon/server-routes-ui.mjs`).
  */
-import { readFileSync, statSync, watch } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { computeLiveUiBuildId, mountLiveShellRoutes } from "./live-shell-route.mjs";
@@ -143,23 +144,50 @@ export function mountCoreUiRoutes(webServer, ctx) {
   // Watch UI source files on disk so frontend edits hot-apply without restarting the daemon.
   if (typeof emitDaemonEvent === "function" && process.env.EXO_DISABLE_UI_WATCH !== "1") {
     let watchTimer = null;
+    const changedFiles = new Set();
+    const resolveUiUpdateTargets = (files) => {
+      const targets = new Set();
+      if (!files.length) return ["all"];
+      for (const f of files) {
+        if (!f || f === "cockpit-styles-tokens.mjs") {
+          targets.add("all");
+        } else if (f === "project-room-page.mjs" || f === "mobile-report-panel.mjs") {
+          targets.add("rooms");
+        } else if (f === "team-swarm-page.mjs") {
+          targets.add("swarm");
+        } else if (f === "team-page.mjs") {
+          targets.add("team");
+        } else if (f === "peek-ui.mjs") {
+          targets.add("peek");
+        } else {
+          targets.add("cockpit");
+        }
+      }
+      return targets.has("all") ? ["all"] : [...targets];
+    };
     const onUiFileEvent = (_eventType, fileName) => {
       const base = fileName ? String(fileName).replace(/\\/g, "/").split("/").pop() : "";
       if (base && !WATCHED_UI_BASENAMES.has(base) && !base.endsWith(".js")) return;
+      if (base) changedFiles.add(base);
       if (watchTimer) clearTimeout(watchTimer);
       watchTimer = setTimeout(async () => {
         watchTimer = null;
+        const files = [...changedFiles];
+        changedFiles.clear();
         const prevBuildId = cachedLiveBuildId;
         const nextBuildId = getLiveUiBuildId();
         await Promise.all([
           hotStandaloneRenderer.getLatest(),
           hotProjectRoomRenderer.getLatest(),
           hotTeamRenderer.getLatest(),
+          hotTeamSwarmRenderer.getLatest(),
         ]);
         if (nextBuildId && nextBuildId !== prevBuildId) {
           emitDaemonEvent("ui.updated", {
             uiBuildId: nextBuildId,
-            file: base || "",
+            file: files[files.length - 1] || base || "",
+            files,
+            targets: resolveUiUpdateTargets(files),
             at: new Date().toISOString(),
           });
         }
@@ -305,7 +333,7 @@ export function mountCoreUiRoutes(webServer, ctx) {
         }
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Referrer-Policy", "no-referrer");
-        res.setHeader("Content-Security-Policy", STRICT_PAGE_CSP);
+        res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderTeamFn = await hotTeamRenderer.getLatest();
         sendHtml(res, 200, renderTeamFn(allWs.length === 0 ? { defaultWorkspaceDir: resolvedWs } : undefined));
       },
@@ -327,7 +355,7 @@ export function mountCoreUiRoutes(webServer, ctx) {
         }
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Referrer-Policy", "no-referrer");
-        res.setHeader("Content-Security-Policy", STRICT_PAGE_CSP);
+        res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderSwarmFn = await hotTeamSwarmRenderer.getLatest();
         sendHtml(res, 200, renderSwarmFn());
       },
@@ -410,11 +438,166 @@ export function mountCoreUiRoutes(webServer, ctx) {
   };
 }
 
+const ROOM_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const ROOM_PAGE_CSP =
+  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const ROOM_UPLOAD_MIME_BY_EXT = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".cdxml": "application/xml; charset=utf-8",
+  ".cdx": "application/octet-stream",
+};
+const ROOM_UPLOAD_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+function matchesImageMagic(buf, ext) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
+  if (ext === ".png") return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  if (ext === ".jpg" || ext === ".jpeg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === ".gif") return buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a");
+  if (ext === ".webp") return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+}
+const SAFE_UPLOAD_FILE_RE = /^[a-z0-9_-]{8,64}\.[a-z0-9]{1,8}$/i;
+
 /**
- * Mount `/rooms` page and `/api/exoskeleton/project-room` JSON endpoint.
+ * Mount `/rooms` page, `/api/exoskeleton/project-room` JSON endpoint, and
+ * loopback-only room image/file attachment upload & read routes.
  */
-export function mountProjectRoomRoutes(webServer, { group }) {
+export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
   const disposers = [];
+  const uploadDir = exoHome ? join(exoHome, "room-uploads") : "";
+
+  if (uploadDir) {
+    disposers.push(
+      webServer.register({
+        kind: "exact",
+        path: "/api/exoskeleton/project-room/upload",
+        auth: "anonymous",
+        async handler(req, res) {
+          res.setHeader("Cache-Control", "no-store");
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) return sendJson(res, gate.status, { ok: false, error: gate.error });
+          if ((req.method || "GET").toUpperCase() !== "POST") {
+            res.setHeader("Allow", "POST");
+            return sendJson(res, 405, { ok: false, error: "上传附件请使用 POST。" });
+          }
+          const reqOrigin = headerValue(req, "origin");
+          const site = headerValue(req, "sec-fetch-site");
+          if ((reqOrigin && new URL(reqOrigin).host !== headerValue(req, "host")) || (site && !["same-origin", "none"].includes(site))) {
+            return sendJson(res, 403, { ok: false, error: "请从本机群聊页上传附件。" });
+          }
+          let body;
+          try {
+            body = await readJsonBody(req, 15 * 1024 * 1024);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "无法读取附件内容（单文件上限 10MB）。" });
+          }
+          const rawName = typeof body?.name === "string" ? body.name.replace(/[\x00-\x1f\\/]/g, "_").trim().slice(0, 140) : "";
+          const rawMime = typeof body?.mime === "string" ? body.mime.trim().toLowerCase() : "";
+          const rawB64 = typeof body?.dataBase64 === "string" ? body.dataBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
+          if (!rawB64) return sendJson(res, 400, { ok: false, error: "附件内容为空。" });
+          let ext = extname(rawName).toLowerCase();
+          if (!ext || !ROOM_UPLOAD_MIME_BY_EXT[ext]) {
+            if (rawMime.includes("png")) ext = ".png";
+            else if (rawMime.includes("jpeg") || rawMime.includes("jpg")) ext = ".jpg";
+            else if (rawMime.includes("webp")) ext = ".webp";
+            else if (rawMime.includes("gif")) ext = ".gif";
+            else if (rawMime.includes("pdf")) ext = ".pdf";
+            else if (rawMime.includes("json")) ext = ".json";
+            else if (rawMime.includes("markdown")) ext = ".md";
+            else if (rawMime.includes("text/plain")) ext = ".txt";
+          }
+          if (!ext || !ROOM_UPLOAD_MIME_BY_EXT[ext]) {
+            return sendJson(res, 415, { ok: false, error: "暂不支持该文件格式（支持 png/jpg/webp/gif/pdf/md/txt/json/csv/cdxml/cdx）。" });
+          }
+          const buf = Buffer.from(rawB64, "base64");
+          if (!buf.length || buf.length > ROOM_UPLOAD_MAX_BYTES) {
+            return sendJson(res, 413, { ok: false, error: "单文件大小须在 1 字节至 10MB 之间。" });
+          }
+          const contentSha = createHash("sha256").update(buf).digest("hex");
+          const id = `att-${contentSha.slice(0, 16)}`;
+          const safeFile = `sha-${contentSha.slice(0, 24)}${ext}`;
+          const filePath = join(uploadDir, safeFile);
+          try {
+            mkdirSync(uploadDir, { recursive: true, mode: 0o700 });
+            if (!existsSync(filePath)) {
+              try {
+                writeFileSync(filePath, buf, { flag: "wx", mode: 0o600 });
+              } catch (e) {
+                if (e?.code !== "EEXIST") throw e;
+              }
+            }
+          } catch {
+            return sendJson(res, 500, { ok: false, error: "保存附件失败，请检查本机磁盘权限。" });
+          }
+          const displayName = rawName || (`贴图${ext}`);
+          const realImage = ROOM_UPLOAD_IMAGE_EXTS.has(ext) && matchesImageMagic(buf, ext);
+          const kind = realImage ? "image" : "file";
+          return sendJson(res, 200, {
+            ok: true,
+            attachment: {
+              id,
+              sha256: contentSha,
+              name: displayName,
+              kind,
+              mime: realImage ? ROOM_UPLOAD_MIME_BY_EXT[ext] : "application/octet-stream",
+              size: buf.length,
+              path: filePath,
+              url: `/api/exoskeleton/project-room/upload/${safeFile}`,
+            },
+          });
+        },
+      }),
+    );
+
+    disposers.push(
+      webServer.register({
+        kind: "prefix",
+        path: "/api/exoskeleton/project-room/upload/",
+        auth: "anonymous",
+        async handler(req, res) {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) return sendJson(res, gate.status, { ok: false, error: gate.error });
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("Allow", "GET");
+            return sendJson(res, 405, { ok: false, error: "只支持读取附件。" });
+          }
+          const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+          const fileName = pathname.slice("/api/exoskeleton/project-room/upload/".length);
+          if (!SAFE_UPLOAD_FILE_RE.test(fileName)) {
+            return sendJson(res, 400, { ok: false, error: "附件名称无效。" });
+          }
+          const ext = extname(fileName).toLowerCase();
+          const mime = ROOM_UPLOAD_MIME_BY_EXT[ext];
+          if (!mime) return sendJson(res, 404, { ok: false, error: "附件不存在。" });
+          const targetPath = join(uploadDir, fileName);
+          if (!existsSync(targetPath)) return sendJson(res, 404, { ok: false, error: "附件不存在。" });
+          try {
+            const buf = readFileSync(targetPath);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", mime);
+            res.setHeader("Content-Length", String(buf.length));
+            res.setHeader("Cache-Control", "private, max-age=3600");
+            res.setHeader("X-Content-Type-Options", "nosniff");
+            if (!ROOM_UPLOAD_IMAGE_EXTS.has(ext) && ext !== ".pdf") {
+              res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+            }
+            res.end(buf);
+          } catch {
+            return sendJson(res, 500, { ok: false, error: "读取附件失败。" });
+          }
+        },
+      }),
+    );
+  }
 
   disposers.push(
     webServer.register({
@@ -430,7 +613,7 @@ export function mountProjectRoomRoutes(webServer, { group }) {
         }
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Referrer-Policy", "no-referrer");
-        res.setHeader("Content-Security-Policy", STRICT_PAGE_CSP);
+        res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderRoomFn = await hotProjectRoomRenderer.getLatest();
         return sendHtml(res, 200, renderRoomFn());
       },

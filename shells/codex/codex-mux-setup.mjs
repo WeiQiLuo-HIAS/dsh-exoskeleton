@@ -2,14 +2,17 @@
 // and manage one-click enable / disable / status for Codex Desktop `CODEX_CLI_PATH` integration.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeMetaPath, defaultExoHome, resolveRealCodexBin } from "./codex-mux-bridge.mjs";
+import { bridgeMetaPath, bridgeRegistryDir, defaultExoHome, isPidAlive, resolveRealCodexBin } from "./codex-mux-bridge.mjs";
+import { listClaimableIds, readClaimRecord } from "./delivery-claim.mjs";
 
 const WINDOWS = process.platform === "win32";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BRIDGE_SCRIPT = join(HERE, "codex-mux-bridge.mjs");
 
@@ -314,32 +317,109 @@ function defaultWriteUserEnv(name, value) {
   }
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+function parseBridgeCandidate(filePath, { pruneStale = true, isPrimaryPointer = false } = {}) {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
+    const parsed = JSON.parse(readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return null;
+    const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
+    if (!LOOPBACK_HOSTS.has(host)) return null;
+    if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+    if (!isPidAlive(parsed.pid)) {
+      if (pruneStale) {
+        try { unlinkSync(filePath); } catch {}
+      }
+      return null;
+    }
+    if (!Number.isInteger(parsed.port) || parsed.port <= 0 || parsed.port > 65535) return null;
+    if (typeof parsed.token !== "string" || parsed.token.length < 16) return null;
+    const activeSessionIds = Array.isArray(parsed.activeSessionIds)
+      ? parsed.activeSessionIds.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim())
+      : [];
+    return {
+      version: 1,
+      pid: parsed.pid,
+      ppid: Number.isInteger(parsed.ppid) ? parsed.ppid : null,
+      codexPid: Number.isInteger(parsed.codexPid) ? parsed.codexPid : null,
+      host,
+      port: parsed.port,
+      token: parsed.token,
+      role: typeof parsed.role === "string" ? parsed.role : "",
+      kind: typeof parsed.kind === "string" ? parsed.kind : "",
+      activeSessionIds,
+      startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : null,
+      metaFile: filePath,
+      isPrimaryPointer,
+    };
+  } catch {
+    return null;
   }
+}
+
+function scanBridgeCandidates(exoHome, { sessionId = "", pruneStale = true } = {}) {
+  const byKey = new Map();
+  const keyOf = (m) => `${m.pid}:${m.host}:${m.port}:${m.token}`;
+  const primaryFile = bridgeMetaPath(exoHome);
+  const primary = parseBridgeCandidate(primaryFile, { pruneStale, isPrimaryPointer: true });
+  if (primary) byKey.set(keyOf(primary), primary);
+
+  const regDir = bridgeRegistryDir(exoHome);
+  try {
+    for (const entry of readdirSync(regDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^bridge-\d+\.json$/i.test(entry.name)) continue;
+      const cand = parseBridgeCandidate(join(regDir, entry.name), { pruneStale, isPrimaryPointer: false });
+      if (!cand) continue;
+      const k = keyOf(cand);
+      const prev = byKey.get(k);
+      if (prev) {
+        byKey.set(k, {
+          ...prev,
+          ...cand,
+          isPrimaryPointer: prev.isPrimaryPointer || cand.isPrimaryPointer,
+          activeSessionIds: cand.activeSessionIds.length ? cand.activeSessionIds : prev.activeSessionIds,
+        });
+      } else {
+        byKey.set(k, cand);
+      }
+    }
+  } catch { /* registry dir may not exist yet */ }
+
+  const cleanSid = typeof sessionId === "string" ? sessionId.trim() : "";
+  const list = [...byKey.values()];
+  list.sort((a, b) => {
+    if (cleanSid) {
+      const aHit = a.activeSessionIds.includes(cleanSid) ? 0 : 1;
+      const bHit = b.activeSessionIds.includes(cleanSid) ? 0 : 1;
+      if (aHit !== bHit) return aHit - bHit;
+    }
+    const aPtr = a.isPrimaryPointer ? 0 : 1;
+    const bPtr = b.isPrimaryPointer ? 0 : 1;
+    if (aPtr !== bPtr) return aPtr - bPtr;
+    const aPri = (a.role === "primary" || a.kind === "desktop") ? 0 : 1;
+    const bPri = (b.role === "primary" || b.kind === "desktop") ? 0 : 1;
+    if (aPri !== bPri) return aPri - bPri;
+    const aTs = Date.parse(a.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    const bTs = Date.parse(b.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    return aTs - bTs;
+  });
+  return list;
 }
 
 function probeBridgeConnectivity(meta, timeoutMs = 1500) {
   return new Promise((resolveProbe) => {
     if (!meta || !Number.isInteger(meta.port) || typeof meta.token !== "string") {
-      return resolveProbe(false);
+      return resolveProbe({ ok: false });
     }
     let settled = false;
     let buf = "";
-    const finish = (ok) => {
+    const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       try { socket.destroy(); } catch {}
-      resolveProbe(ok);
+      resolveProbe(result);
     };
     const socket = createConnection({ host: meta.host || "127.0.0.1", port: meta.port });
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const timer = setTimeout(() => finish({ ok: false }), timeoutMs);
     timer.unref?.();
     socket.once("connect", () => {
       socket.write(`${JSON.stringify({ type: "auth", token: meta.token })}\n`);
@@ -351,9 +431,79 @@ function probeBridgeConnectivity(meta, timeoutMs = 1500) {
       if (nl === -1) return;
       try {
         const msg = JSON.parse(buf.slice(0, nl));
-        finish(msg?.type === "auth_result" && msg?.ok === true);
+        if (msg?.type === "auth_result" && msg?.ok === true) {
+          finish({
+            ok: true,
+            codexPid: msg.codexPid ?? meta.codexPid ?? null,
+            role: msg.role || meta.role || "",
+            kind: msg.kind || meta.kind || "",
+            activeSessionIds: Array.isArray(msg.activeSessionIds) ? msg.activeSessionIds : meta.activeSessionIds,
+          });
+        } else {
+          finish({ ok: false });
+        }
       } catch {
-        finish(false);
+        finish({ ok: false });
+      }
+    });
+    socket.once("error", () => finish({ ok: false }));
+    socket.once("close", () => finish({ ok: false }));
+  });
+}
+
+function probeBridgeTargetReachable(meta, sessionId, timeoutMs = 2000) {
+  return new Promise((resolveProbe) => {
+    if (!meta || !UUID_RE.test(sessionId)) return resolveProbe(false);
+    let settled = false;
+    let authed = false;
+    let initialized = false;
+    let buf = "";
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolveProbe(ok);
+    };
+    const socket = createConnection({ host: meta.host || "127.0.0.1", port: meta.port });
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+    const send = (obj) => {
+      try { socket.write(`${JSON.stringify(obj)}\n`); } catch { finish(false); }
+    };
+    socket.once("connect", () => send({ type: "auth", token: meta.token }));
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).replace(/\r$/, "");
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { return finish(false); }
+        if (!authed) {
+          if (msg?.type === "auth_result" && msg?.ok === true) {
+            authed = true;
+            send({ id: 1, method: "initialize", params: { clientInfo: { name: "exo_probe", version: "1.0" } } });
+          } else {
+            return finish(false);
+          }
+          continue;
+        }
+        if (!initialized && msg.id === 1) {
+          if (msg.error) return finish(false);
+          initialized = true;
+          send({ method: "initialized" });
+          send({ id: 2, method: "thread/read", params: { threadId: sessionId, includeTurns: false } });
+          continue;
+        }
+        if (initialized && msg.id === 2) {
+          if (msg.error) return finish(false);
+          const thread = msg.result?.thread ?? msg.result;
+          const ok = Boolean(thread && thread.id === sessionId && thread.canAcceptDirectInput !== false);
+          return finish(ok);
+        }
       }
     });
     socket.once("error", () => finish(false));
@@ -368,19 +518,41 @@ function samePath(a, b) {
   return WINDOWS ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
+function isDirectMain(metaUrl) {
+  if (import.meta.main === true) return true;
+  if (!process.argv[1]) return false;
+  try {
+    const a = realpathSync(fileURLToPath(metaUrl));
+    const b = realpathSync(resolve(process.argv[1]));
+    return WINDOWS ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return samePath(fileURLToPath(metaUrl), resolve(process.argv[1]));
+  }
+}
+
 /**
  * Inspect launcher build state, `CODEX_CLI_PATH` binding, real `codex.exe` discovery,
- * and active Mux Bridge runtime connectivity.
+ * multi-instance Mux Bridge runtime connectivity, and explicit 4-layer status:
+ *   1. `configured`      - background-receive config enabled
+ *   2. `bridgeOnline`    - control bridge process alive & TCP/auth healthy
+ *   3. `targetReachable` - target session reachability (boolean when sessionId specified, else null)
+ *   4. `deliveryState`   - delivery receipt state from claim ledger / caller context
  */
 export async function getMuxBridgeStatus({
   exoHome = defaultExoHome(),
   env = process.env,
   launcherPath = defaultLauncherPath(exoHome),
   readUserEnv = defaultReadUserEnv,
+  sessionId = "",
+  deliveryId = "",
+  deliveryState: explicitDeliveryState = null,
+  probeTarget = true,
 } = {}) {
   const userCliPath = readUserEnv("CODEX_CLI_PATH");
   const launcherBuilt = existsSync(launcherPath);
   const configured = Boolean(userCliPath && samePath(userCliPath, launcherPath));
+  const cleanSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
+  const cleanDeliveryId = typeof deliveryId === "string" ? deliveryId.trim() : "";
 
   let realCodexBin = null;
   let realCodexError = null;
@@ -391,32 +563,95 @@ export async function getMuxBridgeStatus({
   }
 
   const metaFile = bridgeMetaPath(exoHome);
-  let runtime = { running: false, metaFile, pid: null, port: null, startedAt: null };
-  try {
-    const parsed = JSON.parse(readFileSync(metaFile, "utf8").replace(/^\uFEFF/, ""));
-    if (parsed && parsed.version === 1 && isPidAlive(parsed.pid)) {
-      const reachable = await probeBridgeConnectivity(parsed);
-      runtime = {
-        running: reachable,
-        metaFile,
-        pid: parsed.pid,
-        codexPid: parsed.codexPid ?? null,
-        port: parsed.port,
-        startedAt: parsed.startedAt || null,
-      };
+  const candidates = scanBridgeCandidates(exoHome, { sessionId: cleanSessionId, pruneStale: true });
+  const bridges = [];
+  for (const cand of candidates) {
+    const probe = await probeBridgeConnectivity(cand);
+    bridges.push({
+      pid: cand.pid,
+      ppid: cand.ppid,
+      codexPid: probe.codexPid ?? cand.codexPid ?? null,
+      port: cand.port,
+      role: probe.role || cand.role || "",
+      kind: probe.kind || cand.kind || "",
+      activeSessionIds: probe.activeSessionIds || cand.activeSessionIds || [],
+      startedAt: cand.startedAt || null,
+      metaFile: cand.metaFile,
+      isPrimaryPointer: cand.isPrimaryPointer,
+      healthy: probe.ok === true,
+      _raw: cand,
+    });
+  }
+
+  const healthyBridges = bridges.filter((b) => b.healthy);
+  const activeBridge = healthyBridges[0] || null;
+  const bridgeOnline = Boolean(activeBridge);
+
+  let targetReachable = null;
+  if (cleanSessionId) {
+    if (!bridgeOnline) {
+      targetReachable = false;
+    } else if (probeTarget) {
+      let reachable = false;
+      for (const b of healthyBridges) {
+        if (await probeBridgeTargetReachable(b._raw, cleanSessionId)) {
+          reachable = true;
+          break;
+        }
+      }
+      targetReachable = reachable;
     }
-  } catch { /* bridge not running */ }
+  }
+
+  let resolvedDeliveryState = explicitDeliveryState;
+  if (resolvedDeliveryState == null) {
+    if (cleanDeliveryId) {
+      const rec = readClaimRecord(exoHome, cleanDeliveryId);
+      resolvedDeliveryState = rec?.state || "unknown";
+    } else {
+      const pending = listClaimableIds(exoHome, cleanSessionId ? { sessionId: cleanSessionId } : {});
+      resolvedDeliveryState = pending.length > 0 ? "waiting_host" : "idle";
+    }
+  }
+
+  const runtime = activeBridge
+    ? {
+      running: true,
+      metaFile: activeBridge.metaFile,
+      pid: activeBridge.pid,
+      codexPid: activeBridge.codexPid ?? null,
+      port: activeBridge.port,
+      startedAt: activeBridge.startedAt || null,
+      role: activeBridge.role || null,
+      kind: activeBridge.kind || null,
+    }
+    : { running: false, metaFile, pid: null, port: null, startedAt: null };
+
+  const publicBridges = bridges.map(({ _raw, ...pub }) => pub);
+  const enabled = configured && launcherBuilt;
 
   return {
     ok: true,
-    enabled: configured && launcherBuilt,
+    enabled,
     configured,
+    bridgeOnline,
+    targetReachable,
+    deliveryState: resolvedDeliveryState,
+    layers: {
+      configured,
+      bridgeOnline,
+      targetReachable,
+      deliveryState: resolvedDeliveryState,
+    },
+    restartRequired: enabled && !bridgeOnline,
     launcherBuilt,
     launcherPath,
     userCodexCliPath: userCliPath,
     cscAvailable: Boolean(findCscExe()),
     realCodexBin,
     ...(realCodexError ? { realCodexError } : {}),
+    activeBridgeCount: healthyBridges.length,
+    bridges: publicBridges,
     runtime,
   };
 }
@@ -503,8 +738,8 @@ export async function disableMuxBridge({
   };
 }
 
-// CLI entrypoint
-if (import.meta.main) {
+// CLI entrypoint (Node 20/22+ compatible)
+if (isDirectMain(import.meta.url)) {
   const argv = process.argv.slice(2);
   const cmd = argv[0] || "status";
   let exoHome = defaultExoHome(process.env);

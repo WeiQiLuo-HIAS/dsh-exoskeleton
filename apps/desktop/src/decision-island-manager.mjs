@@ -29,6 +29,58 @@ export const ISLAND_PILL_WIDTH = 74;
 export const ISLAND_PILL_HEIGHT = 48;
 export const ISLAND_MARGIN_PX = 14;
 
+export const VALID_REVIEW_COMPARE_CHOICES = Object.freeze([
+  "adopt_a",
+  "adopt_b",
+  "accept_partial",
+  "merge_compromise",
+  "request_more_evidence",
+  "dismiss",
+  "retry",
+]);
+
+const VALID_REVIEW_COMPARE_CHOICE_SET = new Set(VALID_REVIEW_COMPARE_CHOICES);
+
+/**
+ * Normalize a human-facing or canonical dual-model review choice into one of the
+ * authoritative `/api/exoskeleton/review-compares/:compareId/resolve` enum values.
+ */
+export function normalizeReviewCompareChoice(rawChoice, cardOptions = []) {
+  const raw = String(rawChoice ?? "").trim();
+  if (!raw) return { choice: "", inferredNote: "" };
+  const lower = raw.toLowerCase();
+  if (VALID_REVIEW_COMPARE_CHOICE_SET.has(lower)) {
+    return { choice: lower, inferredNote: "" };
+  }
+  if (/(?:方案\s*a|option\s*a|plan\s*a|采用\s*a|选\s*a|选方案\s*a)/i.test(raw)) {
+    return { choice: "adopt_a", inferredNote: raw };
+  }
+  if (/(?:方案\s*b|option\s*b|plan\s*b|采用\s*b|选\s*b|选方案\s*b)/i.test(raw)) {
+    return { choice: "adopt_b", inferredNote: raw };
+  }
+  if (/(?:折中|合并|融合|综合|merge|compromise)/i.test(raw)) {
+    return { choice: "merge_compromise", inferredNote: raw };
+  }
+  if (/(?:部分|局部|partial)/i.test(raw)) {
+    return { choice: "accept_partial", inferredNote: raw };
+  }
+  if (/(?:补充证据|更多证据|再查|证据|evidence)/i.test(raw)) {
+    return { choice: "request_more_evidence", inferredNote: raw };
+  }
+  if (/(?:重试|重跑|重新复核|retry)/i.test(raw)) {
+    return { choice: "retry", inferredNote: raw };
+  }
+  if (/(?:忽略|暂缓|放弃|关闭|归档|dismiss|ignore)/i.test(raw)) {
+    return { choice: "dismiss", inferredNote: raw };
+  }
+  if (Array.isArray(cardOptions) && cardOptions.length > 0) {
+    const idx = cardOptions.findIndex((opt) => String(opt || "").trim() === raw);
+    if (idx === 0) return { choice: "adopt_a", inferredNote: raw };
+    if (idx === 1) return { choice: "adopt_b", inferredNote: raw };
+  }
+  return { choice: "", inferredNote: raw };
+}
+
 /**
  * Pure geometry calculator anchoring the floating island to the top-right corner
  * of the primary display work area without overlapping taskbar or stealing screen center.
@@ -285,10 +337,19 @@ function fallbackIsResolutionEvent(rawEvent) {
     if (qid) ids.push(`q:${qid}`, qid);
   } else if (eventName === "task.handoff_acked" || eventName === "handoff.ready_acked") {
     const hid = String(payload?.handoffId || payload?.id || "").trim();
-    if (hid) ids.push(hid.startsWith("hf:") ? hid : `hf:${hid}`, hid);
+    if (hid) {
+      const bare = hid.replace(/^hf:/, "");
+      ids.push(hid.startsWith("hf:") ? hid : `hf:${hid}`, bare);
+    }
   } else if (eventName === "memory.proposal_decided" || eventName === "cortex.proposal_decided") {
     const pid = String(payload?.proposalId || payload?.id || "").trim();
     if (pid) ids.push(`mp:${pid}`, pid);
+  } else if (eventName === "review.resolved") {
+    const cid = String(payload?.compareId || payload?.reviewId || payload?.id || "").trim();
+    if (cid) {
+      const bare = cid.replace(/^rc:/, "");
+      ids.push(cid.startsWith("rc:") ? cid : `rc:${cid}`, bare);
+    }
   }
   return { resolved: ids.length > 0, ids, kind: eventName };
 }
@@ -474,7 +535,20 @@ export function createDecisionIslandController(opts = {}) {
     return { action: "updated", cardId: card.id, state: snapshot() };
   }
 
-  function syncFromSnapshots({ overview = null, readyItems = [] } = {}) {
+  function syncFromSnapshots({
+    overview = null,
+    readyItems = undefined,
+    reviewCompares = undefined,
+    overviewLoaded,
+    readyLoaded,
+  } = {}) {
+    const hasOverviewSnapshot = typeof overviewLoaded === "boolean"
+      ? overviewLoaded
+      : Boolean(overview && typeof overview === "object");
+    const hasReadySnapshot = typeof readyLoaded === "boolean"
+      ? readyLoaded
+      : Array.isArray(readyItems);
+
     if (overview?.quietWindow) {
       setQuietWindow({
         enabled: Boolean(overview.quietWindow.currentlyActive),
@@ -496,6 +570,12 @@ export function createDecisionIslandController(opts = {}) {
       for (const rc of Array.isArray(g?.reviewConflicts) ? g.reviewConflicts : []) {
         candidates.push({ event: "review.compared", payload: { ...rc, workspaceDir: rc.workspaceDir || g.workspaceDir, projectName: rc.projectName || g.projectName } });
       }
+    }
+
+    // 1b. Optional standalone review-compares snapshot fallback (deduped via cardsMap)
+    for (const rc of Array.isArray(reviewCompares) ? reviewCompares : []) {
+      if (rc?.resolution || rc?.needsHumanDecision === false) continue;
+      candidates.push({ event: "review.compared", payload: rc });
     }
 
     // 2. Pending core memory proposals
@@ -526,22 +606,26 @@ export function createDecisionIslandController(opts = {}) {
       }
     }
 
-    // Remove snapshot-backed items that have been resolved elsewhere
+    // Remove snapshot-backed items that have been resolved elsewhere.
+    // Crucially: an empty `readyItems: []` from a successful fetch MUST clear the last handoff card;
+    // only skip pruning a category when that category's snapshot fetch actually failed (`has*Snapshot === false`).
     let removedAny = false;
     for (const [id, card] of [...cardsMap.entries()]) {
-      if (card.category === "batch_handoff_ready" && readyItems.length === 0 && !activeSnapshotIds.has(id)) {
-        continue;
+      if (activeSnapshotIds.has(id)) continue;
+      if (card.category === "batch_handoff_ready") {
+        if (!hasReadySnapshot) continue;
+      } else {
+        if (!hasOverviewSnapshot) continue;
       }
-      if (!activeSnapshotIds.has(id)) {
-        cardsMap.delete(id);
-        pushedAwayIds.delete(id);
-        heldByQuietIds.delete(id);
-        removedAny = true;
-      }
+      cardsMap.delete(id);
+      pushedAwayIds.delete(id);
+      copiedHandoffIds.delete(id);
+      heldByQuietIds.delete(id);
+      removedAny = true;
     }
 
     if (cardsMap.size === 0) {
-      if (mode !== "hidden") {
+      if (mode !== "hidden" || removedAny) {
         mode = "hidden";
         notify();
       }
@@ -659,11 +743,14 @@ export function createDecisionIslandManager(deps = {}) {
   let sseRes = null;
   let reconnectTimer = null;
   let reconnectAttempt = 0;
+  let hasConnectedSseOnce = false;
+  let connectSeq = 0;
   let disposed = false;
   let started = false;
   let ipcRegistered = false;
   let measuredCardHeight = ISLAND_CARD_DEFAULT_HEIGHT;
   let lastAppliedMode = "hidden";
+  const reconnectBaseDelayMs = Math.max(20, Number(deps.reconnectBaseDelayMs) || 1500);
 
   const getTheme = () => (nativeTheme?.shouldUseDarkColors ? "dark" : "light");
 
@@ -768,32 +855,53 @@ export function createDecisionIslandManager(deps = {}) {
     lastAppliedMode = state.mode;
   }
 
+  async function resolveLiveOrigin({ refresh = false } = {}) {
+    let origin = String(coreManager?.getCoreOrigin?.() || "").trim();
+    if ((refresh || !origin) && typeof coreManager?.ensureCoreStarted === "function") {
+      const startedInfo = await coreManager.ensureCoreStarted().catch(() => null);
+      const latest = String(coreManager?.getCoreOrigin?.() || startedInfo?.origin || "").trim();
+      if (latest) origin = latest;
+    }
+    return origin;
+  }
+
   async function syncInitialSnapshots() {
-    if (disposed || !coreManager?.getCoreOrigin?.()) return;
-    const [overviewRes, polRes, readyRes] = await Promise.all([
+    if (disposed) return;
+    const origin = await resolveLiveOrigin({ refresh: false });
+    if (disposed || !origin) return;
+    const [overviewRes, polRes, readyRes, comparesRes] = await Promise.all([
       coreManager.fetchCoreJson("/api/exoskeleton/workspaces/overview", { timeoutMs: 3500 }).catch(() => null),
       coreManager.fetchCoreJson("/api/exoskeleton/policies", { timeoutMs: 3500 }).catch(() => null),
       coreManager.fetchCoreJson("/api/exoskeleton/handoff/ready", { timeoutMs: 3000 }).catch(() => null),
+      coreManager.fetchCoreJson("/api/exoskeleton/review-compares", { timeoutMs: 3000 }).catch(() => null),
     ]);
     if (disposed) return;
 
     if (polRes?.ok && polRes.data?.quietWindow) {
       controller.setQuietWindow(polRes.data.quietWindow);
     }
+    const overviewLoaded = Boolean(overviewRes?.ok && overviewRes.data && typeof overviewRes.data === "object");
+    const readyLoaded = Boolean(readyRes?.ok && Array.isArray(readyRes.data?.items));
+    const reviewCompares = comparesRes?.ok && Array.isArray(comparesRes.data?.items)
+      ? comparesRes.data.items
+      : [];
     controller.syncFromSnapshots({
-      overview: overviewRes?.ok ? overviewRes.data : null,
-      readyItems: readyRes?.ok && Array.isArray(readyRes.data?.items) ? readyRes.data.items : [],
+      overview: overviewLoaded ? overviewRes.data : null,
+      readyItems: readyLoaded ? readyRes.data.items : null,
+      reviewCompares,
+      overviewLoaded,
+      readyLoaded,
     });
   }
 
   function scheduleSseReconnect() {
     if (disposed || disabled) return;
     if (reconnectTimer) clearTimeout(reconnectTimer);
-    const delayMs = Math.min(15_000, 1500 * Math.pow(2, Math.min(4, reconnectAttempt)));
+    const delayMs = Math.min(15_000, reconnectBaseDelayMs * Math.pow(2, Math.min(4, reconnectAttempt)));
     reconnectAttempt += 1;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connectSseStream();
+      void connectSseStream({ isReconnect: true });
     }, delayMs);
     reconnectTimer.unref?.();
   }
@@ -811,9 +919,11 @@ export function createDecisionIslandManager(deps = {}) {
     }
   }
 
-  function connectSseStream() {
+  async function connectSseStream({ isReconnect = false } = {}) {
     if (disposed || disabled) return;
-    const origin = coreManager?.getCoreOrigin?.() || "";
+    const mySeq = ++connectSeq;
+    const origin = await resolveLiveOrigin({ refresh: isReconnect });
+    if (disposed || disabled || mySeq !== connectSeq) return;
     if (!origin) {
       scheduleSseReconnect();
       return;
@@ -825,6 +935,7 @@ export function createDecisionIslandManager(deps = {}) {
     try {
       parsedUrl = new URL("/api/workbench-v2/events", origin);
     } catch {
+      scheduleSseReconnect();
       return;
     }
 
@@ -866,7 +977,12 @@ export function createDecisionIslandManager(deps = {}) {
           scheduleSseReconnect();
           return;
         }
+        const shouldBackfillDiff = isReconnect || hasConnectedSseOnce;
+        hasConnectedSseOnce = true;
         reconnectAttempt = 0;
+        if (shouldBackfillDiff) {
+          void syncInitialSnapshots();
+        }
         res.setEncoding("utf8");
         let dropped = false;
         const onDrop = () => {
@@ -919,7 +1035,66 @@ export function createDecisionIslandManager(deps = {}) {
         return { ok: true };
       }
 
-      const questionId = String(payload.questionId || payload.compareId || cardId.replace(/^[a-z]+:/, "")).trim();
+      const isReviewConflict = (
+        subkind === "review_conflict"
+        || cardId.startsWith("rc:")
+        || (Boolean(payload.compareId) && !payload.questionId)
+      );
+      if (isReviewConflict) {
+        const compareId = String(payload.compareId || cardId.replace(/^rc:/, "")).trim();
+        if (!compareId) {
+          return { ok: false, error: "缺少双模型复核记录编号 compareId" };
+        }
+        const curCard = controller.getState().items.find((x) => x.id === cardId);
+        const normalized = normalizeReviewCompareChoice(choice, curCard?.options || []);
+        if (!normalized.choice) {
+          return {
+            ok: false,
+            error: `无法识别的分歧定案选项：${choice}`,
+          };
+        }
+        const note = String(payload.note ?? "").trim() || normalized.inferredNote;
+        const r = await coreManager.fetchCoreJson(
+          `/api/exoskeleton/review-compares/${encodeURIComponent(compareId)}/resolve`,
+          {
+            method: "POST",
+            body: {
+              choice: normalized.choice,
+              note,
+              workspaceDir,
+              actor: "human:desktop-island",
+            },
+            timeoutMs: 6000,
+          },
+        );
+        const data = r?.data && typeof r.data === "object" ? r.data : {};
+        const statusStr = String(data.status || "").trim().toLowerCase();
+        if (
+          !r?.ok
+          || data.ok !== true
+          || data.conflict === true
+          || NON_RESOLVED_STATUSES.has(statusStr)
+        ) {
+          return {
+            ok: false,
+            status: statusStr || (r?.status === 404 ? "not_found" : (r?.status === 409 ? "conflict" : "error")),
+            httpStatus: r?.status || 0,
+            resolved: false,
+            error: data.message || data.error || "双模型分歧定案未被核心确认，待决卡片已保留",
+          };
+        }
+        controller.removeCard(cardId);
+        return {
+          ok: true,
+          compareId,
+          choice: normalized.choice,
+          status: data.alreadyResolved ? "already_resolved" : "applied",
+          resolved: true,
+          data,
+        };
+      }
+
+      const questionId = String(payload.questionId || cardId.replace(/^[a-z]+:/, "")).trim();
       const r = await coreManager.fetchCoreJson("/api/exoskeleton/mobile/approve", {
         method: "POST",
         body: {
@@ -1093,7 +1268,7 @@ export function createDecisionIslandManager(deps = {}) {
     controller.setClassifier(loaded.classifyPushCandidate, loaded.isResolutionEvent);
     if (disabled) return;
     await syncInitialSnapshots();
-    connectSseStream();
+    await connectSseStream({ isReconnect: false });
   }
 
   function updateTheme(nextTheme) {

@@ -79,12 +79,12 @@ scenario("发送保留原提示整段、代码换行和稳定投递号，设备�
   const api = make();
   const one = await api.sendCodexMobile(input);
   assert.ok(one.ok && one.queued && !one.completed);
-  assert.deepEqual(sent, [{ sessionId: sid, mode: "insert", text: "【ShellMind 手机来信 " + one.deliveryId + "】\n" + input.text }]);
+  assert.deepEqual(sent, [{ sessionId: sid, mode: "insert", text: sent[0].text }]); assert.match(sent[0].text,/^来自手机 · /); assert.equal(sent[0].text.split("\n").slice(1).join("\n"),input.text); assert.ok(!sent[0].text.includes(one.deliveryId));
   assert.ok(!(await readFile(db, "utf8")).includes(deviceId));
   const retry = await make().sendCodexMobile(input);
   assert.equal(retry.deliveryId, one.deliveryId);
   assert.equal(retry.deliveryStatus, "in_progress");
-  assert.deepEqual(read, [{ targetSessionId: sid, expectedPrompt: sent[0].text, deliveryId: one.deliveryId }]);
+  assert.deepEqual(read, [{ targetSessionId: sid, promptFormat:"dated", expectedPrompt: sent[0].text, deliveryId: one.deliveryId }]);
   assert.equal((await api.sendCodexMobile({ ...input, text: "改变内容" })).reason, "request_conflict");
   assert.equal((await api.readCodexMobile({ ...selected, deviceId: "phone-b" })).ok, false);
   assert.equal((await api.readCodexMobile({ ...selected, deliveryId: "not-mine" })).ok, false);

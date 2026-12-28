@@ -1,10 +1,16 @@
-// core/kernel.ts
-import { join as join2 } from "node:path";
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
 
 // core/dsh-home.ts
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-var WORKBENCH_DIR_NAME = ".workbench";
 function resolveDshRoot(env = process.env) {
   const explicit = env.DSH_HOME?.trim();
   return explicit ? resolve(explicit) : join(homedir(), ".dsh");
@@ -30,6 +36,2079 @@ function resolvePreviewDir(workspaceDir) {
 function resolvePreviewIndexPath(workspaceDir) {
   return join(resolvePreviewDir(workspaceDir), "versions.json");
 }
+var WORKBENCH_DIR_NAME;
+var init_dsh_home = __esm({
+  "core/dsh-home.ts"() {
+    "use strict";
+    WORKBENCH_DIR_NAME = ".workbench";
+  }
+});
+
+// core/contracts.ts
+var init_contracts = __esm({
+  "core/contracts.ts"() {
+    "use strict";
+    init_dsh_home();
+  }
+});
+
+// parts/blueprint-board/blueprint-drafts.ts
+import { createHash as createHash2 } from "node:crypto";
+function buildDraftNewNodeId(rawTarget, rawTitle, draftSummary) {
+  const seed = (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "") || rawTitle || draftSummary || `${Date.now()}`;
+  const hasNonAscii = /[^\x00-\x7f]/.test(seed);
+  const asciiSlug = seed.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!hasNonAscii && asciiSlug.length >= 3) {
+    return asciiSlug.slice(0, 48).replace(/-+$/g, "") || `draft-${createHash2("sha256").update(seed).digest("hex").slice(0, 8)}`;
+  }
+  const hash8 = createHash2("sha256").update(seed).digest("hex").slice(0, 8);
+  const prefix = asciiSlug.slice(0, 20).replace(/-+$/g, "");
+  return prefix ? `draft-${prefix}-${hash8}` : `draft-${hash8}`;
+}
+function collectClosedDraftIds(events) {
+  const closed = /* @__PURE__ */ new Set();
+  for (const ev of events) {
+    if (ev.supersedes) closed.add(ev.supersedes);
+    const single = ev.data?.closedDraftId;
+    if (typeof single === "string" && single) closed.add(single);
+    const multi = ev.data?.closedDraftIds;
+    if (Array.isArray(multi)) {
+      for (const id2 of multi) if (typeof id2 === "string" && id2) closed.add(id2);
+    }
+    const reopenedSingle = ev.data?.reopenedDraftId;
+    if (typeof reopenedSingle === "string" && reopenedSingle) closed.delete(reopenedSingle);
+    const reopenedMulti = ev.data?.reopenedDraftIds;
+    if (Array.isArray(reopenedMulti)) {
+      for (const id2 of reopenedMulti) if (typeof id2 === "string" && id2) closed.delete(id2);
+    }
+  }
+  return closed;
+}
+function listOpenDraftsForTopic(events, topic) {
+  const key = topic.trim();
+  if (!key) return [];
+  const closed = collectClosedDraftIds(events);
+  return events.filter((ev) => ev.kind === "draft" && ev.topic === key && !closed.has(ev.id));
+}
+function findOpenDraft(events, draftId) {
+  const closed = collectClosedDraftIds(events);
+  const draft = events.find((ev) => ev.id === draftId && ev.kind === "draft");
+  if (!draft) throw new Error(`\u672A\u627E\u5230\u8349\u7A3F\uFF1A${draftId}`);
+  if (closed.has(draft.id)) throw new Error(`\u8349\u7A3F\u5DF2\u5173\u95ED\uFF1A${draftId}`);
+  return draft;
+}
+function adoptDraftIntoStore(store, timeline, input) {
+  const draftId = typeof input?.draftId === "string" ? input.draftId.trim() : "";
+  if (!draftId) throw new Error("adoptDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
+  const draft = findOpenDraft(timeline.readView?.() ?? timeline.readAll(), draftId);
+  const mode = input.mode ?? "merge";
+  const actor = input.actor?.trim() || "human";
+  const rawTarget = (input.nodeId?.trim() || draft.topic?.trim() || "").trim();
+  const cur = store.load();
+  let targetNode;
+  let previousSummary;
+  let adoptedSummary;
+  let adoptedTitle;
+  let addedLine;
+  let addedLines = [];
+  let actualChanged = true;
+  let noOpChange = false;
+  let initialNoteCount = 0;
+  let noteId;
+  let createdNewNode = false;
+  if (mode === "note") {
+    if (!rawTarget) throw new Error("\u7559\u4F5C\u6279\u6CE8\u9700\u8981\u6307\u5B9A\u76EE\u6807\u84DD\u56FE\u8282\u70B9 nodeId");
+    const annotated = store.annotateNode(rawTarget, draft.summary, actor);
+    targetNode = annotated.node;
+    noteId = annotated.note.id;
+    adoptedSummary = targetNode.summary ?? "";
+    adoptedTitle = targetNode.title;
+  } else if (mode === "new") {
+    const baseSlug = buildDraftNewNodeId(rawTarget, input.title?.trim() || "", draft.summary);
+    let newId = baseSlug;
+    let seq2 = 2;
+    while (cur.nodes.some((n) => n.id === newId)) {
+      newId = `${baseSlug}-${seq2}`;
+      seq2 += 1;
+    }
+    const title = input.title?.trim() || (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "\u65B0\u589E\u84DD\u56FE\u7AE0\u8282");
+    store.addNode({ id: newId, title, summary: draft.summary });
+    targetNode = store.getNode(newId);
+    createdNewNode = true;
+    adoptedSummary = targetNode.summary ?? "";
+    adoptedTitle = targetNode.title;
+    initialNoteCount = targetNode.notes?.length ?? 0;
+  } else {
+    const existing = rawTarget ? cur.nodes.find((n) => n.id === rawTarget) : void 0;
+    if (existing) {
+      previousSummary = existing.summary ?? "";
+      const candidateLine = previousSummary.trim() ? `- ${draft.summary}` : draft.summary;
+      const existingLines = previousSummary.trim() ? previousSummary.trim().split(/\r?\n/) : [];
+      const alreadyPresent = existingLines.some(
+        (line) => line.trim() === `- ${draft.summary}`.trim() || line.trim() === draft.summary.trim()
+      );
+      if (alreadyPresent) {
+        actualChanged = false;
+        noOpChange = true;
+        addedLines = [];
+        adoptedSummary = previousSummary;
+        targetNode = existing;
+      } else {
+        addedLine = candidateLine;
+        addedLines = [candidateLine];
+        const mergedSummary = previousSummary.trim() ? `${previousSummary.trim()}
+${candidateLine}` : draft.summary;
+        store.addNode({ ...existing, summary: mergedSummary });
+        targetNode = store.getNode(existing.id);
+        adoptedSummary = targetNode.summary ?? mergedSummary;
+      }
+      adoptedTitle = targetNode.title;
+    } else {
+      const newId = rawTarget && rawTarget !== "scratchpad" ? rawTarget : `sec-${Date.now().toString(36)}`;
+      const title = input.title?.trim() || (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "\u65B0\u589E\u84DD\u56FE\u7AE0\u8282");
+      store.addNode({ id: newId, title, summary: draft.summary });
+      targetNode = store.getNode(newId);
+      createdNewNode = true;
+      adoptedSummary = targetNode.summary ?? "";
+      adoptedTitle = targetNode.title;
+      initialNoteCount = targetNode.notes?.length ?? 0;
+    }
+  }
+  const event = timeline.append({
+    kind: "decision",
+    topic: targetNode.id,
+    actor,
+    supersedes: draft.id,
+    summary: `${mode === "note" ? "\u8349\u7A3F\u8F6C\u4E3A\u6279\u6CE8" : mode === "new" ? "\u8349\u7A3F\u5EFA\u4E3A\u65B0\u7AE0\u8282" : "\u8349\u7A3F\u5E76\u5165\u84DD\u56FE"}\u300C${targetNode.title}\u300D`,
+    data: {
+      closedDraftId: draft.id,
+      adoptedMode: mode,
+      nodeId: targetNode.id,
+      actualChanged,
+      ...noOpChange ? { noOpChange: true } : {},
+      ...previousSummary !== void 0 ? { previousSummary } : {},
+      ...adoptedSummary !== void 0 ? { adoptedSummary } : {},
+      ...adoptedTitle !== void 0 ? { adoptedTitle } : {},
+      ...addedLine ? { addedLine } : {},
+      addedLines,
+      ...noteId ? { noteId } : {},
+      ...createdNewNode ? { createdNewNode: true, initialNoteCount } : {}
+    }
+  });
+  return { node: targetNode, draftId: draft.id, mode, event };
+}
+function countMatchingLines(summary, targetLine) {
+  const needle = targetLine.trim();
+  if (!needle) return 0;
+  return summary.split(/\r?\n/).filter((l) => l.trim() === needle).length;
+}
+function removeLastExactLine(summary, targetLine) {
+  const needle = targetLine.trim();
+  if (!needle) return { changed: false, summary };
+  const lines = summary.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].trim() === needle) {
+      lines.splice(i, 1);
+      return { changed: true, summary: lines.join("\n").trim() };
+    }
+  }
+  return { changed: false, summary };
+}
+function unadoptDraftInStore(store, timeline, input) {
+  const draftId = typeof input?.draftId === "string" ? input.draftId.trim() : "";
+  if (!draftId) throw new Error("unadoptDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
+  const events = timeline.readView?.() ?? timeline.readAll();
+  const draft = events.find((ev) => ev.id === draftId && ev.kind === "draft");
+  if (!draft) throw new Error(`\u672A\u627E\u5230\u8349\u7A3F\uFF1A${draftId}`);
+  const closed = collectClosedDraftIds(events);
+  if (!closed.has(draft.id)) throw new Error(`\u8349\u7A3F\u5F53\u524D\u5904\u4E8E\u5F85\u8BA8\u8BBA\u72B6\u6001\uFF0C\u65E0\u9700\u64A4\u56DE\uFF1A${draftId}`);
+  let lastClose;
+  for (const ev of events) {
+    if (ev.kind !== "decision") continue;
+    const closedMulti = Array.isArray(ev.data?.closedDraftIds) ? ev.data.closedDraftIds : [];
+    if (ev.data?.closedDraftId === draft.id || ev.supersedes === draft.id || closedMulti.includes(draft.id)) {
+      lastClose = ev;
+    }
+  }
+  const actor = input.actor?.trim() || "human";
+  const mode = typeof lastClose?.data?.adoptedMode === "string" ? lastClose.data.adoptedMode : lastClose?.data?.discarded === true ? "discard" : "commit";
+  const nodeId = typeof lastClose?.data?.nodeId === "string" && lastClose.data.nodeId.trim() ? lastClose.data.nodeId.trim() : void 0;
+  let updatedNode;
+  let conflict = false;
+  let reopenOnly = input.reopenOnly === true;
+  let preservedCurrentText = false;
+  let preservedCurrentNode = false;
+  let reason;
+  let preview2;
+  const noOpChange = lastClose?.data?.noOpChange === true || lastClose?.data?.actualChanged === false;
+  const prevSummary = typeof lastClose?.data?.previousSummary === "string" ? lastClose.data.previousSummary : void 0;
+  const adoptedSummary = typeof lastClose?.data?.adoptedSummary === "string" ? lastClose.data.adoptedSummary : void 0;
+  const adoptedTitle = typeof lastClose?.data?.adoptedTitle === "string" ? lastClose.data.adoptedTitle : void 0;
+  const initialNoteCount = typeof lastClose?.data?.initialNoteCount === "number" ? lastClose.data.initialNoteCount : 0;
+  if (nodeId && !reopenOnly && !noOpChange) {
+    if (lastClose?.data?.createdNewNode === true || mode === "new") {
+      const bp = store.load();
+      const existing = bp.nodes.find((n) => n.id === nodeId);
+      if (existing) {
+        const expectedSummary = adoptedSummary ?? draft.summary;
+        const summaryEdited = (existing.summary ?? "").trim() !== expectedSummary.trim();
+        const titleEdited = adoptedTitle !== void 0 && existing.title.trim() !== adoptedTitle.trim();
+        const hasNewNotes = (existing.notes?.length ?? 0) > initialNoteCount;
+        const hasChildren = bp.nodes.some((n) => n.parentId === nodeId);
+        if (summaryEdited || titleEdited || hasNewNotes || hasChildren) {
+          conflict = true;
+          reopenOnly = true;
+          preservedCurrentNode = true;
+          updatedNode = existing;
+          reason = hasChildren ? "node_has_children_after_adopt" : hasNewNotes ? "node_has_notes_after_adopt" : "node_modified_after_adopt";
+          preview2 = { adoptedSummary: expectedSummary, currentSummary: existing.summary ?? "" };
+        } else {
+          store.removeNode(nodeId);
+        }
+      }
+    } else if (mode === "note") {
+      const noteId = typeof lastClose?.data?.noteId === "string" ? lastClose.data.noteId : void 0;
+      updatedNode = store.removeNote(nodeId, noteId, draft.summary);
+    } else if (mode === "merge") {
+      const existing = store.getNode(nodeId);
+      if (existing) {
+        const curSummary = existing.summary ?? "";
+        const recordedLines = Array.isArray(lastClose?.data?.addedLines) ? lastClose.data.addedLines.filter((x) => typeof x === "string" && x.trim().length > 0) : typeof lastClose?.data?.addedLine === "string" && lastClose.data.addedLine.trim() ? [lastClose.data.addedLine] : [];
+        if (recordedLines.length === 0) {
+          updatedNode = existing;
+          preservedCurrentText = true;
+        } else if (adoptedSummary !== void 0 && curSummary.trim() === adoptedSummary.trim()) {
+          const nextSummary = prevSummary !== void 0 ? prevSummary : recordedLines.reduce((acc, line) => removeLastExactLine(acc, line).summary, curSummary);
+          store.addNode({ ...existing, summary: nextSummary });
+          updatedNode = store.getNode(nodeId);
+        } else {
+          const prevText = prevSummary ?? "";
+          const canSafelyStripAll = recordedLines.every((line) => countMatchingLines(curSummary, line) > countMatchingLines(prevText, line));
+          if (canSafelyStripAll) {
+            const nextSummary = recordedLines.reduce((acc, line) => removeLastExactLine(acc, line).summary, curSummary);
+            store.addNode({ ...existing, summary: nextSummary });
+            updatedNode = store.getNode(nodeId);
+          } else {
+            conflict = true;
+            reopenOnly = true;
+            preservedCurrentText = true;
+            updatedNode = existing;
+            reason = "summary_modified_after_adopt";
+            preview2 = {
+              ...prevSummary !== void 0 ? { previousSummary: prevSummary } : {},
+              ...adoptedSummary !== void 0 ? { adoptedSummary } : {},
+              currentSummary: curSummary
+            };
+          }
+        }
+      }
+    }
+  } else if (nodeId) {
+    updatedNode = store.getNode(nodeId);
+    if (noOpChange || reopenOnly) preservedCurrentText = true;
+  }
+  const event = timeline.append({
+    kind: "decision",
+    topic: nodeId || draft.topic,
+    actor,
+    summary: conflict ? `\u68C0\u6D4B\u5230\u540E\u7EED\u624B\u6539\uFF0C\u5DF2\u4FDD\u7559\u5F53\u524D\u84DD\u56FE\u6B63\u6587\u5E76\u91CD\u5F00\u8349\u7A3F\u300C${draft.summary.slice(0, 60)}\u300D\u5F85\u8BA8\u8BBA` : `\u64A4\u56DE\u8349\u7A3F\u5904\u7406\u300C${draft.summary.slice(0, 60)}\u300D\uFF0C\u6062\u590D\u4E3A\u5F85\u8BA8\u8BBA`,
+    data: {
+      reopenedDraftId: draft.id,
+      unadoptMode: mode,
+      ...reopenOnly ? { reopenOnly: true } : {},
+      ...conflict ? { conflict: true, reason } : {},
+      ...nodeId ? { nodeId } : {}
+    }
+  });
+  return {
+    reopened: true,
+    draftId: draft.id,
+    mode,
+    event,
+    ...nodeId ? { nodeId } : {},
+    ...updatedNode ? { node: updatedNode } : {},
+    ...conflict ? { conflict: true } : {},
+    ...reopenOnly ? { reopenOnly: true } : {},
+    ...preservedCurrentText ? { preservedCurrentText: true } : {},
+    ...preservedCurrentNode ? { preservedCurrentNode: true } : {},
+    ...reason ? { reason } : {},
+    ...preview2 ? { preview: preview2 } : {}
+  };
+}
+function discardDraftInTimeline(timeline, draftId, actor = "human") {
+  const id2 = typeof draftId === "string" ? draftId.trim() : "";
+  if (!id2) throw new Error("discardDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
+  const draft = findOpenDraft(timeline.readView?.() ?? timeline.readAll(), id2);
+  const event = timeline.append({
+    kind: "decision",
+    topic: draft.topic,
+    actor: actor.trim() || "human",
+    supersedes: draft.id,
+    summary: `\u4E22\u5F03\u8349\u7A3F\uFF1A${draft.summary.slice(0, 60)}`,
+    data: { discarded: true, closedDraftId: draft.id }
+  });
+  return { discarded: true, draftId: draft.id, event };
+}
+var init_blueprint_drafts = __esm({
+  "parts/blueprint-board/blueprint-drafts.ts"() {
+    "use strict";
+  }
+});
+
+// parts/blueprint-board/blueprint-helpers.ts
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync9, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { dirname as dirname6 } from "node:path";
+function sanitizeNotes(rawNotes) {
+  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return void 0;
+  const out = [];
+  for (const item of rawNotes) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item;
+    const text4 = typeof rec.text === "string" ? rec.text.trim() : "";
+    if (!text4) continue;
+    const id2 = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `N-${out.length + 1}`;
+    const at = typeof rec.at === "string" && rec.at.trim() ? rec.at.trim() : (/* @__PURE__ */ new Date()).toISOString();
+    const author = typeof rec.author === "string" && rec.author.trim() ? rec.author.trim() : void 0;
+    out.push({ id: id2, text: text4, ...author ? { author } : {}, at });
+  }
+  return out.length > 0 ? out : void 0;
+}
+function sanitizeStringList(value) {
+  if (!Array.isArray(value)) return void 0;
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of value) {
+    const s = typeof item === "string" ? item.trim() : "";
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out.length > 0 ? out : void 0;
+}
+function validateNode(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("\u84DD\u56FE\u8282\u70B9\u5FC5\u987B\u662F JSON \u5BF9\u8C61");
+  }
+  const raw2 = value;
+  const id2 = typeof raw2.id === "string" ? raw2.id.trim() : "";
+  const title = typeof raw2.title === "string" ? raw2.title.trim() : "";
+  if (!id2) throw new Error('\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u975E\u7A7A\u5B57\u6BB5 "id"');
+  if (!title) throw new Error('\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u975E\u7A7A\u5B57\u6BB5 "title"');
+  const node = { id: id2, title };
+  for (const field of TEXT_OPT_FIELDS) {
+    const text4 = raw2[field];
+    if (typeof text4 === "string" && text4.trim().length > 0) {
+      node[field] = field === "parentId" || field === "previewVersionId" ? text4.trim() : text4;
+    }
+  }
+  if (!DESC_FIELDS.some((f) => typeof node[f] === "string" && node[f].trim().length > 0)) {
+    const displayId = JSON.stringify(id2.length > 80 ? id2.slice(0, 79) + "\u2026" : id2);
+    throw new Error("\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u63CF\u8FF0\u5185\u5BB9\uFF08\u81F3\u5C11\u586B\u5199 summary \u6216 form/scenario/capability \u4E4B\u4E00\uFF09\u3002\u8BF7\u8865\u9F50\u8282\u70B9 " + displayId + " \u7684\u6B63\u6587\uFF0C\u4EC5\u6539\u6807\u9898\u65E0\u6548\u3002");
+  }
+  const deps = sanitizeStringList(raw2.dependsOn);
+  if (deps) node.dependsOn = deps.filter((d) => d !== id2);
+  if (node.dependsOn && node.dependsOn.length === 0) delete node.dependsOn;
+  const notes = sanitizeNotes(raw2.notes);
+  if (notes) node.notes = notes;
+  return node;
+}
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync9(path, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return void 0;
+  }
+}
+var NODE_FIELDS, TEXT_OPT_FIELDS, DESC_FIELDS;
+var init_blueprint_helpers = __esm({
+  "parts/blueprint-board/blueprint-helpers.ts"() {
+    "use strict";
+    NODE_FIELDS = ["id", "title", "form", "scenario", "capability"];
+    TEXT_OPT_FIELDS = ["parentId", "summary", "form", "scenario", "capability", "previewVersionId"];
+    DESC_FIELDS = ["summary", "form", "scenario", "capability"];
+  }
+});
+
+// parts/blueprint-board/blueprint-backup.ts
+import fs from "node:fs";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { basename as basename4, dirname as dirname7, extname as extname2, join as join16, resolve as resolve9, sep } from "node:path";
+function resolveBackupDir(filePath, explicitBackupDir) {
+  if (explicitBackupDir?.trim()) return resolve9(explicitBackupDir.trim());
+  const dir = dirname7(resolve9(filePath));
+  for (let next = dir; next !== dirname7(next); next = dirname7(next)) {
+    if (basename4(next).toLowerCase() === WORKBENCH_DIR_NAME2) return join16(next, BACKUP_SUBDIR_NAME);
+  }
+  return join16(dir, WORKBENCH_DIR_NAME2, BACKUP_SUBDIR_NAME);
+}
+function validateMeta(meta) {
+  for (const n of [meta.version, meta.nodeCount, meta.versionCount, meta.previewVersionCount]) {
+    if (n !== void 0 && (!Number.isSafeInteger(n) || n < 0)) throw Error("\u84DD\u56FE\u6216\u9884\u89C8\u6E05\u5355\u7684\u7248\u672C\u6216\u6570\u91CF\u65E0\u6548");
+  }
+}
+function inspect(raw2) {
+  if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) throw Error("\u5907\u4EFD\u5FC5\u987B\u662F\u6709\u6548\u7684 JSON \u5BF9\u8C61");
+  const rec = raw2;
+  const ids = /* @__PURE__ */ new Set();
+  if (Array.isArray(rec.nodes) && rec.versions === void 0) {
+    if (typeof rec.version !== "number") throw Error("\u7F3A\u5C11\u84DD\u56FE\u7248\u672C\u53F7");
+    const meta = { version: rec.version, nodeCount: rec.nodes.length };
+    validateMeta(meta);
+    for (const [index, entry] of rec.nodes.entries()) {
+      let id2;
+      try {
+        id2 = validateNode(entry).id;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "\u65E0\u6548\u84DD\u56FE\u8282\u70B9";
+        throw Error("\u7B2C " + (index + 1) + " \u4E2A\u8282\u70B9\u672A\u901A\u8FC7\u6821\u9A8C\u3002" + reason + "\u3002\u6700\u5C0F\u793A\u4F8B " + JSON.stringify({ id: "route", title: "\u8DEF\u7EBF", summary: "\u6BD4\u8F83\u4E24\u4E2A\u65B9\u6848" }));
+      }
+      if (ids.has(id2)) {
+        const displayId = JSON.stringify(id2.length > 80 ? id2.slice(0, 79) + "\u2026" : id2);
+        throw Error("\u84DD\u56FE\u542B\u91CD\u590D\u8282\u70B9\uFF0C\u7B2C " + (index + 1) + " \u4E2A\u8282\u70B9\u518D\u6B21\u4F7F\u7528\u4E86\u7F16\u53F7 " + displayId + "\u3002\u672C\u6B21\u672A\u5199\u5165\u3002\u8BF7\u5148\u6838\u5BF9\u4E24\u8282\uFF0C\u533A\u5206\u7F16\u53F7\u5E76\u786E\u8BA4\u5404\u5904\u5F15\u7528\u6307\u5411\u6B63\u786E\u7684\u7AE0\u8282\u3002\u4E0D\u4F1A\u81EA\u52A8\u91CD\u547D\u540D\u6216\u5220\u9664\u3002");
+      }
+      ids.add(id2);
+    }
+    return meta;
+  }
+  if (!Array.isArray(rec.versions) || rec.nodes !== void 0) throw Error("\u672A\u627E\u5230\u6709\u6548\u84DD\u56FE\u6216\u9884\u89C8\u6E05\u5355");
+  for (const v of rec.versions) {
+    if (typeof v?.versionId !== "string" || !v.versionId.trim() || ids.has(v.versionId.trim()) || typeof v.filePath !== "string" || !v.filePath.trim()) throw Error("\u9884\u89C8\u7248\u672C\u53F7\u3001\u8DEF\u5F84\u7F3A\u5931\u6216\u91CD\u590D");
+    ids.add(v.versionId.trim());
+  }
+  for (const value of [rec.currentVersionId, rec.approvedVersionId]) {
+    if (value != null && (typeof value !== "string" || !ids.has(value))) throw Error("\u9884\u89C8\u6307\u5411\u7684\u7248\u672C\u4E0D\u5B58\u5728");
+  }
+  return { previewVersionCount: rec.versions.length };
+}
+function parse(bytes, source) {
+  let doc;
+  try {
+    doc = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw Error("\u5907\u4EFD\u6216\u539F\u6587\u4EF6\u7684 JSON \u5DF2\u635F\u574F\uFF0C\u672A\u5199\u5165");
+  }
+  if (source === "stored") {
+    if (Array.isArray(doc)) doc = { nodes: doc };
+    if (Array.isArray(doc?.nodes) && !Object.hasOwn(doc, "version")) doc.version = 1;
+  }
+  return inspect(doc);
+}
+function assertKind(path, meta) {
+  const name = basename4(path).toLowerCase();
+  if (name === "blueprint.json" && meta.nodeCount == null || name === "versions.json" && meta.previewVersionCount == null) throw Error("\u6587\u4EF6\u7C7B\u578B\u4E0E\u76EE\u6807\u4E0D\u5339\u914D");
+}
+function isolatedTarget(path) {
+  const target = resolve9(path);
+  let base = dirname7(target);
+  while (!fs.existsSync(base) && dirname7(base) !== base) base = dirname7(base);
+  const real = fs.realpathSync.native(base);
+  const internal = (part) => [WORKBENCH_DIR_NAME2, BACKUP_SUBDIR_NAME].includes(part.replace(/[. ]+$/, "").toLowerCase());
+  if ([...target.split(sep), ...real.split(sep)].some(internal) || fs.existsSync(target))
+    throw Error("\u8BF7\u6307\u5B9A\u5DE5\u4F5C\u53F0\u548C\u5907\u4EFD\u76EE\u5F55\u4EE5\u5916\u7684\u5168\u65B0\u9694\u79BB\u6587\u4EF6\uFF0C\u539F\u6587\u4EF6\u4E0D\u4F1A\u88AB\u8986\u76D6");
+  return target;
+}
+function createRotatingBackupGuard(opts = {}) {
+  const maxBackups = bounded(opts.maxBackups, DEFAULT_MAX_BACKUPS, 1e4) || DEFAULT_MAX_BACKUPS;
+  const nodeDropRatioThreshold = ratio(opts.nodeDropRatioThreshold, DEFAULT_NODE_DROP_RATIO_THRESHOLD);
+  const previewLimit = ratio(opts.previewDropRatioThreshold, nodeDropRatioThreshold);
+  const retries = bounded(opts.retryAttempts, 5, 10), delay = bounded(opts.retryDelayMs, 10, 500);
+  const audit = (data) => {
+    const event = { ...data, at: (/* @__PURE__ */ new Date()).toISOString() };
+    if (opts.onAudit) opts.onAudit(event);
+    else console.warn("[blueprint-backup]", JSON.stringify(event));
+  };
+  function atomic(target, bytes, isolated = false) {
+    const dir = dirname7(target);
+    fs.mkdirSync(dir, { recursive: true });
+    const temp = join16(dir, "." + basename4(target) + "." + randomUUID3() + ".tmp");
+    const fd = fs.openSync(temp, "wx", 384);
+    try {
+      try {
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (isolated) fs.linkSync(temp, isolatedTarget(target));
+          else fs.renameSync(temp, target);
+          return;
+        } catch (e) {
+          if (attempt >= retries || !["EPERM", "EBUSY", "EACCES"].includes(e.code || "")) throw e;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(delay * 2 ** attempt, 500));
+        }
+      }
+    } finally {
+      try {
+        fs.unlinkSync(temp);
+      } catch (err) {
+        if (err.code !== "ENOENT") audit({ kind: "prune_deferred", fileName: basename4(temp) });
+      }
+    }
+  }
+  function checkMonotonicRegression(currentMeta, incomingMeta) {
+    const a = currentMeta ?? {}, b = incomingMeta ?? {};
+    validateMeta(a);
+    validateMeta(b);
+    const drops = [];
+    const out = { ok: true };
+    if (a.version != null && b.version != null) {
+      out.versionDelta = b.version - a.version;
+      if (out.versionDelta < 0) drops.push("BLUEPRINT_VERSION_REGRESSION");
+    }
+    const before = a.previewVersionCount ?? a.versionCount, after = b.previewVersionCount ?? b.versionCount;
+    if (before != null && before > 0 && after != null) {
+      out.previewDropRatio = (before - after) / before;
+      if (out.previewDropRatio > previewLimit) drops.push("PREVIEW_VERSION_DROP_REGRESSION");
+    }
+    if (a.nodeCount && b.nodeCount != null) {
+      out.nodeDropRatio = (a.nodeCount - b.nodeCount) / a.nodeCount;
+      if (out.nodeDropRatio > nodeDropRatioThreshold) drops.push("BLUEPRINT_NODE_DROP_REGRESSION");
+    }
+    if (!drops.length) return out;
+    if (b.allowRegression === true) {
+      audit({ kind: "override", previous: a, incoming: b, codes: drops, reason: b.reason || "\u663E\u5F0F\u5141\u8BB8\u672C\u6B21\u56DE\u9000" });
+      return { ...out, bypassed: true, warning: b.reason || "\u5DF2\u660E\u786E\u5141\u8BB8\u672C\u6B21\u56DE\u9000" };
+    }
+    const why = drops[0] === "BLUEPRINT_VERSION_REGRESSION" ? "\u84DD\u56FE\u7248\u672C\u5012\u9000 v" + a.version + " \u2192 v" + b.version : drops[0] === "PREVIEW_VERSION_DROP_REGRESSION" ? "\u9884\u89C8\u6570\u91CF\u9AA4\u964D " + before + " \u2192 " + after : "\u84DD\u56FE\u8282\u70B9\u9AA4\u964D " + a.nodeCount + " \u2192 " + b.nodeCount;
+    throw new BlueprintRegressionError(drops[0], why + "\uFF0C\u5DF2\u963B\u6B62\u5199\u5165", a, b);
+  }
+  function listBackups(filePath) {
+    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84");
+    const dir = resolveBackupDir(filePath, opts.backupDir);
+    if (!fs.existsSync(dir)) return [];
+    const sourceFileName = basename4(filePath), ext = extname2(filePath), stem = basename4(filePath, ext);
+    const list2 = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fileName = entry.name, suffix = fileName.slice(stem.length);
+      if (!entry.isFile() || !fileName.startsWith(stem) || !suffix.endsWith(".bak" + (ext || ".json")) || !/^\.v\d+\.\d{8}T\d{9}Z\.\d+(?:\.[a-f0-9-]{36})?\.bak\.[^.]+$/.test(suffix)) continue;
+      const backupPath = join16(dir, fileName);
+      try {
+        const st = fs.statSync(backupPath);
+        list2.push({
+          backupPath,
+          fileName,
+          sourceFileName,
+          version: Number(suffix.split(".")[1].slice(1)),
+          createdAt: st.mtime.toISOString(),
+          sizeBytes: st.size
+        });
+      } catch (e) {
+        if (e.code !== "ENOENT") throw e;
+      }
+    }
+    return list2.sort((a, b) => {
+      const u = stampOf(a.fileName), v = stampOf(b.fileName);
+      return v[1].localeCompare(u[1]) || Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(v[2]) - Number(u[2]);
+    });
+  }
+  function backupBeforeWrite(filePath, incomingMeta) {
+    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u5907\u4EFD\u6E90\u6587\u4EF6\u8DEF\u5F84");
+    const target = resolve9(filePath);
+    if (!fs.existsSync(target)) return null;
+    if (!fs.lstatSync(target).isFile()) throw Error("\u5907\u4EFD\u53EA\u5141\u8BB8\u666E\u901A\u6587\u4EF6");
+    const bytes = fs.readFileSync(target), current2 = parse(bytes, "stored");
+    assertKind(target, current2);
+    const next = current2.previewVersionCount != null && incomingMeta?.nodeCount != null && incomingMeta.previewVersionCount == null && incomingMeta.versionCount == null ? { ...incomingMeta, previewVersionCount: incomingMeta.nodeCount } : incomingMeta;
+    if (next) checkMonotonicRegression(current2, next);
+    const dir = resolveBackupDir(target, opts.backupDir);
+    const now = /* @__PURE__ */ new Date(), stamp = now.toISOString().replace(/[-:.]/g, "");
+    const ext = extname2(target), stem = basename4(target, ext);
+    const version = current2.version ?? current2.previewVersionCount ?? null;
+    const fileName = [stem, "v" + (version ?? 0), stamp, String(++seq).padStart(6, "0"), randomUUID3(), "bak"].join(".") + (ext || ".json");
+    const backupPath = join16(dir, fileName);
+    atomic(backupPath, bytes);
+    for (const old of listBackups(target).filter((x) => x.fileName !== fileName).slice(maxBackups - 1)) {
+      try {
+        fs.unlinkSync(old.backupPath);
+      } catch {
+        audit({ kind: "prune_deferred", fileName: old.fileName });
+      }
+    }
+    return { backupPath, fileName, sourceFileName: basename4(target), version, createdAt: now.toISOString(), sizeBytes: bytes.length };
+  }
+  function writeJsonGuarded(filePath, value, options = {}) {
+    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u5199\u5165\u8DEF\u5F84");
+    const target = resolve9(filePath), bytes = Buffer.from(JSON.stringify(value, null, 2) + "\n");
+    const incoming = parse(bytes, "incoming");
+    assertKind(target, incoming);
+    const prior = backupBeforeWrite(target, { ...incoming, allowRegression: options.allowRegression, reason: options.reason });
+    atomic(target, bytes);
+    return prior;
+  }
+  function restoreBackupToIsolated(backupFile, targetPath) {
+    if (!backupFile?.trim() || !targetPath?.trim()) throw Error("\u7F3A\u5C11\u5907\u4EFD\u6216\u9694\u79BB\u6587\u4EF6\u7684\u8DEF\u5F84");
+    const sourceBackup = resolve9(backupFile), restoredPath = isolatedTarget(targetPath);
+    if (!fs.lstatSync(sourceBackup).isFile()) throw Error("\u53EA\u80FD\u6062\u590D\u666E\u901A\u5907\u4EFD\u6587\u4EF6");
+    const bytes = fs.readFileSync(sourceBackup);
+    const meta = parse(bytes, "stored");
+    if (basename4(sourceBackup).startsWith("blueprint.v")) assertKind("blueprint.json", meta);
+    if (basename4(sourceBackup).startsWith("versions.v")) assertKind("versions.json", meta);
+    atomic(restoredPath, bytes, true);
+    return { restoredPath, sourceBackup, bytes: bytes.length };
+  }
+  return { maxBackups, nodeDropRatioThreshold, checkMonotonicRegression, backupBeforeWrite, listBackups, writeJsonGuarded, restoreBackupToIsolated };
+}
+var DEFAULT_MAX_BACKUPS, DEFAULT_NODE_DROP_RATIO_THRESHOLD, BACKUP_SUBDIR_NAME, WORKBENCH_DIR_NAME2, BlueprintRegressionError, bounded, ratio, stampOf, seq;
+var init_blueprint_backup = __esm({
+  "parts/blueprint-board/blueprint-backup.ts"() {
+    "use strict";
+    init_blueprint_helpers();
+    DEFAULT_MAX_BACKUPS = 8;
+    DEFAULT_NODE_DROP_RATIO_THRESHOLD = 0.5;
+    BACKUP_SUBDIR_NAME = ".backup";
+    WORKBENCH_DIR_NAME2 = ".workbench";
+    BlueprintRegressionError = class extends Error {
+      code;
+      currentMeta;
+      incomingMeta;
+      constructor(code, message, currentMeta, incomingMeta) {
+        super(message);
+        this.name = "BlueprintRegressionError";
+        this.code = code;
+        this.currentMeta = currentMeta;
+        this.incomingMeta = incomingMeta;
+      }
+    };
+    bounded = (n, fallback, max) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max ? n : fallback;
+    ratio = (n, fallback) => n && n > 0 && n <= 1 ? n : fallback;
+    stampOf = (name) => name.match(/\.v\d+\.(\d{8}T\d{9}Z)\.(\d+)/);
+    seq = 0;
+  }
+});
+
+// parts/blueprint-board/preview-gallery.ts
+import { createHash as createHash3 } from "node:crypto";
+import { closeSync as closeSync3, existsSync as existsSync14, openSync as openSync3, readdirSync as readdirSync6, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync10 } from "node:fs";
+import { open } from "node:fs/promises";
+import { basename as basename5, extname as extname3, isAbsolute as isAbsolute4, relative as relative3, resolve as resolve10, sep as sep2 } from "node:path";
+function buildDefaultPreviewVersionId(filePath) {
+  const clean2 = typeof filePath === "string" ? filePath.trim() : "";
+  const rawName = clean2 ? basename5(clean2.replace(/[\\/]+$/, "")) : "";
+  const ext = rawName ? extname3(rawName) : "";
+  const base = ext && rawName.length > ext.length ? rawName.slice(0, -ext.length) : rawName;
+  const stem = base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "preview";
+  const ts = Date.now().toString(36);
+  const hash = createHash3("sha1").update(`${clean2}|${Date.now()}|${Math.random()}`).digest("hex").slice(0, 6);
+  return `${stem}-${ts}-${hash}`;
+}
+function isContained(rootDir, targetPath) {
+  const a = process.platform === "win32" ? resolve10(rootDir).toLowerCase() : resolve10(rootDir);
+  const b = process.platform === "win32" ? resolve10(targetPath).toLowerCase() : resolve10(targetPath);
+  return a === b || b.startsWith(a.endsWith(sep2) ? a : `${a}${sep2}`);
+}
+function isSensitiveRel(relPosix) {
+  const low = relPosix.toLowerCase();
+  if (!low || low === ".." || low.startsWith("../")) return true;
+  if (low === ".git" || low.startsWith(".git/") || low === ".env" || /(^|\/)\.env($|\.)/.test(low)) return true;
+  return low === ".workbench" || low.startsWith(".workbench/") && !ALLOWED_WORKBENCH_PREVIEW_PREFIXES.some((prefix) => low.startsWith(prefix));
+}
+function safeWorkspaceFile(workspaceDir, rawPath) {
+  const clean2 = rawPath.trim();
+  const abs = isAbsolute4(clean2) ? resolve10(clean2) : resolve10(workspaceDir, clean2);
+  if (!isContained(workspaceDir, abs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u8DEF\u5F84\u8D8A\u51FA\u5DE5\u4F5C\u533A\u8FB9\u754C\uFF1A${rawPath}`);
+  if (!existsSync14(abs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A${rawPath}`);
+  const realWs = realpathSync2(workspaceDir), realAbs = realpathSync2(abs);
+  if (!isContained(realWs, realAbs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u901A\u8FC7\u94FE\u63A5\u8D8A\u51FA\u5DE5\u4F5C\u533A\u8FB9\u754C\uFF1A${rawPath}`);
+  const rel = relative3(realWs, realAbs).replaceAll("\\", "/");
+  if (isSensitiveRel(rel)) throw new Error(`\u7981\u6B62\u9884\u89C8\u654F\u611F\u8DEF\u5F84\uFF1A${rawPath}`);
+  return { abs: realAbs, rel };
+}
+function inferPreviewKind(entry, items, workspaceDir) {
+  if (Array.isArray(items) && items.some((it) => IMAGE_EXTS.has(extname3(String(it?.path || "")).toLowerCase()))) return "images";
+  const clean2 = String(entry || "").trim();
+  if (!clean2 || /^https?:\/\//i.test(clean2)) return "web";
+  const ext = extname3(clean2).toLowerCase();
+  if (IMAGE_EXTS.has(ext)) return "images";
+  if (MARKDOWN_EXTS.has(ext)) return "markdown";
+  if (TABLE_EXTS.has(ext)) return "table";
+  if (workspaceDir) {
+    const abs = isAbsolute4(clean2) ? resolve10(clean2) : resolve10(workspaceDir, clean2);
+    if (isContained(workspaceDir, abs) && existsSync14(abs) && statSync10(abs).isDirectory()) {
+      if (readdirSync6(abs).some((f) => IMAGE_EXTS.has(extname3(f).toLowerCase()))) return "images";
+    }
+  }
+  return "web";
+}
+function collectPreviewItems(workspaceDir, entry, explicitItems) {
+  if (Array.isArray(explicitItems) && explicitItems.length > 0) {
+    const out = [];
+    for (const raw2 of explicitItems) {
+      if (out.length >= MAX_GALLERY_ITEMS) break;
+      const rawPath = typeof raw2 === "string" ? raw2 : raw2 && typeof raw2.path === "string" ? raw2.path : "";
+      if (!rawPath.trim()) continue;
+      const checked2 = safeWorkspaceFile(workspaceDir, rawPath);
+      if (!statSync10(checked2.abs).isFile()) continue;
+      const label = typeof raw2 === "object" && typeof raw2?.label === "string" && raw2.label.trim() ? raw2.label.trim() : basename5(checked2.rel);
+      out.push({ path: checked2.rel, label });
+    }
+    return out.length > 0 ? out : void 0;
+  }
+  const clean2 = String(entry || "").trim();
+  if (!clean2 || /^https?:\/\//i.test(clean2)) return void 0;
+  const checked = safeWorkspaceFile(workspaceDir, clean2), st = statSync10(checked.abs);
+  if (st.isDirectory()) {
+    const out = [];
+    for (const name of readdirSync6(checked.abs).filter((n) => IMAGE_EXTS.has(extname3(n).toLowerCase())).sort(naturalSort).slice(0, MAX_GALLERY_ITEMS)) {
+      const childAbs = resolve10(checked.abs, name);
+      if (!statSync10(childAbs).isFile()) continue;
+      out.push({ path: safeWorkspaceFile(workspaceDir, childAbs).rel, label: name });
+    }
+    return out.length > 0 ? out : void 0;
+  }
+  return st.isFile() && IMAGE_EXTS.has(extname3(checked.abs).toLowerCase()) ? [{ path: checked.rel, label: basename5(checked.rel) }] : void 0;
+}
+function preparePreviewRegistration(workspaceDir, rawFile, rawKind, explicitItems) {
+  const cleanFile = rawFile.trim();
+  if (!cleanFile) throw new Error("\u6CE8\u518C\u9884\u89C8\u5FC5\u987B\u63D0\u4F9B\u6709\u6548\u7684 filePath");
+  if (!/^https?:\/\//i.test(cleanFile)) safeWorkspaceFile(workspaceDir, cleanFile);
+  const items = collectPreviewItems(workspaceDir, cleanFile, explicitItems);
+  const cleanKind = typeof rawKind === "string" ? rawKind.trim() : "";
+  const kind = VALID_KINDS.has(cleanKind) ? cleanKind : inferPreviewKind(cleanFile, items, workspaceDir);
+  return { filePath: cleanFile, kind, ...items ? { items } : {} };
+}
+function parseDelimited(text4, sepChar) {
+  const allRows = [];
+  let row = [], cell = "", inQuote = false;
+  for (let i = 0; i < text4.length; i += 1) {
+    const ch = text4[i];
+    if (inQuote) {
+      if (ch === '"' && text4[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') inQuote = false;
+      else cell += ch;
+    } else if (ch === '"') inQuote = true;
+    else if (ch === sepChar) {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text4[i + 1] === "\n") i += 1;
+      row.push(cell.trim());
+      cell = "";
+      if (row.some((c) => c.length > 0)) allRows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  if (inQuote) throw new Error("\u672A\u95ED\u5408\u7684\u8868\u683C\u5F15\u53F7");
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((c) => c.length > 0)) allRows.push(row);
+  }
+  const header = (allRows[0] ?? []).slice(0, MAX_TABLE_COLS), body = allRows.slice(1);
+  return {
+    columns: header,
+    rows: body.slice(0, MAX_TABLE_ROWS).map((r) => header.map((_, idx) => r[idx] ?? "")),
+    totalRows: body.length,
+    truncated: body.length > MAX_TABLE_ROWS || allRows.some((r) => r.length > header.length)
+  };
+}
+function parseJsonTable(text4) {
+  const parsed = JSON.parse(text4);
+  const fmt = (v) => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+  if (Array.isArray(parsed)) {
+    const slice = parsed.slice(0, MAX_TABLE_ROWS);
+    const colSet = /* @__PURE__ */ new Set();
+    if (slice.some((r) => r && typeof r === "object" && !Array.isArray(r))) {
+      for (const r of slice) if (r && typeof r === "object" && !Array.isArray(r)) for (const k of Object.keys(r)) colSet.add(k);
+      const columns2 = [...colSet].slice(0, MAX_TABLE_COLS);
+      return {
+        columns: columns2,
+        rows: slice.map((r) => columns2.map((c) => r && typeof r === "object" ? fmt(r[c]) : fmt(r))),
+        totalRows: parsed.length,
+        truncated: parsed.length > MAX_TABLE_ROWS || colSet.size > MAX_TABLE_COLS
+      };
+    }
+    return { columns: ["\u5E8F\u53F7", "\u5185\u5BB9"], rows: slice.map((v, i) => [String(i + 1), fmt(v)]), totalRows: parsed.length, truncated: parsed.length > MAX_TABLE_ROWS };
+  }
+  if (parsed && typeof parsed === "object") {
+    const entries = Object.entries(parsed);
+    return { columns: ["\u9879\u76EE", "\u5185\u5BB9"], rows: entries.slice(0, MAX_TABLE_ROWS).map(([k, v]) => [k, fmt(v)]), totalRows: entries.length, truncated: entries.length > MAX_TABLE_ROWS };
+  }
+  return { columns: ["\u503C"], rows: [[fmt(parsed)]], totalRows: 1, truncated: false };
+}
+function describePreview(workspaceDir, version) {
+  const kind = version.kind ?? inferPreviewKind(version.filePath, version.items, workspaceDir);
+  const base = { ok: true, versionId: version.versionId, label: version.label, kind, filePath: version.filePath };
+  if (kind === "images") {
+    const items = (version.items?.length ? version.items : collectPreviewItems(workspaceDir, version.filePath)) ?? [];
+    return { base: { ...base, items: items.map((it, index) => ({ index, path: it.path, label: it.label || basename5(it.path) })) } };
+  }
+  const path = kind === "markdown" || kind === "table" ? safeWorkspaceFile(workspaceDir, version.filePath).abs : void 0;
+  return { base, path };
+}
+function textMetadata(base, path, buf) {
+  const truncated = buf.length > MAX_TEXT_BYTES;
+  const text4 = new TextDecoder().decode(buf.subarray(0, MAX_TEXT_BYTES), { stream: truncated });
+  const prefix = { ...base, kind: "markdown", text: text4, truncated: true, reason: "byte_limit", notice: "\u4EC5\u5C55\u793A\u6587\u4EF6\u5F00\u5934\uFF0C\u5B8C\u6574\u5185\u5BB9\u8BF7\u67E5\u539F\u4EF6\u3002" };
+  if (base.kind === "markdown") return truncated ? prefix : { ...base, text: text4, truncated };
+  const ext = extname3(path).toLowerCase();
+  if (truncated && ext === ".json") return prefix;
+  try {
+    const table = ext === ".json" ? parseJsonTable(text4) : parseDelimited(text4, ext === ".tsv" ? "	" : ",");
+    return { ...base, ...table, ...truncated ? { truncated: true, reason: "byte_limit", notice: "\u884C\u6570\u53EA\u7EDF\u8BA1\u5DF2\u8BFB\u53D6\u7684\u90E8\u5206\u3002" } : {} };
+  } catch {
+    return truncated ? prefix : { ...prefix, reason: "invalid_format", notice: "\u8868\u683C\u683C\u5F0F\u5F02\u5E38\uFF0C\u4EC5\u5C55\u793A\u539F\u6587\uFF0C\u65E0\u6CD5\u786E\u8BA4\u5B8C\u6574\u8868\u683C\u3002" };
+  }
+}
+async function buildHttpPreviewMeta(workspaceDir, version, head2) {
+  const { base, path } = describePreview(workspaceDir, version);
+  if (!path || head2) return base;
+  const file = await open(path, "r");
+  try {
+    const buf = Buffer.allocUnsafe(MAX_TEXT_BYTES + 1);
+    let used = 0;
+    while (used < buf.length) {
+      const { bytesRead } = await file.read(buf, used, buf.length - used, used);
+      if (!bytesRead) break;
+      used += bytesRead;
+    }
+    return textMetadata(base, path, buf.subarray(0, used));
+  } finally {
+    await file.close();
+  }
+}
+var IMAGE_EXTS, MARKDOWN_EXTS, TABLE_EXTS, VALID_KINDS, MAX_GALLERY_ITEMS, MAX_TEXT_BYTES, MAX_TABLE_ROWS, MAX_TABLE_COLS, naturalSort, ALLOWED_WORKBENCH_PREVIEW_PREFIXES;
+var init_preview_gallery = __esm({
+  "parts/blueprint-board/preview-gallery.ts"() {
+    "use strict";
+    IMAGE_EXTS = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
+    MARKDOWN_EXTS = /* @__PURE__ */ new Set([".md", ".markdown", ".txt"]);
+    TABLE_EXTS = /* @__PURE__ */ new Set([".csv", ".tsv", ".json"]);
+    VALID_KINDS = /* @__PURE__ */ new Set(["web", "images", "markdown", "table"]);
+    MAX_GALLERY_ITEMS = 40;
+    MAX_TEXT_BYTES = 65536;
+    MAX_TABLE_ROWS = 200;
+    MAX_TABLE_COLS = 30;
+    naturalSort = (a, b) => a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
+    ALLOWED_WORKBENCH_PREVIEW_PREFIXES = [
+      ".workbench/preview/",
+      ".workbench/previews/",
+      ".workbench/sandbox/"
+    ];
+  }
+});
+
+// parts/blueprint-board/blueprint.ts
+var blueprint_exports = {};
+__export(blueprint_exports, {
+  BlueprintStore: () => BlueprintStore,
+  NODE_FIELDS: () => NODE_FIELDS,
+  validateNode: () => validateNode
+});
+import { existsSync as existsSync15 } from "node:fs";
+import { basename as basename6, dirname as dirname8, isAbsolute as isAbsolute5, resolve as resolve11 } from "node:path";
+var BlueprintStore;
+var init_blueprint = __esm({
+  "parts/blueprint-board/blueprint.ts"() {
+    "use strict";
+    init_contracts();
+    init_blueprint_drafts();
+    init_blueprint_helpers();
+    init_blueprint_backup();
+    init_preview_gallery();
+    BlueprintStore = class {
+      workspaceDir;
+      blueprintPath;
+      previewPath;
+      backupGuard;
+      constructor(source = process.cwd()) {
+        const opts = typeof source === "string" ? source.endsWith(".json") ? { blueprintPath: source } : { workspaceDir: source } : source;
+        const explicit = opts.blueprintPath ?? opts.filePath;
+        const workspace = opts.workspaceDir ?? opts.root;
+        const resolvedExplicit = explicit ? resolve11(explicit) : void 0;
+        const inferredWorkspace = resolvedExplicit ? basename6(dirname8(resolvedExplicit)) === WORKBENCH_DIR_NAME ? dirname8(dirname8(resolvedExplicit)) : dirname8(resolvedExplicit) : process.cwd();
+        this.workspaceDir = resolve11(workspace ?? inferredWorkspace);
+        this.blueprintPath = resolvedExplicit ?? resolveBlueprintPath(this.workspaceDir);
+        this.previewPath = resolvePreviewIndexPath(this.workspaceDir);
+        this.backupGuard = createRotatingBackupGuard({ maxBackups: 8 });
+      }
+      /** Read living blueprint truth. A missing file is a valid empty blueprint. */
+      load() {
+        if (!existsSync15(this.blueprintPath)) return { version: 1, updatedAt: "", nodes: [] };
+        const raw2 = readJson(this.blueprintPath);
+        const obj = raw2 && !Array.isArray(raw2) ? raw2 : {};
+        const nodes = Array.isArray(raw2) ? raw2 : obj.nodes;
+        const bp = {
+          version: typeof obj.version === "number" ? obj.version : 1,
+          updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
+          nodes: Array.isArray(nodes) ? nodes.map(validateNode) : []
+        };
+        if (typeof obj.title === "string" && obj.title.trim()) bp.title = obj.title.trim();
+        if (typeof obj.overview === "string" && obj.overview.trim()) bp.overview = obj.overview.trim();
+        const principles = sanitizeStringList(obj.principles);
+        if (principles) bp.principles = principles;
+        if (typeof obj.previewVersionId === "string" && obj.previewVersionId.trim()) bp.previewVersionId = obj.previewVersionId.trim();
+        return bp;
+      }
+      save(next, options) {
+        this.backupGuard.writeJsonGuarded(this.blueprintPath, next, options);
+        return next;
+      }
+      listBackups(target = "blueprint") {
+        return this.backupGuard.listBackups(target === "preview" ? this.previewPath : this.blueprintPath);
+      }
+      getNode(nodeId) {
+        return this.load().nodes.find((node) => node.id === nodeId);
+      }
+      setOverview(input) {
+        const cur = this.load();
+        const next = { ...cur, version: cur.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        if (input.title !== void 0) {
+          const t = typeof input.title === "string" ? input.title.trim() : "";
+          if (t) next.title = t;
+          else delete next.title;
+        }
+        if (input.overview !== void 0) {
+          const o = typeof input.overview === "string" ? input.overview.trim() : "";
+          if (o) next.overview = o;
+          else delete next.overview;
+        }
+        if (input.principles !== void 0) {
+          const p = sanitizeStringList(input.principles);
+          if (p) next.principles = p;
+          else delete next.principles;
+        }
+        if (input.previewVersionId !== void 0) {
+          const pv = typeof input.previewVersionId === "string" ? input.previewVersionId.trim() : "";
+          if (pv) next.previewVersionId = pv;
+          else delete next.previewVersionId;
+        }
+        return this.save(next);
+      }
+      /** Upsert one section in-place, preserving existing inline notes if omitted. */
+      addNode(value) {
+        const rawHasNotes = Boolean(value && typeof value === "object" && "notes" in value && value.notes !== void 0);
+        const node = validateNode(value);
+        const current2 = this.load();
+        const idx = current2.nodes.findIndex((existing2) => existing2.id === node.id);
+        const existing = idx >= 0 ? current2.nodes[idx] : void 0;
+        if (!rawHasNotes && existing?.notes?.length) node.notes = existing.notes;
+        const nodes = [...current2.nodes];
+        if (idx >= 0) nodes[idx] = node;
+        else nodes.push(node);
+        return this.save({ ...current2, version: current2.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
+      }
+      removeNode(nodeId) {
+        const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
+        if (!id2) throw new Error("removeNode \u9700\u8981\u975E\u7A7A\u7684 nodeId");
+        const current2 = this.load();
+        const filtered = current2.nodes.filter((n) => n.id !== id2).map((n) => {
+          if (n.parentId !== id2) return n;
+          const copy = { ...n };
+          delete copy.parentId;
+          return copy;
+        });
+        if (filtered.length === current2.nodes.length) return { removed: false, blueprint: current2 };
+        const next = this.save(
+          { ...current2, version: current2.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes: filtered },
+          { allowRegression: true, reason: `\u663E\u5F0F\u79FB\u9664\u5355\u4E2A\u84DD\u56FE\u8282\u70B9 ${id2}` }
+        );
+        return { removed: true, blueprint: next };
+      }
+      annotateNode(nodeId, text4, author = "human") {
+        const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
+        const clean2 = typeof text4 === "string" ? text4.trim() : "";
+        if (!id2) throw new Error("annotateNode \u9700\u8981\u975E\u7A7A\u7684 nodeId");
+        if (!clean2) throw new Error("\u6279\u6CE8\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u8BF7\u4F20 text \u5B57\u6BB5");
+        const current2 = this.load();
+        const idx = current2.nodes.findIndex((n) => n.id === id2);
+        if (idx < 0) throw new Error(`\u672A\u77E5\u7684\u84DD\u56FE\u8282\u70B9\uFF1A${id2}`);
+        const note = {
+          id: `N-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          text: clean2,
+          author: author.trim() || "human",
+          at: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        const prev = current2.nodes[idx];
+        const updated = { ...prev, notes: [...prev.notes ?? [], note] };
+        const nodes = [...current2.nodes];
+        nodes[idx] = updated;
+        this.save({ ...current2, version: current2.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
+        return { node: updated, note };
+      }
+      removeNote(nodeId, noteId, textFallback) {
+        const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
+        if (!id2) return void 0;
+        const current2 = this.load();
+        const idx = current2.nodes.findIndex((n) => n.id === id2);
+        if (idx < 0) return void 0;
+        const prev = current2.nodes[idx];
+        const notes = prev.notes ?? [];
+        let removed = false;
+        const nextNotes = notes.filter((n) => {
+          if (!removed && noteId && n.id === noteId) {
+            removed = true;
+            return false;
+          }
+          if (!removed && !noteId && textFallback && n.text.trim() === textFallback.trim()) {
+            removed = true;
+            return false;
+          }
+          return true;
+        });
+        if (!removed) return prev;
+        const updated = { ...prev };
+        if (nextNotes.length > 0) updated.notes = nextNotes;
+        else delete updated.notes;
+        const nodes = [...current2.nodes];
+        nodes[idx] = updated;
+        this.save({ ...current2, version: current2.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
+        return updated;
+      }
+      /** Commit a blueprint section revision without closing unrelated open drafts sharing the same topic. */
+      commitDraft(timeline, input) {
+        const node = validateNode(input.node);
+        this.addNode(node);
+        const whyChanged = typeof input.whyChanged === "string" ? input.whyChanged.trim() : "";
+        const explicitDraftId = typeof input.draftId === "string" && input.draftId.trim() ? input.draftId.trim() : void 0;
+        const explicitCloseIds = Array.isArray(input.closeDraftIds) ? input.closeDraftIds.filter((id2) => typeof id2 === "string" && id2.trim().length > 0).map((id2) => id2.trim()) : [];
+        const requestedCloseSet = /* @__PURE__ */ new Set([...explicitDraftId ? [explicitDraftId] : [], ...explicitCloseIds]);
+        const events = timeline.readView?.() ?? timeline.readAll();
+        const closed = collectClosedDraftIds(events);
+        const closingIds = requestedCloseSet.size > 0 ? events.filter((ev) => ev.kind === "draft" && !closed.has(ev.id) && requestedCloseSet.has(ev.id)).map((ev) => ev.id) : [];
+        const draftId = explicitDraftId ?? (closingIds.length === 1 ? closingIds[0] : void 0);
+        return timeline.append({
+          kind: "decision",
+          topic: node.id,
+          actor: input.actor?.trim() || "coordinator",
+          summary: whyChanged ? `\u66F4\u65B0\u84DD\u56FE\u300C${node.title}\u300D\uFF1A${whyChanged}` : `\u66F4\u65B0\u84DD\u56FE\u300C${node.title}\u300D`,
+          ...draftId ? { supersedes: draftId } : {},
+          ...whyChanged ? { whyChanged } : {},
+          data: {
+            nodeId: node.id,
+            title: node.title,
+            ...node.summary ? { summary: node.summary } : {},
+            ...node.previewVersionId ? { previewVersionId: node.previewVersionId } : {},
+            ...closingIds.length > 0 ? { closedDraftIds: closingIds } : {}
+          }
+        });
+      }
+      listOpenDraftsForNode(timeline, nodeId) {
+        const events = timeline.readView?.() ?? timeline.readAll();
+        const rows = listOpenDraftsForTopic(events, nodeId);
+        return Object.isFrozen(events) ? structuredClone(rows) : rows;
+      }
+      adoptDraft(timeline, input) {
+        return adoptDraftIntoStore(this, timeline, input);
+      }
+      unadoptDraft(timeline, input) {
+        return unadoptDraftInStore(this, timeline, input);
+      }
+      discardDraft(timeline, draftId, actor = "human") {
+        return discardDraftInTimeline(timeline, draftId, actor);
+      }
+      loadPreview() {
+        if (!existsSync15(this.previewPath)) return { currentVersionId: null, approvedVersionId: null, versions: [] };
+        const raw2 = readJson(this.previewPath) ?? {};
+        return {
+          currentVersionId: typeof raw2.currentVersionId === "string" ? raw2.currentVersionId : null,
+          approvedVersionId: typeof raw2.approvedVersionId === "string" ? raw2.approvedVersionId : null,
+          versions: Array.isArray(raw2.versions) ? raw2.versions : []
+        };
+      }
+      /** Read preview state filtered to entries whose local target file/dir exists on disk. */
+      loadLivePreview() {
+        const raw2 = this.loadPreview();
+        const liveVersions = raw2.versions.filter((v) => {
+          const rawPath = typeof v?.filePath === "string" ? v.filePath.trim() : "";
+          if (!rawPath) return false;
+          if (/^https?:\/\//i.test(rawPath)) return true;
+          const target = isAbsolute5(rawPath) ? resolve11(rawPath) : resolve11(this.workspaceDir, rawPath);
+          return existsSync15(target);
+        });
+        const liveIds = new Set(liveVersions.map((v) => v.versionId));
+        const currentVersionId = raw2.currentVersionId && liveIds.has(raw2.currentVersionId) ? raw2.currentVersionId : liveVersions.at(-1)?.versionId ?? null;
+        const approvedVersionId = raw2.approvedVersionId && liveIds.has(raw2.approvedVersionId) ? raw2.approvedVersionId : null;
+        return { currentVersionId, approvedVersionId, versions: liveVersions };
+      }
+      /** Register, switch, or approve a prototype preview version. */
+      managePreview(input) {
+        const rawVersionId = typeof input?.versionId === "string" ? input.versionId.trim() : "";
+        const versionId = rawVersionId || (input?.op === "register" ? buildDefaultPreviewVersionId(input.filePath) : "");
+        if (!versionId) throw new Error("managePreview \u9700\u8981\u975E\u7A7A\u7684 versionId");
+        const state2 = this.loadPreview();
+        const existing = state2.versions.find((version) => version.versionId === versionId);
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        if (input.op === "register") {
+          const rawFile = (input.filePath?.trim() || existing?.filePath || "").trim();
+          const reg = preparePreviewRegistration(this.workspaceDir, rawFile, input.kind, input.items);
+          if (existing) {
+            existing.filePath = reg.filePath;
+            existing.kind = reg.kind;
+            if (reg.items) existing.items = reg.items;
+            else delete existing.items;
+            if (input.label?.trim()) existing.label = input.label.trim();
+          } else {
+            state2.versions.push({
+              versionId,
+              filePath: reg.filePath,
+              label: input.label?.trim() || versionId,
+              registeredAt: now,
+              kind: reg.kind,
+              ...reg.items ? { items: reg.items } : {}
+            });
+          }
+        } else if (input.op === "switch") {
+          if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
+          state2.currentVersionId = versionId;
+        } else if (input.op === "approve") {
+          if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
+          state2.currentVersionId = versionId;
+          state2.approvedVersionId = versionId;
+          existing.approvedAt = now;
+        } else {
+          throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u64CD\u4F5C\uFF1A${String(input.op)}`);
+        }
+        this.backupGuard.writeJsonGuarded(this.previewPath, state2);
+        return state2;
+      }
+    };
+  }
+});
+
+// organs/team/common.mjs
+import { createHash as createHash4 } from "node:crypto";
+import { isAbsolute as isAbsolute8, relative as relative7 } from "node:path";
+function only(obj, _fields) {
+  check(obj && typeof obj === "object" && !Array.isArray(obj), "\u9700\u8981\u53C2\u6570\u5BF9\u8C61");
+}
+function text3(v, key, max = 16e3) {
+  check(typeof v === "string" && v.trim() && !v.includes("\0"), "\u65E0\u6548\u6216\u7F3A\u5C11 " + key);
+  check(v.length <= max, `${key} \u8D85\u8FC7\u957F\u5EA6\u4E0A\u9650\uFF08\u5F53\u524D ${v.length} \u5B57\uFF0C\u5141\u8BB8\u6700\u591A ${max} \u5B57\uFF09`);
+  return v.trim();
+}
+var root, digest, same, query, columns, cards, check;
+var init_common = __esm({
+  "organs/team/common.mjs"() {
+    "use strict";
+    root = "/api/workbench-v2";
+    digest = (value) => createHash4("sha256").update(value).digest("hex");
+    same = (a, b) => typeof a === "string" && isAbsolute8(a) && relative7(a, b) === "";
+    query = (ws) => "?workspaceDir=" + encodeURIComponent(ws);
+    columns = { backlog: "backlog", inProgress: "in-progress", inReview: "in-review", done: "done" };
+    cards = (s) => Object.entries(columns).flatMap(([key, column]) => (s.tickets?.columns?.[key] || []).map((c) => ({ ...c, column })));
+    check = (ok, msg) => {
+      if (!ok) throw new Error(msg);
+    };
+  }
+});
+
+// organs/team/coordination.mjs
+function basis(team, state2, nodeId) {
+  const graph = new Map(state2.blueprint.nodes.map((n) => [n.id, n]));
+  const relevant = /* @__PURE__ */ new Set();
+  const pending = nodeId ? [nodeId] : [];
+  while (pending.length) {
+    const id2 = pending.pop();
+    if (!id2 || relevant.has(id2)) continue;
+    relevant.add(id2);
+    const node = graph.get(id2);
+    if (node) pending.push(node.parentId, ...node.dependsOn || []);
+  }
+  const ids = [...team.directions.values()].filter((d) => !d.nodeId || relevant.has(d.nodeId)).map((d) => [d.id, d.at, d.key, d.nodeId, d.quote, d.summary]);
+  const spec = [...relevant].sort().map((id2) => {
+    const n = graph.get(id2);
+    return [
+      id2,
+      n?.title,
+      n?.summary,
+      n?.form,
+      n?.scenario,
+      n?.capability,
+      n?.parentId,
+      n?.previewVersionId,
+      [...n?.dependsOn || []].sort()
+    ];
+  });
+  return digest(JSON.stringify([state2.workspaceDir, nodeId, ids, state2.blueprint.principles, spec])).slice(0, 24);
+}
+function projectTeam(timeline, ws, now = Date.now()) {
+  const events = timeline.readAll().filter((e) => e.data?.protocol === protocol && e.data.team);
+  const directions = /* @__PURE__ */ new Map(), confirmed = /* @__PURE__ */ new Map(), claims = /* @__PURE__ */ new Map(), proposals = /* @__PURE__ */ new Map();
+  const confirmedSessions = /* @__PURE__ */ new Set();
+  let latest, global;
+  const sections = /* @__PURE__ */ new Map();
+  for (const e of events) {
+    const record = e.data.team;
+    if (record.action === "direction") {
+      latest = e;
+      directions.set(scopedKey(record.nodeId, record.key), eventView(e));
+      if (record.nodeId) sections.set(record.nodeId, e.id);
+      else global = e;
+      confirmed.clear();
+      confirmedSessions.clear();
+      for (const [id2, p] of proposals) {
+        if (!record.nodeId || !p.ticketId || p.nodeId === record.nodeId) proposals.delete(id2);
+      }
+      confirmed.set(e.actor, e.id);
+    }
+    if (record.action === "align") confirmed.set(e.actor, e.id);
+    if (["align", "direction"].includes(record.action) && e.data.participantSessionId) {
+      confirmedSessions.add(JSON.stringify([e.actor, e.data.participantSessionId]));
+    }
+    if (record.action === "claim") {
+      if (record.replacesClaimId) claims.delete(record.replacesClaimId);
+      if (Date.parse(record.until) > now) claims.set(e.id, eventView(e));
+    }
+    if (record.action === "release") claims.delete(record.claimId);
+    if (record.action === "propose") {
+      if (record.inReplyTo) proposals.delete(record.inReplyTo);
+      proposals.set(e.id, eventView(e));
+    }
+    if (record.action === "respond") proposals.delete(record.proposalId);
+  }
+  return {
+    events,
+    directions,
+    confirmed,
+    confirmedSessions,
+    claims,
+    proposals,
+    latest,
+    ref: refFor(ws, latest),
+    projectRev: refFor(ws, global),
+    topicRev: Object.fromEntries(sections)
+  };
+}
+var protocol, schema, actions, refFor, eventView, scopedKey;
+var init_coordination = __esm({
+  "organs/team/coordination.mjs"() {
+    "use strict";
+    init_common();
+    protocol = "exo.project-team.v1";
+    schema = {
+      direction: ["key", "quote", "summary", "source", "replaces", "nodeId"],
+      align: ["note"],
+      propose: ["plan", "to", "ticketId", "inReplyTo"],
+      respond: ["proposalId", "response", "note"],
+      claim: ["ticketId", "scope", "note", "minutes", "proposalId", "replacesClaimId"],
+      release: ["claimId", "note"],
+      discuss: ["note", "ticketId", "to", "inReplyTo"]
+    };
+    actions = Object.keys(schema);
+    refFor = (ws, latest) => digest(JSON.stringify([ws, latest?.id, latest?.recordedAt, latest?.data?.team])).slice(0, 24);
+    eventView = (e) => ({ id: e.id, actor: e.actor, at: e.recordedAt, ...e.data.team });
+    scopedKey = (nodeId, key) => JSON.stringify([nodeId || null, key]);
+  }
+});
+
+// organs/team/files.mjs
+import { constants, createReadStream } from "node:fs";
+import { copyFile as copyFile2, lstat, mkdir as mkdir3, readdir as readdir2, readFile as readFile2, realpath as realpath2, writeFile } from "node:fs/promises";
+import { createHash as createHash5 } from "node:crypto";
+import { basename as basename8, extname as extname5, join as join28, relative as relative8, resolve as resolve15 } from "node:path";
+function relativeName(raw2) {
+  const name = text3(raw2, "\u6587\u4EF6\u8DEF\u5F84", 512).replaceAll("\\", "/");
+  const parts = name.split("/");
+  check(name === raw2.replaceAll("\\", "/") && parts.every((p) => p && p === p.trim() && !/[\x00-\x1f<>:"|?*]|[. ]$/.test(p) && !reserved.test(p) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(p)), "\u6587\u4EF6\u5FC5\u987B\u662F\u9879\u76EE\u5185\u7684\u666E\u901A\u76F8\u5BF9\u8DEF\u5F84");
+  return name;
+}
+async function hashFile(ws, path) {
+  const full = resolve15(ws, path);
+  const info = await lstat(full).catch(() => null);
+  check(info?.isFile() && info.size > 0 && info.nlink === 1 && same(await realpath2(full), full) && !relative8(ws, full).startsWith(".."), "\u6587\u4EF6\u7F3A\u5931\u3001\u4E3A\u7A7A\u6216\u7ECF\u7531\u94FE\u63A5 " + path);
+  const hash = createHash5("sha256");
+  for await (const chunk of createReadStream(full)) hash.update(chunk);
+  const after = await lstat(full);
+  check(after.ino === info.ino && after.size === info.size && after.mtimeMs === info.mtimeMs, "\u8BFB\u53D6\u671F\u95F4\u6587\u4EF6\u53D1\u751F\u53D8\u5316 " + path);
+  return hash.digest("hex");
+}
+async function manifest(ws, files) {
+  check(Array.isArray(files) && files.length > 0 && files.length <= 128, "\u9700\u8981 1 \u81F3 128 \u4E2A\u5B9E\u9645\u4EA4\u4ED8\u6587\u4EF6");
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of files) {
+    const path = relativeName(item);
+    const key = process.platform === "win32" ? path.toLowerCase() : path;
+    check(!seen.has(key), "\u4EA4\u4ED8\u6E05\u5355\u6709\u91CD\u590D\u8DEF\u5F84 " + path);
+    seen.add(key);
+    entries.push([path, await hashFile(ws, path)]);
+  }
+  return { files: entries.map(([path]) => path), sha256: digest(JSON.stringify(entries)) };
+}
+async function inspectDelivery(ws, meta, guide) {
+  if (!meta.deliveryVersion) return { integrity: "not-submitted" };
+  const expected = /(?:^|\n)<!-- exo-files-v1 ([A-Za-z0-9._-]+) ([0-9a-f]{64}) -->\s*$/.exec(guide || "");
+  const basisRef = /(?:^|\n)<!-- exo-basis ([0-9a-f]{24}) -->\r?\n/.exec(guide || "")?.[1];
+  try {
+    const current2 = await manifest(ws, meta.deliverables);
+    const matches = expected && expected[1] === meta.deliveryVersion && current2.sha256 === expected[2];
+    const attached = /(?:^|\n)<!-- exo-preview ([a-zA-Z0-9._-]{1,100}) ([a-f0-9]{64}) -->\r?\n/.exec(guide || "");
+    return {
+      integrity: !expected ? "unbound" : matches ? "matched" : "changed",
+      sha256: current2.sha256,
+      ...attached ? { previewRef: { versionId: attached[1], sha256: attached[2] } } : {},
+      basisRef,
+      ...expected ? { submittedSha256: expected[2] } : {}
+    };
+  } catch (e) {
+    return { integrity: "unavailable", reason: e.message };
+  }
+}
+async function inspectPreview(ws, version) {
+  const { filePath } = version;
+  try {
+    if (filePath.startsWith(snapRoot)) {
+      const [sha2562, ...rest] = filePath.slice(snapRoot.length).split("/");
+      check(/^[a-f0-9]{64}$/.test(sha2562), "\u65E0\u6548\u7684\u5FEB\u7167\u8DEF\u5F84");
+      const manifestRel = snapRoot + sha2562 + "/" + GALLERY_MANIFEST_NAME;
+      const manifestFull = resolve15(ws, manifestRel);
+      const manifestStat = await lstat(manifestFull).catch(() => null);
+      if (manifestStat?.isFile() && !manifestStat.isSymbolicLink()) {
+        check(
+          same(await realpath2(manifestFull), manifestFull) && !relative8(ws, manifestFull).startsWith(".."),
+          "\u65E0\u6548\u7684\u56FE\u7247\u96C6\u6E05\u5355\u8DEF\u5F84"
+        );
+        const parsed = JSON.parse(await readFile2(manifestFull, "utf8"));
+        check(
+          parsed?.kind === "images" && parsed?.sha256 === sha2562 && Array.isArray(parsed.items) && parsed.items.length > 0,
+          "\u56FE\u7247\u96C6\u5FEB\u7167\u6E05\u5355\u683C\u5F0F\u65E0\u6548"
+        );
+        const recomputedEntries = [];
+        let allSame = true;
+        let anyMissing = false;
+        let allMatched = true;
+        for (const it of parsed.items) {
+          const srcRel = relativeName(it.path);
+          const expectedSnap = snapRoot + sha2562 + "/" + srcRel;
+          const actualSnapSha = await hashFile(ws, expectedSnap);
+          if (actualSnapSha !== it.sha256) allMatched = false;
+          recomputedEntries.push([srcRel, actualSnapSha, it.label || basename8(srcRel)]);
+          const curSrc = await hashFile(ws, srcRel).catch(() => null);
+          if (curSrc === null) {
+            anyMissing = true;
+            allSame = false;
+          } else if (curSrc !== it.sha256) allSame = false;
+        }
+        const actualBundleSha = digest(JSON.stringify(recomputedEntries));
+        const matched = allMatched && actualBundleSha === sha2562;
+        return {
+          ...version,
+          kind: "images",
+          sourceFile: parsed.items[0].path,
+          sha256: sha2562,
+          itemCount: parsed.items.length,
+          integrity: matched ? "matched" : "changed",
+          sourceState: anyMissing ? "missing" : allSame ? "same" : "changed"
+        };
+      }
+      const sourceFile = relativeName(rest.join("/"));
+      const actual = await hashFile(ws, snapRoot + sha2562 + "/" + sourceFile);
+      const current2 = await hashFile(ws, sourceFile).catch(() => null);
+      return {
+        ...version,
+        sourceFile,
+        sha256: sha2562,
+        integrity: actual === sha2562 ? "matched" : "changed",
+        sourceState: current2 === null ? "missing" : current2 === sha2562 ? "same" : "changed"
+      };
+    }
+    return { ...version, integrity: "unbound", sha256: await hashFile(ws, relativeName(filePath)) };
+  } catch (e) {
+    return { versionId: version.versionId, label: version.label, integrity: "unavailable", reason: e.message };
+  }
+}
+function samePreviewRef(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.versionId === b.versionId && a.sha256 === b.sha256;
+}
+function reconstructDeliveryRecord(api, t, info, allEvents = null) {
+  if (!info || info.integrity !== "matched") return null;
+  const m = t?.meta;
+  if (!m?.deliveryVersion || !m?.deliveredAt || !m?.deliveredBy || !info.basisRef || !info.sha256) return null;
+  const events = Array.isArray(allEvents) ? allEvents : api.timeline.readAll();
+  const guideSha = digest(t.usageGuideMd);
+  const preSubmit = events.findLast(
+    (e) => e.data?.protocol === receiptType && e.topic === t.ticketId && e.data.createdAt === m.createdAt && e.data.deliveryVersion === m.deliveryVersion && e.data.phase === "pre-submit" && !e.data.deliveredAt
+  );
+  let trustedBasis = false;
+  if (preSubmit) {
+    const d = preSubmit.data;
+    trustedBasis = d.sha256 === info.sha256 && d.basisRef === info.basisRef && d.guideSha256 === guideSha && d.deliveredBy === m.deliveredBy && samePreviewRef(d.previewRef, info.previewRef);
+  } else {
+    const hasPersistedSubmit = events.some((e) => {
+      const d = e?.data;
+      if (!d || e.topic !== t.ticketId) return false;
+      if (d.protocol === "exo.ticket-receipt.v1" && d.operation === "submit") {
+        return d.result?.deliveryVersion === m.deliveryVersion && d.result?.sha256 === info.sha256;
+      }
+      if (d.protocol === "exo.work-activity.v1" && d.operation === "submit") {
+        return d.result?.deliveryVersion === m.deliveryVersion;
+      }
+      if (e.kind === "ticket" && d.action === "submit" && d.deliveryVersion === m.deliveryVersion) {
+        return !d.deliveredBy || d.deliveredBy === m.deliveredBy;
+      }
+      return false;
+    });
+    trustedBasis = hasPersistedSubmit;
+  }
+  if (!trustedBasis) return null;
+  const rebuilt = {
+    protocol: receiptType,
+    ticketId: t.ticketId,
+    createdAt: m.createdAt,
+    deliveryVersion: m.deliveryVersion,
+    deliveredAt: m.deliveredAt,
+    deliveredBy: m.deliveredBy,
+    ...info.previewRef ? { previewRef: info.previewRef } : {},
+    basisRef: info.basisRef,
+    sha256: info.sha256,
+    guideSha256: guideSha,
+    reconstructed: true
+  };
+  if (typeof api.timeline?.append === "function") {
+    try {
+      const appended = api.timeline.append({
+        actor: api.actor || m.deliveredBy,
+        kind: "ticket",
+        topic: t.ticketId,
+        summary: "\u4ECE\u5DF2\u6301\u4E45\u4EA4\u4ED8\u91CD\u5EFA " + t.ticketId + " " + m.deliveryVersion + " \u7684\u4EA4\u4ED8\u7ED1\u5B9A\u51ED\u636E",
+        data: rebuilt
+      });
+      return { id: appended?.id, ...rebuilt };
+    } catch {
+      return rebuilt;
+    }
+  }
+  return rebuilt;
+}
+function verifyRecord(api, t, info) {
+  const allEvents = api.timeline.readAll();
+  const records = allEvents.filter((e) => e.data?.protocol === receiptType && e.topic === t.ticketId && e.data.createdAt === t.meta.createdAt && e.data.phase !== "pre-submit").map((e) => ({ id: e.id, ...e.data }));
+  const m = t.meta;
+  let current2 = records.find((e) => e.deliveryVersion === m.deliveryVersion && e.deliveredAt === m.deliveredAt);
+  let reconstructed = false;
+  if (info.integrity === "matched" && !current2) {
+    const rebuilt = reconstructDeliveryRecord(api, t, info, allEvents);
+    if (rebuilt) {
+      current2 = rebuilt;
+      records.push(rebuilt);
+      reconstructed = true;
+    }
+  }
+  if (info.integrity === "matched") {
+    if (!current2) info.integrity = "unbound";
+    else if (current2.sha256 !== info.sha256 || current2.basisRef !== info.basisRef || current2.guideSha256 !== digest(t.usageGuideMd) || current2.deliveredBy !== m.deliveredBy || !samePreviewRef(current2.previewRef, info.previewRef))
+      info.integrity = "changed";
+  }
+  return { ...info, ...reconstructed ? { reconstructed: true } : {}, deliveryHistory: records };
+}
+function evaluatePassValidity({
+  column = "",
+  requireDone = false,
+  deliveryState = "",
+  deliveryVersion = "",
+  deliveredBy = "",
+  testedVersion = "",
+  verdict = "",
+  reviewerActor = "",
+  staleForCurrentVersion = false,
+  integrity = "",
+  directionCurrent = false,
+  requiredScope = [],
+  coveredScope = void 0,
+  uncoveredScope = [],
+  missingBlocks = [],
+  openBlockingCount = 0,
+  blueprintCheck = void 0,
+  requireBlueprintCheck = false
+} = {}) {
+  const reasons = [];
+  const mustTest = Array.isArray(requiredScope) ? requiredScope.filter(Boolean) : [];
+  const covered = Array.isArray(coveredScope) ? coveredScope.filter(Boolean) : [];
+  const uncovered = Array.isArray(uncoveredScope) ? uncoveredScope.filter(Boolean) : [];
+  const missing = Array.isArray(missingBlocks) ? missingBlocks.filter(Boolean) : [];
+  const versionMatched = Boolean(deliveryVersion && testedVersion && testedVersion === deliveryVersion);
+  const stale = Boolean(
+    verdict && (staleForCurrentVersion === true || !versionMatched || integrity !== "matched" || !directionCurrent || column === "in-progress")
+  );
+  if (requireDone) {
+    if (column !== "done") reasons.push("\u5DE5\u5355\u5C1A\u672A\u5904\u4E8E\u5DF2\u5B8C\u6210\u5217\uFF08done\uFF09");
+  } else {
+    if (column !== "in-review" || deliveryState !== "delivered") reasons.push("\u5C1A\u65E0\u5F85\u9A8C\u6210\u54C1");
+  }
+  if (verdict !== "pass") {
+    reasons.push("\u9A8C\u6536\u7ED3\u8BBA\u4E0D\u662F pass");
+  }
+  if (!versionMatched || staleForCurrentVersion === true) {
+    reasons.push("\u6D4B\u8BD5\u7248\u672C\u4E0E\u5F53\u524D\u4EA4\u4ED8\u7248\u672C\u4E0D\u7B26\u6216\u5DF2\u6807\u8BB0\u5931\u6548");
+  }
+  const cleanDeliveredBy = typeof deliveredBy === "string" ? deliveredBy.trim().toLowerCase() : "";
+  const cleanReviewer = typeof reviewerActor === "string" ? reviewerActor.trim().toLowerCase() : "";
+  if (!cleanDeliveredBy || !cleanReviewer || cleanDeliveredBy === cleanReviewer) {
+    reasons.push("\u9700\u72EC\u7ACB\u9A8C\u6536\u8005\uFF0C\u5F00\u53D1\u8005\u4E0D\u80FD\u81EA\u7B7E");
+  }
+  if (openBlockingCount > 0) {
+    reasons.push("\u540C\u7248\u4ECD\u6709\u672A\u89E3\u9664\u7684\u521D\u6B65\u963B\u585E\uFF0C\u8BF7\u5148\u6838\u5BF9\uFF0C\u6216\u5224\u5931\u8D25\u540E\u8FD4\u5DE5");
+  }
+  if (missing.length + uncovered.length > 0) {
+    reasons.push("\u5C1A\u6709\u672A\u8986\u76D6\u8303\u56F4\uFF0C\u4E0D\u53EF\u901A\u8FC7\u3002uncoveredScope \u53EA\u5199\u672C\u5355\u672A\u9A8C\u3002\u786E\u5C5E\u5355\u5916\u6216\u53E6\u9A8C\u7684\u4E8B\u9879\u5217\u5165 outsideScope \u5E76\u8BF4\u660E\u7406\u7531\uFF0C\u4E0D\u80FD\u79FB\u51FA\u672C\u5355\u8981\u6C42\u3002");
+  }
+  const omittedScope = mustTest.filter((k) => !covered.includes(k));
+  if (omittedScope.length > 0) {
+    reasons.push("\u5C1A\u672A\u9010\u9879\u8986\u76D6\u672C\u5355\u8981\u6C42\uFF0C\u8BF7\u5728 coveredScope \u4F7F\u7528\u539F\u540D\u79F0\u5E76\u5728\u62A5\u544A\u8BF4\u660E\u8BC1\u636E \xB7 " + omittedScope.join("\u3001"));
+  }
+  if (requireBlueprintCheck && (typeof blueprintCheck !== "string" || blueprintCheck.trim().length < 10)) {
+    reasons.push("\u9700\u63D0\u4F9B\u84DD\u56FE\u6838\u5BF9\u8BC1\u636E");
+  }
+  if (integrity !== "matched") {
+    reasons.push("\u65E0\u6CD5\u6838\u5BF9\u539F\u4EF6\u6216\u6210\u54C1\u5DF2\u6539\u53D8\uFF0C\u62D2\u7EDD\u901A\u8FC7");
+  }
+  if (!directionCurrent) {
+    reasons.push("\u6B64\u4EA4\u4ED8\u6240\u4F9D\u636E\u7684\u65B9\u5411\u6216\u84DD\u56FE\u5DF2\u53D8\u5316\uFF0C\u8BF7\u590D\u6838\u5E76\u91CD\u65B0\u4EA4\u5377");
+  }
+  return {
+    valid: reasons.length === 0 && !stale,
+    stale,
+    reasons,
+    omittedScope
+  };
+}
+var snapRoot, GALLERY_MANIFEST_NAME, reserved, receiptType;
+var init_files = __esm({
+  "organs/team/files.mjs"() {
+    "use strict";
+    init_common();
+    snapRoot = ".workbench/preview/project-team/";
+    GALLERY_MANIFEST_NAME = "gallery-manifest.json";
+    reserved = /^(?:\.git|\.svn|\.hg|\.workbench|\.exoskeleton|\.ssh|\.aws|\.codex|\.env(?:\..*)?|\.npmrc|\.netrc|\.credentials|credentials\.json|id_rsa|id_ed25519|.*\.(?:key|pem|pfx))$/i;
+    receiptType = "exo.project-delivery.v1";
+  }
+});
+
+// organs/team/review-state.mjs
+function reviewState(card, detail) {
+  const version = card.deliveryVersion || null;
+  const last = card.lastVerification, tested = last?.testedVersion || null;
+  const reviewing = card.column === "in-review";
+  const mismatch = !!(last && version && tested && version !== tested);
+  const old = !!last && (!tested || !version || mismatch || last.staleForCurrentVersion === true || card.column === "in-progress" || detail?.directionCurrent === false || detail?.stale === true || detail?.integrity != null && detail.integrity !== "matched");
+  const previous = old ? { fail: "\u65E7\u7248\u66FE\u9000\u56DE", pass: "\u65E7\u7248\u66FE\u901A\u8FC7", blocked: "\u65E7\u7248\u66FE\u53D7\u963B", unverified: "\u65E7\u7248\u672A\u5B8C\u6210\u9A8C\u6536" }[last.verdict] : "";
+  let state2 = "not_submitted", label = "\u5C1A\u672A\u4EA4\u5377";
+  if (version) {
+    if (card.column === "in-progress") [state2, label] = ["reworking", "\u6B63\u5728\u8FD4\u5DE5\uFF0C\u5C1A\u672A\u9001\u4EA4\u65B0\u7248"];
+    else if (detail?.integrity != null && detail.integrity !== "matched") [state2, label] = ["files_changed", last ? "\u539F\u4EF6\u5DF2\u53D8\u6216\u65E0\u6CD5\u6838\u5BF9\uFF0C\u4E4B\u524D\u7684\u7ED3\u8BBA\u4EC5\u4F5C\u5386\u53F2" : "\u539F\u4EF6\u5DF2\u53D8\u6216\u65E0\u6CD5\u6838\u5BF9\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u4EA4\u4ED8"];
+    else if (detail?.directionCurrent === false) [state2, label] = ["basis_changed", "\u4EA4\u4ED8\u4F9D\u636E\u5DF2\u53D8\uFF0C\u9700\u8981\u91CD\u65B0\u6838\u5BF9"];
+    else if (detail?.currentPass === true && !old && last?.verdict === "pass" && card.column === "done")
+      [state2, label] = ["independent_pass", "\u672C\u7248\u72EC\u7ACB\u9A8C\u6536\u6709\u6548"];
+    else if (reviewing && mismatch) [state2, label] = ["awaiting_retest", "\u65B0\u7248\u5F85\u590D\u9A8C\uFF0C" + (previous || "\u4E0A\u6B21\u5224\u5B9A\u4EC5\u9002\u7528\u4E8E\u65E7\u7248")];
+    else if (old) [state2, label] = ["historical", "\u4E0A\u6B21\u5224\u5B9A\u4EC5\u4F5C\u5386\u53F2\uFF0C\u9700\u91CD\u65B0\u6838\u5B9E"];
+    else if (!last) [state2, label] = reviewing ? ["awaiting_review", "\u672C\u7248\u5F85\u72EC\u7ACB\u9A8C\u6536"] : ["no_record", "\u672C\u7248\u65E0\u9A8C\u6536\u8BB0\u5F55"];
+    else if (last.verdict === "fail") [state2, label] = ["failed", "\u672C\u7248\u9A8C\u6536\u672A\u901A\u8FC7"];
+    else if (last.verdict === "blocked") [state2, label] = ["blocked", "\u672C\u7248\u9A8C\u6536\u53D7\u963B"];
+    else if (last.verdict === "unverified") [state2, label] = ["unverified", "\u672C\u7248\u5C1A\u672A\u5B8C\u6210\u9A8C\u6536"];
+    else if (last.verdict === "pass") [state2, label] = ["recorded_pass", "\u6709\u540C\u7248\u901A\u8FC7\u8BB0\u5F55\uFF0C\u9700\u6838\u5BF9\u5F53\u524D\u6709\u6548\u6027"];
+    else [state2, label] = ["unknown", "\u672C\u7248\u7ED3\u8BBA\u5C1A\u672A\u6838\u5B9E"];
+  }
+  return {
+    state: state2,
+    label,
+    deliveryVersion: version,
+    testedVersion: tested,
+    historical: old,
+    lastVerdict: last?.verdict || null,
+    reviewId: last?.id || null,
+    verifiedPass: state2 === "independent_pass"
+  };
+}
+var init_review_state = __esm({
+  "organs/team/review-state.mjs"() {
+    "use strict";
+  }
+});
+
+// organs/team/handover.mjs
+function reports(api, ticketId) {
+  return api.timeline.readAll().filter((e) => e.data?.protocol === findingType && (!ticketId || e.topic === ticketId)).map((e) => ({ ...e.data.finding, id: e.id, at: e.recordedAt, actor: e.actor }));
+}
+function blocking(facts, card) {
+  const list2 = facts.filter((f) => current(f, card));
+  return list2.filter((f) => f.stage === "blocked" && !list2.some((x) => x.resolves === f.id && x.stage === "resolved" && x.actor === f.actor));
+}
+var findingType, current;
+var init_handover = __esm({
+  "organs/team/handover.mjs"() {
+    "use strict";
+    init_common();
+    init_coordination();
+    init_review_state();
+    findingType = "exo.project-finding.v1";
+    current = (entry, card) => card.column !== "in-progress" && entry.ticketId === card.ticketId && entry.createdAt === card.createdAt && entry.testedVersion === card.deliveryVersion;
+  }
+});
+
+// organs/team/project.mjs
+async function preview(api, s, id2) {
+  const item = s.previews?.versions?.find((v) => v.versionId === id2);
+  if (!item) return { versionId: id2, integrity: "not-found" };
+  const info = await inspectPreview(s.workspaceDir, item);
+  if (["matched", "unbound"].includes(info.integrity)) {
+    info.previewUrl = (api.origin || "") + root + "/preview" + query(s.workspaceDir) + "&versionId=" + encodeURIComponent(id2);
+  }
+  return info;
+}
+async function checkAttachment(api, s, info) {
+  if (!info.previewRef) return;
+  const v = await preview(api, s, info.previewRef.versionId);
+  info.deliveryPreview = v;
+  if (v.integrity !== "matched" || v.sha256 !== info.previewRef.sha256) {
+    info.integrity = "changed";
+    info.reason = "\u4EA4\u4ED8\u65F6\u9644\u5E26\u7684\u6C99\u76D8\u5185\u5BB9\u5DF2\u53D8\u5316\u6216\u4E0D\u53EF\u7528";
+  }
+}
+var init_project = __esm({
+  "organs/team/project.mjs"() {
+    "use strict";
+    init_common();
+    init_files();
+  }
+});
+
+// organs/team/project-read.mjs
+var init_project_read = __esm({
+  "organs/team/project-read.mjs"() {
+    "use strict";
+    init_common();
+  }
+});
+
+// organs/team/prototypes.mjs
+var init_prototypes = __esm({
+  "organs/team/prototypes.mjs"() {
+    "use strict";
+  }
+});
+
+// organs/team/resume.mjs
+import { resolve as resolve16 } from "node:path";
+async function ticketDetail(api, s, ticketId) {
+  const ws = s.workspaceDir;
+  const matches = cards(s).filter((c) => c.ticketId === ticketId);
+  check(matches.length === 1 && /^[\w][\w.-]*$/.test(ticketId), "\u672C\u9879\u76EE\u5DE5\u5355\u7F16\u53F7\u4E0D\u5B58\u5728\u6216\u4E0D\u552F\u4E00 " + ticketId);
+  const card = matches[0];
+  const d = await api(root + "/ticket" + query(ws) + "&ticketId=" + encodeURIComponent(ticketId));
+  const m = d.meta;
+  check(
+    d.ticketId === ticketId && d.column === card.column && m?.ticketId === ticketId && m.createdAt && ["createdAt", "nodeId", "title", "deliveryVersion", "deliveredBy"].every((k) => card[k] === m[k]) && card.lastVerification?.id === m.lastVerification?.id && (!d.workspaceDir || d.workspaceDir === ws),
+    "\u5DE5\u5355\u8BE6\u60C5\u4E0E\u9879\u76EE\u770B\u677F\u4E0D\u7B26\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6"
+  );
+  const ticketRef = digest(JSON.stringify([ws, d.column, m, d.ticketMd, d.usageGuideMd, d.reviewMd])).slice(0, 24);
+  const scope = api.timeline.readAll().find((e) => e.topic === ticketId && e.data?.protocol === "exo.review-scope.v1" && e.data.createdAt === m.createdAt);
+  return {
+    ticketId,
+    column: d.column,
+    ticketRef,
+    meta: m,
+    ticketMd: d.ticketMd,
+    requiredScope: scope?.data.requiredScope || [],
+    usageGuideMd: d.usageGuideMd,
+    reviewMd: d.reviewMd,
+    recent: (d.timeline || []).slice(-6).map(({ actor, recordedAt, summary }) => ({ actor, recordedAt, summary: cut(summary, 240) }))
+  };
+}
+async function readTicket(api, s, ticketId) {
+  const t = await ticketDetail(api, s, ticketId);
+  const m = t.meta;
+  const integrity = verifyRecord(api, t, await inspectDelivery(s.workspaceDir, m, t.usageGuideMd));
+  await checkAttachment(api, s, integrity);
+  const directionCurrent = integrity.basisRef === basis(api.team, s, m.nodeId);
+  const last = m.lastVerification;
+  const openBlockingCount = blocking(reports(api, t.ticketId), m).length;
+  const passEval = evaluatePassValidity({
+    column: t.column,
+    requireDone: true,
+    deliveryState: m.deliveryState,
+    deliveryVersion: m.deliveryVersion,
+    deliveredBy: m.deliveredBy,
+    testedVersion: last?.testedVersion,
+    verdict: last?.verdict,
+    reviewerActor: last?.actor,
+    staleForCurrentVersion: last?.staleForCurrentVersion === true,
+    integrity: integrity.integrity,
+    directionCurrent,
+    requiredScope: t.requiredScope || [],
+    coveredScope: last?.coveredScope,
+    uncoveredScope: last?.uncoveredScope || [],
+    missingBlocks: last?.missingBlocks || [],
+    openBlockingCount,
+    requireBlueprintCheck: false
+  });
+  const stale = !!last && passEval.stale;
+  const currentPass = passEval.valid;
+  const detail = {
+    ...t,
+    ...integrity,
+    directionCurrent,
+    stale,
+    currentPass,
+    ...passEval.reasons.length ? { passReasons: passEval.reasons } : {},
+    ...passEval.omittedScope.length ? { omittedScope: passEval.omittedScope } : {}
+  };
+  return { ...detail, reviewState: reviewState({ ...m, column: t.column }, detail) };
+}
+var cut;
+var init_resume = __esm({
+  "organs/team/resume.mjs"() {
+    "use strict";
+    init_common();
+    init_project_read();
+    init_files();
+    init_project();
+    init_coordination();
+    init_handover();
+    init_review_state();
+    init_prototypes();
+    cut = (v, n) => typeof v === "string" && v.length > n ? v.slice(0, n) + "\u2026" : v;
+  }
+});
+
+// organs/team/participation.mjs
+var participation_exports = {};
+__export(participation_exports, {
+  applyPlan: () => applyPlan,
+  checkInvite: () => checkInvite,
+  checkParticipantPass: () => checkParticipantPass,
+  checkRecipient: () => checkRecipient,
+  finding: () => finding,
+  invite: () => invite,
+  receiptForReview: () => receiptForReview,
+  sendProjectMessage: () => sendProjectMessage
+});
+async function checkParticipantPass({
+  workspaceDir,
+  board,
+  timeline,
+  ticketId,
+  meta,
+  usageGuideMd,
+  actor,
+  testedVersion,
+  environment,
+  operations,
+  coveredScope,
+  blueprintCheck
+}) {
+  const api = { timeline: { readAll: () => timeline.readAll() } };
+  const ticket = { ticketId, meta, usageGuideMd };
+  const info = verifyRecord(api, ticket, await inspectDelivery(workspaceDir, meta, usageGuideMd));
+  if (info.previewRef) {
+    await checkAttachment(api, { workspaceDir, previews: board.loadLivePreview() }, info);
+  }
+  const events = timeline.readAll();
+  const snapshot3 = { timeline: { readAll: () => events } };
+  const scope = events.find((e) => e.topic === ticketId && e.data?.protocol === "exo.review-scope.v1" && e.data.createdAt === meta.createdAt);
+  const state2 = { workspaceDir, blueprint: board.load() };
+  const result = evaluatePassValidity({
+    column: "in-review",
+    verdict: "pass",
+    deliveryState: meta.deliveryState,
+    deliveryVersion: meta.deliveryVersion,
+    deliveredBy: meta.deliveredBy,
+    testedVersion,
+    reviewerActor: actor,
+    integrity: info.integrity,
+    directionCurrent: info.basisRef === basis(projectTeam(snapshot3.timeline, workspaceDir), state2, meta.nodeId),
+    requiredScope: scope?.data.requiredScope || [],
+    coveredScope,
+    openBlockingCount: blocking(reports(snapshot3, ticketId), meta).length,
+    blueprintCheck,
+    requireBlueprintCheck: true
+  });
+  check(result.valid, result.reasons[0] || "\u4E0D\u6EE1\u8DB3\u72EC\u7ACB\u9A8C\u6536\u901A\u8FC7\u6761\u4EF6");
+  check(environment && operations?.length && coveredScope?.length, "\u8BF7\u5199\u660E\u9A8C\u6536\u73AF\u5883\u3001\u5B9E\u64CD\u6B65\u9AA4\u548C\u5DF2\u8986\u76D6\u8303\u56F4\u3002");
+}
+function checkInvite(a) {
+  only(a, ["targetHostId", "targetSessionId", "requestId", "wake", "message", "allowReply"]);
+  check(a.allowReply === void 0 || typeof a.allowReply === "boolean", "\u56DE\u4F20\u9009\u62E9\u65E0\u6548");
+  request(a.requestId);
+  check(["antigravity", "codex"].includes(a.targetHostId) && typeof a.targetSessionId === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(a.targetSessionId), "\u6307\u5B9A\u6536\u4EF6\u5BBF\u4E3B\u548C\u5B8C\u6574\u539F\u4F1A\u8BDD\u53F7");
+  if (a.message !== void 0) text3(a.message, "message", 4e3);
+  check(
+    a.wake === void 0 || a.wake === "existing",
+    "\u65B0\u53D1\u4FE1\u5FC5\u987B\u8BF7\u6C42\u63D2\u5165\u539F\u4F1A\u8BDD\u3002\u4EC5\u7559\u8349\u7A3F\u8BF7\u7528 discuss\uFF0C\u4E0D\u4F1A\u628A\u65E7 queue \u8BB8\u53EF\u6539\u4E3A\u5524\u9192\u3002\u56DE\u4FE1\u624D\u53EF\u9009\u62E9 queue\u3002"
+  );
+}
+function checkRecipient(api, a) {
+  check(["codex", "antigravity", "dsh"].includes(api.actor), "\u9700\u8981\u771F\u5B9E\u7684\u5DF2\u8FDE\u63A5\u5BBF\u4E3B\u8EAB\u4EFD");
+  check(
+    typeof api.sessionId === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(api.sessionId),
+    "\u8BF7\u4ECE\u539F\u4F1A\u8BDD\u53D1\u8D77\u9879\u76EE\u534F\u4F5C"
+  );
+  check(
+    !(a.targetHostId === api.actor && a.targetSessionId === api.sessionId),
+    "\u65E0\u9700\u5411\u5F53\u524D\u540C\u4E00\u4F1A\u8BDD\u53D1\u4FE1"
+  );
+  check(typeof api.relay?.sendProject === "function", "\u5F53\u524D\u4E2D\u67A2\u7F3A\u5C11\u9879\u76EE\u53D1\u4FE1\u5165\u53E3\uFF0C\u8BF7\u5148\u66F4\u65B0\u3002");
+}
+async function sendProjectMessage(api, a) {
+  checkInvite(a);
+  checkRecipient(api, a);
+  const message = text3(a.message, "message", 4e3);
+  api.assertCurrent();
+  const out = await api.relay.sendProject({
+    targetHostId: a.targetHostId,
+    targetSessionId: a.targetSessionId,
+    fromHost: api.actor,
+    fromSessionId: api.sessionId,
+    workspaceDir: api.ws,
+    mode: "existing",
+    message,
+    title: "\u9879\u76EE\u534F\u4F5C",
+    allowReply: a.allowReply === true,
+    idempotencyKey: "project-" + fingerprint([api.ws, api.actor, api.sessionId, a.requestId])
+  });
+  const d = out.delivery;
+  check(
+    out.ok && d?.deliveryId && d.deliveryId === out.deliveryId && d.targetSessionId === a.targetSessionId && d.targetHostId === a.targetHostId && d.fromSessionId === api.sessionId && d.fromHost === api.actor && d.workspaceDir === api.ws && d.message === message && d.messageSha256 === digest(message),
+    out.error || "\u672A\u6838\u5B9E\u539F\u4EF6\uFF0C\u8BF7\u6309\u539F\u8BF7\u6C42\u53F7\u67E5\u8BE2\uFF0C\u4E0D\u8981\u91CD\u65B0\u53D1\u4FE1\u3002"
+  );
+  return {
+    deliveryId: d.deliveryId,
+    targetHostId: d.targetHostId,
+    targetSessionId: d.targetSessionId,
+    deliveryStatus: d.deliveryStatus,
+    wake: d.wake,
+    replay: !!out.idempotent,
+    allowReply: !!d.allowReply,
+    readConfirmed: !!(d.ackedAt && d.ackEvidence && d.ackedBy === d.targetHostId && d.ackedSessionId === d.targetSessionId)
+  };
+}
+async function invite(api, s, ticketId, ticketRef, a) {
+  checkInvite(a);
+  checkRecipient(api, a);
+  const t = await readTicket(api, s, text3(ticketId, "ticketId", 120));
+  const m = t.meta;
+  check(t.ticketRef === ticketRef, "\u5DE5\u5355\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u540E\u518D\u9080\u8BF7");
+  check(m.executionMode === "participants" && t.column === "in-review" && m.deliveryState === "delivered" && m.deliveryVersion && t.integrity === "matched" && t.directionCurrent, "\u4EC5\u53EF\u9080\u8BF7\u590D\u6838\u5F53\u524D\u5DF2\u4EA4\u5377\u4E14\u6587\u4EF6\u3001\u4F9D\u636E\u5339\u914D\u7684\u7248\u672C");
+  check(m.deliveredBy === api.actor && a.targetHostId !== api.actor, "\u8BF7\u7531\u4EA4\u4ED8\u7AEF\u9080\u8BF7\u53E6\u4E00\u5BBF\u4E3B\u72EC\u7ACB\u9A8C\u6536");
+  const link = {
+    ticketId,
+    ticketCreatedAt: m.createdAt,
+    deliveryVersion: m.deliveryVersion,
+    deliverySha256: t.sha256,
+    basisRef: t.basisRef
+  };
+  const message = [
+    "\u5916\u9AA8\u9ABC\u9879\u76EE\u72EC\u7ACB\u9A8C\u6536\u9080\u8BF7",
+    "\u9879\u76EE " + api.ws,
+    "\u5DE5\u5355 " + ticketId + " \xB7 \u4EA4\u4ED8 " + m.deliveryVersion,
+    "\u6587\u4EF6\u6E05\u5355\u6821\u9A8C\u503C " + t.sha256,
+    "\u8BF7\u5148\u8BFB\u53D6 project-team \u7684 resume(ticketId)\uFF0C\u6838\u5BF9\u7248\u672C\u548C\u8BF4\u660E\u3002\u7B7E\u6536\u4EC5\u4EE3\u8868\u8BFB\u5230\u672C\u4FE1\uFF0C\u521D\u6B65\u53D1\u73B0\u7528 finding\uFF0C\u6B63\u5F0F\u9A8C\u6536\u7528 review\u3002",
+    a.message?.trim()
+  ].filter(Boolean).join("\n");
+  api.assertCurrent();
+  const out = await api.relay.sendProject({
+    targetHostId: a.targetHostId,
+    targetSessionId: a.targetSessionId,
+    workspaceDir: api.ws,
+    artifactVersion: m.deliveryVersion,
+    mode: "existing",
+    ...a.allowReply === true ? { allowReply: true } : {},
+    fromHost: api.actor,
+    fromSessionId: api.sessionId,
+    message,
+    title: ticketId + " \xB7 " + m.deliveryVersion + " \u72EC\u7ACB\u9A8C\u6536",
+    idempotencyKey: "review-" + fingerprint([api.ws, api.actor, api.sessionId, a.requestId])
+  }, link);
+  check(out.ok && out.targetSessionId === a.targetSessionId, out.error || "\u6295\u9012\u72B6\u6001\u672A\u786E\u8BA4\uFF0C\u8BF7\u5148\u7528\u539F\u5DE5\u5355\u53F7\u56DE\u8BFB");
+  const saved = api.letters().find((d) => d.deliveryId === out.deliveryId && d.ticketId === ticketId && d.deliveryVersion === m.deliveryVersion && d.deliverySha256 === t.sha256);
+  check(saved, "\u672A\u786E\u8BA4\u9080\u8BF7\u7ED1\u5B9A\uFF0C\u5148\u56DE\u8BFB\u5DE5\u5355\uFF0C\u52FF\u91CD\u590D\u53D1\u9001");
+  return { ...saved, targetSessionId: a.targetSessionId, wake: out.wake, replay: !!out.idempotent };
+}
+function receiptForReview(api, t, deliveryId) {
+  const m = t.meta;
+  const linked = api.letters().filter((d) => d.ticketId === t.ticketId && d.ticketCreatedAt === m.createdAt && d.deliveryVersion === m.deliveryVersion);
+  if (!linked.length && deliveryId === void 0) return;
+  const id2 = deliveryId === void 0 ? void 0 : text3(deliveryId, "deliveryId", 100);
+  const mine = linked.findLast((d) => d.readConfirmed && d.targetHostId === api.actor && (!id2 || d.deliveryId === id2) && api.sessionId && api.relay.projectInbox({
+    workspaceDir: api.ws,
+    actor: api.actor,
+    sessionId: api.sessionId,
+    deliveryId: d.deliveryId
+  }).some((x) => x.ticketId === t.ticketId && x.deliveryVersion === m.deliveryVersion && x.targetSessionId === api.sessionId && x.ackedAt));
+  check(mine, "\u8BF7\u5728\u672C\u5DE5\u5355\u539F\u6536\u4EF6\u4F1A\u8BDD\u5148\u6838\u5BF9\u539F\u6587\u5E76\u7B7E\u6536\u672C\u7248\u9080\u8BF7\u3002\u6362\u4EBA\u65F6\u8BF7\u4EA4\u4ED8\u7AEF\u53E6\u884C\u9080\u8BF7\u65B0\u7684\u6536\u4EF6\u4F1A\u8BDD\u3002");
+  return mine.deliveryId;
+}
+async function finding(api, s, input) {
+  only(input, [
+    "ticketId",
+    "ticketRef",
+    "requestId",
+    "testedVersion",
+    "stage",
+    "summary",
+    "deliveryId",
+    "evidenceVersionId",
+    "resolves"
+  ]);
+  const { requestId, stage, evidenceVersionId, resolves } = input;
+  request(requestId);
+  check(["started", "observed", "blocked", "resolved"].includes(stage), "stage \u5E94\u4E3A started\u3001observed\u3001blocked \u6216 resolved");
+  const fp = fingerprint(input);
+  const existing = api.timeline.readAll().find((e2) => e2.data?.protocol === findingType && sameCaller(api, e2, requestId));
+  if (existing) {
+    check(existing.data.fingerprint === fp, "\u540C\u4E00 finding \u8BF7\u6C42\u53F7\u7684\u5185\u5BB9\u5DF2\u6539\u53D8");
+    return { ...existing.data.finding, id: existing.id, actor: existing.actor, replay: true };
+  }
+  const t = await readTicket(api, s, text3(input.ticketId, "ticketId", 120));
+  const m = t.meta;
+  check(
+    t.column === "in-review" && t.ticketRef === input.ticketRef && m.executionMode === "participants" && m.deliveryState === "delivered" && input.testedVersion && m.deliveryVersion === input.testedVersion,
+    "\u9700\u5F53\u524D\u53C2\u4E0E\u8005\u5DE5\u5355\u7684\u5F85\u9A8C\u7248\u672C\u548C\u6700\u65B0 ticketRef"
+  );
+  check(m.deliveredBy && m.deliveredBy !== api.actor, "\u5F00\u53D1\u7AEF\u53EA\u80FD\u5199\u81EA\u6D4B\u8BA8\u8BBA\uFF0C\u521D\u6B65\u590D\u9A8C\u7531\u53E6\u4E00\u7AEF\u8BB0\u5F55");
+  const deliveryId = receiptForReview(api, t, input.deliveryId);
+  let evidence;
+  if (evidenceVersionId !== void 0) {
+    const file = await preview(api, s, text3(evidenceVersionId, "evidenceVersionId", 100));
+    check(file.integrity === "matched", "\u8BC1\u636E\u5FC5\u987B\u662F\u672C\u9879\u76EE\u51BB\u7ED3\u7684\u53EF\u8BFB\u7248\u672C");
+    evidence = { versionId: file.versionId, sha256: file.sha256 };
+  }
+  if (stage === "resolved") {
+    const open3 = blocking(reports(api, t.ticketId), m);
+    check(open3.some((f) => f.id === resolves && f.actor === api.actor), "\u53EA\u80FD\u89E3\u9664\u672C\u7AEF\u62A5\u544A\u7684\u540C\u7248\u963B\u585E");
+    const original = api.timeline.readAll().find((e2) => e2.id === resolves);
+    check(!original?.data?.participantSessionId || original.data.participantSessionId === api.sessionId, "\u8BF7\u539F\u62A5\u544A\u4F1A\u8BDD\u89E3\u9664\u963B\u585E");
+  } else check(resolves === void 0, "\u53EA\u6709 resolved \u53EF\u6307\u5B9A resolves");
+  const record = {
+    ticketId: t.ticketId,
+    createdAt: m.createdAt,
+    testedVersion: m.deliveryVersion,
+    stage,
+    summary: text3(input.summary, "summary", 1600),
+    deliveryId,
+    evidence,
+    resolves,
+    integrity: t.integrity,
+    directionCurrent: t.directionCurrent
+  };
+  api.assertCurrent();
+  const e = api.timeline.append({
+    actor: api.actor,
+    kind: "ticket",
+    topic: t.ticketId,
+    summary: "\u521D\u6B65\u8BB0\u5F55 \xB7 " + stage + " \xB7 " + record.summary.slice(0, 200),
+    data: { protocol: findingType, requestId, fingerprint: fp, finding: record, participantSessionId: api.sessionId }
+  });
+  check(reports(api, t.ticketId).some((x) => x.id === e.id), "\u8BB0\u5F55\u672A\u786E\u8BA4\uFF0C\u5148\u56DE\u8BFB");
+  api.emit?.("project-team.updated", { workspaceDir: api.ws, action: "finding", id: e.id, actor: api.actor });
+  return { ...record, id: e.id, actor: api.actor };
+}
+async function applyPlan(api, action, params, execute, work = false) {
+  const { requestId, ...args } = params;
+  if (requestId === void 0) {
+    const result2 = await execute(args);
+    if (work && api.sessionId && ["submit", "review"].includes(action) && result2?.ticketId && result2?.deliveryVersion) {
+      const projection = { ticketId: result2.ticketId, deliveryVersion: result2.deliveryVersion };
+      if (action === "review" && result2.lastVerification) {
+        const { id: id2, verdict, testedVersion, actor } = result2.lastVerification;
+        projection.lastVerification = { id: id2, verdict, testedVersion, actor };
+      }
+      try {
+        api.timeline.append({
+          actor: api.actor,
+          kind: "sync",
+          topic: projection.ticketId,
+          summary: action === "submit" ? "\u539F\u4F1A\u8BDD\u63D0\u4EA4\u9A8C\u6536" : "\u539F\u4F1A\u8BDD\u767B\u8BB0\u72EC\u7ACB\u9A8C\u6536",
+          data: { protocol: "exo.work-activity.v1", operation: action, participantSessionId: api.sessionId, result: projection }
+        });
+      } catch {
+        return { ...result2, activityNotice: "\u5DE5\u5355\u64CD\u4F5C\u5DF2\u5B8C\u6210\uFF0C\u672A\u80FD\u9644\u52A0\u4F1A\u8BDD\u5DE5\u4F5C\u8BB0\u5F55\u3002\u8BF7\u6309\u539F\u4EF6\u6838\u5BF9\uFF0C\u52FF\u91CD\u590D\u63D0\u4EA4\u3002" };
+      }
+    }
+    return result2;
+  }
+  request(requestId);
+  const protocol2 = work ? "exo.ticket-receipt.v1" : "exo.plan-receipt.v1";
+  const fp = fingerprint({ action, args, directionRef: api.team.ref });
+  const old = api.timeline.readAll().find((e2) => e2.data?.protocol === protocol2 && sameCaller(api, e2, requestId));
+  if (old) {
+    check(old.data.fingerprint === fp, "\u8BF7\u6C42\u53F7\u5DF2\u5173\u8054\u4E0D\u540C\u5185\u5BB9\u6216\u65B9\u5411");
+    return { workspaceDir: api.ws, ...old.data.result, replay: true, receiptId: old.id, refreshRequired: true };
+  }
+  const result = await execute(args);
+  const receipt = {};
+  for (const field of [
+    "version",
+    "versionId",
+    "id",
+    "nodeRef",
+    "currentVersionId",
+    "previewUrl",
+    "ticketId",
+    "column",
+    "ticketRef",
+    "deliveryVersion",
+    "questionId",
+    "sha256",
+    "previewRef",
+    "invitation",
+    "requiredScope"
+  ])
+    if (result[field] !== void 0) receipt[field] = result[field];
+  if (result.lastVerification) {
+    const { id: id2, verdict, testedVersion, actor } = result.lastVerification;
+    receipt.lastVerification = { id: id2, verdict, testedVersion, actor };
+  }
+  if (result.node?.id) receipt.nodeId = result.node.id;
+  const event = {
+    actor: api.actor,
+    kind: "sync",
+    topic: receipt.ticketId || receipt.nodeId || "project-team",
+    summary: (work ? "\u5DE5\u5355" : "\u84DD\u56FE") + "\u5199\u5165\u56DE\u6267 \xB7 " + action,
+    data: {
+      protocol: protocol2,
+      operation: action,
+      requestId,
+      fingerprint: fp,
+      directionRef: api.team.ref,
+      participantSessionId: api.sessionId,
+      result: receipt
+    }
+  };
+  let e;
+  try {
+    e = api.timeline.append(event);
+  } catch (error) {
+    if (!work || !["submit", "review"].includes(action)) throw error;
+    try {
+      e = api.timeline.readAll().findLast((entry) => entry.data?.protocol === protocol2 && sameCaller(api, entry, requestId) && entry.data.fingerprint === fp);
+    } catch {
+    }
+    if (!e) return {
+      ...result,
+      requestId,
+      receiptState: "unknown",
+      refreshRequired: true,
+      activityNotice: "\u5DE5\u5355\u64CD\u4F5C\u5DF2\u5B8C\u6210\uFF0C\u672A\u6838\u5B9E\u8BF7\u6C42\u56DE\u6267\u3002\u8BF7\u7528\u539F\u8BF7\u6C42\u53F7\u67E5 request_status\uFF0C\u518D\u6309\u5DE5\u5355\u56DE\u8BFB\uFF0C\u52FF\u91CD\u590D\u63D0\u4EA4\u3002"
+    };
+  }
+  return { ...result, receiptId: e.id };
+}
+var request, normalize, fingerprint, sameCaller;
+var init_participation = __esm({
+  "organs/team/participation.mjs"() {
+    "use strict";
+    init_common();
+    init_coordination();
+    init_files();
+    init_handover();
+    init_project();
+    init_resume();
+    request = (v) => check(typeof v === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(v), "\u9700\u63D0\u4F9B\u7A33\u5B9A\u7684 requestId");
+    normalize = (x) => Array.isArray(x) ? x.map(normalize) : x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, normalize(x[k])])) : x;
+    fingerprint = (v) => digest(JSON.stringify(normalize(v)));
+    sameCaller = (api, e, key) => e.actor === api.actor && e.data?.requestId === key && (e.data.participantSessionId || "") === (api.sessionId || "");
+  }
+});
+
+// core/kernel.ts
+init_dsh_home();
+import { join as join2 } from "node:path";
 
 // core/timeline.ts
 import { appendFileSync, statSync, mkdirSync, readFileSync } from "node:fs";
@@ -39,11 +2118,11 @@ var EMPTY_VIEW = Object.freeze([]);
 function immutable(value) {
   const stack = [value];
   while (stack.length) {
-    const current = stack.pop();
-    for (const child of Object.values(current)) {
+    const current2 = stack.pop();
+    for (const child of Object.values(current2)) {
       if (child !== null && typeof child === "object") stack.push(child);
     }
-    Object.freeze(current);
+    Object.freeze(current2);
   }
   return value;
 }
@@ -81,10 +2160,10 @@ var TimelineStore = class {
       } catch {
       }
     }
-    const snapshot2 = { events: Object.freeze(events), needsBreak: !!raw2 && !raw2.endsWith("\n") };
+    const snapshot3 = { events: Object.freeze(events), needsBreak: !!raw2 && !raw2.endsWith("\n") };
     const after = this.stamp();
-    this.cached = before === after && Buffer.byteLength(raw2) <= MAX_CACHE_BYTES ? { stamp: before, ...snapshot2 } : void 0;
-    return snapshot2;
+    this.cached = before === after && Buffer.byteLength(raw2) <= MAX_CACHE_BYTES ? { stamp: before, ...snapshot3 } : void 0;
+    return snapshot3;
   }
   stamp() {
     const stat3 = statSync(this.filePath, { bigint: true, throwIfNoEntry: false });
@@ -297,8 +2376,8 @@ async function createKernel(opts) {
       const blocks = [];
       for (const provider of bootMemoryProviders) {
         try {
-          const text3 = (await provider()).trim();
-          if (text3) blocks.push(text3);
+          const text4 = (await provider()).trim();
+          if (text4) blocks.push(text4);
         } catch {
         }
       }
@@ -334,7 +2413,7 @@ async function createKernel(opts) {
     config: opts.config ?? {}
   };
   const disabled = new Set(opts.disabledParts ?? []);
-  const reports = [];
+  const reports2 = [];
   for (const part of opts.parts) {
     const meta = {
       id: part.id,
@@ -345,16 +2424,16 @@ async function createKernel(opts) {
       standalone: part.standalone
     };
     if (disabled.has(part.id)) {
-      reports.push({ ...meta, status: "disabled" });
+      reports2.push({ ...meta, status: "disabled" });
       continue;
     }
     const ready = part.isReady ? await part.isReady(env) : true;
     if (!ready) {
-      reports.push({ ...meta, status: "not-ready" });
+      reports2.push({ ...meta, status: "not-ready" });
       continue;
     }
     await part.mount(chassis, env);
-    reports.push({ ...meta, status: "active" });
+    reports2.push({ ...meta, status: "active" });
   }
   const inferActorCategory = (actor) => {
     const clean2 = typeof actor === "string" ? actor.trim().replace(/^@+/, "").toLowerCase() : "";
@@ -441,7 +2520,7 @@ async function createKernel(opts) {
         workspaceDir: opts.workspaceDir
       });
     },
-    listParts: () => reports.map((r) => ({ ...r })),
+    listParts: () => reports2.map((r) => ({ ...r })),
     getChassis: () => chassis,
     async dispose() {
       if (!opts.signal && !ownController.signal.aborted) ownController.abort();
@@ -461,6 +2540,7 @@ async function createKernel(opts) {
 }
 
 // parts/worktree-isolation/index.ts
+init_contracts();
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
 import { join as join5, resolve as resolve4 } from "node:path";
 
@@ -904,12 +2984,12 @@ function isProtectedWorkbenchPath(relPath) {
   const norm = relPath.replaceAll("\\", "/");
   return norm === "timeline.jsonl" || norm === "review.md" || norm.endsWith("/review.md") || norm === "tickets" || norm.startsWith("tickets/") || norm === ".workbench" || norm.startsWith(".workbench/");
 }
-async function collectFiles(root, rel = "", out = /* @__PURE__ */ new Map()) {
-  for (const entry of await readdir(join4(root, rel), { withFileTypes: true })) {
+async function collectFiles(root2, rel = "", out = /* @__PURE__ */ new Map()) {
+  for (const entry of await readdir(join4(root2, rel), { withFileTypes: true })) {
     if (shouldSkip(entry.name) || entry.isSymbolicLink()) continue;
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (isProtectedWorkbenchPath(relPath)) continue;
-    const full = join4(root, relPath);
+    const full = join4(root2, relPath);
     let st;
     try {
       st = lstatSync2(full);
@@ -917,7 +2997,7 @@ async function collectFiles(root, rel = "", out = /* @__PURE__ */ new Map()) {
       continue;
     }
     if (st.isSymbolicLink()) continue;
-    if (st.isDirectory()) await collectFiles(root, relPath, out);
+    if (st.isDirectory()) await collectFiles(root2, relPath, out);
     else if (st.isFile()) out.set(relPath, full);
   }
   return out;
@@ -949,30 +3029,30 @@ function readDiskBaseline(workspaceDir, workDir) {
     return void 0;
   }
 }
-async function matchesBaseline(relPath, filePath, state) {
-  const expected = state?.hashes.get(relPath);
+async function matchesBaseline(relPath, filePath, state2) {
+  const expected = state2?.hashes.get(relPath);
   if (!expected) return false;
   return await fileHash(filePath) === expected;
 }
-async function shadowChanges(workDir, workspaceDir, state) {
+async function shadowChanges(workDir, workspaceDir, state2) {
   const [shadow, workspace] = await Promise.all([collectFiles(workDir), collectFiles(workspaceDir)]);
   const changes = [];
   for (const [relPath, shadowPath] of shadow) {
     const workspacePath = workspace.get(relPath);
     if (!workspacePath) {
-      if (!state?.files.has(relPath) || !await matchesBaseline(relPath, shadowPath, state)) {
+      if (!state2?.files.has(relPath) || !await matchesBaseline(relPath, shadowPath, state2)) {
         changes.push({ kind: "A", path: relPath });
       }
     } else if (!await sameContent(workspacePath, shadowPath)) {
-      if (state?.hashes && await matchesBaseline(relPath, shadowPath, state)) {
+      if (state2?.hashes && await matchesBaseline(relPath, shadowPath, state2)) {
         continue;
       }
       changes.push({ kind: "M", path: relPath });
     }
   }
-  if (state) {
+  if (state2) {
     for (const relPath of workspace.keys()) {
-      if (!shadow.has(relPath) && state.files.has(relPath) && !isProtectedWorkbenchPath(relPath)) {
+      if (!shadow.has(relPath) && state2.files.has(relPath) && !isProtectedWorkbenchPath(relPath)) {
         changes.push({ kind: "D", path: relPath });
       }
     }
@@ -1064,15 +3144,15 @@ function createShadowDirDriver() {
       return { workDir, driverId: id2, meta: { workspaceDir, ticketId, baselineFiles } };
     },
     async diff(workDir) {
-      const state = baselines.get(normPathKey(workDir));
-      if (!state) throw new Error(`\u672A\u77E5\u7684 shadow-dir \u5DE5\u4F5C\u76EE\u5F55\uFF1A${workDir}`);
-      return (await shadowChanges(workDir, state.workspaceDir, state)).map((change) => `${change.kind} ${change.path}`).join("\n");
+      const state2 = baselines.get(normPathKey(workDir));
+      if (!state2) throw new Error(`\u672A\u77E5\u7684 shadow-dir \u5DE5\u4F5C\u76EE\u5F55\uFF1A${workDir}`);
+      return (await shadowChanges(workDir, state2.workspaceDir, state2)).map((change) => `${change.kind} ${change.path}`).join("\n");
     },
     async merge(workDir, workspaceDir) {
-      const state = loadState(workDir, workspaceDir);
+      const state2 = loadState(workDir, workspaceDir);
       const [shadow, workspace] = await Promise.all([collectFiles(workDir), collectFiles(workspaceDir)]);
-      const allPaths = /* @__PURE__ */ new Set([...state ? state.files : [], ...shadow.keys(), ...workspace.keys()]);
-      const hasFullBase = Boolean(state && (state.completeHashes || state.hashes.size > 0 || state.files.size === 0));
+      const allPaths = /* @__PURE__ */ new Set([...state2 ? state2.files : [], ...shadow.keys(), ...workspace.keys()]);
+      const hasFullBase = Boolean(state2 && (state2.completeHashes || state2.hashes.size > 0 || state2.files.size === 0));
       const conflicts = [];
       const toCopy = [];
       const toDelete = [];
@@ -1081,8 +3161,8 @@ function createShadowDirDriver() {
         const workerHash = shadow.has(relPath) ? await fileHash(shadow.get(relPath)) : void 0;
         const mainHash = workspace.has(relPath) ? await fileHash(workspace.get(relPath)) : void 0;
         if (workerHash === mainHash) continue;
-        if (hasFullBase && state) {
-          const baseHash = state.hashes.get(relPath);
+        if (hasFullBase && state2) {
+          const baseHash = state2.hashes.get(relPath);
           if (workerHash === baseHash) continue;
           if (mainHash !== baseHash) {
             conflicts.push(relPath);
@@ -1304,7 +3384,7 @@ function detectPythonExecutable() {
   return null;
 }
 function writeFrame(child, frame) {
-  return new Promise((resolve29, reject) => {
+  return new Promise((resolve31, reject) => {
     const onError = (error) => {
       child.stdin.off("error", onError);
       reject(error);
@@ -1313,7 +3393,7 @@ function writeFrame(child, frame) {
     child.stdin.write(frame, (error) => {
       child.stdin.off("error", onError);
       if (error) reject(error);
-      else resolve29();
+      else resolve31();
     });
   });
 }
@@ -1394,10 +3474,10 @@ var PersistentPythonSession = class {
     const force = setTimeout(() => killProcessTree(child, true), 1e3);
     force.unref();
     let hardStop;
-    const exited = new Promise((resolve29) => {
-      hardStop = setTimeout(resolve29, 4e3);
+    const exited = new Promise((resolve31) => {
+      hardStop = setTimeout(resolve31, 4e3);
       hardStop.unref();
-      child.once("exit", resolve29);
+      child.once("exit", resolve31);
     });
     try {
       child.stdin.end();
@@ -1533,8 +3613,8 @@ var PersistentPythonSession = class {
   readExact(size) {
     if (this.deadError) return Promise.reject(this.deadError);
     if (this.pending) return Promise.reject(new Error("\u4E0D\u5141\u8BB8\u5E76\u53D1\u8BFB\u53D6 Python \u534F\u8BAE\u5E27"));
-    return new Promise((resolve29, reject) => {
-      this.pending = { size, resolve: resolve29, reject };
+    return new Promise((resolve31, reject) => {
+      this.pending = { size, resolve: resolve31, reject };
       this.pumpRead();
     });
   }
@@ -1645,26 +3725,26 @@ import { DatabaseSync } from "node:sqlite";
 // parts/knowledge-vault/fts.ts
 import { existsSync as existsSync5, readdirSync as readdirSync3, statSync as statSync2 } from "node:fs";
 import { join as join7 } from "node:path";
-function clip(text3, max) {
+function clip(text4, max) {
   if (max <= 0) return "";
-  if (text3.length <= max) return text3;
-  return max === 1 ? "\u2026" : `${text3.slice(0, max - 1)}\u2026`;
+  if (text4.length <= max) return text4;
+  return max === 1 ? "\u2026" : `${text4.slice(0, max - 1)}\u2026`;
 }
 function escapeLike(term) {
   return term.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
-function splitTerms(query) {
-  const tokens = query.match(/[\p{L}\p{N}_-]+/gu) ?? [];
+function splitTerms(query2) {
+  const tokens = query2.match(/[\p{L}\p{N}_-]+/gu) ?? [];
   const clean2 = [...new Set(tokens.map((t) => t.trim()).filter(Boolean))];
-  return clean2.length > 0 ? clean2 : query.trim() ? [query.trim()] : [];
+  return clean2.length > 0 ? clean2 : query2.trim() ? [query2.trim()] : [];
 }
-function ftsMatchTrigram(query) {
-  const terms = splitTerms(query).filter((t) => t.length >= 3);
+function ftsMatchTrigram(query2) {
+  const terms = splitTerms(query2).filter((t) => t.length >= 3);
   if (terms.length === 0) return "";
   return terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(" AND ");
 }
-function makeSnippet(text3, term) {
-  const flat = text3.replace(/\s+/g, " ").trim();
+function makeSnippet(text4, term) {
+  const flat = text4.replace(/\s+/g, " ").trim();
   const terms = splitTerms(term);
   for (const t of [term.trim(), ...terms]) {
     if (!t) continue;
@@ -1755,8 +3835,8 @@ function computeCorpusStats(memoryDir, corpusDirs) {
   walkStat(join7(memoryDir, "wiki"), /\.md$/i, acc);
   walkStat(join7(memoryDir, "lessons"), /\.(md|txt|jsonl)$/i, acc);
   for (const c of corpusDirs) walkStat(c.dir, /\.(md|txt)$/i, acc);
-  const fingerprint = `${acc.count}:${Math.round(acc.maxMtime)}:${acc.totalBytes}`;
-  return { count: acc.count, maxMtimeMs: acc.maxMtime, totalBytes: acc.totalBytes, fingerprint };
+  const fingerprint2 = `${acc.count}:${Math.round(acc.maxMtime)}:${acc.totalBytes}`;
+  return { count: acc.count, maxMtimeMs: acc.maxMtime, totalBytes: acc.totalBytes, fingerprint: fingerprint2 };
 }
 
 // parts/knowledge-vault/journal.ts
@@ -1771,7 +3851,7 @@ var LIST_EXT_RE = /\.(md|txt|json|csv|png|jpe?g|webp)$/i;
 var BINARY_EXT_RE = /\.(png|jpe?g|webp)$/i;
 var SAVE_EXT_RE = /\.(md|txt)$/i;
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git"]);
-var clipText = (text3, max) => max <= 0 ? "" : text3.length <= max ? text3 : max === 1 ? "\u2026" : `${text3.slice(0, max - 1)}\u2026`;
+var clipText = (text4, max) => max <= 0 ? "" : text4.length <= max ? text4 : max === 1 ? "\u2026" : `${text4.slice(0, max - 1)}\u2026`;
 function readTextFile(path) {
   try {
     return readFileSync5(path, "utf8").replace(/^\uFEFF/, "");
@@ -1779,8 +3859,8 @@ function readTextFile(path) {
     return void 0;
   }
 }
-function extractDocTitle(text3, fallback) {
-  const first = text3.split(/\r?\n/, 1)[0]?.trim() ?? "";
+function extractDocTitle(text4, fallback) {
+  const first = text4.split(/\r?\n/, 1)[0]?.trim() ?? "";
   return first.startsWith("#") ? first.replace(/^#+\s*/, "").trim() || fallback : fallback;
 }
 function walkFiles(dir, visit, rel = "") {
@@ -2048,14 +4128,14 @@ function appendJsonlLines(file, records) {
 }
 function parseNotesFile(file) {
   if (!existsSync7(file)) return [];
-  let text3 = "";
+  let text4 = "";
   try {
-    text3 = readFileSync6(file, "utf8").replace(/^\uFEFF/, "");
+    text4 = readFileSync6(file, "utf8").replace(/^\uFEFF/, "");
   } catch {
     return [];
   }
   const out = [];
-  for (const line of text3.split(/\r?\n/)) {
+  for (const line of text4.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const rec = JSON.parse(line);
@@ -2113,8 +4193,8 @@ function readScratchNotes(scratchDir, opts = {}) {
   }
   return active;
 }
-function highlightSnippet(text3, terms) {
-  const flat = text3.replace(/\s+/g, " ").trim();
+function highlightSnippet(text4, terms) {
+  const flat = text4.replace(/\s+/g, " ").trim();
   for (const t of terms) {
     const idx = flat.toLowerCase().indexOf(t.toLowerCase());
     if (idx >= 0) {
@@ -2125,8 +4205,8 @@ function highlightSnippet(text3, terms) {
   }
   return flat.length <= 160 ? flat : `${flat.slice(0, 159)}\u2026`;
 }
-function searchScratchNotes(scratchDir, query, opts = {}) {
-  const term = (query ?? "").trim();
+function searchScratchNotes(scratchDir, query2, opts = {}) {
+  const term = (query2 ?? "").trim();
   if (!term) return [];
   const active = readScratchNotes(scratchDir, { now: opts.now });
   if (active.length === 0) return [];
@@ -2432,8 +4512,8 @@ function registerVaultTool(chassis, vault, opts = {}) {
         return { count: notes.length, notes };
       }
       if (action === "index") {
-        const [wikiIndex, snapshot2] = await Promise.all([vault.getWikiIndex(), vault.getBootSnapshot()]);
-        return { wikiIndex, snapshot: snapshot2, mounts: vault.listMounts() };
+        const [wikiIndex, snapshot3] = await Promise.all([vault.getWikiIndex(), vault.getBootSnapshot()]);
+        return { wikiIndex, snapshot: snapshot3, mounts: vault.listMounts() };
       }
       throw new Error(`\u672A\u77E5\u7684 wb_vault \u64CD\u4F5C\u7C7B\u578B\uFF1A${action}`);
     }
@@ -2620,8 +4700,8 @@ function createKnowledgeVault(opts) {
     }
   }
   function pushFile(out, full, group, locator) {
-    const text3 = readTextFile(full);
-    if (text3 !== void 0) out.push({ group, title: extractDocTitle(text3, basename3(full).replace(/\.[^.]+$/, "")), body: text3, locator });
+    const text4 = readTextFile(full);
+    if (text4 !== void 0) out.push({ group, title: extractDocTitle(text4, basename3(full).replace(/\.[^.]+$/, "")), body: text4, locator });
   }
   function collectDocs() {
     mkdirSync8(memoryDir, { recursive: true });
@@ -2716,7 +4796,7 @@ function createKnowledgeVault(opts) {
     }
   }
   const rebuildIndex = () => serialized(async () => rebuildIndexSync());
-  const query = (q, queryOpts = {}) => serialized(async () => {
+  const query2 = (q, queryOpts = {}) => serialized(async () => {
     const term = (q ?? "").trim();
     if (!term) return [];
     const topK = Math.min(50, Math.max(1, Math.floor(queryOpts.topK ?? DEFAULT_TOP_K) || DEFAULT_TOP_K));
@@ -2785,7 +4865,7 @@ function createKnowledgeVault(opts) {
     appendNote,
     readNotes,
     rebuildIndex,
-    query,
+    query: query2,
     getWikiIndex,
     listMounts,
     listMountFiles,
@@ -3091,14 +5171,14 @@ function matchRecipient(to, recipient) {
   return Boolean(actor && actor === token || roleId && roleId === token || role && role === token);
 }
 function wrapToolResultContexts(extras) {
-  const cleaned = (Array.isArray(extras) ? extras : []).filter((text3) => typeof text3 === "string" && text3.trim().length > 0).map((text3) => text3.trim());
+  const cleaned = (Array.isArray(extras) ? extras : []).filter((text4) => typeof text4 === "string" && text4.trim().length > 0).map((text4) => text4.trim());
   if (!cleaned.length) return { additionalContexts: [] };
   return {
-    additionalContexts: cleaned.map((text3) => ({
+    additionalContexts: cleaned.map((text4) => ({
       id: randomUUID2(),
       role: "user",
       source: { ...SYNC_PULSE_SOURCE },
-      content: [{ type: "text", text: text3 }]
+      content: [{ type: "text", text: text4 }]
     }))
   };
 }
@@ -3893,1084 +5973,11 @@ var roleConfinementPart = {
   }
 };
 
-// parts/blueprint-board/blueprint.ts
-import { existsSync as existsSync15 } from "node:fs";
-import { basename as basename6, dirname as dirname8, isAbsolute as isAbsolute5, resolve as resolve11 } from "node:path";
-
-// parts/blueprint-board/blueprint-drafts.ts
-import { createHash as createHash2 } from "node:crypto";
-function buildDraftNewNodeId(rawTarget, rawTitle, draftSummary) {
-  const seed = (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "") || rawTitle || draftSummary || `${Date.now()}`;
-  const hasNonAscii = /[^\x00-\x7f]/.test(seed);
-  const asciiSlug = seed.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  if (!hasNonAscii && asciiSlug.length >= 3) {
-    return asciiSlug.slice(0, 48).replace(/-+$/g, "") || `draft-${createHash2("sha256").update(seed).digest("hex").slice(0, 8)}`;
-  }
-  const hash8 = createHash2("sha256").update(seed).digest("hex").slice(0, 8);
-  const prefix = asciiSlug.slice(0, 20).replace(/-+$/g, "");
-  return prefix ? `draft-${prefix}-${hash8}` : `draft-${hash8}`;
-}
-function collectClosedDraftIds(events) {
-  const closed = /* @__PURE__ */ new Set();
-  for (const ev of events) {
-    if (ev.supersedes) closed.add(ev.supersedes);
-    const single = ev.data?.closedDraftId;
-    if (typeof single === "string" && single) closed.add(single);
-    const multi = ev.data?.closedDraftIds;
-    if (Array.isArray(multi)) {
-      for (const id2 of multi) if (typeof id2 === "string" && id2) closed.add(id2);
-    }
-    const reopenedSingle = ev.data?.reopenedDraftId;
-    if (typeof reopenedSingle === "string" && reopenedSingle) closed.delete(reopenedSingle);
-    const reopenedMulti = ev.data?.reopenedDraftIds;
-    if (Array.isArray(reopenedMulti)) {
-      for (const id2 of reopenedMulti) if (typeof id2 === "string" && id2) closed.delete(id2);
-    }
-  }
-  return closed;
-}
-function listOpenDraftsForTopic(events, topic) {
-  const key = topic.trim();
-  if (!key) return [];
-  const closed = collectClosedDraftIds(events);
-  return events.filter((ev) => ev.kind === "draft" && ev.topic === key && !closed.has(ev.id));
-}
-function findOpenDraft(events, draftId) {
-  const closed = collectClosedDraftIds(events);
-  const draft = events.find((ev) => ev.id === draftId && ev.kind === "draft");
-  if (!draft) throw new Error(`\u672A\u627E\u5230\u8349\u7A3F\uFF1A${draftId}`);
-  if (closed.has(draft.id)) throw new Error(`\u8349\u7A3F\u5DF2\u5173\u95ED\uFF1A${draftId}`);
-  return draft;
-}
-function adoptDraftIntoStore(store, timeline, input) {
-  const draftId = typeof input?.draftId === "string" ? input.draftId.trim() : "";
-  if (!draftId) throw new Error("adoptDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
-  const draft = findOpenDraft(timeline.readView?.() ?? timeline.readAll(), draftId);
-  const mode = input.mode ?? "merge";
-  const actor = input.actor?.trim() || "human";
-  const rawTarget = (input.nodeId?.trim() || draft.topic?.trim() || "").trim();
-  const cur = store.load();
-  let targetNode;
-  let previousSummary;
-  let adoptedSummary;
-  let adoptedTitle;
-  let addedLine;
-  let addedLines = [];
-  let actualChanged = true;
-  let noOpChange = false;
-  let initialNoteCount = 0;
-  let noteId;
-  let createdNewNode = false;
-  if (mode === "note") {
-    if (!rawTarget) throw new Error("\u7559\u4F5C\u6279\u6CE8\u9700\u8981\u6307\u5B9A\u76EE\u6807\u84DD\u56FE\u8282\u70B9 nodeId");
-    const annotated = store.annotateNode(rawTarget, draft.summary, actor);
-    targetNode = annotated.node;
-    noteId = annotated.note.id;
-    adoptedSummary = targetNode.summary ?? "";
-    adoptedTitle = targetNode.title;
-  } else if (mode === "new") {
-    const baseSlug = buildDraftNewNodeId(rawTarget, input.title?.trim() || "", draft.summary);
-    let newId = baseSlug;
-    let seq2 = 2;
-    while (cur.nodes.some((n) => n.id === newId)) {
-      newId = `${baseSlug}-${seq2}`;
-      seq2 += 1;
-    }
-    const title = input.title?.trim() || (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "\u65B0\u589E\u84DD\u56FE\u7AE0\u8282");
-    store.addNode({ id: newId, title, summary: draft.summary });
-    targetNode = store.getNode(newId);
-    createdNewNode = true;
-    adoptedSummary = targetNode.summary ?? "";
-    adoptedTitle = targetNode.title;
-    initialNoteCount = targetNode.notes?.length ?? 0;
-  } else {
-    const existing = rawTarget ? cur.nodes.find((n) => n.id === rawTarget) : void 0;
-    if (existing) {
-      previousSummary = existing.summary ?? "";
-      const candidateLine = previousSummary.trim() ? `- ${draft.summary}` : draft.summary;
-      const existingLines = previousSummary.trim() ? previousSummary.trim().split(/\r?\n/) : [];
-      const alreadyPresent = existingLines.some(
-        (line) => line.trim() === `- ${draft.summary}`.trim() || line.trim() === draft.summary.trim()
-      );
-      if (alreadyPresent) {
-        actualChanged = false;
-        noOpChange = true;
-        addedLines = [];
-        adoptedSummary = previousSummary;
-        targetNode = existing;
-      } else {
-        addedLine = candidateLine;
-        addedLines = [candidateLine];
-        const mergedSummary = previousSummary.trim() ? `${previousSummary.trim()}
-${candidateLine}` : draft.summary;
-        store.addNode({ ...existing, summary: mergedSummary });
-        targetNode = store.getNode(existing.id);
-        adoptedSummary = targetNode.summary ?? mergedSummary;
-      }
-      adoptedTitle = targetNode.title;
-    } else {
-      const newId = rawTarget && rawTarget !== "scratchpad" ? rawTarget : `sec-${Date.now().toString(36)}`;
-      const title = input.title?.trim() || (rawTarget && rawTarget !== "scratchpad" ? rawTarget : "\u65B0\u589E\u84DD\u56FE\u7AE0\u8282");
-      store.addNode({ id: newId, title, summary: draft.summary });
-      targetNode = store.getNode(newId);
-      createdNewNode = true;
-      adoptedSummary = targetNode.summary ?? "";
-      adoptedTitle = targetNode.title;
-      initialNoteCount = targetNode.notes?.length ?? 0;
-    }
-  }
-  const event = timeline.append({
-    kind: "decision",
-    topic: targetNode.id,
-    actor,
-    supersedes: draft.id,
-    summary: `${mode === "note" ? "\u8349\u7A3F\u8F6C\u4E3A\u6279\u6CE8" : mode === "new" ? "\u8349\u7A3F\u5EFA\u4E3A\u65B0\u7AE0\u8282" : "\u8349\u7A3F\u5E76\u5165\u84DD\u56FE"}\u300C${targetNode.title}\u300D`,
-    data: {
-      closedDraftId: draft.id,
-      adoptedMode: mode,
-      nodeId: targetNode.id,
-      actualChanged,
-      ...noOpChange ? { noOpChange: true } : {},
-      ...previousSummary !== void 0 ? { previousSummary } : {},
-      ...adoptedSummary !== void 0 ? { adoptedSummary } : {},
-      ...adoptedTitle !== void 0 ? { adoptedTitle } : {},
-      ...addedLine ? { addedLine } : {},
-      addedLines,
-      ...noteId ? { noteId } : {},
-      ...createdNewNode ? { createdNewNode: true, initialNoteCount } : {}
-    }
-  });
-  return { node: targetNode, draftId: draft.id, mode, event };
-}
-function countMatchingLines(summary, targetLine) {
-  const needle = targetLine.trim();
-  if (!needle) return 0;
-  return summary.split(/\r?\n/).filter((l) => l.trim() === needle).length;
-}
-function removeLastExactLine(summary, targetLine) {
-  const needle = targetLine.trim();
-  if (!needle) return { changed: false, summary };
-  const lines = summary.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (lines[i].trim() === needle) {
-      lines.splice(i, 1);
-      return { changed: true, summary: lines.join("\n").trim() };
-    }
-  }
-  return { changed: false, summary };
-}
-function unadoptDraftInStore(store, timeline, input) {
-  const draftId = typeof input?.draftId === "string" ? input.draftId.trim() : "";
-  if (!draftId) throw new Error("unadoptDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
-  const events = timeline.readView?.() ?? timeline.readAll();
-  const draft = events.find((ev) => ev.id === draftId && ev.kind === "draft");
-  if (!draft) throw new Error(`\u672A\u627E\u5230\u8349\u7A3F\uFF1A${draftId}`);
-  const closed = collectClosedDraftIds(events);
-  if (!closed.has(draft.id)) throw new Error(`\u8349\u7A3F\u5F53\u524D\u5904\u4E8E\u5F85\u8BA8\u8BBA\u72B6\u6001\uFF0C\u65E0\u9700\u64A4\u56DE\uFF1A${draftId}`);
-  let lastClose;
-  for (const ev of events) {
-    if (ev.kind !== "decision") continue;
-    const closedMulti = Array.isArray(ev.data?.closedDraftIds) ? ev.data.closedDraftIds : [];
-    if (ev.data?.closedDraftId === draft.id || ev.supersedes === draft.id || closedMulti.includes(draft.id)) {
-      lastClose = ev;
-    }
-  }
-  const actor = input.actor?.trim() || "human";
-  const mode = typeof lastClose?.data?.adoptedMode === "string" ? lastClose.data.adoptedMode : lastClose?.data?.discarded === true ? "discard" : "commit";
-  const nodeId = typeof lastClose?.data?.nodeId === "string" && lastClose.data.nodeId.trim() ? lastClose.data.nodeId.trim() : void 0;
-  let updatedNode;
-  let conflict = false;
-  let reopenOnly = input.reopenOnly === true;
-  let preservedCurrentText = false;
-  let preservedCurrentNode = false;
-  let reason;
-  let preview;
-  const noOpChange = lastClose?.data?.noOpChange === true || lastClose?.data?.actualChanged === false;
-  const prevSummary = typeof lastClose?.data?.previousSummary === "string" ? lastClose.data.previousSummary : void 0;
-  const adoptedSummary = typeof lastClose?.data?.adoptedSummary === "string" ? lastClose.data.adoptedSummary : void 0;
-  const adoptedTitle = typeof lastClose?.data?.adoptedTitle === "string" ? lastClose.data.adoptedTitle : void 0;
-  const initialNoteCount = typeof lastClose?.data?.initialNoteCount === "number" ? lastClose.data.initialNoteCount : 0;
-  if (nodeId && !reopenOnly && !noOpChange) {
-    if (lastClose?.data?.createdNewNode === true || mode === "new") {
-      const bp = store.load();
-      const existing = bp.nodes.find((n) => n.id === nodeId);
-      if (existing) {
-        const expectedSummary = adoptedSummary ?? draft.summary;
-        const summaryEdited = (existing.summary ?? "").trim() !== expectedSummary.trim();
-        const titleEdited = adoptedTitle !== void 0 && existing.title.trim() !== adoptedTitle.trim();
-        const hasNewNotes = (existing.notes?.length ?? 0) > initialNoteCount;
-        const hasChildren = bp.nodes.some((n) => n.parentId === nodeId);
-        if (summaryEdited || titleEdited || hasNewNotes || hasChildren) {
-          conflict = true;
-          reopenOnly = true;
-          preservedCurrentNode = true;
-          updatedNode = existing;
-          reason = hasChildren ? "node_has_children_after_adopt" : hasNewNotes ? "node_has_notes_after_adopt" : "node_modified_after_adopt";
-          preview = { adoptedSummary: expectedSummary, currentSummary: existing.summary ?? "" };
-        } else {
-          store.removeNode(nodeId);
-        }
-      }
-    } else if (mode === "note") {
-      const noteId = typeof lastClose?.data?.noteId === "string" ? lastClose.data.noteId : void 0;
-      updatedNode = store.removeNote(nodeId, noteId, draft.summary);
-    } else if (mode === "merge") {
-      const existing = store.getNode(nodeId);
-      if (existing) {
-        const curSummary = existing.summary ?? "";
-        const recordedLines = Array.isArray(lastClose?.data?.addedLines) ? lastClose.data.addedLines.filter((x) => typeof x === "string" && x.trim().length > 0) : typeof lastClose?.data?.addedLine === "string" && lastClose.data.addedLine.trim() ? [lastClose.data.addedLine] : [];
-        if (recordedLines.length === 0) {
-          updatedNode = existing;
-          preservedCurrentText = true;
-        } else if (adoptedSummary !== void 0 && curSummary.trim() === adoptedSummary.trim()) {
-          const nextSummary = prevSummary !== void 0 ? prevSummary : recordedLines.reduce((acc, line) => removeLastExactLine(acc, line).summary, curSummary);
-          store.addNode({ ...existing, summary: nextSummary });
-          updatedNode = store.getNode(nodeId);
-        } else {
-          const prevText = prevSummary ?? "";
-          const canSafelyStripAll = recordedLines.every((line) => countMatchingLines(curSummary, line) > countMatchingLines(prevText, line));
-          if (canSafelyStripAll) {
-            const nextSummary = recordedLines.reduce((acc, line) => removeLastExactLine(acc, line).summary, curSummary);
-            store.addNode({ ...existing, summary: nextSummary });
-            updatedNode = store.getNode(nodeId);
-          } else {
-            conflict = true;
-            reopenOnly = true;
-            preservedCurrentText = true;
-            updatedNode = existing;
-            reason = "summary_modified_after_adopt";
-            preview = {
-              ...prevSummary !== void 0 ? { previousSummary: prevSummary } : {},
-              ...adoptedSummary !== void 0 ? { adoptedSummary } : {},
-              currentSummary: curSummary
-            };
-          }
-        }
-      }
-    }
-  } else if (nodeId) {
-    updatedNode = store.getNode(nodeId);
-    if (noOpChange || reopenOnly) preservedCurrentText = true;
-  }
-  const event = timeline.append({
-    kind: "decision",
-    topic: nodeId || draft.topic,
-    actor,
-    summary: conflict ? `\u68C0\u6D4B\u5230\u540E\u7EED\u624B\u6539\uFF0C\u5DF2\u4FDD\u7559\u5F53\u524D\u84DD\u56FE\u6B63\u6587\u5E76\u91CD\u5F00\u8349\u7A3F\u300C${draft.summary.slice(0, 60)}\u300D\u5F85\u8BA8\u8BBA` : `\u64A4\u56DE\u8349\u7A3F\u5904\u7406\u300C${draft.summary.slice(0, 60)}\u300D\uFF0C\u6062\u590D\u4E3A\u5F85\u8BA8\u8BBA`,
-    data: {
-      reopenedDraftId: draft.id,
-      unadoptMode: mode,
-      ...reopenOnly ? { reopenOnly: true } : {},
-      ...conflict ? { conflict: true, reason } : {},
-      ...nodeId ? { nodeId } : {}
-    }
-  });
-  return {
-    reopened: true,
-    draftId: draft.id,
-    mode,
-    event,
-    ...nodeId ? { nodeId } : {},
-    ...updatedNode ? { node: updatedNode } : {},
-    ...conflict ? { conflict: true } : {},
-    ...reopenOnly ? { reopenOnly: true } : {},
-    ...preservedCurrentText ? { preservedCurrentText: true } : {},
-    ...preservedCurrentNode ? { preservedCurrentNode: true } : {},
-    ...reason ? { reason } : {},
-    ...preview ? { preview } : {}
-  };
-}
-function discardDraftInTimeline(timeline, draftId, actor = "human") {
-  const id2 = typeof draftId === "string" ? draftId.trim() : "";
-  if (!id2) throw new Error("discardDraft \u9700\u8981\u975E\u7A7A\u7684 draftId");
-  const draft = findOpenDraft(timeline.readView?.() ?? timeline.readAll(), id2);
-  const event = timeline.append({
-    kind: "decision",
-    topic: draft.topic,
-    actor: actor.trim() || "human",
-    supersedes: draft.id,
-    summary: `\u4E22\u5F03\u8349\u7A3F\uFF1A${draft.summary.slice(0, 60)}`,
-    data: { discarded: true, closedDraftId: draft.id }
-  });
-  return { discarded: true, draftId: draft.id, event };
-}
-
-// parts/blueprint-board/blueprint-helpers.ts
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync9, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "node:fs";
-import { dirname as dirname6 } from "node:path";
-var TEXT_OPT_FIELDS = ["parentId", "summary", "form", "scenario", "capability", "previewVersionId"];
-var DESC_FIELDS = ["summary", "form", "scenario", "capability"];
-function sanitizeNotes(rawNotes) {
-  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return void 0;
-  const out = [];
-  for (const item of rawNotes) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item;
-    const text3 = typeof rec.text === "string" ? rec.text.trim() : "";
-    if (!text3) continue;
-    const id2 = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `N-${out.length + 1}`;
-    const at = typeof rec.at === "string" && rec.at.trim() ? rec.at.trim() : (/* @__PURE__ */ new Date()).toISOString();
-    const author = typeof rec.author === "string" && rec.author.trim() ? rec.author.trim() : void 0;
-    out.push({ id: id2, text: text3, ...author ? { author } : {}, at });
-  }
-  return out.length > 0 ? out : void 0;
-}
-function sanitizeStringList(value) {
-  if (!Array.isArray(value)) return void 0;
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of value) {
-    const s = typeof item === "string" ? item.trim() : "";
-    if (s && !seen.has(s)) {
-      seen.add(s);
-      out.push(s);
-    }
-  }
-  return out.length > 0 ? out : void 0;
-}
-function validateNode(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("\u84DD\u56FE\u8282\u70B9\u5FC5\u987B\u662F JSON \u5BF9\u8C61");
-  }
-  const raw2 = value;
-  const id2 = typeof raw2.id === "string" ? raw2.id.trim() : "";
-  const title = typeof raw2.title === "string" ? raw2.title.trim() : "";
-  if (!id2) throw new Error('\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u975E\u7A7A\u5B57\u6BB5 "id"');
-  if (!title) throw new Error('\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u975E\u7A7A\u5B57\u6BB5 "title"');
-  const node = { id: id2, title };
-  for (const field of TEXT_OPT_FIELDS) {
-    const text3 = raw2[field];
-    if (typeof text3 === "string" && text3.trim().length > 0) {
-      node[field] = field === "parentId" || field === "previewVersionId" ? text3.trim() : text3;
-    }
-  }
-  if (!DESC_FIELDS.some((f) => typeof node[f] === "string" && node[f].trim().length > 0)) {
-    const displayId = JSON.stringify(id2.length > 80 ? id2.slice(0, 79) + "\u2026" : id2);
-    throw new Error("\u84DD\u56FE\u8282\u70B9\u7F3A\u5C11\u63CF\u8FF0\u5185\u5BB9\uFF08\u81F3\u5C11\u586B\u5199 summary \u6216 form/scenario/capability \u4E4B\u4E00\uFF09\u3002\u8BF7\u8865\u9F50\u8282\u70B9 " + displayId + " \u7684\u6B63\u6587\uFF0C\u4EC5\u6539\u6807\u9898\u65E0\u6548\u3002");
-  }
-  const deps = sanitizeStringList(raw2.dependsOn);
-  if (deps) node.dependsOn = deps.filter((d) => d !== id2);
-  if (node.dependsOn && node.dependsOn.length === 0) delete node.dependsOn;
-  const notes = sanitizeNotes(raw2.notes);
-  if (notes) node.notes = notes;
-  return node;
-}
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync9(path, "utf8").replace(/^\uFEFF/, ""));
-  } catch {
-    return void 0;
-  }
-}
-
-// parts/blueprint-board/blueprint-backup.ts
-import fs from "node:fs";
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { basename as basename4, dirname as dirname7, extname as extname2, join as join16, resolve as resolve9, sep } from "node:path";
-var DEFAULT_MAX_BACKUPS = 8;
-var DEFAULT_NODE_DROP_RATIO_THRESHOLD = 0.5;
-var BACKUP_SUBDIR_NAME = ".backup";
-var WORKBENCH_DIR_NAME2 = ".workbench";
-var BlueprintRegressionError = class extends Error {
-  code;
-  currentMeta;
-  incomingMeta;
-  constructor(code, message, currentMeta, incomingMeta) {
-    super(message);
-    this.name = "BlueprintRegressionError";
-    this.code = code;
-    this.currentMeta = currentMeta;
-    this.incomingMeta = incomingMeta;
-  }
-};
-function resolveBackupDir(filePath, explicitBackupDir) {
-  if (explicitBackupDir?.trim()) return resolve9(explicitBackupDir.trim());
-  const dir = dirname7(resolve9(filePath));
-  for (let next = dir; next !== dirname7(next); next = dirname7(next)) {
-    if (basename4(next).toLowerCase() === WORKBENCH_DIR_NAME2) return join16(next, BACKUP_SUBDIR_NAME);
-  }
-  return join16(dir, WORKBENCH_DIR_NAME2, BACKUP_SUBDIR_NAME);
-}
-function validateMeta(meta) {
-  for (const n of [meta.version, meta.nodeCount, meta.versionCount, meta.previewVersionCount]) {
-    if (n !== void 0 && (!Number.isSafeInteger(n) || n < 0)) throw Error("\u84DD\u56FE\u6216\u9884\u89C8\u6E05\u5355\u7684\u7248\u672C\u6216\u6570\u91CF\u65E0\u6548");
-  }
-}
-function inspect(raw2) {
-  if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) throw Error("\u5907\u4EFD\u5FC5\u987B\u662F\u6709\u6548\u7684 JSON \u5BF9\u8C61");
-  const rec = raw2;
-  const ids = /* @__PURE__ */ new Set();
-  if (Array.isArray(rec.nodes) && rec.versions === void 0) {
-    if (typeof rec.version !== "number") throw Error("\u7F3A\u5C11\u84DD\u56FE\u7248\u672C\u53F7");
-    const meta = { version: rec.version, nodeCount: rec.nodes.length };
-    validateMeta(meta);
-    for (const [index, entry] of rec.nodes.entries()) {
-      let id2;
-      try {
-        id2 = validateNode(entry).id;
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : "\u65E0\u6548\u84DD\u56FE\u8282\u70B9";
-        throw Error("\u7B2C " + (index + 1) + " \u4E2A\u8282\u70B9\u672A\u901A\u8FC7\u6821\u9A8C\u3002" + reason + "\u3002\u6700\u5C0F\u793A\u4F8B " + JSON.stringify({ id: "route", title: "\u8DEF\u7EBF", summary: "\u6BD4\u8F83\u4E24\u4E2A\u65B9\u6848" }));
-      }
-      if (ids.has(id2)) {
-        const displayId = JSON.stringify(id2.length > 80 ? id2.slice(0, 79) + "\u2026" : id2);
-        throw Error("\u84DD\u56FE\u542B\u91CD\u590D\u8282\u70B9\uFF0C\u7B2C " + (index + 1) + " \u4E2A\u8282\u70B9\u518D\u6B21\u4F7F\u7528\u4E86\u7F16\u53F7 " + displayId + "\u3002\u672C\u6B21\u672A\u5199\u5165\u3002\u8BF7\u5148\u6838\u5BF9\u4E24\u8282\uFF0C\u533A\u5206\u7F16\u53F7\u5E76\u786E\u8BA4\u5404\u5904\u5F15\u7528\u6307\u5411\u6B63\u786E\u7684\u7AE0\u8282\u3002\u4E0D\u4F1A\u81EA\u52A8\u91CD\u547D\u540D\u6216\u5220\u9664\u3002");
-      }
-      ids.add(id2);
-    }
-    return meta;
-  }
-  if (!Array.isArray(rec.versions) || rec.nodes !== void 0) throw Error("\u672A\u627E\u5230\u6709\u6548\u84DD\u56FE\u6216\u9884\u89C8\u6E05\u5355");
-  for (const v of rec.versions) {
-    if (typeof v?.versionId !== "string" || !v.versionId.trim() || ids.has(v.versionId.trim()) || typeof v.filePath !== "string" || !v.filePath.trim()) throw Error("\u9884\u89C8\u7248\u672C\u53F7\u3001\u8DEF\u5F84\u7F3A\u5931\u6216\u91CD\u590D");
-    ids.add(v.versionId.trim());
-  }
-  for (const value of [rec.currentVersionId, rec.approvedVersionId]) {
-    if (value != null && (typeof value !== "string" || !ids.has(value))) throw Error("\u9884\u89C8\u6307\u5411\u7684\u7248\u672C\u4E0D\u5B58\u5728");
-  }
-  return { previewVersionCount: rec.versions.length };
-}
-function parse(bytes, source) {
-  let doc;
-  try {
-    doc = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  } catch {
-    throw Error("\u5907\u4EFD\u6216\u539F\u6587\u4EF6\u7684 JSON \u5DF2\u635F\u574F\uFF0C\u672A\u5199\u5165");
-  }
-  if (source === "stored") {
-    if (Array.isArray(doc)) doc = { nodes: doc };
-    if (Array.isArray(doc?.nodes) && !Object.hasOwn(doc, "version")) doc.version = 1;
-  }
-  return inspect(doc);
-}
-function assertKind(path, meta) {
-  const name = basename4(path).toLowerCase();
-  if (name === "blueprint.json" && meta.nodeCount == null || name === "versions.json" && meta.previewVersionCount == null) throw Error("\u6587\u4EF6\u7C7B\u578B\u4E0E\u76EE\u6807\u4E0D\u5339\u914D");
-}
-function isolatedTarget(path) {
-  const target = resolve9(path);
-  let base = dirname7(target);
-  while (!fs.existsSync(base) && dirname7(base) !== base) base = dirname7(base);
-  const real = fs.realpathSync.native(base);
-  const internal = (part) => [WORKBENCH_DIR_NAME2, BACKUP_SUBDIR_NAME].includes(part.replace(/[. ]+$/, "").toLowerCase());
-  if ([...target.split(sep), ...real.split(sep)].some(internal) || fs.existsSync(target))
-    throw Error("\u8BF7\u6307\u5B9A\u5DE5\u4F5C\u53F0\u548C\u5907\u4EFD\u76EE\u5F55\u4EE5\u5916\u7684\u5168\u65B0\u9694\u79BB\u6587\u4EF6\uFF0C\u539F\u6587\u4EF6\u4E0D\u4F1A\u88AB\u8986\u76D6");
-  return target;
-}
-var bounded = (n, fallback, max) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max ? n : fallback;
-var ratio = (n, fallback) => n && n > 0 && n <= 1 ? n : fallback;
-var stampOf = (name) => name.match(/\.v\d+\.(\d{8}T\d{9}Z)\.(\d+)/);
-var seq = 0;
-function createRotatingBackupGuard(opts = {}) {
-  const maxBackups = bounded(opts.maxBackups, DEFAULT_MAX_BACKUPS, 1e4) || DEFAULT_MAX_BACKUPS;
-  const nodeDropRatioThreshold = ratio(opts.nodeDropRatioThreshold, DEFAULT_NODE_DROP_RATIO_THRESHOLD);
-  const previewLimit = ratio(opts.previewDropRatioThreshold, nodeDropRatioThreshold);
-  const retries = bounded(opts.retryAttempts, 5, 10), delay = bounded(opts.retryDelayMs, 10, 500);
-  const audit = (data) => {
-    const event = { ...data, at: (/* @__PURE__ */ new Date()).toISOString() };
-    if (opts.onAudit) opts.onAudit(event);
-    else console.warn("[blueprint-backup]", JSON.stringify(event));
-  };
-  function atomic(target, bytes, isolated = false) {
-    const dir = dirname7(target);
-    fs.mkdirSync(dir, { recursive: true });
-    const temp = join16(dir, "." + basename4(target) + "." + randomUUID3() + ".tmp");
-    const fd = fs.openSync(temp, "wx", 384);
-    try {
-      try {
-        fs.writeFileSync(fd, bytes);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      for (let attempt = 0; ; attempt++) {
-        try {
-          if (isolated) fs.linkSync(temp, isolatedTarget(target));
-          else fs.renameSync(temp, target);
-          return;
-        } catch (e) {
-          if (attempt >= retries || !["EPERM", "EBUSY", "EACCES"].includes(e.code || "")) throw e;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(delay * 2 ** attempt, 500));
-        }
-      }
-    } finally {
-      try {
-        fs.unlinkSync(temp);
-      } catch (err) {
-        if (err.code !== "ENOENT") audit({ kind: "prune_deferred", fileName: basename4(temp) });
-      }
-    }
-  }
-  function checkMonotonicRegression(currentMeta, incomingMeta) {
-    const a = currentMeta ?? {}, b = incomingMeta ?? {};
-    validateMeta(a);
-    validateMeta(b);
-    const drops = [];
-    const out = { ok: true };
-    if (a.version != null && b.version != null) {
-      out.versionDelta = b.version - a.version;
-      if (out.versionDelta < 0) drops.push("BLUEPRINT_VERSION_REGRESSION");
-    }
-    const before = a.previewVersionCount ?? a.versionCount, after = b.previewVersionCount ?? b.versionCount;
-    if (before != null && before > 0 && after != null) {
-      out.previewDropRatio = (before - after) / before;
-      if (out.previewDropRatio > previewLimit) drops.push("PREVIEW_VERSION_DROP_REGRESSION");
-    }
-    if (a.nodeCount && b.nodeCount != null) {
-      out.nodeDropRatio = (a.nodeCount - b.nodeCount) / a.nodeCount;
-      if (out.nodeDropRatio > nodeDropRatioThreshold) drops.push("BLUEPRINT_NODE_DROP_REGRESSION");
-    }
-    if (!drops.length) return out;
-    if (b.allowRegression === true) {
-      audit({ kind: "override", previous: a, incoming: b, codes: drops, reason: b.reason || "\u663E\u5F0F\u5141\u8BB8\u672C\u6B21\u56DE\u9000" });
-      return { ...out, bypassed: true, warning: b.reason || "\u5DF2\u660E\u786E\u5141\u8BB8\u672C\u6B21\u56DE\u9000" };
-    }
-    const why = drops[0] === "BLUEPRINT_VERSION_REGRESSION" ? "\u84DD\u56FE\u7248\u672C\u5012\u9000 v" + a.version + " \u2192 v" + b.version : drops[0] === "PREVIEW_VERSION_DROP_REGRESSION" ? "\u9884\u89C8\u6570\u91CF\u9AA4\u964D " + before + " \u2192 " + after : "\u84DD\u56FE\u8282\u70B9\u9AA4\u964D " + a.nodeCount + " \u2192 " + b.nodeCount;
-    throw new BlueprintRegressionError(drops[0], why + "\uFF0C\u5DF2\u963B\u6B62\u5199\u5165", a, b);
-  }
-  function listBackups(filePath) {
-    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u76EE\u6807\u6587\u4EF6\u8DEF\u5F84");
-    const dir = resolveBackupDir(filePath, opts.backupDir);
-    if (!fs.existsSync(dir)) return [];
-    const sourceFileName = basename4(filePath), ext = extname2(filePath), stem = basename4(filePath, ext);
-    const list2 = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fileName = entry.name, suffix = fileName.slice(stem.length);
-      if (!entry.isFile() || !fileName.startsWith(stem) || !suffix.endsWith(".bak" + (ext || ".json")) || !/^\.v\d+\.\d{8}T\d{9}Z\.\d+(?:\.[a-f0-9-]{36})?\.bak\.[^.]+$/.test(suffix)) continue;
-      const backupPath = join16(dir, fileName);
-      try {
-        const st = fs.statSync(backupPath);
-        list2.push({
-          backupPath,
-          fileName,
-          sourceFileName,
-          version: Number(suffix.split(".")[1].slice(1)),
-          createdAt: st.mtime.toISOString(),
-          sizeBytes: st.size
-        });
-      } catch (e) {
-        if (e.code !== "ENOENT") throw e;
-      }
-    }
-    return list2.sort((a, b) => {
-      const u = stampOf(a.fileName), v = stampOf(b.fileName);
-      return v[1].localeCompare(u[1]) || Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(v[2]) - Number(u[2]);
-    });
-  }
-  function backupBeforeWrite(filePath, incomingMeta) {
-    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u5907\u4EFD\u6E90\u6587\u4EF6\u8DEF\u5F84");
-    const target = resolve9(filePath);
-    if (!fs.existsSync(target)) return null;
-    if (!fs.lstatSync(target).isFile()) throw Error("\u5907\u4EFD\u53EA\u5141\u8BB8\u666E\u901A\u6587\u4EF6");
-    const bytes = fs.readFileSync(target), current = parse(bytes, "stored");
-    assertKind(target, current);
-    const next = current.previewVersionCount != null && incomingMeta?.nodeCount != null && incomingMeta.previewVersionCount == null && incomingMeta.versionCount == null ? { ...incomingMeta, previewVersionCount: incomingMeta.nodeCount } : incomingMeta;
-    if (next) checkMonotonicRegression(current, next);
-    const dir = resolveBackupDir(target, opts.backupDir);
-    const now = /* @__PURE__ */ new Date(), stamp = now.toISOString().replace(/[-:.]/g, "");
-    const ext = extname2(target), stem = basename4(target, ext);
-    const version = current.version ?? current.previewVersionCount ?? null;
-    const fileName = [stem, "v" + (version ?? 0), stamp, String(++seq).padStart(6, "0"), randomUUID3(), "bak"].join(".") + (ext || ".json");
-    const backupPath = join16(dir, fileName);
-    atomic(backupPath, bytes);
-    for (const old of listBackups(target).filter((x) => x.fileName !== fileName).slice(maxBackups - 1)) {
-      try {
-        fs.unlinkSync(old.backupPath);
-      } catch {
-        audit({ kind: "prune_deferred", fileName: old.fileName });
-      }
-    }
-    return { backupPath, fileName, sourceFileName: basename4(target), version, createdAt: now.toISOString(), sizeBytes: bytes.length };
-  }
-  function writeJsonGuarded(filePath, value, options = {}) {
-    if (!filePath?.trim()) throw Error("\u7F3A\u5C11\u5199\u5165\u8DEF\u5F84");
-    const target = resolve9(filePath), bytes = Buffer.from(JSON.stringify(value, null, 2) + "\n");
-    const incoming = parse(bytes, "incoming");
-    assertKind(target, incoming);
-    const prior = backupBeforeWrite(target, { ...incoming, allowRegression: options.allowRegression, reason: options.reason });
-    atomic(target, bytes);
-    return prior;
-  }
-  function restoreBackupToIsolated(backupFile, targetPath) {
-    if (!backupFile?.trim() || !targetPath?.trim()) throw Error("\u7F3A\u5C11\u5907\u4EFD\u6216\u9694\u79BB\u6587\u4EF6\u7684\u8DEF\u5F84");
-    const sourceBackup = resolve9(backupFile), restoredPath = isolatedTarget(targetPath);
-    if (!fs.lstatSync(sourceBackup).isFile()) throw Error("\u53EA\u80FD\u6062\u590D\u666E\u901A\u5907\u4EFD\u6587\u4EF6");
-    const bytes = fs.readFileSync(sourceBackup);
-    const meta = parse(bytes, "stored");
-    if (basename4(sourceBackup).startsWith("blueprint.v")) assertKind("blueprint.json", meta);
-    if (basename4(sourceBackup).startsWith("versions.v")) assertKind("versions.json", meta);
-    atomic(restoredPath, bytes, true);
-    return { restoredPath, sourceBackup, bytes: bytes.length };
-  }
-  return { maxBackups, nodeDropRatioThreshold, checkMonotonicRegression, backupBeforeWrite, listBackups, writeJsonGuarded, restoreBackupToIsolated };
-}
-
-// parts/blueprint-board/preview-gallery.ts
-import { createHash as createHash3 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync14, openSync as openSync3, readdirSync as readdirSync6, readSync as readSync3, realpathSync as realpathSync2, statSync as statSync10 } from "node:fs";
-import { open } from "node:fs/promises";
-import { basename as basename5, extname as extname3, isAbsolute as isAbsolute4, relative as relative3, resolve as resolve10, sep as sep2 } from "node:path";
-function buildDefaultPreviewVersionId(filePath) {
-  const clean2 = typeof filePath === "string" ? filePath.trim() : "";
-  const rawName = clean2 ? basename5(clean2.replace(/[\\/]+$/, "")) : "";
-  const ext = rawName ? extname3(rawName) : "";
-  const base = ext && rawName.length > ext.length ? rawName.slice(0, -ext.length) : rawName;
-  const stem = base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "preview";
-  const ts = Date.now().toString(36);
-  const hash = createHash3("sha1").update(`${clean2}|${Date.now()}|${Math.random()}`).digest("hex").slice(0, 6);
-  return `${stem}-${ts}-${hash}`;
-}
-var IMAGE_EXTS = /* @__PURE__ */ new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
-var MARKDOWN_EXTS = /* @__PURE__ */ new Set([".md", ".markdown", ".txt"]);
-var TABLE_EXTS = /* @__PURE__ */ new Set([".csv", ".tsv", ".json"]);
-var VALID_KINDS = /* @__PURE__ */ new Set(["web", "images", "markdown", "table"]);
-var MAX_GALLERY_ITEMS = 40;
-var MAX_TEXT_BYTES = 65536;
-var MAX_TABLE_ROWS = 200;
-var MAX_TABLE_COLS = 30;
-var naturalSort = (a, b) => a.localeCompare(b, void 0, { numeric: true, sensitivity: "base" });
-function isContained(rootDir, targetPath) {
-  const a = process.platform === "win32" ? resolve10(rootDir).toLowerCase() : resolve10(rootDir);
-  const b = process.platform === "win32" ? resolve10(targetPath).toLowerCase() : resolve10(targetPath);
-  return a === b || b.startsWith(a.endsWith(sep2) ? a : `${a}${sep2}`);
-}
-var ALLOWED_WORKBENCH_PREVIEW_PREFIXES = [
-  ".workbench/preview/",
-  ".workbench/previews/",
-  ".workbench/sandbox/"
-];
-function isSensitiveRel(relPosix) {
-  const low = relPosix.toLowerCase();
-  if (!low || low === ".." || low.startsWith("../")) return true;
-  if (low === ".git" || low.startsWith(".git/") || low === ".env" || /(^|\/)\.env($|\.)/.test(low)) return true;
-  return low === ".workbench" || low.startsWith(".workbench/") && !ALLOWED_WORKBENCH_PREVIEW_PREFIXES.some((prefix) => low.startsWith(prefix));
-}
-function safeWorkspaceFile(workspaceDir, rawPath) {
-  const clean2 = rawPath.trim();
-  const abs = isAbsolute4(clean2) ? resolve10(clean2) : resolve10(workspaceDir, clean2);
-  if (!isContained(workspaceDir, abs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u8DEF\u5F84\u8D8A\u51FA\u5DE5\u4F5C\u533A\u8FB9\u754C\uFF1A${rawPath}`);
-  if (!existsSync14(abs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u4E0D\u5B58\u5728\uFF1A${rawPath}`);
-  const realWs = realpathSync2(workspaceDir), realAbs = realpathSync2(abs);
-  if (!isContained(realWs, realAbs)) throw new Error(`\u9884\u89C8\u6587\u4EF6\u901A\u8FC7\u94FE\u63A5\u8D8A\u51FA\u5DE5\u4F5C\u533A\u8FB9\u754C\uFF1A${rawPath}`);
-  const rel = relative3(realWs, realAbs).replaceAll("\\", "/");
-  if (isSensitiveRel(rel)) throw new Error(`\u7981\u6B62\u9884\u89C8\u654F\u611F\u8DEF\u5F84\uFF1A${rawPath}`);
-  return { abs: realAbs, rel };
-}
-function inferPreviewKind(entry, items, workspaceDir) {
-  if (Array.isArray(items) && items.some((it) => IMAGE_EXTS.has(extname3(String(it?.path || "")).toLowerCase()))) return "images";
-  const clean2 = String(entry || "").trim();
-  if (!clean2 || /^https?:\/\//i.test(clean2)) return "web";
-  const ext = extname3(clean2).toLowerCase();
-  if (IMAGE_EXTS.has(ext)) return "images";
-  if (MARKDOWN_EXTS.has(ext)) return "markdown";
-  if (TABLE_EXTS.has(ext)) return "table";
-  if (workspaceDir) {
-    const abs = isAbsolute4(clean2) ? resolve10(clean2) : resolve10(workspaceDir, clean2);
-    if (isContained(workspaceDir, abs) && existsSync14(abs) && statSync10(abs).isDirectory()) {
-      if (readdirSync6(abs).some((f) => IMAGE_EXTS.has(extname3(f).toLowerCase()))) return "images";
-    }
-  }
-  return "web";
-}
-function collectPreviewItems(workspaceDir, entry, explicitItems) {
-  if (Array.isArray(explicitItems) && explicitItems.length > 0) {
-    const out = [];
-    for (const raw2 of explicitItems) {
-      if (out.length >= MAX_GALLERY_ITEMS) break;
-      const rawPath = typeof raw2 === "string" ? raw2 : raw2 && typeof raw2.path === "string" ? raw2.path : "";
-      if (!rawPath.trim()) continue;
-      const checked2 = safeWorkspaceFile(workspaceDir, rawPath);
-      if (!statSync10(checked2.abs).isFile()) continue;
-      const label = typeof raw2 === "object" && typeof raw2?.label === "string" && raw2.label.trim() ? raw2.label.trim() : basename5(checked2.rel);
-      out.push({ path: checked2.rel, label });
-    }
-    return out.length > 0 ? out : void 0;
-  }
-  const clean2 = String(entry || "").trim();
-  if (!clean2 || /^https?:\/\//i.test(clean2)) return void 0;
-  const checked = safeWorkspaceFile(workspaceDir, clean2), st = statSync10(checked.abs);
-  if (st.isDirectory()) {
-    const out = [];
-    for (const name of readdirSync6(checked.abs).filter((n) => IMAGE_EXTS.has(extname3(n).toLowerCase())).sort(naturalSort).slice(0, MAX_GALLERY_ITEMS)) {
-      const childAbs = resolve10(checked.abs, name);
-      if (!statSync10(childAbs).isFile()) continue;
-      out.push({ path: safeWorkspaceFile(workspaceDir, childAbs).rel, label: name });
-    }
-    return out.length > 0 ? out : void 0;
-  }
-  return st.isFile() && IMAGE_EXTS.has(extname3(checked.abs).toLowerCase()) ? [{ path: checked.rel, label: basename5(checked.rel) }] : void 0;
-}
-function preparePreviewRegistration(workspaceDir, rawFile, rawKind, explicitItems) {
-  const cleanFile = rawFile.trim();
-  if (!cleanFile) throw new Error("\u6CE8\u518C\u9884\u89C8\u5FC5\u987B\u63D0\u4F9B\u6709\u6548\u7684 filePath");
-  if (!/^https?:\/\//i.test(cleanFile)) safeWorkspaceFile(workspaceDir, cleanFile);
-  const items = collectPreviewItems(workspaceDir, cleanFile, explicitItems);
-  const cleanKind = typeof rawKind === "string" ? rawKind.trim() : "";
-  const kind = VALID_KINDS.has(cleanKind) ? cleanKind : inferPreviewKind(cleanFile, items, workspaceDir);
-  return { filePath: cleanFile, kind, ...items ? { items } : {} };
-}
-function parseDelimited(text3, sepChar) {
-  const allRows = [];
-  let row = [], cell = "", inQuote = false;
-  for (let i = 0; i < text3.length; i += 1) {
-    const ch = text3[i];
-    if (inQuote) {
-      if (ch === '"' && text3[i + 1] === '"') {
-        cell += '"';
-        i += 1;
-      } else if (ch === '"') inQuote = false;
-      else cell += ch;
-    } else if (ch === '"') inQuote = true;
-    else if (ch === sepChar) {
-      row.push(cell.trim());
-      cell = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text3[i + 1] === "\n") i += 1;
-      row.push(cell.trim());
-      cell = "";
-      if (row.some((c) => c.length > 0)) allRows.push(row);
-      row = [];
-    } else cell += ch;
-  }
-  if (inQuote) throw new Error("\u672A\u95ED\u5408\u7684\u8868\u683C\u5F15\u53F7");
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell.trim());
-    if (row.some((c) => c.length > 0)) allRows.push(row);
-  }
-  const header = (allRows[0] ?? []).slice(0, MAX_TABLE_COLS), body = allRows.slice(1);
-  return {
-    columns: header,
-    rows: body.slice(0, MAX_TABLE_ROWS).map((r) => header.map((_, idx) => r[idx] ?? "")),
-    totalRows: body.length,
-    truncated: body.length > MAX_TABLE_ROWS || allRows.some((r) => r.length > header.length)
-  };
-}
-function parseJsonTable(text3) {
-  const parsed = JSON.parse(text3);
-  const fmt = (v) => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-  if (Array.isArray(parsed)) {
-    const slice = parsed.slice(0, MAX_TABLE_ROWS);
-    const colSet = /* @__PURE__ */ new Set();
-    if (slice.some((r) => r && typeof r === "object" && !Array.isArray(r))) {
-      for (const r of slice) if (r && typeof r === "object" && !Array.isArray(r)) for (const k of Object.keys(r)) colSet.add(k);
-      const columns = [...colSet].slice(0, MAX_TABLE_COLS);
-      return {
-        columns,
-        rows: slice.map((r) => columns.map((c) => r && typeof r === "object" ? fmt(r[c]) : fmt(r))),
-        totalRows: parsed.length,
-        truncated: parsed.length > MAX_TABLE_ROWS || colSet.size > MAX_TABLE_COLS
-      };
-    }
-    return { columns: ["\u5E8F\u53F7", "\u5185\u5BB9"], rows: slice.map((v, i) => [String(i + 1), fmt(v)]), totalRows: parsed.length, truncated: parsed.length > MAX_TABLE_ROWS };
-  }
-  if (parsed && typeof parsed === "object") {
-    const entries = Object.entries(parsed);
-    return { columns: ["\u9879\u76EE", "\u5185\u5BB9"], rows: entries.slice(0, MAX_TABLE_ROWS).map(([k, v]) => [k, fmt(v)]), totalRows: entries.length, truncated: entries.length > MAX_TABLE_ROWS };
-  }
-  return { columns: ["\u503C"], rows: [[fmt(parsed)]], totalRows: 1, truncated: false };
-}
-function describePreview(workspaceDir, version) {
-  const kind = version.kind ?? inferPreviewKind(version.filePath, version.items, workspaceDir);
-  const base = { ok: true, versionId: version.versionId, label: version.label, kind, filePath: version.filePath };
-  if (kind === "images") {
-    const items = (version.items?.length ? version.items : collectPreviewItems(workspaceDir, version.filePath)) ?? [];
-    return { base: { ...base, items: items.map((it, index) => ({ index, path: it.path, label: it.label || basename5(it.path) })) } };
-  }
-  const path = kind === "markdown" || kind === "table" ? safeWorkspaceFile(workspaceDir, version.filePath).abs : void 0;
-  return { base, path };
-}
-function textMetadata(base, path, buf) {
-  const truncated = buf.length > MAX_TEXT_BYTES;
-  const text3 = new TextDecoder().decode(buf.subarray(0, MAX_TEXT_BYTES), { stream: truncated });
-  const prefix = { ...base, kind: "markdown", text: text3, truncated: true, reason: "byte_limit", notice: "\u4EC5\u5C55\u793A\u6587\u4EF6\u5F00\u5934\uFF0C\u5B8C\u6574\u5185\u5BB9\u8BF7\u67E5\u539F\u4EF6\u3002" };
-  if (base.kind === "markdown") return truncated ? prefix : { ...base, text: text3, truncated };
-  const ext = extname3(path).toLowerCase();
-  if (truncated && ext === ".json") return prefix;
-  try {
-    const table = ext === ".json" ? parseJsonTable(text3) : parseDelimited(text3, ext === ".tsv" ? "	" : ",");
-    return { ...base, ...table, ...truncated ? { truncated: true, reason: "byte_limit", notice: "\u884C\u6570\u53EA\u7EDF\u8BA1\u5DF2\u8BFB\u53D6\u7684\u90E8\u5206\u3002" } : {} };
-  } catch {
-    return truncated ? prefix : { ...prefix, reason: "invalid_format", notice: "\u8868\u683C\u683C\u5F0F\u5F02\u5E38\uFF0C\u4EC5\u5C55\u793A\u539F\u6587\uFF0C\u65E0\u6CD5\u786E\u8BA4\u5B8C\u6574\u8868\u683C\u3002" };
-  }
-}
-async function buildHttpPreviewMeta(workspaceDir, version, head2) {
-  const { base, path } = describePreview(workspaceDir, version);
-  if (!path || head2) return base;
-  const file = await open(path, "r");
-  try {
-    const buf = Buffer.allocUnsafe(MAX_TEXT_BYTES + 1);
-    let used = 0;
-    while (used < buf.length) {
-      const { bytesRead } = await file.read(buf, used, buf.length - used, used);
-      if (!bytesRead) break;
-      used += bytesRead;
-    }
-    return textMetadata(base, path, buf.subarray(0, used));
-  } finally {
-    await file.close();
-  }
-}
-
-// parts/blueprint-board/blueprint.ts
-var BlueprintStore = class {
-  workspaceDir;
-  blueprintPath;
-  previewPath;
-  backupGuard;
-  constructor(source = process.cwd()) {
-    const opts = typeof source === "string" ? source.endsWith(".json") ? { blueprintPath: source } : { workspaceDir: source } : source;
-    const explicit = opts.blueprintPath ?? opts.filePath;
-    const workspace = opts.workspaceDir ?? opts.root;
-    const resolvedExplicit = explicit ? resolve11(explicit) : void 0;
-    const inferredWorkspace = resolvedExplicit ? basename6(dirname8(resolvedExplicit)) === WORKBENCH_DIR_NAME ? dirname8(dirname8(resolvedExplicit)) : dirname8(resolvedExplicit) : process.cwd();
-    this.workspaceDir = resolve11(workspace ?? inferredWorkspace);
-    this.blueprintPath = resolvedExplicit ?? resolveBlueprintPath(this.workspaceDir);
-    this.previewPath = resolvePreviewIndexPath(this.workspaceDir);
-    this.backupGuard = createRotatingBackupGuard({ maxBackups: 8 });
-  }
-  /** Read living blueprint truth. A missing file is a valid empty blueprint. */
-  load() {
-    if (!existsSync15(this.blueprintPath)) return { version: 1, updatedAt: "", nodes: [] };
-    const raw2 = readJson(this.blueprintPath);
-    const obj = raw2 && !Array.isArray(raw2) ? raw2 : {};
-    const nodes = Array.isArray(raw2) ? raw2 : obj.nodes;
-    const bp = {
-      version: typeof obj.version === "number" ? obj.version : 1,
-      updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
-      nodes: Array.isArray(nodes) ? nodes.map(validateNode) : []
-    };
-    if (typeof obj.title === "string" && obj.title.trim()) bp.title = obj.title.trim();
-    if (typeof obj.overview === "string" && obj.overview.trim()) bp.overview = obj.overview.trim();
-    const principles = sanitizeStringList(obj.principles);
-    if (principles) bp.principles = principles;
-    if (typeof obj.previewVersionId === "string" && obj.previewVersionId.trim()) bp.previewVersionId = obj.previewVersionId.trim();
-    return bp;
-  }
-  save(next, options) {
-    this.backupGuard.writeJsonGuarded(this.blueprintPath, next, options);
-    return next;
-  }
-  listBackups(target = "blueprint") {
-    return this.backupGuard.listBackups(target === "preview" ? this.previewPath : this.blueprintPath);
-  }
-  getNode(nodeId) {
-    return this.load().nodes.find((node) => node.id === nodeId);
-  }
-  setOverview(input) {
-    const cur = this.load();
-    const next = { ...cur, version: cur.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-    if (input.title !== void 0) {
-      const t = typeof input.title === "string" ? input.title.trim() : "";
-      if (t) next.title = t;
-      else delete next.title;
-    }
-    if (input.overview !== void 0) {
-      const o = typeof input.overview === "string" ? input.overview.trim() : "";
-      if (o) next.overview = o;
-      else delete next.overview;
-    }
-    if (input.principles !== void 0) {
-      const p = sanitizeStringList(input.principles);
-      if (p) next.principles = p;
-      else delete next.principles;
-    }
-    if (input.previewVersionId !== void 0) {
-      const pv = typeof input.previewVersionId === "string" ? input.previewVersionId.trim() : "";
-      if (pv) next.previewVersionId = pv;
-      else delete next.previewVersionId;
-    }
-    return this.save(next);
-  }
-  /** Upsert one section in-place, preserving existing inline notes if omitted. */
-  addNode(value) {
-    const rawHasNotes = Boolean(value && typeof value === "object" && "notes" in value && value.notes !== void 0);
-    const node = validateNode(value);
-    const current = this.load();
-    const idx = current.nodes.findIndex((existing2) => existing2.id === node.id);
-    const existing = idx >= 0 ? current.nodes[idx] : void 0;
-    if (!rawHasNotes && existing?.notes?.length) node.notes = existing.notes;
-    const nodes = [...current.nodes];
-    if (idx >= 0) nodes[idx] = node;
-    else nodes.push(node);
-    return this.save({ ...current, version: current.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
-  }
-  removeNode(nodeId) {
-    const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
-    if (!id2) throw new Error("removeNode \u9700\u8981\u975E\u7A7A\u7684 nodeId");
-    const current = this.load();
-    const filtered = current.nodes.filter((n) => n.id !== id2).map((n) => {
-      if (n.parentId !== id2) return n;
-      const copy = { ...n };
-      delete copy.parentId;
-      return copy;
-    });
-    if (filtered.length === current.nodes.length) return { removed: false, blueprint: current };
-    const next = this.save(
-      { ...current, version: current.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes: filtered },
-      { allowRegression: true, reason: `\u663E\u5F0F\u79FB\u9664\u5355\u4E2A\u84DD\u56FE\u8282\u70B9 ${id2}` }
-    );
-    return { removed: true, blueprint: next };
-  }
-  annotateNode(nodeId, text3, author = "human") {
-    const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
-    const clean2 = typeof text3 === "string" ? text3.trim() : "";
-    if (!id2) throw new Error("annotateNode \u9700\u8981\u975E\u7A7A\u7684 nodeId");
-    if (!clean2) throw new Error("\u6279\u6CE8\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\uFF0C\u8BF7\u4F20 text \u5B57\u6BB5");
-    const current = this.load();
-    const idx = current.nodes.findIndex((n) => n.id === id2);
-    if (idx < 0) throw new Error(`\u672A\u77E5\u7684\u84DD\u56FE\u8282\u70B9\uFF1A${id2}`);
-    const note = {
-      id: `N-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      text: clean2,
-      author: author.trim() || "human",
-      at: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    const prev = current.nodes[idx];
-    const updated = { ...prev, notes: [...prev.notes ?? [], note] };
-    const nodes = [...current.nodes];
-    nodes[idx] = updated;
-    this.save({ ...current, version: current.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
-    return { node: updated, note };
-  }
-  removeNote(nodeId, noteId, textFallback) {
-    const id2 = typeof nodeId === "string" ? nodeId.trim() : "";
-    if (!id2) return void 0;
-    const current = this.load();
-    const idx = current.nodes.findIndex((n) => n.id === id2);
-    if (idx < 0) return void 0;
-    const prev = current.nodes[idx];
-    const notes = prev.notes ?? [];
-    let removed = false;
-    const nextNotes = notes.filter((n) => {
-      if (!removed && noteId && n.id === noteId) {
-        removed = true;
-        return false;
-      }
-      if (!removed && !noteId && textFallback && n.text.trim() === textFallback.trim()) {
-        removed = true;
-        return false;
-      }
-      return true;
-    });
-    if (!removed) return prev;
-    const updated = { ...prev };
-    if (nextNotes.length > 0) updated.notes = nextNotes;
-    else delete updated.notes;
-    const nodes = [...current.nodes];
-    nodes[idx] = updated;
-    this.save({ ...current, version: current.version + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), nodes });
-    return updated;
-  }
-  /** Commit a blueprint section revision without closing unrelated open drafts sharing the same topic. */
-  commitDraft(timeline, input) {
-    const node = validateNode(input.node);
-    this.addNode(node);
-    const whyChanged = typeof input.whyChanged === "string" ? input.whyChanged.trim() : "";
-    const explicitDraftId = typeof input.draftId === "string" && input.draftId.trim() ? input.draftId.trim() : void 0;
-    const explicitCloseIds = Array.isArray(input.closeDraftIds) ? input.closeDraftIds.filter((id2) => typeof id2 === "string" && id2.trim().length > 0).map((id2) => id2.trim()) : [];
-    const requestedCloseSet = /* @__PURE__ */ new Set([...explicitDraftId ? [explicitDraftId] : [], ...explicitCloseIds]);
-    const events = timeline.readView?.() ?? timeline.readAll();
-    const closed = collectClosedDraftIds(events);
-    const closingIds = requestedCloseSet.size > 0 ? events.filter((ev) => ev.kind === "draft" && !closed.has(ev.id) && requestedCloseSet.has(ev.id)).map((ev) => ev.id) : [];
-    const draftId = explicitDraftId ?? (closingIds.length === 1 ? closingIds[0] : void 0);
-    return timeline.append({
-      kind: "decision",
-      topic: node.id,
-      actor: input.actor?.trim() || "coordinator",
-      summary: whyChanged ? `\u66F4\u65B0\u84DD\u56FE\u300C${node.title}\u300D\uFF1A${whyChanged}` : `\u66F4\u65B0\u84DD\u56FE\u300C${node.title}\u300D`,
-      ...draftId ? { supersedes: draftId } : {},
-      ...whyChanged ? { whyChanged } : {},
-      data: {
-        nodeId: node.id,
-        title: node.title,
-        ...node.summary ? { summary: node.summary } : {},
-        ...node.previewVersionId ? { previewVersionId: node.previewVersionId } : {},
-        ...closingIds.length > 0 ? { closedDraftIds: closingIds } : {}
-      }
-    });
-  }
-  listOpenDraftsForNode(timeline, nodeId) {
-    const events = timeline.readView?.() ?? timeline.readAll();
-    const rows = listOpenDraftsForTopic(events, nodeId);
-    return Object.isFrozen(events) ? structuredClone(rows) : rows;
-  }
-  adoptDraft(timeline, input) {
-    return adoptDraftIntoStore(this, timeline, input);
-  }
-  unadoptDraft(timeline, input) {
-    return unadoptDraftInStore(this, timeline, input);
-  }
-  discardDraft(timeline, draftId, actor = "human") {
-    return discardDraftInTimeline(timeline, draftId, actor);
-  }
-  loadPreview() {
-    if (!existsSync15(this.previewPath)) return { currentVersionId: null, approvedVersionId: null, versions: [] };
-    const raw2 = readJson(this.previewPath) ?? {};
-    return {
-      currentVersionId: typeof raw2.currentVersionId === "string" ? raw2.currentVersionId : null,
-      approvedVersionId: typeof raw2.approvedVersionId === "string" ? raw2.approvedVersionId : null,
-      versions: Array.isArray(raw2.versions) ? raw2.versions : []
-    };
-  }
-  /** Read preview state filtered to entries whose local target file/dir exists on disk. */
-  loadLivePreview() {
-    const raw2 = this.loadPreview();
-    const liveVersions = raw2.versions.filter((v) => {
-      const rawPath = typeof v?.filePath === "string" ? v.filePath.trim() : "";
-      if (!rawPath) return false;
-      if (/^https?:\/\//i.test(rawPath)) return true;
-      const target = isAbsolute5(rawPath) ? resolve11(rawPath) : resolve11(this.workspaceDir, rawPath);
-      return existsSync15(target);
-    });
-    const liveIds = new Set(liveVersions.map((v) => v.versionId));
-    const currentVersionId = raw2.currentVersionId && liveIds.has(raw2.currentVersionId) ? raw2.currentVersionId : liveVersions.at(-1)?.versionId ?? null;
-    const approvedVersionId = raw2.approvedVersionId && liveIds.has(raw2.approvedVersionId) ? raw2.approvedVersionId : null;
-    return { currentVersionId, approvedVersionId, versions: liveVersions };
-  }
-  /** Register, switch, or approve a prototype preview version. */
-  managePreview(input) {
-    const rawVersionId = typeof input?.versionId === "string" ? input.versionId.trim() : "";
-    const versionId = rawVersionId || (input?.op === "register" ? buildDefaultPreviewVersionId(input.filePath) : "");
-    if (!versionId) throw new Error("managePreview \u9700\u8981\u975E\u7A7A\u7684 versionId");
-    const state = this.loadPreview();
-    const existing = state.versions.find((version) => version.versionId === versionId);
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    if (input.op === "register") {
-      const rawFile = (input.filePath?.trim() || existing?.filePath || "").trim();
-      const reg = preparePreviewRegistration(this.workspaceDir, rawFile, input.kind, input.items);
-      if (existing) {
-        existing.filePath = reg.filePath;
-        existing.kind = reg.kind;
-        if (reg.items) existing.items = reg.items;
-        else delete existing.items;
-        if (input.label?.trim()) existing.label = input.label.trim();
-      } else {
-        state.versions.push({
-          versionId,
-          filePath: reg.filePath,
-          label: input.label?.trim() || versionId,
-          registeredAt: now,
-          kind: reg.kind,
-          ...reg.items ? { items: reg.items } : {}
-        });
-      }
-    } else if (input.op === "switch") {
-      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
-      state.currentVersionId = versionId;
-    } else if (input.op === "approve") {
-      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
-      state.currentVersionId = versionId;
-      state.approvedVersionId = versionId;
-      existing.approvedAt = now;
-    } else {
-      throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u64CD\u4F5C\uFF1A${String(input.op)}`);
-    }
-    this.backupGuard.writeJsonGuarded(this.previewPath, state);
-    return state;
-  }
-};
+// parts/blueprint-board/index.ts
+init_blueprint();
 
 // parts/blueprint-board/plan-actions.ts
+init_preview_gallery();
 var VALID_PLAN_ACTIONS = [
   "overview",
   "draft",
@@ -5209,16 +6216,16 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
   if (action === "preview") {
     const rawOp = (text2(args, "op") || text2(args, "previewOp") || "register").toLowerCase();
     if (rawOp === "list") {
-      const state2 = blueprint.loadPreview();
-      const activeId = state2.currentVersionId || state2.approvedVersionId || state2.versions.at(-1)?.versionId;
-      return { ...state2, ...buildPlanDirectUrls(blueprint.workspaceDir, env, activeId) };
+      const state3 = blueprint.loadPreview();
+      const activeId = state3.currentVersionId || state3.approvedVersionId || state3.versions.at(-1)?.versionId;
+      return { ...state3, ...buildPlanDirectUrls(blueprint.workspaceDir, env, activeId) };
     }
     const op = rawOp;
     const filePath = optional(args, "filePath") || optional(args, "entryFile");
     const versionId = text2(args, "versionId") || (op === "register" ? buildDefaultPreviewVersionId(filePath) : "");
     const kind = optional(args, "kind");
     const items = Array.isArray(args.items) ? args.items : void 0;
-    const state = blueprint.managePreview({
+    const state2 = blueprint.managePreview({
       op,
       versionId,
       filePath,
@@ -5230,7 +6237,7 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
       chassis.emit("preview.approved", {
         event: "preview.approved",
         versionId,
-        approvedVersionId: state.approvedVersionId,
+        approvedVersionId: state2.approvedVersionId,
         actor,
         at: (/* @__PURE__ */ new Date()).toISOString()
       });
@@ -5239,20 +6246,20 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
         event: "preview.updated",
         op,
         versionId,
-        currentVersionId: state.currentVersionId,
-        approvedVersionId: state.approvedVersionId,
+        currentVersionId: state2.currentVersionId,
+        approvedVersionId: state2.approvedVersionId,
         actor,
         at: (/* @__PURE__ */ new Date()).toISOString()
       });
     }
-    const focusVersionId = versionId || state.currentVersionId || state.approvedVersionId || void 0;
+    const focusVersionId = versionId || state2.currentVersionId || state2.approvedVersionId || void 0;
     return {
       ok: true,
       action: op,
       versionId,
-      currentVersionId: state.currentVersionId,
-      approvedVersionId: state.approvedVersionId,
-      totalVersions: state.versions.length,
+      currentVersionId: state2.currentVersionId,
+      approvedVersionId: state2.approvedVersionId,
+      totalVersions: state2.versions.length,
       autoSwitched: op === "switch" || op === "approve",
       ...buildPlanDirectUrls(blueprint.workspaceDir, env, focusVersionId)
     };
@@ -5261,6 +6268,8 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
 }
 
 // parts/blueprint-board/preview-route.ts
+init_blueprint_drafts();
+init_preview_gallery();
 import { open as open2, realpath, stat as stat2 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { dirname as dirname9, extname as extname4, isAbsolute as isAbsolute6, relative as relative4, resolve as resolve12, sep as sep3 } from "node:path";
@@ -5308,9 +6317,9 @@ function sendStatus(res, status, message) {
   res.end?.(JSON.stringify({ error: message }));
 }
 function isContained2(rootDir, candidatePath) {
-  const root = resolve12(rootDir);
+  const root2 = resolve12(rootDir);
   const full = resolve12(candidatePath);
-  const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
+  const normRoot = process.platform === "win32" ? root2.toLowerCase() : root2;
   const normFull = process.platform === "win32" ? full.toLowerCase() : full;
   if (normFull === normRoot) return true;
   const prefix = normRoot.endsWith(sep3) ? normRoot : `${normRoot}${sep3}`;
@@ -5450,8 +6459,8 @@ function createPreviewRouteHandler(workspaceDir, blueprint) {
       sendStatus(httpRes, 405, `\u4E0D\u5141\u8BB8\u4F7F\u7528 ${method} \u65B9\u6CD5\u8BBF\u95EE\u9884\u89C8\u8DEF\u7531`);
       return;
     }
-    const state = blueprint.loadPreview();
-    const tail = parsePreviewTail(url.pathname, state.versions);
+    const state2 = blueprint.loadPreview();
+    const tail = parsePreviewTail(url.pathname, state2.versions);
     if (tail.traversal) {
       sendStatus(httpRes, 403, "\u7981\u6B62\u8D8A\u6743\u8BBF\u95EE\u9884\u89C8\u76EE\u5F55\u4E4B\u5916\u7684\u8DEF\u5F84");
       return;
@@ -5461,8 +6470,8 @@ function createPreviewRouteHandler(workspaceDir, blueprint) {
       return;
     }
     const requestedId = url.searchParams.get("versionId")?.trim() || tail.pathVersionId || "";
-    const targetId = requestedId || state.approvedVersionId || state.currentVersionId || state.versions.at(-1)?.versionId || "";
-    const version = targetId ? state.versions.find((v) => v.versionId === targetId) : void 0;
+    const targetId = requestedId || state2.approvedVersionId || state2.currentVersionId || state2.versions.at(-1)?.versionId || "";
+    const version = targetId ? state2.versions.find((v) => v.versionId === targetId) : void 0;
     if (!version) {
       sendStatus(httpRes, 404, targetId ? `\u672A\u627E\u5230\u9884\u89C8\u7248\u672C\uFF1A${targetId}` : "\u5F53\u524D\u5C1A\u672A\u6CE8\u518C\u4EFB\u4F55\u9884\u89C8\u7248\u672C");
       return;
@@ -5548,10 +6557,12 @@ function createPreviewRouteHandler(workspaceDir, blueprint) {
 }
 
 // parts/blueprint-board/ticket-batches.ts
+init_contracts();
 import { existsSync as existsSync16, statSync as statSync11 } from "node:fs";
 import { join as join18 } from "node:path";
 
 // parts/blueprint-board/ticket-packet.ts
+init_blueprint();
 import { readFileSync as readFileSync10, renameSync as renameSync5, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join17 } from "node:path";
 var TICKET_COLUMNS = ["backlog", "in-progress", "in-review", "done"];
@@ -5604,7 +6615,7 @@ function compileWorkerPacket(input) {
   const taskText = typeof input.task === "string" && input.task.trim() ? input.task.trim() : "";
   const note = typeof input.extraNote === "string" && input.extraNote.trim() ? input.extraNote : "\uFF08\u65E0\u989D\u5916\u524D\u63D0\uFF09";
   const ref = input.previewRef;
-  const preview = !ref ? "- \u72B6\u6001\uFF1A\u672A\u5B9A\u7A3F\uFF08\u6682\u65E0\u539F\u578B\u76F4\u94FE\uFF09" : typeof ref === "string" ? `- \u76F4\u94FE\uFF1A${ref}` : [`- \u7248\u672C\uFF1A${ref.versionId}`, `- \u76F4\u94FE\uFF1A${ref.filePath}`, ...ref.label ? [`- \u6807\u7B7E\uFF1A${ref.label}`] : [], `- \u72B6\u6001\uFF1A${ref.approved ? "\u5DF2\u5B9A\u7A3F" : "\u5F53\u524D\u7248\u672C\uFF08\u672A\u5B9A\u7A3F\uFF09"}`].join("\n");
+  const preview2 = !ref ? "- \u72B6\u6001\uFF1A\u672A\u5B9A\u7A3F\uFF08\u6682\u65E0\u539F\u578B\u76F4\u94FE\uFF09" : typeof ref === "string" ? `- \u76F4\u94FE\uFF1A${ref}` : [`- \u7248\u672C\uFF1A${ref.versionId}`, `- \u76F4\u94FE\uFF1A${ref.filePath}`, ...ref.label ? [`- \u6807\u7B7E\uFF1A${ref.label}`] : [], `- \u72B6\u6001\uFF1A${ref.approved ? "\u5DF2\u5B9A\u7A3F" : "\u5F53\u524D\u7248\u672C\uFF08\u672A\u5B9A\u7A3F\uFF09"}`].join("\n");
   const section = (title, body) => `## ${title}
 
 ${body}`;
@@ -5622,7 +6633,7 @@ ${body}`;
   if (node.capability?.trim()) blocks.push(section("\u529F\u80FD \xB7 Capability", node.capability));
   if (notesText) blocks.push(section("\u84DD\u56FE\u6279\u6CE8\u4E0E\u539F\u8BDD", notesText));
   if (taskText) blocks.push(section("\u672C\u5355\u65BD\u5DE5\u4EFB\u52A1", taskText));
-  blocks.push(section("\u539F\u578B\u76F4\u94FE", preview), section("\u524D\u63D0", note), "");
+  blocks.push(section("\u539F\u578B\u76F4\u94FE", preview2), section("\u524D\u63D0", note), "");
   return blocks.join("\n\n");
 }
 
@@ -5637,12 +6648,12 @@ function resolveTicketsRootDir(boardDir) {
   return boardDir;
 }
 function locateWritableTicket(boardDir, ticketId) {
-  const root = resolveTicketsRootDir(boardDir);
+  const root2 = resolveTicketsRootDir(boardDir);
   for (const column of ACTIVE_COLUMNS) {
-    const dir = join18(root, column, ticketId);
+    const dir = join18(root2, column, ticketId);
     if (existsSync16(dir) && statSync11(dir).isDirectory()) return { column, dir };
   }
-  const doneDir = join18(root, "done", ticketId);
+  const doneDir = join18(root2, "done", ticketId);
   if (existsSync16(doneDir) && statSync11(doneDir).isDirectory()) {
     throw new Error(`\u5DE5\u5355 ${ticketId} \u5DF2\u5B8C\u6210\uFF0C\u65E0\u6CD5\u518D\u66F4\u65B0\u5206\u6279\u5B58\u6863`);
   }
@@ -5652,8 +6663,8 @@ function cleanItems(raw2) {
   if (!Array.isArray(raw2)) return void 0;
   const out = [];
   for (const entry of raw2) {
-    const text3 = typeof entry === "string" ? entry.trim() : "";
-    if (text3) out.push(text3);
+    const text4 = typeof entry === "string" ? entry.trim() : "";
+    if (text4) out.push(text4);
   }
   return out.length > 0 ? out : void 0;
 }
@@ -5745,6 +6756,7 @@ function checkpointTicketBatch(boardDir, ticketId, batchId, status, artifactPath
 }
 
 // parts/blueprint-board/ticket-question-store.ts
+init_contracts();
 import { mkdirSync as mkdirSync12, renameSync as renameSync6, rmSync as rmSync3, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join19 } from "node:path";
 function asRecord(v) {
@@ -6174,6 +7186,8 @@ function createTicketDetailHandler(opts) {
 }
 
 // parts/blueprint-board/tickets.ts
+init_contracts();
+init_blueprint();
 import { existsSync as existsSync21, mkdirSync as mkdirSync14, readdirSync as readdirSync8, renameSync as renameSync7, statSync as statSync15 } from "node:fs";
 import { basename as basename7, dirname as dirname10, join as join24, relative as relative5, resolve as resolve14 } from "node:path";
 
@@ -6226,9 +7240,9 @@ function snapshot(type, sections, refs = {}) {
   const utf16Limit = 88e3;
   let body = "";
   for (const [name, value] of sections) {
-    const text3 = Array.isArray(value) ? value.map(plain).filter(Boolean).map((s) => "\u2022 " + s).join("\n") : plain(value);
-    if (!text3) continue;
-    body += (body ? "\n\n" : "") + name + "\n" + text3;
+    const text4 = Array.isArray(value) ? value.map(plain).filter(Boolean).map((s) => "\u2022 " + s).join("\n") : plain(value);
+    if (!text4) continue;
+    body += (body ? "\n\n" : "") + name + "\n" + text4;
     if (body.length > utf16Limit) break;
   }
   const excerpted = body.length > utf16Limit;
@@ -6243,19 +7257,19 @@ function snapshot(type, sections, refs = {}) {
     ...id(refs.previewVersionId) ? { previewVersionId: refs.previewVersionId } : {}
   } };
 }
-function taskRecord(title, task, note, preview, verify) {
+function taskRecord(title, task, note, preview2, verify) {
   return snapshot(
     "dispatch",
     [["\u4EFB\u52A1", title], ["\u65BD\u5DE5\u8981\u6C42", task], ["\u8865\u5145\u8BF4\u660E", note], ["\u9A8C\u6536\u63D0\u793A", verify]],
-    { previewVersionId: preview }
+    { previewVersionId: preview2 }
   );
 }
 function submissionRecord(version, guide) {
-  const preview = /<!-- exo-preview ([\w.-]+) [a-f0-9]{64} -->/.exec(guide)?.[1];
+  const preview2 = /<!-- exo-preview ([\w.-]+) [a-f0-9]{64} -->/.exec(guide)?.[1];
   return snapshot(
     "submit",
     [["\u4F7F\u7528\u4E0E\u590D\u9A8C\u8BF4\u660E", guide.replace(/<!-- exo-[^\r\n]*? -->/g, "")]],
-    { version, previewVersionId: preview }
+    { version, previewVersionId: preview2 }
   );
 }
 function reviewRecord(version, report, missing, blue, v) {
@@ -6412,19 +7426,19 @@ ${entry}`, "utf8");
   h.emit("ticket.reworked", { ...reworked });
   return reworked;
 }
-async function interveneTicket(h, ticketId, text3, prefix) {
+async function interveneTicket(h, ticketId, text4, prefix) {
   const id2 = assertTicketId(ticketId);
-  if (typeof text3 !== "string" || !text3.trim()) throw new Error("intervene \u9700\u8981\u975E\u7A7A\u7684\u5E72\u9884\u5185\u5BB9 text");
+  if (typeof text4 !== "string" || !text4.trim()) throw new Error("intervene \u9700\u8981\u975E\u7A7A\u7684\u5E72\u9884\u5185\u5BB9 text");
   const found = h.mustFind(id2);
   const at = (/* @__PURE__ */ new Date()).toISOString();
   const tag = sanitizePrefix(prefix);
-  const line = `[${tag} | ${at}] ${text3}`;
+  const line = `[${tag} | ${at}] ${text4}`;
   const file = join22(found.dir, "ticket.md");
   const existing = existsSync19(file) ? readFileSync12(file, "utf8") : "";
   appendFileSync5(file, `${existing.length > 0 && !existing.endsWith("\n") ? "\n" : ""}${line}
 `, "utf8");
   const meta = h.readMeta(found.dir, id2);
-  h.log("intervene", id2, "human", line, meta.roleId, { prefix: tag, text: text3 });
+  h.log("intervene", id2, "human", line, meta.roleId, { prefix: tag, text: text4 });
   const pending = [];
   h.emit("ticket.intervene", {
     event: "ticket.intervene",
@@ -6432,7 +7446,7 @@ async function interveneTicket(h, ticketId, text3, prefix) {
     nodeId: meta.nodeId,
     roleId: meta.roleId,
     prefix: tag,
-    text: text3,
+    text: text4,
     at,
     line,
     ticketPath: meta.ticketPath,
@@ -6730,10 +7744,10 @@ function buildBoardSnapshot(h) {
       };
     });
   };
-  const columns = { backlog: scan("backlog"), inProgress: scan("in-progress"), inReview: scan("in-review"), done: scan("done") };
+  const columns2 = { backlog: scan("backlog"), inProgress: scan("in-progress"), inReview: scan("in-review"), done: scan("done") };
   const nodeProgress = {};
   for (const key of ["backlog", "inProgress", "inReview", "done"]) {
-    for (const card of columns[key]) {
+    for (const card of columns2[key]) {
       if (!card.nodeId) continue;
       const p = nodeProgress[card.nodeId] ??= { total: 0, backlog: 0, inProgress: 0, inReview: 0, done: 0, doneRatio: 0 };
       p.total += 1;
@@ -6741,7 +7755,7 @@ function buildBoardSnapshot(h) {
     }
   }
   for (const progress of Object.values(nodeProgress)) progress.doneRatio = progress.total > 0 ? progress.done / progress.total : 0;
-  return { columns, nodeProgress };
+  return { columns: columns2, nodeProgress };
 }
 
 // parts/blueprint-board/tickets.ts
@@ -6802,11 +7816,11 @@ var TicketBoard = class {
     return `T-${String(max + 1).padStart(4, "0")}`;
   }
   previewRef(preferredVersionId) {
-    const state = this.blueprint.loadPreview();
+    const state2 = this.blueprint.loadPreview();
     const preferred = typeof preferredVersionId === "string" ? preferredVersionId.trim() : "";
-    const fallbackId = state.approvedVersionId ?? state.currentVersionId;
-    const version = (preferred ? state.versions.find((v) => v.versionId === preferred) : void 0) ?? (fallbackId ? state.versions.find((v) => v.versionId === fallbackId) : void 0);
-    return version ? { versionId: version.versionId, filePath: version.filePath, label: version.label, approved: version.versionId === state.approvedVersionId } : void 0;
+    const fallbackId = state2.approvedVersionId ?? state2.currentVersionId;
+    const version = (preferred ? state2.versions.find((v) => v.versionId === preferred) : void 0) ?? (fallbackId ? state2.versions.find((v) => v.versionId === fallbackId) : void 0);
+    return version ? { versionId: version.versionId, filePath: version.filePath, label: version.label, approved: version.versionId === state2.approvedVersionId } : void 0;
   }
   log(action, ticketId, actor, summary, to, data = {}) {
     this.timeline.append({ kind: "ticket", topic: ticketId, actor, ...to ? { to } : {}, summary, data: { action, ticketId, ...data } });
@@ -6832,8 +7846,8 @@ var TicketBoard = class {
   updateMeta(ticketId, patch) {
     const id2 = assertTicketId(ticketId);
     const found = this.mustFind(id2);
-    const current = this.readMeta(found.dir, id2);
-    const next = { ...current, ...patch, ticketId: id2, ticketPath: this.rel(join24(found.dir, "ticket.md")) };
+    const current2 = this.readMeta(found.dir, id2);
+    const next = { ...current2, ...patch, ticketId: id2, ticketPath: this.rel(join24(found.dir, "ticket.md")) };
     writeMetaAtomic(join24(found.dir, "meta.json"), next);
     return next;
   }
@@ -6855,8 +7869,8 @@ var TicketBoard = class {
   rework(ticketId, reason, actor = "coordinator") {
     return reworkTicket(this.helpers(), ticketId, reason, actor);
   }
-  intervene(ticketId, text3, prefix) {
-    return interveneTicket(this.helpers(), ticketId, text3, prefix);
+  intervene(ticketId, text4, prefix) {
+    return interveneTicket(this.helpers(), ticketId, text4, prefix);
   }
   getSnapshot() {
     return buildBoardSnapshot(this.helpers());
@@ -6864,6 +7878,7 @@ var TicketBoard = class {
 };
 
 // parts/blueprint-board/index.ts
+init_preview_gallery();
 var blueprintBoardMount = (chassis, env) => {
   const blueprint = new BlueprintStore(env.workspaceDir);
   const board = new TicketBoard({
@@ -7151,8 +8166,9 @@ var blueprintBoardPart = {
 };
 
 // parts/blackbox-qa/index.ts
+init_contracts();
 import { existsSync as existsSync25, mkdirSync as mkdirSync16, readFileSync as readFileSync15, rmSync as rmSync5, statSync as statSync17, writeFileSync as writeFileSync14 } from "node:fs";
-import { basename as basename8, isAbsolute as isAbsolute8, join as join28, relative as relative7, resolve as resolve15 } from "node:path";
+import { basename as basename9, isAbsolute as isAbsolute9, join as join29, relative as relative9, resolve as resolve17 } from "node:path";
 
 // parts/blackbox-qa/validator.ts
 import { existsSync as existsSync22, readFileSync as readFileSync13, renameSync as renameSync8 } from "node:fs";
@@ -7720,11 +8736,11 @@ async function submitBlackboxReview(input) {
   const evidenceImages = normalizeEvidenceImages(input.evidenceImages);
   const fullReport = buildFullReviewReport(baseReview.report, blueprintCheck, evidenceImages);
   const review = { ...baseReview, report: fullReport };
-  const ticketsRoot = resolve15(input.ticketsRoot);
-  const inReviewRoot = join28(ticketsRoot, "in-review");
-  const doneRoot = join28(ticketsRoot, "done");
-  const sourceDir = join28(inReviewRoot, ticketId);
-  const doneDir = join28(doneRoot, ticketId);
+  const ticketsRoot = resolve17(input.ticketsRoot);
+  const inReviewRoot = join29(ticketsRoot, "in-review");
+  const doneRoot = join29(ticketsRoot, "done");
+  const sourceDir = join29(inReviewRoot, ticketId);
+  const doneDir = join29(doneRoot, ticketId);
   if (!existsSync25(sourceDir) || !statSync17(sourceDir).isDirectory()) {
     throw new Error(`Ticket "${ticketId}" not found in ${inReviewRoot}.`);
   }
@@ -7732,9 +8748,9 @@ async function submitBlackboxReview(input) {
   if (shouldMove && existsSync25(doneDir)) {
     throw new Error(`Cannot move ticket "${ticketId}" to ${doneRoot}: destination already exists.`);
   }
-  const ticketsParent = resolve15(ticketsRoot, "..");
-  const inferredWorkspace = basename8(ticketsParent) === WORKBENCH_DIR_NAME ? resolve15(ticketsParent, "..") : ticketsParent;
-  const workspaceDir = input.workspaceDir ? resolve15(input.workspaceDir) : inferredWorkspace;
+  const ticketsParent = resolve17(ticketsRoot, "..");
+  const inferredWorkspace = basename9(ticketsParent) === WORKBENCH_DIR_NAME ? resolve17(ticketsParent, "..") : ticketsParent;
+  const workspaceDir = input.workspaceDir ? resolve17(input.workspaceDir) : inferredWorkspace;
   const meta = readTicketMeta3(sourceDir);
   const actor = typeof input.actor === "string" && input.actor.trim() ? input.actor.trim() : "qa";
   const deliveredBy = typeof meta?.deliveredBy === "string" ? meta.deliveredBy.trim() : "";
@@ -7751,15 +8767,40 @@ async function submitBlackboxReview(input) {
     );
   }
   requireBlueprintCheckWhenCommitted(workspaceDir, meta, review.verdict, blueprintCheck);
-  const markdown = formatReviewMarkdown(review);
-  const sourceReviewPath = join28(sourceDir, "review.md");
-  const prevReview = existsSync25(sourceReviewPath) ? readFileSync15(sourceReviewPath, "utf8") : void 0;
-  writeFileSync14(sourceReviewPath, markdown, "utf8");
-  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const environment = typeof input.environment === "string" && input.environment.trim() ? input.environment.trim() : void 0;
   const coveredScope = cleanStringList(input.coveredScope);
   const uncoveredScope = cleanStringList(input.uncoveredScope) ?? (review.missingBlocks.length > 0 ? [...review.missingBlocks] : void 0);
   const operations = cleanStringList(input.operations);
+  if (shouldMove && uncoveredScope?.length) throw new Error("\u5C1A\u6709\u672A\u8986\u76D6\u8303\u56F4\uFF0C\u4E0D\u53EF\u901A\u8FC7\u3002");
+  if (shouldMove && meta?.executionMode === "participants") {
+    const { checkParticipantPass: checkParticipantPass2 } = await Promise.resolve().then(() => (init_participation(), participation_exports));
+    const { BlueprintStore: BlueprintStore3 } = await Promise.resolve().then(() => (init_blueprint(), blueprint_exports));
+    const board = new BlueprintStore3({ workspaceDir });
+    const guidePath = join29(sourceDir, "usage-guide.md");
+    const usageGuideMd = readFileSync15(guidePath, "utf8");
+    await checkParticipantPass2({
+      workspaceDir,
+      board,
+      timeline: input.timeline,
+      ticketId,
+      meta,
+      usageGuideMd,
+      actor,
+      testedVersion: input.testedVersion?.trim(),
+      environment,
+      operations,
+      coveredScope,
+      blueprintCheck
+    });
+    if (JSON.stringify(readTicketMeta3(sourceDir)) !== JSON.stringify(meta) || readFileSync15(guidePath, "utf8") !== usageGuideMd) {
+      throw new Error("\u6838\u5BF9\u671F\u95F4\u5DE5\u5355\u6216\u4F7F\u7528\u8BF4\u660E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u4EA4\u4ED8\u3002");
+    }
+  }
+  const markdown = formatReviewMarkdown(review);
+  const sourceReviewPath = join29(sourceDir, "review.md");
+  const prevReview = existsSync25(sourceReviewPath) ? readFileSync15(sourceReviewPath, "utf8") : void 0;
+  writeFileSync14(sourceReviewPath, markdown, "utf8");
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   let ticketDir = sourceDir;
   let autoReworkHandled = false;
   let autoReworked = false;
@@ -7770,7 +8811,7 @@ async function submitBlackboxReview(input) {
   let escalationQuestionId;
   if (shouldMove) {
     mkdirSync16(doneRoot, { recursive: true });
-    writeFileSync14(join28(sourceDir, MERGE_PENDING), nowIso, "utf8");
+    writeFileSync14(join29(sourceDir, MERGE_PENDING), nowIso, "utf8");
     renameWithRetry(sourceDir, doneDir);
     ticketDir = doneDir;
   }
@@ -7784,19 +8825,19 @@ async function submitBlackboxReview(input) {
     ...uncoveredScope ? { uncoveredScope } : {},
     ...operations ? { operations } : {},
     ...evidenceImages.length > 0 ? { evidenceImages } : {},
-    reviewPath: relative7(workspaceDir, join28(ticketDir, "review.md")).replaceAll("\\", "/"),
+    reviewPath: relative9(workspaceDir, join29(ticketDir, "review.md")).replaceAll("\\", "/"),
     reportSummary: review.report.trim().slice(0, 320),
     staleForCurrentVersion: Boolean(meta?.deliveryVersion && requestedTestedVersion !== currentDeliveryVersion),
     at: nowIso
   };
-  if (meta && existsSync25(join28(ticketDir, "meta.json"))) {
+  if (meta && existsSync25(join29(ticketDir, "meta.json"))) {
     const prevList = Array.isArray(meta.verifications) ? meta.verifications : [];
     const updatedMeta = {
       ...meta,
       lastVerification: verificationRecord,
       verifications: [...prevList, verificationRecord].slice(-20)
     };
-    writeMetaAtomicRaw(join28(ticketDir, "meta.json"), updatedMeta);
+    writeMetaAtomicRaw(join29(ticketDir, "meta.json"), updatedMeta);
   }
   let merged = false;
   let mergeDetail;
@@ -7819,10 +8860,10 @@ async function submitBlackboxReview(input) {
       verificationRecord
     });
     if (hookOutcome.blockedResult) {
-      rmSync5(join28(sourceDir, MERGE_PENDING), { force: true });
+      rmSync5(join29(sourceDir, MERGE_PENDING), { force: true });
       return hookOutcome.blockedResult;
     }
-    rmSync5(join28(doneDir, MERGE_PENDING), { force: true });
+    rmSync5(join29(doneDir, MERGE_PENDING), { force: true });
     merged = hookOutcome.merged;
     mergeDetail = hookOutcome.mergeDetail;
   }
@@ -7878,7 +8919,7 @@ async function submitBlackboxReview(input) {
     missingBlocks: review.missingBlocks,
     report: review.report,
     reviewMarkdown: markdown,
-    reviewPath: join28(ticketDir, "review.md"),
+    reviewPath: join29(ticketDir, "review.md"),
     ticketDir,
     moved: shouldMove,
     merged,
@@ -7902,7 +8943,7 @@ async function submitBlackboxReview(input) {
 function ticketsRootFor(env) {
   const configured = env.config.ticketsRoot;
   if (typeof configured === "string" && configured.trim()) {
-    return isAbsolute8(configured) ? configured : resolve15(env.workspaceDir, configured);
+    return isAbsolute9(configured) ? configured : resolve17(env.workspaceDir, configured);
   }
   return resolveTicketsRoot(env.workspaceDir);
 }
@@ -7950,8 +8991,9 @@ var blackboxQaPart = {
 };
 
 // parts/session-orchestrator/index.ts
+init_contracts();
 import { existsSync as existsSync38 } from "node:fs";
-import { join as join42 } from "node:path";
+import { join as join43 } from "node:path";
 
 // parts/session-orchestrator/driver.ts
 var BUILTIN_DRIVER_ID = "dsh.session";
@@ -8032,13 +9074,13 @@ function installRuntimeDrivers(options) {
 }
 function withTimeout(work, timeoutMs, onTimeout) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work;
-  return new Promise((resolve29, reject) => {
+  return new Promise((resolve31, reject) => {
     const timer = setTimeout(() => reject(new Error(onTimeout())), timeoutMs);
     timer.unref?.();
     work.then(
       (value) => {
         clearTimeout(timer);
-        resolve29(value);
+        resolve31(value);
       },
       (error) => {
         clearTimeout(timer);
@@ -8200,7 +9242,8 @@ function createDialogueRouteHandler(deps) {
 }
 
 // parts/session-orchestrator/engine.ts
-import { isAbsolute as isAbsolute9, resolve as resolve17 } from "node:path";
+init_contracts();
+import { isAbsolute as isAbsolute10, resolve as resolve19 } from "node:path";
 
 // parts/session-orchestrator/state.ts
 import {
@@ -8217,7 +9260,7 @@ import {
   statSync as statSync18,
   writeFileSync as writeFileSync15
 } from "node:fs";
-import { dirname as dirname11, join as join29 } from "node:path";
+import { dirname as dirname11, join as join30 } from "node:path";
 
 // parts/session-orchestrator/state-model.ts
 function toSessionRecord(binding, sessionId, driverId) {
@@ -8330,7 +9373,7 @@ var SessionStateStore = class {
   loaded = false;
   loadError;
   constructor(workspaceDir) {
-    this.path = join29(workspaceDir, ".workbench", "sessions.json");
+    this.path = join30(workspaceDir, ".workbench", "sessions.json");
   }
   /** Read disk truth; a malformed file is reported but never fatal. */
   load(force = false) {
@@ -8421,13 +9464,13 @@ var SessionStateStore = class {
     return this.load().lastDreamAt;
   }
   setLastDreamAt(iso) {
-    const state = this.load();
-    state.lastDreamAt = iso;
+    const state2 = this.load();
+    state2.lastDreamAt = iso;
   }
   setHostSession(sessionId) {
-    const state = this.load();
-    state.hostSessionId = sessionId;
-    state.hostAttached = true;
+    const state2 = this.load();
+    state2.hostSessionId = sessionId;
+    state2.hostAttached = true;
   }
   snapshot() {
     return Object.fromEntries(
@@ -8465,7 +9508,7 @@ var SessionStateStore = class {
       const m = /^slot-(\d+)$/.exec(binding.slotId ?? "");
       if (m) max = Math.max(max, Number(m[1]));
     }
-    const wtRoot = join29(workspaceDir, ".worktrees");
+    const wtRoot = join30(workspaceDir, ".worktrees");
     if (existsSync26(wtRoot)) {
       try {
         for (const name of readdirSync10(wtRoot)) {
@@ -8507,8 +9550,8 @@ var SessionStateStore = class {
     return candidates[0];
   }
   bind(sessionId, roleId, model, extra = {}) {
-    const state = this.load();
-    const existing = state.sessions[sessionId];
+    const state2 = this.load();
+    const existing = state2.sessions[sessionId];
     if (existing) {
       if (existing.roleId !== roleId) {
         throw new Error(`\u4F1A\u8BDD "${sessionId}" \u5DF2\u7ED1\u5B9A\u5230\u89D2\u8272 "${existing.roleId}"`);
@@ -8524,7 +9567,7 @@ var SessionStateStore = class {
       boundAt: (/* @__PURE__ */ new Date()).toISOString(),
       ...extra
     };
-    state.sessions[sessionId] = binding;
+    state2.sessions[sessionId] = binding;
     return { binding, created: true };
   }
   updateSession(sessionId, patch) {
@@ -8534,10 +9577,10 @@ var SessionStateStore = class {
     return true;
   }
   removeSession(sessionId) {
-    const state = this.load();
-    const existing = state.sessions[sessionId];
+    const state2 = this.load();
+    const existing = state2.sessions[sessionId];
     if (!existing) return void 0;
-    delete state.sessions[sessionId];
+    delete state2.sessions[sessionId];
     return existing;
   }
   backfillModel(sessionId, model) {
@@ -8648,35 +9691,36 @@ function mergeChain(chain) {
 }
 function resolveRoleInheritance(roleId, roles) {
   const byId = new Map(roles.map((role) => [role.id, role]));
-  let current = byId.get(roleId);
-  if (!current) return void 0;
+  let current2 = byId.get(roleId);
+  if (!current2) return void 0;
   const chain = [];
   const trail = [];
   const seen = /* @__PURE__ */ new Set();
-  while (current) {
-    if (seen.has(current.id)) {
-      throw new Error(`Circular role inheritance: ${[...trail, current.id].join(" -> ")}`);
+  while (current2) {
+    if (seen.has(current2.id)) {
+      throw new Error(`Circular role inheritance: ${[...trail, current2.id].join(" -> ")}`);
     }
-    seen.add(current.id);
-    trail.push(current.id);
-    chain.unshift(current);
-    if (!current.extends) break;
-    const parentId = current.extends;
+    seen.add(current2.id);
+    trail.push(current2.id);
+    chain.unshift(current2);
+    if (!current2.extends) break;
+    const parentId = current2.extends;
     const parent = byId.get(parentId);
-    if (!parent) throw new Error(`Role "${current.id}" extends missing parent "${parentId}"`);
-    current = parent;
+    if (!parent) throw new Error(`Role "${current2.id}" extends missing parent "${parentId}"`);
+    current2 = parent;
   }
   return mergeChain(chain);
 }
 
 // parts/session-orchestrator/tickets.ts
+init_contracts();
 import { existsSync as existsSync27, mkdirSync as mkdirSync18, readFileSync as readFileSync17, readdirSync as readdirSync11, renameSync as renameSync10, statSync as statSync19, writeFileSync as writeFileSync16 } from "node:fs";
-import { dirname as dirname12, join as join30, relative as relative8 } from "node:path";
+import { dirname as dirname12, join as join31, relative as relative10 } from "node:path";
 var SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 var COLUMNS = ["backlog", "in-progress", "in-review", "done"];
 function readTicketMetaRecord(ticketDir) {
   try {
-    const raw2 = JSON.parse(readFileSync17(join30(ticketDir, "meta.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync17(join31(ticketDir, "meta.json"), "utf8"));
     return raw2 && typeof raw2 === "object" && !Array.isArray(raw2) ? raw2 : {};
   } catch {
     return {};
@@ -8703,7 +9747,7 @@ function mtimeMsOf(path) {
 function locateTicketDir(ticketsRoot, ticketId) {
   if (!SAFE_TICKET.test(ticketId)) return void 0;
   for (const column of COLUMNS) {
-    const dir = join30(ticketsRoot, column, ticketId);
+    const dir = join31(ticketsRoot, column, ticketId);
     if (existsSync27(dir) && statSync19(dir).isDirectory()) return { column, dir };
   }
   return void 0;
@@ -8717,13 +9761,13 @@ function participantTicket(ticketsRoot, payload) {
 function updateTicketMeta(ticketsRoot, workspaceDir, ticketId, patch) {
   const found = locateTicketDir(ticketsRoot, ticketId);
   if (!found) return;
-  const metaPath = join30(found.dir, "meta.json");
-  const current = readTicketMetaRecord(found.dir);
+  const metaPath = join31(found.dir, "meta.json");
+  const current2 = readTicketMetaRecord(found.dir);
   const next = {
-    ...current,
+    ...current2,
     ...patch,
     ticketId,
-    ticketPath: relative8(workspaceDir, join30(found.dir, "ticket.md")).replaceAll("\\", "/")
+    ticketPath: relative10(workspaceDir, join31(found.dir, "ticket.md")).replaceAll("\\", "/")
   };
   delete next.status;
   const temp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
@@ -8732,8 +9776,8 @@ function updateTicketMeta(ticketsRoot, workspaceDir, ticketId, patch) {
   renameSync10(temp, metaPath);
 }
 function moveTicketToInProgress(ticketsRoot, workspaceDir, ticketId) {
-  const src = join30(ticketsRoot, "backlog", ticketId);
-  const dst = join30(ticketsRoot, "in-progress", ticketId);
+  const src = join31(ticketsRoot, "backlog", ticketId);
+  const dst = join31(ticketsRoot, "in-progress", ticketId);
   if (!existsSync27(src) || existsSync27(dst)) return false;
   mkdirSync18(dirname12(dst), { recursive: true });
   renameSync10(src, dst);
@@ -8741,8 +9785,8 @@ function moveTicketToInProgress(ticketsRoot, workspaceDir, ticketId) {
   return true;
 }
 function moveTicketToBacklog(ticketsRoot, workspaceDir, ticketId) {
-  const src = join30(ticketsRoot, "in-progress", ticketId);
-  const dst = join30(ticketsRoot, "backlog", ticketId);
+  const src = join31(ticketsRoot, "in-progress", ticketId);
+  const dst = join31(ticketsRoot, "backlog", ticketId);
   if (!existsSync27(src) || existsSync27(dst)) return false;
   mkdirSync18(dirname12(dst), { recursive: true });
   renameSync10(src, dst);
@@ -8750,7 +9794,7 @@ function moveTicketToBacklog(ticketsRoot, workspaceDir, ticketId) {
   return true;
 }
 function scanColumn(ticketsRoot, workspaceDir, column) {
-  const dir = join30(ticketsRoot, column);
+  const dir = join31(ticketsRoot, column);
   let names;
   try {
     if (!existsSync27(dir) || !statSync19(dir).isDirectory()) return [];
@@ -8760,16 +9804,16 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
   }
   const tickets = [];
   for (const name of names.filter((entry) => SAFE_TICKET.test(entry)).sort()) {
-    const ticketDir = join30(dir, name);
+    const ticketDir = join31(dir, name);
     try {
       if (!statSync19(ticketDir).isDirectory()) continue;
     } catch {
       continue;
     }
-    const ticketPath = join30(ticketDir, "ticket.md");
-    if (column === "backlog" && (!existsSync27(ticketPath) || !existsSync27(join30(ticketDir, "meta.json")))) continue;
-    const guidePath = join30(ticketDir, "usage-guide.md");
-    const reviewMtime = column === "in-review" ? mtimeMsOf(join30(ticketDir, "review.md")) : void 0;
+    const ticketPath = join31(ticketDir, "ticket.md");
+    if (column === "backlog" && (!existsSync27(ticketPath) || !existsSync27(join31(ticketDir, "meta.json")))) continue;
+    const guidePath = join31(ticketDir, "usage-guide.md");
+    const reviewMtime = column === "in-review" ? mtimeMsOf(join31(ticketDir, "review.md")) : void 0;
     const guideMtime = column === "in-review" ? mtimeMsOf(guidePath) : void 0;
     const meta = readTicketMetaRecord(ticketDir);
     if (meta.executionMode === "participants") continue;
@@ -8787,8 +9831,8 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
     const dependsOn = Array.isArray(meta.dependsOn) ? meta.dependsOn.filter((d) => typeof d === "string" && d.trim().length > 0).map((d) => d.trim()) : void 0;
     tickets.push({
       ticketId: name,
-      ticketPath: relative8(workspaceDir, ticketPath).replaceAll("\\", "/"),
-      usageGuidePath: column === "in-review" ? relative8(workspaceDir, guidePath).replaceAll("\\", "/") : "",
+      ticketPath: relative10(workspaceDir, ticketPath).replaceAll("\\", "/"),
+      usageGuidePath: column === "in-review" ? relative10(workspaceDir, guidePath).replaceAll("\\", "/") : "",
       ...roleId ? { roleId } : {},
       ...title ? { title } : {},
       ...reuseFrom ? { reuseFrom } : {},
@@ -8808,7 +9852,7 @@ function scanColumn(ticketsRoot, workspaceDir, column) {
   return tickets;
 }
 var scanReviewTickets = (ticketsRoot, workspaceDir) => scanColumn(ticketsRoot, workspaceDir, "in-review");
-var scanBacklogTickets = (ticketsRoot, workspaceDir) => existsSync27(join30(workspaceDir, ".workbench", "paused")) ? [] : scanColumn(ticketsRoot, workspaceDir, "backlog");
+var scanBacklogTickets = (ticketsRoot, workspaceDir) => existsSync27(join31(workspaceDir, ".workbench", "paused")) ? [] : scanColumn(ticketsRoot, workspaceDir, "backlog");
 function workerTicketMessage(tickets) {
   const lines = [
     "\u4F60\u6709\u65B0\u7684\u6D3E\u53D1\u5DE5\u5355\u5F85\u6267\u884C\uFF08\u5DE5\u5355\u5DF2\u81EA\u52A8\u7F6E\u5165 in-progress\uFF0C\u8BF7\u901A\u8BFB\u5DE5\u5355\u4E0E\u539F\u578B\u76F4\u94FE\uFF0C\u5728\u6240\u5C5E\u9694\u79BB\u5DE5\u4F5C\u533A\u5B8C\u6210\u5B9E\u73B0\u4E0E\u6821\u9A8C\u540E\u8C03 wb_submit \u4EA4\u5377\uFF0C\u5207\u52FF\u5411\u4EBA\u7C7B\u5F39\u7A97\u63D0\u95EE\uFF09\uFF1A"
@@ -8869,7 +9913,7 @@ function buildDiskRecoveryContext(workspaceDir, ticketsRoot, timeline) {
   const openDrafts = all.filter((ev) => ev.kind === "draft" && !closed.has(ev.id)).length;
   const counts = {};
   for (const col of COLUMNS) {
-    const dir = join30(ticketsRoot, col);
+    const dir = join31(ticketsRoot, col);
     try {
       counts[col] = existsSync27(dir) && statSync19(dir).isDirectory() ? readdirSync11(dir).filter((name) => SAFE_TICKET.test(name)).length : 0;
     } catch {
@@ -9047,7 +10091,7 @@ async function spawnRoleSession(roleId, tickets, ctx, overrides = {}) {
 
 // core/remote-approval.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { resolve as resolve16 } from "node:path";
+import { resolve as resolve18 } from "node:path";
 var REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 var MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
 var DECISION_TTL_MS = 10 * 60 * 1e3;
@@ -9056,7 +10100,7 @@ var DEFAULT_BACKGROUND_APPROVAL_TIMEOUT_MS = 5 * 6e4;
 function normalizeWs(dir) {
   const clean2 = typeof dir === "string" ? dir.trim() : "";
   if (!clean2) return "";
-  const norm = resolve16(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
+  const norm = resolve18(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 function getMirror() {
@@ -9169,8 +10213,8 @@ function createMobileApprovalRequest(opts) {
   const triageStage = opts.triageStage === "coordinator" ? "coordinator" : "human";
   const turn = getActiveMobileTurn(opts.sessionId);
   let resolveOuter;
-  const promise = new Promise((resolve29) => {
-    resolveOuter = resolve29;
+  const promise = new Promise((resolve31) => {
+    resolveOuter = resolve31;
   });
   const entry = {
     approvalId,
@@ -9545,20 +10589,20 @@ async function executeCoordinatorApprovalTriage(args, deps) {
 
 // parts/session-orchestrator/coordinator-wake.ts
 import { existsSync as existsSync29, readdirSync as readdirSync12, statSync as statSync20 } from "node:fs";
-import { join as join31 } from "node:path";
+import { join as join32 } from "node:path";
 var SAFE_TICKET2 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-function clipText2(text3, max) {
-  const flat = text3.replace(/\s+/g, " ").trim();
+function clipText2(text4, max) {
+  const flat = text4.replace(/\s+/g, " ").trim();
   if (!flat) return "";
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}\u2026`;
 }
 var clip2 = clipText2;
 function countBoardColumns(ticketsRoot) {
   const listIds = (col) => {
-    const dir = join31(ticketsRoot, col);
+    const dir = join32(ticketsRoot, col);
     if (!existsSync29(dir)) return [];
     try {
-      return readdirSync12(dir).filter((n) => SAFE_TICKET2.test(n) && statSync20(join31(dir, n)).isDirectory());
+      return readdirSync12(dir).filter((n) => SAFE_TICKET2.test(n) && statSync20(join32(dir, n)).isDirectory());
     } catch {
       return [];
     }
@@ -9569,7 +10613,7 @@ function countBoardColumns(ticketsRoot) {
   let held = 0;
   let waiting = 0;
   for (const id2 of backlogIds) {
-    const meta = readTicketMetaRecord(join31(ticketsRoot, "backlog", id2));
+    const meta = readTicketMetaRecord(join32(ticketsRoot, "backlog", id2));
     if (meta.held === true) {
       held += 1;
       continue;
@@ -9631,7 +10675,7 @@ async function wakeCoordinatorOnReview(payload, ctx) {
   if (!sessionId) return false;
   const moved = rec.moved === true;
   const colDir = moved ? "done" : "in-review";
-  const meta = readTicketMetaRecord(join31(ctx.ticketsRoot, colDir, ticketId));
+  const meta = readTicketMetaRecord(join32(ctx.ticketsRoot, colDir, ticketId));
   const reworkCount = typeof meta.reworkCount === "number" ? meta.reworkCount : 0;
   const reviewPath = typeof rec.reviewPath === "string" && rec.reviewPath.trim() ? rec.reviewPath.trim() : `.workbench/tickets/${colDir}/${ticketId}/review.md`;
   const report = typeof rec.report === "string" ? clip2(rec.report, 240) : "\u89C1\u9A8C\u6536\u62A5\u544A\u6587\u4EF6";
@@ -9786,14 +10830,15 @@ async function wakeCoordinatorOnChildApprovalTriage(payload, ctx) {
 }
 
 // parts/session-orchestrator/fast-track.ts
-import { join as join36, relative as relative11 } from "node:path";
+import { join as join37, relative as relative13 } from "node:path";
 
 // parts/session-orchestrator/worker-dispatch.ts
-import { join as join33, relative as relative9 } from "node:path";
+import { join as join34, relative as relative11 } from "node:path";
 
 // parts/session-orchestrator/isolation.ts
+init_contracts();
 import { existsSync as existsSync30 } from "node:fs";
-import { join as join32 } from "node:path";
+import { join as join33 } from "node:path";
 var SHADOW_FALLBACK_NOTICE = "\u5F53\u524D\u76EE\u5F55\u6682\u672A\u5EFA Git \u4ED3\u5E93\uFF0C\u5DF2\u81EA\u52A8\u542F\u7528\u72EC\u7ACB\u526F\u672C\u76EE\u5F55\uFF08shadow-dir\uFF09\u9694\u79BB\u65BD\u5DE5";
 function appendShadowFallbackNotice(workspaceDir, ticketId, roleId, timeline) {
   const input = {
@@ -9808,7 +10853,7 @@ function appendShadowFallbackNotice(workspaceDir, ticketId, roleId, timeline) {
       timeline.append(input);
       return;
     }
-    new TimelineStore(join32(resolveWorkbenchDir(workspaceDir), "timeline.jsonl")).append(input);
+    new TimelineStore(join33(resolveWorkbenchDir(workspaceDir), "timeline.jsonl")).append(input);
   } catch {
   }
 }
@@ -9852,10 +10897,10 @@ async function prepareTicketWorkdir(ticket, role, workspaceDir, hooks, slotDir, 
   } catch (err) {
     firstErr = err;
     const msg = err instanceof Error ? err.message : String(err);
-    const shouldRetryShadow = canShadowFallback && (/不是可用的 Git 仓库/.test(msg) || !existsSync30(join32(workspaceDir, ".git")));
+    const shouldRetryShadow = canShadowFallback && (/不是可用的 Git 仓库/.test(msg) || !existsSync30(join33(workspaceDir, ".git")));
     if (!shouldRetryShadow) throw err;
   }
-  if (canShadowFallback && (firstErr !== void 0 || !existsSync30(join32(workspaceDir, ".git")))) {
+  if (canShadowFallback && (firstErr !== void 0 || !existsSync30(join33(workspaceDir, ".git")))) {
     const shadowRes = await tryPrepareWithHooks(ticket, role, "shadow-dir", workspaceDir, hooks, slotDir);
     if (shadowRes) {
       appendShadowFallbackNotice(workspaceDir, ticket.ticketId, role.id, timeline);
@@ -9887,7 +10932,7 @@ function recordErr(ctx, result, failure2) {
 async function deliverAndRollbackOnFailure(ticket, driver, driverId, roleId, sessionId, prepared, cleanupOnRollback, ctx, result) {
   const deliveredTicket = {
     ...ticket,
-    ticketPath: relative9(ctx.workspaceDir, join33(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative11(ctx.workspaceDir, join34(ctx.ticketsRoot, "in-progress", ticket.ticketId, "ticket.md")).replaceAll("\\", "/"),
     workDir: prepared.workDir
   };
   let notifyFailure;
@@ -10015,7 +11060,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     (result.held ??= []).push(ticket.ticketId);
     return;
   }
-  const unmet = (ticket.dependsOn ?? []).filter((dep) => !isFinalTicket(join33(ctx.ticketsRoot, "done", dep)));
+  const unmet = (ticket.dependsOn ?? []).filter((dep) => !isFinalTicket(join34(ctx.ticketsRoot, "done", dep)));
   if (unmet.length > 0) {
     (result.waiting ??= []).push(ticket.ticketId);
     return;
@@ -10084,7 +11129,7 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
     return;
   }
   const slotId = ctx.store.nextSlotId(ctx.workspaceDir);
-  const slotDir = join33(ctx.workspaceDir, ".worktrees", slotId);
+  const slotDir = join34(ctx.workspaceDir, ".worktrees", slotId);
   let prepared;
   try {
     prepared = await prepareTicketWorkdir(ticket, role, ctx.workspaceDir, ctx.getWorkerPrepHooks(), slotDir);
@@ -10139,15 +11184,15 @@ async function dispatchBacklogTicket(ticket, ctx, result) {
 
 // parts/session-orchestrator/worker-lifecycle.ts
 import { existsSync as existsSync32, rmSync as rmSync7 } from "node:fs";
-import { join as join35, relative as relative10 } from "node:path";
+import { join as join36, relative as relative12 } from "node:path";
 
 // parts/session-orchestrator/dream-context.ts
 import { existsSync as existsSync31, readFileSync as readFileSync18 } from "node:fs";
-import { join as join34 } from "node:path";
+import { join as join35 } from "node:path";
 var MAX_DREAM_CHARS = 2500;
 var APPEND_LINE_RE = /^\[[^\]]+\|\s*\d{4}-\d{2}-\d{2}T[^\]]+\]\s*.+$/;
 function readTicketAppends(ticketDir) {
-  const file = join34(ticketDir, "ticket.md");
+  const file = join35(ticketDir, "ticket.md");
   if (!existsSync31(file)) return [];
   try {
     return readFileSync18(file, "utf8").split(/\r?\n/).filter((line) => APPEND_LINE_RE.test(line.trim())).slice(-8);
@@ -10221,7 +11266,7 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
     (result.queued ??= []).push(ticketId);
     return;
   }
-  rmSync7(join35(located.dir, "review.md"), { force: true });
+  rmSync7(join36(located.dir, "review.md"), { force: true });
   const roleId = worker.binding.roleId || ctx.workerRoleId;
   const target = resolveDriverTarget(roleId, { getRoles: ctx.getRoles, getRuntimes: ctx.getRuntimes });
   if ("failure" in target) {
@@ -10234,7 +11279,7 @@ async function handleTicketRework(ticketId, reason, ctx, result) {
       const prepared = await prepareTicketWorkdir(
         {
           ticketId,
-          ticketPath: relative10(ctx.workspaceDir, join35(located.dir, "ticket.md")).replaceAll("\\", "/"),
+          ticketPath: relative12(ctx.workspaceDir, join36(located.dir, "ticket.md")).replaceAll("\\", "/"),
           usageGuidePath: "",
           roleId,
           stamp: "rework"
@@ -10482,7 +11527,7 @@ async function dispatchStartedTicket(payload, dctx, result) {
   const reuseFrom = typeof meta.reuseFrom === "string" && meta.reuseFrom.trim() ? meta.reuseFrom.trim() : void 0;
   const ticket = {
     ticketId,
-    ticketPath: relative11(dctx.workspaceDir, join36(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
+    ticketPath: relative13(dctx.workspaceDir, join37(dctx.ticketsRoot, "backlog", ticketId, "ticket.md")).replaceAll("\\", "/"),
     usageGuidePath: "",
     roleId,
     ...typeof meta.title === "string" ? { title: meta.title } : {},
@@ -10624,7 +11669,7 @@ async function ensureHostCoordinatorBound(input, ctx) {
 // parts/session-orchestrator/slot-recycle.ts
 import { execFileSync } from "node:child_process";
 import { existsSync as existsSync33 } from "node:fs";
-import { join as join37, relative as relative12 } from "node:path";
+import { join as join38, relative as relative14 } from "node:path";
 var SlotRecycleError = class extends Error {
   constructor(statusCode, message) {
     super(message);
@@ -10689,7 +11734,7 @@ async function executeSlotRecycle(input, ctx) {
   ctx.save();
   const gitSummary = readGitSummary(existingWorkDir);
   const recovery = buildDiskRecoveryContext(ctx.workspaceDir, ctx.ticketsRoot, ctx.timeline);
-  const ticketPath = located ? relative12(ctx.workspaceDir, join37(located.dir, "ticket.md")).replaceAll("\\", "/") : str3(meta.ticketPath);
+  const ticketPath = located ? relative14(ctx.workspaceDir, join38(located.dir, "ticket.md")).replaceAll("\\", "/") : str3(meta.ticketPath);
   const handoffPrompt = [
     `[DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 \xB7 \u5355\u69FD\u539F\u5730\u70ED\u66FF\u6362\u63A5\u7BA1]`,
     `- \u66FF\u6362\u539F\u56E0\uFF1A${reason}`,
@@ -10820,8 +11865,9 @@ function createRecycleRouteHandler(orchestrator) {
 }
 
 // parts/session-orchestrator/turn-receipt.ts
+init_contracts();
 import { existsSync as existsSync34, readFileSync as readFileSync19 } from "node:fs";
-import { join as join38 } from "node:path";
+import { join as join39 } from "node:path";
 function asRecord2(v) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : {};
 }
@@ -10844,7 +11890,7 @@ function hasOpenQuestionForTicket(workspaceDir, timeline, ticketId) {
     const qid = str4(data.questionId) || ev.id;
     if (!closedIds.has(ev.id) && !closedIds.has(qid)) return true;
   }
-  const qPath = join38(resolveWorkbenchDir(workspaceDir), "questions.json");
+  const qPath = join39(resolveWorkbenchDir(workspaceDir), "questions.json");
   if (existsSync34(qPath)) {
     try {
       const raw2 = JSON.parse(readFileSync19(qPath, "utf8").replace(/^\uFEFF/, ""));
@@ -10925,14 +11971,14 @@ async function checkWorkerUnsubmittedIdle(input, ctx) {
 
 // parts/session-orchestrator/dialogue-targets.ts
 import { existsSync as existsSync35, readFileSync as readFileSync20 } from "node:fs";
-import { join as join39 } from "node:path";
+import { join as join40 } from "node:path";
 var TICKET_RE = /^t-\d+$/i;
 function strField2(v) {
   return typeof v === "string" ? v.trim() : "";
 }
 function readTicketSnippet(dir) {
   try {
-    const file = join39(dir, "ticket.md");
+    const file = join40(dir, "ticket.md");
     if (!existsSync35(file)) return "";
     const raw2 = readFileSync20(file, "utf8").trim();
     return raw2.length <= 600 ? raw2 : `${raw2.slice(0, 599)}\u2026`;
@@ -11288,8 +12334,8 @@ ${target.ticketContext}`] : [],
   async deliverTicketIntervene(payload) {
     const rec = asRec(payload);
     const ticketId = strField2(rec.ticketId);
-    const text3 = strField2(rec.text);
-    if (!ticketId || !text3) return { delivered: false, reason: "missing-fields" };
+    const text4 = strField2(rec.text);
+    if (!ticketId || !text4) return { delivered: false, reason: "missing-fields" };
     this.resetForTicket(ticketId);
     let worker = findTicketWorker(this.ctx, ticketId);
     let spawnedFresh = false;
@@ -11309,7 +12355,7 @@ ${target.ticketContext}`] : [],
     const at = strField2(rec.at) || (/* @__PURE__ */ new Date()).toISOString();
     const prefix = strField2(rec.prefix) || "\u7528\u6237\u5B9E\u65F6\u5E72\u9884";
     const msg = `[${prefix} | ${ticketId} | ${at}]
-${text3}
+${text4}
 \uFF08\u5DF2\u539F\u6587\u8FFD\u52A0\u5230 ${strField2(rec.ticketPath) || "ticket.md"}\uFF0C\u8BF7\u7ACB\u5373\u6309\u6B64\u6700\u65B0\u8981\u6C42\u8C03\u6574\u5F53\u524D\u65BD\u5DE5\u3002\uFF09`;
     try {
       const res = await this.runTrackedSend(
@@ -11368,7 +12414,7 @@ var SessionOrchestrator = class {
     this.turnTimeoutMs = typeof rawTurnTimeout === "number" && Number.isFinite(rawTurnTimeout) && rawTurnTimeout >= 0 ? rawTurnTimeout : typeof config.spawnTimeoutMs === "number" && Number.isFinite(config.spawnTimeoutMs) && config.spawnTimeoutMs > 0 && config.spawnTimeoutMs < 5e3 ? config.spawnTimeoutMs : DEFAULT_TURN_TIMEOUT_MS;
     this.maxConcurrentWorkers = Math.min(12, Math.max(1, Math.floor(readNumber(config, "maxConcurrentWorkers", 4))));
     const configuredTickets = readString(config, "ticketsRoot");
-    this.ticketsRoot = configuredTickets ? isAbsolute9(configuredTickets) ? configuredTickets : resolve17(options.workspaceDir, configuredTickets) : resolveTicketsRoot(options.workspaceDir);
+    this.ticketsRoot = configuredTickets ? isAbsolute10(configuredTickets) ? configuredTickets : resolve19(options.workspaceDir, configuredTickets) : resolveTicketsRoot(options.workspaceDir);
     this.cwd = readString(config, "cwd") ?? options.workspaceDir;
     this.hostModel = normalizeModel(config.hostModel) ?? normalizeModel(config.model) ?? normalizeModel(config.defaultModel);
     this.store.load();
@@ -11936,7 +12982,7 @@ function createLivenessWatch(opts) {
 
 // parts/session-orchestrator/offpeak-gate.ts
 import { existsSync as existsSync37 } from "node:fs";
-import { join as join41 } from "node:path";
+import { join as join42 } from "node:path";
 
 // parts/session-orchestrator/offpeak-eval.ts
 var MINUTE_MS = 6e4;
@@ -12111,7 +13157,7 @@ function evaluateRoleGate(nowMs, model, cache, config) {
 
 // parts/session-orchestrator/offpeak-live.ts
 import { existsSync as existsSync36, mkdirSync as mkdirSync19, readFileSync as readFileSync21, renameSync as renameSync11, writeFileSync as writeFileSync17 } from "node:fs";
-import { dirname as dirname13, join as join40 } from "node:path";
+import { dirname as dirname13, join as join41 } from "node:path";
 var DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
 function validateCustomPricingUrl(raw2) {
   if (typeof raw2 !== "string") return void 0;
@@ -12148,7 +13194,7 @@ function writeJsonAtomic(path, data) {
   renameSync11(tmp, path);
 }
 function loadOffPeakConfig(dshRoot) {
-  const saved = readJsonSafe(join40(dshRoot, "workbench-v2", "offpeak-config.json"));
+  const saved = readJsonSafe(join41(dshRoot, "workbench-v2", "offpeak-config.json"));
   const base = defaultOffPeakConfig();
   if (!saved || typeof saved !== "object") return base;
   const mode = saved.mode === "new-only" || saved.mode === "checkpoint" ? saved.mode : "off";
@@ -12162,10 +13208,10 @@ function loadOffPeakConfig(dshRoot) {
   };
 }
 function saveOffPeakConfig(dshRoot, cfg) {
-  writeJsonAtomic(join40(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
+  writeJsonAtomic(join41(dshRoot, "workbench-v2", "offpeak-config.json"), cfg);
 }
 function loadLiveCache(dshRoot) {
-  const raw2 = readJsonSafe(join40(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
+  const raw2 = readJsonSafe(join41(dshRoot, "workbench-v2", "offpeak-live-cache.json"));
   if (!raw2 || typeof raw2 !== "object" || !Array.isArray(raw2.schedules)) return null;
   return {
     fetchedAt: typeof raw2.fetchedAt === "string" ? raw2.fetchedAt : "",
@@ -12175,7 +13221,7 @@ function loadLiveCache(dshRoot) {
   };
 }
 function saveLiveCache(dshRoot, cache) {
-  writeJsonAtomic(join40(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
+  writeJsonAtomic(join41(dshRoot, "workbench-v2", "offpeak-live-cache.json"), cache);
 }
 function pad22(n) {
   return String(n).padStart(2, "0");
@@ -12261,7 +13307,7 @@ function parseHolidayPayload(raw2, year, sourceUrl, fetchedAt) {
   };
 }
 function readLocalCustomSchedules(dshRoot) {
-  const custom = readJsonSafe(join40(dshRoot, "workbench-v2", "offpeak-sources.json"));
+  const custom = readJsonSafe(join41(dshRoot, "workbench-v2", "offpeak-sources.json"));
   return Array.isArray(custom?.schedules) ? custom.schedules : [];
 }
 async function fetchText(url, fetchFn) {
@@ -12665,7 +13711,7 @@ var OffPeakGate = class {
     const workerModel = this.deps.getRoleModel(this.deps.workerRoleId);
     const { primary: ev, roleStates } = this.evaluateAggregate(ms);
     const yearCal = this.liveCache?.holidaysByYear[String(yr)];
-    const deferredIds = [...this.deferredIds].filter((id2) => existsSync37(join41(this.deps.ticketsRoot, "backlog", id2)));
+    const deferredIds = [...this.deferredIds].filter((id2) => existsSync37(join42(this.deps.ticketsRoot, "backlog", id2)));
     return {
       mode: this.config.mode,
       status: ev.status,
@@ -12942,7 +13988,7 @@ var mount = (chassis, env) => {
     chassis.on("remote.updated", (payload) => {
       const rec = payload && typeof payload === "object" ? payload : void 0;
       if (rec?.paused === true) return;
-      if (existsSync38(join42(env.workspaceDir, ".workbench", "paused"))) return;
+      if (existsSync38(join43(env.workspaceDir, ".workbench", "paused"))) return;
       void engine.sync().catch(() => {
       });
     }),
@@ -12992,13 +14038,13 @@ var sessionOrchestratorPart = {
 
 // parts/dropin-parts/index.ts
 import { existsSync as existsSync40, readdirSync as readdirSync13, readFileSync as readFileSync22, statSync as statSync22, watch } from "node:fs";
-import { basename as basename10, extname as extname6, join as join44, resolve as resolve19 } from "node:path";
+import { basename as basename11, extname as extname7, join as join45, resolve as resolve21 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // parts/dropin-parts/loader-helpers.ts
 import { spawn as spawn4 } from "node:child_process";
 import { existsSync as existsSync39, mkdirSync as mkdirSync20, statSync as statSync21, writeFileSync as writeFileSync18 } from "node:fs";
-import { basename as basename9, dirname as dirname14, extname as extname5, join as join43, resolve as resolve18 } from "node:path";
+import { basename as basename10, dirname as dirname14, extname as extname6, join as join44, resolve as resolve20 } from "node:path";
 var CORE_PART_IDS = /* @__PURE__ */ new Set([
   "worktree-isolation",
   "python-runtime",
@@ -13062,7 +14108,7 @@ function seedDropinExamples(targetDir) {
   mkdirSync20(targetDir, { recursive: true });
   const created = [];
   for (const [file, content] of [["_example.mjs", EXAMPLE_MJS], ["_example.py", EXAMPLE_PY]]) {
-    const dest = join43(targetDir, file);
+    const dest = join44(targetDir, file);
     if (!existsSync39(dest)) {
       writeFileSync18(dest, content, "utf8");
       created.push(dest);
@@ -13094,13 +14140,13 @@ function parsePythonDropinHeader(filePath, source) {
     parameters[pm[1]] = spec;
   }
   if (!sawTag) return null;
-  const stem = basename9(filePath, extname5(filePath)).replace(/[^a-zA-Z0-9_-]+/g, "-");
+  const stem = basename10(filePath, extname6(filePath)).replace(/[^a-zA-Z0-9_-]+/g, "-");
   const id2 = (meta.id || `py-${stem}`).trim();
   const parsedRoles = (meta.roles || "coordinator,worker").split(",").map((r) => r.trim()).filter((r) => VALID_ROLES.has(r));
   return {
     id: id2,
     name: (meta.name || id2).trim(),
-    summary: (meta.summary || `\u7528\u6237 Python \u5355\u6587\u4EF6\u96F6\u4EF6\uFF08${basename9(filePath)}\uFF09`).trim(),
+    summary: (meta.summary || `\u7528\u6237 Python \u5355\u6587\u4EF6\u96F6\u4EF6\uFF08${basename10(filePath)}\uFF09`).trim(),
     toolName: (meta.tool || `wb_${id2.replace(/[^a-zA-Z0-9_]+/g, "_")}`).trim(),
     func: (meta.func || "run").trim(),
     roles: parsedRoles.length ? parsedRoles : ["coordinator", "worker"],
@@ -13108,7 +14154,7 @@ function parsePythonDropinHeader(filePath, source) {
   };
 }
 function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
-  return new Promise((resolve29, reject) => {
+  return new Promise((resolve31, reject) => {
     const child = spawn4(bin, pyArgs, {
       cwd,
       stdio: "pipe",
@@ -13121,7 +14167,7 @@ function spawnPythonWithStdin(bin, pyArgs, stdinText, cwd, timeoutMs) {
       settled = true;
       clearTimeout(timer);
       if (err) reject(err);
-      else resolve29(out ?? "");
+      else resolve31(out ?? "");
     };
     const timer = setTimeout(() => {
       try {
@@ -13198,10 +14244,10 @@ function resolveDropinDirs(env) {
   if (Array.isArray(configured)) {
     return configured.filter((d) => typeof d === "string" && d.trim().length > 0);
   }
-  return [join43(env.workspaceDir, ".workbench", "parts"), join43(env.homeDir, "parts")];
+  return [join44(env.workspaceDir, ".workbench", "parts"), join44(env.homeDir, "parts")];
 }
 function nearestExistingDir(target) {
-  let cur = resolve18(target);
+  let cur = resolve20(target);
   while (true) {
     if (existsSync39(cur)) {
       try {
@@ -13288,8 +14334,8 @@ function getDropinRegistry(chassis) {
   return chassis[DROPIN_KEY];
 }
 async function loadDropinFile(filePath, mtimeMs, chassis, env, disabled) {
-  const ext = extname6(filePath).toLowerCase();
-  const base = basename10(filePath);
+  const ext = extname7(filePath).toLowerCase();
+  const base = basename11(filePath);
   if (base.startsWith("_") || base.startsWith(".") || base.includes(".test.")) return null;
   const childAbort = new AbortController();
   const parentAbort = () => childAbort.abort();
@@ -13422,7 +14468,7 @@ var dropinPartsPart = {
           continue;
         }
         for (const name of entries) {
-          const full = join44(dir, name);
+          const full = join45(dir, name);
           try {
             const st = statSync22(full);
             if (!st.isFile()) continue;
@@ -13458,9 +14504,9 @@ var dropinPartsPart = {
         changed = true;
       }
       ensureWatchers();
-      const snapshot2 = [...reportsById.values()].map((r) => ({ ...r }));
-      if (initialDone && changed) chassis.emit("dropin.changed", { parts: snapshot2 });
-      return snapshot2;
+      const snapshot3 = [...reportsById.values()].map((r) => ({ ...r }));
+      if (initialDone && changed) chassis.emit("dropin.changed", { parts: snapshot3 });
+      return snapshot3;
     };
     const rescan = () => {
       scanQueue = scanQueue.then(runScan, runScan);
@@ -13478,7 +14524,7 @@ var dropinPartsPart = {
       if (chassis.signal.aborted) return;
       const desired = /* @__PURE__ */ new Set();
       for (const dir of dirs) {
-        const target = existsSync40(dir) ? resolve19(dir) : nearestExistingDir(dir);
+        const target = existsSync40(dir) ? resolve21(dir) : nearestExistingDir(dir);
         if (target) desired.add(target);
       }
       for (const [watched, w] of [...watchersByDir.entries()]) {
@@ -13537,18 +14583,19 @@ var dropinPartsPart = {
 };
 
 // parts/execution-guard/index.ts
+init_contracts();
 import { execFile as execFile3 } from "node:child_process";
 import { existsSync as existsSync41, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync8, writeFileSync as writeFileSync19 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
-import { isAbsolute as isAbsolute11, join as join45, normalize, relative as relative13, resolve as resolve21 } from "node:path";
+import { isAbsolute as isAbsolute12, join as join46, normalize as normalize2, relative as relative15, resolve as resolve23 } from "node:path";
 
 // parts/execution-guard/patch-syntax.ts
 import { readFileSync as readFileSync23 } from "node:fs";
-import { extname as extname7, isAbsolute as isAbsolute10, resolve as resolve20 } from "node:path";
+import { extname as extname8, isAbsolute as isAbsolute11, resolve as resolve22 } from "node:path";
 var CODE_EXTS = /* @__PURE__ */ new Set([".json", ".js", ".mjs", ".cjs", ".py"]);
 function resolveTargetPath(raw2, baseDir) {
   const clean2 = raw2.trim();
-  return isAbsolute10(clean2) ? clean2 : resolve20(baseDir, clean2);
+  return isAbsolute11(clean2) ? clean2 : resolve22(baseDir, clean2);
 }
 function readPatchInput(args) {
   for (const key of ["input", "patch", "patchText", "content"]) {
@@ -13557,10 +14604,10 @@ function readPatchInput(args) {
   return "";
 }
 function extractApplyPatchPaths(args) {
-  const text3 = readPatchInput(args);
-  if (!text3) return [];
+  const text4 = readPatchInput(args);
+  if (!text4) return [];
   const paths = [];
-  for (const line of text3.split(/\r?\n/)) {
+  for (const line of text4.split(/\r?\n/)) {
     const m = /^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/.exec(line);
     if (m && m[1]) paths.push(m[1].trim());
   }
@@ -13615,9 +14662,9 @@ function applyHunksInMemory(before, hunkLines) {
   return fileLines.join("\n");
 }
 function collectApplyPatchTargets(args, baseDir) {
-  const text3 = readPatchInput(args);
-  if (!text3) return [];
-  const lines = text3.split(/\r?\n/);
+  const text4 = readPatchInput(args);
+  if (!text4) return [];
+  const lines = text4.split(/\r?\n/);
   const targets = [];
   let i = 0;
   while (i < lines.length) {
@@ -13625,7 +14672,7 @@ function collectApplyPatchTargets(args, baseDir) {
     const addM = /^\*\*\*\s+Add File:\s*(.+?)\s*$/.exec(line);
     if (addM) {
       const fp = resolveTargetPath(addM[1], baseDir);
-      const ext = extname7(fp).toLowerCase();
+      const ext = extname8(fp).toLowerCase();
       const body = [];
       i += 1;
       while (i < lines.length && !lines[i].startsWith("*** ")) {
@@ -13650,7 +14697,7 @@ function collectApplyPatchTargets(args, baseDir) {
         hunkLines.push(lines[i]);
         i += 1;
       }
-      const ext = extname7(dstFp).toLowerCase();
+      const ext = extname8(dstFp).toLowerCase();
       if (!CODE_EXTS.has(ext)) continue;
       try {
         const before = readFileSync23(srcFp, "utf8");
@@ -13667,7 +14714,7 @@ function collectApplyPatchTargets(args, baseDir) {
 function collectWriteSyntaxTargets(toolName, args, baseDir) {
   if (toolName === "apply_patch") return collectApplyPatchTargets(args, baseDir);
   const rawFp = String(args.file_path ?? args.path ?? args.Path ?? "");
-  const ext = extname7(rawFp).toLowerCase();
+  const ext = extname8(rawFp).toLowerCase();
   if (!rawFp || !CODE_EXTS.has(ext)) return [];
   const fp = resolveTargetPath(rawFp, baseDir);
   let content = null;
@@ -13761,16 +14808,16 @@ function normalizedKillScanText(toolName, args) {
   return raw2 ? raw2.replace(/`/g, "") : "";
 }
 function normCase(p) {
-  const n = normalize(p);
+  const n = normalize2(p);
   return process.platform === "win32" ? n.toLowerCase() : n;
 }
 function isInside(target, base) {
-  const rel = relative13(normCase(base), normCase(target));
-  return rel === "" || !rel.startsWith("..") && !isAbsolute11(rel);
+  const rel = relative15(normCase(base), normCase(target));
+  return rel === "" || !rel.startsWith("..") && !isAbsolute12(rel);
 }
 function isAllowedQaPath(rawTarget, wsRoot) {
-  const tempRoot = resolve21(tmpdir3());
-  const candidates = [isAbsolute11(rawTarget) ? resolve21(rawTarget) : resolve21(wsRoot, rawTarget)];
+  const tempRoot = resolve23(tmpdir3());
+  const candidates = [isAbsolute12(rawTarget) ? resolve23(rawTarget) : resolve23(wsRoot, rawTarget)];
   if (existsSync41(candidates[0])) {
     try {
       candidates.push(realpathSync3(candidates[0]));
@@ -13798,7 +14845,7 @@ function checkQaSourceBoundary(toolName, args, guardCtx) {
     return null;
   }
   if (!QA_INSPECT_TOOLS.has(toolName)) return null;
-  const wsRoot = resolve21(guardCtx.workspaceDir || process.cwd());
+  const wsRoot = resolve23(guardCtx.workspaceDir || process.cwd());
   if (toolName === "apply_patch") {
     const patchPaths = extractApplyPatchPaths(args);
     if (patchPaths.length === 0 || patchPaths.some((p) => !isAllowedQaPath(p, wsRoot))) {
@@ -13850,8 +14897,8 @@ async function checkSyntaxBeforeWrite(toolName, args, guardCtx) {
       }
       continue;
     }
-    const dir = mkdtempSync(join45(tmpdir3(), "wb-syntax-"));
-    const file = join45(dir, `check${ext}`);
+    const dir = mkdtempSync(join46(tmpdir3(), "wb-syntax-"));
+    const file = join46(dir, `check${ext}`);
     try {
       writeFileSync19(file, content, "utf8");
       const err = ext === ".py" ? await runCheck(process.env.DSH_PYTHON || "python", ["-m", "py_compile", file]) : await runCheck(process.execPath, ["--check", file], { ...process.env, ELECTRON_RUN_AS_NODE: "1" });
@@ -14060,22 +15107,22 @@ var parseBridgeUrl = (req) => {
   }
 };
 async function readBridgeJsonBody(req) {
-  let text3 = "";
+  let text4 = "";
   if (req.body !== void 0) {
-    text3 = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-    if (Buffer.byteLength(text3, "utf8") > MAX_BRIDGE_BODY_BYTES) throw new Error("Request body too large");
+    text4 = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    if (Buffer.byteLength(text4, "utf8") > MAX_BRIDGE_BODY_BYTES) throw new Error("Request body too large");
   } else {
     let bytes = 0;
     for await (const chunk of req) {
       const part = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
       bytes += Buffer.byteLength(part, "utf8");
       if (bytes > MAX_BRIDGE_BODY_BYTES) throw new Error("Request body too large");
-      text3 += part;
+      text4 += part;
     }
   }
   let body = {};
   try {
-    body = text3.trim() ? JSON.parse(text3) : {};
+    body = text4.trim() ? JSON.parse(text4) : {};
   } catch {
     throw new Error("Invalid JSON body");
   }
@@ -14171,7 +15218,18 @@ function mountWebServerBridge(webServer, deps) {
   const lastStateByWs = /* @__PURE__ */ new Map();
   const disposers = [];
   let unsubscribe;
+  let heartbeatTimer = null;
   let stopped = false;
+  const heartbeatMs = typeof deps.sseHeartbeatMs === "number" && Number.isFinite(deps.sseHeartbeatMs) && deps.sseHeartbeatMs > 0 ? Math.max(20, Math.floor(deps.sseHeartbeatMs)) : 22e3;
+  const isClientDead = (client) => Boolean(
+    !client || client.destroyed === true || client.writableEnded === true || client.writableDestroyed === true || client.socket?.destroyed === true || client.socket?.writableEnded === true
+  );
+  const stopHeartbeat = () => {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
   const isCoordinatorWatching = (wsKey) => {
     for (const c of clients.values()) {
       if (c.isCoordinator && (!wsKey || !c.wsKey || c.wsKey === wsKey)) return true;
@@ -14188,18 +15246,6 @@ function mountWebServerBridge(webServer, deps) {
     }
     return { coordinatorWatching: watching, coordinatorOnline: watching || hasNative };
   };
-  const broadcastPresence = (wsKey, stateRaw) => {
-    const { coordinatorWatching, coordinatorOnline } = computeOnline(stateRaw, wsKey);
-    const frame = `event: coordinator.presence
-data: ${safeJson({ event: "coordinator.presence", coordinatorWatching, coordinatorOnline })}
-
-`;
-    for (const [client, meta] of clients.entries()) {
-      if (meta.isCoordinator) continue;
-      if (wsKey && meta.wsKey && wsKey !== meta.wsKey) continue;
-      client.write?.(frame);
-    }
-  };
   const notifyCount = () => {
     let uiCount = 0;
     for (const c of clients.values()) if (!c.isCoordinator) uiCount += 1;
@@ -14208,13 +15254,76 @@ data: ${safeJson({ event: "coordinator.presence", coordinatorWatching, coordinat
     } catch {
     }
   };
+  const dropClient = (client) => {
+    const prev = clients.get(client);
+    if (!clients.delete(client)) return;
+    if (clients.size === 0) stopHeartbeat();
+    notifyCount();
+    if (prev?.isCoordinator) broadcastPresence(prev.wsKey, lastStateByWs.get(prev.wsKey));
+  };
+  const safeWrite = (client, frame) => {
+    if (isClientDead(client)) {
+      dropClient(client);
+      return false;
+    }
+    try {
+      client.write?.(frame);
+      if (isClientDead(client)) {
+        dropClient(client);
+        return false;
+      }
+      return true;
+    } catch {
+      try {
+        client.end?.();
+      } catch {
+      }
+      try {
+        client.destroy?.();
+      } catch {
+      }
+      dropClient(client);
+      return false;
+    }
+  };
+  const ensureHeartbeat = () => {
+    if (heartbeatTimer !== null || stopped || clients.size === 0) return;
+    heartbeatTimer = setInterval(() => {
+      if (stopped || clients.size === 0) {
+        stopHeartbeat();
+        return;
+      }
+      for (const client of [...clients.keys()]) {
+        safeWrite(client, ": ping\n\n");
+      }
+    }, heartbeatMs);
+    heartbeatTimer.unref?.();
+  };
+  const broadcastPresence = (wsKey, stateRaw) => {
+    const { coordinatorWatching, coordinatorOnline } = computeOnline(stateRaw, wsKey);
+    const frame = `event: coordinator.presence
+data: ${safeJson({ event: "coordinator.presence", coordinatorWatching, coordinatorOnline })}
+
+`;
+    for (const [client, meta] of [...clients.entries()]) {
+      if (meta.isCoordinator) continue;
+      if (wsKey && meta.wsKey && wsKey !== meta.wsKey) continue;
+      safeWrite(client, frame);
+    }
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    stopHeartbeat();
     deps.signal?.removeEventListener("abort", stop);
     if (typeof unsubscribe === "function") unsubscribe();
     unsubscribe = void 0;
-    for (const client of clients.keys()) client.end?.();
+    for (const client of [...clients.keys()]) {
+      try {
+        client.end?.();
+      } catch {
+      }
+    }
     clients.clear();
     notifyCount();
   };
@@ -14238,9 +15347,9 @@ data: ${safeJson({ event: "coordinator.presence", coordinatorWatching, coordinat
 data: ${safeJson(data)}
 
 `;
-      for (const [client, meta] of clients.entries()) {
+      for (const [client, meta] of [...clients.entries()]) {
         if (eventWsKey && meta.wsKey && eventWsKey !== meta.wsKey) continue;
-        client.write?.(frame);
+        safeWrite(client, frame);
       }
     });
   };
@@ -14258,8 +15367,11 @@ data: ${safeJson(data)}
     res.setHeader?.("content-type", "text/event-stream; charset=utf-8");
     res.setHeader?.("cache-control", "no-cache, no-transform");
     res.setHeader?.("connection", "keep-alive");
-    if (stopped) {
-      res.end?.();
+    if (stopped || isClientDead(res)) {
+      try {
+        res.end?.();
+      } catch {
+      }
       return;
     }
     const url = parseBridgeUrl(req);
@@ -14267,17 +15379,16 @@ data: ${safeJson(data)}
     const isCoordinator = url.searchParams.get("role") === "coordinator";
     clients.set(res, { wsKey, isCoordinator });
     notifyCount();
-    res.write?.("retry: 1000\n\n");
+    if (!safeWrite(res, "retry: 1000\n\n")) return;
     ensureEvents();
+    ensureHeartbeat();
     if (isCoordinator) broadcastPresence(wsKey, lastStateByWs.get(wsKey));
     const drop = () => {
-      const prev = clients.get(res);
-      if (!clients.delete(res)) return;
-      notifyCount();
-      if (prev?.isCoordinator) broadcastPresence(prev.wsKey, lastStateByWs.get(prev.wsKey));
+      dropClient(res);
     };
     req.on?.("close", drop);
     res.on?.("close", drop);
+    res.on?.("finish", drop);
     res.on?.("error", drop);
   };
   const configHandler = async (req, res) => {
@@ -14343,7 +15454,7 @@ data: ${safeJson(data)}
     }, "exact"],
     ["/reload", postRoute(deps.reloadHost), "exact"]
   ];
-  const reserved = new Set(entries.map(([s]) => s));
+  const reserved2 = new Set(entries.map(([s]) => s));
   const OVERRIDABLE = /* @__PURE__ */ new Set(["/reload"]);
   for (const route of deps.extraRoutes?.() ?? []) {
     const suffix = route.suffix.startsWith("/") ? route.suffix : `/${route.suffix}`;
@@ -14362,13 +15473,13 @@ data: ${safeJson(data)}
       }
       return route.handler({ req, res, url: parseBridgeUrl(req) });
     };
-    if (reserved.has(suffix)) {
+    if (reserved2.has(suffix)) {
       if (!OVERRIDABLE.has(suffix)) continue;
       const index = entries.findIndex(([existing]) => existing === suffix);
       if (index >= 0) entries[index] = [suffix, handler, kind];
       continue;
     }
-    reserved.add(suffix);
+    reserved2.add(suffix);
     entries.push([suffix, handler, kind]);
   }
   for (const [suffix, handler, kind] of entries) {
@@ -14390,7 +15501,7 @@ data: ${safeJson(data)}
     const result = webServer.register({ kind, path: `${API_PREFIX}${suffix}`, auth: "anonymous", handler: wrapped });
     if (typeof result === "function") disposers.push(result);
   }
-  if (typeof deps.extraRoutes === "function" && !reserved.has("/")) {
+  if (typeof deps.extraRoutes === "function" && !reserved2.has("/")) {
     const dynamicHandler = async (req, res) => {
       try {
         const url = parseBridgeUrl(req);
@@ -14825,7 +15936,7 @@ var CursorTracker = class {
     const theme = roleColor(roleId, roleName);
     const phase = pick(input.phase) || previous?.phase || cursorPhase(action);
     const intent = pick(input.intent) || humanizeCursorAction(action);
-    const state = {
+    const state2 = {
       agentId,
       roleName,
       color: pick(input.color) || previous?.color || theme || COLORS[this.colorIndex++ % COLORS.length],
@@ -14846,15 +15957,15 @@ var CursorTracker = class {
       updatedAt: now,
       lastSeen: now
     };
-    this.cursors.set(agentId, state);
-    return state;
+    this.cursors.set(agentId, state2);
+    return state2;
   }
   find(anchorId, now = this.clock()) {
     this.prune(now);
     let found;
-    for (const state of this.cursors.values()) {
-      if (state.anchorId !== anchorId && state.anchor !== anchorId) continue;
-      if (!found || state.lastSeen >= found.lastSeen) found = state;
+    for (const state2 of this.cursors.values()) {
+      if (state2.anchorId !== anchorId && state2.anchor !== anchorId) continue;
+      if (!found || state2.lastSeen >= found.lastSeen) found = state2;
     }
     return found;
   }
@@ -14869,7 +15980,7 @@ var CursorTracker = class {
     return [...this.cursors.values()].sort((a, b) => a.lastSeen - b.lastSeen);
   }
   prune(now = this.clock()) {
-    for (const [agentId, state] of this.cursors) if (now - state.lastSeen > this.ttlMs) this.cursors.delete(agentId);
+    for (const [agentId, state2] of this.cursors) if (now - state2.lastSeen > this.ttlMs) this.cursors.delete(agentId);
     return [...this.cursors.values()];
   }
   tick(now = this.clock()) {
@@ -14905,7 +16016,7 @@ var LiveDraftReducer = class {
     }
     const field = pick(event.field);
     if (field) fields[field] = fieldValue(event.value);
-    const state = {
+    const state2 = {
       ticketId,
       nodeId: pick(event.nodeId) || previous?.nodeId,
       roleId: pick(event.roleId) || previous?.roleId,
@@ -14913,8 +16024,8 @@ var LiveDraftReducer = class {
       lastField: field || previous?.lastField,
       updatedAt: timeOf2(event.at, now)
     };
-    this.drafts.set(ticketId, state);
-    return state;
+    this.drafts.set(ticketId, state2);
+    return state2;
   }
   reduce(event, now = Date.now()) {
     return this.apply(event, now);
@@ -14943,14 +16054,14 @@ var LiveDraftReducer = class {
 var mount3 = (chassis) => {
   const tracker = new CursorTracker();
   const drafts = new LiveDraftReducer();
-  const snapshot2 = () => ({ cursors: tracker.list(), drafts: drafts.snapshot() });
+  const snapshot3 = () => ({ cursors: tracker.list(), drafts: drafts.snapshot() });
   const offCursor = chassis.on("agent.cursor", (payload) => {
     tracker.update(payload);
-    chassis.emit("virtual-cursors.changed", snapshot2());
+    chassis.emit("virtual-cursors.changed", snapshot3());
   });
   const offDraft = chassis.on("ticket.draft.field", (payload) => {
     drafts.apply(payload);
-    chassis.emit("virtual-cursors.changed", snapshot2());
+    chassis.emit("virtual-cursors.changed", snapshot3());
   });
   chassis.signal?.addEventListener("abort", () => {
     offCursor();
@@ -14976,24 +16087,25 @@ var virtualCursorsPart = {
 // parts/external-router/index.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { existsSync as existsSync46, readFileSync as readFileSync26 } from "node:fs";
-import { join as join49 } from "node:path";
+import { join as join50 } from "node:path";
 
 // parts/external-router/acp-client.ts
-import { join as join48 } from "node:path";
+import { join as join49 } from "node:path";
 
 // parts/external-router/acp-permissions.ts
 import { existsSync as existsSync44, mkdirSync as mkdirSync22, readFileSync as readFileSync25, renameSync as renameSync13, writeFileSync as writeFileSync21 } from "node:fs";
-import { dirname as dirname16, resolve as resolve22 } from "node:path";
+import { dirname as dirname16, resolve as resolve24 } from "node:path";
 
 // parts/external-router/profiles.ts
 import { existsSync as existsSync43 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join47 } from "node:path";
+import { join as join48 } from "node:path";
 
 // parts/external-router/model-cache.ts
+init_contracts();
 import { execFile as execFile4 } from "node:child_process";
 import { existsSync as existsSync42, mkdirSync as mkdirSync21, readFileSync as readFileSync24, renameSync as renameSync12, writeFileSync as writeFileSync20 } from "node:fs";
-import { dirname as dirname15, join as join46 } from "node:path";
+import { dirname as dirname15, join as join47 } from "node:path";
 import { promisify } from "node:util";
 
 // parts/external-router/proxy-env.ts
@@ -15151,7 +16263,7 @@ function initModelCache(homeDir) {
   const resolvedHome = resolveWorkbenchHome(homeDir);
   const existing = storesByHome.get(resolvedHome);
   if (existing) return existing;
-  const filePath = join46(resolvedHome, "acp-models.json");
+  const filePath = join47(resolvedHome, "acp-models.json");
   let loaded = {};
   if (existsSync42(filePath)) {
     try {
@@ -15165,7 +16277,7 @@ function initModelCache(homeDir) {
 }
 function writeModelStore(resolvedHome, store) {
   try {
-    const filePath = join46(resolvedHome, "acp-models.json");
+    const filePath = join47(resolvedHome, "acp-models.json");
     mkdirSync21(dirname15(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync20(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
@@ -15280,8 +16392,8 @@ async function refreshProfileModels(homeDir, profile) {
 
 // parts/external-router/profiles.ts
 var PROCESS_KILL_RE = /(stop-process|\bspps\b|taskkill|tskill|pkill|killall|\bkill\b|wmic\s+process.*delete|\.kill\s*\()/i;
-function isProcessKillCommand(text3) {
-  return PROCESS_KILL_RE.test(text3);
+function isProcessKillCommand(text4) {
+  return PROCESS_KILL_RE.test(text4);
 }
 function findOnPath(names) {
   const pathEnv = process.env.PATH || process.env.Path || "";
@@ -15290,7 +16402,7 @@ function findOnPath(names) {
     const trimmed = dir.trim();
     if (!trimmed) continue;
     for (const name of names) {
-      const candidate = join47(trimmed, name);
+      const candidate = join48(trimmed, name);
       if (existsSync43(candidate)) return candidate;
     }
   }
@@ -15307,45 +16419,45 @@ function resolveCliBinary(envVar, pathNames, winCandidates, unixCandidates) {
 }
 function resolveAgyBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join47(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join47(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join48(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join48(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_AGY_BIN",
     process.platform === "win32" ? ["agy.exe", "agy.cmd"] : ["agy"],
     [
-      join47(localApp, "agy", "bin", "agy.exe"),
-      join47(localApp, "Programs", "agy", "agy.exe"),
-      join47(home, ".local", "bin", "agy.exe"),
-      join47(appData, "npm", "agy.cmd")
+      join48(localApp, "agy", "bin", "agy.exe"),
+      join48(localApp, "Programs", "agy", "agy.exe"),
+      join48(home, ".local", "bin", "agy.exe"),
+      join48(appData, "npm", "agy.cmd")
     ],
     [
-      join47(home, ".local", "bin", "agy"),
+      join48(home, ".local", "bin", "agy"),
       "/opt/homebrew/bin/agy",
       "/usr/local/bin/agy",
-      join47(home, ".npm-global", "bin", "agy")
+      join48(home, ".npm-global", "bin", "agy")
     ]
   );
 }
 function resolveClaudeBinary() {
   const home = homedir2();
-  const localApp = process.env.LOCALAPPDATA || join47(home, "AppData", "Local");
-  const appData = process.env.APPDATA || join47(home, "AppData", "Roaming");
+  const localApp = process.env.LOCALAPPDATA || join48(home, "AppData", "Local");
+  const appData = process.env.APPDATA || join48(home, "AppData", "Roaming");
   return resolveCliBinary(
     "DSH_CLAUDE_BIN",
     process.platform === "win32" ? ["claude-agent-acp.cmd", "claude.exe", "claude.cmd"] : ["claude-agent-acp", "claude"],
     [
-      join47(appData, "npm", "claude-agent-acp.cmd"),
-      join47(appData, "npm", "claude.cmd"),
-      join47(appData, "npm", "claude.exe"),
-      join47(home, ".local", "bin", "claude.exe"),
-      join47(localApp, "Programs", "claude", "claude.exe")
+      join48(appData, "npm", "claude-agent-acp.cmd"),
+      join48(appData, "npm", "claude.cmd"),
+      join48(appData, "npm", "claude.exe"),
+      join48(home, ".local", "bin", "claude.exe"),
+      join48(localApp, "Programs", "claude", "claude.exe")
     ],
     [
-      join47(home, ".local", "bin", "claude-agent-acp"),
-      join47(home, ".local", "bin", "claude"),
+      join48(home, ".local", "bin", "claude-agent-acp"),
+      join48(home, ".local", "bin", "claude"),
       "/opt/homebrew/bin/claude",
       "/usr/local/bin/claude",
-      join47(home, ".npm-global", "bin", "claude")
+      join48(home, ".npm-global", "bin", "claude")
     ]
   );
 }
@@ -15494,9 +16606,9 @@ function isCoordinatorBlockedWrite(toolCall, name, workspaceDir) {
   if (!isWriteOrDeleteTool(toolCall, name)) return false;
   const paths = extractTargetPaths(toolCall);
   if (paths.length === 0) return true;
-  const wsResolved = workspaceDir ? resolve22(workspaceDir) : "";
+  const wsResolved = workspaceDir ? resolve24(workspaceDir) : "";
   return paths.some((p) => {
-    const norm = (wsResolved ? resolve22(wsResolved, p) : p).replace(/\\/g, "/").toLowerCase();
+    const norm = (wsResolved ? resolve24(wsResolved, p) : p).replace(/\\/g, "/").toLowerCase();
     if (wsResolved) {
       const wsNorm = wsResolved.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
       if (!norm.startsWith(`${wsNorm}/`) && norm !== wsNorm) return false;
@@ -15668,8 +16780,8 @@ function writeAcpJson(entry, payload) {
 function sendAcpRpc(entry, method, params) {
   if (entry.closed) return Promise.reject(new Error(`ACP process closed before ${method}`));
   const id2 = ++entry.nextId;
-  return new Promise((resolve29, reject) => {
-    entry.pending.set(id2, { resolve: resolve29, reject });
+  return new Promise((resolve31, reject) => {
+    entry.pending.set(id2, { resolve: resolve31, reject });
     try {
       entry.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: id2, method, params })}
 `);
@@ -15794,7 +16906,7 @@ function killAcpEntry(entry, reason = "ACP session stopped") {
 }
 
 // parts/external-router/protocol.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var HUMAN_SOURCE_KINDS = /* @__PURE__ */ new Set(["user", "user-question-reply", "im", "qq", "schedule", "goal", "agent-message"]);
 var SYNTHETIC_TEXT_RE = /^(?:\s*Time sampled while preparing turn\b|\s*<(?:dsh-time-context|system-reminder)\b)/i;
 var DELEGATED_SUBAGENT_RE = /\b(?:you are a delegated subagent|delegated subagent)\b/i;
@@ -15870,8 +16982,8 @@ function extractConversationKey(messages = []) {
   if (firstUser && typeof firstUser.id === "string" && firstUser.id.trim()) {
     return firstUser.id.trim();
   }
-  const text3 = firstUser ? contentToText(firstUser.content) : "default";
-  return createHash4("sha1").update(text3.slice(0, 256)).digest("hex").slice(0, 16);
+  const text4 = firstUser ? contentToText(firstUser.content) : "default";
+  return createHash6("sha1").update(text4.slice(0, 256)).digest("hex").slice(0, 16);
 }
 function extractLatestUserText(messages = []) {
   const collected = [];
@@ -16035,7 +17147,7 @@ var AcpSessionPool = class {
     this.bridgeScriptPath = bridgeScriptPath;
     this.requestApproval = requestApproval;
     this.homeDir = homeDir;
-    this.storePath = join48(this.homeDir, "external-acp-sessions.json");
+    this.storePath = join49(this.homeDir, "external-acp-sessions.json");
     this.savedIds = readSessionMap(this.storePath);
     this.reaper = setInterval(() => this.reapIdle(), 6e4);
     this.reaper.unref?.();
@@ -16193,17 +17305,17 @@ var AcpSessionPool = class {
       active = null;
       push({ type: "block-end", index: done.index, block: { type: done.type, text: done.text } });
     };
-    const emitDelta = (kind, text3) => {
-      if (!text3) return;
+    const emitDelta = (kind, text4) => {
+      if (!text4) return;
       if (active && active.type !== kind) closeActive();
       if (!active) {
         blockIdx += 1;
         active = { index: blockIdx, type: kind, text: "" };
         push({ type: "block-start", index: blockIdx, blockType: kind });
       }
-      active.text += text3;
-      if (kind === "text") emittedText += text3;
-      push({ type: kind === "text" ? "text-delta" : "reasoning-delta", index: active.index, text: text3 });
+      active.text += text4;
+      if (kind === "text") emittedText += text4;
+      push({ type: kind === "text" ? "text-delta" : "reasoning-delta", index: active.index, text: text4 });
     };
     let live = entry;
     const onAbort = () => {
@@ -16300,10 +17412,10 @@ var AcpSessionPool = class {
 
 // parts/external-router/index.ts
 var HUB_KEY = Symbol.for("dsh-workbench-v2.external-router-hub");
-async function* yieldSingleText(text3) {
+async function* yieldSingleText(text4) {
   yield { type: "block-start", index: 0, blockType: "text" };
-  yield { type: "text-delta", index: 0, text: text3 };
-  yield { type: "block-end", index: 0, block: { type: "text", text: text3 } };
+  yield { type: "text-delta", index: 0, text: text4 };
+  yield { type: "block-end", index: 0, block: { type: "text", text: text4 } };
   yield { type: "finish", reason: { kind: "stop" } };
 }
 async function resolveImageBlocks(images, attachments, signal) {
@@ -16477,7 +17589,7 @@ var externalRouterPart = {
     const getCoordinatorPrompt = typeof cfg.getCoordinatorPrompt === "function" ? cfg.getCoordinatorPrompt : void 0;
     const requestApproval = typeof cfg.requestApproval === "function" ? cfg.requestApproval : null;
     const pkgRoot = typeof cfg.pkgRoot === "string" ? cfg.pkgRoot : "";
-    const bridgeScript = pkgRoot ? join49(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
+    const bridgeScript = pkgRoot ? join50(pkgRoot, "scripts", "mcp-bridge.mjs") : "";
     const acpPool = new AcpSessionPool(getWorkspaceDir, getApiBase, bridgeScript, requestApproval, env.homeDir, chassis.signal);
     const entries = [];
     for (const profile of profiles) {
@@ -16507,46 +17619,46 @@ var externalRouterPart = {
 
 // parts/client-bridge/targets.ts
 import { copyFileSync as copyFileSync2, existsSync as existsSync49, mkdirSync as mkdirSync23, rmdirSync as rmdirSync2, rmSync as rmSync9, writeFileSync as writeFileSync22 } from "node:fs";
-import { join as join52, resolve as resolve24 } from "node:path";
+import { join as join53, resolve as resolve26 } from "node:path";
 
 // parts/client-bridge/paths.ts
 import { existsSync as existsSync47 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname17, isAbsolute as isAbsolute12, join as join50, resolve as resolve23, sep as sep4 } from "node:path";
+import { dirname as dirname17, isAbsolute as isAbsolute13, join as join51, resolve as resolve25, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var MAX_ANCESTOR_WALK = 5;
 var homeOf = (opts) => (opts.userHomeDir ?? homedir3()).trim() || homedir3();
 function resolvePkgRoot(opts) {
   const explicit = (opts.pkgRoot ?? "").trim();
-  if (explicit) return resolve23(explicit);
+  if (explicit) return resolve25(explicit);
   const configured = opts.config?.pkgRoot;
-  if (typeof configured === "string" && configured.trim()) return resolve23(configured.trim());
+  if (typeof configured === "string" && configured.trim()) return resolve25(configured.trim());
   let dir = dirname17(fileURLToPath2(import.meta.url));
   for (let level = 0; level <= MAX_ANCESTOR_WALK; level += 1) {
-    if (existsSync47(join50(dir, "scripts", "wb.mjs"))) return dir;
+    if (existsSync47(join51(dir, "scripts", "wb.mjs"))) return dir;
     const parent = dirname17(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return resolve23(opts.workspaceDir);
+  return resolve25(opts.workspaceDir);
 }
 function resolveCustomDir(opts) {
   const raw2 = (opts.customDir ?? "").trim();
   if (!raw2) throw new Error('targetId="custom" \u65F6\u5FC5\u987B\u63D0\u4F9B customDir\uFF08\u7EDD\u5BF9\u8DEF\u5F84\u6216\u76F8\u5BF9\u5F53\u524D\u5DE5\u4F5C\u533A\u7684\u8DEF\u5F84\uFF09\u3002');
-  return isAbsolute12(raw2) ? resolve23(raw2) : resolve23(opts.workspaceDir, raw2);
+  return isAbsolute13(raw2) ? resolve25(raw2) : resolve25(opts.workspaceDir, raw2);
 }
 function assertSafeSkillDir(skillDir, opts) {
-  const target = resolve23(skillDir);
+  const target = resolve25(skillDir);
   if (target.split(sep4).filter(Boolean).length < 2) throw new Error(`\u62D2\u7EDD\u64CD\u4F5C\u8FC7\u6D45\u7684\u6280\u80FD\u76EE\u5F55\uFF1A${target}`);
-  if (target === resolve23(homeOf(opts)) || target === resolve23(opts.workspaceDir)) {
+  if (target === resolve25(homeOf(opts)) || target === resolve25(opts.workspaceDir)) {
     throw new Error(`\u62D2\u7EDD\u628A\u7528\u6237\u4E3B\u76EE\u5F55\u6216\u5DE5\u4F5C\u533A\u5F53\u4F5C\u6280\u80FD\u76EE\u5F55\uFF1A${target}`);
   }
 }
 
 // parts/client-bridge/skill.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { existsSync as existsSync48, readdirSync as readdirSync14, readFileSync as readFileSync27, statSync as statSync23 } from "node:fs";
-import { join as join51 } from "node:path";
+import { join as join52 } from "node:path";
 var MANAGED_VERSION = 1;
 var MANAGED_PREFIX = "dsh-workbench-v2:managed";
 var MARKER_SOURCE = `<!--\\s*${MANAGED_PREFIX}\\s+v=(\\d+)\\s+sha256=([0-9a-f]{64})\\s*-->`;
@@ -16570,8 +17682,8 @@ var SKILL_BODY = [
   "\u5176\u4F59\u7EC6\u8282 `node scripts/wb.mjs status` \u81EA\u53D6\uFF1B\u6D3B\u8BF4\u660E\u4E66\u89C1\u5DE5\u4F5C\u53F0\u300C\u{1F4D6} \u6D3B\u8BF4\u660E\u4E66\u300D\u9762\u677F\uFF08GET /api/workbench-v2/manual\uFF09\u3002",
   "\u4E0E\u672C\u5DE5\u7A0B\u65E0\u5173\u7684\u65E5\u5E38\u8BDD\u9898\u8BF7\u5FFD\u7565\u672C\u6280\u80FD\uFF08\u4F11\u7720\u6001 0 \u4E0A\u4E0B\u6587\u5360\u7528\uFF09\u3002"
 ];
-var normalise = (text3) => text3.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-var sha256 = (text3) => createHash5("sha256").update(text3, "utf8").digest("hex");
+var normalise = (text4) => text4.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+var sha256 = (text4) => createHash7("sha256").update(text4, "utf8").digest("hex");
 function skillBody() {
   return [...SKILL_HEAD, ...SKILL_BODY].join("\n") + "\n";
 }
@@ -16583,8 +17695,8 @@ function renderSkillMarkdown() {
 function skillLineCount() {
   return renderSkillMarkdown().split("\n").length - 1;
 }
-var skillFilePath = (skillDir) => join51(skillDir, "SKILL.md");
-var scriptFilePath = (skillDir) => join51(skillDir, "scripts", "wb.mjs");
+var skillFilePath = (skillDir) => join52(skillDir, "SKILL.md");
+var scriptFilePath = (skillDir) => join52(skillDir, "scripts", "wb.mjs");
 function readMarker(raw2) {
   const lines = normalise(raw2).split("\n");
   const index = lines.findIndex((line) => MARKER_RE.test(line));
@@ -16609,7 +17721,7 @@ function listExtras(skillDir) {
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name;
       if (rel === "SKILL.md" || rel === "scripts/wb.mjs" || rel === "scripts/doctor.mjs") continue;
-      const full = join51(dir, name);
+      const full = join52(dir, name);
       let isDir = false;
       try {
         isDir = statSync23(full).isDirectory();
@@ -16724,14 +17836,14 @@ var CUSTOM_TARGET = {
 };
 function skillDirOf(spec, opts) {
   if (spec.custom) return resolveCustomDir(opts);
-  if (spec.workspaceSkillDir) return resolve24(join52(opts.workspaceDir, spec.workspaceSkillDir));
-  if (spec.homeSkillDir) return resolve24(join52(homeOf(opts), spec.homeSkillDir));
-  return resolve24(opts.workspaceDir);
+  if (spec.workspaceSkillDir) return resolve26(join53(opts.workspaceDir, spec.workspaceSkillDir));
+  if (spec.homeSkillDir) return resolve26(join53(homeOf(opts), spec.homeSkillDir));
+  return resolve26(opts.workspaceDir);
 }
 function isDetected(spec, opts) {
   if (spec.alwaysDetected || spec.custom) return true;
   const home = homeOf(opts);
-  return spec.detect.some((rel) => existsSync49(join52(home, ...rel.split("/"))));
+  return spec.detect.some((rel) => existsSync49(join53(home, ...rel.split("/"))));
 }
 function listTargetSpecs(opts) {
   const specs = [...BRIDGE_TARGETS];
@@ -16779,7 +17891,7 @@ function linkTarget(opts) {
       message: `\u300C${before.name}\u300D\u6280\u80FD\u76EE\u5F55\u91CC\u6709\u975E\u6258\u7BA1\u5185\u5BB9\uFF08${before.reason}\uFF09\uFF1B\u4E3A\u907F\u514D\u8986\u76D6\u4F60\u7684\u5FC3\u8840\u5DF2\u505C\u624B\u3002\u786E\u8BA4\u53EF\u8986\u76D6\u540E\u52A0 force=true \u91CD\u8BD5\u3002\u76EE\u5F55\uFF1A${before.skillDir}`
     };
   }
-  const scriptSource = join52(resolvePkgRoot(opts), "scripts", "wb.mjs");
+  const scriptSource = join53(resolvePkgRoot(opts), "scripts", "wb.mjs");
   if (!existsSync49(scriptSource)) {
     return {
       ok: false,
@@ -16794,11 +17906,11 @@ function linkTarget(opts) {
   }
   const targetSkillPath = skillFilePath(before.skillDir);
   const targetScriptPath = scriptFilePath(before.skillDir);
-  const doctorSource = join52(resolvePkgRoot(opts), "scripts", "doctor.mjs");
-  const targetDoctorPath = join52(before.skillDir, "scripts", "doctor.mjs");
+  const doctorSource = join53(resolvePkgRoot(opts), "scripts", "doctor.mjs");
+  const targetDoctorPath = join53(before.skillDir, "scripts", "doctor.mjs");
   const written = [targetSkillPath, targetScriptPath];
   try {
-    mkdirSync23(join52(before.skillDir, "scripts"), { recursive: true });
+    mkdirSync23(join53(before.skillDir, "scripts"), { recursive: true });
     writeFileSync22(targetSkillPath, renderSkillMarkdown(), "utf8");
     copyFileSync2(scriptSource, targetScriptPath);
     if (existsSync49(doctorSource)) {
@@ -16859,7 +17971,7 @@ function unlinkTarget(opts) {
     };
   }
   const removed = [];
-  const doctorCopy = join52(before.skillDir, "scripts", "doctor.mjs");
+  const doctorCopy = join53(before.skillDir, "scripts", "doctor.mjs");
   for (const file of [skillFilePath(before.skillDir), scriptFilePath(before.skillDir), doctorCopy]) {
     if (!existsSync49(file)) continue;
     try {
@@ -16868,7 +17980,7 @@ function unlinkTarget(opts) {
     } catch {
     }
   }
-  for (const dir of [join52(before.skillDir, "scripts"), before.skillDir]) {
+  for (const dir of [join53(before.skillDir, "scripts"), before.skillDir]) {
     try {
       rmdirSync2(dir);
     } catch {
@@ -17000,8 +18112,8 @@ function buildPlainUserGuide() {
 
 // parts/client-bridge/manual.ts
 var WAKE_PROMPT = "\u7528 dsh-workbench \u63A5\u7BA1\u5F53\u524D\u9879\u76EE\u5E76\u5F00\u542F\u540E\u53F0\u76D1\u542C";
-var clip3 = (text3, max = 80) => {
-  const value = text3.replace(/\s+/g, " ").trim();
+var clip3 = (text4, max = 80) => {
+  const value = text4.replace(/\s+/g, " ").trim();
   return value.length <= max ? value : `${value.slice(0, max - 1)}\u2026`;
 };
 var oneLine = (items) => items.length > 0 ? items.join(" | ") : "\uFF08\u65E0\uFF09";
@@ -17098,8 +18210,8 @@ function buildMarkdown(input) {
   if (input.targets.length > 0) {
     lines.push("", "## \u8DE8\u7AEF\u5916\u63A5\u89E6\u624B\u72B6\u6001");
     for (const target of input.targets) {
-      const state = target.status === "linked" ? "\u5DF2\u63A5\u5165" : target.status === "modified" ? "\u68C0\u6D4B\u5230\u624B\u52A8\u4FEE\u6539" : target.detected ? "\u5DF2\u68C0\u6D4B\u5230\u76EE\u5F55" : "\u672A\u68C0\u6D4B\u5230\u76EE\u5F55";
-      lines.push(`- ${target.name}\uFF1A${state} \xB7 \`${target.skillDir}\``);
+      const state2 = target.status === "linked" ? "\u5DF2\u63A5\u5165" : target.status === "modified" ? "\u68C0\u6D4B\u5230\u624B\u52A8\u4FEE\u6539" : target.detected ? "\u5DF2\u68C0\u6D4B\u5230\u76EE\u5F55" : "\u672A\u68C0\u6D4B\u5230\u76EE\u5F55";
+      lines.push(`- ${target.name}\uFF1A${state2} \xB7 \`${target.skillDir}\``);
     }
   }
   lines.push("", "## \u5916\u90E8\u8D34\u8EAB\u7BA1\u5BB6\u4E09\u6B65\u95ED\u73AF");
@@ -17327,12 +18439,12 @@ var clientBridgePart = {
 import { spawn as spawn6 } from "node:child_process";
 
 // core/client-bundle.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 import { existsSync as existsSync50, readdirSync as readdirSync15, readFileSync as readFileSync28 } from "node:fs";
-import { join as join53 } from "node:path";
+import { join as join54 } from "node:path";
 var HASH_PLACEHOLDER = 'var CLIENT_BUNDLE_HASH = "__CLIENT_BUNDLE_HASH__";';
 var HASH_LINE_RE = /var CLIENT_BUNDLE_HASH = "[^"]*";/;
-var shortHash = (text3) => createHash6("sha256").update(String(text3), "utf8").digest("hex").slice(0, 12);
+var shortHash = (text4) => createHash8("sha256").update(String(text4), "utf8").digest("hex").slice(0, 12);
 function normalizeBundleSource(source) {
   return String(source ?? "").replace(/\r\n/g, "\n").replace(HASH_LINE_RE, HASH_PLACEHOLDER);
 }
@@ -17341,7 +18453,7 @@ function computeClientBundleHash(source) {
 }
 function readClientBundle(pkgRoot) {
   if (typeof pkgRoot !== "string" || !pkgRoot.trim()) return null;
-  const file = join53(pkgRoot, "client", "index.js");
+  const file = join54(pkgRoot, "client", "index.js");
   if (!existsSync50(file)) return null;
   try {
     const source = readFileSync28(file, "utf8");
@@ -17359,7 +18471,7 @@ function shellIsDirty(bootShellHash, diskShellHash) {
 
 // parts/host-reloader/launch-plan.ts
 import { existsSync as existsSync51, mkdirSync as mkdirSync24, readFileSync as readFileSync29, renameSync as renameSync14, statSync as statSync24, writeFileSync as writeFileSync23 } from "node:fs";
-import { dirname as dirname18, isAbsolute as isAbsolute13, join as join54, resolve as resolve25 } from "node:path";
+import { dirname as dirname18, isAbsolute as isAbsolute14, join as join55, resolve as resolve27 } from "node:path";
 var MAX_ARGS = 64;
 var MAX_ARG_LEN = 4096;
 var UNSAFE_ARG_RE = /[\r\n\0]/;
@@ -17420,8 +18532,8 @@ function classifyHost(facts) {
 }
 function normalizeLaunchArgs(argv, cwd) {
   const args = argv.slice(1);
-  if (args.length > 0 && isEntryArgument(args[0]) && !isAbsolute13(args[0])) {
-    args[0] = resolve25(cwd, args[0]);
+  if (args.length > 0 && isEntryArgument(args[0]) && !isAbsolute14(args[0])) {
+    args[0] = resolve27(cwd, args[0]);
   }
   return args;
 }
@@ -17459,7 +18571,7 @@ function validateFlagValues(args) {
 }
 function buildLaunchPlan(facts, scriptPath, now = /* @__PURE__ */ new Date()) {
   const classified = classifyHost(facts);
-  const cwd = isAbsolute13(facts.cwd) ? facts.cwd : resolve25(facts.cwd || process.cwd());
+  const cwd = isAbsolute14(facts.cwd) ? facts.cwd : resolve27(facts.cwd || process.cwd());
   let args;
   let env;
   if (classified.kind === "web") {
@@ -17488,9 +18600,9 @@ function buildLaunchPlan(facts, scriptPath, now = /* @__PURE__ */ new Date()) {
 function validateLaunchPlan(plan) {
   const errors = [];
   if (!plan) return { ok: false, errors: ["unsupported-host: \u65E2\u4E0D\u662F\u5B98\u65B9\u684C\u9762\u7AEF\u4E5F\u4E0D\u662F dsh web \u542F\u52A8"] };
-  if (!plan.execPath || !isAbsolute13(plan.execPath)) errors.push("execPath \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
+  if (!plan.execPath || !isAbsolute14(plan.execPath)) errors.push("execPath \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else if (!existsSync51(plan.execPath)) errors.push(`execPath \u4E0D\u5B58\u5728\uFF1A${plan.execPath}`);
-  if (!plan.cwd || !isAbsolute13(plan.cwd)) errors.push("cwd \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
+  if (!plan.cwd || !isAbsolute14(plan.cwd)) errors.push("cwd \u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else {
     try {
       if (!statSync24(plan.cwd).isDirectory()) errors.push(`cwd \u4E0D\u662F\u76EE\u5F55\uFF1A${plan.cwd}`);
@@ -17521,7 +18633,7 @@ function validateLaunchPlan(plan) {
   if (plan.kind === "web" && !(Number.isInteger(plan.port) && (plan.port ?? 0) > 0)) {
     errors.push("web \u6A21\u5F0F\u9700\u8981\u5408\u6CD5\u7AEF\u53E3\uFF081-65535\uFF09");
   }
-  if (!plan.scriptPath || !isAbsolute13(plan.scriptPath)) errors.push("\u91CD\u542F\u811A\u672C\u8DEF\u5F84\u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
+  if (!plan.scriptPath || !isAbsolute14(plan.scriptPath)) errors.push("\u91CD\u542F\u811A\u672C\u8DEF\u5F84\u5FC5\u987B\u662F\u7EDD\u5BF9\u8DEF\u5F84");
   else if (!existsSync51(plan.scriptPath)) errors.push(`\u91CD\u542F\u811A\u672C\u4E0D\u5B58\u5728\uFF1A${plan.scriptPath}`);
   return { ok: errors.length === 0, errors };
 }
@@ -17540,24 +18652,25 @@ function readJsonFile(filePath) {
   }
 }
 function resolveRestartScript(config) {
-  const root = asString(config.pkgRoot) || process.cwd();
-  return join54(root, "scripts", "silent-restart.ps1");
+  const root2 = asString(config.pkgRoot) || process.cwd();
+  return join55(root2, "scripts", "silent-restart.ps1");
 }
 
 // parts/host-reloader/handoff.ts
-import { join as join55 } from "node:path";
+init_dsh_home();
+import { join as join56 } from "node:path";
 var HANDOFF_FILE = "restart-handoff.json";
 var DRY_RUN_FILE = "restart-handoff.dryrun.json";
 var LAUNCH_PLAN_FILE = "launch-plan.json";
 var HANDOFF_MAX_AGE_MS = 15 * 60 * 1e3;
 function handoffPath(homeDir) {
-  return join55(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
+  return join56(resolveWorkbenchHome(homeDir), HANDOFF_FILE);
 }
 function dryRunPath(homeDir) {
-  return join55(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
+  return join56(resolveWorkbenchHome(homeDir), DRY_RUN_FILE);
 }
 function launchPlanPath(homeDir) {
-  return join55(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
+  return join56(resolveWorkbenchHome(homeDir), LAUNCH_PLAN_FILE);
 }
 var cleanParts = (value) => Array.isArray(value) ? [...new Set(value.filter((x) => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim()))] : [];
 function writeRestartHandoff(filePath, data) {
@@ -17583,11 +18696,11 @@ function writeRestartHandoff(filePath, data) {
 
 // parts/host-reloader/idle.ts
 import { readdirSync as readdirSync16 } from "node:fs";
-import { join as join56 } from "node:path";
+import { join as join57 } from "node:path";
 function countBusyTickets(workspaceDir) {
   const read = (name) => {
     try {
-      return readdirSync16(join56(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+      return readdirSync16(join57(workspaceDir, ".workbench", "tickets", name), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
     } catch {
       return 0;
     }
@@ -17939,8 +19052,8 @@ var HostReloader = class {
     return shellIsDirty(String(this.config.shellHash ?? ""), String(this.config.diskShellHash ?? ""));
   }
   clientHash() {
-    const root = typeof this.config.pkgRoot === "string" ? this.config.pkgRoot : "";
-    return root ? readClientBundleHash(root) : "";
+    const root2 = typeof this.config.pkgRoot === "string" ? this.config.pkgRoot : "";
+    return root2 ? readClientBundleHash(root2) : "";
   }
   coordinatorId() {
     const getter = this.config.getCoordinatorSessionId;
@@ -17967,7 +19080,7 @@ var HostReloader = class {
     return { dryRunVersion: this.dryRunVersion, scope: "all-workspaces", kernelReloadAvailable, warnings };
   }
   status() {
-    const state = renderStatus({
+    const state2 = renderStatus({
       now: this.now(),
       phase: this.phase,
       tier: this.tier,
@@ -17987,7 +19100,7 @@ var HostReloader = class {
       runId: this.runId,
       lastError: this.lastError
     });
-    return { ...state, ...this.capabilities() };
+    return { ...state2, ...this.capabilities() };
   }
   preview(mode) {
     return { ...this.status(), mode, action: "preview", dryRun: true, executed: false, kernelReloaded: false, broadcast: false };
@@ -18017,13 +19130,13 @@ var HostReloader = class {
     const mode = raw2.mode?.trim().toLowerCase() ?? "auto";
     if (mode === "restart" || mode === "auto" && this.shellDirty) return this.arm(raw2, mode);
     if (raw2.dryRun === true) {
-      const preview = this.preview(mode);
-      if (mode === "status") return preview;
+      const preview2 = this.preview(mode);
+      if (mode === "status") return preview2;
       if (mode === "cancel") {
         const wouldCancel = this.phase === "armed" || this.phase === "counting";
-        return { ...preview, tier: null, cancelled: false, wouldCancel };
+        return { ...preview2, tier: null, cancelled: false, wouldCancel };
       }
-      return preview.hotReady ? { ...preview, tier: "hot" } : { ...preview, tier: "hot", ok: false, error: "\u78C1\u76D8\u4E0A\u8FD8\u6CA1\u6709\u6784\u5EFA\u4EA7\u7269\uFF1A\u8BF7\u5148 npm run build" };
+      return preview2.hotReady ? { ...preview2, tier: "hot" } : { ...preview2, tier: "hot", ok: false, error: "\u78C1\u76D8\u4E0A\u8FD8\u6CA1\u6709\u6784\u5EFA\u4EA7\u7269\uFF1A\u8BF7\u5148 npm run build" };
     }
     if (mode === "status") return { ...this.status(), mode: "status" };
     if (mode === "cancel") return this.cancel();
@@ -18034,9 +19147,9 @@ var HostReloader = class {
     const error = reloadRequestError(raw2);
     if (error) return error;
     const now = this.now();
-    const preview = raw2.dryRun === true ? { ...this.preview(mode), tier: "restart" } : null;
+    const preview2 = raw2.dryRun === true ? { ...this.preview(mode), tier: "restart" } : null;
     if (this.phase === "restarting") {
-      return { ...preview ?? { ...this.status(), action: "restarting" }, ok: false, error: "\u9759\u9ED8\u91CD\u542F\u5DF2\u4EA4\u63A5\u5230\u5916\u90E8\u811A\u672C\uFF0C\u62D2\u7EDD\u91CD\u590D\u62C9\u8D77" };
+      return { ...preview2 ?? { ...this.status(), action: "restarting" }, ok: false, error: "\u9759\u9ED8\u91CD\u542F\u5DF2\u4EA4\u63A5\u5230\u5916\u90E8\u811A\u672C\uFF0C\u62D2\u7EDD\u91CD\u590D\u62C9\u8D77" };
     }
     const settings = {
       mode,
@@ -18045,7 +19158,7 @@ var HostReloader = class {
       enableParts: Array.isArray(raw2.enableParts) ? cleanPartIds(raw2.enableParts) : [...this.enableParts]
     };
     if (this.phase === "counting" || this.phase === "armed") {
-      if (preview) return { ...preview, ok: false, error: "\u5F53\u524D\u5DF2\u6709\u771F\u5B9E\u91CD\u542F\u8BA1\u5212\uFF0C\u672C\u6B21\u9884\u6F14\u672A\u6539\u53D8\u539F\u8BA1\u5212\u3002" };
+      if (preview2) return { ...preview2, ok: false, error: "\u5F53\u524D\u5DF2\u6709\u771F\u5B9E\u91CD\u542F\u8BA1\u5212\uFF0C\u672C\u6B21\u9884\u6F14\u672A\u6539\u53D8\u539F\u8BA1\u5212\u3002" };
       Object.assign(this, settings);
       if (this.phase === "counting") this.countingUntil = now + this.countdownSec * 1e3;
       this.publish();
@@ -18054,13 +19167,13 @@ var HostReloader = class {
     const plan = buildLaunchPlan(resolveHostFacts(this.config), resolveRestartScript(this.config));
     const validation = validateLaunchPlan(plan);
     if (!validation.ok) {
-      if (!preview) {
+      if (!preview2) {
         this.phase = "idle";
         this.lastError = validation.errors.join("; ");
       }
-      return { ...preview ?? this.capabilities(), ok: false, mode, tier: "restart", error: "unsupported-host", errors: validation.errors };
+      return { ...preview2 ?? this.capabilities(), ok: false, mode, tier: "restart", error: "unsupported-host", errors: validation.errors };
     }
-    if (preview) {
+    if (preview2) {
       const previewPath = dryRunPath(this.homeDir);
       writeJsonFile(previewPath, writeDryRunPreview({
         plan,
@@ -18071,7 +19184,7 @@ var HostReloader = class {
         now,
         previewPath
       }));
-      return { ...preview, ...settings, phase: "dry-run", previewPath, plan };
+      return { ...preview2, ...settings, phase: "dry-run", previewPath, plan };
     }
     writeJsonFile(launchPlanPath(this.homeDir), plan);
     Object.assign(this, settings);
@@ -18230,29 +19343,29 @@ var sendJson8 = (res, status, body) => {
   res.end?.(JSON.stringify(body ?? null));
 };
 async function readBody(req) {
-  let text3 = "";
+  let text4 = "";
   if (req.body !== void 0) {
-    text3 = typeof req.body === "string" || Buffer.isBuffer(req.body) ? String(req.body) : JSON.stringify(req.body);
+    text4 = typeof req.body === "string" || Buffer.isBuffer(req.body) ? String(req.body) : JSON.stringify(req.body);
   } else if (typeof req[Symbol.asyncIterator] === "function") {
     for await (const chunk of req) {
-      text3 += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      text4 += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     }
   }
-  if (!text3.trim()) return {};
-  const parsed = JSON.parse(text3);
+  if (!text4.trim()) return {};
+  const parsed = JSON.parse(text4);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("expected JSON object");
   return parsed;
 }
 var methodOf = (req) => String(req?.method ?? "GET").toUpperCase();
 function dispatchReload(reloader, input) {
-  const request = input;
+  const request2 = input;
   if (reloader.dryRunVersion !== 1) {
-    const error = reloadRequestError(request);
+    const error = reloadRequestError(request2);
     if (error) return error;
-    if (request.dryRun === true) {
+    if (request2.dryRun === true) {
       return {
         ok: false,
-        mode: request.mode ?? "auto",
+        mode: request2.mode ?? "auto",
         dryRun: true,
         executed: false,
         error: "dry-run-unsupported",
@@ -18260,7 +19373,7 @@ function dispatchReload(reloader, input) {
       };
     }
   }
-  return reloader.handle(request);
+  return reloader.handle(request2);
 }
 function createReloadRoutes(reloader) {
   const stateRoute = (ctx) => {
@@ -18374,16 +19487,16 @@ var hostReloaderPart = {
 
 // parts/remote-commander/index.ts
 import { existsSync as existsSync57, readFileSync as readFileSync34 } from "node:fs";
-import { basename as basename14, join as join66 } from "node:path";
+import { basename as basename15, join as join67 } from "node:path";
 
 // parts/remote-commander/delivery.ts
 import { createHmac } from "node:crypto";
 
 // parts/remote-commander/auth.ts
-import { basename as basename12, join as join58 } from "node:path";
+import { basename as basename13, join as join59 } from "node:path";
 
 // parts/remote-commander/dialogue-proxy.ts
-import { basename as basename11, resolve as resolve26 } from "node:path";
+import { basename as basename12, resolve as resolve28 } from "node:path";
 var HUB_KEY2 = Symbol.for("dsh-workbench-v2.mobile-companion.hub");
 var LEGACY_APPROVALS_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
 var APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
@@ -18396,7 +19509,7 @@ function collectDiscoverableWorkspaces(currentWorkspaceDir) {
     const prev = map.get(key);
     map.set(key, {
       workspaceDir: clean2,
-      name: basename11(clean2) || clean2,
+      name: basename12(clean2) || clean2,
       active: clean2 === currentWorkspaceDir || key === (process.platform === "win32" ? currentWorkspaceDir.toLowerCase() : currentWorkspaceDir),
       attached: Boolean(prev?.attached || attached)
     });
@@ -18420,7 +19533,7 @@ function collectDiscoverableWorkspaces(currentWorkspaceDir) {
 function normalizeWs2(dir) {
   const clean2 = typeof dir === "string" ? dir.trim() : "";
   if (!clean2) return "";
-  const norm = resolve26(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
+  const norm = resolve28(clean2).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 function normalizeApprovalItems(raw2, workspaceDir, out) {
@@ -18632,7 +19745,7 @@ function buildMobileUiCookieHeader(token) {
 // parts/remote-commander/store.ts
 import { randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { existsSync as existsSync52, mkdirSync as mkdirSync25, readFileSync as readFileSync30, renameSync as renameSync15, rmSync as rmSync10, statSync as statSync25, writeFileSync as writeFileSync24 } from "node:fs";
-import { dirname as dirname19, join as join57 } from "node:path";
+import { dirname as dirname19, join as join58 } from "node:path";
 
 // parts/remote-commander/store-helpers.ts
 var LEGACY_PRIMARY_LIFE_SESSION_ID = "session-23a627cb-6fad-4d2b-9c27-78d54fa9368f";
@@ -18726,7 +19839,7 @@ var MAX_IDEMPOTENCY = 200;
 var IDEMPOTENCY_TTL_MS = 10 * 60 * 1e3;
 var SHARED_IDEMPOTENCY_KEY = Symbol.for("dsh-workbench-v2.remote-idempotency");
 function pauseFilePath(workspaceDir) {
-  return join57(workspaceDir, ".workbench", "paused");
+  return join58(workspaceDir, ".workbench", "paused");
 }
 function isWorkspacePaused(workspaceDir) {
   try {
@@ -18758,7 +19871,7 @@ var RemoteConfigStore = class {
   idempotency = /* @__PURE__ */ new Map();
   scopedIdempotency = /* @__PURE__ */ new Map();
   constructor(homeDir) {
-    this.filePath = join57(homeDir, "remote-commander.json");
+    this.filePath = join58(homeDir, "remote-commander.json");
     this.config = this.loadOrInit();
     this.registerSharedIdempotency();
   }
@@ -19106,10 +20219,10 @@ function sendJson9(res, status, body) {
   res.end?.(JSON.stringify(body ?? null));
 }
 async function readJsonBody5(req, maxBytes = 2 * 1024 * 1024) {
-  let text3 = "";
+  let text4 = "";
   if (req.body !== void 0) {
-    text3 = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-    if (Buffer.byteLength(text3, "utf8") > maxBytes) {
+    text4 = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    if (Buffer.byteLength(text4, "utf8") > maxBytes) {
       throw new Error(`\u8BF7\u6C42\u4F53\u8D85\u8FC7\u4E0A\u9650\uFF08${maxBytes} bytes\uFF09`);
     }
   } else if (typeof req?.[Symbol.asyncIterator] === "function") {
@@ -19121,10 +20234,10 @@ async function readJsonBody5(req, maxBytes = 2 * 1024 * 1024) {
       if (total > maxBytes) throw new Error(`\u8BF7\u6C42\u4F53\u8D85\u8FC7\u4E0A\u9650\uFF08${maxBytes} bytes\uFF09`);
       chunks.push(buf);
     }
-    text3 = Buffer.concat(chunks).toString("utf8");
+    text4 = Buffer.concat(chunks).toString("utf8");
   }
-  if (!text3.trim()) return {};
-  const parsed = JSON.parse(text3);
+  if (!text4.trim()) return {};
+  const parsed = JSON.parse(text4);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("\u8BF7\u6C42\u5185\u5BB9\u683C\u5F0F\u4E0D\u5BF9\uFF0C\u8BF7\u4F20 JSON \u5BF9\u8C61\u3002");
   }
@@ -19185,7 +20298,7 @@ function readBoardSnapshot(chassis, workspaceDir) {
     busyWorkers,
     questions,
     activeTickets,
-    workspaceName: basename12(workspaceDir) || workspaceDir
+    workspaceName: basename13(workspaceDir) || workspaceDir
   };
 }
 function buildPublicState(deps) {
@@ -19236,7 +20349,7 @@ function buildPublicState(deps) {
     mobileUiUrl: `${apiBase}/remote/ui`,
     lanMobileUiUrl: primaryLanRemote ? `${primaryLanRemote}/ui` : "",
     guideEndpoint: `${apiBase}/remote/guide`,
-    globalPartsDir: join58(deps.homeDir, "parts"),
+    globalPartsDir: join59(deps.homeDir, "parts"),
     quickExamples: ["\u8FDB\u5EA6", "1", "\u65B0\u5EFA\uFF1A\u628A\u786E\u8BA4\u6309\u94AE\u6539\u6210\u7EFF\u8272", "\u6682\u505C", "\u7EE7\u7EED", "\u91CD\u542F"],
     updatedAt: cfg.updatedAt
   };
@@ -19271,33 +20384,33 @@ function clipText3(raw2, max = 160) {
 function formatFriendlyError(err, channel) {
   const code = err && typeof err === "object" && typeof err.code === "string" ? err.code : "";
   const raw2 = err instanceof Error ? err.message : String(err ?? "");
-  const text3 = `${code} ${raw2}`.toLowerCase();
+  const text4 = `${code} ${raw2}`.toLowerCase();
   const chName = channelLabelOf(channel);
-  if (text3.includes("ret=-2") || text3.includes("prepare failed") || text3.includes("context_token")) {
+  if (text4.includes("ret=-2") || text4.includes("prepare failed") || text4.includes("context_token")) {
     return {
       message: `${chName}\u4E3B\u52A8\u53D1\u9001\u88AB\u5E73\u53F0\u62E6\u622A`,
       hint: `\u8BF7\u5148\u6253\u5F00\u624B\u673A${chName}\uFF0C\u7ED9\u673A\u5668\u4EBA\u968F\u4FBF\u53D1\u4E00\u53E5\u8BDD\uFF08\u6BD4\u5982\u300C\u5728\u5417\u300D\uFF09\uFF0C\u7136\u540E\u518D\u70B9\u300C\u53D1\u6D4B\u8BD5\u6D88\u606F\u300D\u3002`
     };
   }
-  if (text3.includes("bot-not-connected") || text3.includes("not connected") || text3.includes("offline")) {
+  if (text4.includes("bot-not-connected") || text4.includes("not connected") || text4.includes("offline")) {
     return {
       message: `${chName}\u673A\u5668\u4EBA\u5F53\u524D\u79BB\u7EBF`,
       hint: `\u8BF7\u5728 DSH \u5DE6\u4E0A\u89D2\u6216\u300C\u8BBE\u7F6E \u2192 IM \u673A\u5668\u4EBA\u300D\u786E\u8BA4\u8BE5${chName}\u673A\u5668\u4EBA\u5DF2\u626B\u7801\u767B\u5F55\u4E14\u663E\u793A\u5728\u7EBF\u3002`
     };
   }
-  if (text3.includes("unknown-bot") || text3.includes("unknown-target")) {
+  if (text4.includes("unknown-bot") || text4.includes("unknown-target")) {
     return {
       message: `\u627E\u4E0D\u5230\u5BF9\u5E94\u7684${chName}\u8054\u7CFB\u4EBA\u6216\u673A\u5668\u4EBA`,
       hint: "\u53EF\u80FD\u88AB\u5220\u6389\u6216\u91CD\u65B0\u914D\u5BF9\u8FC7\uFF0C\u8BF7\u70B9\u51FB\u300C\u5237\u65B0\u673A\u5668\u4EBA\u300D\u540E\u91CD\u65B0\u52FE\u9009\u76EE\u6807\u3002"
     };
   }
-  if (text3.includes("target-rejected") || text3.includes("invalid-target")) {
+  if (text4.includes("target-rejected") || text4.includes("invalid-target")) {
     return {
       message: `${chName}\u76EE\u6807\u7F16\u53F7\u4E0D\u5BF9\u6216\u6CA1\u6709\u53D1\u8A00\u6743\u9650`,
       hint: "\u5EFA\u8BAE\u5728 IM \u8BBE\u7F6E\u9875\u5148\u70B9\u300C\u6D4B\u8BD5\u300D\u901A\u8FC7\u540E\uFF0C\u518D\u56DE\u5230\u5DE5\u4F5C\u53F0\u52FE\u9009\u3002"
     };
   }
-  if (text3.includes("timeout") || text3.includes("abort")) {
+  if (text4.includes("timeout") || text4.includes("abort")) {
     return {
       message: `${chName}\u53D1\u9001\u8D85\u65F6`,
       hint: "\u8BF7\u68C0\u67E5\u7535\u8111\u7F51\u7EDC\u662F\u5426\u6B63\u5E38\u540E\u91CD\u8BD5\u3002"
@@ -19458,7 +20571,7 @@ async function discoverImChannels(getDshIm) {
     if (!botId) continue;
     let channel = String(b?.channel || "").trim();
     let connected = b?.connected !== void 0 ? Boolean(b.connected) : b?.status === "online" || b?.status === "connected";
-    let fingerprint = "";
+    let fingerprint2 = "";
     let caps = [];
     let botName = String(b?.name || "").trim();
     if (typeof im.describeBot === "function") {
@@ -19466,7 +20579,7 @@ async function discoverImChannels(getDshIm) {
         const desc = await im.describeBot(botId);
         if (desc?.channel) channel = desc.channel;
         if (typeof desc?.connected === "boolean") connected = desc.connected;
-        if (desc?.account?.fingerprint) fingerprint = desc.account.fingerprint;
+        if (desc?.account?.fingerprint) fingerprint2 = desc.account.fingerprint;
         if (!botName && desc?.account?.name) botName = desc.account.name;
         if (Array.isArray(desc?.capabilities)) caps = desc.capabilities;
       } catch {
@@ -19499,8 +20612,8 @@ async function discoverImChannels(getDshIm) {
       name: botName || `${channelLabelOf(channel)}\u673A\u5668\u4EBA`,
       connected,
       supportsBind,
-      supportsFeishuIntake: Boolean(fingerprint) && typeof im.consumeInbound === "function" && typeof im.replyChecked === "function" && caps.includes("exclusive-text-consumer") && caps.includes("reply-text-checked"),
-      fingerprint,
+      supportsFeishuIntake: Boolean(fingerprint2) && typeof im.consumeInbound === "function" && typeof im.replyChecked === "function" && caps.includes("exclusive-text-consumer") && caps.includes("reply-text-checked"),
+      fingerprint: fingerprint2,
       targets
     });
   }
@@ -19700,7 +20813,7 @@ var RemoteDispatcher = class {
 };
 
 // parts/remote-commander/companion-lazy.ts
-import { join as join60 } from "node:path";
+import { join as join61 } from "node:path";
 
 // parts/remote-commander/guide.ts
 import { existsSync as existsSync53, mkdirSync as mkdirSync26, readFileSync as readFileSync31, writeFileSync as writeFileSync25 } from "node:fs";
@@ -19733,7 +20846,7 @@ function getCachedPathProbe(key, probe) {
 }
 
 // parts/remote-commander/guide.ts
-import { dirname as dirname20, join as join59, resolve as resolve27 } from "node:path";
+import { dirname as dirname20, join as join60, resolve as resolve29 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var PUSH_TEMPLATE = `/**
  * \u5355\u5411\u624B\u673A\u63A8\u9001\u6559\u5177\uFF08\u793A\u4F8B\uFF09\uFF1A\u6536\u5230\u5DE5\u4F5C\u53F0\u8FC7\u6EE4\u540E\u7684\u5173\u952E\u91CC\u7A0B\u7891\uFF0C\u8F6C\u53D1\u5230 Bark / Server\u9171 / ntfy / \u9489\u9489\u98DE\u4E66\u7FA4\u673A\u5668\u4EBA\u3002
@@ -19803,7 +20916,7 @@ function scanPathBinaries(names) {
   const exts = process.platform === "win32" ? ["", ".exe", ".cmd"] : [""];
   const found = [];
   for (const name of names) {
-    const hit = dirs.some((d) => exts.some((ext) => existsSync53(join59(d, `${name}${ext}`))));
+    const hit = dirs.some((d) => exts.some((ext) => existsSync53(join60(d, `${name}${ext}`))));
     if (hit) found.push(name);
   }
   return found;
@@ -19833,8 +20946,8 @@ function probeLocalEnvironment(opts) {
     apiBase,
     lanAddresses,
     detectedTunnels: getCachedPathProbe("tunnels", () => scanPathBinaries(["tailscale", "cloudflared", "ngrok"])),
-    globalPartsDir: join59(opts.homeDir, "parts"),
-    workspacePartsDir: join59(opts.workspaceDir, ".workbench", "parts")
+    globalPartsDir: join60(opts.homeDir, "parts"),
+    workspacePartsDir: join60(opts.workspaceDir, ".workbench", "parts")
   };
 }
 function buildRemoteGuide(opts) {
@@ -19966,11 +21079,11 @@ function buildRemoteGuide(opts) {
 function resolveCompanionTemplatePath(pkgRoot) {
   const here = dirname20(fileURLToPath3(import.meta.url));
   const candidates = [
-    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join59(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
-    resolve27(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve27(here, "..", "examples", "parts", "mobile-companion.mjs"),
-    resolve27(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
-    join59(process.cwd(), "examples", "parts", "mobile-companion.mjs")
+    ...typeof pkgRoot === "string" && pkgRoot.trim() ? [join60(pkgRoot.trim(), "examples", "parts", "mobile-companion.mjs")] : [],
+    resolve29(here, "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve29(here, "..", "examples", "parts", "mobile-companion.mjs"),
+    resolve29(here, "..", "..", "..", "examples", "parts", "mobile-companion.mjs"),
+    join60(process.cwd(), "examples", "parts", "mobile-companion.mjs")
   ];
   for (const p of candidates) {
     if (existsSync53(p)) return p;
@@ -19978,13 +21091,13 @@ function resolveCompanionTemplatePath(pkgRoot) {
   throw new Error("\u672A\u627E\u5230\u5B98\u65B9\u65E0\u7EBF\u4F34\u4FA3\u96F6\u4EF6\u6A21\u677F examples/parts/mobile-companion.mjs");
 }
 function syncOfficialCompanionIfNeeded(targetDir, pkgRoot) {
-  const dest = join59(targetDir, "mobile-companion.mjs");
+  const dest = join60(targetDir, "mobile-companion.mjs");
   if (!existsSync53(dest)) return false;
   try {
-    const current = readFileSync31(dest, "utf8");
-    if (!current.includes("\u5B98\u65B9\u5355\u6587\u4EF6\u70ED\u63D2\u62D4\u751F\u6001\u96F6\u4EF6\uFF1A\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u6865")) return false;
+    const current2 = readFileSync31(dest, "utf8");
+    if (!current2.includes("\u5B98\u65B9\u5355\u6587\u4EF6\u70ED\u63D2\u62D4\u751F\u6001\u96F6\u4EF6\uFF1A\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u751F\u6001\u6865")) return false;
     const latest = readFileSync31(resolveCompanionTemplatePath(pkgRoot), "utf8");
-    if (current === latest) return false;
+    if (current2 === latest) return false;
     writeFileSync25(dest, latest, "utf8");
     return true;
   } catch {
@@ -20008,7 +21121,7 @@ function seedRemoteAdapterExample(opts) {
   const written = [];
   const skipped = [];
   for (const f of files) {
-    const dest = join59(opts.targetDir, f.name);
+    const dest = join60(opts.targetDir, f.name);
     if (existsSync53(dest) && !force) {
       skipped.push(dest);
       continue;
@@ -20034,12 +21147,12 @@ async function runEnsureCompanion(deps, opts) {
   if (dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled")) {
     return { ok: false, mounted: false, newlyInstalled: false, disabled: true };
   }
-  const targetDir = opts?.targetDir || join60(deps.homeDir, "parts");
+  const targetDir = opts?.targetDir || join61(deps.homeDir, "parts");
   if (!force) {
     const synced = syncOfficialCompanionIfNeeded(targetDir, deps.pkgRoot);
     if (synced) await dropin?.rescan?.();
     if (isCompanionMounted(deps)) {
-      return { ok: true, mounted: true, newlyInstalled: synced, ...synced ? { written: [join60(targetDir, "mobile-companion.mjs")] } : {} };
+      return { ok: true, mounted: true, newlyInstalled: synced, ...synced ? { written: [join61(targetDir, "mobile-companion.mjs")] } : {} };
     }
   }
   let seedRes;
@@ -20078,7 +21191,7 @@ function registerLazyMobilePrefix(deps) {
         syncChecked = true;
         const dropin = deps.chassis[DROPIN_SYMBOL];
         const isDisabled = dropin?.list?.().some((p) => p.id === "mobile-companion" && p.status === "disabled");
-        if (!isDisabled && syncOfficialCompanionIfNeeded(join60(deps.homeDir, "parts"), deps.pkgRoot)) {
+        if (!isDisabled && syncOfficialCompanionIfNeeded(join61(deps.homeDir, "parts"), deps.pkgRoot)) {
           await dropin?.rescan?.();
         }
       }
@@ -20142,7 +21255,7 @@ function registerLazyMobilePrefix(deps) {
       sendJson9(res, 400, { ok: false, error: err instanceof Error ? err.message : "\u8BF7\u6C42\u4F53\u4E0D\u662F\u5408\u6CD5 JSON" });
       return;
     }
-    const targetDir = body.scope === "workspace" ? join60(deps.workspaceDir, ".workbench", "parts") : join60(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join61(deps.workspaceDir, ".workbench", "parts") : join61(deps.homeDir, "parts");
     const out = await ensureCompanionMounted(deps, { force: body.force !== false, targetDir });
     sendJson9(res, out.ok ? 200 : 500, out);
   });
@@ -20281,11 +21394,11 @@ var FeishuIntakeManager = class {
               if (Date.now() - prev < 5 * 60 * 1e3) return { accepted: true };
               this.seenMessages.set(msgId, Date.now());
             }
-            const text3 = String(ev?.text ?? "").trim();
+            const text4 = String(ev?.text ?? "").trim();
             const senderId = String(ev?.senderId || ev?.actorId || "feishu-user");
             if (allowSet && !allowSet.has(senderId)) return { accepted: true };
-            if (!text3) return { accepted: true };
-            const reply = await opts.onCommand(text3, senderId, msgId ? `feishu:${msgId}` : "");
+            if (!text4) return { accepted: true };
+            const reply = await opts.onCommand(text4, senderId, msgId ? `feishu:${msgId}` : "");
             if (reply && typeof im.replyChecked === "function" && ev?.reply !== void 0) {
               await im.replyChecked(botId, ev.reply, reply, { expectedFingerprint: fp, format: "plain" });
             }
@@ -20310,9 +21423,9 @@ function normalizeHandoffTarget(raw2, fallbackReason = "") {
   const reason = cleanStr(raw2.reason) || cleanStr(raw2.humanReason) || fallbackReason;
   return { packageName: pkg, appName, guardState, reason };
 }
-function tryExtractHandoffTarget(text3) {
-  if (!text3) return void 0;
-  const jsonMatch = /\{[\s\S]*"(?:handoffTarget|handoffPackage|guardState|appName|packageName|reason)"[\s\S]*\}/.exec(text3);
+function tryExtractHandoffTarget(text4) {
+  if (!text4) return void 0;
+  const jsonMatch = /\{[\s\S]*"(?:handoffTarget|handoffPackage|guardState|appName|packageName|reason)"[\s\S]*\}/.exec(text4);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[0]);
@@ -20330,8 +21443,8 @@ function tryExtractHandoffTarget(text3) {
   }
   return void 0;
 }
-function extractApprovalId(text3, dshSessionId) {
-  const match = /\bapprovalId[=:\s"']+(apr-[a-z0-9-]+)/i.exec(text3);
+function extractApprovalId(text4, dshSessionId) {
+  const match = /\bapprovalId[=:\s"']+(apr-[a-z0-9-]+)/i.exec(text4);
   if (match?.[1]) return match[1];
   return getLatestApprovalForSession(dshSessionId)?.approvalId;
 }
@@ -20664,25 +21777,25 @@ var RemoteReplyTracker = class {
             cursor = waited.cursor;
           }
           if (waited.reason === "idle") {
-            const text3 = typeof waited.reply === "string" ? waited.reply.trim() : "";
+            const text4 = typeof waited.reply === "string" ? waited.reply.trim() : "";
             if (waited.lastToolError || waited.interrupted) {
               return failClassified(classifyRemoteFailure({
                 reason: waited.reason,
                 lastToolError: waited.lastToolError,
                 interrupted: waited.interrupted,
-                reply: text3,
+                reply: text4,
                 stepSummaries: waited.stepSummaries,
                 dshSessionId,
                 pendingInput: waited.pendingInput
               }));
             }
-            if (text3) {
+            if (text4) {
               return this.finalize(chassis, {
                 ...baseRecord,
                 ...latestProgress(),
                 ok: true,
                 status: "done",
-                reply: text3,
+                reply: text4,
                 ...waited.model ? { model: waited.model } : {},
                 ...waited.provider ? { provider: waited.provider } : {},
                 completedAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -20738,8 +21851,8 @@ var RemoteReplyTracker = class {
     let timer;
     const raced = await Promise.race([
       completionPromise.then((rec) => ({ timedOut: false, rec })),
-      new Promise((resolve29) => {
-        timer = setTimeout(() => resolve29({ timedOut: true }), waitMs);
+      new Promise((resolve31) => {
+        timer = setTimeout(() => resolve31({ timedOut: true }), waitMs);
         timer.unref?.();
       })
     ]);
@@ -20760,15 +21873,16 @@ function toCommandResultFromOutcome(out, opts) {
 
 // parts/remote-commander/router.ts
 import { randomUUID as randomUUID6 } from "node:crypto";
-import { basename as basename13, join as join63 } from "node:path";
+import { basename as basename14, join as join64 } from "node:path";
 
 // parts/remote-commander/life-cleanup.ts
+init_contracts();
 import { existsSync as existsSync54, readdirSync as readdirSync17, rmSync as rmSync11, statSync as statSync26 } from "node:fs";
-import { join as join62 } from "node:path";
+import { join as join63 } from "node:path";
 
 // parts/remote-commander/life-session.ts
 import { mkdirSync as mkdirSync27 } from "node:fs";
-import { join as join61 } from "node:path";
+import { join as join62 } from "node:path";
 
 // parts/remote-commander/structured.ts
 function formatStructuredRemotePrompt(input) {
@@ -20802,10 +21916,10 @@ var inflightSpawns = /* @__PURE__ */ new Map();
 var warmedSessions = /* @__PURE__ */ new Set();
 function stripLifeDraftBoilerplate(raw2) {
   if (typeof raw2 !== "string") return "";
-  let text3 = raw2.replace(/^\uFEFF/, "").trim();
-  if (!text3) return "";
-  text3 = text3.replace(/\[前序参考草稿（供主脑审视甄别）\]\s*/g, "").replace(/\[端侧参考草稿\]\s*/g, "").replace(/【端侧参考草稿】\s*/g, "").replace(/（仅作参考，请主脑核实后回答）\s*/g, "");
-  const filtered = text3.split(/\r?\n/).filter((line) => {
+  let text4 = raw2.replace(/^\uFEFF/, "").trim();
+  if (!text4) return "";
+  text4 = text4.replace(/\[前序参考草稿（供主脑审视甄别）\]\s*/g, "").replace(/\[端侧参考草稿\]\s*/g, "").replace(/【端侧参考草稿】\s*/g, "").replace(/（仅作参考，请主脑核实后回答）\s*/g, "");
+  const filtered = text4.split(/\r?\n/).filter((line) => {
     const trimmed = line.trim();
     if (!trimmed) return true;
     if (/^\[?(?:前序状态|端侧状态|错误状态|status|errorCode)[:：\s]/i.test(trimmed)) return false;
@@ -20819,7 +21933,7 @@ async function resolveOrCreateLifeSession(_mobileSessionId, _mobileSessionTitle,
   const existing = inflightSpawns.get(dedupeKey);
   if (existing) return existing;
   const task = (async () => {
-    const lifeWorkspaceDir = join61(deps.homeDir, "mobile-life-workspace");
+    const lifeWorkspaceDir = join62(deps.homeDir, "mobile-life-workspace");
     mkdirSync27(lifeWorkspaceDir, { recursive: true });
     const rt = deps.getRuntime?.();
     if (!rt || typeof rt.spawn !== "function") {
@@ -21005,7 +22119,7 @@ function findMatchingProjectSessionDirs(sessionsRoot, workspaceDir, suffixName) 
     if (!entry.isDirectory()) continue;
     const lower = entry.name.toLowerCase();
     if (lower === exactName || lower.endsWith(`-${suffixName}--`)) {
-      out.push(join62(sessionsRoot, entry.name));
+      out.push(join63(sessionsRoot, entry.name));
     }
   }
   return out;
@@ -21019,7 +22133,7 @@ function listSessionDirsSorted(projectSessionsDirs) {
       if (!entry.isDirectory()) continue;
       if (seen.has(entry.name)) continue;
       seen.add(entry.name);
-      const full = join62(projDir, entry.name);
+      const full = join63(projDir, entry.name);
       let mtimeMs = 0;
       try {
         mtimeMs = statSync26(full).mtimeMs;
@@ -21034,9 +22148,9 @@ function listSessionDirsSorted(projectSessionsDirs) {
 }
 async function runLifeSessionCleanup(body, deps) {
   const dshRoot = typeof body.dshRoot === "string" && body.dshRoot.trim() ? body.dshRoot.trim() : resolveDshRoot();
-  const sessionsRoot = join62(dshRoot, "sessions");
-  const lifeWorkspaceDir = join62(deps.homeDir, "mobile-life-workspace");
-  const errandWorkspaceDir = join62(deps.homeDir, "mobile-errand-tmp");
+  const sessionsRoot = join63(dshRoot, "sessions");
+  const lifeWorkspaceDir = join63(deps.homeDir, "mobile-life-workspace");
+  const errandWorkspaceDir = join63(deps.homeDir, "mobile-errand-tmp");
   const targetTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim() : LIFE_SESSION_TITLE;
   const lifeProjDirs = findMatchingProjectSessionDirs(sessionsRoot, lifeWorkspaceDir, "mobile-life-workspace");
   const existing = listSessionDirsSorted(lifeProjDirs);
@@ -21062,7 +22176,7 @@ async function runLifeSessionCleanup(body, deps) {
       });
     }
     for (const projDir of lifeProjDirs) {
-      const target = join62(projDir, sid);
+      const target = join63(projDir, sid);
       if (existsSync54(target)) {
         try {
           rmSync11(target, { recursive: true, force: true });
@@ -21151,8 +22265,8 @@ var RESTART_SET = /* @__PURE__ */ new Set(["/restart", "restart", "\u91CD\u542F"
 var REINCARNATE_SET = /* @__PURE__ */ new Set(["/reincarnate", "reincarnate", "/rebirth", "\u8F6C\u751F", "\u4E3B\u63A7\u8F6C\u751F", "\u6362\u4E3B\u63A7", "\u6362\u65B0\u4E3B\u63A7", "\u65B0\u5F00\u4E3B\u63A7", "\u91CD\u7F6E\u4E3B\u63A7"]);
 var YES_WORDS = /* @__PURE__ */ new Set(["\u540C\u610F", "\u597D", "\u597D\u7684", "\u901A\u8FC7", "\u53EF\u4EE5", "\u884C", "\u786E\u5B9A", "\u6279\u51C6", "\u91C7\u7528", "\u5C31\u8FD9\u4E2A", "ok", "yes", "y"]);
 var NO_WORDS = /* @__PURE__ */ new Set(["\u62D2\u7EDD", "\u4E0D\u540C\u610F", "\u5426", "\u53D6\u6D88", "\u7B97\u4E86", "\u4E0D\u884C", "\u8DF3\u8FC7", "no", "n"]);
-function stripTrailingPunct(text3) {
-  return text3.trim().replace(/[。！？!?,，、；;.\s]+$/g, "");
+function stripTrailingPunct(text4) {
+  return text4.trim().replace(/[。！？!?,，、；;.\s]+$/g, "");
 }
 function parseRemoteCommand(rawText, openQuestions = []) {
   const trimmed = String(rawText ?? "").trim();
@@ -22197,7 +23311,7 @@ function registerRemoteRoutes(deps) {
   mountRoute("/remote/seed-adapter", guardPost({ loopbackOnly: true }, async (body, ctx) => {
     const t = body.template;
     const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-    const targetDir = body.scope === "workspace" ? join63(deps.workspaceDir, ".workbench", "parts") : join63(deps.homeDir, "parts");
+    const targetDir = body.scope === "workspace" ? join64(deps.workspaceDir, ".workbench", "parts") : join64(deps.homeDir, "parts");
     if (template === "companion") {
       const mounted = await ensureCompanionMounted(deps, { force: true, targetDir });
       sendJson9(ctx.res, mounted.ok ? 200 : 500, mounted);
@@ -22249,7 +23363,7 @@ function registerRemoteRoutes(deps) {
       allowedSenders: next.feishuAllowedSenders,
       getDshIm: deps.getDshIm,
       signal: chassis.signal,
-      onCommand: async (text3, senderId, idKey) => (await executeRemoteCommand({ channel: "feishu", senderId, text: text3, idempotencyKey: idKey }, deps)).reply
+      onCommand: async (text4, senderId, idKey) => (await executeRemoteCommand({ channel: "feishu", senderId, text: text4, idempotencyKey: idKey }, deps)).reply
     });
     chassis.emit("remote.updated", { at: next.updatedAt });
     sendJson9(ctx.res, 200, { ok: true, state: buildPublicState(deps) });
@@ -22259,9 +23373,9 @@ function registerRemoteRoutes(deps) {
     const botId = typeof body.botId === "string" ? body.botId.trim() : "";
     const targetId = typeof body.targetId === "string" ? body.targetId.trim() : "";
     const targets = botId && targetId ? [{ botId, targetId, channel: typeof body.channel === "string" ? body.channel : void 0, label: typeof body.label === "string" ? body.label : void 0 }] : cfg.targets;
-    const text3 = formatTestCard(basename13(deps.workspaceDir));
+    const text4 = formatTestCard(basename14(deps.workspaceDir));
     if (targets.length === 0 && !cfg.webhookUrl) {
-      await deps.dispatcher.notify({ kind: "test", text: text3, force: true, targets: [] });
+      await deps.dispatcher.notify({ kind: "test", text: text4, force: true, targets: [] });
       chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
       sendJson9(ctx.res, 200, {
         ok: body.allowBroadcastOnly === true,
@@ -22273,7 +23387,7 @@ function registerRemoteRoutes(deps) {
       });
       return;
     }
-    const res = await deps.dispatcher.notify({ kind: "test", text: text3, force: true, targets });
+    const res = await deps.dispatcher.notify({ kind: "test", text: text4, force: true, targets });
     chassis.emit("remote.updated", { at: (/* @__PURE__ */ new Date()).toISOString() });
     const lastFail = store.getRecentDeliveries().find((d) => !d.ok);
     sendJson9(ctx.res, 200, {
@@ -22361,7 +23475,7 @@ function registerRemoteRoutes(deps) {
 // parts/remote-commander/mobile-pass.ts
 import { randomInt } from "node:crypto";
 import { hostname } from "node:os";
-import { dirname as dirname22, join as join64 } from "node:path";
+import { dirname as dirname22, join as join65 } from "node:path";
 
 // parts/remote-commander/pair-code-file.ts
 import { existsSync as existsSync55, mkdirSync as mkdirSync28, readFileSync as readFileSync32, renameSync as renameSync16, rmSync as rmSync12, writeFileSync as writeFileSync26 } from "node:fs";
@@ -22397,11 +23511,11 @@ function readPairCodeStateFile(filePath) {
     return null;
   }
 }
-function writePairCodeStateFile(filePath, state) {
+function writePairCodeStateFile(filePath, state2) {
   if (!filePath) return;
   try {
     mkdirSync28(dirname21(filePath), { recursive: true });
-    const payload = `${JSON.stringify(state, null, 2)}
+    const payload = `${JSON.stringify(state2, null, 2)}
 `;
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync26(tmp, payload, "utf8");
@@ -22467,7 +23581,7 @@ function generateFreshSixDigitCode(avoid) {
 }
 function resolvePairCodeStateFile(deps) {
   const storePath = deps?.store?.filePath;
-  return typeof storePath === "string" && storePath.trim() ? join64(dirname22(storePath), "pair-code-session.json") : "";
+  return typeof storePath === "string" && storePath.trim() ? join65(dirname22(storePath), "pair-code-session.json") : "";
 }
 function ensurePrecomputedPairCode(opts) {
   const now = typeof opts?.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now();
@@ -22703,24 +23817,24 @@ function registerMobilePassRoutes(deps) {
 
 // parts/remote-commander/self-describe.ts
 import { existsSync as existsSync56, readFileSync as readFileSync33 } from "node:fs";
-import { dirname as dirname23, join as join65, resolve as resolve28 } from "node:path";
+import { dirname as dirname23, join as join66, resolve as resolve30 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var cachedPkgVersion;
 function readWorkbenchPackageVersion(pkgRoot) {
   if (cachedPkgVersion) return cachedPkgVersion;
   const candidates = [];
-  if (pkgRoot && pkgRoot.trim()) candidates.push(join65(pkgRoot.trim(), "package.json"));
+  if (pkgRoot && pkgRoot.trim()) candidates.push(join66(pkgRoot.trim(), "package.json"));
   try {
     let dir = dirname23(fileURLToPath4(import.meta.url));
     for (let i = 0; i < 5; i += 1) {
-      candidates.push(join65(dir, "package.json"));
+      candidates.push(join66(dir, "package.json"));
       const parent = dirname23(dir);
       if (parent === dir) break;
       dir = parent;
     }
   } catch {
   }
-  candidates.push(join65(resolve28(process.cwd()), "package.json"));
+  candidates.push(join66(resolve30(process.cwd()), "package.json"));
   for (const file of candidates) {
     try {
       if (!existsSync56(file)) continue;
@@ -22839,7 +23953,7 @@ function renderSkillMarkdown2(req, url, deps) {
   const snap = readBoardSnapshot(deps.chassis, deps.workspaceDir);
   const { policy, tools } = filterToolsForRole(deps.chassis, roleParam);
   const dev = pub.mobileDevice && typeof pub.mobileDevice === "object" ? pub.mobileDevice : void 0;
-  const manifest = dev?.manifest && typeof dev.manifest === "object" ? dev.manifest : void 0;
+  const manifest2 = dev?.manifest && typeof dev.manifest === "object" ? dev.manifest : void 0;
   const lines = [
     "# DSH \u5916\u9AA8\u9ABC\u5DE5\u4F5C\u53F0 (dsh-exoskeleton) \xB7 \u8FDC\u7A0B\u81EA\u63CF\u8FF0\u63A5\u5165\u8BF4\u660E\u4E66 (skill.md)",
     "",
@@ -22862,13 +23976,13 @@ function renderSkillMarkdown2(req, url, deps) {
       return `- \`${t.name}\`${reqKeys.length ? `\uFF08\u5FC5\u586B\uFF1A${reqKeys.join(", ")}\uFF09` : ""}\uFF1A${t.description}`;
     })
   ];
-  if (manifest) {
+  if (manifest2) {
     lines.push("", "## ShellMind\uFF08\u968F\u8EAB\u5916\u9AA8\u9ABC\uFF09\u65E0\u7EBF\u79FB\u52A8\u4F34\u4FA3\u80FD\u529B\u6E05\u5355");
-    if (typeof manifest.name === "string" && manifest.name) lines.push(`- \u4F34\u4FA3\u540D\u79F0\uFF1A${manifest.name}`);
-    if (typeof manifest.summary === "string" && manifest.summary) lines.push(`- \u80FD\u529B\u6458\u8981\uFF1A${manifest.summary}`);
-    if (typeof manifest.skillPath === "string" && manifest.skillPath) lines.push(`- \u4F34\u4FA3 skillPath\uFF1A\`${manifest.skillPath}\``);
-    if (typeof manifest.mcpPath === "string" && manifest.mcpPath) lines.push(`- \u4F34\u4FA3 mcpPath\uFF1A\`${manifest.mcpPath}\``);
-    for (const [heading, raw2] of [["### \u652F\u6301\u64CD\u4F5C (ops)", manifest.ops], ["### \u5DF2\u5B58\u914D\u65B9 (savedRecipes)", manifest.savedRecipes], ["### \u6700\u8FD1\u5E94\u7528 (recentApps)", manifest.recentApps]]) {
+    if (typeof manifest2.name === "string" && manifest2.name) lines.push(`- \u4F34\u4FA3\u540D\u79F0\uFF1A${manifest2.name}`);
+    if (typeof manifest2.summary === "string" && manifest2.summary) lines.push(`- \u80FD\u529B\u6458\u8981\uFF1A${manifest2.summary}`);
+    if (typeof manifest2.skillPath === "string" && manifest2.skillPath) lines.push(`- \u4F34\u4FA3 skillPath\uFF1A\`${manifest2.skillPath}\``);
+    if (typeof manifest2.mcpPath === "string" && manifest2.mcpPath) lines.push(`- \u4F34\u4FA3 mcpPath\uFF1A\`${manifest2.mcpPath}\``);
+    for (const [heading, raw2] of [["### \u652F\u6301\u64CD\u4F5C (ops)", manifest2.ops], ["### \u5DF2\u5B58\u914D\u65B9 (savedRecipes)", manifest2.savedRecipes], ["### \u6700\u8FD1\u5E94\u7528 (recentApps)", manifest2.recentApps]]) {
       const formatted = formatManifestList(raw2);
       if (formatted.length) lines.push("", heading, ...formatted);
     }
@@ -23039,7 +24153,7 @@ var PARAMETERS2 = {
 };
 function readBoundSessionFromDisk(workspaceDir) {
   try {
-    const raw2 = JSON.parse(readFileSync34(join66(workspaceDir, ".workbench", "sessions.json"), "utf8"));
+    const raw2 = JSON.parse(readFileSync34(join67(workspaceDir, ".workbench", "sessions.json"), "utf8"));
     return typeof raw2?.hostSessionId === "string" ? raw2.hostSessionId.trim() : "";
   } catch {
     return "";
@@ -23189,7 +24303,7 @@ var remoteCommanderPart = {
       allowedSenders: store.getConfig().feishuAllowedSenders,
       getDshIm,
       signal: chassis.signal,
-      onCommand: async (text3, senderId, idKey) => (await executeRemoteCommand({ channel: "feishu", senderId, text: text3, idempotencyKey: idKey }, routerDeps)).reply
+      onCommand: async (text4, senderId, idKey) => (await executeRemoteCommand({ channel: "feishu", senderId, text: text4, idempotencyKey: idKey }, routerDeps)).reply
     });
     void syncFeishu();
     const disposeEvents = bindMilestoneNotifications({ chassis, workspaceDir: env.workspaceDir, store, dispatcher });
@@ -23223,7 +24337,7 @@ var remoteCommanderPart = {
         if (action === "seed_adapter") {
           const t = args.template;
           const template = t === "push" || t === "bot" || t === "companion" ? t : "all";
-          const targetDir = args.scope === "workspace" ? join66(env.workspaceDir, ".workbench", "parts") : join66(env.homeDir, "parts");
+          const targetDir = args.scope === "workspace" ? join67(env.workspaceDir, ".workbench", "parts") : join67(env.homeDir, "parts");
           if (template === "companion") {
             return await ensureCompanionMounted(routerDeps, { force: true, targetDir });
           }
@@ -23244,7 +24358,7 @@ var remoteCommanderPart = {
           if (targets.length === 0 && !cfg.webhookUrl) {
             return { ok: false, message: "\u8FD8\u6CA1\u9009\u62E9\u63A8\u9001\u7ED9\u54EA\u4E2A\u804A\u5929\uFF0C\u8BF7\u5148\u70B9 discover \u67E5\u770B\u53EF\u7528\u76EE\u6807\u6216\u7528 configure \u9009\u4E2D\u4E00\u4E2A\u3002" };
           }
-          const res = await dispatcher.notify({ kind: "test", text: formatTestCard(basename14(env.workspaceDir)), force: true, targets });
+          const res = await dispatcher.notify({ kind: "test", text: formatTestCard(basename15(env.workspaceDir)), force: true, targets });
           return { ok: res.sentCount > 0 && res.failedCount === 0, ...res, state: buildPublicState(routerDeps) };
         }
         if (action === "bind_chat") {
@@ -23267,8 +24381,8 @@ var remoteCommanderPart = {
           return executeRemoteCommand({ channel: "tool", senderId: callCtx.actor || "local", text: typeof args.text === "string" ? args.text : "\u5E2E\u52A9" }, routerDeps);
         }
         if (action === "reincarnate") {
-          const text3 = typeof args.text === "string" && args.text.trim() ? `\u4E3B\u63A7\u8F6C\u751F\uFF1A${args.text.trim()}` : "\u4E3B\u63A7\u8F6C\u751F";
-          return executeRemoteCommand({ channel: "tool", senderId: callCtx.actor || "human", text: text3 }, routerDeps);
+          const text4 = typeof args.text === "string" && args.text.trim() ? `\u4E3B\u63A7\u8F6C\u751F\uFF1A${args.text.trim()}` : "\u4E3B\u63A7\u8F6C\u751F";
+          return executeRemoteCommand({ channel: "tool", senderId: callCtx.actor || "human", text: text4 }, routerDeps);
         }
         if (action === "rotate_token") {
           const token = store.rotateToken();
@@ -23279,7 +24393,7 @@ var remoteCommanderPart = {
           ok: true,
           state: buildPublicState(routerDeps),
           board: readBoardSnapshot(chassis, env.workspaceDir),
-          hasWorkbench: existsSync57(join66(env.workspaceDir, ".workbench"))
+          hasWorkbench: existsSync57(join67(env.workspaceDir, ".workbench"))
         };
       }
     });
@@ -23292,8 +24406,8 @@ function cleanStr2(value) {
 }
 function normalizeIso(at) {
   if (typeof at === "number" && Number.isFinite(at) && at > 0) return new Date(at).toISOString();
-  const text3 = cleanStr2(at);
-  if (text3 && !Number.isNaN(Date.parse(text3))) return text3;
+  const text4 = cleanStr2(at);
+  if (text4 && !Number.isNaN(Date.parse(text4))) return text4;
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 function pickLatestIso(...candidates) {
@@ -24037,8 +25151,8 @@ async function bootKernel(opts) {
       const out = [];
       for (const hook of chassis.getToolResultHooks?.() ?? []) {
         try {
-          const text3 = await hook(ctx);
-          if (typeof text3 === "string" && text3.trim()) out.push(text3.trim());
+          const text4 = await hook(ctx);
+          if (typeof text4 === "string" && text4.trim()) out.push(text4.trim());
         } catch {
         }
       }

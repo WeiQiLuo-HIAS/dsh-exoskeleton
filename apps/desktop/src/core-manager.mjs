@@ -13,7 +13,7 @@ import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareSemver } from "./updater.mjs";
+import { compareSemver, parseSemver } from "./updater.mjs";
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = resolve(SRC_DIR, "..");
@@ -185,6 +185,19 @@ export function readLiveRuntimeInfo(runtimeFilePath) {
   };
 }
 
+function findDevOverrideDaemonScript(env = process.env) {
+  const raw = typeof env?.EXO_DESKTOP_DEV_CORE_DIR === "string" ? env.EXO_DESKTOP_DEV_CORE_DIR.trim() : "";
+  if (!raw) return "";
+  const resolved = resolve(raw);
+  const candidates = resolved.toLowerCase().endsWith(".mjs")
+    ? [resolved]
+    : [join(resolved, "daemon", "server.mjs"), join(resolved, "server.mjs")];
+  for (const script of candidates) {
+    if (script && existsSync(script)) return script;
+  }
+  return "";
+}
+
 function findLiveRepoDaemonScript(options = {}, env = process.env, exoHome = "") {
   if (options.preferBundledCore === true) return "";
   const candidates = [];
@@ -267,16 +280,30 @@ export function resolveCorePaths(options = {}) {
   if (typeof options.daemonScript === "string" && options.daemonScript.trim()) {
     daemonScript = resolve(options.daemonScript.trim());
     coreSource = daemonScript.includes(".staged") ? "bundled-staged" : "explicit";
-  } else {
-    // Prefer a live local source checkout when available in non-isolated mode so packaged desktop
-    // never falls behind a live source daemon if it has to cold-start.
-    const liveRepoScript = !isIsolated ? findLiveRepoDaemonScript(options, env, exoHome) : "";
-    if (liveRepoScript) {
-      daemonScript = liveRepoScript;
-      coreSource = "live-repo";
-    } else if (isPackaged && resourcesPath) {
+  } else if (isPackaged) {
+    // Packaged builds MUST run their bundled `resources/core` by default so external dev checkouts
+    // never hijack production installs; only an explicit developer switch (`EXO_DESKTOP_DEV_CORE_DIR`)
+    // overrides to an external source checkout.
+    const devOverrideScript = !isIsolated ? findDevOverrideDaemonScript(env) : "";
+    if (devOverrideScript) {
+      daemonScript = devOverrideScript;
+      coreSource = "dev-override";
+    } else if (resourcesPath) {
       daemonScript = join(resourcesPath, "core", "daemon", "server.mjs");
       coreSource = "bundled-packaged";
+    } else {
+      daemonScript = join(desktopRoot, ".staged", "core", "daemon", "server.mjs");
+      coreSource = "bundled-staged";
+    }
+  } else {
+    const devOverrideScript = !isIsolated ? findDevOverrideDaemonScript(env) : "";
+    const liveRepoScript = !devOverrideScript && !isIsolated ? findLiveRepoDaemonScript(options, env, exoHome) : "";
+    if (devOverrideScript) {
+      daemonScript = devOverrideScript;
+      coreSource = "dev-override";
+    } else if (liveRepoScript) {
+      daemonScript = liveRepoScript;
+      coreSource = "live-repo";
     } else {
       const devServer = join(repoRoot, "daemon", "server.mjs");
       const stagedServer = join(desktopRoot, ".staged", "core", "daemon", "server.mjs");
@@ -316,6 +343,81 @@ export function resolveCorePaths(options = {}) {
   return { nodeBinary, daemonScript, useElectronAsNode, coreSource };
 }
 
+/**
+ * Real version & protocol compatibility gate (never silently returns true on missing/0.0.0/incompatible versions).
+ * Rules:
+ *  - Missing, unparseable, or `0.0.0` core version -> incompatible
+ *  - If both sides declare a non-empty `protocolVersion`, they must match
+ *  - Major version must match (breaking boundary)
+ *  - Core semver must be >= required minVersion (same-major minor/patch compatibility)
+ */
+export function evaluateCoreVersionCompatibility(coreVersion, minVersion, opts = {}) {
+  const coreParsed = parseSemver(coreVersion);
+  if (!coreParsed || (coreParsed.major === 0 && coreParsed.minor === 0 && coreParsed.patch === 0)) {
+    return { compatible: false, reason: "invalid_or_missing_version" };
+  }
+  const coreProto = opts.coreProtocolVersion != null ? String(opts.coreProtocolVersion).trim() : "";
+  const expectedProto = opts.expectedProtocolVersion != null ? String(opts.expectedProtocolVersion).trim() : "";
+  if (expectedProto && coreProto !== expectedProto) {
+    return { compatible: false, reason: "protocol_mismatch" };
+  }
+  const minParsed = parseSemver(minVersion);
+  if (!minParsed) {
+    return { compatible: true, reason: "compatible" };
+  }
+  if (coreParsed.major !== minParsed.major) {
+    return { compatible: false, reason: "major_mismatch" };
+  }
+  if (compareSemver(coreVersion, minVersion) < 0) {
+    return { compatible: false, reason: "version_too_old" };
+  }
+  return { compatible: true, reason: "compatible" };
+}
+
+function isRetryableCoreError(err, method = "GET") {
+  const code = String(err?.code || err?.cause?.code || "").toUpperCase();
+  const msg = String(err?.message || "").toLowerCase();
+  const m = String(method || "GET").toUpperCase();
+  // Connection refused / host unreachable means the request never reached any handler: safe for all methods
+  if (
+    code === "ECONNREFUSED"
+    || code === "EHOSTUNREACH"
+    || code === "ENOTFOUND"
+    || msg.includes("econnrefused")
+  ) {
+    return true;
+  }
+  // Socket reset / hang up during daemon restart: safe to retry for idempotent reads
+  const isRead = m === "GET" || m === "HEAD" || m === "OPTIONS";
+  if (
+    isRead
+    && (
+      code === "ECONNRESET"
+      || code === "EPIPE"
+      || code === "ECONNABORTED"
+      || code === "ETIMEDOUT"
+      || msg.includes("socket hang up")
+      || msg.includes("other side closed")
+      || msg.includes("请求核心超时")
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function createIncompatibleCoreError(info, minVersion) {
+  const err = new Error(
+    `检测到运行中的外骨骼核心版本（${info?.version || "未知"}）与当前桌面要求（${minVersion}）不兼容（${info?.versionCompatibilityReason || "incompatible"}）`,
+  );
+  err.code = "EXO_CORE_VERSION_INCOMPATIBLE";
+  err.coreVersion = info?.version || "";
+  err.minVersion = minVersion;
+  err.reason = info?.versionCompatibilityReason || "incompatible";
+  err.origin = info?.origin || "";
+  return err;
+}
+
 async function probeHealth(origin, timeoutMs = 1500) {
   try {
     const res = await requestLocalJson(origin, "/health", { timeoutMs });
@@ -326,7 +428,8 @@ async function probeHealth(origin, timeoutMs = 1500) {
         origin: resolvedOrigin,
         port: Number(res.data.port) || Number(new URL(origin).port) || 0,
         pid: Number(res.data.pid) || 0,
-        version: String(res.data.version || "0.0.0"),
+        version: typeof res.data.version === "string" ? res.data.version.trim() : "",
+        protocolVersion: res.data.protocolVersion != null ? String(res.data.protocolVersion).trim() : "",
         uiBuildId: typeof res.data.uiBuildId === "string" ? res.data.uiBuildId.trim() : "",
         uiUrl: typeof res.data.uiUrl === "string" && res.data.uiUrl.trim() ? res.data.uiUrl.trim() : `${resolvedOrigin}/`,
         raw: res.data,
@@ -445,18 +548,30 @@ export function createCoreManager(options = {}) {
     const health = await probeHealth(origin, probeTimeoutMs);
     if (!health) return null;
     const pid = health.pid || Number(fallbackPid) || 0;
-    const versionCompatible = !health.version || health.version === "0.0.0" || compareSemver(health.version, minVersion) >= 0;
+    const compat = evaluateCoreVersionCompatibility(health.version, minVersion, {
+      coreProtocolVersion: health.protocolVersion,
+      expectedProtocolVersion: options.protocolVersion,
+    });
     return {
       ...health,
       pid,
-      reused: true,
+      reused: compat.compatible,
       managed: false,
       via,
       source: "live-external",
-      versionCompatible,
+      versionCompatible: compat.compatible,
+      versionCompatibilityReason: compat.reason,
       runtimeFilePath,
       ...extra,
     };
+  }
+
+  function assertCompatibleReusedCore(reused) {
+    if (!reused) return null;
+    if (reused.versionCompatible !== true && options.allowIncompatibleCore !== true) {
+      throw createIncompatibleCoreError(reused, minVersion);
+    }
+    return reused;
   }
 
   async function waitForExistingCoreReady(initialGate, initialRuntime) {
@@ -472,14 +587,14 @@ export function createCoreManager(options = {}) {
         const reused = await buildReusedFromOrigin(gateOrigin, gateInfo?.pid, "single-instance-gate", {
           runtimeMatched: Boolean(rtOrigin && rtOrigin === gateOrigin),
         });
-        if (reused) return reused;
+        if (reused) return assertCompatibleReusedCore(reused);
       }
 
       if (rtOrigin) {
         const reused = await buildReusedFromOrigin(rtOrigin, rt?.pid, "runtime-file", {
           runtimeMatched: true,
         });
-        if (reused) return reused;
+        if (reused) return assertCompatibleReusedCore(reused);
       }
 
       const gateAlive = Boolean(gateInfo);
@@ -518,7 +633,7 @@ export function createCoreManager(options = {}) {
         agreesWithGate ? "single-instance-gate" : "runtime-file",
         { runtimeMatched: true },
       );
-      if (liveFromRuntime) return liveFromRuntime;
+      if (liveFromRuntime) return assertCompatibleReusedCore(liveFromRuntime);
     }
 
     // 2. Fallback to OS single-instance gate probe when runtime.json is absent or stale
@@ -527,7 +642,7 @@ export function createCoreManager(options = {}) {
         const direct = await buildReusedFromOrigin(gateOrigin, gateInfo.pid, "single-instance-gate", {
           runtimeMatched: false,
         });
-        if (direct) return direct;
+        if (direct) return assertCompatibleReusedCore(direct);
       }
       // A live holder owns the OS gate (possibly still booting); wait and reuse, never double-spawn
       return await waitForExistingCoreReady(gateInfo, rt);
@@ -646,6 +761,7 @@ export function createCoreManager(options = {}) {
           if (gateInfo.pid && gateInfo.pid !== child.pid) {
             const existing = await buildReusedFromOrigin(gateOrigin, gateInfo.pid, "single-instance-gate");
             if (existing) {
+              assertCompatibleReusedCore(existing);
               await stopManagedCore();
               return existing;
             }
@@ -686,6 +802,7 @@ export function createCoreManager(options = {}) {
         if (diskRt?.origin && diskRt.origin !== coreOrigin) {
           const switched = await buildReusedFromOrigin(diskRt.origin, diskRt.pid, "runtime-file", { runtimeMatched: true });
           if (switched) {
+            assertCompatibleReusedCore(switched);
             coreOrigin = switched.origin;
             coreInfo = switched;
             return switched;
@@ -694,7 +811,16 @@ export function createCoreManager(options = {}) {
       }
       const stillAlive = await probeHealth(coreOrigin, probeTimeoutMs);
       if (stillAlive) {
-        coreInfo = { ...coreInfo, ...stillAlive };
+        const compat = evaluateCoreVersionCompatibility(stillAlive.version, minVersion, {
+          coreProtocolVersion: stillAlive.protocolVersion,
+          expectedProtocolVersion: options.protocolVersion,
+        });
+        if (!compat.compatible && options.allowIncompatibleCore !== true) {
+          coreOrigin = "";
+          coreInfo = null;
+          throw createIncompatibleCoreError({ ...stillAlive, versionCompatibilityReason: compat.reason }, minVersion);
+        }
+        coreInfo = { ...coreInfo, ...stillAlive, versionCompatible: compat.compatible, versionCompatibilityReason: compat.reason };
         return coreInfo;
       }
       coreOrigin = "";
@@ -732,11 +858,70 @@ export function createCoreManager(options = {}) {
   }
 
   async function fetchCoreJson(path, opts = {}) {
+    const retryDelays = Array.isArray(opts.retryDelaysMs)
+      ? opts.retryDelaysMs
+      : [120, 280, 500];
+    const maxRetries = Number.isInteger(opts.retries) && opts.retries >= 0
+      ? opts.retries
+      : retryDelays.length;
+
     if (!coreOrigin) {
       await ensureCoreStarted();
     }
-    const res = await requestLocalJson(coreOrigin, path, opts);
-    return res;
+
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const attemptOrigin = coreOrigin;
+      try {
+        if (!coreOrigin) {
+          await ensureCoreStarted();
+        }
+        return await requestLocalJson(coreOrigin, path, opts);
+      } catch (err) {
+        lastErr = err;
+        if (attempt >= maxRetries || !isRetryableCoreError(err, opts.method)) {
+          throw err;
+        }
+        const delayMs = Math.max(0, Number(retryDelays[Math.min(attempt, retryDelays.length - 1)]) || 150);
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+        // Re-probe same origin (fixed port 18956 restart) or latest runtime.json origin first
+        // so transient restart windows recover immediately without falsely triggering a cold spawn.
+        const probeCandidates = [];
+        const diskRt = readLiveRuntimeInfo(runtimeFilePath);
+        if (diskRt?.origin) probeCandidates.push(diskRt.origin);
+        if (attemptOrigin && !probeCandidates.includes(attemptOrigin)) probeCandidates.push(attemptOrigin);
+        let recoveredOrigin = "";
+        for (const cand of probeCandidates) {
+          const health = await probeHealth(cand, probeTimeoutMs);
+          if (!health) continue;
+          const compat = evaluateCoreVersionCompatibility(health.version, minVersion, {
+            coreProtocolVersion: health.protocolVersion,
+            expectedProtocolVersion: options.protocolVersion,
+          });
+          if (!compat.compatible && options.allowIncompatibleCore !== true) {
+            coreOrigin = "";
+            coreInfo = null;
+            throw createIncompatibleCoreError({ ...health, versionCompatibilityReason: compat.reason }, minVersion);
+          }
+          coreOrigin = health.origin;
+          coreInfo = { ...(coreInfo || {}), ...health, versionCompatible: compat.compatible, versionCompatibilityReason: compat.reason };
+          recoveredOrigin = health.origin;
+          break;
+        }
+        if (!recoveredOrigin && attempt === maxRetries - 1) {
+          const refreshed = await ensureCoreStarted().catch((refreshErr) => {
+            if (refreshErr?.code === "EXO_CORE_VERSION_INCOMPATIBLE") throw refreshErr;
+            return null;
+          });
+          if (refreshed?.origin) {
+            coreOrigin = refreshed.origin;
+          }
+        }
+      }
+    }
+    throw lastErr;
   }
 
   async function stopManagedCore() {

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -28,28 +28,50 @@ function isPidAlive(pid) {
 }
 
 function createBufferLineFramer(onLine, onOverflow) {
-  let buf = Buffer.alloc(0);
+  let chunks = [];
+  let pendingBytes = 0;
   return {
     push(chunk) {
       const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
       if (piece.length === 0) return;
-      buf = buf.length === 0 ? piece : Buffer.concat([buf, piece]);
-      if (buf.length > MAX_FRAME_BYTES) {
-        buf = Buffer.alloc(0);
-        onOverflow?.();
-        return;
-      }
-      let offset = 0;
+      let start = 0;
       let nl;
-      while ((nl = buf.indexOf(0x0a, offset)) !== -1) {
-        let end = nl;
-        if (end > offset && buf[end - 1] === 0x0d) end -= 1;
-        const line = buf.subarray(offset, end).toString("utf8");
-        offset = nl + 1;
-        onLine(line);
+      while ((nl = piece.indexOf(0x0a, start)) !== -1) {
+        const segLen = nl - start;
+        if (pendingBytes + segLen + 1 > MAX_FRAME_BYTES) {
+          chunks = [];
+          pendingBytes = 0;
+          onOverflow?.();
+          return;
+        }
+        let lineBuf;
+        if (chunks.length === 0) {
+          let end = nl;
+          if (end > start && piece[end - 1] === 0x0d) end -= 1;
+          lineBuf = piece.subarray(start, end);
+        } else {
+          if (segLen > 0) chunks.push(piece.subarray(start, nl));
+          lineBuf = Buffer.concat(chunks, pendingBytes + segLen);
+          chunks = [];
+          pendingBytes = 0;
+          if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+            lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+          }
+        }
+        start = nl + 1;
+        onLine(lineBuf.toString("utf8"));
       }
-      if (offset > 0) {
-        buf = offset < buf.length ? Buffer.from(buf.subarray(offset)) : Buffer.alloc(0);
+      if (start < piece.length) {
+        const tailLen = piece.length - start;
+        if (pendingBytes + tailLen > MAX_FRAME_BYTES) {
+          chunks = [];
+          pendingBytes = 0;
+          onOverflow?.();
+          return;
+        }
+        const tail = start === 0 ? piece : Buffer.from(piece.subarray(start));
+        chunks.push(tail);
+        pendingBytes += tailLen;
       }
     },
   };
@@ -78,13 +100,11 @@ function extractTurnId(started) {
   return "";
 }
 
-/**
- * Read and validate `<exoHome>/runtime/codex-bridge.json`, verifying PID liveness
- * and loopback-only binding.
- */
-export function readCodexBridgeMeta(exoHome = defaultExoHome()) {
-  if (typeof exoHome !== "string" || !exoHome.trim()) return null;
-  const metaFile = join(exoHome, "runtime", "codex-bridge.json");
+export function bridgeRegistryDir(exoHome = defaultExoHome()) {
+  return join(exoHome, "runtime", "codex-bridges");
+}
+
+function parseSingleBridgeMeta(metaFile, { pruneStale = true, isPrimaryPointer = false } = {}) {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(metaFile, "utf8").replace(/^\uFEFF/, ""));
@@ -94,28 +114,221 @@ export function readCodexBridgeMeta(exoHome = defaultExoHome()) {
   if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return null;
   const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
   if (!LOOPBACK_HOSTS.has(host)) return null;
-  if (!Number.isInteger(parsed.pid) || !isPidAlive(parsed.pid)) return null;
+  if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+  if (!isPidAlive(parsed.pid)) {
+    if (pruneStale) {
+      try { unlinkSync(metaFile); } catch {}
+    }
+    return null;
+  }
   if (!Number.isInteger(parsed.port) || parsed.port <= 0 || parsed.port > 65535) return null;
   if (typeof parsed.token !== "string" || parsed.token.length < 16) return null;
+  const activeSessionIds = Array.isArray(parsed.activeSessionIds)
+    ? parsed.activeSessionIds.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim())
+    : [];
   return {
     version: 1,
     pid: parsed.pid,
+    ppid: Number.isInteger(parsed.ppid) ? parsed.ppid : null,
     codexPid: Number.isInteger(parsed.codexPid) ? parsed.codexPid : null,
     host,
     port: parsed.port,
     token: parsed.token,
     codexBin: typeof parsed.codexBin === "string" ? parsed.codexBin : "",
+    role: typeof parsed.role === "string" ? parsed.role : "",
+    kind: typeof parsed.kind === "string" ? parsed.kind : "",
+    activeSessionIds,
     startedAt: typeof parsed.startedAt === "string" ? parsed.startedAt : "",
     metaFile,
+    isPrimaryPointer,
   };
 }
 
-function makeMuxConnectError(reason) {
-  return Object.assign(Error(reason), { muxConnectFailure: true });
+/**
+ * Scan `<exoHome>/runtime/codex-bridges/bridge-*.json` plus legacy
+ * `<exoHome>/runtime/codex-bridge.json`, prune stale dead-PID entries, and rank
+ * live bridge instances by target session match -> primary role -> earliest start.
+ */
+export function listCodexBridgeMetas(
+  exoHome = defaultExoHome(),
+  { threadId = "", sessionId = "", pruneStale = true } = {},
+) {
+  if (typeof exoHome !== "string" || !exoHome.trim()) return [];
+  const targetSession = (typeof threadId === "string" && threadId.trim())
+    || (typeof sessionId === "string" && sessionId.trim())
+    || "";
+
+  const byKey = new Map();
+  const keyOf = (m) => `${m.pid}:${m.host}:${m.port}:${m.token}`;
+
+  const primaryFile = join(exoHome, "runtime", "codex-bridge.json");
+  const primaryMeta = parseSingleBridgeMeta(primaryFile, { pruneStale, isPrimaryPointer: true });
+  const primaryKey = primaryMeta ? keyOf(primaryMeta) : "";
+  if (primaryMeta) {
+    byKey.set(primaryKey, primaryMeta);
+  }
+
+  const regDir = bridgeRegistryDir(exoHome);
+  try {
+    const entries = readdirSync(regDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^bridge-\d+\.json$/i.test(entry.name)) continue;
+      const fullPath = join(regDir, entry.name);
+      const parsed = parseSingleBridgeMeta(fullPath, { pruneStale, isPrimaryPointer: false });
+      if (!parsed) continue;
+      const k = keyOf(parsed);
+      const existing = byKey.get(k);
+      if (existing) {
+        // Merge fresher registry metadata while retaining primary pointer flag
+        byKey.set(k, {
+          ...existing,
+          ...parsed,
+          isPrimaryPointer: existing.isPrimaryPointer || parsed.isPrimaryPointer,
+          activeSessionIds: parsed.activeSessionIds.length ? parsed.activeSessionIds : existing.activeSessionIds,
+        });
+      } else {
+        byKey.set(k, parsed);
+      }
+    }
+  } catch { /* registry dir may not exist yet */ }
+
+  const metas = [...byKey.values()];
+  metas.sort((a, b) => {
+    if (targetSession) {
+      const aMatch = a.activeSessionIds.includes(targetSession) ? 0 : 1;
+      const bMatch = b.activeSessionIds.includes(targetSession) ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+    }
+    const aPrimaryPtr = a.isPrimaryPointer ? 0 : 1;
+    const bPrimaryPtr = b.isPrimaryPointer ? 0 : 1;
+    if (aPrimaryPtr !== bPrimaryPtr) return aPrimaryPtr - bPrimaryPtr;
+    const aPrimaryRole = (a.role === "primary" || a.kind === "desktop") ? 0 : 1;
+    const bPrimaryRole = (b.role === "primary" || b.kind === "desktop") ? 0 : 1;
+    if (aPrimaryRole !== bPrimaryRole) return aPrimaryRole - bPrimaryRole;
+    const aTs = Date.parse(a.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    const bTs = Date.parse(b.startedAt || "") || Number.MAX_SAFE_INTEGER;
+    return aTs - bTs;
+  });
+
+  return metas;
 }
 
-function openAuthenticatedMuxSocket({
+/**
+ * Lightweight TCP + auth liveness probe for a single bridge metadata entry.
+ */
+export function probeCodexBridgeMeta(meta, { timeout = 1200, connectFn = createConnection } = {}) {
+  return new Promise((resolveProbe) => {
+    if (!meta || !Number.isInteger(meta.port) || meta.port <= 0 || typeof meta.token !== "string") {
+      return resolveProbe({ ok: false, error: "invalid_meta" });
+    }
+    const host = typeof meta.host === "string" && meta.host.trim() ? meta.host.trim() : "127.0.0.1";
+    if (!LOOPBACK_HOSTS.has(host)) return resolveProbe({ ok: false, error: "non_loopback" });
+    const startedAt = Date.now();
+    let settled = false;
+    let buf = "";
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      resolveProbe({ ...result, rttMs: Date.now() - startedAt });
+    };
+    let socket;
+    try {
+      socket = connectFn({ host, port: meta.port });
+    } catch (err) {
+      return resolveProbe({ ok: false, error: err?.code || err?.message || "connect_threw" });
+    }
+    const timer = setTimeout(() => finish({ ok: false, error: "probe_timeout" }), Math.max(80, Number(timeout) || 1200));
+    timer.unref?.();
+    socket.once("connect", () => {
+      try {
+        socket.write(`${JSON.stringify({ type: "auth", token: meta.token })}\n`);
+      } catch {
+        finish({ ok: false, error: "auth_write_failed" });
+      }
+    });
+    socket.setEncoding?.("utf8");
+    socket.on("data", (chunk) => {
+      buf += String(chunk);
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      try {
+        const msg = JSON.parse(buf.slice(0, nl));
+        if (msg?.type === "auth_result" && msg?.ok === true) {
+          finish({
+            ok: true,
+            pid: msg.pid ?? meta.pid,
+            codexPid: msg.codexPid ?? meta.codexPid ?? null,
+            initialized: Boolean(msg.initialized),
+            role: msg.role || meta.role || "",
+            kind: msg.kind || meta.kind || "",
+            activeSessionIds: Array.isArray(msg.activeSessionIds) ? msg.activeSessionIds : meta.activeSessionIds,
+          });
+        } else {
+          finish({ ok: false, error: msg?.error || "unauthorized" });
+        }
+      } catch {
+        finish({ ok: false, error: "invalid_json" });
+      }
+    });
+    socket.once("error", (err) => finish({ ok: false, error: err?.code || "socket_error" }));
+    socket.once("close", () => finish({ ok: false, error: "socket_closed" }));
+  });
+}
+
+/**
+ * Select the best live AND TCP/auth healthy bridge from `<exoHome>/runtime/codex-bridges/`
+ * and `<exoHome>/runtime/codex-bridge.json`.
+ */
+export async function selectHealthyCodexBridge(
   exoHome = defaultExoHome(),
+  { threadId = "", sessionId = "", timeout = 1200, connectFn = createConnection, pruneStale = true } = {},
+) {
+  const candidates = listCodexBridgeMetas(exoHome, { threadId, sessionId, pruneStale });
+  const probed = [];
+  let selected = null;
+  for (const meta of candidates) {
+    const res = await probeCodexBridgeMeta(meta, { timeout, connectFn });
+    const entry = {
+      ...meta,
+      healthy: res.ok === true,
+      probeError: res.ok ? null : (res.error || "probe_failed"),
+      rttMs: res.rttMs,
+      ...(Array.isArray(res.activeSessionIds) ? { activeSessionIds: res.activeSessionIds } : {}),
+    };
+    probed.push(entry);
+    if (!selected && entry.healthy) {
+      selected = entry;
+      // If we are routing to a specific thread/session and this bridge already matches it, stop early.
+      const targetSession = (typeof threadId === "string" && threadId.trim()) || (typeof sessionId === "string" && sessionId.trim()) || "";
+      if (!targetSession || entry.activeSessionIds.includes(targetSession)) {
+        // Still probe no further for fast path
+        break;
+      }
+    }
+  }
+  return { selected, bridges: probed };
+}
+
+/**
+ * Read and validate the best live bridge metadata across multi-instance registry
+ * (`codex-bridges/bridge-*.json`) and legacy `codex-bridge.json`, verifying PID
+ * liveness and loopback-only binding.
+ */
+export function readCodexBridgeMeta(
+  exoHome = defaultExoHome(),
+  { threadId = "", sessionId = "", pruneStale = true } = {},
+) {
+  const metas = listCodexBridgeMetas(exoHome, { threadId, sessionId, pruneStale });
+  return metas.length > 0 ? metas[0] : null;
+}
+
+function makeMuxConnectError(reason) {
+  return Object.assign(Error(reason), { muxConnectFailure: true, bridgeOffline: true });
+}
+
+function openSingleMuxSocket(meta, {
   timeout = 3000,
   subscribe = false,
   connectFn = createConnection,
@@ -123,9 +336,6 @@ function openAuthenticatedMuxSocket({
   onClose = null,
   onError = null,
 } = {}) {
-  const meta = readCodexBridgeMeta(exoHome);
-  if (!meta) return Promise.reject(makeMuxConnectError("mux_bridge_offline"));
-
   return new Promise((resolveConn, rejectConn) => {
     let settled = false;
     let closed = false;
@@ -261,17 +471,57 @@ function openAuthenticatedMuxSocket({
   });
 }
 
+async function openAuthenticatedMuxSocket({
+  exoHome = defaultExoHome(),
+  threadId = "",
+  sessionId = "",
+  timeout = 3000,
+  subscribe = false,
+  connectFn = createConnection,
+  onNotification = null,
+  onClose = null,
+  onError = null,
+} = {}) {
+  const candidates = listCodexBridgeMetas(exoHome, { threadId, sessionId, pruneStale: true });
+  if (!candidates.length) {
+    throw makeMuxConnectError("mux_bridge_offline");
+  }
+  let lastErr = null;
+  const perAttemptTimeout = candidates.length > 1
+    ? Math.max(300, Math.min(timeout, Math.floor(timeout / Math.min(candidates.length, 3))))
+    : timeout;
+  for (const meta of candidates) {
+    try {
+      return await openSingleMuxSocket(meta, {
+        timeout: perAttemptTimeout,
+        subscribe,
+        connectFn,
+        onNotification,
+        onClose,
+        onError,
+      });
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || makeMuxConnectError("mux_bridge_offline");
+}
+
 /**
  * Tier 1: Execute a JSON-RPC session directly against the live shared Codex Desktop
  * `app-server` via the local authenticated Mux Bridge (~1ms, zero cold spawn).
  */
 export async function codexMuxCall(operation, {
   exoHome = defaultExoHome(),
+  threadId = "",
+  sessionId = "",
   timeout = 7000,
   connectFn = createConnection,
 } = {}) {
   const conn = await openAuthenticatedMuxSocket({
     exoHome,
+    threadId,
+    sessionId,
     timeout: Math.min(timeout, 2500),
     subscribe: false,
     connectFn,
@@ -287,7 +537,7 @@ export async function codexMuxCall(operation, {
       });
       conn.send({ method: "initialized" });
     } catch (initErr) {
-      throw Object.assign(Error(initErr?.message || "mux_init_failed"), { muxConnectFailure: true });
+      throw Object.assign(Error(initErr?.message || "mux_init_failed"), { muxConnectFailure: true, bridgeOffline: true });
     }
     return await operation(conn.rpc, { transport: "mux", meta: conn.meta });
   } finally {
@@ -302,6 +552,8 @@ export async function codexMuxCall(operation, {
  */
 export async function subscribeCodexMuxEvents({
   exoHome = defaultExoHome(),
+  threadId = "",
+  sessionId = "",
   onEvent = null,
   onClose = null,
   onError = null,
@@ -310,6 +562,8 @@ export async function subscribeCodexMuxEvents({
 } = {}) {
   const conn = await openAuthenticatedMuxSocket({
     exoHome,
+    threadId,
+    sessionId,
     timeout,
     subscribe: true,
     connectFn,
@@ -333,13 +587,15 @@ export async function codexLocal(file, operation, {
   live = false,
   timeout = 7000,
   exoHome = defaultExoHome(),
+  threadId = "",
+  sessionId = "",
   preferMux = true,
   connectFn = createConnection,
   spawnChild = spawn,
 } = {}) {
   if (preferMux !== false) {
     try {
-      return await codexMuxCall(operation, { exoHome, timeout, connectFn });
+      return await codexMuxCall(operation, { exoHome, threadId, sessionId, timeout, connectFn });
     } catch (err) {
       if (!err?.muxConnectFailure) throw err;
     }
@@ -425,14 +681,14 @@ export async function pauseCodexGoal(
   }
   const runLive = async (op) => {
     if (typeof call === "function") {
-      return call(file, op, { live: true, timeout, exoHome });
+      return call(file, op, { live: true, timeout, exoHome, sessionId });
     }
     try {
-      return await codexMuxCall(op, { exoHome, timeout, connectFn });
+      return await codexMuxCall(op, { exoHome, sessionId, timeout, connectFn });
     } catch (err) {
       if (!err?.muxConnectFailure) throw err;
       if (file && isAbsolute(file)) {
-        return codexLocal(file, op, { live: true, timeout, exoHome, preferMux: false });
+        return codexLocal(file, op, { live: true, timeout, exoHome, sessionId, preferMux: false });
       }
       throw err;
     }
@@ -489,14 +745,14 @@ export async function interruptCodexTurn(
 
   const runLive = async (op) => {
     if (typeof call === "function") {
-      return call(file, op, { live: true, timeout, exoHome });
+      return call(file, op, { live: true, timeout, exoHome, sessionId });
     }
     try {
-      return await codexMuxCall(op, { exoHome, timeout, connectFn });
+      return await codexMuxCall(op, { exoHome, sessionId, timeout, connectFn });
     } catch (err) {
       if (!err?.muxConnectFailure) throw err;
       if (file && isAbsolute(file)) {
-        return codexLocal(file, op, { live: true, timeout, exoHome, preferMux: false });
+        return codexLocal(file, op, { live: true, timeout, exoHome, sessionId, preferMux: false });
       }
       throw err;
     }
@@ -626,13 +882,19 @@ function triggerWindowsWakeDeepLink(url, spawnChild, timeoutMs = 2500) {
 }
 
 // Four-tier honest delivery chain:
-// Tier 1: Shared Codex Desktop Mux Bridge (`turn/steer` or `thread/resume` + `turn/start`)
-// Tier 2: Official future Windows `app-server proxy`
-// Tier 3: Zero-config `codex queue` + silent `codex://threads/wake/<threadId>` (honestly returns `queued`, NEVER `inserted`)
-// Tier 4: In-flight `PreToolUse` + `PostToolUse` hooks (`shells/codex/hooks/live-steer.mjs`)
+// - `mode: "direct"` (automated room/collaboration handoff): structurally NEVER invokes `codex queue`.
+//   Uses Tier 1/2 shared host control channel (`turn/steer` when active, `thread/resume` + `turn/start`
+//   when idle). If the host control channel is unavailable before submission, returns `waiting_host`
+//   honestly so the unified claim ledger can hand it off via Hook or reconnect without touching the
+//   user's native input queue.
+// - `mode: "insert"` / `"queue"` (explicit user-initiated direct message or manual queue):
+//   Tier 1: Shared Codex Desktop Mux Bridge (`turn/steer` or `thread/resume` + `turn/start`)
+//   Tier 2: Official future Windows `app-server proxy`
+//   Tier 3: Zero-config `codex queue` + silent `codex://threads/wake/<threadId>` (honestly returns `queued`, NEVER `inserted`)
+//   Tier 4: In-flight `PreToolUse` + `PostToolUse` hooks (`shells/codex/hooks/live-steer.mjs`)
 export async function deliverCodex(
   file,
-  { sessionId, text, mode = "insert", effort },
+  { sessionId, text, mode = "insert", effort, clientUserMessageId: requestedClientMsgId },
   {
     call = codexLocal,
     spawnChild = spawn,
@@ -645,23 +907,31 @@ export async function deliverCodex(
   } = {},
 ) {
   const cleanEffort = effort === undefined || effort === null ? "" : String(effort).trim();
+  const cleanClientMsgId = typeof requestedClientMsgId === "string" && requestedClientMsgId.trim() && requestedClientMsgId.trim().length <= 120 && !/[\x00-\x1f]/.test(requestedClientMsgId)
+    ? requestedClientMsgId.trim()
+    : "";
   if (
     !file || !isAbsolute(file) ||
     !UUID_RE.test(sessionId) ||
     typeof text !== "string" || !text.trim() || text.length > 16000 || text.includes("\0") ||
-    !["queue", "insert"].includes(mode) ||
+    !["queue", "insert", "direct"].includes(mode) ||
     (cleanEffort && !EFFORT_RE.test(cleanEffort))
   ) {
     return { state: "rejected", reason: "invalid_target" };
   }
 
+  const directOnly = mode === "direct";
   let submitted = false;
   let steerFallbackReason = "";
   let submittedReason = "steer_unconfirmed";
+  let submittedClientMsgId = "";
+  let bridgeConfirmedOffline = false;
+  let reachedBridge = false;
 
-  if (mode === "insert") {
+  if (mode === "insert" || directOnly) {
     try {
       const live = await call(file, async (rpc, ctx) => {
+        reachedBridge = true;
         const isMux = ctx?.transport === "mux";
         const { thread } = await rpc("thread/read", { threadId: sessionId, includeTurns: false });
         if (thread?.id !== sessionId || thread.canAcceptDirectInput === false) {
@@ -677,9 +947,10 @@ export async function deliverCodex(
           });
           const turn = r?.data?.[0];
           if (turn?.id && turn.status === "inProgress") {
+            const clientUserMessageId = cleanClientMsgId || randomUUID();
             submitted = true;
             submittedReason = "steer_unconfirmed";
-            const clientUserMessageId = randomUUID();
+            submittedClientMsgId = clientUserMessageId;
             const expectedTurnId = turn.id;
             let ans;
             try {
@@ -698,87 +969,173 @@ export async function deliverCodex(
                   reason: "turn_changed",
                   expectedTurnId,
                   activeTurnId: foundTurnId,
+                  ...(cleanClientMsgId ? { clientUserMessageId } : {}),
                 };
               }
               throw err;
             }
             return ans?.turnId === expectedTurnId
-              ? { state: "inserted", reason: isMux ? "mux_turn_steer" : "turn_steer", turnId: expectedTurnId }
-              : { state: "unknown", reason: "turn_changed" };
+              ? {
+                state: "inserted",
+                reason: isMux ? "mux_turn_steer" : "turn_steer",
+                turnId: expectedTurnId,
+                ...(cleanClientMsgId ? { clientUserMessageId } : {}),
+              }
+              : {
+                state: "unknown",
+                reason: "turn_changed",
+                ...(cleanClientMsgId ? { clientUserMessageId } : {}),
+              };
           }
           steerFallbackReason = "no_in_progress_turn";
         } else {
           steerFallbackReason = "thread_not_active";
         }
 
-        // Thread is idle or has no inProgress turn: attempt live thread/resume + turn/start directly.
+        // Thread is idle or has no inProgress turn: attempt live thread/resume (metadata-only via excludeTurns:true
+        // so 200MB+ long sessions resume in ~10ms without overflowing line buffers) + turn/start directly.
         let resumed = false;
         try {
-          await rpc("thread/resume", { threadId: sessionId });
+          await rpc("thread/resume", { threadId: sessionId, excludeTurns: true });
           resumed = true;
-        } catch {
-          return null;
+        } catch (resumeErr) {
+          const msg = String(resumeErr?.message || "");
+          const unknownParam = resumeErr?.code === -32602 || /unknown field|excludeTurns|invalid params/i.test(msg);
+          if (unknownParam) {
+            try {
+              await rpc("thread/resume", { threadId: sessionId });
+              resumed = true;
+            } catch (fallbackErr) {
+              if (/timeout/i.test(String(fallbackErr?.message || ""))) steerFallbackReason = "thread_resume_timeout";
+              return null;
+            }
+          } else {
+            if (/timeout/i.test(msg)) steerFallbackReason = "thread_resume_timeout";
+            return null;
+          }
         }
         if (resumed) {
+          const clientUserMessageId = cleanClientMsgId || randomUUID();
           submitted = true;
           submittedReason = "turn_start_unconfirmed";
+          submittedClientMsgId = clientUserMessageId;
           const startParams = {
             threadId: sessionId,
             input: [{ type: "text", text, text_elements: [] }],
-            clientUserMessageId: randomUUID(),
+            clientUserMessageId,
             ...(cleanEffort ? { effort: cleanEffort } : {}),
           };
           const started = await rpc("turn/start", startParams);
           const startedTurnId = extractTurnId(started);
           return startedTurnId
-            ? { state: "inserted", reason: isMux ? "mux_turn_start" : "turn_start", turnId: startedTurnId }
-            : { state: "unknown", reason: "turn_start_unconfirmed" };
+            ? {
+              state: "inserted",
+              reason: isMux ? "mux_turn_start" : "turn_start",
+              turnId: startedTurnId,
+              ...(cleanClientMsgId ? { clientUserMessageId } : {}),
+            }
+            : {
+              state: "unknown",
+              reason: "turn_start_unconfirmed",
+              ...(cleanClientMsgId ? { clientUserMessageId } : {}),
+            };
         }
         return null;
-      }, { live: true, timeout: 4500, exoHome, preferMux });
+      }, { live: true, timeout: 4500, exoHome, sessionId, preferMux });
       if (live) return live;
     } catch (e) {
       if (submitted) {
-        return { state: e?.message === "rpc_rejected" ? "rejected" : "unknown", reason: submittedReason };
+        return {
+          state: e?.message === "rpc_rejected" ? "rejected" : "unknown",
+          reason: submittedReason,
+          ...(cleanClientMsgId && submittedClientMsgId ? { clientUserMessageId: submittedClientMsgId } : {}),
+        };
       }
       const em = String(e?.message || "");
-      steerFallbackReason = /app-server-control\.sock|10050|ENOENT|ECONNREFUSED/i.test(em)
+      const isSocketOffline = Boolean(
+        e?.muxConnectFailure
+        || e?.bridgeOffline
+        || /app-server-control\.sock|mux_bridge_offline|mux_connect_timeout|mux_socket_error|mux_socket_closed|10050|ENOENT|ECONNREFUSED|spawn_error/i.test(em),
+      );
+      if (!reachedBridge && isSocketOffline) {
+        bridgeConfirmedOffline = true;
+      }
+      steerFallbackReason = /app-server-control\.sock|mux_bridge_offline|10050|ENOENT|ECONNREFUSED/i.test(em)
         ? "codex_control_socket_offline"
         : (em.includes("timeout") ? "codex_proxy_timeout" : "codex_proxy_unavailable");
     }
+  }
+
+  // Structural boundary: automated direct-only callers (rooms & cross-session collaboration)
+  // NEVER hold queue capability and NEVER write to Codex's user input queue.
+  if (directOnly) {
+    return {
+      state: "waiting_host",
+      reason: steerFallbackReason || (reachedBridge ? "thread_not_ready" : "codex_control_socket_offline"),
+      ...(bridgeConfirmedOffline ? { bridgeOffline: true } : {}),
+    };
   }
 
   // Tier 3: Honest native queue + silent official wake deeplink (never claims `inserted`).
   const queueResult = await new Promise((resolve) => {
     const args = ["queue", "--thread", sessionId, "--message", text];
     if (mode === "insert") args.push("--resume");
-    let child, timer, settled = false, warning = false, started = false;
-    const finish = (state, reason) => {
+    let child, timer, settled = false, started = false;
+    let stdoutBuf = "", stderrBuf = "";
+    const appendCapped = (prev, chunk) => {
+      const next = prev + chunk;
+      return next.length > 8192 ? next.slice(0, 4096) + "\n" + next.slice(-4096) : next;
+    };
+    const finish = (state, reason, extra = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ state, reason, ...(steerFallbackReason ? { steerFallbackReason } : {}) });
+      resolve({ state, reason, ...extra, ...(steerFallbackReason ? { steerFallbackReason } : {}) });
     };
     try {
       child = spawnChild(file, args, { windowsHide: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
       child.once("spawn", () => { started = true; });
-      for (const stream of [child.stdout, child.stderr]) {
-        if (!stream) continue;
-        let tail = "";
-        stream.setEncoding("utf8");
-        stream.on("data", (chunk) => {
-          const v = tail + chunk;
-          if (/warn|fail|unable|not running|not resum|cannot|could not|error:|unsuccessful|resume[^\r\n]{0,40}(?:denied|unavailable|skipped)|警告|失败|无法|未恢复/i.test(v)) {
-            warning = true;
-          }
-          tail = v.slice(-128);
-        });
+      if (child.stdout) {
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => { stdoutBuf = appendCapped(stdoutBuf, chunk); });
+      }
+      if (child.stderr) {
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk) => { stderrBuf = appendCapped(stderrBuf, chunk); });
       }
       child.once("error", () => finish(started ? "unknown" : "unavailable", "queue_error"));
       child.once("close", (code) => {
         if (code !== 0) return finish("unknown", "queue_nonzero");
-        if (warning) return finish("queued_warning", mode === "insert" ? "resume_unconfirmed" : "queue_unconfirmed");
-        finish("queued", mode === "insert" ? "resume_requested" : "queue_only");
+        const combined = `${stdoutBuf}\n${stderrBuf}`;
+        const targetLower = sessionId.toLowerCase();
+        const echoedThreads = [...combined.matchAll(/\b(?:for|resume)\s+thread\s+([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b/gi)]
+          .map((m) => String(m[1] || "").toLowerCase());
+        if (echoedThreads.some((id) => id !== targetLower)) {
+          return finish("unknown", "queue_target_mismatch", { queueConfirmed: false });
+        }
+        const hasWarning = /warn|fail|unable|not running|not resum|cannot|could not|error:|unsuccessful|resume[^\r\n]{0,40}(?:denied|unavailable|skipped)|警告|失败|无法|未恢复/i.test(combined);
+        if (!hasWarning) {
+          return finish("queued", mode === "insert" ? "resume_requested" : "queue_only", { queueConfirmed: true });
+        }
+        // Official Codex CLI (`codex queue --resume`) prints:
+        //   "Warning: message was queued, but could not resume thread <id>: ..."
+        //   and/or "Queued message <id> for thread <id>."
+        // Distinguish confirmed enqueue for the exact requested sessionId + failed CLI resume
+        // (eligible for one body-less wake) from ambiguous queue warnings (must NOT wake).
+        const queueFailed = /failed to queue|cannot queue|could not queue|unable to queue|queue[^\r\n]{0,30}(?:unknown|failed|error|denied)/i.test(combined);
+        const explicitQueued = /\bmessage was queued\b|\bqueued message\b[^\r\n]*\bfor thread\b/i.test(combined);
+        const targetEchoOk = echoedThreads.length === 0 || echoedThreads.every((id) => id === targetLower);
+        const resumeOnlyWarn = mode === "insert" && explicitQueued && !queueFailed && targetEchoOk
+          && /(?:could not|failed to|unable to|cannot)\s+resume|resume[^\r\n]{0,40}(?:unsuccessful|unavailable|denied|failed|error)|未恢复|恢复失败/i.test(combined);
+        if (resumeOnlyWarn) {
+          return finish("queued_warning", "resume_unconfirmed", {
+            queueConfirmed: true,
+            resumeWarning: true,
+          });
+        }
+        finish("queued_warning", mode === "insert" ? "resume_unconfirmed" : "queue_unconfirmed", {
+          queueConfirmed: false,
+        });
       });
       timer = setTimeout(() => {
         finish("unknown", "queue_timeout");
@@ -789,7 +1146,14 @@ export async function deliverCodex(
     }
   });
 
-  if (mode === "insert" && queueResult.state === "queued") {
+  // Only fire a single body-less wake deeplink when enqueue is explicitly confirmed
+  // (clean `queued`, or official `message was queued, but could not resume thread` warning).
+  // Never re-enqueue and never wake ambiguous/unconfirmed queue warnings.
+  const canWakeAfterQueue = mode === "insert" && (
+    queueResult.state === "queued"
+    || (queueResult.state === "queued_warning" && queueResult.queueConfirmed === true && queueResult.resumeWarning === true)
+  );
+  if (canWakeAfterQueue) {
     const deepLinkUrl = `codex://threads/wake/${sessionId}`;
     const shouldWake = typeof openDeepLink === "function" || platform === "win32";
     if (shouldWake) {
@@ -804,14 +1168,33 @@ export async function deliverCodex(
         wakeOk = false;
       }
       if (wakeOk) {
+        const { queueConfirmed: _qc, resumeWarning: hadResumeWarn, ...cleanBase } = queueResult;
         return {
-          ...queueResult,
+          ...cleanBase,
           state: "queued",
-          reason: "wake_deeplink_requested",
+          reason: hadResumeWarn ? "wake_deeplink_requested_after_resume_warning" : "wake_deeplink_requested",
+          ...(hadResumeWarn ? { resumeWarning: true } : {}),
         };
       }
     }
   }
 
-  return queueResult;
+  const { queueConfirmed: _qc2, resumeWarning: _rw2, ...cleanResult } = queueResult;
+  return cleanResult;
+}
+
+/**
+ * Capability-restricted direct delivery adapter for automated room / collaboration
+ * dispatches. Structurally cannot invoke `codex queue` or touch the user input bar.
+ */
+export function deliverCodexDirect(
+  file,
+  { sessionId, text, effort, clientUserMessageId },
+  options = {},
+) {
+  return deliverCodex(
+    file,
+    { sessionId, text, mode: "direct", effort, clientUserMessageId },
+    options,
+  );
 }

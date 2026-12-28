@@ -30,10 +30,13 @@ const MAX_TITLE_CACHE_BYTES = 32 * 1024;
 const MAX_TITLE_CACHE_READ_BYTES = 128 * 1024;
 const MAX_KNOWN_SUBAGENT_IDS = 120;
 const MAX_BRAIN_SCAN_DIRS = 40;
-const MAX_BRAIN_STAT_CANDIDATES = 400;
+const MAX_BRAIN_STAT_CANDIDATES = 4000;
 const BRAIN_HEADER_READ_BYTES = 48 * 1024;
 const MAX_BRAIN_SAMPLE_LINES = 24;
-const BRAIN_SCAN_BUDGET_MS = 135;
+const BRAIN_SCAN_BUDGET_MS = 220;
+const MAX_BRAIN_ENTRY_CACHE = 2048;
+const brainEntryCache = new Map();
+const brainScanCursorByDir = new Map();
 const BRAIN_SUBAGENT_ID_KEYS = [
   "parentConversationId",
   "parent_conversation_id",
@@ -250,10 +253,164 @@ function inspectBrainTranscriptHeader(filePath, fileSize) {
   return { kind: "empty" };
 }
 
+const ABORTED_TRANSCRIPT_STATUSES = new Set(["ERROR", "CANCELLED", "CANCELED", "FAILED", "ABORTED", "STOPPED"]);
+const TOOL_RESULT_TRANSCRIPT_TYPES = new Set([
+  "GENERIC", "CODE_ACTION", "RUN_COMMAND", "VIEW_FILE",
+  "SEARCH_WEB", "LIST_DIRECTORY", "GREP_SEARCH", "READ_URL_CONTENT",
+]);
+const WAITING_LLM_TRANSCRIPT_TYPES = new Set([
+  "USER_INPUT", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE", "CHECKPOINT", "CONVERSATION_HISTORY", "ERROR_MESSAGE",
+  ...TOOL_RESULT_TRANSCRIPT_TYPES,
+]);
+const TRANSCRIPT_LIVE_TAIL_BYTES = 64 * 1024;
+const TRANSCRIPT_LIVE_FRESH_MS = 15 * 60 * 1000;
+const TRANSCRIPT_WAITING_FRESH_MS = 90 * 1000;
+
+/**
+ * Strictly read-only O(1) tail inspection of Antigravity's local `transcript.jsonl`.
+ * Mirrors the real execution phase (waiting for LLM, executing tools, background task, or done)
+ * so Exoskeleton never misreports an actively running session as idle, while decaying stale
+ * USER_INPUT / TOOL_RESULT tails after 90s of silence so aborted turns do not stay falsely busy.
+ */
+export function inspectBrainTranscriptLiveState(filePath, fileSize, mtimeMs, nowMs = Date.now()) {
+  if (!filePath || !Number.isFinite(fileSize) || fileSize <= 0) {
+    return { runState: "RUN_STATE_IDLE", statusText: "" };
+  }
+  const ageMs = nowMs - mtimeMs;
+  if (!Number.isFinite(mtimeMs) || ageMs > TRANSCRIPT_LIVE_FRESH_MS) {
+    return { runState: "RUN_STATE_IDLE", statusText: "" };
+  }
+  let fd;
+  let text = "";
+  try {
+    const readLen = Math.min(TRANSCRIPT_LIVE_TAIL_BYTES, fileSize);
+    const offset = Math.max(0, fileSize - readLen);
+    const buf = Buffer.allocUnsafe(readLen);
+    fd = openSync(filePath, "r");
+    const n = readSync(fd, buf, 0, readLen, offset);
+    if (n <= 0) return { runState: "RUN_STATE_IDLE", statusText: "" };
+    let slice = buf.subarray(0, n);
+    if (offset > 0) {
+      const nl = slice.indexOf(0x0a);
+      if (nl >= 0) slice = slice.subarray(nl + 1);
+    }
+    text = slice.toString("utf8");
+  } catch {
+    return { runState: "RUN_STATE_IDLE", statusText: "" };
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch {} }
+  }
+
+  const parsed = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line[0] !== "{") continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj && typeof obj === "object") parsed.push(obj);
+    } catch { /* ignore truncated line */ }
+  }
+  if (!parsed.length) return { runState: "RUN_STATE_IDLE", statusText: "" };
+
+  const last = parsed[parsed.length - 1];
+  const lastType = String(last.type || "").toUpperCase();
+  const lastStatus = String(last.status || "").toUpperCase();
+
+  // Helper: detect background tasks still running since the most recent USER_INPUT
+  const hasActiveBgTask = () => {
+    let startIdx = 0;
+    for (let i = parsed.length - 1; i >= 0; i--) {
+      if (String(parsed[i]?.type || "").toUpperCase() === "USER_INPUT") { startIdx = i + 1; break; }
+    }
+    const pending = new Set();
+    for (let i = startIdx; i < parsed.length; i++) {
+      const rec = parsed[i];
+      if (!rec) continue;
+      const rt = String(rec.type || "").toUpperCase();
+      const rs = String(rec.status || "").toUpperCase();
+      if (rt === "GENERIC" && rs === "RUNNING") {
+        const m = String(rec.content || "").match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
+        if (m) pending.add(m[1]);
+        else pending.add(`running-${i}`);
+      } else if (rt === "SYSTEM_MESSAGE") {
+        const c = String(rec.content || "");
+        const tm = c.match(/Task id\s+"([^"]+)"\s+finished/i);
+        if (tm) pending.delete(tm[1]);
+        const sm = c.match(/sender=([^\s]+)/i);
+        if (sm) pending.delete(sm[1]);
+      }
+    }
+    return pending.size > 0;
+  };
+
+  if (lastStatus === "RUNNING") {
+    return { runState: "RUN_STATE_RUNNING", statusText: "正在执行工具或后台任务", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS };
+  }
+  if (TOOL_RESULT_TRANSCRIPT_TYPES.has(lastType)) {
+    if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
+      return hasActiveBgTask()
+        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
+        : { runState: "RUN_STATE_IDLE", statusText: "" };
+    }
+    let lastPlannerIdx = -1;
+    for (let i = parsed.length - 1; i >= 0; i--) {
+      if (String(parsed[i]?.type || "").toUpperCase() === "PLANNER_RESPONSE") { lastPlannerIdx = i; break; }
+    }
+    if (lastPlannerIdx >= 0) {
+      const lp = parsed[lastPlannerIdx];
+      const expectedCalls = Array.isArray(lp.tool_calls) ? lp.tool_calls.length : 0;
+      const doneAfter = parsed.slice(lastPlannerIdx + 1).filter((r) => TOOL_RESULT_TRANSCRIPT_TYPES.has(String(r?.type || "").toUpperCase())).length;
+      if (expectedCalls > 1 && doneAfter < expectedCalls) {
+        return { runState: "RUN_STATE_RUNNING", statusText: "正在并行执行工具", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+      }
+    }
+    return { runState: "RUN_STATE_RUNNING", statusText: "正在思考 · 等待模型响应", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+  }
+  if (WAITING_LLM_TRANSCRIPT_TYPES.has(lastType)) {
+    if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
+      return hasActiveBgTask()
+        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
+        : { runState: "RUN_STATE_IDLE", statusText: "" };
+    }
+    return { runState: "RUN_STATE_RUNNING", statusText: "正在思考 · 等待模型响应", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+  }
+  if (lastType === "PLANNER_RESPONSE") {
+    if (ABORTED_TRANSCRIPT_STATUSES.has(lastStatus)) {
+      return { runState: "RUN_STATE_IDLE", statusText: "" };
+    }
+    if (Array.isArray(last.tool_calls) && last.tool_calls.length > 0) {
+      if (ageMs > TRANSCRIPT_WAITING_FRESH_MS && !hasActiveBgTask()) {
+        return { runState: "RUN_STATE_IDLE", statusText: "" };
+      }
+      return { runState: "RUN_STATE_RUNNING", statusText: "正在调用工具", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+    }
+    if (lastStatus === "DONE") {
+      return hasActiveBgTask()
+        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
+        : { runState: "RUN_STATE_IDLE", statusText: "" };
+    }
+    if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
+      return { runState: "RUN_STATE_IDLE", statusText: "" };
+    }
+    return { runState: "RUN_STATE_RUNNING", statusText: "正在生成回复", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+  }
+  return { runState: "RUN_STATE_IDLE", statusText: "" };
+}
+
+function setBrainEntryCache(cacheKey, value) {
+  if (brainEntryCache.has(cacheKey)) brainEntryCache.delete(cacheKey);
+  brainEntryCache.set(cacheKey, value);
+  if (brainEntryCache.size > MAX_BRAIN_ENTRY_CACHE) {
+    const oldest = brainEntryCache.keys().next().value;
+    if (oldest !== undefined) brainEntryCache.delete(oldest);
+  }
+}
+
 /**
  * Strictly read-only live projection from Antigravity's local `brain/<uuid>/.system_generated/logs/transcript.jsonl`.
  * Never persists any transcript content to disk, strictly rejects symlinks via lstat, skips subagents,
- * sorts by mtime descending (top 40), and honors a hard <150ms scan budget.
+ * sorts by mtime descending (top 40), caches parsed header/live results by `(brainDir, uuid, mtimeMs, size)`,
+ * and scans beyond 400 directories with a rotating cursor fallback so active sessions are never truncated.
  */
 export function scanAntigravityBrainSessions(brainDir, opts = {}) {
   const startedMs = Date.now();
@@ -275,40 +432,128 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
     return { scanned: false, sessions: [], subagentIds: [], elapsedMs: Date.now() - startedMs };
   }
 
-  // Fast 1-stat-per-UUID pass to rank by transcript mtime descending, then full 4-level symlink-safe lstat on top 40
-  const statBudgetMs = Math.max(40, Math.floor(budgetMs * 0.65));
-  const candidates = [];
-  let checked = 0;
+  const uuidEntries = [];
   for (const ent of entries) {
     if (!ent || !UUID_RE.test(ent.name)) continue;
     if (ent.isSymbolicLink() || !ent.isDirectory()) continue;
     if (skipSubagents?.has(ent.name)) continue;
-    if (++checked > MAX_BRAIN_STAT_CANDIDATES) break;
-    if (checked % 64 === 0 && Date.now() - startedMs > statBudgetMs) break;
-    const quickFile = join(brainDir, ent.name, ".system_generated", "logs", "transcript.jsonl");
-    const st = lstatSafeFile(quickFile);
-    if (!st || st.size <= 0) continue;
-    candidates.push({
-      id: ent.name,
-      mtimeMs: st.mtimeMs,
-    });
+    uuidEntries.push(ent.name);
   }
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const statBudgetMs = Math.max(60, Math.floor(budgetMs * 0.7));
+  const candidateMap = new Map();
+  const totalUuids = uuidEntries.length;
+  const startCursor = totalUuids > 0 ? (brainScanCursorByDir.get(brainDir) || 0) % totalUuids : 0;
+  let checked = 0;
+  let completedFullPass = true;
+
+  for (let offset = 0; offset < totalUuids; offset += 1) {
+    const idx = (startCursor + offset) % totalUuids;
+    const uuid = uuidEntries[idx];
+    if (++checked > MAX_BRAIN_STAT_CANDIDATES) {
+      brainScanCursorByDir.set(brainDir, (idx + 1) % totalUuids);
+      completedFullPass = false;
+      break;
+    }
+    if (checked % 128 === 0 && Date.now() - startedMs > statBudgetMs) {
+      brainScanCursorByDir.set(brainDir, (idx + 1) % totalUuids);
+      completedFullPass = false;
+      break;
+    }
+    const quickFile = join(brainDir, uuid, ".system_generated", "logs", "transcript.jsonl");
+    const st = lstatSafeFile(quickFile);
+    if (!st || st.size <= 0) continue;
+    candidateMap.set(uuid, { id: uuid, mtimeMs: st.mtimeMs, size: st.size });
+  }
+  if (completedFullPass) {
+    brainScanCursorByDir.set(brainDir, 0);
+  } else {
+    // Merge previously cached hot entries for this brainDir so partial passes never drop recent sessions
+    const prefix = `${brainDir}::`;
+    for (const [key, cached] of brainEntryCache) {
+      if (!key.startsWith(prefix)) continue;
+      const uuid = key.slice(prefix.length);
+      if (candidateMap.has(uuid) || skipSubagents?.has(uuid) || cached?.header?.kind === "subagent") continue;
+      if (cached && Number.isFinite(cached.mtimeMs)) {
+        candidateMap.set(uuid, { id: uuid, mtimeMs: cached.mtimeMs, size: cached.size || 0 });
+      }
+    }
+  }
+
+  const candidates = [...candidateMap.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
   const topCandidates = candidates.slice(0, maxDirs);
   const sessions = [];
   const subagentIds = [];
+  const nowMs = Date.now();
 
   for (const item of topCandidates) {
     if (Date.now() - startedMs > budgetMs) break;
+    const cacheKey = `${brainDir}::${item.id}`;
+    const cached = brainEntryCache.get(cacheKey);
+    if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
+      if (cached.header.kind === "subagent") {
+        subagentIds.push(item.id);
+        continue;
+      }
+      if (cached.header.kind !== "top_level" || !cached.header.title) continue;
+      let runState = cached.live.runState;
+      let statusText = cached.live.statusText;
+      if (runState === "RUN_STATE_RUNNING") {
+        const winMs = cached.live.freshWindowMs || TRANSCRIPT_WAITING_FRESH_MS;
+        if (nowMs - item.mtimeMs > winMs) {
+          runState = "RUN_STATE_IDLE";
+          statusText = "";
+          cached.live = { runState, statusText, freshWindowMs: 0 };
+        }
+      }
+      sessions.push({
+        id: item.id,
+        sessionId: item.id,
+        hostId: "antigravity",
+        title: cached.header.title,
+        workspaceDir: "",
+        summary: "",
+        runState,
+        ...(statusText ? { statusText } : {}),
+        updatedAt: new Date(item.mtimeMs).toISOString(),
+        source: "brain_live",
+      });
+      continue;
+    }
+
     const located = resolveSafeBrainTranscript(brainDir, item.id);
     if (!located || located.stat.size <= 0) continue;
     const inspected = inspectBrainTranscriptHeader(located.filePath, located.stat.size);
     if (inspected.kind === "subagent") {
+      setBrainEntryCache(cacheKey, {
+        mtimeMs: located.stat.mtimeMs,
+        size: located.stat.size,
+        header: inspected,
+        live: { runState: "RUN_STATE_IDLE", statusText: "", freshWindowMs: 0 },
+      });
       subagentIds.push(item.id);
       continue;
     }
-    if (inspected.kind !== "top_level" || !inspected.title) continue;
+    if (inspected.kind !== "top_level" || !inspected.title) {
+      setBrainEntryCache(cacheKey, {
+        mtimeMs: located.stat.mtimeMs,
+        size: located.stat.size,
+        header: inspected,
+        live: { runState: "RUN_STATE_IDLE", statusText: "", freshWindowMs: 0 },
+      });
+      continue;
+    }
+    const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs, nowMs);
+    setBrainEntryCache(cacheKey, {
+      mtimeMs: located.stat.mtimeMs,
+      size: located.stat.size,
+      header: inspected,
+      live: {
+        runState: livePhase.runState,
+        statusText: livePhase.statusText || "",
+        freshWindowMs: livePhase.freshWindowMs || TRANSCRIPT_WAITING_FRESH_MS,
+      },
+    });
     sessions.push({
       id: item.id,
       sessionId: item.id,
@@ -316,7 +561,8 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
       title: inspected.title,
       workspaceDir: "",
       summary: "",
-      runState: "RUN_STATE_IDLE",
+      runState: livePhase.runState,
+      ...(livePhase.statusText ? { statusText: livePhase.statusText } : {}),
       updatedAt: new Date(located.stat.mtimeMs).toISOString(),
       source: "brain_live",
     });
@@ -662,6 +908,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   let remoteStatusCache = { at: 0, value: null };
   let mobileUpdateCache = { at: 0, value: null, inFlight: null };
   let brainScanCache = { at: 0, value: null };
+  const lastTelemetryEmitBySid = new Map();
   const agyActivities = [], approvalHistory = [], localResolvedApprovals = [];
   const titleCachePath = exoHome ? join(exoHome, "cache", "antigravity-titles.json") : "";
   const titleCacheMap = new Map();
@@ -864,14 +1111,52 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     });
     const projHint = cleanCwd ? resolveHumanProjectName(cleanCwd, { exoHome }) : "";
     const detail = cleanStr(event?.detail || [modelName, projHint].filter(Boolean).join(" · "), 160);
+    const cleanHook = cleanStr(hookEvent, 40);
+    const RUNNING_HOOKS = new Set(["PreInvocation", "PreToolUse", "PostToolUse", "UserPromptSubmit", "SubagentStart", "SubagentStop"]);
+    const TERMINAL_HOOKS = new Set(["Stop", "SessionEnd"]);
+    let inferredRunState = RUNNING_HOOKS.has(cleanHook)
+      ? "RUN_STATE_RUNNING"
+      : (TERMINAL_HOOKS.has(cleanHook) ? "RUN_STATE_IDLE" : "");
+    let inferredStatusText = cleanHook === "PreToolUse" || cleanHook === "PostToolUse"
+      ? "正在执行工具"
+      : (cleanHook === "PreInvocation" || cleanHook === "UserPromptSubmit" ? "正在思考 · 等待模型响应" : "");
+    if (!inferredRunState && effectiveBrainDir && UUID_RE.test(sid)) {
+      const located = resolveSafeBrainTranscript(effectiveBrainDir, sid);
+      if (located && located.stat.size > 0) {
+        const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs);
+        inferredRunState = livePhase.runState;
+        inferredStatusText = livePhase.statusText;
+      }
+    }
+    const prevAct = agyActivities.find((a) => a?.id === sid);
+    const finalRunState = inferredRunState || prevAct?.runState || "RUN_STATE_RUNNING";
     if ((conversationId || rawTitle) && !knownSubagentIds.has(sid)) {
       agyActivities.unshift({
         id: sid, hostId: "antigravity", title,
         ...(cleanCwd ? { workspaceDir: cleanCwd, projectName: projHint } : {}),
-        detail, hookEvent: cleanStr(hookEvent, 40), runState: hookEvent === "PreInvocation" ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
+        detail, hookEvent: cleanHook, runState: finalRunState,
+        ...(inferredStatusText ? { statusText: inferredStatusText } : {}),
         updatedAt: new Date().toISOString(), source: "hook_telemetry",
       });
       if (agyActivities.length > MAX_AGY_ACTIVITIES) agyActivities.length = MAX_AGY_ACTIVITIES;
+      // Invalidate short caches on live state changes and notify SSE listeners so room views update immediately
+      const prevEmit = lastTelemetryEmitBySid.get(sid);
+      const stateFlipped = !prevEmit || prevEmit.runState !== finalRunState;
+      const nowEmitMs = Date.now();
+      if (stateFlipped || (nowEmitMs - prevEmit.at >= 2500)) {
+        lastTelemetryEmitBySid.set(sid, { runState: finalRunState, at: nowEmitMs });
+        agySessionsCache = { at: 0, value: null, inFlight: null };
+        brainScanCache = { at: 0, value: null };
+        if (stateFlipped) {
+          emitEvent("shell.updated", {
+            hostId: "antigravity",
+            sessionId: sid,
+            runState: finalRunState,
+            ...(inferredStatusText ? { statusText: inferredStatusText } : {}),
+            at: new Date().toISOString(),
+          });
+        }
+      }
     }
     if (credsUpdated) {
       emitEvent("shell.updated", { hostId: "antigravity", callable: true, mode: "conversation_service", at: new Date().toISOString() });
@@ -1010,6 +1295,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
           summary: cleanSingleLine(cached?.summary || live.summary, 180),
           runState: cleanStr(live.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE",
+          ...(live.statusText ? { statusText: live.statusText } : {}),
           updatedAt: liveTs >= cachedTs ? live.updatedAt : cleanStr(cached?.updatedAt, 60),
           source: "brain_live",
         });
@@ -1062,9 +1348,14 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         : (!isPlaceholderSessionTitle(act.title)
           ? act.title
           : sanitizeHumanSessionTitle(act.title, { hostId: "antigravity", workspaceDir: ws, sessionId: id, exoHome }));
-      const runState = isRunningState(act.runState)
+      const prevIsBrainRunning = prev.source === "brain_live" && isRunningState(prev.runState);
+      const actIsFreshRunning = isRunningState(act.runState) && (Date.now() - parseTimestampMs(act.updatedAt)) < 90_000;
+      const runState = prevIsBrainRunning
         ? "RUN_STATE_RUNNING"
-        : (actNewer && cleanStr(act.runState, 40) ? cleanStr(act.runState, 40) : prev.runState);
+        : (actIsFreshRunning
+          ? "RUN_STATE_RUNNING"
+          : (prev.source === "brain_live" ? prev.runState : (actNewer && cleanStr(act.runState, 40) ? cleanStr(act.runState, 40) : prev.runState)));
+      const statusText = prev.statusText || act.statusText || "";
       byId.set(id, {
         ...prev,
         ...act,
@@ -1076,6 +1367,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
         summary: prev.summary || cleanSingleLine(act.summary, 180),
         runState,
+        ...(statusText ? { statusText } : {}),
         updatedAt: actNewer ? cleanStr(act.updatedAt, 60) : prev.updatedAt,
         source: prev.source === "brain_live" || prev.source === "title_cache" ? prev.source : act.source,
       });
@@ -1115,8 +1407,29 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           );
           const title = resolveAntigravityDisplayTitle(c, cachedEntry, ws, cid);
           const summary = cleanSingleLine(c?.state?.summary, 180);
-          const runState = cleanStr(c?.state?.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE";
-          const updatedAt = cleanStr(c?.state?.updateTime || c?.metadata?.createTime || cachedEntry?.updatedAt, 60);
+          let runState = cleanStr(c?.state?.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE";
+          let statusText = "";
+          let updatedAt = cleanStr(c?.state?.updateTime || c?.metadata?.createTime || cachedEntry?.updatedAt, 60);
+          if (!isRunningState(runState) && effectiveBrainDir && UUID_RE.test(cid)) {
+            const located = resolveSafeBrainTranscript(effectiveBrainDir, cid);
+            if (located && located.stat.size > 0) {
+              const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs);
+              if (isRunningState(livePhase.runState)) {
+                runState = "RUN_STATE_RUNNING";
+                statusText = livePhase.statusText;
+              }
+              const liveIso = new Date(located.stat.mtimeMs).toISOString();
+              if (parseTimestampMs(liveIso) > parseTimestampMs(updatedAt)) updatedAt = liveIso;
+            }
+          }
+          const latestAct = agyActivities.find((a) => a?.id === cid);
+          if (latestAct) {
+            if (isRunningState(latestAct.runState) && (Date.now() - parseTimestampMs(latestAct.updatedAt)) < 90_000) {
+              runState = "RUN_STATE_RUNNING";
+              if (!statusText && latestAct.statusText) statusText = latestAct.statusText;
+            }
+            if (parseTimestampMs(latestAct.updatedAt) > parseTimestampMs(updatedAt)) updatedAt = latestAct.updatedAt;
+          }
           sessions.push({
             id: cid,
             sessionId: cid,
@@ -1126,6 +1439,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
             ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
             summary,
             runState,
+            ...(statusText ? { statusText } : {}),
             updatedAt,
             source: "conversation_service",
           });
@@ -2022,6 +2336,64 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     return false;
   }
 
+  const LAN_BEARER_BRIDGE_EXACT = new Set([
+    "/api/exoskeleton/mobile/usb-ignite",
+    "/api/exoskeleton/safety/status",
+    "/api/exoskeleton/safety/stop",
+    "/api/exoskeleton/safety/resume",
+    "/api/exoskeleton/safety/budget",
+    "/api/exoskeleton/handoff/pack",
+    "/api/exoskeleton/handoff/ready",
+    "/api/exoskeleton/handoff/ack-ready",
+    "/api/exoskeleton/handoff/emit-ready",
+  ]);
+  const origWebDispatch = typeof webServer.dispatch === "function" && typeof opts.checkAccess === "function"
+    ? webServer.dispatch
+    : null;
+  let wrappedWebDispatch = null;
+  if (origWebDispatch) {
+    wrappedWebDispatch = async (req, res) => {
+      let pathname = "/";
+      try { pathname = new URL(req?.url || "/", "http://127.0.0.1").pathname; } catch { pathname = "/"; }
+      const auth = String(req?.headers?.authorization || "").trim();
+      const hasProxyHdr = Boolean(
+        req?.headers?.["x-forwarded-for"]
+        || req?.headers?.["x-real-ip"]
+        || req?.headers?.forwarded
+        || req?.headers?.["cf-connecting-ip"],
+      );
+      if (LAN_BEARER_BRIDGE_EXACT.has(pathname) && /^Bearer\s+\S+$/i.test(auth) && !hasProxyHdr) {
+        const rawAddr = String(req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? "").trim();
+        const hostHdr = String(req?.headers?.host || "").trim().toLowerCase();
+        const isAlreadyLoopback = (!rawAddr || rawAddr === "127.0.0.1" || rawAddr === "::1" || rawAddr === "::ffff:127.0.0.1")
+          && (!hostHdr || hostHdr.startsWith("127.0.0.1") || hostHdr.startsWith("localhost") || hostHdr.startsWith("[::1]"));
+        if (!isAlreadyLoopback) {
+          const gate = checkAccess(req);
+          if (!gate?.ok) {
+            sendJson(res, gate?.status || 401, { ok: false, error: gate?.error || "访问密钥无效" });
+            return;
+          }
+          const sanitizedHeaders = { ...(req.headers || {}), host: "127.0.0.1" };
+          delete sanitizedHeaders.origin;
+          const loopbackSock = { remoteAddress: "127.0.0.1" };
+          const lanVerifiedReq = new Proxy(req, {
+            get(target, prop) {
+              if (prop === "headers") return sanitizedHeaders;
+              if (prop === "socket" || prop === "connection") return loopbackSock;
+              if (prop === "exoLanBearerVerified") return true;
+              const val = target[prop];
+              return typeof val === "function" ? val.bind(target) : val;
+            },
+          });
+          touchActivity();
+          return origWebDispatch.call(webServer, lanVerifiedReq, res);
+        }
+      }
+      return origWebDispatch.call(webServer, req, res);
+    };
+    webServer.dispatch = wrappedWebDispatch;
+  }
+
   return {
     recordAntigravityTelemetry, recordResolvedApproval: pushResolvedApproval, matchMemoryRefs,
     hasAntigravityCredentials: () => Boolean(!liveHostDiscoveryBlocked && agyCreds),
@@ -2034,6 +2406,11 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       getConversation: getAntigravityConversation,
       isKnownTopLevelSession: isKnownTopLevelAntigravitySession,
     },
-    dispose() { while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
+    dispose() {
+      if (origWebDispatch && wrappedWebDispatch && webServer.dispatch === wrappedWebDispatch) {
+        webServer.dispatch = origWebDispatch;
+      }
+      while (disposers.length) { try { disposers.pop()?.(); } catch {} }
+    },
   };
 }

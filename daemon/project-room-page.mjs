@@ -126,6 +126,18 @@ aside{border-right:1px solid var(--line);background:var(--side);display:flex;fle
 .muted-btn.is-muted{background:var(--warm);color:var(--warn);border-color:transparent;font-weight:600}
 article.msg.system-msg{justify-content:center;padding:8px 0;border-bottom:0}
 .system-pill{font-size:12px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 12px;max-width:92%;text-align:center}
+details.process-fold{margin:8px auto;padding:2px 0;max-width:100%}
+details.process-fold>summary{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 12px;list-style:none}
+details.process-fold>summary::-webkit-details-marker{display:none}
+details.process-fold>summary:hover{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.process-fold-list{margin-top:6px;padding:8px 12px;border-radius:10px;background:var(--soft);border:1px solid var(--line);display:grid;gap:5px}
+.process-fold-item{font-size:12px;color:var(--muted);line-height:1.5;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.process-fold-who{font-weight:600;color:var(--ink)}
+details.tech-detail{margin-top:6px}
+details.tech-detail>summary{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:3px 10px;list-style:none}
+details.tech-detail>summary::-webkit-details-marker{display:none}
+details.tech-detail>summary:hover{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.tech-detail-body{margin-top:6px;max-height:360px;overflow:auto}
 .dialog-field{margin:6px 0 10px;display:grid;gap:5px}
 .dialog-field label{font-size:12.5px;color:var(--muted);font-weight:600}
 .dialog-field input[type=text]{width:100%;padding:8px 10px;font-size:14px}
@@ -171,20 +183,38 @@ article.msg.system-msg{justify-content:center;padding:8px 0;border-bottom:0}
 /* Right stage: Chat view & Direct view */
 .stage{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;background:var(--bg)}
 .chat,.direct{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
-.heading{position:relative;z-index:2;border-bottom:1px solid var(--line);padding:11px 18px;background:var(--paper);flex-shrink:0;row-gap:8px}
-.heading>.grow{min-width:180px}
-.heading-title{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.heading #summary{display:block;line-height:1.45;margin-top:2px;word-break:break-word}
+.heading{position:relative;z-index:20;border-bottom:1px solid var(--line);padding:6px 14px;min-height:44px;background:var(--paper);flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
+.heading-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto}
+.heading-main h2{font-size:15.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.header-count-pill{display:inline-flex;align-items:center;border-radius:999px;font-size:11.5px;line-height:1.3;padding:2px 8px;background:var(--soft);color:var(--muted);border:1px solid var(--line);white-space:nowrap;flex-shrink:0;cursor:pointer;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.header-count-pill:hover{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.heading-actions{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:nowrap}
+.compact-btn{padding:4px 10px;font-size:12.5px;line-height:1.35;border-radius:8px;white-space:nowrap;flex-shrink:0}
 .invite-btn{border-color:var(--line-strong);color:var(--main);background:var(--pale);font-weight:600}
 .invite-btn:hover:not(:disabled){background:var(--main);color:var(--btn)}
-#notice{font-size:13.5px;padding:9px 20px;color:var(--warn);background:var(--warm);border-bottom:1px solid var(--line);flex-shrink:0}
+.ui-update-btn{border-color:var(--warn);color:var(--warn);background:var(--warm);font-weight:600}
+.ui-update-btn:hover:not(:disabled){background:var(--warn);color:var(--btn);border-color:var(--warn)}
+.live-reply-more{margin-top:2px}
+.live-reply-more>summary{font-size:12px;color:var(--muted);padding:3px 7px;border-radius:7px;display:inline-flex;align-items:center;gap:5px;list-style:none}
+.live-reply-more>summary::-webkit-details-marker{display:none}
+.live-reply-more>summary:hover{background:var(--soft);color:var(--main)}
+.live-reply-more-list{display:grid;gap:4px;margin-top:4px}
+.menu-wrap{position:relative;display:inline-flex;align-items:center}
+.popover-menu{position:absolute;min-width:176px;background:var(--paper);border:1px solid var(--line-strong);border-radius:11px;box-shadow:var(--exo-shadow-lg,var(--shadow));padding:5px;display:grid;gap:2px;z-index:45}
+.header-menu{top:calc(100% + 6px);right:0}
+.menu-item{width:100%;text-align:left;border:0;background:transparent;border-radius:7px;padding:7px 10px;font-size:13px;color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
+.menu-item:hover:not(:disabled){background:var(--pale);color:var(--main);border-color:transparent}
+.menu-item.danger-btn{color:var(--warn);border-top:1px solid var(--line);margin-top:3px;padding-top:8px;border-radius:0 0 7px 7px}
+.menu-item.danger-btn:hover:not(:disabled){background:var(--warm);color:var(--warn)}
+.menu-meta{padding:4px 10px 3px;border-top:1px solid var(--line);margin-top:2px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+#notice{font-size:13px;padding:7px 16px;color:var(--warn);background:var(--warm);border-bottom:1px solid var(--line);flex-shrink:0}
 #notice:empty{display:none}
 .catchup-bar{padding:10px 18px;background:var(--pale);border-bottom:1px solid var(--line-strong);display:grid;gap:6px;flex-shrink:0}
 .catchup-item{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;padding:6px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font-size:13px}
 .catchup-item:hover:not(:disabled){border-color:var(--main);background:var(--soft)}
 article.msg.needs-human{border-left:3.5px solid var(--warn);padding-left:12px;background:var(--warm);border-radius:0 10px 10px 0;margin:6px 0}
 article.msg.flash-highlight{background:var(--pale);border-radius:10px;padding-inline:10px;transition:background .6s ease}
-#feed{overflow-y:auto;overflow-x:hidden;flex:1 1 auto;min-height:0;padding:18px 24px 22px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
+#feed{overflow-y:auto;overflow-x:hidden;flex:1 1 auto;min-height:0;padding:14px 20px 18px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
 #earlier{margin:2px auto 12px;display:block}
 #empty{text-align:center;padding:8vh 12px;display:grid;gap:10px;justify-items:center}
 #empty:empty{display:none}
@@ -209,26 +239,48 @@ article.msg:last-child{border-bottom:0}
 .title{font-weight:650;margin-top:5px;font-size:14px}
 .body{font-size:14.5px;white-space:pre-wrap;line-height:1.72;margin:6px 0 8px}
 .mine .body{padding:9px 13px;border-radius:6px 13px 13px 13px;background:var(--pale);display:table;max-width:100%}
-.quote-box{padding:5px 10px;border-left:3px solid var(--line-strong);background:var(--soft);border-radius:0 7px 7px 0;margin-top:6px;font-size:12.5px;color:var(--muted)}
+.quote-box{display:flex;align-items:center;gap:8px;padding:5px 10px;border-left:3px solid var(--line-strong);background:var(--soft);border-radius:0 7px 7px 0;margin-top:6px;font-size:12.5px;color:var(--muted)}
+.quote-thumb{width:28px;height:28px;border-radius:5px;object-fit:cover;flex-shrink:0;border:1px solid var(--line);background:var(--paper)}
+.quote-text{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
+.quote-box button{white-space:nowrap;flex-shrink:0}
 .detail{padding:7px 11px;border-left:3px solid var(--line);margin-top:7px;font-size:13px;white-space:pre-wrap;background:var(--soft);border-radius:0 8px 8px 0}
 
-/* Read-receipt chips (read allowed without reply) */
-.receipt{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
-.chip{display:inline-flex;align-items:center;gap:4px;border-radius:7px;font-size:12px;line-height:1.35;padding:3px 8px;color:var(--main);background:var(--pale);border:1px solid transparent}
-.chip.summary-read{font-weight:600;border-color:var(--line-strong)}
+/* Message attachments */
+.msg-attachments{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px;align-items:flex-start}
+.msg-img-link{display:inline-grid;gap:3px;text-decoration:none;border:1px solid var(--line);border-radius:10px;padding:4px;background:var(--paper);max-width:min(360px,100%)}
+.msg-img-link:hover{border-color:var(--main)}
+.msg-img-preview{display:block;max-height:220px;max-width:100%;border-radius:8px;object-fit:contain;background:var(--soft)}
+.msg-img-cap{font-size:11.5px;color:var(--muted);padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
+.msg-file-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--ink);font-size:12.5px;text-decoration:none;max-width:100%}
+.msg-file-chip:hover{background:var(--pale);border-color:var(--main);color:var(--main)}
+.msg-file-ext{font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--paper);border:1px solid var(--line);color:var(--main);text-transform:uppercase;flex-shrink:0}
+
+/* Compact read-receipt summary line (read allowed without reply) */
+.msg-footer{position:relative;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-top:4px;min-height:24px}
+.msg-footer-main{flex:1 1 auto;min-width:0}
+.quiet-meta{font-size:12px;color:var(--muted);line-height:1.5;display:inline-block;padding:2px 0}
+.msg-quiet-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;opacity:.52;transition:opacity .15s}
+article.msg:hover .msg-quiet-actions,article.msg:focus-within .msg-quiet-actions{opacity:1}
+.msg-quiet-actions .link{font-size:12px;color:var(--muted);padding:2px 6px}
+.msg-quiet-actions .link:hover:not(:disabled){color:var(--main)}
+.chip{display:inline-flex;align-items:center;gap:4px;border-radius:7px;font-size:12px;line-height:1.35;padding:2px 7px;color:var(--main);background:var(--pale);border:1px solid transparent}
 .chip.replied{background:var(--main);color:var(--btn)}
 .chip.read-only{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
 .chip.pending{background:var(--warm);color:var(--warn)}
 .chip.neutral{background:var(--soft);color:var(--muted);border-color:var(--line)}
-button.chip{cursor:pointer}
-button.chip:hover:not(:disabled){border-color:var(--main)}
-details.receipt-details{margin-top:6px}
-details.receipt-details summary{font-size:12.5px;display:inline-block;padding:2px 6px;border-radius:6px}
+details.receipt-details{margin-top:0}
+details.receipt-details>summary{font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;padding:2px 6px;margin-left:-6px;border-radius:6px;list-style:none}
+details.receipt-details>summary::-webkit-details-marker{display:none}
+details.receipt-details>summary:hover{background:var(--soft);color:var(--main)}
+.summary-read{font-size:12px;color:var(--muted);font-weight:500}
+.summary-read.is-read{color:var(--main)}
+.summary-read.pending{color:var(--warn)}
+.summary-expand-hint{font-size:11.5px;color:var(--muted);opacity:.85}
 .receipt-item{padding:8px 11px;border:1px solid var(--line);border-left:3px solid var(--main);border-radius:8px;margin-top:6px;background:var(--soft);font-size:13px;display:grid;gap:4px}
 .receipt-item.is-pending{border-left-color:var(--warn)}
 .receipt-item .receipt-body{white-space:pre-wrap;color:var(--ink)}
-.live-reply-strip{margin-top:7px;display:grid;gap:5px}
-.live-reply-item{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:6px 10px;border-radius:8px;background:var(--soft);border:1px solid var(--line);border-left:3px solid var(--main);font-size:12.5px;line-height:1.45;color:var(--ink)}
+.live-reply-strip{margin-top:6px;display:grid;gap:4px}
+.live-reply-item{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:5px 9px;border-radius:8px;background:var(--soft);border:1px solid var(--line);border-left:3px solid var(--main);font-size:12px;line-height:1.45;color:var(--ink)}
 .live-reply-item.is-working{background:var(--pale);border-color:var(--line-strong);border-left-color:var(--main)}
 .live-reply-item.is-waiting{background:var(--warm);border-color:transparent;border-left-color:var(--warn)}
 .live-reply-item.is-idle{background:var(--soft);border-left-color:var(--line-strong);color:var(--muted)}
@@ -239,30 +291,80 @@ details.receipt-details summary{font-size:12.5px;display:inline-block;padding:2p
 @keyframes livePulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}
 .live-reply-who{font-weight:650;color:var(--ink)}
 .live-reply-what{color:var(--ink);flex:1 1 160px;min-width:0}
-.live-reply-eta{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
-.mention-chip-state{font-size:11px;padding:0 5px;border-radius:999px;background:var(--pale);color:var(--main);font-weight:600}
-.mention-chip-state.is-waiting{background:var(--warm);color:var(--warn)}
-.mention-chip .dot.working{background:var(--main);box-shadow:0 0 0 2.5px var(--pale);animation:livePulse 1.8s ease-in-out infinite}
-.mention-chip .dot.waiting{background:var(--warn)}
+.live-reply-eta{font-size:11.5px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.bg-receive-btn{padding:2px 9px;font-size:11.5px;border-radius:999px;background:var(--paper);color:var(--main);border:1px solid var(--line-strong);font-weight:600;white-space:nowrap}
+.bg-receive-btn:hover:not(:disabled){background:var(--main);color:var(--btn);border-color:var(--main)}
+.bg-receive-note{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.work-status-bar{padding:8px 18px;border-bottom:1px solid var(--line-strong);background:var(--pale);display:grid;gap:6px;flex-shrink:0}
+.work-status-bar[hidden]{display:none}
+.work-status-head{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:650;color:var(--main)}
+.work-status-list{display:grid;gap:4px}
+.work-status-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:5px 9px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font-size:12.5px;line-height:1.4;color:var(--ink)}
+.work-status-row.is-long{border-left:3px solid var(--warn)}
+.work-status-row.is-medium{border-left:3px solid var(--main)}
+.work-scope-pill{font-size:11px;font-weight:650;padding:1px 6px;border-radius:999px;background:var(--pale);color:var(--main);white-space:nowrap}
+.work-scope-pill.is-long{background:var(--warm);color:var(--warn)}
+.work-decl-box{margin-top:7px;padding:6px 10px;border-radius:8px;border:1px solid var(--line-strong);border-left:3px solid var(--main);background:var(--pale);display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12.5px;line-height:1.45;color:var(--ink)}
+.work-decl-box.is-long{border-left-color:var(--warn)}
+.work-decl-box.is-done{background:var(--soft);border-color:var(--line);border-left-color:var(--line-strong);color:var(--muted)}
 
-/* Composer & quick @mention bar (with draggable height resizer) */
-#composer{padding:0 20px 14px;border-top:1px solid var(--line);background:var(--paper);flex-shrink:0;position:relative}
-.composer-resizer{height:10px;margin:0 -20px 6px;cursor:row-resize;display:grid;place-items:center}
-.composer-resizer::after{content:"";width:44px;height:3px;border-radius:99px;background:var(--line-strong);opacity:.55;transition:opacity .15s,background-color .15s,width .15s}
-.composer-resizer:hover::after,.composer-resizer.is-dragging::after{opacity:1;width:68px;background:var(--main)}
-#reply{margin:0 0 7px;border-left:3px solid var(--main);padding:4px 8px;background:var(--soft);border-radius:0 7px 7px 0}
-#directoryNotice{padding:7px 10px;margin-bottom:8px;border-radius:8px;color:var(--warn);background:var(--warm);font-size:12.5px;line-height:1.5}
-#directoryNotice button{padding:3px 10px;color:inherit}
+/* Compact draggable composer + floating @mention picker + attachments */
+#composer{padding:0 14px 10px;border-top:1px solid var(--line);background:var(--paper);flex-shrink:0;position:relative;z-index:15;transition:background-color .15s,border-color .15s}
+#composer.is-dragover{background:var(--pale);border-top-color:var(--main)}
+.composer-resizer{height:8px;margin:0 -14px 4px;cursor:row-resize;display:grid;place-items:center;user-select:none}
+.composer-resizer::after{content:"";width:40px;height:3px;border-radius:99px;background:var(--line-strong);opacity:.5;transition:opacity .15s,background-color .15s,width .15s}
+.composer-resizer:hover::after,.composer-resizer.is-dragging::after{opacity:1;width:64px;background:var(--main)}
+.reply-bar{margin:0 0 6px;border-left:3px solid var(--main);padding:3px 8px;background:var(--soft);border-radius:0 7px 7px 0;display:flex;align-items:center;gap:6px;min-height:26px}
+.reply-bar.is-silent{border-left-color:var(--line-strong)}
+#quote{font-size:12px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.reply-toggle-btn{padding:1px 8px;font-size:11.5px;border-radius:999px;background:var(--paper);color:var(--main);border:1px solid var(--line-strong);white-space:nowrap;flex-shrink:0}
+.reply-toggle-btn:hover:not(:disabled){background:var(--pale)}
+.reply-close-btn{padding:1px 6px;font-size:13px;line-height:1.2;border:0;background:transparent;color:var(--muted);border-radius:6px;flex-shrink:0}
+.reply-close-btn:hover:not(:disabled){background:var(--pale);color:var(--ink)}
+#directoryNotice{padding:6px 9px;margin-bottom:6px;border-radius:8px;color:var(--warn);background:var(--warm);font-size:12px;line-height:1.45}
+#directoryNotice button{padding:2px 9px;color:inherit;font-size:12px}
 #directoryNotice.info{color:var(--muted);background:var(--pale)}
-.mention-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-height:76px;overflow-y:auto;padding:2px 0 7px;scrollbar-width:none;-ms-overflow-style:none}
-.mention-bar::-webkit-scrollbar{display:none;width:0;height:0}
-.mention-bar:empty{display:none}
-.mention-label{font-size:12px;color:var(--muted);white-space:nowrap;flex-shrink:0}
-.mention-chip{border-radius:999px;padding:3px 9px;font-size:12px;background:var(--soft);border:1px solid var(--line);color:var(--ink);white-space:nowrap;flex-shrink:0;display:inline-flex;align-items:center;gap:5px}
-.mention-chip.selected{background:var(--pale);border-color:var(--main);color:var(--main);font-weight:650}
-.mention-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--line-strong)}
-.mention-chip .dot.on{background:var(--main)}
-textarea{width:100%;display:block;resize:vertical;min-height:64px;max-height:55vh;line-height:1.6;margin:7px 0 9px;background:var(--paper)}
+.unknown-mention-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 9px;margin-bottom:6px;border-radius:8px;background:var(--warm);border:1px solid var(--line-strong);color:var(--warn);font-size:12px;line-height:1.45}
+.unknown-mention-bar .grow{min-width:140px}
+.unknown-mention-bar button{padding:2px 9px;font-size:12px;border-radius:7px;white-space:nowrap}
+.composer-attachments{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none;-ms-overflow-style:none}
+.composer-attachments::-webkit-scrollbar{display:none;width:0;height:0}
+.att-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 7px 3px 4px;border-radius:8px;background:var(--soft);border:1px solid var(--line);font-size:12px;color:var(--ink);white-space:nowrap;flex-shrink:0;max-width:220px}
+.att-thumb{width:28px;height:28px;border-radius:5px;object-fit:cover;background:var(--paper);border:1px solid var(--line);flex-shrink:0}
+.att-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:136px}
+.att-chip-rm{border:0;background:transparent;color:var(--muted);padding:0 4px;font-size:13px;line-height:1;border-radius:4px}
+.att-chip-rm:hover:not(:disabled){background:var(--warm);color:var(--warn)}
+.active-mentions-bar{display:flex;align-items:center;gap:5px;overflow-x:auto;min-height:24px;padding:0 0 5px;scrollbar-width:none;-ms-overflow-style:none}
+.active-mentions-bar::-webkit-scrollbar{display:none;width:0;height:0}
+.active-mention-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11.5px;background:var(--pale);color:var(--main);border:1px solid var(--line-strong);white-space:nowrap;flex-shrink:0}
+.active-mention-chip button{border:0;background:transparent;color:inherit;padding:0 2px;font-size:12px;line-height:1}
+.mention-popup{position:absolute;left:14px;right:14px;bottom:calc(100% + 4px);max-height:220px;overflow-y:auto;background:var(--paper);border:1px solid var(--line-strong);border-radius:11px;box-shadow:var(--exo-shadow-lg,var(--shadow));padding:5px;display:grid;gap:2px;z-index:45;scrollbar-width:thin}
+.mention-popup-head{padding:2px 8px 4px;font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+.mention-option{width:100%;border:0;background:transparent;border-radius:8px;padding:6px 9px;text-align:left;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}
+.mention-option:hover,.mention-option.is-active{background:var(--pale);color:var(--main)}
+.mention-option .dot{width:7px;height:7px;border-radius:50%;background:var(--line-strong);flex-shrink:0}
+.mention-option .dot.on{background:var(--main)}
+.mention-option .dot.working{background:var(--main);box-shadow:0 0 0 2.5px var(--pale);animation:livePulse 1.8s ease-in-out infinite}
+.mention-option .dot.waiting{background:var(--warn)}
+.mention-option-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.mention-option-meta{font-size:11.5px;color:var(--muted);white-space:nowrap;flex-shrink:0}
+textarea{width:100%;display:block;resize:none;height:44px;min-height:40px;max-height:260px;line-height:1.5;padding:7px 10px;margin:0 0 7px;background:var(--paper);font-size:14px;overflow-y:auto}
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}
+.composer-tools{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
+.tool-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;font-size:12.5px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:8px;white-space:nowrap;flex-shrink:0}
+.tool-btn:hover:not(:disabled){background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.tool-btn svg{display:block;flex-shrink:0}
+#count{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#count.is-over{color:var(--warn);font-weight:600}
+.send-split{position:relative;display:inline-flex;align-items:stretch;flex-shrink:0}
+.send-main{border-radius:9px 0 0 9px;padding:5px 12px;font-size:13px;white-space:nowrap;max-width:210px;overflow:hidden;text-overflow:ellipsis}
+.send-chevron{border-radius:0 9px 9px 0;border-left:1px solid rgba(255,255,255,.34);padding:5px 9px;font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;opacity:1;cursor:pointer}
+.send-mode-menu{bottom:calc(100% + 6px);right:0;min-width:250px;z-index:50}
+.send-mode-item{display:grid;gap:2px;text-align:left;width:100%;border:0;background:transparent;border-radius:8px;padding:7px 10px;color:var(--ink)}
+.send-mode-item:hover:not(:disabled){background:var(--pale);color:var(--main)}
+.send-mode-item[aria-checked="true"]{background:var(--pale);color:var(--main)}
+.send-mode-item strong{font-size:13px;font-weight:650}
+.send-mode-item small{font-size:11.5px;color:var(--muted)}
 .primary{background:var(--main);color:var(--btn);border-color:var(--main);font-weight:600}
 .primary:hover:not(:disabled){opacity:.9;background:var(--main);color:var(--btn)}
 
@@ -309,7 +411,9 @@ dialog .primary{margin-top:12px}
   aside.expanded #filter{display:block}
   aside.expanded .side-scroll{max-height:56dvh}
   #feed,.direct-body{padding:10px 14px 16px}
-  .heading,#composer{padding:10px 13px}
+  .heading{padding:6px 12px}
+  #composer{padding:0 12px 10px}
+  .composer-resizer{margin:0 -12px 4px}
   .direct-grid{grid-template-columns:minmax(0,1fr)}
   #notice{padding:7px 13px}
   .mode-tag{display:none}
@@ -319,20 +423,16 @@ dialog .primary{margin-top:12px}
   html[data-embedded="1"] aside.embedded-open .side-scroll{max-height:none}
 }
 @media(max-width:500px){
-  .emblem,#clock{display:none}
+  .emblem{display:none}
   button,.nav-link{padding:5px 9px;font-size:13px}
-  .heading h2{font-size:16px}
+  .heading-main h2{font-size:14.5px}
+  .header-count-pill{max-width:96px;padding:1px 6px;font-size:11px}
+  .compact-btn{padding:4px 8px;font-size:12px}
   h1{font-size:17px}
-  .heading>.grow{flex-basis:100%}
-  .heading>.flex{width:100%}
-  .heading>.flex button{flex:1;padding-inline:6px}
-  html[data-embedded="1"] .heading>.flex button{flex:0 1 auto;white-space:nowrap}
-  .heading #summary .help{display:none}
-  #audience:not(:empty){flex-basis:100%}
-  #audience:empty{display:none}
   article.msg{gap:8px}
   .avatar-btn{width:30px;height:30px;font-size:12px}
   .body{font-size:14px}
+  .send-main{max-width:140px;padding:5px 9px;font-size:12.5px}
 }
 ${reportStyles}
 </style></head><body>
@@ -385,27 +485,32 @@ ${reportStyles}
   </aside>
   <section class="stage">
     <div id="chatView" class="chat">
-      <div class="heading flex spread">
-        <div class="grow">
-          <div class="heading-title">
-            <button id="embeddedRosterBtn" type="button" class="embedded-only" aria-expanded="false" aria-controls="sidebar">切换群聊 / 成员</button>
-            <h2 id="title">正在读取群聊…</h2>
-          </div>
-          <small id="summary"></small>
+      <div class="heading">
+        <div class="heading-main">
+          <button id="embeddedRosterBtn" type="button" class="embedded-only compact-btn" aria-expanded="false" aria-controls="sidebar">群列表</button>
+          <h2 id="title">正在读取群聊…</h2>
+          <span id="summary" class="header-count-pill" role="button" tabindex="0" title="点击查看本群成员"></span>
         </div>
-        <div class="flex">
-          <small id="clock"></small>
-          <button id="embeddedReportBtn" type="button" class="embedded-only" aria-haspopup="dialog" aria-controls="reportPanel">手机汇报</button>
-          <button id="topCreateGroupBtn" type="button" class="side-action-btn">+ 新建群聊</button>
-          <button id="catchupBtn" type="button" disabled title="按需提炼最多 3 句关键进展，点击直达原话">三句速览</button>
-          <button id="renameGroupBtn" type="button" hidden>改名</button>
-          <button id="dissolveGroupBtn" type="button" class="danger-btn" hidden>解散群聊</button>
-          <button id="members" type="button" disabled>成员</button>
-          <button id="invite" type="button" class="invite-btn" disabled>拉人进群</button>
-          <button id="refresh" type="button" title="已接入实时推送，点击可立即同步">实时同步</button>
+        <div class="heading-actions">
+          <button id="roomUiUpdateBtn" type="button" class="compact-btn ui-update-btn" hidden title="界面已有新版，点击平滑刷新">界面已有新版 · 点击刷新</button>
+          <button id="invite" type="button" class="invite-btn compact-btn" disabled>拉人进群</button>
+          <div class="menu-wrap">
+            <button id="roomMenuBtn" type="button" class="compact-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="roomMenu">群设置 ⋯</button>
+            <div id="roomMenu" class="popover-menu header-menu" role="menu" hidden>
+              <button id="members" type="button" class="menu-item" role="menuitem" disabled>成员列表</button>
+              <button id="catchupBtn" type="button" class="menu-item" role="menuitem" disabled title="按需提炼最多 3 句关键进展，点击直达原话">三句速览</button>
+              <button id="topCreateGroupBtn" type="button" class="menu-item" role="menuitem">+ 新建群聊</button>
+              <button id="renameGroupBtn" type="button" class="menu-item" role="menuitem" hidden>改名</button>
+              <button id="embeddedReportBtn" type="button" class="menu-item" role="menuitem" aria-haspopup="dialog" aria-controls="reportPanel">手机汇报</button>
+              <button id="refresh" type="button" class="menu-item" role="menuitem" title="已接入实时推送，点击可立即同步">实时同步</button>
+              <div class="menu-meta"><small id="clock"></small></div>
+              <button id="dissolveGroupBtn" type="button" class="menu-item danger-btn" role="menuitem" hidden>解散群聊</button>
+            </div>
+          </div>
         </div>
       </div>
       <div id="catchupBar" class="catchup-bar" hidden aria-label="群聊三句速览"></div>
+      <div id="workStatusBar" class="work-status-bar" hidden aria-live="polite" aria-label="成员中长程任务进度声明"></div>
       <div id="notice" role="status" aria-live="polite"></div>
       <div id="feed" role="region" aria-label="群聊记录" tabindex="0">
         <button id="earlier" type="button" hidden>查看更早消息</button>
@@ -413,30 +518,52 @@ ${reportStyles}
         <div id="empty" class="sub"></div>
       </div>
       <form id="composer" hidden>
-        <div id="composerResizer" class="composer-resizer" role="separator" aria-orientation="horizontal" title="上下拖动自由调节输入区高度；双击恢复默认高度"></div>
-        <div id="reply" hidden class="flex">
-          <small id="quote" class="grow"></small>
-          <button class="link" type="button" id="cancelReply">取消回复</button>
+        <div id="composerResizer" class="composer-resizer" role="separator" aria-orientation="horizontal" title="上下拖动调节输入区高度；双击恢复自动高度"></div>
+        <div id="mentionPopup" class="mention-popup" role="listbox" aria-label="选择要提醒的群成员" hidden></div>
+        <div id="reply" class="reply-bar" hidden>
+          <small id="quote"></small>
+          <button class="reply-toggle-btn" type="button" id="replyModeToggle" hidden>仅留群内</button>
+          <button class="reply-close-btn" type="button" id="cancelReply" title="取消回复" aria-label="取消回复">×</button>
         </div>
         <div id="directoryNotice" class="flex" hidden>
           <span class="grow" role="status" id="directoryText"></span>
           <button type="button" id="retryDirectory">重试</button>
         </div>
-        <div id="mentionBar" class="mention-bar" aria-label="快捷点名成员"></div>
-        <div class="flex">
-          <select id="mode" aria-label="发送范围" aria-describedby="directoryText">
-            <option value="all">发到全群</option>
-            <option value="" hidden disabled>选择发送范围</option>
-            <option value="target">点名发送</option>
-            <option value="silent">仅写入讨论</option>
-          </select>
-          <button id="pick" type="button">@ 点名</button>
-          <span class="small grow" id="audience"></span>
+        <div id="unknownMentionNotice" class="unknown-mention-bar" role="alert" hidden>
+          <span class="grow" id="unknownMentionText"></span>
+          <button type="button" id="unknownMentionPick">重新选人</button>
+          <button type="button" id="unknownMentionForce">仍然通知全群 AI</button>
         </div>
-        <textarea id="text" rows="2" aria-describedby="count" aria-label="群消息" placeholder="写下群消息，点击上方成员可快捷 @ 点名，按 Enter 发送（Shift + Enter 换行）"></textarea>
-        <div class="flex spread">
-          <span class="small grow" id="count" aria-live="polite"></span>
-          <button id="send" class="primary" type="submit">发到全群</button>
+        <div id="attachmentList" class="composer-attachments" aria-label="待发送附件" hidden></div>
+        <div id="activeMentionsBar" class="active-mentions-bar" aria-label="已点名成员" hidden></div>
+        <select id="mode" aria-label="发送范围" hidden>
+          <option value="all">发到全群</option>
+          <option value="" hidden disabled>选择发送范围</option>
+          <option value="target">点名发送</option>
+          <option value="silent">仅写入讨论</option>
+        </select>
+        <textarea id="text" rows="1" aria-describedby="count" aria-label="群消息" placeholder="发消息，打 @ 选人，支持贴图/拖文件"></textarea>
+        <div class="composer-foot">
+          <div class="composer-tools">
+            <input id="attachInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.md,.txt,.json,.csv,.cdxml,.cdx">
+            <button id="attachBtn" type="button" class="tool-btn" title="添加图片或文件（也支持直接粘贴截图或拖拽文件）"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.5 7.6 13.4a3.5 3.5 0 0 1-5-5l6.4-6.4a2.3 2.3 0 0 1 3.3 3.3L6 11.6a1.1 1.1 0 1 1-1.6-1.6l5.4-5.4"/></svg><span>附件</span></button>
+            <button id="pick" type="button" class="tool-btn" title="点名群成员">@</button>
+            <span class="small" id="count" aria-live="polite"></span>
+          </div>
+          <div class="send-split">
+            <button id="send" class="primary send-main" type="submit">通知全群 AI</button>
+            <button id="sendSplitBtn" class="primary send-chevron" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="sendModeMenu" title="切换发送模式（通知全群 AI / 不叫醒 AI）">▾</button>
+            <div id="sendModeMenu" class="popover-menu send-mode-menu" role="menu" hidden>
+              <button id="modeOptAll" type="button" class="send-mode-item" role="menuitemradio" aria-checked="true">
+                <strong>通知全群 AI</strong>
+                <small>群里所有活跃 AI 都会收到并回复</small>
+              </button>
+              <button id="modeOptSilent" type="button" class="send-mode-item" role="menuitemradio" aria-checked="false">
+                <strong>不叫醒 AI（人聊 / 留备忘）</strong>
+                <small>只发给人看或记在群里，不唤醒任何 AI，不耗额度</small>
+              </button>
+            </div>
+          </div>
         </div>
       </form>
     </div>
@@ -492,48 +619,159 @@ function projectRoomClient() {
   const isEmbedded = url.searchParams.get("embedded") === "1" || inFrame;
   if (isEmbedded) document.documentElement.setAttribute("data-embedded", "1");
   const DRAFT_STORE_KEY = "exo.room.drafts.v1";
-  const COMPOSER_HEIGHT_KEY = "exo.room.composerHeight.v1";
+  const DRAFT_ROOM_PREFIX = "exo.room.draft.v3:";
+  const COMPOSER_HEIGHT_KEY = "exo.room.composerHeight.v2";
+  const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/g;
+  const visibleText = s => String(s || "").replace(ZERO_WIDTH_RE, "").trim();
+  const MIN_COMPOSER_H = 40;
+  const MAX_COMPOSER_H = 260;
+  const DEFAULT_COMPOSER_H = 44;
+  const MAX_ATTACHMENTS = 6;
+  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  const normWsKey = p => {
+    const s = typeof p === "string" ? p.trim() : "";
+    if (!s || s === "@all") return s;
+    const isWin = /^[a-z]:[\\/]/i.test(s);
+    const slashed = isWin ? s.replace(/\//g, "\\") : s;
+    const trimmed = slashed.replace(/[\\/]+$/, () => (isWin && /^[a-z]:\\$/i.test(slashed) ? "\\" : (slashed === "/" ? "/" : "")));
+    return isWin ? trimmed.toLowerCase() : trimmed;
+  };
+  const sameWs = (a, b) => Boolean(a && b && normWsKey(a) === normWsKey(b));
   const draft = new Map(), attempts = new Map();
-  function readPersistedDrafts() {
+  const draftDirtyRooms = new Set();
+  const pendingAttachmentsByRoom = new Map();
+  const uploadingCountByRoom = new Map();
+  const getRoomAttachments = (targetWs = ws) => {
+    const k = normWsKey(targetWs);
+    return k ? (pendingAttachmentsByRoom.get(k) || []) : [];
+  };
+  const setRoomAttachments = (targetWs, list) => {
+    const k = normWsKey(targetWs);
+    if (!k) return;
+    if (Array.isArray(list) && list.length) pendingAttachmentsByRoom.set(k, list.slice());
+    else pendingAttachmentsByRoom.delete(k);
+  };
+  const getRoomUploadingCount = (targetWs = ws) => {
+    const k = normWsKey(targetWs);
+    return k ? (uploadingCountByRoom.get(k) || 0) : 0;
+  };
+  const deltaRoomUploadingCount = (targetWs, delta) => {
+    const k = normWsKey(targetWs);
+    if (!k) return;
+    const next = Math.max(0, (uploadingCountByRoom.get(k) || 0) + delta);
+    if (next > 0) uploadingCountByRoom.set(k, next);
+    else uploadingCountByRoom.delete(k);
+  };
+  function normalizeDraftRecord(v) {
+    if (!v || typeof v !== "object" || typeof v.text !== "string") return null;
+    return {
+      text: v.text,
+      targets: Array.isArray(v.targets) ? v.targets : [],
+      manualTargets: Array.isArray(v.manualTargets) ? v.manualTargets : [],
+      boundMentions: Array.isArray(v.boundMentions) ? v.boundMentions.filter(b => b && typeof b.id === "string" && typeof b.tag === "string") : [],
+      selectedRefs: v.selectedRefs && typeof v.selectedRefs === "object" ? v.selectedRefs : undefined,
+      reply: v.reply && typeof v.reply === "object" ? v.reply : null,
+      replySilent: Boolean(v.replySilent),
+      defaultSendMode: v.defaultSendMode === "silent" ? "silent" : "all",
+      attachments: Array.isArray(v.attachments) ? v.attachments : [],
+      mode: typeof v.mode === "string" ? v.mode : "all",
+    };
+  }
+  function isNonEmptyDraft(v) {
+    return Boolean(v && (v.text || v.reply || (Array.isArray(v.targets) && v.targets.length) || (Array.isArray(v.attachments) && v.attachments.length)));
+  }
+  function readRoomDraft(targetWs) {
+    const k = normWsKey(targetWs);
+    if (!k) return null;
     try {
-      const raw = window.localStorage?.getItem(DRAFT_STORE_KEY);
-      if (!raw) return;
-      const obj = JSON.parse(raw);
-      if (!obj || typeof obj !== "object") return;
-      for (const [k, v] of Object.entries(obj)) {
-        if (k && v && typeof v === "object" && typeof v.text === "string") {
-          draft.set(k, {
-            text: v.text,
-            targets: Array.isArray(v.targets) ? v.targets : [],
-            selectedRefs: v.selectedRefs && typeof v.selectedRefs === "object" ? v.selectedRefs : undefined,
-            reply: v.reply && typeof v.reply === "object" ? v.reply : null,
-            mode: typeof v.mode === "string" ? v.mode : "all",
-          });
+      const rawPerRoom = window.localStorage?.getItem(DRAFT_ROOM_PREFIX + k);
+      if (rawPerRoom) {
+        const parsed = normalizeDraftRecord(JSON.parse(rawPerRoom));
+        if (parsed) {
+          draft.set(targetWs, parsed);
+          return parsed;
         }
       }
-    } catch { /* storage optional */ }
-  }
-  function persistDraftsToStorage() {
-    try {
-      const out = {};
-      for (const [k, v] of draft.entries()) {
-        if (v && (v.text || v.reply || (Array.isArray(v.targets) && v.targets.length))) {
-          out[k] = { text: v.text || "", targets: v.targets || [], selectedRefs: v.selectedRefs, reply: v.reply || null, mode: v.mode || "all" };
+      const rawLegacy = window.localStorage?.getItem(DRAFT_STORE_KEY);
+      if (rawLegacy) {
+        const obj = JSON.parse(rawLegacy);
+        if (obj && typeof obj === "object") {
+          const hitKey = Object.hasOwn(obj, targetWs) ? targetWs : Object.keys(obj).find(key => sameWs(key, targetWs));
+          const parsed = hitKey ? normalizeDraftRecord(obj[hitKey]) : null;
+          if (parsed) {
+            draft.set(targetWs, parsed);
+            return parsed;
+          }
         }
       }
-      window.localStorage?.setItem(DRAFT_STORE_KEY, JSON.stringify(out));
+      if (window.localStorage) return null;
+    } catch { /* storage optional */ }
+    return draft.get(targetWs) || null;
+  }
+  function writeRoomDraftToStorage(targetWs, record) {
+    const k = normWsKey(targetWs);
+    if (!k) return;
+    const clean = isNonEmptyDraft(record) ? normalizeDraftRecord(record) : null;
+    if (clean) draft.set(targetWs, clean);
+    else draft.delete(targetWs);
+    try {
+      if (!window.localStorage) return;
+      if (clean) window.localStorage.setItem(DRAFT_ROOM_PREFIX + k, JSON.stringify(clean));
+      else window.localStorage.removeItem(DRAFT_ROOM_PREFIX + k);
+      // Incrementally patch legacy key for that single room only (never clobber other tabs/rooms).
+      let legacy = {};
+      try {
+        const prevRaw = window.localStorage.getItem(DRAFT_STORE_KEY);
+        const parsed = prevRaw ? JSON.parse(prevRaw) : null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) legacy = parsed;
+      } catch { legacy = {}; }
+      for (const existingKey of Object.keys(legacy)) {
+        if (existingKey !== targetWs && sameWs(existingKey, targetWs)) delete legacy[existingKey];
+      }
+      if (clean) legacy[targetWs] = clean;
+      else delete legacy[targetWs];
+      window.localStorage.setItem(DRAFT_STORE_KEY, JSON.stringify(legacy));
     } catch { /* storage optional */ }
   }
-  function syncCurrentDraftSnapshot() {
+  function syncCurrentDraftSnapshot(markDirty = true) {
     if (!ws) return;
-    const val = $("text").value;
-    if (val || reply || targets.length) {
-      draft.set(ws, { text: val, targets, selectedRefs, reply, mode: $("mode").value });
-    } else {
-      draft.delete(ws);
+    const k = normWsKey(ws);
+    if (markDirty) draftDirtyRooms.add(k);
+    else if (!draftDirtyRooms.has(k)) {
+      notifyParentDraftDirty();
+      return;
     }
-    persistDraftsToStorage();
+    const val = $("text").value;
+    const curAtts = getRoomAttachments(ws);
+    const snap = {
+      text: val,
+      targets,
+      manualTargets: manualTargets.slice(),
+      boundMentions: boundMentions.slice(),
+      selectedRefs,
+      reply,
+      replySilent,
+      defaultSendMode,
+      attachments: curAtts.slice(),
+      mode: $("mode").value,
+    };
+    writeRoomDraftToStorage(ws, isNonEmptyDraft(snap) ? snap : null);
     notifyParentDraftDirty();
+  }
+  function persistRoomAttachmentsToDraft(targetWs) {
+    if (!targetWs) return;
+    draftDirtyRooms.add(normWsKey(targetWs));
+    if (sameWs(ws, targetWs)) {
+      syncCurrentDraftSnapshot(true);
+      return;
+    }
+    const atts = getRoomAttachments(targetWs).slice();
+    const prev = readRoomDraft(targetWs) || {
+      text: "", targets: [], manualTargets: [], selectedRefs: undefined,
+      reply: null, replySilent: false, defaultSendMode: "all", mode: "all",
+    };
+    const next = { ...prev, attachments: atts };
+    writeRoomDraftToStorage(targetWs, isNonEmptyDraft(next) ? next : null);
   }
   let lastReportedDraftDirty = false;
   function notifyParentDraftDirty() {
@@ -541,18 +779,107 @@ function projectRoomClient() {
     try {
       const dialogOpen = Boolean($("dialog")?.open);
       const reportOpen = Boolean($("reportPanel") && !$("reportPanel").hidden && $("reportPanel").open !== false);
-      const hasDraft = Boolean($("text")?.value?.trim()) || document.activeElement === $("text") || dialogOpen || reportOpen;
+      const hasDraft = Boolean(visibleText($("text")?.value)) || getRoomAttachments(ws).length > 0 || getRoomUploadingCount(ws) > 0 ||
+        document.activeElement === $("text") || dialogOpen || reportOpen;
       if (hasDraft === lastReportedDraftDirty) return;
       lastReportedDraftDirty = hasDraft;
       window.parent.postMessage({ type: "exo:roomDraftDirty", dirty: hasDraft }, url.origin || "*");
     } catch { /* ignore */ }
   }
-  readPersistedDrafts();
   let groups = [], overviewDirectory = [], mobileDevices = [];
-  let ws = "", room = null, messages = [], cursor = null, era = 0, pending = false, busy = false;
-  let targets = [], selectedRefs, reply = null, modalSequence = 0, lastSyncAt = 0;
+  let ws = "", room = null, messages = [], cursor = null, era = 0, pending = false, pendingBlocking = false, busy = false;
+  let readAbortController = null;
+  let targets = [], manualTargets = [], boundMentions = [], selectedRefs, reply = null, replySilent = false, defaultSendMode = "all";
+  let userPinnedComposerHeight = 0;
+  let isImeComposing = false, lastCompositionEndMs = 0;
+  let allowUnknownMentionBroadcastForText = "";
+  const textBoundMentionIds = new Set();
+  const autoInsertedMentionTags = new Set();
+  const mentionState = { open: false, query: "", start: -1, end: -1, activeIdx: 0, items: [] };
+  let mentionBlurTimer = null;
+  let pickInsertedSpan = null;
+  let codexBgState = { loaded: false, enabled: false, running: false, restartRequired: false, codexAvailable: true, busy: false };
+  let modalSequence = 0, lastSyncAt = 0;
   let directTarget = null, directSeq = 0, directState = null, contextCache = new Map();
   let initialized = false, pendingRoomSelect = "";
+  const expandedFullTextByRoom = new Map();
+  const expandedTechDetailByRoom = new Map();
+  const expandedProcessFoldByRoom = new Map();
+  const expandedReceiptByRoom = new Map();
+  const expandedLiveMoreByRoom = new Map();
+  let lastRoomSnapshotSig = "";
+  let loadedOlderPrefix = false;
+  function roomOpenSet(map, key) {
+    const k = String(key || "");
+    if (!map.has(k)) map.set(k, new Set());
+    return map.get(k);
+  }
+  function captureReadAnchor(feed) {
+    if (!feed) return null;
+    const feedRect = feed.getBoundingClientRect();
+    if (!feedRect || feedRect.height <= 0) return null;
+    const openBodies = feed.querySelectorAll("article[data-msg-id] details[data-fulltext][open] .body");
+    for (const el of openBodies) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > feedRect.top + 1 && r.top < feedRect.bottom - 1) {
+        const msgId = el.closest("article[data-msg-id]")?.dataset?.msgId;
+        if (msgId) return { msgId, kind: "fullbody", top: r.top - feedRect.top };
+      }
+    }
+    const articles = feed.querySelectorAll("article[data-msg-id]");
+    for (const el of articles) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > feedRect.top + 1) {
+        return { msgId: el.dataset.msgId, kind: "article", top: r.top - feedRect.top };
+      }
+    }
+    return null;
+  }
+  function restoreReadAnchor(feed, anchor) {
+    if (!feed || !anchor || !anchor.msgId) return false;
+    const feedRect = feed.getBoundingClientRect();
+    const row = Array.from($("list").children).find(el => el.dataset?.msgId === anchor.msgId);
+    if (!row) return false;
+    const target = anchor.kind === "fullbody"
+      ? (row.querySelector("details[data-fulltext][open] .body") || row)
+      : row;
+    const nextRect = target.getBoundingClientRect();
+    const delta = (nextRect.top - feedRect.top) - anchor.top;
+    if (Math.abs(delta) > 0.5) feed.scrollTop += delta;
+    return true;
+  }
+  function syncDomOpenStatesToMemory() {
+    const feed = $("feed");
+    if (!feed || !ws) return;
+    const fullSet = roomOpenSet(expandedFullTextByRoom, ws);
+    for (const d of feed.querySelectorAll("details[data-fulltext]")) {
+      const id = d.dataset.fulltext;
+      if (!id) continue;
+      if (d.open) fullSet.add(id);
+      else fullSet.delete(id);
+    }
+    const receiptSet = roomOpenSet(expandedReceiptByRoom, ws);
+    for (const d of feed.querySelectorAll("details[data-receipt]")) {
+      const id = d.dataset.receipt;
+      if (!id) continue;
+      if (d.open) receiptSet.add(id);
+      else receiptSet.delete(id);
+    }
+    const techSet = roomOpenSet(expandedTechDetailByRoom, ws);
+    for (const d of feed.querySelectorAll("details[data-tech-detail]")) {
+      const id = d.dataset.techDetail;
+      if (!id) continue;
+      if (d.open) techSet.add(id);
+      else techSet.delete(id);
+    }
+    const foldSet = roomOpenSet(expandedProcessFoldByRoom, ws);
+    for (const d of feed.querySelectorAll("details[data-process-fold]")) {
+      const id = d.dataset.processFold;
+      if (!id) continue;
+      if (d.open) foldSet.add(id);
+      else foldSet.delete(id);
+    }
+  }
 
   // Light / Dark theme toggle (no external storage)
   const themeQuery = url.searchParams.get("theme");
@@ -574,8 +901,96 @@ function projectRoomClient() {
       applyTheme(isDark ? "light" : "dark");
     };
   }
+  function closeAllPopovers() {
+    if ($("roomMenu")) $("roomMenu").hidden = true;
+    if ($("roomMenuBtn")) $("roomMenuBtn").setAttribute("aria-expanded", "false");
+    if ($("sendModeMenu")) $("sendModeMenu").hidden = true;
+    if ($("sendSplitBtn")) $("sendSplitBtn").setAttribute("aria-expanded", "false");
+  }
   if ($("embeddedReportBtn")) {
-    $("embeddedReportBtn").onclick = () => { $("openReport")?.click(); };
+    $("embeddedReportBtn").onclick = () => { closeAllPopovers(); $("openReport")?.click(); };
+  }
+  if ($("roomMenuBtn")) {
+    $("roomMenuBtn").onmousedown = e => { e?.stopPropagation?.(); };
+    $("roomMenuBtn").onclick = e => {
+      e?.stopPropagation?.();
+      const menu = $("roomMenu");
+      if (!menu) return;
+      const nextOpen = menu.hidden;
+      closeAllPopovers();
+      menu.hidden = !nextOpen;
+      $("roomMenuBtn").setAttribute("aria-expanded", String(nextOpen));
+    };
+  }
+  if ($("sendSplitBtn")) {
+    $("sendSplitBtn").onmousedown = e => { e?.preventDefault?.(); e?.stopPropagation?.(); };
+    $("sendSplitBtn").onclick = e => {
+      e?.stopPropagation?.();
+      const menu = $("sendModeMenu");
+      if (!menu) return;
+      const nextOpen = menu.hidden;
+      closeAllPopovers();
+      menu.hidden = !nextOpen;
+      $("sendSplitBtn").setAttribute("aria-expanded", String(nextOpen));
+    };
+  }
+  if ($("modeOptAll")) {
+    $("modeOptAll").onclick = e => {
+      e?.stopPropagation?.();
+      defaultSendMode = "all";
+      replySilent = false;
+      closeAllPopovers();
+      syncCurrentDraftSnapshot();
+      composer();
+    };
+  }
+  if ($("modeOptSilent")) {
+    $("modeOptSilent").onclick = e => {
+      e?.stopPropagation?.();
+      defaultSendMode = "silent";
+      if (reply) replySilent = true;
+      manualTargets = [];
+      boundMentions = [];
+      textBoundMentionIds.clear();
+      autoInsertedMentionTags.clear();
+      targets = [];
+      selectedRefs = undefined;
+      hideUnknownMentionNotice();
+      closeAllPopovers();
+      syncCurrentDraftSnapshot();
+      composer();
+    };
+  }
+  if ($("summary")) {
+    $("summary").onclick = () => { if (room && !busy) openMembersDialog(); };
+    $("summary").onkeydown = e => {
+      if ((e.key === "Enter" || e.key === " ") && room && !busy) { e.preventDefault(); openMembersDialog(); }
+    };
+  }
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", e => {
+      const target = e?.target;
+      const inRoomMenu = target && ($("roomMenu")?.contains?.(target) || $("roomMenuBtn")?.contains?.(target));
+      const inSendMenu = target && ($("sendModeMenu")?.contains?.(target) || $("sendSplitBtn")?.contains?.(target));
+      const inMentionZone = target && ($("mentionPopup")?.contains?.(target) || $("pick")?.contains?.(target) || $("unknownMentionPick")?.contains?.(target) || $("text")?.contains?.(target));
+      if (!inRoomMenu && $("roomMenu") && !$("roomMenu").hidden) {
+        $("roomMenu").hidden = true;
+        $("roomMenuBtn")?.setAttribute("aria-expanded", "false");
+      }
+      if (!inSendMenu && $("sendModeMenu") && !$("sendModeMenu").hidden) {
+        $("sendModeMenu").hidden = true;
+        $("sendSplitBtn")?.setAttribute("aria-expanded", "false");
+      }
+      if (!inMentionZone && mentionState.open) {
+        closeMentionPopup();
+      }
+    });
+    document.addEventListener("keydown", e => {
+      if (e?.key === "Escape") {
+        closeAllPopovers();
+        if (mentionState.open) closeMentionPopup();
+      }
+    });
   }
 
   const HOST_ORDER = ["antigravity", "codex", "dsh", "mobile"];
@@ -590,7 +1005,7 @@ function projectRoomClient() {
   const clock = t => t && Number.isFinite(Date.parse(t)) ?
     new Date(t).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const EXPOSED_UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:\.\.\.|…)[0-9a-f]{4,8})\b/gi;
+  const EXPOSED_UUID_RE = /\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,10}(?:\.\.\.|…)[0-9a-f]{4,8}|p-[0-9a-f]{22}|group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})\b/gi;
   const cleanExposedUuid = text => String(text || "")
     .replace(EXPOSED_UUID_RE, "")
     .replace(/\(\s*\)|（\s*）|\[\s*\]/g, "")
@@ -600,15 +1015,33 @@ function projectRoomClient() {
   const isUuidHint = hint => {
     const s = String(hint || "").trim();
     if (!s) return true;
-    return UUID_RE.test(s) || /^[0-9a-f]{6,8}(?:\.\.\.|…)[0-9a-f]{4,8}$/i.test(s);
+    return UUID_RE.test(s) || /^[0-9a-f]{6,10}(?:\.\.\.|…)[0-9a-f]{4,8}$/i.test(s) ||
+      /^(?:p-[0-9a-f]{22}|group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})$/i.test(s);
   };
+  function humanSenderName(rawName, fromId) {
+    if (fromId === "owner") return "机主";
+    if (fromId === "system") return "系统";
+    let participant = null;
+    if (fromId) {
+      participant = (room?.participants || []).find(p => p && p.id === fromId) ||
+        overviewDirectory.find(p => p && p.id === fromId) ||
+        (room?.candidates || []).find(p => p && p.id === fromId) ||
+        null;
+    }
+    const fromParticipant = participant ? cleanExposedUuid(participant.name || "") : "";
+    if (fromParticipant) return fromParticipant;
+    const fromRaw = cleanExposedUuid(rawName || "");
+    if (fromRaw) return fromRaw;
+    if (participant?.hostId && HOST_META[participant.hostId]) return HOST_META[participant.hostId].short;
+    return "成员";
+  }
   const label = p => {
-    const cleanName = cleanExposedUuid(p.name || "") || p.name || p.hostId;
+    const cleanName = cleanExposedUuid(p.name || "") || (p.hostId && HOST_META[p.hostId] ? HOST_META[p.hostId].short : "成员");
     const hint = !isUuidHint(p.sessionHint) ? cleanExposedUuid(p.sessionHint) : "";
     return [cleanName, hint].filter(Boolean).join(" · ");
   };
   const shortMemberName = p => {
-    const raw = cleanExposedUuid(p?.name || p?.from || "") || String(p?.name || p?.from || p?.id || "成员").trim();
+    const raw = humanSenderName(p?.name || p?.from || "", p?.id || p?.fromId || "");
     return raw.length > 18 ? raw.slice(0, 17) + "…" : raw;
   };
   const avatarText = (name, hostId) => {
@@ -628,26 +1061,17 @@ function projectRoomClient() {
     return last || dir;
   };
   const cleanTitleText = (raw, dir) => {
-    const t = String(raw || "").trim();
+    const t = cleanExposedUuid(String(raw || "").trim());
     if (!t || /^default-workspace$/i.test(t) || /^scratch$/i.test(t) || UUID_RE.test(t) || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*\/\s*scratch/i.test(t)) {
       return baseDirName(dir) || "项目群聊";
     }
     return t;
   };
-  const normWsKey = p => {
-    const s = typeof p === "string" ? p.trim() : "";
-    if (!s || s === "@all") return s;
-    const isWin = /^[a-z]:[\\/]/i.test(s);
-    const slashed = isWin ? s.replace(/\//g, "\\") : s;
-    const trimmed = slashed.replace(/[\\/]+$/, () => (isWin && /^[a-z]:\\$/i.test(slashed) ? "\\" : (slashed === "/" ? "/" : "")));
-    return isWin ? trimmed.toLowerCase() : trimmed;
-  };
-  const sameWs = (a, b) => Boolean(a && b && normWsKey(a) === normWsKey(b));
   const isCustomWs = id => /^group-[a-z0-9]{4,32}$/i.test(String(id || ""));
   const isCustomGroup = p => Boolean(p && (p.isCustomGroup === true || p.kind === "custom" || isCustomWs(p.workspaceDir)));
   const groupTitle = p => {
     if (p?.workspaceDir === "@all") return "全部活跃大群";
-    if (isCustomGroup(p)) return String(p?.title || "").trim() || "自建群聊";
+    if (isCustomGroup(p)) return cleanExposedUuid(String(p?.title || "").trim()) || "自建群聊";
     const title = cleanTitleText(p?.title, p?.workspaceDir);
     const same = groups.filter(g => g.workspaceDir !== "@all" && !isCustomGroup(g) && cleanTitleText(g.title, g.workspaceDir) === title);
     if (!p?.workspaceDir || same.length < 2) return title;
@@ -685,11 +1109,21 @@ function projectRoomClient() {
     }
   };
 
-  async function request(body) {
+  function buildRequestSignal(timeoutMs, externalSignal) {
+    const timeoutSig = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs) : undefined;
+    if (!externalSignal) return timeoutSig;
+    if (!timeoutSig) return externalSignal;
+    if (typeof AbortSignal.any === "function") return AbortSignal.any([externalSignal, timeoutSig]);
+    return externalSignal;
+  }
+
+  async function request(body, externalSignal = null) {
+    const timeoutMs = body.action === "send" || body.action === "join" ? 90000 : 20000;
     const res = await fetch("/api/exoskeleton/project-room", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       cache: "no-store", redirect: "error",
-      signal: AbortSignal.timeout(body.action === "send" || body.action === "join" ? 90000 : 20000),
+      signal: buildRequestSignal(timeoutMs, externalSignal),
     });
     const data = await res.json();
     if (data.workspaceDir && body.workspaceDir && !sameWs(data.workspaceDir, body.workspaceDir))
@@ -728,13 +1162,73 @@ function projectRoomClient() {
     }
   }
 
-  async function fetchProjectsList() {
+  async function loadCodexBackgroundReceive() {
     try {
-      const data = await request({ action: "projects", summary: "overview" });
+      const res = await fetch("/api/exoskeleton/codex/background-receive", {
+        method: "GET", mode: "same-origin", cache: "no-store", redirect: "error",
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || data.ok !== true) return;
+      const prevSig = JSON.stringify([codexBgState.loaded, codexBgState.enabled, codexBgState.running]);
+      codexBgState = {
+        loaded: true,
+        enabled: Boolean(data.enabled),
+        running: Boolean(data.running),
+        restartRequired: Boolean(data.restartRequired),
+        codexAvailable: data.codexAvailable !== false,
+        busy: false,
+      };
+      const nextSig = JSON.stringify([codexBgState.loaded, codexBgState.enabled, codexBgState.running]);
+      if (prevSig !== nextSig && room && messages.length) render();
+    } catch {
+      /* Optional endpoint; never surface errors in rooms view. */
+    }
+  }
+
+  async function enableCodexBackgroundReceive() {
+    if (codexBgState.busy) return;
+    codexBgState = { ...codexBgState, busy: true };
+    if (room && messages.length) render();
+    try {
+      const res = await fetch("/api/exoskeleton/codex/background-receive", {
+        method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "enable" }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.ok !== true) {
+        throw Error(data?.error || "暂时无法开启后台接收。");
+      }
+      codexBgState = {
+        loaded: true,
+        enabled: true,
+        running: Boolean(data.running),
+        restartRequired: !data.running,
+        codexAvailable: true,
+        busy: false,
+      };
+      notify(data.running
+        ? "Codex 后台接收已连通，后续消息可直接送达。"
+        : "已开启允许后台接收，方便时重开一次 Codex 桌面端即永久生效，不会打断当前对话");
+      if (room && messages.length) render();
+    } catch (e) {
+      codexBgState = { ...codexBgState, busy: false };
+      notify("开启后台接收失败：" + (e.message || "稍后重试"));
+      if (room && messages.length) render();
+    }
+  }
+
+  async function fetchProjectsList(signal = null) {
+    try {
+      const data = await request({ action: "projects", summary: "overview" }, signal);
       if (Array.isArray(data.directory)) overviewDirectory = data.directory;
       return data;
-    } catch {
-      return request({ action: "projects" });
+    } catch (e) {
+      if (signal?.aborted || e?.name === "AbortError") throw e;
+      return request({ action: "projects" }, signal);
     }
   }
 
@@ -791,8 +1285,9 @@ function projectRoomClient() {
     if (Number.isFinite(unread) && unread > 0) badges.append(make("span", unread + " 未读", "badge warn"));
     if (p.active && !isAll && !custom) badges.append(make("span", "当前", "badge ok"));
     topLine.append(badges);
+    const lastFromClean = p.lastFrom ? humanSenderName(p.lastFrom, "") : "";
     const subText = isAll ? (p.lastPreview || "聚合所有当前活跃跨厂会话") :
-      (p.lastPreview ? (p.lastFrom ? p.lastFrom + ": " : "") + p.lastPreview : (custom ? "自建群聊" : baseDirName(id)));
+      (p.lastPreview ? (lastFromClean ? lastFromClean + ": " : "") + p.lastPreview : (custom ? "自建群聊" : baseDirName(id)));
     meta.append(topLine, make("span", subText, "room-preview"));
     row.append(icon, meta);
     return row;
@@ -950,29 +1445,618 @@ function projectRoomClient() {
     return null;
   }
 
+  function resolveReplyAuthor(m) {
+    if (!m || !m.fromId || m.self || m.fromId === "owner" || m.fromId === "system") return null;
+    return targetable().find(p => p.id === m.fromId) || null;
+  }
+
+  function stripMentionTagsFromText(rawText, tagsToStrip) {
+    let text = String(rawText || "");
+    if (!text || !tagsToStrip.length) return text;
+    const sorted = [...new Set(tagsToStrip.filter(Boolean))].sort((a, b) => b.length - a.length);
+    for (const tag of sorted) {
+      const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp("(^|[\\s，。！？、；：（）()\\[\\]【】,\"'“”])" + escaped + "(?=$|[\\s，。！？、；：（）()\\[\\]【】,.!?:;,\"'“”])\\s*", "gi");
+      text = text.replace(re, "$1");
+    }
+    return text.replace(/^[ \t]+/, "").replace(/[ \t]{2,}/g, " ");
+  }
+
+  function hideUnknownMentionNotice() {
+    allowUnknownMentionBroadcastForText = "";
+    const bar = $("unknownMentionNotice");
+    if (bar) bar.hidden = true;
+    if ($("unknownMentionText")) $("unknownMentionText").textContent = "";
+  }
+
+  function showUnknownMentionNotice(tokens) {
+    const bar = $("unknownMentionNotice");
+    const txt = $("unknownMentionText");
+    const list = (tokens || []).slice(0, 3).join("、");
+    const msg = "没找到 " + list + "，已暂停发送，避免误发给全群 AI";
+    if (bar && txt) {
+      txt.textContent = msg;
+      bar.hidden = false;
+    } else {
+      notify(msg);
+    }
+  }
+
+  function uniqueMentionLabel(member, pool = targetable()) {
+    const base = shortMemberName(member);
+    const peers = Array.isArray(pool) ? pool : [];
+    const sameBase = peers.filter(p => shortMemberName(p).toLowerCase() === base.toLowerCase());
+    if (sameBase.length <= 1) return base;
+    const hint = !isUuidHint(member?.sessionHint) ? cleanExposedUuid(member.sessionHint) : "";
+    if (hint) {
+      const dupHint = sameBase.filter(p => {
+        const h = !isUuidHint(p?.sessionHint) ? cleanExposedUuid(p.sessionHint) : "";
+        return h.toLowerCase() === hint.toLowerCase();
+      });
+      if (dupHint.length <= 1) return base + "（" + hint + "）";
+    }
+    const full = cleanExposedUuid(member?.name || "") || String(member?.name || "");
+    if (full.length > 17) {
+      const tail = full.slice(-6).trim();
+      const dupTail = sameBase.filter(p => (cleanExposedUuid(p?.name || "") || String(p?.name || "")).slice(-6).trim().toLowerCase() === tail.toLowerCase());
+      if (dupTail.length <= 1) return base + "（" + tail + "）";
+    }
+    const proj = String(member?.projectName || "").trim();
+    if (proj) {
+      const dupProj = sameBase.filter(p => String(p?.projectName || "").trim().toLowerCase() === proj.toLowerCase());
+      if (dupProj.length <= 1) return base + "（" + proj + "）";
+    }
+    const idxNum = sameBase.indexOf(member);
+    return base + "（#" + (idxNum >= 0 ? idxNum + 1 : 1) + "）";
+  }
+
+  function startReplyTo(m) {
+    if (busy || !m) return;
+    const nextAuthor = resolveReplyAuthor(m);
+    const nextAuthorTag = nextAuthor ? ("@" + uniqueMentionLabel(nextAuthor)).toLowerCase() : "";
+    const nextAuthorBaseTag = nextAuthor ? ("@" + shortMemberName(nextAuthor)).toLowerCase() : "";
+    const tagsToStrip = [];
+    for (const tag of autoInsertedMentionTags) {
+      const tl = tag ? tag.toLowerCase() : "";
+      if (tl && tl !== nextAuthorTag && tl !== nextAuthorBaseTag) tagsToStrip.push(tag);
+    }
+    for (const b of boundMentions) {
+      if (nextAuthor && b.id === nextAuthor.id) continue;
+      if (b.tag) tagsToStrip.push(b.tag);
+    }
+    const prevIds = new Set([...targets, ...manualTargets, ...textBoundMentionIds]);
+    for (const pid of prevIds) {
+      if (nextAuthor && pid === nextAuthor.id) continue;
+      const prevMember = targetable().find(p => p.id === pid);
+      if (prevMember) {
+        tagsToStrip.push("@" + uniqueMentionLabel(prevMember));
+        tagsToStrip.push("@" + shortMemberName(prevMember));
+        const cleanFull = cleanExposedUuid(prevMember.name || "");
+        if (cleanFull) tagsToStrip.push("@" + cleanFull);
+      }
+    }
+    const box = $("text");
+    if (box && tagsToStrip.length) {
+      const cleaned = stripMentionTagsFromText(box.value, tagsToStrip);
+      if (cleaned !== box.value) {
+        box.value = cleaned;
+        try { box.setSelectionRange(cleaned.length, cleaned.length); } catch { /* ignore */ }
+      }
+    }
+    // Immediately clear any previous unrelated recipient selection.
+    manualTargets = [];
+    boundMentions = [];
+    textBoundMentionIds.clear();
+    autoInsertedMentionTags.clear();
+    targets = [];
+    selectedRefs = undefined;
+    reply = m;
+    replySilent = false;
+    hideUnknownMentionNotice();
+    closeMentionPopup();
+    autoGrowTextarea();
+    syncAddressingState();
+    syncCurrentDraftSnapshot();
+    composer();
+    $("text").focus();
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function isSafeUploadUrl(u) {
+    return typeof u === "string" && u.startsWith("/api/exoskeleton/project-room/upload/") && !u.includes("..");
+  }
+
+  function readFileAsBase64(file) {
+    if (typeof FileReader === "function") {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(Error("读取文件失败。"));
+        reader.onload = () => {
+          const raw = typeof reader.result === "string" ? reader.result : "";
+          const idx = raw.indexOf(",");
+          resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+    if (typeof file?.arrayBuffer === "function") {
+      return file.arrayBuffer().then(buf => {
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return typeof btoa === "function" ? btoa(bin) : "";
+      });
+    }
+    return Promise.reject(Error("当前环境不支持读取文件。"));
+  }
+
+  function renderAttachmentList() {
+    const box = $("attachmentList");
+    if (!box) return;
+    box.replaceChildren();
+    const curWs = ws;
+    const curAtts = getRoomAttachments(curWs);
+    const curUploading = getRoomUploadingCount(curWs);
+    if (!curAtts.length && !curUploading) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    for (let i = 0; i < curAtts.length; i++) {
+      const att = curAtts[i];
+      const chip = make("span", null, "att-chip");
+      if (att.kind === "image" && isSafeUploadUrl(att.url)) {
+        const img = make("img", null, "att-thumb");
+        img.src = att.url;
+        img.alt = att.name || "图片";
+        chip.append(img);
+      } else {
+        const ext = String(att.name || "").split(".").pop()?.slice(0, 6) || "FILE";
+        chip.append(make("span", ext, "msg-file-ext"));
+      }
+      const nameEl = make("span", att.name || "附件", "att-chip-name");
+      nameEl.title = (att.name || "附件") + (att.size ? " (" + formatBytes(att.size) + ")" : "");
+      chip.append(nameEl);
+      const rmBtn = button("×", () => {
+        const nextList = getRoomAttachments(curWs).filter((_, idx) => idx !== i);
+        setRoomAttachments(curWs, nextList);
+        persistRoomAttachmentsToDraft(curWs);
+        if (sameWs(ws, curWs)) composer();
+      }, "att-chip-rm");
+      rmBtn.disabled = busy;
+      rmBtn.title = "移除附件";
+      rmBtn.setAttribute("aria-label", "移除附件 " + (att.name || ""));
+      chip.append(rmBtn);
+      box.append(chip);
+    }
+    if (curUploading > 0) {
+      box.append(make("span", "正在上传 " + curUploading + " 个附件…", "att-chip"));
+    }
+  }
+
+  async function uploadRoomFiles(fileList) {
+    const originWs = ws;
+    if (!originWs || !room || busy) return;
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const roomLeft = MAX_ATTACHMENTS - getRoomAttachments(originWs).length - getRoomUploadingCount(originWs);
+    if (roomLeft <= 0) {
+      if (sameWs(ws, originWs)) notify("单条消息最多附带 " + MAX_ATTACHMENTS + " 个附件。");
+      return;
+    }
+    const batch = files.slice(0, roomLeft);
+    if (files.length > batch.length && sameWs(ws, originWs)) {
+      notify("已达到单条消息 " + MAX_ATTACHMENTS + " 个附件上限，多余文件未上传。");
+    }
+    for (const file of batch) {
+      if (!Number(file.size)) {
+        if (sameWs(ws, originWs)) notify("文件为空（0 字节），未上传。");
+        continue;
+      }
+      if (Number(file.size) > MAX_UPLOAD_BYTES) {
+        if (sameWs(ws, originWs)) notify("「" + (file.name || "附件") + "」超过 10MB 上限，未上传。");
+        continue;
+      }
+      deltaRoomUploadingCount(originWs, 1);
+      if (sameWs(ws, originWs)) composer();
+      try {
+        const dataBase64 = await readFileAsBase64(file);
+        const extGuess = file.type?.includes("png") ? ".png"
+          : file.type?.includes("jpeg") ? ".jpg"
+          : file.type?.includes("webp") ? ".webp"
+          : file.type?.includes("gif") ? ".gif" : "";
+        const name = file.name || ("截图-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "") + (extGuess || ".png"));
+        const res = await fetch("/api/exoskeleton/project-room/upload", {
+          method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, mime: file.type || "", dataBase64 }),
+          signal: AbortSignal.timeout(30000),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok !== true || !data.attachment) {
+          throw Error(data?.error || "附件上传失败。");
+        }
+        const a = data.attachment;
+        const nextList = [
+          ...getRoomAttachments(originWs),
+          { id: a.id, name: a.name, kind: a.kind, mime: a.mime, size: a.size, path: a.path, url: a.url },
+        ];
+        setRoomAttachments(originWs, nextList);
+        persistRoomAttachmentsToDraft(originWs);
+      } catch (e) {
+        if (sameWs(ws, originWs)) notify("附件上传失败：" + (e.message || "稍后重试"));
+      } finally {
+        deltaRoomUploadingCount(originWs, -1);
+        if (sameWs(ws, originWs)) composer();
+      }
+    }
+  }
+
+  function fuzzyScoreMember(p, query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return p.busy ? 100 : p.active ? 80 : 40;
+    const shortN = shortMemberName(p).toLowerCase();
+    const fullN = (cleanExposedUuid(p.name || "") || String(p.name || "")).toLowerCase();
+    const info = hostInfo(p.hostId);
+    const hay = [shortN, fullN, label(p).toLowerCase(), info.short.toLowerCase(), info.label.toLowerCase(),
+      String(p.hostId || "").toLowerCase(), String(p.projectName || "").toLowerCase(), String(p.sessionHint || "").toLowerCase()].join(" ");
+    if (shortN === q || fullN === q || info.short.toLowerCase() === q || String(p.hostId || "").toLowerCase() === q) return 200;
+    if (shortN.startsWith(q) || fullN.startsWith(q) || info.short.toLowerCase().startsWith(q)) return 160;
+    if (hay.includes(q)) return 120;
+    // Subsequence fuzzy match
+    let qi = 0;
+    for (let i = 0; i < hay.length && qi < q.length; i++) {
+      if (hay[i] === q[qi]) qi++;
+    }
+    return qi === q.length ? 60 : 0;
+  }
+
+  const memberCoreName = p => {
+    const raw = cleanExposedUuid(p?.name || "") || shortMemberName(p);
+    const stripped = raw.replace(/^(?:反重力|Antigravity|Codex|DSH|机主|手机)\s*[·•\-—:：]\s*/i, "").trim();
+    return stripped || raw;
+  };
+
+  const MENTION_BOUNDARY_BEFORE = ch => !ch || /[\s，。！？、；：（）()\[\]【】,"'“”]/.test(ch);
+  const MENTION_BOUNDARY_AFTER = ch => !ch || /[\s，。！？、；：（）()\[\]【】,.!?:;,"'“”]/.test(ch);
+
+  function maskRange(str, start, length) {
+    return str.slice(0, start) + " ".repeat(Math.max(0, length)) + str.slice(start + length);
+  }
+
+  function stripCodeSegments(str) {
+    return String(str || "")
+      .replace(/```[\s\S]*?```/g, m => " ".repeat(m.length))
+      .replace(/`[^`\n]*`/g, m => " ".repeat(m.length));
+  }
+
+  function findBoundedTagIndex(text, tag) {
+    if (!text || !tag) return -1;
+    const lowerText = text.toLowerCase();
+    const lowerTag = tag.toLowerCase();
+    let from = 0;
+    while (from <= lowerText.length - lowerTag.length) {
+      const idx = lowerText.indexOf(lowerTag, from);
+      if (idx < 0) return -1;
+      if (MENTION_BOUNDARY_BEFORE(text[idx - 1]) && MENTION_BOUNDARY_AFTER(text[idx + tag.length])) {
+        return idx;
+      }
+      from = idx + 1;
+    }
+    return -1;
+  }
+
+  function analyzeTextMentions(rawText, activeBindings = []) {
+    const pool = targetable();
+    const text = String(rawText || "");
+    if (!text) return { matchedIds: [], unmatched: [] };
+    // 1. Mask out spans already explicitly bound to specific member IDs (prevents duplicate-name re-matching!).
+    let work = text;
+    for (const b of activeBindings) {
+      if (!b?.tag) continue;
+      const idx = findBoundedTagIndex(work, b.tag);
+      if (idx >= 0) work = maskRange(work, idx, b.tag.length);
+    }
+    const found = [];
+    const addId = id => { if (id && !found.includes(id)) found.push(id); };
+    // Strip code blocks/inline code before scanning free-typed @mentions.
+    let scan = stripCodeSegments(work);
+
+    // 2. Parse free-typed @mentions against current room members.
+    if (pool.length) {
+      const namedPool = pool.map(p => {
+        const names = [...new Set([uniqueMentionLabel(p, pool), shortMemberName(p), cleanExposedUuid(p.name || ""), label(p)].filter(Boolean))]
+          .sort((a, b) => b.length - a.length);
+        return { p, names };
+      }).sort((a, b) => (b.names[0]?.length || 0) - (a.names[0]?.length || 0));
+
+      for (let i = 0; i < scan.length; i++) {
+        if (scan[i] !== "@" || !MENTION_BOUNDARY_BEFORE(scan[i - 1])) continue;
+        const after = scan.slice(i + 1);
+        if (!after) continue;
+        let matchedLen = 0;
+        const afterLower = after.toLowerCase();
+        for (const entry of namedPool) {
+          for (const nm of entry.names) {
+            if (nm && afterLower.startsWith(nm.toLowerCase()) && MENTION_BOUNDARY_AFTER(after[nm.length])) {
+              addId(entry.p.id);
+              matchedLen = 1 + nm.length;
+              break;
+            }
+          }
+          if (matchedLen) break;
+        }
+        if (matchedLen) {
+          scan = maskRange(scan, i, matchedLen);
+          i += matchedLen - 1;
+          continue;
+        }
+        const tokMatch = after.match(/^([^\s@，。！？、；：（）()\[\]【】,.!?:;,"'“”]{1,32})/);
+        if (!tokMatch) continue;
+        const tok = tokMatch[1];
+        const q = tok.toLowerCase();
+        const exactCoreHits = pool.filter(p => memberCoreName(p).toLowerCase() === q);
+        if (exactCoreHits.length === 1) {
+          addId(exactCoreHits[0].id);
+          scan = maskRange(scan, i, 1 + tok.length);
+          i += tok.length;
+          continue;
+        }
+        const prefixHits = pool.filter(p => {
+          const s = shortMemberName(p).toLowerCase();
+          const f = (cleanExposedUuid(p.name || "") || "").toLowerCase();
+          const c = memberCoreName(p).toLowerCase();
+          const hs = hostInfo(p.hostId).short.toLowerCase();
+          const hid = String(p.hostId || "").toLowerCase();
+          return s === q || f === q || c === q || hs === q || hid === q ||
+            (q.length >= 2 && (s.startsWith(q) || f.startsWith(q) || c.startsWith(q) || hs.startsWith(q) || hid.startsWith(q)));
+        });
+        if (prefixHits.length) {
+          for (const h of prefixHits) addId(h.id);
+          scan = maskRange(scan, i, 1 + tok.length);
+          i += tok.length;
+          continue;
+        }
+        if (q.length >= 2) {
+          const subHits = pool.filter(p => {
+            const hay = [shortMemberName(p), cleanExposedUuid(p.name || ""), memberCoreName(p), p.projectName || ""].join(" ").toLowerCase();
+            return hay.includes(q);
+          });
+          if (subHits.length) {
+            for (const h of subHits) addId(h.id);
+            scan = maskRange(scan, i, 1 + tok.length);
+            i += tok.length;
+          }
+        }
+      }
+    }
+
+    // 3. Collect remaining unmatched @tokens that look like intentional member mentions (exclude emails & pure code/domains).
+    const unmatched = [];
+    for (let i = 0; i < scan.length; i++) {
+      if (scan[i] !== "@" || !MENTION_BOUNDARY_BEFORE(scan[i - 1])) continue;
+      const after = scan.slice(i + 1);
+      const tokMatch = after.match(/^([^\s@，。！？、；：（）()\[\]【】,.!?:;,"'“”]{1,32})/);
+      if (!tokMatch) continue;
+      const tok = tokMatch[1];
+      if (!tok || /^[\d._-]+$/.test(tok) || /\.[a-z]{2,8}$/i.test(tok)) continue;
+      unmatched.push({ token: "@" + tok, start: i, end: i + 1 + tok.length });
+    }
+    return { matchedIds: found, unmatched };
+  }
+
+  function syncAddressingState() {
+    if (!room) {
+      targets = [];
+      selectedRefs = undefined;
+      return;
+    }
+    const textVal = $("text")?.value || "";
+    const poolIds = new Set(targetable().map(p => p.id));
+
+    // Keep only explicit structured bindings whose member still exists and whose @tag is still in text.
+    let remainingForBindings = textVal;
+    const nextBindings = [];
+    for (const b of boundMentions) {
+      if (!b || !poolIds.has(b.id) || !b.tag) continue;
+      const idx = findBoundedTagIndex(remainingForBindings, b.tag);
+      if (idx >= 0) {
+        nextBindings.push(b);
+        remainingForBindings = maskRange(remainingForBindings, idx, b.tag.length);
+      }
+    }
+    boundMentions = nextBindings;
+
+    // Parse only free-typed text NOT already covered by explicit structured bindings.
+    const { matchedIds: freeTextIds } = analyzeTextMentions(textVal, boundMentions);
+
+    // Prune non-text-bound dialog selections if member left the room.
+    manualTargets = manualTargets.filter(id => poolIds.has(id) && !textBoundMentionIds.has(id));
+
+    const combined = [];
+    const pushUnique = id => { if (id && poolIds.has(id) && !combined.includes(id)) combined.push(id); };
+    const replyAuthor = reply && !replySilent ? resolveReplyAuthor(reply) : null;
+    if (replyAuthor) pushUnique(replyAuthor.id);
+    for (const b of boundMentions) pushUnique(b.id);
+    for (const id of manualTargets) pushUnique(id);
+    for (const id of freeTextIds) pushUnique(id);
+
+    if (combined.length > 0) {
+      const chosen = recipients(combined);
+      targets = chosen.map(p => p.id);
+      const pinned = hasRecipientRefs()
+        ? (chosen.every(p => typeof p.recipientRef === "string" && /^[a-f0-9]{32}$/.test(p.recipientRef))
+          ? Object.fromEntries(chosen.map(p => [p.id, p.recipientRef])) : undefined)
+        : undefined;
+      selectedRefs = pinned;
+      if ($("mode")) $("mode").value = "target";
+    } else {
+      targets = [];
+      selectedRefs = undefined;
+      if ($("mode")) {
+        if (reply && replySilent) $("mode").value = "silent";
+        else $("mode").value = (directoryWarning() && defaultSendMode === "all") ? "" : defaultSendMode;
+      }
+    }
+  }
+
+  function cancelMentionBlurClose() {
+    if (mentionBlurTimer) {
+      clearTimeout(mentionBlurTimer);
+      mentionBlurTimer = null;
+    }
+  }
+
+  function closeMentionPopup() {
+    cancelMentionBlurClose();
+    mentionState.open = false;
+    mentionState.query = "";
+    mentionState.start = -1;
+    mentionState.end = -1;
+    mentionState.activeIdx = 0;
+    mentionState.items = [];
+    const pop = $("mentionPopup");
+    if (pop) { pop.hidden = true; pop.replaceChildren(); }
+  }
+
+  function selectMentionOption(member) {
+    if (!member || !room || busy) return;
+    const box = $("text");
+    const tag = "@" + uniqueMentionLabel(member, targetable());
+    if (mentionState.open && mentionState.start >= 0 && mentionState.end >= mentionState.start) {
+      const before = box.value.slice(0, mentionState.start);
+      const after = box.value.slice(mentionState.end);
+      const insert = tag + " ";
+      box.value = before + insert + after;
+      const pos = before.length + insert.length;
+      try { box.setSelectionRange(pos, pos); } catch { /* ignore */ }
+    } else {
+      const start = box.selectionStart ?? box.value.length;
+      const end = box.selectionEnd ?? start;
+      const prefix = start > 0 && !/\s$/.test(box.value.slice(0, start)) ? " " : "";
+      const insert = prefix + tag + " ";
+      box.value = box.value.slice(0, start) + insert + box.value.slice(end);
+      const pos = start + insert.length;
+      try { box.setSelectionRange(pos, pos); } catch { /* ignore */ }
+    }
+    if (!boundMentions.some(b => b.id === member.id && b.tag === tag)) {
+      boundMentions.push({ id: member.id, tag });
+    }
+    autoInsertedMentionTags.add(tag);
+    pickInsertedSpan = null;
+    hideUnknownMentionNotice();
+    closeMentionPopup();
+    autoGrowTextarea();
+    syncCurrentDraftSnapshot();
+    composer();
+    box.focus();
+  }
+
+  function renderMentionPopup() {
+    const pop = $("mentionPopup");
+    if (!pop) return;
+    if (!mentionState.open || !mentionState.items.length) {
+      pop.hidden = true;
+      pop.replaceChildren();
+      return;
+    }
+    pop.hidden = false;
+    pop.replaceChildren();
+    const head = make("div", null, "mention-popup-head");
+    head.append(
+      make("span", mentionState.query ? ("匹配「" + mentionState.query + "」的成员") : "选择要 @ 提醒的成员"),
+      make("span", "↑↓ 选择 · Enter 确认"),
+    );
+    pop.append(head);
+    const pool = targetable();
+    mentionState.items.forEach((p, idx) => {
+      const opt = make("button", null, "mention-option" + (idx === mentionState.activeIdx ? " is-active" : ""));
+      opt.type = "button";
+      opt.setAttribute("role", "option");
+      opt.setAttribute("aria-selected", String(idx === mentionState.activeIdx));
+      const dotCls = p.liveState === "waiting" ? "dot waiting" : (p.busy ? "dot working" : ("dot" + (p.active ? " on" : "")));
+      const info = hostInfo(p.hostId);
+      const stateLabel = p.liveState === "waiting" ? "等你指示" : p.busy ? "干活中" : p.muted ? "已静音" : p.active ? "在线" : "闲置";
+      opt.append(
+        make("span", null, dotCls),
+        make("span", uniqueMentionLabel(p, pool), "mention-option-name"),
+        make("span", info.short + " · " + stateLabel, "mention-option-meta"),
+      );
+      opt.onmousedown = e => { e?.preventDefault?.(); };
+      opt.onclick = () => selectMentionOption(p);
+      pop.append(opt);
+    });
+  }
+
+  function updateMentionPopupFromCaret() {
+    const box = $("text");
+    if (!box || !room || busy) { closeMentionPopup(); return; }
+    const pool = targetable();
+    if (!pool.length) { closeMentionPopup(); return; }
+    const val = box.value || "";
+    const caret = Number.isFinite(box.selectionStart) ? box.selectionStart : val.length;
+    const before = val.slice(0, caret);
+    const m = before.match(/(?:^|[\s，。！？、；：（）()\[\]【】])@([^\s@]{0,32})$/);
+    if (!m) { closeMentionPopup(); return; }
+    const query = m[1] || "";
+    const atIndex = before.lastIndexOf("@");
+    const ranked = pool
+      .map(p => ({ p, score: fuzzyScoreMember(p, query) }))
+      .filter(x => x.score > 0)
+      .sort((a, b) => b.score - a.score || Number(b.p.busy) - Number(a.p.busy) || Number(b.p.active) - Number(a.p.active))
+      .map(x => x.p);
+    if (!ranked.length) { closeMentionPopup(); return; }
+    const prevActiveId = mentionState.items[mentionState.activeIdx]?.id;
+    cancelMentionBlurClose();
+    mentionState.open = true;
+    mentionState.query = query;
+    mentionState.start = atIndex;
+    mentionState.end = caret;
+    mentionState.items = ranked.slice(0, 12);
+    const keepIdx = prevActiveId ? mentionState.items.findIndex(p => p.id === prevActiveId) : -1;
+    mentionState.activeIdx = keepIdx >= 0 ? keepIdx : 0;
+    renderMentionPopup();
+  }
+
+  function autoGrowTextarea() {
+    const box = $("text");
+    if (!box || userPinnedComposerHeight > 0) return;
+    const val = box.value || "";
+    if (!val || (!val.includes("\n") && val.length < 42)) {
+      box.style.height = DEFAULT_COMPOSER_H + "px";
+      return;
+    }
+    box.style.height = DEFAULT_COMPOSER_H + "px";
+    const sh = Number(box.scrollHeight) || DEFAULT_COMPOSER_H;
+    const nextH = Math.max(DEFAULT_COMPOSER_H, Math.min(160, sh));
+    box.style.height = nextH + "px";
+  }
+
   function insertMentionIntoComposer(member, focusInput = true) {
     if (!room || busy || !member?.canSend) return;
     if (!room.participants?.some(p => p.id === member.id)) {
       notify("该成员尚未加入当前群，请先点击「拉人进群」邀请。");
       return;
     }
-    const existing = new Set(recipients(targets).filter(p => !hasRecipientRefs() || p.recipientRef === selectedRefs?.[p.id]).map(p => p.id));
-    const already = existing.has(member.id);
+    const tag = "@" + uniqueMentionLabel(member, targetable());
+    const already = boundMentions.some(b => b.id === member.id) || manualTargets.includes(member.id) || targets.includes(member.id);
     if (already && !focusInput) {
-      existing.delete(member.id);
+      boundMentions = boundMentions.filter(b => b.id !== member.id);
+      manualTargets = manualTargets.filter(id => id !== member.id);
+      textBoundMentionIds.delete(member.id);
     } else {
-      existing.add(member.id);
-    }
-    const chosen = targetable().filter(p => existing.has(p.id));
-    if (chosen.length) {
-      const pinned = pinRecipients(chosen);
-      if (!pinned) return;
-      targets = chosen.map(p => p.id);
-      selectedRefs = pinned.recipientRefs;
-      $("mode").value = "target";
-      const tag = "@" + shortMemberName(member);
+      if (!boundMentions.some(b => b.id === member.id && b.tag === tag)) {
+        boundMentions.push({ id: member.id, tag });
+      }
+      autoInsertedMentionTags.add(tag);
       const box = $("text");
-      if (!already && !box.value.includes(tag)) {
+      if (!box.value.includes(tag)) {
         const start = box.selectionStart ?? box.value.length;
         const end = box.selectionEnd ?? start;
         const prefix = start > 0 && !/\s$/.test(box.value.slice(0, start)) ? " " : "";
@@ -981,10 +2065,10 @@ function projectRoomClient() {
         const pos = start + insert.length;
         try { box.setSelectionRange(pos, pos); } catch { /* ignore */ }
       }
-    } else {
-      targets = [];
-      selectedRefs = undefined;
     }
+    hideUnknownMentionNotice();
+    autoGrowTextarea();
+    syncCurrentDraftSnapshot();
     composer();
     if (focusInput) $("text").focus();
   }
@@ -1020,6 +2104,13 @@ function projectRoomClient() {
       scheduleLiveClockTick();
     }, 1000);
   }
+  function formatWorkClock(elapsedSec, etaMin, etaText) {
+    const spent = "已用 " + formatDurationCn(elapsedSec);
+    if (Number.isFinite(etaMin) && etaMin > 0 && elapsedSec > etaMin * 60 + 15) {
+      return spent + " · 原预计 " + (etaText || ("约 " + etaMin + " 分钟")) + "（仍在推进）";
+    }
+    return spent + (etaText ? (" · 预计 " + etaText) : "");
+  }
   function updateLiveElapsedClocks() {
     if (typeof document?.querySelectorAll !== "function") return;
     const nodes = document.querySelectorAll("[data-live-since]");
@@ -1029,54 +2120,98 @@ function projectRoomClient() {
       const sinceMs = Number(el.dataset?.liveSince || 0);
       if (!sinceMs) continue;
       const elapsedSec = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
+      if (el.dataset?.liveKind === "work") {
+        const etaMin = Number(el.dataset?.workEtaMin || 0);
+        el.textContent = formatWorkClock(elapsedSec, etaMin > 0 ? etaMin : NaN, el.dataset?.workEtaText || "");
+        continue;
+      }
       const typ = Number(el.dataset?.typicalSec || 0);
       const isQueued = el.dataset?.liveQueued === "1";
       el.textContent = formatEtaHint(typ > 0 ? { typicalReplySec: typ } : null, elapsedSec, isQueued);
     }
   }
 
-  function renderMentionBar() {
-    const bar = $("mentionBar");
-    bar.replaceChildren();
-    const list = targetable();
-    if (!room || !list.length) return;
-    bar.append(make("span", "快捷 @：", "mention-label"));
-    const selectedSet = new Set(recipients(targets).map(p => p.id));
-    for (const p of list.slice(0, 10)) {
-      const isSelected = selectedSet.has(p.id);
-      const chip = button("", () => {
-        if (isSelected) {
-          const next = targetable().filter(x => selectedSet.has(x.id) && x.id !== p.id);
-          if (next.length) {
-            const pinned = pinRecipients(next);
-            if (!pinned) return;
-            targets = next.map(x => x.id);
-            selectedRefs = pinned.recipientRefs;
-          } else {
-            targets = [];
-            selectedRefs = undefined;
-          }
-          composer();
-        } else {
-          insertMentionIntoComposer(p, true);
-        }
-      }, "mention-chip" + (isSelected ? " selected" : ""));
-      chip.disabled = busy;
-      const liveHint = p.activityText || (p.busy ? "正在运行处理任务" : (p.active ? "在线空闲" : "当前闲置"));
-      const typHint = Number.isFinite(Number(p.typicalReplySec)) && Number(p.typicalReplySec) > 0
-        ? (" · 近期通常约 " + formatDurationCn(p.typicalReplySec) + " 内回复") : "";
-      chip.title = (isSelected ? "点击取消点名 " : "点击快捷 @ 点名 ") + label(p) + "｜" + liveHint + typHint + (p.muted ? "（已免打扰，点名可穿透送达）" : "");
-      const dotCls = p.liveState === "waiting" ? "dot waiting" : (p.busy ? "dot working" : ("dot" + (p.active ? " on" : "")));
-      chip.append(make("span", null, dotCls), make("span", "@" + shortMemberName(p) + (p.muted ? " · 静" : "")));
-      if (p.liveState === "waiting") {
-        chip.append(make("span", "等你指示", "mention-chip-state is-waiting"));
-      } else if (p.busy) {
-        chip.append(make("span", "干活中", "mention-chip-state"));
-      }
-      bar.append(chip);
+  function renderActiveWorkBar() {
+    const bar = $("workStatusBar");
+    if (!bar) return;
+    const items = Array.isArray(room?.activeWork) ? room.activeWork : [];
+    if (!items.length) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
     }
-    if (list.length > 10) {
-      bar.append(button("更多 (" + list.length + ")", () => choose(false), "mention-chip"));
+    bar.hidden = false;
+    bar.replaceChildren();
+    const head = make("div", null, "work-status-head");
+    head.append(
+      make("span", null, "live-dot working"),
+      make("span", "当前有 " + items.length + " 位成员正在推进后续任务，本轮讨论尚未结束"),
+    );
+    bar.append(head);
+    const list = make("div", null, "work-status-list");
+    for (const w of items) {
+      const scopeCls = w.scope === "long" ? "is-long" : "is-medium";
+      const row = make("div", null, "work-status-row " + scopeCls);
+      row.append(
+        make("span", null, "live-dot working"),
+        make("span", shortMemberName({ name: w.name, id: w.participantId }), "live-reply-who"),
+        make("span", w.scopeLabel || (w.scope === "long" ? "长程任务" : "中程任务"), "work-scope-pill " + scopeCls),
+        make("span", "正在：" + (w.task || "推进任务"), "live-reply-what"),
+      );
+      const sinceMs = Date.parse(w.startedAt || w.updatedAt || "") || Date.now();
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+      const etaMin = Number(w.etaMinutes || 0);
+      const clockEl = make("span", formatWorkClock(elapsedSec, etaMin > 0 ? etaMin : NaN, w.etaText || ""), "live-reply-eta");
+      clockEl.dataset.liveSince = String(sinceMs);
+      clockEl.dataset.liveKind = "work";
+      if (etaMin > 0) clockEl.dataset.workEtaMin = String(etaMin);
+      if (w.etaText) clockEl.dataset.workEtaText = String(w.etaText);
+      row.append(clockEl);
+      if (w.messageId) {
+        row.append(button("看原话", () => jumpToRoomMessage(w.messageId), "link small"));
+      }
+      list.append(row);
+    }
+    bar.append(list);
+  }
+
+  function renderActiveMentionsBar() {
+    const bar = $("activeMentionsBar");
+    if (!bar) return;
+    bar.replaceChildren();
+    const chosen = recipients(targets);
+    // Only show micro-bar when there are multiple recipients or manual non-reply targets to allow quick one-click removal.
+    const replyAuthor = reply && !replySilent ? resolveReplyAuthor(reply) : null;
+    const onlyReplyAuthor = chosen.length === 1 && replyAuthor && chosen[0].id === replyAuthor.id;
+    if (!chosen.length || onlyReplyAuthor) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    for (const p of chosen) {
+      const disp = uniqueMentionLabel(p);
+      const chip = make("span", null, "active-mention-chip");
+      chip.append(make("span", "@" + disp));
+      const rm = button("×", () => {
+        const tags = [...new Set([
+          ...boundMentions.filter(b => b.id === p.id).map(b => b.tag),
+          "@" + disp,
+          "@" + shortMemberName(p),
+        ])];
+        boundMentions = boundMentions.filter(b => b.id !== p.id);
+        manualTargets = manualTargets.filter(id => id !== p.id);
+        textBoundMentionIds.delete(p.id);
+        if (replyAuthor && replyAuthor.id === p.id) replySilent = true;
+        const box = $("text");
+        if (box && tags.length) {
+          box.value = stripMentionTagsFromText(box.value, tags);
+        }
+        syncCurrentDraftSnapshot();
+        composer();
+      });
+      rm.title = "移除 @" + disp;
+      chip.append(rm);
+      bar.append(chip);
     }
   }
 
@@ -1090,7 +2225,7 @@ function projectRoomClient() {
     $("viewBadge").textContent = "单聊原会话 · " + info.short;
     $("directAvatar").className = "m-avatar " + info.cls;
     $("directAvatar").textContent = avatarText(member.name, member.hostId);
-    $("directTitle").textContent = member.name || label(member);
+    $("directTitle").textContent = humanSenderName(member.name, member.id);
     $("directSub").textContent = [info.label, member.active ? "当前活跃" : "当前闲置", member.projectName || baseDirName(member.workspaceDir)].filter(Boolean).join(" · ");
     showGroups();
     renderDirectView();
@@ -1286,61 +2421,138 @@ function projectRoomClient() {
   const directoryWarning = () => room?.directoryWarning || (room?.directoryComplete === false ?
     "成员目录未读完。请重试后再发全群，或点名已核对的成员。" : "");
 
+  function refreshSelectedRecipientRefs() {
+    if (!room) return;
+    const pool = targetable();
+    const poolById = new Map(pool.map(p => [p.id, p]));
+    if (targets.length) {
+      const kept = targets.filter(id => poolById.has(id));
+      targets = kept;
+      manualTargets = manualTargets.filter(id => poolById.has(id));
+      boundMentions = boundMentions.filter(b => b && poolById.has(b.id));
+      if (kept.length && hasRecipientRefs()) {
+        const chosen = kept.map(id => poolById.get(id)).filter(Boolean);
+        selectedRefs = chosen.every(p => typeof p.recipientRef === "string" && /^[a-f0-9]{32}$/.test(p.recipientRef))
+          ? Object.fromEntries(chosen.map(p => [p.id, p.recipientRef]))
+          : undefined;
+      } else if (!kept.length) {
+        selectedRefs = undefined;
+      }
+    }
+  }
+
   function composer() {
+    syncAddressingState();
+    refreshSelectedRecipientRefs();
     $("composer").hidden = !room;
     $("text").disabled = busy;
-    $("pick").disabled = busy;
-    $("mode").disabled = busy;
+    const curAtts = getRoomAttachments(ws);
+    const curUploading = getRoomUploadingCount(ws);
+    const blockedByPending = pending && pendingBlocking;
+    if ($("pick")) $("pick").disabled = busy || !room || !targetable().length;
+    if ($("attachBtn")) $("attachBtn").disabled = busy || !room || curAtts.length >= MAX_ATTACHMENTS;
+    if ($("sendSplitBtn")) $("sendSplitBtn").disabled = false;
+    if ($("mode")) $("mode").disabled = busy;
     const warning = directoryWarning();
     const hint = warning || room?.directoryNote || "";
     $("directoryNotice").hidden = !hint;
     $("directoryNotice").classList.toggle("info", !warning);
     $("retryDirectory").hidden = !warning;
     if ($("directoryText").textContent !== hint) $("directoryText").textContent = hint;
-    $("retryDirectory").disabled = busy || pending;
+    $("retryDirectory").disabled = busy || blockedByPending;
     const range = $("mode");
-    range.querySelector('option[value="all"]').disabled = !!warning;
-    // Incomplete data must not silently turn a broadcast into another action.
-    if (warning && range.value === "all") range.value = "";
-    if (!warning && !range.value) range.value = "all";
+    const optAll = range?.querySelector?.('option[value="all"]');
+    if (optAll) optAll.disabled = !!warning;
+    if (warning && range && range.value === "all") range.value = "";
+    if (!warning && range && !range.value) range.value = defaultSendMode;
     $("cancelReply").disabled = busy;
     const candCount = room?.candidates?.length || 0;
-    $("invite").disabled = !room || busy || pending;
+    $("invite").disabled = !room || busy || blockedByPending;
     $("invite").textContent = candCount > 0 ? "拉人进群 (" + candCount + ")" : "拉人进群";
     $("members").disabled = !room || busy;
-    if ($("catchupBtn")) $("catchupBtn").disabled = !room || busy || pending;
+    if ($("catchupBtn")) $("catchupBtn").disabled = !room || busy || blockedByPending;
     const showCustomControls = Boolean(room && isCustomWs(ws));
-    if ($("renameGroupBtn")) { $("renameGroupBtn").hidden = !showCustomControls; $("renameGroupBtn").disabled = busy || pending; }
-    if ($("dissolveGroupBtn")) { $("dissolveGroupBtn").hidden = !showCustomControls; $("dissolveGroupBtn").disabled = busy || pending; }
-    $("refresh").disabled = busy || pending;
-    $("earlier").disabled = busy || pending;
+    if ($("renameGroupBtn")) { $("renameGroupBtn").hidden = !showCustomControls; $("renameGroupBtn").disabled = busy || blockedByPending; }
+    if ($("dissolveGroupBtn")) { $("dissolveGroupBtn").hidden = !showCustomControls; $("dissolveGroupBtn").disabled = busy || blockedByPending; }
+    $("refresh").disabled = busy || blockedByPending;
+    $("earlier").disabled = busy || blockedByPending;
     $("earlier").hidden = !cursor;
     $("reply").hidden = !reply;
+    const replyAuthor = reply ? resolveReplyAuthor(reply) : null;
+    if ($("reply")) $("reply").classList.toggle("is-silent", Boolean(reply && replySilent));
     if (reply) {
-      const lockedVer = reply.refVersionId || reply.record?.version || "";
-      $("quote").textContent = "回复 " + reply.from + (lockedVer ? " [锁定 " + lockedVer + "]" : "") + " · " + String(reply.text).slice(0, 90);
+      const authorName = replyAuthor ? shortMemberName(replyAuthor) : humanSenderName(reply.from, reply.fromId);
+      const excerpt = String(reply.text || "").slice(0, 56);
+      const prefix = replyAuthor
+        ? (replySilent ? ("正在回复 " + authorName + "（仅留群内，不提醒）") : ("正在回复 @" + authorName))
+        : ("正在回复 " + authorName);
+      $("quote").textContent = prefix + (excerpt ? " · " + excerpt : "");
     }
-    const selected = recipients(targets), names = selected.map(label);
+    if ($("replyModeToggle")) {
+      if (reply && replyAuthor) {
+        $("replyModeToggle").hidden = false;
+        $("replyModeToggle").disabled = busy;
+        $("replyModeToggle").textContent = replySilent ? ("提醒 @" + shortMemberName(replyAuthor)) : "仅留群内";
+      } else {
+        $("replyModeToggle").hidden = true;
+      }
+    }
+    const selected = recipients(targets);
     const stale = targets.length && (selected.length !== targets.length ||
       selected.some(p => p.recipientRef !== selectedRefs?.[p.id]) || (!selectedRefs && hasRecipientRefs()));
-    const mode = $("mode").value;
+    const mode = range ? range.value : defaultSendMode;
     const n = room?.participants?.length || 0;
     const mutedCount = (room?.participants || []).filter(p => p.muted).length;
-    const reachable = targetable().length;
-    $("audience").textContent = !mode ? "" : mode === "silent" ? "仅发布到本群，不会主动唤醒会话。" :
-      mode === "all" ? n ? mutedCount > 0 ?
-        "本群 " + n + " 位成员（其中 " + mutedCount + " 位已免打扰，全群发将自动跳过；显式 @ 点名仍可送达）。" :
-        reachable < n ? "本群 " + n + " 位成员，可主动提醒 " + reachable + " 位（已读后允许不回）。" :
-        "本群 " + n + " 位成员，将逐人提醒并核对真实已读。" : "暂无成员，请点击「拉人进群」或选择仅写入讨论。" :
-      stale ? "收件对象或所属项目已变化，请重新选择点名对象。" : names.join("、") || "请点击上方成员或「@ 点名」选择对象。";
-    const overflow = $("text").value.length - 6000;
-    $("count").textContent = overflow > 0
-      ? "超出 " + overflow + " 个字符单位，已保留全文。请缩短到 6000 以内或分开发送。"
-      : (mode && mode !== "silent" ? "实际投递可能消耗对应软件订阅额度。 " : "") + $("text").value.length + " / 6000";
-    $("send").textContent = busy ? "正在核实…" : !mode ? "请选择范围" : mode === "all" ? "发到全群" : mode === "target" ? "点名发送" : "发布讨论";
-    $("send").disabled = overflow > 0 || !room || busy || pending || !mode || !$("text").value.trim() || (mode === "all" && (!n || !!warning)) ||
+    if ($("audience")) {
+      $("audience").textContent = !mode ? "" : mode === "silent" ? "仅人聊/留备忘，不叫醒 AI" :
+        mode === "all" ? (n ? ("全群 " + n + " 人" + (mutedCount > 0 ? "（跳过 " + mutedCount + " 静音）" : "")) : "暂无成员") :
+        selected.map(shortMemberName).join("、");
+    }
+    if ($("modeOptAll")) $("modeOptAll").setAttribute("aria-checked", String(mode === "all" || (mode === "target" && defaultSendMode === "all")));
+    if ($("modeOptSilent")) $("modeOptSilent").setAttribute("aria-checked", String(mode === "silent"));
+    const textLen = $("text").value.length;
+    const overflow = textLen - 6000;
+    if ($("count")) {
+      $("count").classList.toggle("is-over", overflow > 0);
+      if (overflow > 0) {
+        $("count").textContent = "超出 " + overflow + " 字，请缩短到 6000 以内";
+      } else if (curUploading > 0) {
+        $("count").textContent = "正在上传附件…";
+      } else if (stale) {
+        $("count").textContent = "成员名单已变化，请刷新后再发";
+      } else if (textLen > 4500) {
+        $("count").textContent = textLen + " / 6000";
+      } else if (mode === "silent") {
+        $("count").textContent = "仅人聊/留备忘，不叫醒 AI";
+      } else if (mode === "all" && n > 0) {
+        $("count").textContent = mutedCount > 0 ? ("全群 " + n + " 人（自动跳过 " + mutedCount + " 静音）") : ("全群 " + n + " 人 · Enter 发送");
+      } else {
+        $("count").textContent = "Enter 发送 · Shift+Enter 换行";
+      }
+    }
+    let sendLabel = "通知全群 AI";
+    if (busy) sendLabel = "发送中…";
+    else if (curUploading > 0) sendLabel = "上传中…";
+    else if (!mode) sendLabel = "请先刷新";
+    else if (mode === "silent") sendLabel = "仅留群不叫醒";
+    else if (mode === "target") {
+      if (selected.length === 1) {
+        const nm = uniqueMentionLabel(selected[0]);
+        sendLabel = "发给 @" + (nm.length > 10 ? nm.slice(0, 9) + "…" : nm) + " (1人)";
+      } else if (selected.length > 1) {
+        const nm = uniqueMentionLabel(selected[0]);
+        sendLabel = "发给 @" + (nm.length > 8 ? nm.slice(0, 7) + "…" : nm) + " (" + selected.length + "人)";
+      } else sendLabel = "点名发送";
+    } else {
+      sendLabel = "通知全群 AI";
+    }
+    $("send").textContent = sendLabel;
+    const hasContent = Boolean(visibleText($("text").value)) || curAtts.length > 0;
+    $("send").disabled = overflow > 0 || !room || busy || blockedByPending || curUploading > 0 || !mode || !hasContent ||
+      (mode === "all" && (!n || !!warning)) ||
       (mode === "target" && (!targets.length || stale));
-    renderMentionBar();
+    renderAttachmentList();
+    renderActiveMentionsBar();
   }
 
   async function originalMessage(messageId) {
@@ -1381,7 +2593,141 @@ function projectRoomClient() {
     return "已读 " + readList.length + "/" + people.length + "（" + who + "）· 未读 " + unreadCount;
   }
 
-  function display(m) {
+  function findLatestTargetedId() {
+    for (let idx = messages.length - 1; idx >= 0; idx--) {
+      if (Array.isArray(messages[idx]?.targets) && messages[idx].targets.length > 0) return messages[idx].id;
+    }
+    return "";
+  }
+
+  function resolveMessageAuthorLabel(isMine, senderMember, from) {
+    if (isMine || !senderMember) return from;
+    const pool = targetable();
+    if (pool.length < 2 || !pool.some(p => p.id === senderMember.id)) return from;
+    const base = shortMemberName(senderMember);
+    const unique = uniqueMentionLabel(senderMember, pool);
+    if (!unique || unique === base) return from;
+    return unique;
+  }
+
+  const PROCESS_NOISE_KINDS = new Set([
+    "claim", "release", "auto_read", "read", "ack", "receipt", "heartbeat", "status", "process", "log",
+  ]);
+  const SHORT_PROCESS_NOISE_RE = /^(?:认领|已认领|交还|已交还|释放认领|归还认领|自动已读|已自动标读|已读回执|已自动签收|claim|release|auto[_-]?read)\b/i;
+
+  function isProcessNoiseMessage(m) {
+    if (!m || typeof m !== "object") return false;
+    if (m.self || m.fromId === "owner") return false;
+    if (m.needsHuman || m.milestone || m.nextWork) return false;
+    if (Array.isArray(m.attachments) && m.attachments.length > 0) return false;
+    if (typeof m.detail === "string" && m.detail.trim()) return false;
+    const kind = String(m.kind || "").toLowerCase();
+    if (kind === "submit" || kind === "review" || kind === "dispatch") return false;
+    if (m.processNoise === true || m.isProcessLog === true) return true;
+    if (PROCESS_NOISE_KINDS.has(kind)) return true;
+    if (kind === "system") return true;
+    const hasTargets = Array.isArray(m.targets) && m.targets.length > 0;
+    const txt = String(m.text || "").trim();
+    const title = String(m.title || "").trim();
+    if (!hasTargets && !m.replyTo && txt.length <= 80 && (SHORT_PROCESS_NOISE_RE.test(txt) || SHORT_PROCESS_NOISE_RE.test(title))) {
+      return true;
+    }
+    return false;
+  }
+
+  function shouldCollapseLongBody(rawText) {
+    const text = String(rawText || "");
+    if (text.length > 360) return true;
+    return text.length > 220 && text.split(/\r?\n/).length > 8;
+  }
+
+  function extractConclusionPreview(rawText) {
+    const text = String(rawText || "");
+    const lines = text.split(/\r?\n/);
+    const picked = [];
+    let chars = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!picked.length && !line.trim()) continue;
+      if (/^\s*```/.test(line)) {
+        if (picked.length > 0) break;
+        return text.slice(0, 190) + "…";
+      }
+      if (picked.length >= 4 || (picked.length > 0 && chars + line.length > 220)) break;
+      picked.push(line);
+      chars += line.length + 1;
+    }
+    const joined = picked.join("\n").trim();
+    if (!joined) return text.slice(0, 190) + "…";
+    if (joined.length > 220) return joined.slice(0, 210) + "…";
+    return joined + "…";
+  }
+
+  function processFoldSig(items) {
+    return JSON.stringify(items.map(m => [m.id, m.at, m.kind, humanSenderName(m.from, m.fromId), m.text]));
+  }
+
+  function renderProcessFoldGroup(foldKey, items) {
+    const fold = make("details", null, "process-fold");
+    fold.dataset.processFold = foldKey;
+    fold.dataset.foldSig = processFoldSig(items);
+    const foldSet = roomOpenSet(expandedProcessFoldByRoom, ws);
+    if (foldSet.has(foldKey)) fold.open = true;
+    fold.ontoggle = () => {
+      if (!fold.isConnected) return;
+      if (fold.open) foldSet.add(foldKey);
+      else foldSet.delete(foldKey);
+    };
+    fold.append(make("summary", "过程记录已收起（" + items.length + " 条） · 查看"));
+    const box = make("div", null, "process-fold-list");
+    for (const m of items) {
+      const line = make("div", null, "process-fold-item");
+      const ts = clock(m.at);
+      if (ts) line.append(make("small", ts));
+      if (m.kind !== "system" && m.fromId !== "system") {
+        line.append(make("span", humanSenderName(m.from, m.fromId), "process-fold-who"));
+      }
+      line.append(make("span", String(m.text || "")));
+      box.append(line);
+    }
+    fold.append(box);
+    return fold;
+  }
+
+  function messageRenderSig(m, latestTargetedId) {
+    const isMine = Boolean(m.self || m.fromId === "owner");
+    const from = isMine ? "机主" : humanSenderName(m.from, m.fromId);
+    const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
+    const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
+    const people = Array.isArray(m.targets) ? m.targets : [];
+    const linked = m.replyTo ? messages.find(x => x.id === m.replyTo) : null;
+    const linkedFrom = linked ? humanSenderName(linked.from, linked.fromId) : "";
+    const linkedImg = Array.isArray(linked?.attachments)
+      ? linked.attachments.find(a => a && a.kind === "image" && isSafeUploadUrl(a.url))
+      : null;
+    const liveParts = people.length
+      ? people.map(t => {
+          const p = (room?.participants || []).find(x => x.id === t.id);
+          return p ? [p.id, p.active, p.busy, p.liveState, p.activityText, p.typicalReplySec] : [t.id];
+        })
+      : [];
+    const hasWaitingHost = people.some(t => t && (t.status === "等待原会话接入" || t.deliveryState === "waiting_host"));
+    const bgSig = hasWaitingHost ? [codexBgState.loaded, codexBgState.enabled, codexBgState.running, codexBgState.busy] : null;
+    const activeWorkHit = m.nextWork
+      ? Boolean((room?.activeWork || []).some(w => w.participantId === m.fromId && w.messageId === m.id))
+      : false;
+    return JSON.stringify([
+      m.id, m.at, m.kind, m.from, authorLabel, m.fromId, m.title, m.text, m.detail || "", m.replyTo,
+      linked ? [linkedFrom, String(linked.text || "").slice(0, 96), linkedImg?.url || ""] : null,
+      m.needsHuman, m.milestone, m.broadcast,
+      m.attachments || null,
+      m.nextWork || null, activeWorkHit,
+      people.map(t => [t.id, humanSenderName(t.name, t.id), t.status, t.deliveryState, t.readConfirmed, t.at, t.ackSummary, t.reply, t.error]),
+      m.id === latestTargetedId, liveParts, bgSig,
+    ]);
+  }
+
+  function display(m, latestTargetedId = findLatestTargetedId()) {
     if (m.kind === "system") {
       const row = make("article", null, "msg system-msg");
       row.dataset.msgId = m.id || "";
@@ -1392,8 +2738,9 @@ function projectRoomClient() {
     const isMine = m.self || m.fromId === "owner";
     const row = make("article", null, "msg" + (isMine ? " mine" : "") + (m.needsHuman ? " needs-human" : ""));
     row.dataset.msgId = m.id || "";
-    const from = cleanExposedUuid(m.from) || String(m.from || "未署名");
+    const from = isMine ? "机主" : humanSenderName(m.from, m.fromId);
     const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
+    const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
     const senderHost = senderMember?.hostId || "";
     const senderInfo = hostInfo(senderHost);
 
@@ -1401,123 +2748,218 @@ function projectRoomClient() {
       if (senderMember) void openDirectView(senderMember, { messageId: m.id });
     }, "avatar-btn " + (isMine ? "" : senderInfo.cls));
     avBtn.disabled = isMine || !senderMember;
-    avBtn.title = isMine ? "机主本人" : "查看 " + from + " 原会话上下文";
+    avBtn.title = isMine ? "机主本人" : "查看 " + authorLabel + " 原会话上下文";
 
     const card = make("div", null, "grow");
     const header = make("div", null, "flex");
-    const nameBtn = button(from, () => {
+    const nameBtn = button(authorLabel, () => {
       if (senderMember) void openDirectView(senderMember, { messageId: m.id });
     }, "msg-author");
     nameBtn.disabled = isMine || !senderMember;
-    nameBtn.title = isMine ? "机主本人" : (from + (senderHost ? (" · " + senderInfo.label) : ""));
+    nameBtn.title = isMine ? "机主本人" : (authorLabel + (senderHost ? (" · " + senderInfo.label) : ""));
     header.append(nameBtn);
-    if (!isMine && senderHost) header.append(make("span", senderInfo.short, "host-pill " + senderInfo.cls));
+    if (!isMine && senderHost && from.toLowerCase() !== senderInfo.short.toLowerCase()) {
+      header.append(make("span", senderInfo.short, "host-pill " + senderInfo.cls));
+    }
     if (m.needsHuman) header.append(make("span", "待你指示", "badge warn"));
     else if (m.milestone) header.append(make("span", "里程碑", "badge ok"));
-    if (m.refVersionId) header.append(make("span", "版本 " + m.refVersionId, "badge"));
     header.append(make("small", clock(m.at)), make("span", null, "grow"));
-    if (m.ticketId) header.append(make("small", m.ticketId, "mono"));
     if (m.needsHuman && !isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
-      header.append(button("回复指示", () => {
-        if (busy) return;
-        reply = m;
-        insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true);
-      }, "side-action-btn"));
+      header.append(button("回复指示", () => startReplyTo(m), "side-action-btn"));
     } else if (!isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
       header.append(button("@Ta", () => insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true), "link small"));
     }
-    header.append(button("回复", () => {
-      if (busy) return;
-      reply = m; composer(); $("text").focus();
-    }, "link small"));
+    header.append(button("回复", () => startReplyTo(m), "link small"));
     card.append(header);
 
     if (m.replyTo) {
       const linked = messages.find(x => x.id === m.replyTo);
-      const qBox = make("div", linked ? "回复 " + linked.from + " · " + linked.text.slice(0, 96) :
-        "回复较早消息 " + m.replyTo, "quote-box");
-      if (!linked || linked.text.length > 96) {
+      const qBox = make("div", null, "quote-box");
+      const linkedImg = Array.isArray(linked?.attachments)
+        ? linked.attachments.find(a => a && a.kind === "image" && isSafeUploadUrl(a.url))
+        : null;
+      if (linkedImg) {
+        const thumb = make("img", null, "quote-thumb");
+        thumb.src = linkedImg.url;
+        thumb.alt = linkedImg.name || "引用图片";
+        thumb.loading = "lazy";
+        qBox.append(thumb);
+      }
+      const linkedAuthor = linked ? humanSenderName(linked.from, linked.fromId) : "";
+      const linkedRawText = linked ? String(linked.text || "") : "";
+      const linkedSnippet = linkedRawText.length > 96 ? linkedRawText.slice(0, 96) + "…" : linkedRawText;
+      qBox.append(make("span", linked ? ("回复 " + linkedAuthor + (linkedSnippet ? " · " + linkedSnippet : "")) :
+        "回复较早消息", "quote-text"));
+      if (!linked || linkedRawText.length > 96) {
         qBox.append(document.createTextNode(" "), button("查看被引原文", () => originalMessage(m.replyTo), "link small"));
       }
       card.append(qBox);
     }
     if (m.title && m.title !== m.text) card.append(make("div", m.title, "title"));
-    const original = make("div", m.text, "body");
-    if (String(m.text || "").length > 500) {
-      const more = make("details");
-      more.append(make("summary", "展开完整原文 · " + m.text.length + " 字"), original);
-      card.append(make("div", m.text.slice(0, 190) + "…", "body"), more);
-    } else card.append(original);
+    const msgAttachments = Array.isArray(m.attachments) ? m.attachments : [];
+    const isAttachmentOnlyPlaceholder = msgAttachments.length > 0 && /^\[发送了\s*\d+\s*个附件：[^\]]*\]$/.test(String(m.text || "").trim());
+    if (!isAttachmentOnlyPlaceholder) {
+      const rawText = String(m.text || "");
+      const original = make("div", rawText, "body");
+      if (shouldCollapseLongBody(rawText)) {
+        const more = make("details");
+        more.dataset.fulltext = m.id;
+        const fullSet = roomOpenSet(expandedFullTextByRoom, ws);
+        if (fullSet.has(m.id)) more.open = true;
+        more.ontoggle = () => {
+          if (!more.isConnected) return;
+          if (more.open) fullSet.add(m.id);
+          else fullSet.delete(m.id);
+        };
+        more.append(make("summary", "展开完整原文 · " + rawText.length + " 字"), original);
+        card.append(make("div", extractConclusionPreview(rawText), "body"), more);
+      } else card.append(original);
+    }
 
-    // Real read-receipt chips (read allowed without reply)
-    const receipts = make("div", null, "receipt");
+    if (typeof m.detail === "string" && m.detail.trim()) {
+      const detailText = m.detail.trim();
+      const techDetails = make("details", null, "tech-detail");
+      techDetails.dataset.techDetail = m.id;
+      const techSet = roomOpenSet(expandedTechDetailByRoom, ws);
+      if (techSet.has(m.id)) techDetails.open = true;
+      techDetails.ontoggle = () => {
+        if (!techDetails.isConnected) return;
+        if (techDetails.open) techSet.add(m.id);
+        else techSet.delete(m.id);
+      };
+      techDetails.append(
+        make("summary", "查看技术细节 · " + detailText.length + " 字"),
+        make("div", detailText, "detail tech-detail-body"),
+      );
+      card.append(techDetails);
+    }
+
+    // Inline clickable image previews & file chips for message attachments
+    if (msgAttachments.length > 0) {
+      const attWrap = make("div", null, "msg-attachments");
+      for (const att of msgAttachments) {
+        if (!att || typeof att !== "object") continue;
+        const safeUrl = isSafeUploadUrl(att.url) ? att.url : "";
+        const attName = String(att.name || "附件");
+        if (att.kind === "image" && safeUrl) {
+          const link = make("a", null, "msg-img-link");
+          link.href = safeUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "") + " · 点击新窗口查看原图";
+          const img = make("img", null, "msg-img-preview");
+          img.src = safeUrl;
+          img.alt = attName;
+          img.loading = "lazy";
+          link.append(img, make("span", attName, "msg-img-cap"));
+          attWrap.append(link);
+        } else {
+          const ext = attName.includes(".") ? attName.split(".").pop().slice(0, 6) : "FILE";
+          const chip = safeUrl ? make("a", null, "msg-file-chip") : make("span", null, "msg-file-chip");
+          if (safeUrl) {
+            chip.href = safeUrl;
+            chip.target = "_blank";
+            chip.rel = "noopener noreferrer";
+          }
+          chip.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "");
+          chip.append(
+            make("span", ext, "msg-file-ext"),
+            make("span", attName),
+            ...(att.size ? [make("small", formatBytes(att.size))] : []),
+          );
+          attWrap.append(chip);
+        }
+      }
+      if (attWrap.childNodes.length) card.append(attWrap);
+    }
+
+    if (m.nextWork && m.nextWork.scope && m.nextWork.scope !== "done") {
+      const nw = m.nextWork;
+      const isActive = Boolean((room?.activeWork || []).some(w => w.participantId === m.fromId && w.messageId === m.id));
+      const scopeCls = nw.scope === "long" ? "is-long" : "is-medium";
+      const box = make("div", null, "work-decl-box " + (isActive ? scopeCls : "is-done"));
+      if (isActive) {
+        box.append(
+          make("span", null, "live-dot working"),
+          make("span", nw.scopeLabel || (nw.scope === "long" ? "长程任务" : "中程任务"), "work-scope-pill " + scopeCls),
+          make("span", "后续执行：" + (nw.task || ""), "live-reply-what"),
+        );
+        const sinceMs = Date.parse(nw.startedAt || m.at || "") || Date.now();
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+        const etaMin = Number(nw.etaMinutes || 0);
+        const clk = make("span", formatWorkClock(elapsedSec, etaMin > 0 ? etaMin : NaN, nw.etaText || ""), "live-reply-eta");
+        clk.dataset.liveSince = String(sinceMs);
+        clk.dataset.liveKind = "work";
+        if (etaMin > 0) clk.dataset.workEtaMin = String(etaMin);
+        if (nw.etaText) clk.dataset.workEtaText = String(nw.etaText);
+        box.append(clk);
+      } else {
+        box.append(make("span", "✓ 已完成声明：" + (nw.scopeLabel || "后续任务") + (nw.task ? (" · " + nw.task) : "")));
+      }
+      card.append(box);
+    }
+
+    // Single calm compact status summary line + expandable receipt details + quiet copy action
     const people = Array.isArray(m.targets) ? m.targets : [];
+    const footer = make("div", null, "msg-footer");
+    const footerMain = make("div", null, "msg-footer-main");
+    const quietActions = make("div", null, "msg-quiet-actions");
+
     if (!people.length) {
-      receipts.append(make("span", "群内共享 · 未逐人提醒", "chip neutral"));
+      footerMain.append(make("span", "群内共享", "quiet-meta"));
     } else {
       const readList = people.filter(t => t.readConfirmed === true);
       const unreadList = people.filter(t => t.readConfirmed !== true);
       const repliedCount = readList.filter(t => t.status === "已回复").length;
-      const readNoReplyCount = readList.length - repliedCount;
       const failedCount = unreadList.filter(t => /失败/.test(t.status || "")).length;
-      if (m.broadcast) receipts.append(make("span", "全群 · " + people.length + " 位", "chip neutral"));
-      const summaryChip = make("span", buildReceiptSummaryText(people),
-        "chip summary-read" + (readList.length === 0 ? " pending" : ""));
-      summaryChip.title = readList.length ? ("已确认读过：" + readList.map(t => t.name || t.id).join("、")) : "尚无原会话确认已读";
-      receipts.append(summaryChip);
-      if (repliedCount > 0) receipts.append(make("span", "已回复 " + repliedCount, "chip replied"));
-      if (readNoReplyCount > 0) {
-        const nr = make("span", "已读未回 " + readNoReplyCount + "（允许不回）", "chip read-only");
-        nr.title = "原会话已签收或确认读过，允许不另行回复";
-        receipts.append(nr);
+      const details = make("details", null, "receipt-details");
+      details.dataset.receipt = m.id;
+      const receiptSet = roomOpenSet(expandedReceiptByRoom, ws);
+      if (receiptSet.has(m.id)) {
+        details.dataset.programmaticOpen = "1";
+        details.open = true;
       }
-      if (failedCount > 0) receipts.append(make("span", "发送失败 " + failedCount, "chip pending"));
-      if (people.length <= 4) {
-        for (const t of people) {
-          const st = receiptLabel(t);
-          const cls = t.readConfirmed === true
-            ? (t.status === "已回复" ? "chip replied" : "chip read-only")
-            : (/失败/.test(t.status || "") ? "chip pending" : "chip neutral");
-          const targetMember = findMemberById(t.id, "", t.name);
-          const chip = button(shortMemberName(t) + " · " + st, () => {
-            if (targetMember) void openDirectView(targetMember, { messageId: m.id });
-          }, cls);
-          chip.disabled = !targetMember;
-          chip.title = (t.name || t.id) + " · " + (t.status || "未确认") + "（点击查看原会话）";
-          receipts.append(chip);
+      const sum = make("summary");
+      const summaryText = "已读 " + readList.length + "/" + people.length +
+        (repliedCount > 0 ? " · 已回 " + repliedCount : "") +
+        (failedCount > 0 ? " · 失败 " + failedCount : "");
+      const summaryRead = make("span", summaryText, "summary-read" + (readList.length === 0 ? " pending" : " is-read"));
+      summaryRead.title = buildReceiptSummaryText(people) + "（已读后允许不回）";
+      sum.append(summaryRead, make("span", "· 详情", "summary-expand-hint"));
+      details.append(sum);
+      details.ontoggle = () => {
+        if (!details.isConnected) return;
+        if (details.dataset.programmaticOpen === "1") {
+          delete details.dataset.programmaticOpen;
+          if (details.open) receiptSet.add(m.id);
+          return;
         }
-      }
-    }
-
-    const details = make("details", null, "receipt-details");
-    const read = people.filter(t => t.readConfirmed === true).length;
-    details.dataset.receipt = m.id;
-    details.append(make("summary", "收件详情 · 已读 " + read + "/" + people.length));
-    details.ontoggle = () => {
-      if (!details.open || !details.isConnected) return;
-      const feed = $("feed");
-      const box = feed.getBoundingClientRect(), listBox = details.getBoundingClientRect();
-      if (listBox.bottom > box.bottom)
-        feed.scrollTop += Math.min(listBox.bottom - box.bottom + 6, listBox.top - box.top - 6);
-    };
-    if (people.length) {
+        if (details.open) receiptSet.add(m.id);
+        else receiptSet.delete(m.id);
+        if (!details.open) return;
+        const feed = $("feed");
+        const box = feed.getBoundingClientRect(), listBox = details.getBoundingClientRect();
+        if (listBox.bottom > box.bottom)
+          feed.scrollTop += Math.min(listBox.bottom - box.bottom + 6, listBox.top - box.top - 6);
+      };
       details.append(make("small", "消息送入原会话上下文或打开本群时自动标为已读；已读后允许不回复，不自动催办。"));
       for (const t of people) {
         const item = make("div", null, "receipt-item" + (t.readConfirmed === true ? "" : " is-pending"));
         const head = make("div", null, "flex spread");
-        head.append(make("strong", (t.name || t.id || "收件人") + " · " + receiptLabel(t)), make("small", clock(t.at)));
+        const targetLabel = humanSenderName(t.name, t.id);
+        head.append(make("strong", targetLabel + " · " + receiptLabel(t)), make("small", clock(t.at)));
         item.append(head);
-        const bodyText = [t.status && "原始状态：" + t.status, t.deliveryId && "投递号：" + t.deliveryId,
+        const bodyText = [t.status && "当前状态：" + t.status,
           t.ackSummary && "签收说明：" + t.ackSummary, t.reply && "回复摘录：" + t.reply, t.error && "原因：" + t.error].filter(Boolean).join("\n");
         if (bodyText) item.append(make("div", bodyText, "receipt-body"));
         const foot = make("div", null, "flex");
-        const memberObj = findMemberById(t.id, "", t.name);
+        const memberObj = findMemberById(t.id, "", targetLabel);
         if (memberObj) foot.append(button("查看原会话", () => void openDirectView(memberObj, { messageId: m.id }), "link small"));
         if (m.kind === "join" && !t.readConfirmed) {
           const cand = room?.candidates?.find(p => p.id === t.id);
           if (cand && t.status === "发送失败" && t.retryAllowed !== false) {
             foot.append(button("重新邀请", () => void openInviteConfirmWithContext(cand, true), "link small"));
-            receipts.append(button("重新邀请", () => void openInviteConfirmWithContext(cand, true), "link small"));
+            quietActions.append(button("重新邀请", () => void openInviteConfirmWithContext(cand, true), "link small"));
           } else if (t.error && t.status !== "发送失败") {
             foot.append(make("small", "邀请尚未确认，请先核对原件。"));
           }
@@ -1525,10 +2967,10 @@ function projectRoomClient() {
         if (foot.childNodes.length) item.append(foot);
         details.append(item);
       }
+      footerMain.append(details);
     }
 
-    if (m.record) receipts.append(button("核对原件", () => originalMessage(m.id), "link small"));
-    receipts.append(button("复制原文", async () => {
+    quietActions.append(button("复制", async () => {
       const here = ws;
       try {
         await navigator.clipboard.writeText(m.text || "");
@@ -1537,72 +2979,115 @@ function projectRoomClient() {
         if (here === ws) notify("浏览器未能写入剪贴板，可展开原文后选择文字复制。");
       }
     }, "link small"));
+    footer.append(footerMain, quietActions);
+    card.append(footer);
 
-    card.append(receipts);
-
-    // Near-eye live status right below targeted messages so the owner sees what each
-    // addressee is doing right now and how long before a reply arrives.
-    const latestTargetedId = (() => {
-      for (let idx = messages.length - 1; idx >= 0; idx--) {
-        if (Array.isArray(messages[idx]?.targets) && messages[idx].targets.length > 0) return messages[idx].id;
-      }
-      return "";
-    })();
+    // Honest live status strip below targeted messages:
+    // - Never fabricate ETA/countdown when waiting_host or !isWorking.
+    // - Offer gentle inline "允许后台接收" when Codex is in waiting_host and background receive is not yet enabled.
     const msgAtMs = Date.parse(m.at || "") || 0;
     const isRecentMsg = msgAtMs > 0 && (Date.now() - msgAtMs) <= 2 * 60 * 60 * 1000;
     const showLiveStrip = people.length > 0 && (m.id === latestTargetedId || isRecentMsg);
     if (showLiveStrip) {
       const pendingPeople = people.filter(t => t && t.status !== "已回复" && t.status !== "已完成" && !/失败/.test(t.status || ""));
-      if (pendingPeople.length > 0) {
-        const liveStrip = make("div", null, "live-reply-strip");
-        let stripRows = 0;
-        for (const t of pendingPeople.slice(0, 4)) {
-          const liveP = (room?.participants || []).find(p => p.id === t.id) || null;
-          const isQueued = t.status === "已排队" || t.status === "未确认";
-          const isWorking = Boolean(liveP?.busy);
-          const isWaitingOwner = liveP?.liveState === "waiting";
-          // For older non-latest messages, only keep showing if the member is actively working or waiting
-          if (m.id !== latestTargetedId && !isWorking && !isWaitingOwner && !isQueued) continue;
-          stripRows++;
-          const rowCls = isWaitingOwner ? "live-reply-item is-waiting" : (isWorking || isQueued ? "live-reply-item is-working" : "live-reply-item is-idle");
-          const dotCls = isWaitingOwner ? "live-dot waiting" : (isWorking || isQueued ? "live-dot working" : "live-dot idle");
+      const visiblePending = [];
+      for (const t of pendingPeople) {
+        const liveP = (room?.participants || []).find(p => p.id === t.id) || null;
+        const isWaitingHost = t.status === "等待原会话接入" || t.deliveryState === "waiting_host";
+        const isUnconfirmed = t.status === "未确认" || t.deliveryState === "unconfirmed";
+        const isQueued = t.status === "已排队" || isWaitingHost || isUnconfirmed;
+        const isWorking = Boolean(liveP?.busy);
+        const isWaitingOwner = liveP?.liveState === "waiting";
+        if (m.id !== latestTargetedId && !isWorking && !isWaitingOwner && !isQueued) continue;
+        visiblePending.push({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner });
+      }
+      if (visiblePending.length > 0) {
+        const buildLiveStatusRow = ({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner }) => {
+          const rowCls = (isWaitingOwner || isWaitingHost)
+            ? "live-reply-item is-waiting"
+            : (isWorking ? "live-reply-item is-working" : "live-reply-item is-idle");
+          const dotCls = (isWaitingOwner || isWaitingHost)
+            ? "live-dot waiting"
+            : (isWorking ? "live-dot working" : "live-dot idle");
           const item = make("div", null, rowCls);
           item.append(make("span", null, dotCls));
           item.append(make("span", shortMemberName(t), "live-reply-who"));
           let whatText = "";
           if (isWaitingOwner) {
             whatText = "停下来等你指示（请直接点上方「回复指示」）";
+          } else if (isWaitingHost) {
+            whatText = isWorking
+              ? "对方正在忙 · 已发群里，尚未送进对方会话"
+              : "已发群里，尚未送进对方会话";
           } else if (isWorking) {
             const act = liveP?.activityText || "正在运行处理任务";
-            whatText = isQueued ? ("正在忙（" + act + "），你的消息已排队") : ("正在干活：" + act);
+            whatText = isUnconfirmed
+              ? ("正在忙（" + act + "），交接待确认")
+              : isQueued ? ("正在忙（" + act + "），你的消息已排队") : ("正在干活：" + act);
+          } else if (isUnconfirmed) {
+            whatText = "交接待确认（已发出未收回包，不重复投递）";
           } else if (isQueued) {
-            whatText = "消息已排队等待对方接手";
+            whatText = "已排队，等待对方接手";
           } else if (t.readConfirmed) {
-            whatText = liveP?.active
-              ? "已读 · 当前空闲未在跑任务（如需回复可再 @Ta）"
-              : "已读 · 当前会话闲置（如有新事请再 @Ta 唤醒）";
+            const confirmedIdle = liveP?.runState === "RUN_STATE_IDLE";
+            whatText = confirmedIdle
+              ? "已读 · 当前待命中（如需继续可再 @Ta）"
+              : "已读 · 等待对方响应或状态回传";
           } else {
             whatText = liveP?.activityText || "在线等待接手";
           }
           item.append(make("span", whatText, "live-reply-what"));
-          if ((isWorking || isQueued) && msgAtMs > 0) {
+          const targetHost = liveP?.hostId || findMemberById(t.id, "", t.name)?.hostId || "";
+          const isCodexTarget = targetHost === "codex" || /codex/i.test(String(t.name || ""));
+          if (isWaitingHost && isCodexTarget) {
+            if (codexBgState.loaded && codexBgState.enabled !== true) {
+              const enableBtn = button(codexBgState.busy ? "开启中…" : "允许后台接收", () => void enableCodexBackgroundReceive(), "bg-receive-btn");
+              enableBtn.disabled = codexBgState.busy;
+              item.append(enableBtn);
+            } else if (codexBgState.enabled && !codexBgState.running) {
+              item.append(make("span", "已开启后台接收，下次重开 Codex 自动生效", "bg-receive-note"));
+            }
+          } else if (isWorking && !isWaitingHost && msgAtMs > 0) {
             const elapsedSec = Math.max(0, Math.floor((Date.now() - msgAtMs) / 1000));
             const etaEl = make("span", formatEtaHint(liveP, elapsedSec, isQueued), "live-reply-eta");
             etaEl.dataset.liveSince = String(msgAtMs);
             if (liveP?.typicalReplySec) etaEl.dataset.typicalSec = String(liveP.typicalReplySec);
             if (isQueued) etaEl.dataset.liveQueued = "1";
             item.append(etaEl);
-          } else if (liveP?.lastActiveAt) {
+          } else if (!isWaitingHost && liveP?.lastActiveAt) {
             const idleSec = Math.max(0, Math.floor((Date.now() - (Date.parse(liveP.lastActiveAt) || Date.now())) / 1000));
             item.append(make("span", idleSec < 60 ? "刚刚活跃" : (formatDurationCn(idleSec) + "前活跃"), "live-reply-eta"));
           }
-          liveStrip.append(item);
+          return item;
+        };
+        const liveStrip = make("div", null, "live-reply-strip");
+        for (const entry of visiblePending.slice(0, 4)) {
+          liveStrip.append(buildLiveStatusRow(entry));
         }
-        if (stripRows > 0) card.append(liveStrip);
+        if (visiblePending.length > 4) {
+          const overflowEntries = visiblePending.slice(4);
+          const more = make("details", null, "live-reply-more");
+          more.dataset.liveMore = m.id;
+          const liveMoreSet = roomOpenSet(expandedLiveMoreByRoom, ws);
+          if (liveMoreSet.has(m.id)) more.open = true;
+          more.ontoggle = () => {
+            if (!more.isConnected) return;
+            if (more.open) liveMoreSet.add(m.id);
+            else liveMoreSet.delete(m.id);
+          };
+          more.append(make("summary", "另有 " + overflowEntries.length + " 人…"));
+          const moreList = make("div", null, "live-reply-more-list");
+          for (const entry of overflowEntries) {
+            moreList.append(buildLiveStatusRow(entry));
+          }
+          more.append(moreList);
+          liveStrip.append(more);
+        }
+        card.append(liveStrip);
       }
     }
-    if (people.length) card.append(details);
     row.append(avBtn, card);
+    row.dataset.msgSig = messageRenderSig(m, latestTargetedId);
     return row;
   }
 
@@ -1657,7 +3142,80 @@ function projectRoomClient() {
   }
 
   function render() {
-    $("list").replaceChildren(...messages.map(display));
+    syncDomOpenStatesToMemory();
+    const listEl = $("list");
+    const existingById = new Map();
+    const existingFoldByKey = new Map();
+    for (const child of Array.from(listEl.children)) {
+      const id = child.dataset?.msgId;
+      if (id && !existingById.has(id)) existingById.set(id, child);
+      const fk = child.dataset?.processFold;
+      if (fk && !existingFoldByKey.has(fk)) existingFoldByKey.set(fk, child);
+    }
+    const latestTargetedId = findLatestTargetedId();
+    const segments = [];
+    let pendingNoise = [];
+    const flushNoise = () => {
+      if (!pendingNoise.length) return;
+      const key = "fold:" + (pendingNoise[0].id || String(segments.length));
+      segments.push({ type: "fold", key, items: pendingNoise });
+      pendingNoise = [];
+    };
+    for (const m of messages) {
+      if (isProcessNoiseMessage(m)) {
+        pendingNoise.push(m);
+      } else {
+        flushNoise();
+        segments.push({ type: "msg", m });
+      }
+    }
+    flushNoise();
+
+    const wantedNodes = new Set();
+    const orderedNodes = [];
+    for (const seg of segments) {
+      if (seg.type === "fold") {
+        const nextFoldSig = processFoldSig(seg.items);
+        const prevFold = existingFoldByKey.get(seg.key);
+        if (prevFold && prevFold.dataset?.foldSig === nextFoldSig) {
+          wantedNodes.add(prevFold);
+          orderedNodes.push(prevFold);
+        } else {
+          const freshFold = renderProcessFoldGroup(seg.key, seg.items);
+          if (prevFold && prevFold.parentNode === listEl) prevFold.replaceWith(freshFold);
+          wantedNodes.add(freshFold);
+          orderedNodes.push(freshFold);
+        }
+        continue;
+      }
+      const m = seg.m;
+      const nextSig = messageRenderSig(m, latestTargetedId);
+      const prevNode = existingById.get(m.id);
+      if (prevNode && prevNode.dataset?.msgSig === nextSig) {
+        wantedNodes.add(prevNode);
+        orderedNodes.push(prevNode);
+      } else {
+        const fresh = display(m, latestTargetedId);
+        if (prevNode && prevNode.parentNode === listEl) {
+          prevNode.replaceWith(fresh);
+        }
+        wantedNodes.add(fresh);
+        orderedNodes.push(fresh);
+      }
+    }
+    // Remove stale nodes not present in current messages
+    for (const child of Array.from(listEl.children)) {
+      if (!wantedNodes.has(child)) child.remove();
+    }
+    // Reconcile ordering without detaching already-in-place nodes (preserves scroll, selection & <details open>)
+    let cursorNode = listEl.firstChild;
+    for (const node of orderedNodes) {
+      if (node === cursorNode) {
+        cursorNode = cursorNode.nextSibling;
+      } else {
+        listEl.insertBefore(node, cursorNode);
+      }
+    }
     $("empty").replaceChildren();
     if (room && !messages.length) {
       $("empty").append(make("p", "这里还没有消息，可发布第一条群内讨论。"));
@@ -1666,29 +3224,46 @@ function projectRoomClient() {
       }
     }
     $("title").textContent = groupTitle(room);
+    const totalCnt = (room.participants || []).length;
     const activeCnt = (room?.participants || []).filter(p => p.active).length;
     const mutedCnt = (room?.participants || []).filter(p => p.muted).length;
-    $("summary").textContent = (directoryWarning() ? "当前可见 " : "") + (room.participants || []).length + " 位成员（" + activeCnt + " 位活跃" +
-      (mutedCnt > 0 ? " · " + mutedCnt + " 位已静音" : "") + "）" +
-      (room.pendingInvitations?.length ? " · " + room.pendingInvitations.length + " 份邀请待核实" : "");
-    $("summary").append(make("span", ws === "@all" ? " · 仅显示总群发言，不混入项目私聊" : isCustomWs(ws) ? " · 仅本群成员可见，支持移出与免打扰" : " · 真实已读回执，允许已读不回", "help"));
+    const pillParts = [
+      (directoryWarning() ? "可见 " : "") + totalCnt + " 人",
+      activeCnt > 0 ? activeCnt + " 活跃" : "",
+      mutedCnt > 0 ? mutedCnt + " 静音" : "",
+      room.pendingInvitations?.length ? room.pendingInvitations.length + " 待核实" : "",
+    ].filter(Boolean);
+    $("summary").textContent = pillParts.join(" · ");
+    $("summary").title = "本群共 " + totalCnt + " 位成员（" + activeCnt + " 位活跃" +
+      (mutedCnt > 0 ? "，" + mutedCnt + " 位已静音" : "") + "），点击管理成员";
     $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     lastSyncAt = Date.now();
+    renderActiveWorkBar();
     showGroups();
     if (directTarget) renderDirectView();
     scheduleLiveClockTick();
   }
 
-  async function read(older = false, message = "", quiet = false, refreshProjects = false) {
-    if (!ws || busy || pending) return;
+  async function read(older = false, message = "", quiet = false, refreshProjects = false, forceBottom = false) {
+    if (!ws || busy) return;
+    if (pending) {
+      if (quiet) return;
+      try { readAbortController?.abort(); } catch { /* ignore */ }
+      readAbortController = null;
+    }
     const seq = ++era;
-    pending = true; if (!quiet) notify(message);
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    readAbortController = ac;
+    const reqSignal = ac ? ac.signal : null;
+    pending = true;
+    pendingBlocking = !(quiet && room);
+    if (!quiet) notify(message);
     const feed = $("feed"), bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
     composer();
     try {
       if (refreshProjects) {
-        const available = await fetchProjectsList();
-        if (seq !== era) return;
+        const available = await fetchProjectsList(reqSignal);
+        if (seq !== era || reqSignal?.aborted) return;
         groups = roomList(available);
         if (!groups.some(g => sameWs(g.workspaceDir, ws))) {
           change("");
@@ -1697,52 +3272,141 @@ function projectRoomClient() {
         }
         showGroups();
       }
-      const data = await request({ action: "history", workspaceDir: ws, ...(older ? { cursor } : {}) });
-      if (seq !== era) return;
+      const data = await request({ action: "history", workspaceDir: ws, ...(older ? { cursor } : {}) }, reqSignal);
+      if (seq !== era || reqSignal?.aborted) return;
       if (!sameWs(data.workspaceDir, ws) || !Array.isArray(data.messages)) throw Error("无法核对当前群聊。");
+      // A receipt can change after the open message has rolled off the latest page.
+      // On room events refresh just that visible original, never poll the backlog.
+      let receiptChanged = false;
+      if (!older && !forceBottom && refreshProjects && messages.length) {
+        const pinnedId = captureReadAnchor(feed)?.msgId;
+        const pinned = pinnedId && !data.messages.some(m => m.id === pinnedId)
+          ? messages.find(m => m.id === pinnedId) : null;
+        if (pinned?.targets?.some(t => !t.readConfirmed)) {
+          const original = await request({ action: "history", workspaceDir: ws, messageId: pinnedId }, reqSignal)
+            .catch(() => null);
+          if (seq !== era || reqSignal?.aborted) return;
+          const fresh = original?.messages?.[0];
+          if (fresh?.id === pinnedId && Array.isArray(fresh.targets) &&
+              JSON.stringify(fresh.targets) !== JSON.stringify(pinned.targets)) {
+            messages = messages.map(m => m === pinned ? { ...m, targets: fresh.targets } : m);
+            receiptChanged = true;
+          }
+        }
+      }
       const oldHeight = feed.scrollHeight;
+      const hadPrevMessages = messages.length > 0;
+      const anchor = hadPrevMessages ? captureReadAnchor(feed) : null;
+      const hasOpenFullText = Boolean(feed.querySelector("details[data-fulltext][open]"));
+      const wasNearBottom = bottom < 50;
       if (older) {
         if (data.directoryWarning || data.directoryComplete === false)
           room = { ...room, directoryComplete: false, directoryWarning: data.directoryWarning };
         const ids = new Set(messages.map(m => m.id));
-        messages = [...data.messages.filter(m => !ids.has(m.id)), ...messages];
+        const added = data.messages.filter(m => !ids.has(m.id));
+        if (added.length) loadedOlderPrefix = true;
+        messages = [...added, ...messages];
+        cursor = data.nextCursor;
       } else {
-        if (quiet && JSON.stringify(room) === JSON.stringify(data)) { lastSyncAt = Date.now(); return; }
+        const latestSig = JSON.stringify(data);
+        if (quiet && !receiptChanged && lastRoomSnapshotSig === latestSig) { lastSyncAt = Date.now(); return; }
+        lastRoomSnapshotSig = latestSig;
+        const sameActiveRoom = Boolean(room && sameWs(room.workspaceDir, data.workspaceDir) && messages.length > 0);
         room = data;
-        messages = data.messages;
+        refreshSelectedRecipientRefs();
+        if (sameActiveRoom && data.messages.length > 0) {
+          let tailMessages = data.messages.slice();
+          let bridgeCursor = data.nextCursor || null;
+          let tailIds = new Set(tailMessages.map(m => m.id));
+          let overlapIdx = messages.findIndex(m => tailIds.has(m.id));
+          // When more than one page of new messages arrived at once (zero overlap),
+          // walk backward along nextCursor until we intersect the already-loaded range
+          // so neither expanded older messages nor intermediate gap messages are lost.
+          let bridgeSteps = 0;
+          while (overlapIdx === -1 && bridgeCursor && bridgeSteps < 12) {
+            const bridgePage = await request({ action: "history", workspaceDir: ws, cursor: bridgeCursor }, reqSignal);
+            if (seq !== era || reqSignal?.aborted) return;
+            if (!sameWs(bridgePage.workspaceDir, ws) || !Array.isArray(bridgePage.messages) || !bridgePage.messages.length) break;
+            const seenTail = new Set(tailMessages.map(m => m.id));
+            const olderBatch = bridgePage.messages.filter(m => !seenTail.has(m.id));
+            if (!olderBatch.length) break;
+            tailMessages = [...olderBatch, ...tailMessages];
+            tailIds = new Set(tailMessages.map(m => m.id));
+            overlapIdx = messages.findIndex(m => tailIds.has(m.id));
+            bridgeCursor = bridgePage.nextCursor || null;
+            bridgeSteps++;
+          }
+          if (overlapIdx > 0) {
+            const prefix = messages.slice(0, overlapIdx).filter(m => !tailIds.has(m.id));
+            messages = [...prefix, ...tailMessages];
+            loadedOlderPrefix = true;
+          } else if (overlapIdx === 0) {
+            messages = tailMessages;
+            if (!loadedOlderPrefix) cursor = bridgeCursor;
+          } else {
+            const prefix = messages.filter(m => !tailIds.has(m.id));
+            messages = [...prefix, ...tailMessages];
+            loadedOlderPrefix = true;
+          }
+        } else {
+          messages = data.messages;
+          cursor = data.nextCursor;
+        }
         contextCache.delete(ws);
       }
-      cursor = data.nextCursor;
-      const opened = new Set(Array.from(feed.querySelectorAll("details[data-receipt][open]"),
-        d => d.dataset.receipt));
       render(); composer();
-      if (opened.size) for (const d of feed.querySelectorAll("details[data-receipt]"))
-        if (opened.has(d.dataset.receipt)) d.open = true;
-      if (older) feed.scrollTop += feed.scrollHeight - oldHeight;
-      else if (!quiet || bottom < 50) feed.scrollTop = feed.scrollHeight;
+      if (older) {
+        if (!restoreReadAnchor(feed, anchor)) feed.scrollTop += feed.scrollHeight - oldHeight;
+      } else if (!hadPrevMessages || forceBottom) {
+        feed.scrollTop = feed.scrollHeight;
+      } else if (wasNearBottom && !hasOpenFullText) {
+        feed.scrollTop = feed.scrollHeight;
+      } else {
+        restoreReadAnchor(feed, anchor);
+      }
     } catch (e) {
-      if (seq !== era) return;
+      if (seq !== era || reqSignal?.aborted || e?.name === "AbortError") return;
       notify([message, "刷新失败。" + e.message].filter(Boolean).join(" "));
       if (!room) $("empty").textContent = "尚未取得本群消息，请刷新。";
     } finally {
-      if (seq === era) { pending = false; composer(); flushDeferredLiveSync(); }
+      if (readAbortController === ac) readAbortController = null;
+      if (seq === era) { pending = false; pendingBlocking = false; composer(); flushDeferredLiveSync(); }
     }
   }
 
   function change(id) {
     if (busy) return;
-    ++era; pending = false;
-    if (ws) syncCurrentDraftSnapshot();
+    try { readAbortController?.abort(); } catch { /* ignore */ }
+    readAbortController = null;
+    ++era; pending = false; pendingBlocking = false;
+    if (ws) { syncCurrentDraftSnapshot(false); syncDomOpenStatesToMemory(); }
     const matchedGroup = groups.find(g => sameWs(g.workspaceDir, id));
     ws = matchedGroup ? matchedGroup.workspaceDir : "";
-    const saved = draft.get(ws);
-    targets = saved?.targets || []; selectedRefs = saved?.selectedRefs; reply = saved?.reply || null;
+    const saved = ws ? readRoomDraft(ws) : null;
+    targets = saved?.targets || [];
+    manualTargets = Array.isArray(saved?.manualTargets) ? saved.manualTargets.slice() : [];
+    boundMentions = Array.isArray(saved?.boundMentions) ? saved.boundMentions.slice() : [];
+    textBoundMentionIds.clear();
+    autoInsertedMentionTags.clear();
+    hideUnknownMentionNotice();
+    selectedRefs = saved?.selectedRefs;
+    reply = saved?.reply || null;
+    replySilent = Boolean(saved?.replySilent);
+    defaultSendMode = saved?.defaultSendMode === "silent" ? "silent" : "all";
+    if (ws && !pendingAttachmentsByRoom.has(normWsKey(ws)) && Array.isArray(saved?.attachments) && saved.attachments.length) {
+      setRoomAttachments(ws, saved.attachments);
+    }
+    pickInsertedSpan = null;
+    closeMentionPopup();
+    closeAllPopovers();
     $("text").value = saved?.text || "";
-    $("mode").value = saved?.mode || "all";
-    room = null; messages = []; cursor = null; notify("");
+    if ($("mode")) $("mode").value = saved?.mode || defaultSendMode;
+    autoGrowTextarea();
+    room = null; messages = []; cursor = null; lastRoomSnapshotSig = ""; loadedOlderPrefix = false; notify("");
     if ($("dialog").open) $("dialog").close();
     $("list").replaceChildren();
     if ($("catchupBar")) { $("catchupBar").hidden = true; $("catchupBar").replaceChildren(); }
+    if ($("workStatusBar")) { $("workStatusBar").hidden = true; $("workStatusBar").replaceChildren(); }
     $("clock").textContent = "";
     $("summary").textContent = "";
     $("empty").textContent = ws ? "正在读取群聊…" : "请先从左侧列表选择「全部活跃大群」或任一项目群。";
@@ -1855,9 +3519,13 @@ function projectRoomClient() {
       () => {
         const chosen = pool.filter(p => selection.has(p.id));
         const pinned = pinRecipients(chosen);
-        targets = pinned ? [...selection] : [];
+        manualTargets = pinned ? chosen.map(p => p.id) : [];
+        boundMentions = [];
+        textBoundMentionIds.clear();
+        targets = pinned ? chosen.map(p => p.id) : [];
         selectedRefs = pinned?.recipientRefs;
-        $("mode").value = "target";
+        if ($("mode")) $("mode").value = targets.length ? "target" : defaultSendMode;
+        syncCurrentDraftSnapshot();
         composer();
       },
       { isInvite: invite, showContext: invite, showFilters: invite && pool.length > 0 }
@@ -1918,7 +3586,12 @@ function projectRoomClient() {
   }
 
   async function write(action) {
-    if (!room || busy || pending) return;
+    if (!room || busy || (pending && pendingBlocking)) return;
+    if (pending && !pendingBlocking) {
+      try { readAbortController?.abort(); } catch { /* ignore */ }
+      readAbortController = null;
+      pending = false;
+    }
     busy = true; ++era; composer(); showGroups();
     const body = { ...action, workspaceDir: ws };
     const ids = body.targets?.slice().sort();
@@ -1926,15 +3599,32 @@ function projectRoomClient() {
       ...(body.recipientRefs ? { recipientRefs: Object.fromEntries(ids.map(id => [id, body.recipientRefs[id]])) } : {}) });
     const submission = attempts.get(key) || { ...body, requestId: crypto.randomUUID() };
     attempts.set(key, submission);
-    notify("正在核对本次操作的回执…");
-    let feedback;
+    notify("正在发送并核对回执…");
+    let feedback = "";
+    let succeeded = false;
     try {
       const result = await request(submission);
       const message = result.message;
       if (!message?.id) throw Error("未取得消息编号。");
       attempts.delete(key);
+      succeeded = true;
       if (action.action === "send") {
-        $("text").value = ""; reply = null; draft.delete(ws); persistDraftsToStorage(); notifyParentDraftDirty();
+        $("text").value = "";
+        reply = null;
+        replySilent = false;
+        manualTargets = [];
+        boundMentions = [];
+        textBoundMentionIds.clear();
+        autoInsertedMentionTags.clear();
+        targets = [];
+        selectedRefs = undefined;
+        setRoomAttachments(body.workspaceDir, []);
+        hideUnknownMentionNotice();
+        closeMentionPopup();
+        autoGrowTextarea();
+        draftDirtyRooms.delete(normWsKey(body.workspaceDir));
+        writeRoomDraftToStorage(body.workspaceDir, null);
+        notifyParentDraftDirty();
       }
       feedback = result.partial ? (action.action === "join" && message.targets?.[0]?.retryAllowed ?
         "邀请未送达，已保留原记录。恢复后可重新邀请。" : "部分投递未确认，请逐人查看收件详情。") : action.action === "join" ?
@@ -1942,6 +3632,7 @@ function projectRoomClient() {
       if (result.error) feedback += " " + result.error;
       if (!messages.some(x => x.id === message.id)) messages.push(message);
       render(); $("feed").scrollTop = $("feed").scrollHeight;
+      notify(feedback);
     } catch (e) {
       if (e.reason === "roster_changed" || e.reason === "directory_incomplete") {
         attempts.delete(key);
@@ -1949,19 +3640,43 @@ function projectRoomClient() {
       } else feedback = "操作尚未确认。" + e.message + " 请先刷新核对，原样重试会保留请求号。";
     } finally {
       busy = false; composer(); showGroups();
-      await read(false, feedback, false, true);
+      if (succeeded) {
+        // Fast non-blocking background reconciliation so composer stays immediately usable while async delivery progresses.
+        void read(false, feedback, true, true, true);
+      } else {
+        await read(false, feedback, false, true, true);
+      }
     }
   }
 
   $("composer").onsubmit = e => {
     e.preventDefault();
+    syncAddressingState();
+    composer();
     if ($("send").disabled) return;
-    const mode = $("mode").value;
+    const mode = $("mode") ? $("mode").value : defaultSendMode;
     if (!mode || (mode === "all" && directoryWarning())) return;
     const lockedVer = reply && (reply.refVersionId || reply.record?.version) ? String(reply.refVersionId || reply.record.version) : "";
+    const cleanAttachments = getRoomAttachments(ws).map(a => ({
+      id: a.id, name: a.name, kind: a.kind, mime: a.mime, size: a.size,
+      ...(a.path ? { path: a.path } : {}),
+      ...(a.url ? { url: a.url } : {}),
+    }));
+    const cleanText = visibleText($("text").value);
+    if (!cleanText && !cleanAttachments.length) return;
+    // Guard against sending to all AI when the text contains an unmatched @mention (avoid unintended broadcast quota spend).
+    if (mode === "all") {
+      const { unmatched } = analyzeTextMentions($("text").value, boundMentions);
+      if (unmatched.length > 0 && allowUnknownMentionBroadcastForText !== cleanText) {
+        showUnknownMentionNotice(unmatched.map(u => u.token));
+        return;
+      }
+    }
+    hideUnknownMentionNotice();
     const data = {
       action: "send",
-      text: $("text").value.trim(),
+      text: cleanText,
+      ...(cleanAttachments.length ? { attachments: cleanAttachments } : {}),
       ...(reply ? { replyTo: reply.id, ...(lockedVer ? { refMessageId: reply.id, refVersionId: lockedVer } : {}) } : {}),
     };
     if (mode === "silent") { void write(data); return; }
@@ -1974,61 +3689,221 @@ function projectRoomClient() {
     void write(data);
   };
 
-  $("mode").onchange = () => {
-    if ($("mode").value !== "target") { targets = []; selectedRefs = undefined; }
+  if ($("mode")) {
+    $("mode").onchange = () => {
+      const v = $("mode").value;
+      if (v === "all" || v === "silent") {
+        defaultSendMode = v;
+        manualTargets = [];
+        boundMentions = [];
+        textBoundMentionIds.clear();
+        autoInsertedMentionTags.clear();
+        targets = [];
+        selectedRefs = undefined;
+        if (v === "silent" && reply) replySilent = true;
+      }
+      composer();
+      if (v === "target") choose(false);
+    };
+  }
+  $("text").oninput = () => {
+    pickInsertedSpan = null;
+    hideUnknownMentionNotice();
+    autoGrowTextarea();
+    updateMentionPopupFromCaret();
+    syncCurrentDraftSnapshot();
     composer();
-    if ($("mode").value === "target") choose(false);
   };
-  $("text").oninput = () => { syncCurrentDraftSnapshot(); composer(); };
-  $("text").addEventListener?.("focus", notifyParentDraftDirty);
-  $("text").addEventListener?.("blur", notifyParentDraftDirty);
-  window.addEventListener?.("beforeunload", syncCurrentDraftSnapshot);
+  if ($("unknownMentionPick")) {
+    $("unknownMentionPick").onclick = e => {
+      e?.stopPropagation?.();
+      cancelMentionBlurClose();
+      hideUnknownMentionNotice();
+      const box = $("text");
+      const pool = targetable();
+      if (!box || !pool.length) return;
+      const { unmatched } = analyzeTextMentions(box.value, boundMentions);
+      const first = unmatched[0];
+      if (first) {
+        mentionState.open = true;
+        mentionState.query = first.token.slice(1);
+        mentionState.start = first.start;
+        mentionState.end = first.end;
+        mentionState.items = pool.slice(0, 12);
+        mentionState.activeIdx = 0;
+        try { box.setSelectionRange(first.start + 1, first.end); } catch { /* ignore */ }
+        box.focus();
+        renderMentionPopup();
+      } else {
+        box.focus();
+        updateMentionPopupFromCaret();
+      }
+    };
+  }
+  if ($("unknownMentionForce")) {
+    $("unknownMentionForce").onclick = () => {
+      const cleanText = visibleText($("text").value);
+      hideUnknownMentionNotice();
+      allowUnknownMentionBroadcastForText = cleanText;
+      $("composer").requestSubmit();
+    };
+  }
+  $("text").addEventListener?.("click", updateMentionPopupFromCaret);
+  $("text").addEventListener?.("keyup", e => {
+    if (e && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateMentionPopupFromCaret();
+  });
+  $("text").addEventListener?.("focus", () => {
+    cancelMentionBlurClose();
+    notifyParentDraftDirty();
+  });
+  $("text").addEventListener?.("blur", () => {
+    cancelMentionBlurClose();
+    mentionBlurTimer = setTimeout(() => {
+      mentionBlurTimer = null;
+      const active = document.activeElement;
+      if (active === $("text") || active === $("pick") || active === $("unknownMentionPick") || $("mentionPopup")?.contains?.(active)) return;
+      closeMentionPopup();
+    }, 180);
+    notifyParentDraftDirty();
+  });
+  $("text").addEventListener?.("compositionstart", () => { isImeComposing = true; });
+  $("text").addEventListener?.("compositionend", () => {
+    isImeComposing = false;
+    lastCompositionEndMs = Date.now();
+  });
+  window.addEventListener?.("beforeunload", () => syncCurrentDraftSnapshot(false));
 
-  // Draggable composer height resizer with localStorage persistence
+  // Native clipboard image paste (Ctrl+V) & file drag-and-drop & attach button
+  const handleComposerPaste = e => {
+    const dt = e?.clipboardData;
+    if (!dt) return;
+    const files = [];
+    if (dt.items && dt.items.length) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile?.();
+          if (f) files.push(f);
+        }
+      }
+    } else if (dt.files && dt.files.length) {
+      files.push(...Array.from(dt.files));
+    }
+    if (!files.length) return;
+    const plain = typeof dt.getData === "function" ? dt.getData("text/plain") : "";
+    if (!plain) e.preventDefault?.();
+    void uploadRoomFiles(files);
+  };
+  $("text").addEventListener?.("paste", handleComposerPaste);
+  $("composer").addEventListener?.("dragover", e => {
+    const types = Array.from(e?.dataTransfer?.types || []);
+    if (!types.length || types.includes("Files")) {
+      e.preventDefault?.();
+      $("composer").classList.add("is-dragover");
+    }
+  });
+  $("composer").addEventListener?.("dragleave", e => {
+    if (!e?.relatedTarget || !$("composer").contains?.(e.relatedTarget)) {
+      $("composer").classList.remove("is-dragover");
+    }
+  });
+  $("composer").addEventListener?.("drop", e => {
+    e.preventDefault?.();
+    $("composer").classList.remove("is-dragover");
+    const files = e?.dataTransfer?.files;
+    if (files && files.length) void uploadRoomFiles(files);
+  });
+  if ($("attachBtn") && $("attachInput")) {
+    $("attachBtn").onclick = () => { if (!busy && room) $("attachInput").click(); };
+    $("attachInput").onchange = () => {
+      const files = $("attachInput").files;
+      if (files && files.length) void uploadRoomFiles(files);
+      $("attachInput").value = "";
+    };
+  }
+
+  // Draggable composer height resizer with localStorage persistence (min 40px, max 260px)
   (function initComposerResizer() {
     const resizer = $("composerResizer");
     const box = $("text");
     if (!box) return;
     try {
       const savedH = Number(window.localStorage?.getItem(COMPOSER_HEIGHT_KEY) || 0);
-      if (savedH >= 64 && savedH <= 520) box.style.height = savedH + "px";
+      if (savedH >= MIN_COMPOSER_H && savedH <= MAX_COMPOSER_H) {
+        userPinnedComposerHeight = savedH;
+        box.style.height = savedH + "px";
+      }
     } catch { /* ignore */ }
     if (!resizer) return;
-    resizer.addEventListener("dblclick", () => {
-      box.style.height = "";
+    resizer.addEventListener?.("dblclick", () => {
+      userPinnedComposerHeight = 0;
+      box.style.height = DEFAULT_COMPOSER_H + "px";
+      autoGrowTextarea();
       try { window.localStorage?.removeItem(COMPOSER_HEIGHT_KEY); } catch { /* ignore */ }
     });
-    resizer.addEventListener("mousedown", e => {
+    resizer.addEventListener?.("mousedown", e => {
       if (e.button !== 0) return;
       e.preventDefault();
       const startY = e.clientY;
-      const startH = box.getBoundingClientRect().height || 68;
+      const startH = box.getBoundingClientRect().height || DEFAULT_COMPOSER_H;
       resizer.classList.add("is-dragging");
       const onMove = mv => {
-        const nextH = Math.max(64, Math.min(Math.round(window.innerHeight * 0.55), Math.round(startH + (startY - mv.clientY))));
+        const dynMax = Math.min(MAX_COMPOSER_H, Math.max(MIN_COMPOSER_H + 40, Math.round((window.innerHeight || 700) * 0.45)));
+        const nextH = Math.max(MIN_COMPOSER_H, Math.min(dynMax, Math.round(startH + (startY - mv.clientY))));
+        userPinnedComposerHeight = nextH;
         box.style.height = nextH + "px";
       };
       const onUp = () => {
-        document.removeEventListener("mousemove", onMove);
-        document.removeEventListener("mouseup", onUp);
+        document.removeEventListener?.("mousemove", onMove);
+        document.removeEventListener?.("mouseup", onUp);
         resizer.classList.remove("is-dragging");
         try {
-          const finalH = Math.round(box.getBoundingClientRect().height);
-          if (finalH >= 64) window.localStorage?.setItem(COMPOSER_HEIGHT_KEY, String(finalH));
+          const dynMax = Math.min(MAX_COMPOSER_H, Math.max(MIN_COMPOSER_H + 40, Math.round((window.innerHeight || 700) * 0.45)));
+          const finalH = Math.max(MIN_COMPOSER_H, Math.min(dynMax, Math.round(box.getBoundingClientRect().height || userPinnedComposerHeight)));
+          userPinnedComposerHeight = finalH;
+          window.localStorage?.setItem(COMPOSER_HEIGHT_KEY, String(finalH));
         } catch { /* ignore */ }
       };
-      document.addEventListener("mousemove", onMove);
-      document.addEventListener("mouseup", onUp);
+      document.addEventListener?.("mousemove", onMove);
+      document.addEventListener?.("mouseup", onUp);
     });
   })();
   $("text").onkeydown = e => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229 || isImeComposing || (e.key === "Enter" && Date.now() - lastCompositionEndMs < 80)) return;
+    if (mentionState.open && mentionState.items.length) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.items.length;
+        renderMentionPopup();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        mentionState.activeIdx = (mentionState.activeIdx - 1 + mentionState.items.length) % mentionState.items.length;
+        renderMentionPopup();
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        selectMentionOption(mentionState.items[mentionState.activeIdx]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMentionPopup();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (!visibleText($("text").value) && !getRoomAttachments(ws).length) return;
       $("composer").requestSubmit();
     }
   };
-  $("switch").onchange = e => { showChatView(); change(e.target.value); };
+  $("switch").onchange = e => {
+    const nextWs = e.target.value;
+    showChatView();
+    change(nextWs);
+  };
   $("filter").oninput = showGroups;
   async function toggleMemberMute(p) {
     if (!room || !ws || busy) return;
@@ -2241,38 +4116,129 @@ function projectRoomClient() {
     });
   }
 
-  $("members").onclick = openMembersDialog;
-  if ($("catchupBtn")) $("catchupBtn").onclick = () => void requestThreeLineCatchup();
-  if ($("createGroupBtn")) $("createGroupBtn").onclick = () => void openCreateGroupDialog();
-  if ($("topCreateGroupBtn")) $("topCreateGroupBtn").onclick = () => void openCreateGroupDialog();
-  if ($("renameGroupBtn")) $("renameGroupBtn").onclick = openRenameGroupDialog;
-  if ($("dissolveGroupBtn")) $("dissolveGroupBtn").onclick = openDissolveGroupDialog;
-  $("pick").onclick = () => choose(false);
-  $("invite").onclick = () => choose(true);
+  $("members").onclick = () => { closeAllPopovers(); openMembersDialog(); };
+  if ($("catchupBtn")) $("catchupBtn").onclick = () => { closeAllPopovers(); void requestThreeLineCatchup(); };
+  if ($("createGroupBtn")) $("createGroupBtn").onclick = () => { closeAllPopovers(); void openCreateGroupDialog(); };
+  if ($("topCreateGroupBtn")) $("topCreateGroupBtn").onclick = () => { closeAllPopovers(); void openCreateGroupDialog(); };
+  if ($("renameGroupBtn")) $("renameGroupBtn").onclick = () => { closeAllPopovers(); openRenameGroupDialog(); };
+  if ($("dissolveGroupBtn")) $("dissolveGroupBtn").onclick = () => { closeAllPopovers(); openDissolveGroupDialog(); };
+  $("pick").onmousedown = e => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    cancelMentionBlurClose();
+  };
+  $("pick").onclick = e => {
+    e?.stopPropagation?.();
+    cancelMentionBlurClose();
+    closeAllPopovers();
+    if (!room || busy) return;
+    const pool = targetable();
+    if (!pool.length) return;
+    const box = $("text");
+    if ($("mentionPopup")) {
+      // If the popup is already open right at an empty "@", clicking @ again toggles it closed cleanly
+      // and removes the orphan "@" that #pick itself inserted so it doesn't activate broadcast send.
+      if (mentionState.open && mentionState.query === "") {
+        closeMentionPopup();
+        if (pickInsertedSpan) {
+          const { start: insStart, length: insLen } = pickInsertedSpan;
+          const curVal = box.value || "";
+          const seg = curVal.slice(insStart, insStart + insLen);
+          if (seg === "@" || seg === " @") {
+            box.value = curVal.slice(0, insStart) + curVal.slice(insStart + insLen);
+            try { box.setSelectionRange(insStart, insStart); } catch { /* ignore */ }
+            autoGrowTextarea();
+            syncCurrentDraftSnapshot();
+            composer();
+          }
+          pickInsertedSpan = null;
+        }
+        box.focus();
+        return;
+      }
+      const val = box.value || "";
+      const hasFocusedCaret = document.activeElement === box && Number.isFinite(box.selectionStart);
+      const start = hasFocusedCaret ? box.selectionStart : val.length;
+      const end = hasFocusedCaret && Number.isFinite(box.selectionEnd) ? box.selectionEnd : start;
+      const before = val.slice(0, start);
+      const alreadyAtTrigger = /(?:^|[\s，。！？、；：（）()\[\]【】])@[^\s@]{0,32}$/.test(before);
+      if (!alreadyAtTrigger) {
+        const prefix = start > 0 && !/\s$/.test(before) ? " " : "";
+        const insert = prefix + "@";
+        box.value = before + insert + val.slice(end);
+        pickInsertedSpan = { start, length: insert.length };
+        const pos = start + insert.length;
+        try { box.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      } else {
+        pickInsertedSpan = null;
+      }
+      box.focus();
+      updateMentionPopupFromCaret();
+      syncCurrentDraftSnapshot();
+      composer();
+    } else {
+      choose(false);
+    }
+  };
+  $("invite").onclick = () => { closeAllPopovers(); choose(true); };
   $("cancel").onclick = () => $("dialog").close();
-  $("cancelReply").onclick = () => { reply = null; composer(); };
+  if ($("replyModeToggle")) {
+    $("replyModeToggle").onclick = () => {
+      if (!reply || busy) return;
+      replySilent = !replySilent;
+      if (replySilent) {
+        manualTargets = [];
+        boundMentions = [];
+        textBoundMentionIds.clear();
+        autoInsertedMentionTags.clear();
+        targets = [];
+        selectedRefs = undefined;
+      }
+      syncCurrentDraftSnapshot();
+      composer();
+    };
+  }
+  $("cancelReply").onclick = () => {
+    reply = null;
+    replySilent = false;
+    syncCurrentDraftSnapshot();
+    composer();
+  };
   $("earlier").onclick = () => read(true);
   $("refresh").onclick = () => {
+    closeAllPopovers();
     void loadMobileDevices();
+    void loadCodexBackgroundReceive();
     if (ws) void read(false, "", false, true);
     else void initialize();
   };
   $("retryDirectory").onclick = () => read(false, "", false, true);
 
-  // Live SSE event stream: zero manual refreshing for messages, read receipts, members & UI hot-updates.
-  let sseSource = null, sseTimer = null, sseDirty = false, sseDirtyProjects = false, uiReloadPending = false;
-  const isEditingComposer = () => {
-    const active = document.activeElement;
-    if (!active) return false;
-    const tag = String(active.tagName || "").toUpperCase();
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(active.isContentEditable);
-  };
-  function maybeAutoReloadUi() {
-    if (!uiReloadPending) return;
-    if (busy || pending || $("dialog").open || $("reportPanel")?.open || isEditingComposer() || $("text").value.trim()) return;
-    uiReloadPending = false;
-    try { location.reload(); } catch { /* ignore */ }
+  // Live SSE event stream: reuse parent single SSE when same-origin embedded; standalone tab opens its own EventSource.
+  let sseSource = null, sseTimer = null, sseDirty = false, sseDirtyProjects = false;
+  let parentHeartbeatTimer = null, parentPongTimeout = null, lastParentSseAt = 0;
+
+  function isSameOriginEmbedded() {
+    if (!isEmbedded || !window.parent || window.parent === window) return false;
+    try {
+      const parentOrigin = window.parent.location?.origin;
+      if (parentOrigin === undefined) return true;
+      return Boolean(url.origin && url.origin !== "null" && parentOrigin === url.origin);
+    } catch {
+      return false;
+    }
   }
+
+  function showRoomUiUpdateBanner() {
+    const btn = $("roomUiUpdateBtn");
+    if (btn) btn.hidden = false;
+  }
+  if ($("roomUiUpdateBtn")) {
+    $("roomUiUpdateBtn").onclick = () => {
+      try { location.reload(); } catch { /* ignore */ }
+    };
+  }
+
   function scheduleLiveSync(refreshProjects = false) {
     sseDirty = true;
     if (refreshProjects) sseDirtyProjects = true;
@@ -2288,48 +4254,116 @@ function projectRoomClient() {
     }, 180);
   }
   function flushDeferredLiveSync() {
-    if (uiReloadPending) { maybeAutoReloadUi(); return; }
     if (sseDirty && ws && !busy && !pending && !$("dialog").open && !$("reportPanel")?.open) {
       scheduleLiveSync(sseDirtyProjects);
     }
   }
   if ($("dialog")) $("dialog").addEventListener?.("close", flushDeferredLiveSync);
-  if (typeof document.addEventListener === "function") {
-    document.addEventListener("focusout", () => { setTimeout(maybeAutoReloadUi, 260); });
+  if ($("reportPanel")) {
+    $("reportPanel").addEventListener?.("close", () => {
+      notifyParentDraftDirty();
+      flushDeferredLiveSync();
+    });
   }
+
+  function handleRoomSseEvent(eventName, payload) {
+    if (!eventName) return;
+    lastParentSseAt = Date.now();
+    if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
+    if (eventName === "sse.open" || eventName === "sse.status" || eventName === "sse.pong") {
+      if ($("refresh")) $("refresh").textContent = (payload && payload.connected === false) ? "重连中…" : "实时同步";
+      if (payload && payload.reconnect) scheduleLiveSync(true);
+      return;
+    }
+    if (eventName === "sse.error") {
+      if ($("refresh")) $("refresh").textContent = "重连中…";
+      return;
+    }
+    if (eventName === "room.updated" || eventName === "room.needs_human" ||
+        eventName === "session.message_sent" || eventName === "session.message_queued" ||
+        eventName === "session.message_injected" || eventName === "session.delivery_acked") {
+      scheduleLiveSync(true);
+      return;
+    }
+    if (eventName === "shell.updated") {
+      void loadCodexBackgroundReceive();
+      scheduleLiveSync(true);
+      return;
+    }
+    if (eventName === "state.changed") {
+      scheduleLiveSync(false);
+      return;
+    }
+    if (eventName === "ui.updated") {
+      const targets = payload && Array.isArray(payload.targets) ? payload.targets : null;
+      if (!targets || !targets.length || targets.includes("rooms") || targets.includes("all")) {
+        showRoomUiUpdateBanner();
+      }
+    }
+  }
+
+  function pingParentSse() {
+    if (!isSameOriginEmbedded()) return;
+    try {
+      window.parent.postMessage({ type: "exo:sse.ping" }, url.origin || "*");
+      if (parentPongTimeout) clearTimeout(parentPongTimeout);
+      parentPongTimeout = setTimeout(() => {
+        parentPongTimeout = null;
+        if (!document.hidden && ws && !busy && !pending && !$("dialog").open && !$("reportPanel")?.open) {
+          scheduleLiveSync(false);
+        }
+      }, 5000);
+    } catch { /* ignore */ }
+  }
+
+  function scheduleParentHeartbeat() {
+    if (!isSameOriginEmbedded() || parentHeartbeatTimer || typeof setTimeout !== "function") return;
+    parentHeartbeatTimer = setTimeout(() => {
+      parentHeartbeatTimer = null;
+      if (!document.hidden && Date.now() - lastParentSseAt >= 45000) {
+        pingParentSse();
+      }
+      scheduleParentHeartbeat();
+    }, 45000);
+  }
+
   function connectRoomSse() {
+    if (isSameOriginEmbedded()) {
+      if ($("refresh")) $("refresh").textContent = "实时同步";
+      lastParentSseAt = Date.now();
+      scheduleParentHeartbeat();
+      return;
+    }
     if (typeof EventSource !== "function" || sseSource) return;
     try {
       const es = new EventSource("/api/workbench-v2/events");
       sseSource = es;
       let openedOnce = false;
       es.onopen = () => {
-        if ($("refresh")) $("refresh").textContent = "实时同步";
-        if (openedOnce) scheduleLiveSync(true);
+        handleRoomSseEvent("sse.open", { connected: true, reconnect: openedOnce });
         openedOnce = true;
       };
       es.onerror = () => {
-        if ($("refresh")) $("refresh").textContent = "重连中…";
+        handleRoomSseEvent("sse.error", { connected: false });
       };
-      const onRoomEvent = () => scheduleLiveSync(true);
-      es.addEventListener("room.updated", onRoomEvent);
-      es.addEventListener("session.message_sent", onRoomEvent);
-      es.addEventListener("session.message_queued", onRoomEvent);
-      es.addEventListener("session.message_injected", onRoomEvent);
-      es.addEventListener("session.delivery_acked", onRoomEvent);
-      es.addEventListener("shell.updated", onRoomEvent);
-      es.addEventListener("state.changed", () => scheduleLiveSync(false));
-      es.addEventListener("ui.updated", () => {
-        uiReloadPending = true;
-        maybeAutoReloadUi();
+      const bindSse = (name) => es.addEventListener(name, ev => {
+        let parsed = null;
+        try { parsed = ev?.data ? JSON.parse(ev.data) : null; } catch { parsed = null; }
+        handleRoomSseEvent(name, parsed);
       });
-      window.addEventListener?.("beforeunload", () => { try { es.close(); } catch { /* ignore */ } });
+      for (const evName of [
+        "room.updated", "room.needs_human", "session.message_sent", "session.message_queued",
+        "session.message_injected", "session.delivery_acked", "shell.updated", "state.changed", "ui.updated",
+      ]) bindSse(evName);
     } catch { /* EventSource optional */ }
   }
 
   // Event-driven sync when returning to tab (no polling timers)
   document.addEventListener("visibilitychange", () => {
     const feed = $("feed");
+    if (!document.hidden && isSameOriginEmbedded() && Date.now() - lastParentSseAt > 15000) {
+      pingParentSse();
+    }
     if (!document.hidden && !directTarget && room && !pending && !busy && Date.now() - lastSyncAt > 15000 &&
         messages.length === room.messages?.length && !$("dialog").open && !$("reportPanel").open &&
         !feed.querySelector("details[open]") && !getSelection()?.toString() &&
@@ -2374,13 +4408,15 @@ function projectRoomClient() {
         applyTheme(msg.theme);
       } else if (msg.type === "exo:selectRoom") {
         selectRoomFromHost(msg.workspaceDir || "@all");
+      } else if (msg.type === "exo:sse" && typeof msg.event === "string") {
+        handleRoomSseEvent(msg.event, msg.data);
       }
     });
   }
 
   async function initialize() {
     const seq = ++era;
-    pending = true; composer();
+    pending = true; pendingBlocking = true; composer();
     try {
       const data = await fetchProjectsList();
       if (seq !== era) return;
@@ -2402,13 +4438,21 @@ function projectRoomClient() {
         change(groups.some(g => g.workspaceDir === "@all") ? "@all" : (groups[0]?.workspaceDir || ""));
       }
       void loadMobileDevices();
+      void loadCodexBackgroundReceive();
     } catch (e) {
       if (seq === era) notify("读取群聊列表失败。" + e.message + " 请刷新。");
     } finally {
-      if (seq === era) { pending = false; composer(); flushDeferredLiveSync(); }
+      if (seq === era) { pending = false; pendingBlocking = false; composer(); flushDeferredLiveSync(); }
     }
   }
   initialize();
   connectRoomSse();
-  window.addEventListener?.("beforeunload", () => { if (liveClockTimer && typeof clearTimeout === "function") clearTimeout(liveClockTimer); });
+  window.addEventListener?.("beforeunload", () => {
+    try { readAbortController?.abort(); } catch { /* ignore */ }
+    if (sseSource) { try { sseSource.close(); } catch { /* ignore */ } sseSource = null; }
+    if (sseTimer && typeof clearTimeout === "function") clearTimeout(sseTimer);
+    if (parentPongTimeout && typeof clearTimeout === "function") clearTimeout(parentPongTimeout);
+    if (parentHeartbeatTimer && typeof clearTimeout === "function") clearTimeout(parentHeartbeatTimer);
+    if (liveClockTimer && typeof clearTimeout === "function") clearTimeout(liveClockTimer);
+  });
 }

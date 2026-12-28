@@ -172,7 +172,8 @@ async function exercise(){
     assert.equal(attempts.length,6);
     const deliveryId=follow.message.targets[0].deliveryId;
     const {delivery}=await to("inbox",{deliveryId});
-    assert.ok(delivery.message.includes(follow.message.id));
+    assert.ok(delivery.message.includes("three"), "inbox delivery must retain complete message text");
+    assert.ok(!delivery.message.includes(follow.message.id), "human-facing message text must not leak raw room-UUID header");
     await to("ack",{directionRef:refs.get(a),deliveryId,messageSha256:delivery.messageSha256,
       summary:"已从原信入口核对本条群原件"});
     await assertWaiting(to,[]);

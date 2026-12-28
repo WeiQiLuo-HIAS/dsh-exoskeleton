@@ -233,7 +233,16 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     if (packed.length > maxChars) { addMsg("assistant", "正文和附件合计超过十万字符，尚未发送。请拆分或移除部分附件。"); return; }
     const to = mixed() ? selected() : null;
     if (mixed() && !to) return;
-    if (to?.direct && uncertainDirect && !window.confirm("上次未取得完整回执。重新向同一模型提交，可能再次消耗额度。继续吗？")) return;
+    if (to?.direct && uncertainDirect) {
+      let proceed = false;
+      void window.__EXO_DESKTOP__?.setPeekBlurLocked?.(true);
+      try {
+        proceed = Boolean(window.confirm("上次未取得完整回执。重新向同一模型提交，可能再次消耗额度。继续吗？"));
+      } finally {
+        void window.__EXO_DESKTOP__?.setPeekBlurLocked?.(false);
+      }
+      if (!proceed) return;
+    }
     busy = true;
     input.readOnly = true;
     render();
@@ -311,8 +320,25 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     }
   }
 
-  pick.onclick = () => { if (!busy) picker.click(); };
-  picker.onchange = () => { takeDrop(Array.from(picker.files || [])); picker.value = ""; };
+  let pickerBlurLocked = false;
+  const unlockPickerBlur = () => {
+    if (!pickerBlurLocked) return;
+    pickerBlurLocked = false;
+    void window.__EXO_DESKTOP__?.setPeekBlurLocked?.(false);
+  };
+  pick.onclick = () => {
+    if (busy) return;
+    pickerBlurLocked = true;
+    void window.__EXO_DESKTOP__?.setPeekBlurLocked?.(true);
+    picker.click();
+  };
+  picker.onchange = () => {
+    unlockPickerBlur();
+    takeDrop(Array.from(picker.files || []));
+    picker.value = "";
+  };
+  picker.addEventListener?.("cancel", unlockPickerBlur);
+  window.addEventListener?.("focus", unlockPickerBlur);
   target.onchange = () => {
     targetError = "";
     if (target.value && target.value !== chosenId) { chosenId = target.value; changed(); }
@@ -325,6 +351,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     const prefix = "帮我记住一条习惯：";
     if (!busy && !input.value.startsWith(prefix)) { input.value = prefix + input.value; changed(); }
     input.focus();
+    input.setSelectionRange?.(input.value.length, input.value.length);
   };
   sendBtn.addEventListener("click", send);
   input.addEventListener("keydown", (event) => {

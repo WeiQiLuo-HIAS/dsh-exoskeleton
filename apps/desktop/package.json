@@ -1,6 +1,6 @@
 {
   "name": "exoskeleton-desktop",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "外骨骼桌面本体软件（原生外壳、侧边小标签、探头浮窗、角落确认与系统托盘）",
   "type": "module",
   "private": true,

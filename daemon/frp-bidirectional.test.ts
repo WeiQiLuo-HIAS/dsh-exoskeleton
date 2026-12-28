@@ -8,6 +8,7 @@ import {
   buildAliyunFrpsInstallScript,
   buildFrpcToml,
   buildFrpsToml,
+  buildSshRelayKeeperScript,
   maskAuthToken,
   mountFrpTunnelRoutes,
   normalizeFrpConfig,
@@ -65,6 +66,7 @@ async function createIntegratedHarness(extraFrpOpts: Record<string, unknown> = {
   const publicUrlChanges: string[] = [];
   let daemonPort = 0;
 
+  let frpTunnelRef: ReturnType<typeof mountFrpTunnelRoutes> | null = null;
   const remoteTunnel = mountRemoteTunnelRoutes(webServer, {
     exoHome,
     discoveryPort: null,
@@ -72,6 +74,7 @@ async function createIntegratedHarness(extraFrpOpts: Record<string, unknown> = {
     verifyBearerToken: (t: string) => t === token,
     getRemoteToken: () => token,
     getPort: () => daemonPort,
+    onE2eeVerified: (info: Record<string, unknown>) => { frpTunnelRef?.recordPairedHostVerified(info); },
     readJsonBody,
     sendJson,
   });
@@ -86,6 +89,7 @@ async function createIntegratedHarness(extraFrpOpts: Record<string, unknown> = {
     sendJson,
     ...extraFrpOpts,
   });
+  frpTunnelRef = frpTunnel;
 
   const mobileRelay = mountMobileRelayRoutes(webServer, {
     checkAccess: (req: http.IncomingMessage) => {
@@ -203,12 +207,21 @@ describe("frp-tunnel configuration generation, security guards, and Aliyun deplo
     const frpcToml = buildFrpcToml(cfg, { localPort: 18958 });
     expect(frpcToml).toContain('serverAddr = "47.100.88.66"');
     expect(frpcToml).toContain("serverPort = 7000");
+    expect(frpcToml).toContain("loginFailExit = false");
     expect(frpcToml).toContain('auth.method = "token"');
     expect(frpcToml).toContain(`auth.token = "${cfg.authToken}"`);
     expect(frpcToml).toContain("transport.tls.enable = true");
     expect(frpcToml).toContain('localIP = "127.0.0.1"');
     expect(frpcToml).toContain("localPort = 18958");
     expect(frpcToml).toContain("remotePort = 18957");
+
+    const keeperScript = buildSshRelayKeeperScript({ serverAddr: "47.100.88.66", sshPort: 22, remotePort: 18957, localIngressPort: 18958 });
+    expect(keeperScript).toContain("ServerAliveInterval=15");
+    expect(keeperScript).toContain("ServerAliveCountMax=3");
+    expect(keeperScript).toContain("ExitOnForwardFailure=yes");
+    expect(keeperScript).toContain("TCPKeepAlive=yes");
+    expect(keeperScript).toContain("buildCleanTunnelEnv");
+    expect(keeperScript).toContain("runHealthCheck");
 
     const frpsToml = buildFrpsToml(cfg);
     expect(frpsToml).toContain("bindPort = 7000");
@@ -298,16 +311,28 @@ describe("end-to-end FRP ingress 426 guard + bidirectional E2EE (Phone <-> PC) l
       expect(bJson.error).toContain("exo-e2ee-v1");
     }
 
-    // 3. Honest public probe: reachable ingress succeeds with e2eeVerified=true, unreachable port fails honestly
+    // 3. Honest public probe: plaintext /ping proves reachability ONLY (never e2eeVerified=true), unreachable port fails honestly
     const probeOkRes = await fetch(`${h.daemonOrigin}/api/exoskeleton/remote/frp/probe`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ url: ingressOrigin, timeoutMs: 2000 }),
     });
-    const probeOk = (await probeOkRes.json()) as { ok: boolean; reachable: boolean; e2eeVerified: boolean };
+    const probeOk = (await probeOkRes.json()) as {
+      ok: boolean; reachable: boolean; e2eeVerified: boolean; e2eeRequired: boolean;
+      configured: { configured: boolean; updatedAt: string };
+      lastReachable: { reachable: boolean; url: string; checkedAt: string; verifiedAt: string };
+      pairedHostVerified: { verified: boolean; verifiedAt: string };
+    };
     expect(probeOk.ok).toBe(true);
     expect(probeOk.reachable).toBe(true);
-    expect(probeOk.e2eeVerified).toBe(true);
+    expect(probeOk.e2eeVerified).toBe(false);
+    expect(probeOk.e2eeRequired).toBe(true);
+    expect(probeOk.configured.configured).toBe(true);
+    expect(probeOk.configured.updatedAt).toBeTruthy();
+    expect(probeOk.lastReachable.reachable).toBe(true);
+    expect(probeOk.lastReachable.url).toBe(ingressOrigin);
+    expect(probeOk.lastReachable.verifiedAt).toBeTruthy();
+    expect(probeOk.pairedHostVerified.verified).toBe(false);
 
     const probeFailRes = await fetch(`${h.daemonOrigin}/api/exoskeleton/remote/frp/probe`, {
       method: "POST",
@@ -319,10 +344,14 @@ describe("end-to-end FRP ingress 426 guard + bidirectional E2EE (Phone <-> PC) l
     expect(probeFail.reachable).toBe(false);
     expect(probeFail.error.length).toBeGreaterThan(4);
 
-    // 4. Direction A (Phone -> PC over FRP ingress E2EE): query PC status securely
+    // 4. Direction A (Phone -> PC over FRP ingress E2EE): query PC status securely & verify pairedHostVerified flips true ONLY after real E2EE decrypt
     const phoneReadPc = await h.e2eeCall(ingressOrigin, "GET", "/api/exoskeleton/remote/status");
     expect(phoneReadPc.status).toBe(200);
     expect(phoneReadPc.data.ok).toBe(true);
+    const verifiedStatus = h.frpTunnel.getStatus();
+    expect(verifiedStatus.pairedHostVerified.verified).toBe(true);
+    expect(verifiedStatus.pairedHostVerified.verifiedAt).toBeTruthy();
+    expect(verifiedStatus.pairedHostVerified.via).toBe("frp");
 
     // 5. Direction B (PC -> Phone over FRP ingress E2EE): instant (<50ms) long-poll wake-up + encrypted receipt
     const pullPromise = h.e2eeCall(
@@ -697,5 +726,128 @@ describe("frpc process supervision mocks and zero-leak dispose()", () => {
     expect(pullClosed.data.closed).toBe(true);
     expect((dispatchClosed as { ok: boolean }).ok).toBe(false);
     expect(h.frpTunnel.getIngressPort()).toBe(0);
+  }, 15_000);
+
+  it("blocks out-of-order stale probe replies, rejects generic/campus 200 responses, strips proxy env vars, and restarts crashed frpc with backoff", async () => {
+    let releaseSlow: ((val: unknown) => void) | null = null;
+    const validPing = { ok: true, service: "exoskeleton-e2ee", protocol: "exo-e2ee-v1", e2eeRequired: true };
+    const spawnedEnvs: Array<Record<string, string | undefined>> = [];
+    const spawnedProcs: Array<EventEmitter & { pid: number; stdout: EventEmitter; stderr: EventEmitter; kill: () => void }> = [];
+    const savedProxyVars = {
+      HTTP_PROXY: process.env.HTTP_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      ALL_PROXY: process.env.ALL_PROXY,
+      http_proxy: process.env.http_proxy,
+      https_proxy: process.env.https_proxy,
+      all_proxy: process.env.all_proxy,
+      NO_PROXY: process.env.NO_PROXY,
+    };
+
+    process.env.HTTP_PROXY = "http://127.0.0.1:7890";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:7890";
+    process.env.ALL_PROXY = "socks5://127.0.0.1:7891";
+    process.env.http_proxy = "http://127.0.0.1:7890";
+    process.env.https_proxy = "http://127.0.0.1:7890";
+    process.env.all_proxy = "socks5://127.0.0.1:7891";
+    process.env.NO_PROXY = "localhost,127.0.0.1";
+
+    try {
+      const h = await createIntegratedHarness({
+        findFrpcFn: () => "mock-frpc",
+        frpcRestartBaseMs: 40,
+        frpcRestartMaxMs: 120,
+        maxFrpcRestarts: 3,
+        fetchFn: async (address: string) => {
+          const host = new URL(address).hostname;
+          if (host === "generic.invalid") return { status: 200, json: async () => ({ ok: true, service: "generic" }) };
+          if (host === "campus-html.invalid") return { status: 200, json: async () => { throw new SyntaxError("Unexpected token <"); } };
+          if (host === "campus-null.invalid") return { status: 200, json: async () => null };
+          if (host === "slow.invalid") return await new Promise((r) => { releaseSlow = r; });
+          if (host === "offline.invalid") throw new Error("network unreachable");
+          return { status: 200, json: async () => validPing };
+        },
+        spawnFn: (_bin: string, _args: string[], opts: { env?: Record<string, string | undefined> }) => {
+          spawnedEnvs.push({ ...(opts?.env || {}) });
+          const proc = new EventEmitter() as EventEmitter & { pid: number; stdout: EventEmitter; stderr: EventEmitter; kill: () => void };
+          proc.pid = 51000 + spawnedProcs.length;
+          proc.stdout = new EventEmitter();
+          proc.stderr = new EventEmitter();
+          proc.kill = () => { proc.emit("exit", 0); };
+          spawnedProcs.push(proc);
+          setTimeout(() => { proc.stdout.emit("data", "start proxy success\n"); }, 10);
+          return proc;
+        },
+      });
+
+      // 1. Generic 200 JSON, campus 200 HTML, and 200 null must all fail honestly with e2eeVerified=false
+      for (const badHost of ["generic.invalid", "campus-html.invalid", "campus-null.invalid"]) {
+        const res = await h.frpTunnel.probePublicEndpoint(`https://${badHost}`);
+        expect(res.ok).toBe(false);
+        expect(res.reachable).toBe(false);
+        expect(res.e2eeVerified).toBe(false);
+        expect(res.error).toContain("不是外骨骼服务");
+      }
+
+      // Valid plaintext /ping sets reachable=true but e2eeVerified MUST remain false
+      const pingOk = await h.frpTunnel.probePublicEndpoint("https://valid.invalid");
+      expect(pingOk.ok).toBe(true);
+      expect(pingOk.reachable).toBe(true);
+      expect(pingOk.e2eeVerified).toBe(false);
+
+      // 2. Out-of-order probe reply (slow.invalid resolving AFTER offline.invalid) must NOT overwrite latest probe
+      const slowPromise = h.frpTunnel.probePublicEndpoint("https://slow.invalid");
+      expect(releaseSlow).toBeTruthy();
+      const latest = await h.frpTunnel.probePublicEndpoint("https://offline.invalid");
+      expect(latest.reachable).toBe(false);
+      releaseSlow!({ status: 200, json: async () => validPing });
+      await slowPromise;
+      const stAfterRace = h.frpTunnel.getStatus();
+      expect(stAfterRace.probe.url).toBe("https://offline.invalid");
+      expect(stAfterRace.probe.reachable).toBe(false);
+      expect(stAfterRace.lastReachable.url).toBe("https://offline.invalid");
+      expect(stAfterRace.lastReachable.reachable).toBe(false);
+
+      // 3. Config change (configGen bump) also blocks in-flight old probe from overwriting state
+      releaseSlow = null;
+      const slowBeforeCfg = h.frpTunnel.probePublicEndpoint("https://slow.invalid");
+      expect(releaseSlow).toBeTruthy();
+      await fetch(`${h.daemonOrigin}/api/exoskeleton/remote/frp/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true, serverAddr: "203.0.113.88", remotePort: 18957 }),
+      });
+      releaseSlow!({ status: 200, json: async () => validPing });
+      await slowBeforeCfg;
+      expect(h.frpTunnel.getStatus().probe.url).toBe("");
+      expect(h.frpTunnel.getStatus().probe.reachable).toBe(false);
+
+      // 4. Start frpc: proxy env vars stripped (NO_PROXY preserved) + unexpected exit triggers backoff restart
+      const started = await h.frpTunnel.startFrpc();
+      expect(started.body.ok).toBe(true);
+      expect(spawnedProcs).toHaveLength(1);
+      const env0 = spawnedEnvs[0];
+      for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
+        expect(env0[k]).toBeUndefined();
+      }
+      expect(env0.NO_PROXY).toBe("localhost,127.0.0.1");
+
+      // Simulate unexpected runtime crash after successful startup -> should auto-restart with backoff
+      spawnedProcs[0].emit("exit", 137);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(spawnedProcs.length).toBeGreaterThanOrEqual(2);
+      expect(h.frpTunnel.getStatus().frpc.running).toBe(true);
+
+      // Manual stop prevents any further restart
+      const countBeforeStop = spawnedProcs.length;
+      h.frpTunnel.stopFrpc();
+      await new Promise((r) => setTimeout(r, 120));
+      expect(spawnedProcs.length).toBe(countBeforeStop);
+      expect(h.frpTunnel.getStatus().frpc.running).toBe(false);
+    } finally {
+      for (const [k, v] of Object.entries(savedProxyVars)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   }, 15_000);
 });

@@ -18,6 +18,7 @@ import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BUILTIN_MATURITY_MANIFEST } from "./extension-slots.mjs";
 import { buildCapabilityCatalog, buildCompactAgentRoutingMap } from "./capability-registry.mjs";
+import { listLocalSnapshots } from "./local-backup-snapshot.mjs";
 import { sendJson as sendJsonDefault } from "../core/shared-http.mjs";
 import {
   ASSETS_REFRESH_ROUTE_PATH,
@@ -41,6 +42,7 @@ export const AGENT_KIT_DOCS = Object.freeze([
   Object.freeze({ id: "adapter-kit", path: "shells/ADAPTER_KIT.md", when: "接入桌面 AI 宿主或本机浏览器网页 AI 桥接" }),
   Object.freeze({ id: "remote-relay-kit", path: "shells/REMOTE_RELAY_KIT.md", when: "手机 ShellMind 扫码联动、USB 副屏与公网加密中转" }),
   Object.freeze({ id: "ecosystem-reuse-kit", path: "shells/ECOSYSTEM_REUSE_KIT.md", when: "原样复用本机已装专业生态（如 ChemSmith）而非重造轮子" }),
+  Object.freeze({ id: "concurrency-kit", path: "shells/CONCURRENCY_KIT.md", when: "多 Agent / 多子体高并发前查看本机实时算力、各家子体实况与自主调度思路" }),
 ]);
 const DEFAULT_SOURCE_TIMEOUT_MS = 3500;
 const DEFAULT_GIT_TIMEOUT_MS = 2500;
@@ -156,6 +158,13 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
           summary: "提交记忆新增或修订提案（核心规范区自动进入人类审批门禁；兼容快捷别名 save）。",
           userIntents: ["把刚才确认的结论沉淀进我的记忆", "更新某张记忆卡片的内容"],
           keyArgs: ["path", "content", "mode", "reason"],
+          httpRoute: "POST /api/exoskeleton/memory/propose",
+        },
+        {
+          op: "save",
+          summary: "快捷保存记忆文档（path + content）或追加事件记录到记忆胶带（topic + summary）。",
+          userIntents: ["快速保存一段笔记到指定记忆路径", "快速记录一条主题事件到记忆胶带"],
+          keyArgs: ["path", "content", "topic", "summary", "domain"],
           httpRoute: "POST /api/exoskeleton/memory/propose",
         },
         {
@@ -843,6 +852,10 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
     { method: "POST", path: "/api/exoskeleton/undo/revert", readOnly: false, purpose: "无损一键撤回（Git 走 stash/revert，普通文件夹走本地轻量快照还原且自动备份当前版）。" },
     { method: "GET", path: "/api/exoskeleton/vitals", readOnly: true, purpose: "读取中枢实时心跳、探活延迟、Token 遥测与活跃任务数。" },
     { method: "POST", path: "/api/exoskeleton/vitals/probe", readOnly: false, purpose: "发起一次真实本机回环延迟探活。" },
+    { method: "GET", path: "/api/exoskeleton/resources/status", readOnly: true, purpose: "只读查看本机实时硬件负载（物理核/CPU/内存）与全机各家在跑会话/子体全景，供 Agent 自主决定并发（无硬上限）。" },
+    { method: "POST", path: "/api/exoskeleton/resources/announce", readOnly: false, purpose: "向全机共享黑板自愿报备当前子体数与任务类型（永不拦截，总群实时可见，进程退出自动摘除）。" },
+    { method: "POST", path: "/api/exoskeleton/resources/acquire", readOnly: false, purpose: "可选协同重活槽位申请（支持 PID 存活自动收槽与超时降级放行）。" },
+    { method: "POST", path: "/api/exoskeleton/resources/release", readOnly: false, purpose: "释放已报备或已占用的资源槽位。" },
   ]),
   mobileCompanion: Object.freeze([
     { method: "GET", path: "/api/exoskeleton/mobile/status", readOnly: true, purpose: "查询手机伴侣连接状态、在线宿主与待审批项。" },
@@ -1146,13 +1159,47 @@ async function buildCapabilitiesSection(deps, timeoutMs) {
   };
 }
 
-async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIMEOUT_MS) {
+function readLocalSnapshotsForManifest(dir, opts = {}) {
+  const byId = new Map();
+  const collect = (list) => {
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!item || typeof item !== "object" || !item.snapshotId) continue;
+      if (!byId.has(item.snapshotId)) byId.set(item.snapshotId, item);
+    }
+  };
+  try {
+    if (typeof opts.snapshotBaseDir === "string" && opts.snapshotBaseDir.trim()) {
+      collect(listLocalSnapshots(dir, { snapshotBaseDir: opts.snapshotBaseDir.trim() }));
+    } else {
+      collect(listLocalSnapshots(dir));
+      if (typeof opts.exoHome === "string" && opts.exoHome.trim()) {
+        collect(listLocalSnapshots(dir, { snapshotBaseDir: join(resolve(opts.exoHome.trim()), "local-snapshots") }));
+      }
+    }
+  } catch { /* best-effort read-only local snapshot lookup */ }
+  const allSnapshots = [...byId.values()].sort((a, b) => (Date.parse(b.at || "") || 0) - (Date.parse(a.at || "") || 0));
+  const validSnapshots = allSnapshots.filter((s) => Array.isArray(s.files) && s.files.length > 0);
+  const latestRaw = validSnapshots[0] || allSnapshots[0] || null;
+  const latestSnapshot = latestRaw
+    ? {
+        snapshotId: clean(latestRaw.snapshotId, 64),
+        title: clean(latestRaw.title, 140),
+        at: clean(latestRaw.at, 60),
+        filesChanged: Number(latestRaw.filesChanged || (Array.isArray(latestRaw.files) ? latestRaw.files.length : 0)),
+      }
+    : null;
+  return { allSnapshots, validSnapshots, latestSnapshot };
+}
+
+async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, opts = {}) {
   const dir = typeof workspaceDir === "string" && workspaceDir.trim() ? resolve(workspaceDir.trim()) : "";
   if (!dir) {
     return {
       status: "unavailable",
       workspaceDir: "",
       isGitRepo: false,
+      backupMode: "none",
+      supportsLocalSnapshot: false,
       available: false,
       canUndo: false,
       undoKind: "none",
@@ -1160,8 +1207,11 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
       dirtyCount: 0,
       hasHead: false,
       revertableCommitCount: 0,
+      localSnapshotCount: 0,
+      revertableSnapshotCount: 0,
       latestCommit: null,
-      message: "未指定工作区，暂无法检测 Git 快照撤回状态。",
+      latestSnapshot: null,
+      message: "未指定工作区，暂无法检测快照撤回状态。",
     };
   }
   try {
@@ -1170,6 +1220,8 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
         status: "unavailable",
         workspaceDir: dir,
         isGitRepo: false,
+        backupMode: "none",
+        supportsLocalSnapshot: false,
         available: false,
         canUndo: false,
         undoKind: "none",
@@ -1177,10 +1229,40 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
         dirtyCount: 0,
         hasHead: false,
         revertableCommitCount: 0,
+        localSnapshotCount: 0,
+        revertableSnapshotCount: 0,
         latestCommit: null,
-        message: "工作区目录不存在，暂不支持 Git 快照撤回。",
+        latestSnapshot: null,
+        message: "工作区目录不存在，暂不支持快照撤回。",
       };
     }
+
+    const localSnapInfo = readLocalSnapshotsForManifest(dir, opts);
+    const buildPlainFolderUndo = () => {
+      const hasValidSnaps = localSnapInfo.validSnapshots.length > 0;
+      return {
+        status: "ok",
+        workspaceDir: dir,
+        isGitRepo: false,
+        backupMode: "local_snapshot",
+        supportsLocalSnapshot: true,
+        available: hasValidSnaps,
+        canUndo: hasValidSnaps,
+        undoKind: hasValidSnaps ? "local_snapshot" : "none",
+        clean: true,
+        dirtyCount: 0,
+        hasHead: false,
+        revertableCommitCount: 0,
+        localSnapshotCount: localSnapInfo.allSnapshots.length,
+        revertableSnapshotCount: localSnapInfo.validSnapshots.length,
+        latestCommit: null,
+        latestSnapshot: localSnapInfo.latestSnapshot,
+        message: hasValidSnaps
+          ? `当前为普通文件夹（免 Git），已留存 ${localSnapInfo.validSnapshots.length} 份可无损还原的本地轻量备份快照，随时可一键撤回。`
+          : "当前为普通文件夹，支持免 Git 本地轻量备份快照；改文件前先拍快照留底后即可随时无损撤回。",
+      };
+    };
+
     const runGit = (args) => execFileAsync("git", args, {
       cwd: dir,
       windowsHide: true,
@@ -1198,26 +1280,17 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
       const killed = Boolean(gitErr && typeof gitErr === "object" && gitErr.killed);
       const stderrText = String(gitErr?.stderr || gitErr?.message || "");
       const isNotRepo = /not a git repository/i.test(stderrText) || (typeof code === "number" && code === 128 && !killed);
-      if (code === "ENOENT" || killed || !isNotRepo) {
+      if (code === "ENOENT") {
+        // Even without Git installed, ordinary-folder local snapshot undo remains fully supported.
+        return buildPlainFolderUndo();
+      }
+      if (killed || !isNotRepo) {
         throw gitErr;
       }
       insideWorkTree = false;
     }
     if (!insideWorkTree) {
-      return {
-        status: "ok",
-        workspaceDir: dir,
-        isGitRepo: false,
-        available: false,
-        canUndo: false,
-        undoKind: "none",
-        clean: false,
-        dirtyCount: 0,
-        hasHead: false,
-        revertableCommitCount: 0,
-        latestCommit: null,
-        message: "当前工作区不是 Git 仓库，暂不支持一键快照撤回。",
-      };
+      return buildPlainFolderUndo();
     }
 
     let hasHead = false;
@@ -1260,15 +1333,19 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
     }
 
     const hasDirty = dirtyCount > 0;
-    const canUndo = hasDirty ? hasHead : revertableCommitCount > 0;
+    const hasValidSnaps = localSnapInfo.validSnapshots.length > 0;
+    const gitCanUndo = hasDirty ? hasHead : revertableCommitCount > 0;
+    const canUndo = gitCanUndo || hasValidSnaps;
     const undoKind = hasDirty
-      ? (hasHead ? "worktree_dirty" : "none")
-      : (revertableCommitCount > 0 ? "commit_revert" : "none");
+      ? (hasHead ? "worktree_dirty" : (hasValidSnaps ? "local_snapshot" : "none"))
+      : (revertableCommitCount > 0 ? "commit_revert" : (hasValidSnaps ? "local_snapshot" : "none"));
 
     return {
       status: "ok",
       workspaceDir: dir,
       isGitRepo: true,
+      backupMode: "git",
+      supportsLocalSnapshot: true,
       available: canUndo,
       canUndo,
       undoKind,
@@ -1276,20 +1353,29 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
       dirtyCount,
       hasHead,
       revertableCommitCount,
+      localSnapshotCount: localSnapInfo.allSnapshots.length,
+      revertableSnapshotCount: localSnapInfo.validSnapshots.length,
       latestCommit,
+      latestSnapshot: localSnapInfo.latestSnapshot,
       message: hasDirty
         ? (hasHead
           ? `当前有 ${dirtyCount} 处未提交改动，可无损备份至本地暂存（git stash）并还原工作区。`
-          : `当前有 ${dirtyCount} 处未提交改动，但仓库尚未建立初始提交，暂不支持自动暂存撤回。`)
+          : (hasValidSnaps
+            ? `仓库尚未建立初始提交，但已留存 ${localSnapInfo.validSnapshots.length} 份本地文件备份快照，可随时无损撤回。`
+            : `当前有 ${dirtyCount} 处未提交改动，仓库尚未建立初始提交，可通过本地文件快照备份后撤回。`))
         : (revertableCommitCount > 0
           ? `工作区干净，可安全撤回最近 ${revertableCommitCount} 条历史提交中的任意一条。`
-          : "当前仓库还没有可撤回的历史提交记录。"),
+          : (hasValidSnaps
+            ? `已留存 ${localSnapInfo.validSnapshots.length} 份本地文件备份快照，可随时无损撤回。`
+            : "当前仓库还没有可撤回的历史提交记录，亦支持改前本地轻量快照备份。")),
     };
   } catch (err) {
     return {
       status: "degraded",
       workspaceDir: dir,
       isGitRepo: false,
+      backupMode: "none",
+      supportsLocalSnapshot: false,
       available: false,
       canUndo: false,
       undoKind: "none",
@@ -1297,9 +1383,12 @@ async function inspectGitUndoReadOnly(workspaceDir, timeoutMs = DEFAULT_GIT_TIME
       dirtyCount: 0,
       hasHead: false,
       revertableCommitCount: 0,
+      localSnapshotCount: 0,
+      revertableSnapshotCount: 0,
       latestCommit: null,
+      latestSnapshot: null,
       degradedReason: err instanceof Error ? err.message : String(err),
-      message: "Git 快照状态检测异常，已降级返回。",
+      message: "快照状态检测异常，已降级返回。",
     };
   }
 }
@@ -1877,20 +1966,32 @@ async function buildGitUndoSnapshot(deps, targetWorkspaceDir, timeoutMs) {
     const r = await runWithTimeout(() => deps.getGitUndoStatus(targetWorkspaceDir), timeoutMs, "gitUndo");
     if (r.ok && r.value && typeof r.value === "object") {
       const v = r.value;
-      const canUndo = Boolean(v.canUndo ?? v.available);
+      const snaps = Array.isArray(v.snapshots) ? v.snapshots : [];
+      const validSnaps = snaps.filter((s) => Array.isArray(s?.files) && s.files.length > 0);
+      const localSnapshotCount = Number(v.localSnapshotCount ?? snaps.length);
+      const revertableSnapshotCount = Number(v.revertableSnapshotCount ?? validSnaps.length);
+      const canUndo = Boolean(v.canUndo ?? v.available ?? revertableSnapshotCount > 0);
+      const undoKind = clean(v.undoKind, 32) || (canUndo ? (v.isGitRepo ? "commit_revert" : "local_snapshot") : "none");
       return {
         status: v.status || "ok",
         workspaceDir: clean(v.workspaceDir || targetWorkspaceDir, 400),
         isGitRepo: Boolean(v.isGitRepo),
+        backupMode: clean(v.backupMode, 32) || (v.isGitRepo ? "git" : "local_snapshot"),
+        supportsLocalSnapshot: v.supportsLocalSnapshot !== false,
         available: canUndo,
         canUndo,
-        undoKind: clean(v.undoKind, 32) || (canUndo ? "commit_revert" : "none"),
+        undoKind,
         clean: Boolean(v.clean),
         dirtyCount: Number(v.dirtyCount || 0),
         hasHead: v.hasHead !== undefined ? Boolean(v.hasHead) : Boolean(v.isGitRepo),
         revertableCommitCount: Number(v.revertableCommitCount ?? (Array.isArray(v.commits) ? v.commits.filter((c) => c?.canRevert).length : 0)),
+        localSnapshotCount,
+        revertableSnapshotCount,
         latestCommit: v.latestCommit || (Array.isArray(v.commits) && v.commits[0]
           ? { shortHash: clean(v.commits[0].shortHash, 20), title: clean(v.commits[0].title, 140), at: clean(v.commits[0].at, 60), canRevert: Boolean(v.commits[0].canRevert) }
+          : null),
+        latestSnapshot: v.latestSnapshot || (validSnaps[0]
+          ? { snapshotId: clean(validSnaps[0].snapshotId, 64), title: clean(validSnaps[0].title, 140), at: clean(validSnaps[0].at, 60), filesChanged: Number(validSnaps[0].filesChanged || 0) }
           : null),
         message: clean(v.message, 260),
       };
@@ -1899,6 +2000,8 @@ async function buildGitUndoSnapshot(deps, targetWorkspaceDir, timeoutMs) {
       status: "degraded",
       workspaceDir: clean(targetWorkspaceDir, 400),
       isGitRepo: false,
+      backupMode: "none",
+      supportsLocalSnapshot: false,
       available: false,
       canUndo: false,
       undoKind: "none",
@@ -1906,12 +2009,18 @@ async function buildGitUndoSnapshot(deps, targetWorkspaceDir, timeoutMs) {
       dirtyCount: 0,
       hasHead: false,
       revertableCommitCount: 0,
+      localSnapshotCount: 0,
+      revertableSnapshotCount: 0,
       latestCommit: null,
-      degradedReason: r.error || "Git 撤回状态查询失败",
-      message: "Git 快照撤回状态查询异常，已降级返回。",
+      latestSnapshot: null,
+      degradedReason: r.error || "快照撤回状态查询失败",
+      message: "快照撤回状态查询异常，已降级返回。",
     };
   }
-  return inspectGitUndoReadOnly(targetWorkspaceDir, Math.min(timeoutMs, DEFAULT_GIT_TIMEOUT_MS));
+  return inspectGitUndoReadOnly(targetWorkspaceDir, Math.min(timeoutMs, DEFAULT_GIT_TIMEOUT_MS), {
+    exoHome: deps.exoHome,
+    snapshotBaseDir: deps.snapshotBaseDir,
+  });
 }
 
 function readActivePreferencesForManifest(deps, limit = 8) {
@@ -2138,6 +2247,8 @@ export function buildCompactAgentManifest(fullManifest) {
       gitUndo: {
         workspaceDir: live.gitUndo?.workspaceDir || "",
         isGitRepo: Boolean(live.gitUndo?.isGitRepo),
+        ...(live.gitUndo?.supportsLocalSnapshot ? { supportsLocalSnapshot: true } : {}),
+        ...(Number(live.gitUndo?.localSnapshotCount || 0) > 0 ? { localSnapshotCount: Number(live.gitUndo.localSnapshotCount) } : {}),
         canUndo: Boolean(live.gitUndo?.canUndo),
         undoKind: live.gitUndo?.undoKind || "none",
         dirtyCount: Number(live.gitUndo?.dirtyCount || 0),

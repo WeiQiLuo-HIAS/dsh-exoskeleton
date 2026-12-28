@@ -51,10 +51,14 @@ button,input{font-family:inherit;font-size:inherit;color:inherit;background:none
 button{cursor:pointer;transition:background-color .15s,opacity .15s,border-color .15s}
 button:disabled{opacity:.45;cursor:not-allowed}
 svg.ic{width:15px;height:15px;stroke:currentColor;stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;display:block}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex-shrink:0;animation:exo-pulse 2.4s ease-in-out infinite}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex-shrink:0;transition:background-color .2s,border-color .2s}
+.dot[data-status="online"]{background:var(--green);animation:exo-pulse 2.4s ease-in-out infinite}
+.dot[data-status="stopped"]{background:var(--red);animation:none}
+.dot[data-status="offline"]{background:transparent;border:1.5px solid var(--muted);animation:none}
+.dot[data-status="checking"]{background:var(--muted);animation:none}
 @keyframes exo-pulse{0%,100%{box-shadow:0 0 0 0 var(--green-soft)}50%{box-shadow:0 0 0 5px rgba(34,160,107,0)}}`;
 
-const THEME_INIT_SCRIPT = `(function(){var q="";try{q=new URLSearchParams(location.search||"").get("theme")||""}catch(e){}var dark=false;try{dark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)}catch(e){}document.documentElement.setAttribute("data-theme",(q==="dark"||q==="light")?q:(dark?"dark":"light"));if(window.__EXO_DESKTOP__)document.documentElement.setAttribute("data-desktop-app","1");try{window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",function(ev){if(q!=="dark"&&q!=="light")document.documentElement.setAttribute("data-theme",ev.matches?"dark":"light")})}catch(e){}})();`;
+const THEME_INIT_SCRIPT = `(function(){var q="";try{q=new URLSearchParams(location.search||"").get("theme")||""}catch(e){}function norm(v){if(v==="dark"||v==="light")return v;if(v&&typeof v==="object"){if(v.theme==="dark"||v.theme==="light")return v.theme;if(typeof v.shouldUseDarkColors==="boolean")return v.shouldUseDarkColors?"dark":"light";}return "";}function apply(v){var t=norm(v);if(t)document.documentElement.setAttribute("data-theme",t);}var dark=false;try{dark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)}catch(e){}apply((q==="dark"||q==="light")?q:(dark?"dark":"light"));if(window.__EXO_DESKTOP__){document.documentElement.setAttribute("data-desktop-app","1");try{if(typeof window.__EXO_DESKTOP__.onThemeChanged==="function")window.__EXO_DESKTOP__.onThemeChanged(function(p){apply(p);});}catch(e){}}try{window.addEventListener("message",function(ev){if(ev.origin!==location.origin||!ev.data||typeof ev.data!=="object")return;if(ev.data.type==="exo:theme-changed")apply(ev.data);});}catch(e){}try{window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",function(ev){if(!window.__EXO_DESKTOP__&&q!=="dark"&&q!=="light")apply(ev.matches?"dark":"light");});}catch(e){}})();`;
 
 export function renderPeekHtml(meta = {}) {
   const apiPrefix = String(meta.apiPrefix || "/api/workbench-v2").replace(/\/+$/, "");
@@ -72,7 +76,11 @@ html[data-desktop-app="1"] .shell{background:var(--glass);backdrop-filter:blur(2
 html[data-desktop-app="1"] .head{-webkit-app-region:drag}
 .head button{-webkit-app-region:no-drag}
 .brand,.head-acts{display:flex;align-items:center;gap:7px}
-.brand{font-weight:600;font-size:13.5px}
+.brand{font-weight:600;font-size:13.5px;min-width:0}
+.brand-state{font-size:11px;font-weight:500;padding:1px 6px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.brand-state[data-status="online"]{color:var(--green);background:var(--green-soft);border-color:transparent}
+.brand-state[data-status="stopped"]{color:var(--red);background:var(--red-soft);border-color:transparent}
+.brand-state[data-status="offline"]{color:var(--muted);background:var(--surface);border-color:var(--border)}
 .btn-top{height:28px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:var(--surface);font-size:12px;display:inline-flex;align-items:center}
 .btn-top:hover{border-color:var(--strong)}
 .btn-stop{color:var(--red)}
@@ -135,7 +143,7 @@ html[data-desktop-app="1"] .foot{background:var(--glass-sub)}
 <body>
 <div class="shell" id="peekShell">
   <header class="head">
-    <div class="brand"><span class="dot"></span><span>桌面外骨骼</span></div>
+    <div class="brand" id="peekBrand" title="正在核对本机核心状态"><span class="dot" id="peekStatusDot" data-status="checking"></span><span>桌面外骨骼</span><span class="brand-state" id="peekStatusText" data-status="checking">连接中</span></div>
     <div class="head-acts">
       <button type="button" class="btn-top" id="openMainBtn">打开完整窗口</button>
       <button type="button" class="btn-top btn-stop" id="stopBtn">停下</button>
@@ -168,16 +176,58 @@ html[data-desktop-app="1"] .foot{background:var(--glass-sub)}
   "use strict";
   var API=${JSON.stringify(apiPrefix)},feed=document.getElementById("feed"),emptyHint=document.getElementById("emptyHint");
   var input=document.getElementById("msgInput"),sendBtn=document.getElementById("sendBtn"),attBar=document.getElementById("attBar"),dropMask=document.getElementById("dropMask");
-  function openMain(){if(window.__EXO_DESKTOP__&&typeof window.__EXO_DESKTOP__.openMainWindow==="function"){window.__EXO_DESKTOP__.openMainWindow();return;}window.open("/","_blank","noopener");}
+  var openMainBtn=document.getElementById("openMainBtn"),stopBtn=document.getElementById("stopBtn"),hintPhoneBtn=document.getElementById("hintPhoneBtn"),openingMain=false,stopping=false,loadingPhone=false;
+  var statusDot=document.getElementById("peekStatusDot"),statusText=document.getElementById("peekStatusText"),brandEl=document.getElementById("peekBrand");
+  var liveState={online:false,halted:false,budgetTripped:false,status:"checking"};
+  function applyLiveStatus(next){
+    var st=next&&next.status?String(next.status):"checking";
+    liveState={online:Boolean(next&&next.online),halted:Boolean(next&&next.halted),budgetTripped:Boolean(next&&next.budgetTripped),status:st};
+    var label=st==="online"?"在线":(st==="stopped"?(liveState.halted?"已停下":"预算暂停"):(st==="offline"?"离线":"连接中"));
+    var tip=st==="online"?"本机核心在线运行中":(st==="stopped"?(liveState.halted?"已触发全局急停，非只读执行已暂停":"已触发预算保护暂停"):(st==="offline"?"本机外骨骼核心暂未连通":"正在核对本机核心状态"));
+    if(statusDot)statusDot.setAttribute("data-status",st);
+    if(statusText){statusText.setAttribute("data-status",st);statusText.textContent=label;}
+    if(brandEl)brandEl.title=tip;
+    if(stopBtn&&!stopping){
+      stopBtn.textContent=liveState.halted?"恢复":"停下";
+      stopBtn.classList.toggle("btn-stop",!liveState.halted);
+      stopBtn.disabled=st==="offline";
+    }
+  }
+  var statusEpoch=0;
+  function refreshLiveStatus(){
+    var rev=++statusEpoch;
+    return Promise.all([reqJson("/health"),reqJson("/api/exoskeleton/safety/status")]).then(function(arr){
+      if(rev!==statusEpoch)return;
+      var h=arr[0],s=arr[1];
+      var ok=Boolean(h&&h.ok&&h.data&&h.data.ok===true);
+      if(!ok){applyLiveStatus({online:false,halted:false,budgetTripped:false,status:"offline"});return;}
+      var sd=s&&s.ok&&s.data&&s.data.ok!==false?s.data:null;
+      var halted=Boolean(sd&&(sd.halted===true||sd.emergencyStopped===true));
+      var budgetTripped=Boolean(sd&&(sd.budgetTripped===true||sd.executionAllowed===false));
+      applyLiveStatus({online:true,halted:halted,budgetTripped:budgetTripped,status:(halted||budgetTripped)?"stopped":"online"});
+    });
+  }
+  function openFallbackMain(){var w=null;try{w=window.open("/","_blank","noopener");}catch(e){}if(!w){try{location.href="/";}catch(e){}}}
+  function openMain(){
+    if(openingMain)return Promise.resolve({ok:false,busy:true});
+    if(window.__EXO_DESKTOP__&&typeof window.__EXO_DESKTOP__.openMainWindow==="function"){
+      openingMain=true;if(openMainBtn)openMainBtn.disabled=true;
+      return Promise.resolve().then(function(){return window.__EXO_DESKTOP__.openMainWindow();}).then(function(r){
+        if(!r||r.ok===false){addMsg("assistant",(r&&r.error)||"未能拉起完整窗口，正在尝试打开页面。");openFallbackMain();}
+        return r||{ok:false};
+      }).catch(function(err){addMsg("assistant","未能打开完整窗口："+String(err&&err.message||err));openFallbackMain();return{ok:false};})
+        .finally(function(){openingMain=false;if(openMainBtn)openMainBtn.disabled=false;});
+    }
+    openFallbackMain();return Promise.resolve({ok:true,fallback:true});
+  }
+  function copyTextLocal(text,btn,okLabel){
+    var p=window.__EXO_DESKTOP__&&typeof window.__EXO_DESKTOP__.copyText==="function"?Promise.resolve().then(function(){return window.__EXO_DESKTOP__.copyText(text);}):(navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(text):Promise.reject(new Error("无法写入剪贴板")));
+    p.then(function(){if(btn){var prev=btn.textContent;btn.textContent=okLabel||"已复制";setTimeout(function(){btn.textContent=prev;},1600);}}).catch(function(){addMsg("assistant","未能复制到剪贴板，请手动复制。");});
+  }
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]});}
   function reqJson(url,opts){return fetch(url,opts||{}).then(function(r){return r.text().then(function(t){var d={};try{d=t?JSON.parse(t):{}}catch(e){}return{ok:r.ok,status:r.status,data:d};});}).catch(function(e){return{ok:false,status:0,data:{error:String(e&&e.message||e)}};});}
   function postJson(url,body){return reqJson(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});}
-  function addMsg(role,text,extra){
-    if(emptyHint)emptyHint.style.display="none";
-    var el=document.createElement("div");el.className="msg "+(role==="user"?"u":"a");el.textContent=text;
-    if(extra){el.appendChild(document.createElement("br"));el.appendChild(extra);}
-    feed.appendChild(el);feed.scrollTop=feed.scrollHeight;
-  }
+  function addMsg(role,text,extra){if(emptyHint)emptyHint.style.display="none";var el=document.createElement("div");el.className="msg "+(role==="user"?"u":"a");el.textContent=text;if(extra){el.appendChild(document.createElement("br"));el.appendChild(extra);}feed.appendChild(el);feed.scrollTop=feed.scrollHeight;}
   function showWorkflowCard(fileName,def){
     if(emptyHint)emptyHint.style.display="none";
     var card=document.createElement("div");card.className="card";
@@ -203,9 +253,65 @@ html[data-desktop-app="1"] .foot{background:var(--glass-sub)}
     card.appendChild(btn);feed.appendChild(card);feed.scrollTop=feed.scrollHeight;
   }
   (${installPeekComposer.toString()})({input,sendBtn,attBar,dropMask,showWorkflowCard,addMsg,reqJson,postJson,openMain});
-  document.getElementById("openMainBtn").addEventListener("click",openMain);
-  document.getElementById("stopBtn").addEventListener("click",function(){postJson("/api/exoskeleton/safety/stop",{reason:"侧边窗口一键停下",actor:"human:peek"}).then(function(r){addMsg("assistant",r.ok&&r.data&&r.data.ok===true&&r.data.halted===true?"已暂停自动执行，随时可以在完整窗口恢复。":"未确认急停，请立即核对运行状态。");});});
-  document.getElementById("hintPhoneBtn").addEventListener("click",function(){reqJson(API+"/mobile/pair-uri").then(function(r){var code=r.data&&(r.data.pairCode||r.data.code);if(r.ok&&code)addMsg("assistant","手机打开 ShellMind 输入连接码 "+code+" 就能连上电脑，也可以点右上角「打开完整窗口」查看完整链接。");else openMain();});});
+  openMainBtn.addEventListener("click",function(){void openMain();});
+  stopBtn.addEventListener("click",function(){
+    if(stopping)return;
+    var resumeMode=Boolean(liveState.halted);
+    stopping=true;stopBtn.disabled=true;stopBtn.textContent=resumeMode?"正在恢复…":"正在停下…";
+    var ep=resumeMode?"/api/exoskeleton/safety/resume":"/api/exoskeleton/safety/stop";
+    var body=resumeMode?{actor:"human:peek"}:{reason:"侧边窗口一键停下",actor:"human:peek"};
+    postJson(ep,body).then(function(r){
+      var ok=Boolean(r.ok&&r.data&&r.data.ok===true);
+      if(resumeMode){
+        var resumed=Boolean(ok&&r.data.halted===false);
+        if(resumed)applyLiveStatus({online:true,halted:false,budgetTripped:Boolean(r.data.budgetTripped),status:r.data.budgetTripped?"stopped":"online"});
+        addMsg("assistant",resumed?"已恢复自动执行。":("未确认恢复，请检查主窗口运行状态。"+(r.data&&r.data.error?"\\n"+r.data.error:"")));
+      }else{
+        var halted=Boolean(ok&&r.data.halted===true);
+        if(halted)applyLiveStatus({online:true,halted:true,budgetTripped:Boolean(r.data.budgetTripped),status:"stopped"});
+        addMsg("assistant",halted?"已暂停自动执行，随时可以在完整窗口恢复。":("未确认急停，请立即核对运行状态。"+(r.data&&r.data.error?"\\n"+r.data.error:"")));
+      }
+    }).finally(function(){stopping=false;applyLiveStatus(liveState);});
+  });
+  var statusEs=null;
+  function connectStatusStream(){
+    if(typeof EventSource!=="function")return;
+    try{
+      statusEs=new EventSource(API+"/events");
+      statusEs.onopen=function(){void refreshLiveStatus();};
+      statusEs.onerror=function(){void refreshLiveStatus();};
+      var onStop=function(){applyLiveStatus({online:true,halted:true,budgetTripped:liveState.budgetTripped,status:"stopped"});};
+      statusEs.addEventListener("safety.emergency_stop",onStop);
+      statusEs.addEventListener("safety.stopped",onStop);
+      statusEs.addEventListener("safety.resumed",function(){applyLiveStatus({online:true,halted:false,budgetTripped:false,status:"online"});void refreshLiveStatus();});
+    }catch(e){}
+  }
+  if(window.__EXO_DESKTOP__&&typeof window.__EXO_DESKTOP__.onStatusChanged==="function"){
+    try{window.__EXO_DESKTOP__.onStatusChanged(function(st){
+      if(!st||typeof st!=="object")return;
+      if(st.online===false){void refreshLiveStatus();return;}
+      var h=Boolean(st.emergencyStopped===true||st.status==="stopped");
+      applyLiveStatus({online:true,halted:h,budgetTripped:false,status:h?"stopped":"online"});
+    });}catch(e){}
+  }
+  window.addEventListener("focus",function(){void refreshLiveStatus();});
+  document.addEventListener("visibilitychange",function(){if(!document.hidden)void refreshLiveStatus();});
+  window.addEventListener("beforeunload",function(){if(statusEs){try{statusEs.close();}catch(e){}statusEs=null;}});
+  void refreshLiveStatus();
+  connectStatusStream();
+  hintPhoneBtn.addEventListener("click",function(){
+    if(loadingPhone)return;loadingPhone=true;hintPhoneBtn.disabled=true;
+    reqJson(API+"/mobile/pair-uri").then(function(r){
+      var d=r.data||{},code=String(d.pairCode||(d.payload&&d.payload.pairCode)||d.code||"").trim(),uri=String(d.pairUri||"").trim();
+      if(r.ok&&(code||uri)){
+        var wrap=document.createElement("div");wrap.className="chips";wrap.style.marginTop="6px";
+        var cp=document.createElement("button");cp.type="button";cp.className="btn-pri";var payload=code&&uri?("连接码："+code+"\\n配对链接："+uri):(code||uri);
+        cp.textContent=code?"复制连接码与链接":"复制配对链接";cp.onclick=function(){copyTextLocal(payload,cp,"已复制");};wrap.appendChild(cp);
+        var go=document.createElement("button");go.type="button";go.className="btn-top";go.textContent="打开完整窗口";go.onclick=function(){void openMain();};wrap.appendChild(go);
+        addMsg("assistant",code?"手机打开 ShellMind 输入连接码 "+code+" 就能连上电脑，也可以点下方按钮复制或去完整窗口扫码。":"手机打开 ShellMind 粘贴配对链接就能连上电脑，或去完整窗口直接扫码。",wrap);
+      }else{addMsg("assistant","未能直接读取手机连接信息，正在为你打开完整窗口查看。");void openMain();}
+    }).finally(function(){loadingPhone=false;hintPhoneBtn.disabled=false;});
+  });
 })();
 </script>
 </body>
@@ -239,7 +345,7 @@ html[data-desktop-app="1"] .wrap{background:var(--glass);backdrop-filter:blur(20
 <body>
 <div class="wrap" id="cornerCard">
   <div class="top">
-    <div class="ttl"><span class="dot"></span><span id="qTitle">正在查看待确认事项</span></div>
+    <div class="ttl"><span class="dot" data-status="online"></span><span id="qTitle">正在查看待确认事项</span></div>
     <button type="button" class="xbtn" id="closeBtn" title="先收起" aria-label="关闭"><svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
   <div class="body" id="qBody">正在同步最新消息…</div>

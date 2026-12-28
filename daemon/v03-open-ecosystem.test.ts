@@ -346,8 +346,14 @@ describe("Exoskeleton Open Extension Slots, Honest Maturity, Project Resume, Wor
     expect(resumedExt.ok).toBe(true);
     expect(rpcCalls).toHaveLength(2);
 
-    // 7. End-to-end Agent Omniscience Manifest via exo_bus(op="manifest") & HTTP route
-    const manifestRes = (await mcpCall(origin, "exo_bus", { op: "manifest", workspaceDir: wsA })).structuredContent;
+    // 7. End-to-end Agent Omniscience Manifest via exo_bus(op="manifest"): compact by default, full=true for full schema
+    const compactManifestRes = (await mcpCall(origin, "exo_bus", { op: "manifest", workspaceDir: wsA })).structuredContent;
+    expect(compactManifestRes.ok).toBe(true);
+    expect(compactManifestRes.compact).toBe(true);
+    expect(compactManifestRes.liveSnapshot?.installedExtensions?.some((e: any) => e.id === "realtime-3d-explorer" && e.replacesDefaultView === "preview")).toBe(true);
+    expect(compactManifestRes.liveSnapshot?.workspaces?.workspaceCount).toBeGreaterThanOrEqual(2);
+
+    const manifestRes = (await mcpCall(origin, "exo_bus", { op: "manifest", workspaceDir: wsA, full: true })).structuredContent;
     expect(manifestRes.ok).toBe(true);
     expect(manifestRes.designContract).toBeTruthy();
     expect(manifestRes.primitives?.tools?.exo_bus?.ops?.some((o: any) => o.op === "manifest")).toBe(true);

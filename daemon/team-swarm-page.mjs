@@ -42,13 +42,16 @@ input:focus,select:focus,textarea:focus{border-color:var(--exo-brand-accent);box
 .board-close-btn,.rooms-close-btn{display:none}
 
 /* Left rooms pane */
-.rooms-pane{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--exo-bg-shell);border-right:1px solid var(--exo-border-hairline)}
-.pane-head{padding:12px 14px;border-bottom:1px solid var(--exo-border-hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0}
-.pane-title{font-size:15px;font-weight:700;margin:0;display:flex;align-items:center;gap:7px}
-.me-box{padding:10px 12px;border-bottom:1px solid var(--exo-border-hairline);display:grid;gap:6px;flex-shrink:0}
-.me-row{display:flex;gap:6px;align-items:center}
-.me-row input{flex:1 1 auto;min-width:0;padding:5px 8px;font-size:13px}
-.room-actions{padding:10px 12px;display:grid;grid-template-columns:1fr 1fr;gap:7px;border-bottom:1px solid var(--exo-border-hairline);flex-shrink:0}
+.rooms-pane{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;overflow:hidden;background:var(--exo-bg-shell);border-right:1px solid var(--exo-border-hairline)}
+.pane-head{padding:10px 12px;border-bottom:1px solid var(--exo-border-hairline);display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;flex-shrink:0}
+.pane-title{font-size:15px;font-weight:700;margin:0;display:flex;align-items:center;gap:6px;white-space:nowrap;flex-shrink:0}
+.pane-head .btn-link,.pane-head button{white-space:nowrap;flex-shrink:0}
+.me-box{padding:10px 12px;border-bottom:1px solid var(--exo-border-hairline);display:grid;gap:6px;flex-shrink:0;min-width:0}
+.me-row{display:flex;gap:6px;align-items:center;min-width:0;max-width:100%}
+.me-row input{flex:1 1 0;width:0;min-width:0;padding:5px 8px;font-size:13px}
+.me-row button{white-space:nowrap;flex-shrink:0}
+.room-actions{padding:10px 12px;display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--exo-border-hairline);flex-shrink:0}
+.room-actions button{flex:1 1 auto;white-space:nowrap}
 .room-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px;display:grid;gap:6px;align-content:start}
 .room-card{width:100%;text-align:left;padding:9px 10px;border-radius:10px;border:1px solid transparent;background:transparent;display:grid;gap:4px}
 .room-card:hover{background:var(--exo-bg-surface);border-color:var(--exo-border-hairline)}
@@ -214,6 +217,7 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
       </div>
       <div class="chat-toolbar">
         <a class="btn-link" id="headerBackRoomsLink" href="/rooms" title="切换到全部群聊（单人多AI群与项目群）">全部群聊</a>
+        <button type="button" class="sm hidden" id="swarmUiUpdateBtn" style="color:var(--exo-amber);border-color:var(--exo-amber-border);background:var(--exo-amber-soft);font-weight:600" title="界面已有新版，点击平滑刷新">界面已有新版 · 点击刷新</button>
         <button type="button" class="sm primary hidden" id="copyAiInviteBtn" title="复制一段发给队友 AI 的口令，队友转给他的 AI 即可全自动入群并绑好会话">发给队友 AI</button>
         <button type="button" class="sm hidden" id="copyInviteBtn" title="仅复制加密邀请链接">复制链接</button>
         <button type="button" class="sm hidden" id="openBindDlgBtn">绑定本机 AI</button>
@@ -390,6 +394,26 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
   </form>
 </dialog>
 
+<!-- Dialog: In-Page Input / Copy Prompt (Electron-safe replacement for browser prompt) -->
+<dialog id="promptDlg" aria-labelledby="promptDlgTitle">
+  <div class="dlg-head">
+    <h3 id="promptDlgTitle">输入内容</h3>
+    <button type="button" class="sm ghost" id="promptDlgCloseBtn">关闭</button>
+  </div>
+  <form class="dlg-form" id="promptDlgForm">
+    <div class="field">
+      <label for="promptDlgInput" id="promptDlgDesc"></label>
+      <textarea id="promptDlgInput" rows="3"></textarea>
+      <small id="promptDlgErr" class="hidden" style="color:var(--exo-alert)"></small>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="sm hidden" id="promptDlgCopyBtn">一键复制</button>
+      <button type="button" class="sm" id="promptDlgCancelBtn">取消</button>
+      <button type="submit" class="sm primary" id="promptDlgConfirmBtn">确认</button>
+    </div>
+  </form>
+</dialog>
+
 <script>(${teamSwarmClient.toString()})();</script>
 </body>
 </html>`;
@@ -428,10 +452,145 @@ function teamSwarmClient() {
   let rooms = [];
   let sessions = [];
   let activeRoomId = "";
+  let selectRoomSeq = 0;
   let snapshot = null;
   let boardTab = "tasks";
   let sse = null;
   let syncTimer = null;
+  let parentHeartbeatTimer = null;
+  let parentPongTimeout = null;
+  let lastParentSseAt = 0;
+
+  function isSameOriginEmbedded() {
+    if (q.get("embedded") !== "1" || !window.parent || window.parent === window) return false;
+    try {
+      const parentOrigin = window.parent.location?.origin;
+      if (parentOrigin === undefined) return true;
+      return Boolean(location.origin && location.origin !== "null" && parentOrigin === location.origin);
+    } catch {
+      return false;
+    }
+  }
+
+  function setLivePillState(connected) {
+    const pill = $("activeLivePill");
+    if (!pill) return;
+    pill.textContent = "";
+    pill.className = "pill " + (connected ? "ok" : "amber") + (snapshot && snapshot.room ? "" : " hidden");
+    pill.appendChild(el("span", "", "dot " + (connected ? "live" : "warn")));
+    pill.appendChild(document.createTextNode(connected ? "实时同步" : "重连中…"));
+  }
+
+  function handleBackToRoomsNavigation(ev) {
+    if (q.get("embedded") !== "1" || !window.parent || window.parent === window) return;
+    ev.preventDefault();
+    if (isSameOriginEmbedded()) {
+      try {
+        window.parent.postMessage({ type: "exo:switchView", view: "rooms" }, location.origin || "*");
+        return;
+      } catch {}
+    }
+    try { window.open("/rooms", "_blank", "noopener"); } catch {}
+  }
+
+  if ($("backToRoomsLink")) $("backToRoomsLink").addEventListener("click", handleBackToRoomsNavigation);
+  if ($("headerBackRoomsLink")) $("headerBackRoomsLink").addEventListener("click", handleBackToRoomsNavigation);
+  if ($("swarmUiUpdateBtn")) {
+    $("swarmUiUpdateBtn").addEventListener("click", () => {
+      try { location.reload(); } catch {}
+    });
+  }
+
+  let activePromptResolve = null;
+  let activePromptOpts = null;
+
+  function finishPromptDialog(result) {
+    const dlg = $("promptDlg");
+    const resolve = activePromptResolve;
+    activePromptResolve = null;
+    activePromptOpts = null;
+    if (dlg && dlg.open) dlg.close();
+    if (resolve) resolve(result);
+  }
+
+  function openPromptDialog(opts = {}) {
+    return new Promise((resolve) => {
+      if (activePromptResolve) finishPromptDialog(null);
+      activePromptResolve = resolve;
+      activePromptOpts = opts;
+      $("promptDlgTitle").textContent = opts.title || "输入内容";
+      $("promptDlgDesc").textContent = opts.description || "";
+      const inp = $("promptDlgInput");
+      inp.value = opts.defaultValue != null ? String(opts.defaultValue) : "";
+      inp.placeholder = opts.placeholder || "";
+      inp.readOnly = Boolean(opts.readOnly);
+      inp.rows = opts.rows || (opts.copyOnly ? 5 : 3);
+      $("promptDlgErr").textContent = "";
+      $("promptDlgErr").classList.add("hidden");
+      $("promptDlgCopyBtn").classList.toggle("hidden", !opts.showCopy && !opts.copyOnly);
+      $("promptDlgConfirmBtn").classList.toggle("hidden", Boolean(opts.copyOnly));
+      $("promptDlgConfirmBtn").textContent = opts.confirmText || "确认";
+      $("promptDlgCancelBtn").textContent = opts.copyOnly ? "关闭" : "取消";
+      $("promptDlg").showModal();
+      setTimeout(() => {
+        try {
+          inp.focus();
+          inp.select();
+        } catch {}
+      }, 10);
+    });
+  }
+
+  $("promptDlgCloseBtn").addEventListener("click", () => finishPromptDialog(null));
+  $("promptDlgCancelBtn").addEventListener("click", () => finishPromptDialog(null));
+  $("promptDlg").addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    finishPromptDialog(null);
+  });
+  $("promptDlgCopyBtn").addEventListener("click", async () => {
+    const inp = $("promptDlgInput");
+    const text = inp.value || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("已复制到剪贴板");
+    } catch {
+      try {
+        inp.focus();
+        inp.select();
+        const ok = document.execCommand("copy");
+        showToast(ok ? "已复制到剪贴板" : "已全选内容，请按 Ctrl+C 复制", ok ? "ok" : "warn");
+      } catch {
+        showToast("已全选内容，请按 Ctrl+C 复制", "warn");
+      }
+    }
+  });
+  $("promptDlgInput").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (activePromptOpts?.copyOnly) {
+        ev.preventDefault();
+        finishPromptDialog(null);
+      } else {
+        ev.preventDefault();
+        $("promptDlgForm").requestSubmit();
+      }
+    }
+  });
+  $("promptDlgForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (activePromptOpts?.copyOnly) {
+      finishPromptDialog(null);
+      return;
+    }
+    const val = $("promptDlgInput").value;
+    if (activePromptOpts?.required && !val.trim()) {
+      $("promptDlgErr").textContent = activePromptOpts.requiredMessage || "请填写内容后再提交";
+      $("promptDlgErr").classList.remove("hidden");
+      $("promptDlgInput").focus();
+      return;
+    }
+    finishPromptDialog(val);
+  });
 
   function syncBoardVisibility() {
     const shell = $("swarmShell");
@@ -471,8 +630,13 @@ function teamSwarmClient() {
   $("swarmShell").classList.add("board-hidden");
   window.addEventListener("resize", () => syncBoardVisibility());
   window.addEventListener("message", (ev) => {
-    if (ev.data && ev.data.type === "exo:theme" && (ev.data.theme === "dark" || ev.data.theme === "light")) {
-      document.documentElement.setAttribute("data-theme", ev.data.theme);
+    if (ev.origin && location.origin && location.origin !== "null" && ev.origin !== location.origin) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "exo:theme" && (msg.theme === "dark" || msg.theme === "light")) {
+      document.documentElement.setAttribute("data-theme", msg.theme);
+    } else if (msg.type === "exo:sse" && typeof msg.event === "string") {
+      handleSwarmSseEvent(msg.event, msg.data);
     }
   });
 
@@ -692,67 +856,117 @@ function teamSwarmClient() {
       wakeBySeq.set(w.seq, list);
     }
 
-    // Message feed
+    // Message feed (incremental DOM reuse + viewport anchor lock so reading & text selection never reset)
     const feed = $("feed");
     const stickBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
-    feed.textContent = "";
+    const feedRect = feed.getBoundingClientRect();
+    let anchorSeq = "", anchorTop = 0;
+    if (!stickBottom && feedRect && feedRect.height > 0) {
+      for (const n of feed.querySelectorAll("[data-ev-seq]")) {
+        const r = n.getBoundingClientRect();
+        if (r.bottom > feedRect.top + 1) {
+          anchorSeq = n.dataset.evSeq || "";
+          anchorTop = r.top - feedRect.top;
+          break;
+        }
+      }
+    }
     const chatEvents = (snapshot.events || []).filter((e) => e.kind === "chat" || e.kind === "ai_reply" || e.kind === "stop");
     if (!chatEvents.length) {
+      feed.textContent = "";
       const empty = el("div", null, "empty-state");
       empty.appendChild(el("h3", "房间已就绪"));
       empty.appendChild(el("p", "点顶部「发给队友 AI」把口令转给队友，再点「绑定本机 AI」选一个正在跑的会话。平时聊天不费额度，需要 AI 动手或给方案时直接 @ 它。"));
       feed.appendChild(empty);
     } else {
+      const existingBySeq = new Map();
+      for (const child of Array.from(feed.children)) {
+        const s = child.dataset?.evSeq;
+        if (s) existingBySeq.set(s, child);
+        else child.remove();
+      }
+      const wantedSeqs = new Set();
+      const orderedNodes = [];
       for (const ev of chatEvents) {
-        if (ev.kind === "stop") {
-          feed.appendChild(el("div", "■ " + (ev.senderName || "成员") + " 叫停了本轮 AI 接力：" + (ev.payload?.text || ""), "sys-divider is-stop"));
+        const seqKey = String(ev.seq);
+        wantedSeqs.add(seqKey);
+        const wakes = wakeBySeq.get(ev.seq) || [];
+        const sig = JSON.stringify([ev.seq, ev.kind, ev.senderId, ev.senderName, ev.at, ev.payload?.text || "", ev.mentions || [], wakes]);
+        const prev = existingBySeq.get(seqKey);
+        if (prev && prev.dataset?.evSig === sig) {
+          orderedNodes.push(prev);
           continue;
         }
-        const isAi = ev.kind === "ai_reply" || ev.senderKind === "ai";
-        const isMine = !isAi && ev.senderId === me.memberId;
-        const card = el("article", null, "msg-card" + (isMine ? " is-mine" : "") + (isAi ? " is-ai" : ""));
-        card.appendChild(el("div", (ev.senderName || "?").slice(0, 2), "msg-avatar"));
-        const col = el("div", null, "msg-body-col");
-        const head = el("div", null, "msg-head");
-        head.appendChild(el("span", ev.senderName || "成员", "msg-sender"));
-        if (isAi) head.appendChild(el("span", "本机 AI", "pill ai"));
-        head.appendChild(el("span", fmtTime(ev.at)));
-        head.appendChild(el("span", "#" + ev.seq));
-        col.appendChild(head);
+        let node;
+        if (ev.kind === "stop") {
+          node = el("div", "■ " + (ev.senderName || "成员") + " 叫停了本轮 AI 接力：" + (ev.payload?.text || ""), "sys-divider is-stop");
+        } else {
+          const isAi = ev.kind === "ai_reply" || ev.senderKind === "ai";
+          const isMine = !isAi && ev.senderId === me.memberId;
+          const card = el("article", null, "msg-card" + (isMine ? " is-mine" : "") + (isAi ? " is-ai" : ""));
+          card.appendChild(el("div", (ev.senderName || "?").slice(0, 2), "msg-avatar"));
+          const col = el("div", null, "msg-body-col");
+          const head = el("div", null, "msg-head");
+          head.appendChild(el("span", ev.senderName || "成员", "msg-sender"));
+          if (isAi) head.appendChild(el("span", "本机 AI", "pill ai"));
+          head.appendChild(el("span", fmtTime(ev.at)));
+          head.appendChild(el("span", "#" + ev.seq));
+          col.appendChild(head);
 
-        col.appendChild(el("div", ev.payload?.text || "", "msg-bubble"));
+          col.appendChild(el("div", ev.payload?.text || "", "msg-bubble"));
 
-        if (Array.isArray(ev.mentions) && ev.mentions.length) {
-          const mrow = el("div", null, "msg-mentions");
-          for (const mt of ev.mentions) mrow.appendChild(el("span", "@" + mt, "pill ok"));
-          col.appendChild(mrow);
+          if (Array.isArray(ev.mentions) && ev.mentions.length) {
+            const mrow = el("div", null, "msg-mentions");
+            for (const mt of ev.mentions) mrow.appendChild(el("span", "@" + mt, "pill ok"));
+            col.appendChild(mrow);
+          }
+
+          for (const w of wakes) {
+            const st = w.deliveryState || w.status || (w.ok === false ? "failed" : "dispatched");
+            const isFail = st === "failed" || w.ok === false && st !== "blocked_external_all" && st !== "stopped" && st !== "hop_limit" && st !== "interrupt_unsupported";
+            const cls = isFail
+              ? " is-fail"
+              : (st === "read_confirmed" ? " is-read"
+                : (st === "replied" ? " is-replied"
+                  : (st === "verified" ? " is-verified"
+                    : (st === "dispatched" ? " is-dispatched" : " is-blocked"))));
+            const box = el("div", null, "wake-receipt" + cls);
+            const badgeText = w.label || WAKE_STATE_LABEL[st] || (isFail ? "唤醒失败待补发" : "已送达待读");
+            box.appendChild(el("span", badgeText, "wake-tag"));
+            const detailText = w.detail || (isFail
+              ? ("未能唤醒 " + (w.alias || "本机 AI") + "：" + (w.error || "会话暂不可用"))
+              : ((w.alias || "本机 AI") + " · " + badgeText));
+            box.appendChild(el("span", detailText));
+            col.appendChild(box);
+          }
+
+          card.appendChild(col);
+          node = card;
         }
-
-        const wakes = wakeBySeq.get(ev.seq) || [];
-        for (const w of wakes) {
-          const st = w.deliveryState || w.status || (w.ok === false ? "failed" : "dispatched");
-          const isFail = st === "failed" || w.ok === false && st !== "blocked_external_all" && st !== "stopped" && st !== "hop_limit" && st !== "interrupt_unsupported";
-          const cls = isFail
-            ? " is-fail"
-            : (st === "read_confirmed" ? " is-read"
-              : (st === "replied" ? " is-replied"
-                : (st === "verified" ? " is-verified"
-                  : (st === "dispatched" ? " is-dispatched" : " is-blocked"))));
-          const box = el("div", null, "wake-receipt" + cls);
-          const badgeText = w.label || WAKE_STATE_LABEL[st] || (isFail ? "唤醒失败待补发" : "已送达待读");
-          box.appendChild(el("span", badgeText, "wake-tag"));
-          const detailText = w.detail || (isFail
-            ? ("未能唤醒 " + (w.alias || "本机 AI") + "：" + (w.error || "会话暂不可用"))
-            : ((w.alias || "本机 AI") + " · " + badgeText));
-          box.appendChild(el("span", detailText));
-          col.appendChild(box);
-        }
-
-        card.appendChild(col);
-        feed.appendChild(card);
+        node.dataset.evSeq = seqKey;
+        node.dataset.evSig = sig;
+        if (prev && prev.parentNode === feed) prev.replaceWith(node);
+        orderedNodes.push(node);
+      }
+      for (const child of Array.from(feed.children)) {
+        if (!wantedSeqs.has(child.dataset?.evSeq || "")) child.remove();
+      }
+      let cursorNode = feed.firstChild;
+      for (const node of orderedNodes) {
+        if (node === cursorNode) cursorNode = cursorNode.nextSibling;
+        else feed.insertBefore(node, cursorNode);
       }
     }
-    if (stickBottom) feed.scrollTop = feed.scrollHeight;
+    if (stickBottom) {
+      feed.scrollTop = feed.scrollHeight;
+    } else if (anchorSeq) {
+      const target = Array.from(feed.children).find((n) => n.dataset?.evSeq === anchorSeq);
+      if (target) {
+        const nextRect = target.getBoundingClientRect();
+        const delta = (nextRect.top - feedRect.top) - anchorTop;
+        if (Math.abs(delta) > 0.5) feed.scrollTop += delta;
+      }
+    }
 
     const latestWake = (snapshot.wakeLog || [])[(snapshot.wakeLog || []).length - 1];
     const latestState = latestWake ? (latestWake.deliveryState || latestWake.status || "dispatched") : "";
@@ -870,7 +1084,16 @@ function teamSwarmClient() {
   }
 
   async function submitReview(pr, verdict) {
-    const note = window.prompt(verdict === "pass" ? "补充一句实测通过说明（可留空）：" : "写明需要修改的地方：", "") ?? "";
+    const note = await openPromptDialog({
+      title: verdict === "pass" ? "确认 PR 验收通过" : "退回 PR 修改",
+      description: verdict === "pass" ? "补充一句实测通过说明（可留空）：" : "写明需要修改的地方：",
+      defaultValue: "",
+      placeholder: verdict === "pass" ? "例如：已在真机实测断线重连通过" : "例如：请补充空列表边界处理与单测",
+      confirmText: verdict === "pass" ? "提交通过" : "提交退回",
+      required: verdict === "changes_requested",
+      requiredMessage: "退回修改时请写明具体原因",
+    });
+    if (note === null) return;
     if (verdict === "changes_requested" && !note.trim()) return;
     try {
       snapshot = await api({
@@ -899,6 +1122,7 @@ function teamSwarmClient() {
     } else if (!activeRoomId && rooms.length) {
       await selectRoom(rooms[0].roomId, false);
     } else if (!rooms.length) {
+      ++selectRoomSeq;
       activeRoomId = "";
       snapshot = null;
       renderActiveRoom();
@@ -906,41 +1130,130 @@ function teamSwarmClient() {
   }
 
   async function selectRoom(roomId, silent = false) {
-    if (activeRoomId && activeRoomId !== roomId) {
+    const switched = activeRoomId !== roomId;
+    if (activeRoomId && switched) {
       saveDraft(activeRoomId, $("msgInput").value);
     }
+    const reqSeq = ++selectRoomSeq;
     activeRoomId = roomId;
+    if (switched) {
+      $("msgInput").value = loadDraft(roomId);
+    }
     renderRoomsList();
     try {
-      snapshot = await api({ action: "sync", roomId });
-      $("msgInput").value = loadDraft(roomId);
+      const nextSnap = await api({ action: "sync", roomId });
+      if (reqSeq !== selectRoomSeq || activeRoomId !== roomId) return;
+      snapshot = nextSnap;
       renderActiveRoom();
     } catch (e) {
+      if (reqSeq !== selectRoomSeq || activeRoomId !== roomId) return;
       if (!silent) showToast(e.message, "err");
     }
   }
 
+  function scheduleSwarmSync(info) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(async () => {
+      const targetRoomId = activeRoomId;
+      const targetSeq = selectRoomSeq;
+      try {
+        const listRes = await api({ action: "list" });
+        rooms = listRes.rooms || rooms;
+        renderRoomsList();
+        if (targetRoomId && activeRoomId === targetRoomId && selectRoomSeq === targetSeq && (!info?.roomId || info.roomId === targetRoomId)) {
+          const nextSnap = await api({ action: "state", roomId: targetRoomId });
+          if (activeRoomId !== targetRoomId || selectRoomSeq !== targetSeq) return;
+          snapshot = nextSnap;
+          renderActiveRoom();
+        }
+      } catch {}
+    }, 120);
+  }
+
+  function handleSwarmSseEvent(eventName, info) {
+    if (!eventName) return;
+    lastParentSseAt = Date.now();
+    if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
+    if (eventName === "sse.open" || eventName === "sse.status" || eventName === "sse.pong") {
+      setLivePillState(!(info && info.connected === false));
+      if (info && info.reconnect) scheduleSwarmSync({});
+      return;
+    }
+    if (eventName === "sse.error") {
+      setLivePillState(false);
+      return;
+    }
+    if (eventName === "ui.updated") {
+      const targets = info && Array.isArray(info.targets) ? info.targets : null;
+      if (!targets || !targets.length || targets.includes("swarm") || targets.includes("all")) {
+        if ($("swarmUiUpdateBtn")) $("swarmUiUpdateBtn").classList.remove("hidden");
+      }
+      return;
+    }
+    if (eventName === "team_swarm" || eventName === "team_swarm.updated" || eventName === "shell.updated" || eventName === "state.changed") {
+      scheduleSwarmSync(info || {});
+    }
+  }
+
+  function pingParentSse() {
+    if (!isSameOriginEmbedded()) return;
+    try {
+      window.parent.postMessage({ type: "exo:sse.ping" }, location.origin || "*");
+      if (parentPongTimeout) clearTimeout(parentPongTimeout);
+      parentPongTimeout = setTimeout(() => {
+        parentPongTimeout = null;
+        if (!document.hidden) scheduleSwarmSync({});
+      }, 5000);
+    } catch {}
+  }
+
+  function scheduleParentHeartbeat() {
+    if (!isSameOriginEmbedded() || parentHeartbeatTimer) return;
+    parentHeartbeatTimer = setTimeout(() => {
+      parentHeartbeatTimer = null;
+      if (!document.hidden && Date.now() - lastParentSseAt >= 45000) {
+        pingParentSse();
+      }
+      scheduleParentHeartbeat();
+    }, 45000);
+  }
+
   function connectSse() {
+    if (isSameOriginEmbedded()) {
+      setLivePillState(true);
+      lastParentSseAt = Date.now();
+      scheduleParentHeartbeat();
+      return;
+    }
     if (sse) { try { sse.close(); } catch {} }
+    if (typeof EventSource !== "function") return;
     sse = new EventSource("/api/exoskeleton/team-swarm/stream");
+    let openedOnce = false;
+    sse.onopen = () => {
+      handleSwarmSseEvent("sse.open", { connected: true, reconnect: openedOnce });
+      openedOnce = true;
+    };
+    sse.onerror = () => {
+      handleSwarmSseEvent("sse.error", { connected: false });
+    };
     sse.addEventListener("team_swarm", (ev) => {
       let info = null;
       try { info = JSON.parse(ev.data); } catch {}
-      if (!info) return;
-      clearTimeout(syncTimer);
-      syncTimer = setTimeout(async () => {
-        try {
-          const listRes = await api({ action: "list" });
-          rooms = listRes.rooms || rooms;
-          renderRoomsList();
-          if (activeRoomId && (!info.roomId || info.roomId === activeRoomId)) {
-            snapshot = await api({ action: "state", roomId: activeRoomId });
-            renderActiveRoom();
-          }
-        } catch {}
-      }, 120);
+      handleSwarmSseEvent("team_swarm", info || {});
     });
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && isSameOriginEmbedded() && Date.now() - lastParentSseAt > 15000) {
+      pingParentSse();
+    }
+  });
+  window.addEventListener("beforeunload", () => {
+    if (sse) { try { sse.close(); } catch {} sse = null; }
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
+    if (parentHeartbeatTimer) { clearTimeout(parentHeartbeatTimer); parentHeartbeatTimer = null; }
+  });
 
   // Dialog helpers
   document.querySelectorAll("[data-close-dlg]").forEach((btn) => {
@@ -1127,7 +1440,14 @@ function teamSwarmClient() {
       await navigator.clipboard.writeText(promptText);
       showToast("已复制「队友 AI 一键入群口令」：发给队友，让他原样粘贴给他的 AI 就全自动进群绑好");
     } catch {
-      window.prompt("复制下方口令发给队友（让他直接粘贴给他的 AI）：", promptText);
+      void openPromptDialog({
+        title: "复制队友 AI 一键入群口令",
+        description: "复制下方口令发给队友（让他直接粘贴给他的 AI）：",
+        defaultValue: promptText,
+        readOnly: true,
+        copyOnly: true,
+        rows: 6,
+      });
     }
   });
 
@@ -1138,7 +1458,14 @@ function teamSwarmClient() {
       await navigator.clipboard.writeText(uri);
       showToast("邀请链接已复制，发给队友粘贴即可加入");
     } catch {
-      window.prompt("复制下方邀请链接发给队友：", uri);
+      void openPromptDialog({
+        title: "复制邀请链接",
+        description: "复制下方邀请链接发给队友：",
+        defaultValue: uri,
+        readOnly: true,
+        copyOnly: true,
+        rows: 4,
+      });
     }
   });
 
@@ -1154,7 +1481,14 @@ function teamSwarmClient() {
         await navigator.clipboard.writeText(script);
         showToast("已复制离线装机脚本：粘贴到阿里云或腾讯云网页终端按回车即可装好，装完把地址填回上方中继地址框");
       } catch {
-        window.prompt("复制下方离线装机脚本，粘贴到云服务器网页终端回车即可：", script);
+        void openPromptDialog({
+          title: "复制离线装机脚本",
+          description: "复制下方离线装机脚本，粘贴到云服务器网页终端回车即可：",
+          defaultValue: script,
+          readOnly: true,
+          copyOnly: true,
+          rows: 8,
+        });
       }
       $("depStatusTip").textContent = "已复制零 GitHub 依赖离线装机脚本（端口 " + port + "），直接粘贴到云厂商网页终端（Workbench / VNC）回车即可全自动装好。";
     } catch (e) {
@@ -1183,7 +1517,14 @@ function teamSwarmClient() {
       await navigator.clipboard.writeText(text);
       showToast("已复制委托口令，直接粘贴给你正在用的 AI 即可代劳");
     } catch {
-      window.prompt("复制下方口令发给你正在用的 AI：", text);
+      void openPromptDialog({
+        title: "复制委托 AI 装机口令",
+        description: "复制下方口令发给你正在用的 AI：",
+        defaultValue: text,
+        readOnly: true,
+        copyOnly: true,
+        rows: 5,
+      });
     }
   });
 

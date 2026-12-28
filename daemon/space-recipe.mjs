@@ -173,14 +173,18 @@ function normalizeLayoutPrefs(raw) {
   if (sw !== undefined) out.sidebarWidth = sw;
   const ww = num(raw.workbenchWidth, 180, 800);
   if (ww !== undefined) out.workbenchWidth = ww;
-  if (typeof raw.sidebarCollapsed === "boolean") out.sidebarCollapsed = raw.sidebarCollapsed;
+  if (typeof raw.sidebarRail === "boolean") out.sidebarRail = raw.sidebarRail;
+  else if (typeof raw.sidebarCollapsed === "boolean") out.sidebarRail = raw.sidebarCollapsed;
   if (typeof raw.workbenchCollapsed === "boolean") out.workbenchCollapsed = raw.workbenchCollapsed;
-  if (raw.collapsedWidgets && typeof raw.collapsedWidgets === "object" && !Array.isArray(raw.collapsedWidgets)) {
+  const rawCollapsedWidgets = (raw.collapsedWidgetIds && typeof raw.collapsedWidgetIds === "object" && !Array.isArray(raw.collapsedWidgetIds))
+    ? raw.collapsedWidgetIds
+    : ((raw.collapsedWidgets && typeof raw.collapsedWidgets === "object" && !Array.isArray(raw.collapsedWidgets)) ? raw.collapsedWidgets : null);
+  if (rawCollapsedWidgets) {
     const cw = {};
-    for (const [k, v] of Object.entries(raw.collapsedWidgets).slice(0, 32)) {
+    for (const [k, v] of Object.entries(rawCollapsedWidgets).slice(0, 32)) {
       if (typeof k === "string" && k.trim() && v === true) cw[k.trim().slice(0, 64)] = true;
     }
-    out.collapsedWidgets = cw;
+    out.collapsedWidgetIds = cw;
   }
   if (raw.hiddenViews && typeof raw.hiddenViews === "object" && !Array.isArray(raw.hiddenViews)) {
     const hv = {};
@@ -285,6 +289,7 @@ export function writeWorkspaceRecipe(workspaceDir, recipe) {
     replacedDefaults: normalized.replacedDefaults,
     budgetLimitYuan: normalized.budgetLimitYuan,
     personaNotes: normalized.personaNotes,
+    ...(normalized.layout ? { layout: normalized.layout } : {}),
   };
   atomicWriteJson(recipePath, diskPayload);
   return normalized;
@@ -586,7 +591,12 @@ export function applyRecipePatch(baseRecipe, patch = {}) {
     personaNotes = cleanMultiline(p.personaNotes, 2000);
   }
   if (p.layout !== undefined) {
-    layout = p.layout === null ? null : normalizeLayoutPrefs({ ...(layout || {}), ...(p.layout && typeof p.layout === "object" ? p.layout : {}) });
+    if (p.layout === null) {
+      layout = null;
+    } else {
+      const normalizedPatchLayout = normalizeLayoutPrefs(p.layout) || {};
+      layout = normalizeLayoutPrefs({ ...(layout || {}), ...normalizedPatchLayout });
+    }
   }
 
   const next = normalizeRecipe(
@@ -692,6 +702,7 @@ export function mountSpaceRecipeRoutes(webServer, deps = {}) {
         replacedDefaults: s.recipe.replacedDefaults,
         budgetLimitYuan: s.recipe.budgetLimitYuan,
         personaNotes: s.recipe.personaNotes,
+        ...(s.recipe.layout ? { layout: s.recipe.layout } : {}),
         updatedAt: s.recipe.updatedAt || nowIso,
       },
     }));

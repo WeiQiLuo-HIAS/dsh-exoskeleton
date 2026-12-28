@@ -10,16 +10,28 @@ import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { atomicWriteJson, headerValue } from "./e2ee-codec.mjs";
+import { atomicWriteJson, buildCleanTunnelEnv, headerValue } from "./e2ee-codec.mjs";
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_SERVER_PORT = 7000, DEFAULT_REMOTE_PORT = 18957, DEFAULT_INGRESS_PORT = 18958, DEFAULT_FRP_VERSION = "0.61.1";
+const DEFAULT_FRPC_RESTART_BASE_MS = 2000, DEFAULT_FRPC_RESTART_MAX_MS = 30_000, DEFAULT_MAX_FRPC_RESTARTS = 10;
 const E2EE_426_ERROR = "远程访问必须使用端到端加密通道（exo-e2ee-v1）";
 const E2EE_426_HINT = "这是外骨骼公网加密安全门卫，不支持浏览器明文直接打开。请在电脑端外骨骼点击「手机配对」，把配对链接或 6 位连接码粘贴到手机 ShellMind App 中使用。";
 const FRPC_INSTALL_HINT = "请下载官方 frp（github.com/fatedier/frp/releases）并将 frpc.exe 放入 PATH 或在配置中填写 frpcBinPath";
 const SSH_RELAY_RUNNING_HINT = "当前使用免客户端安全反向隧道，无需安装 frpc";
+const NON_EXOSKELETON_ENDPOINT_ERROR = "公网入口返回的不是外骨骼服务（可能是校园网认证页或端口被其他服务占用）";
 const SAFE_HOST_RE = /^[a-zA-Z0-9._:\[\]-]{1,120}$/, SAFE_DOMAIN_RE = /^[a-zA-Z0-9.-]{1,120}$/, SAFE_TOKEN_RE = /^[a-zA-Z0-9._-]{16,128}$/, SAFE_USER_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+
+function isValidExoskeletonPingPayload(status, data) {
+  return status === 200
+    && data !== null
+    && typeof data === "object"
+    && !Array.isArray(data)
+    && data.ok === true
+    && data.service === "exoskeleton-e2ee"
+    && data.protocol === "exo-e2ee-v1";
+}
 
 const clampPort = (v, fb) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fb; };
 const genStrongToken = () => randomBytes(32).toString("hex");
@@ -58,7 +70,8 @@ export function normalizeFrpConfig(raw = {}, existing = null) {
   if (typeof inp.publicBaseUrl === "string" && inp.publicBaseUrl.trim()) {
     let parsed; try { parsed = new URL(inp.publicBaseUrl.trim()); } catch { throw new Error("publicBaseUrl 不是合法的 http/https 地址"); }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("publicBaseUrl 仅支持 http 或 https");
-    publicBaseUrl = parsed.origin;
+    const basePath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
+    publicBaseUrl = `${parsed.origin}${basePath}`;
   } else if (inp.serverAddr === undefined && inp.remotePort === undefined && inp.customDomain === undefined && typeof prev.publicBaseUrl === "string" && prev.publicBaseUrl.trim()) {
     publicBaseUrl = prev.publicBaseUrl.trim().replace(/\/+$/, "");
   }
@@ -71,7 +84,7 @@ export function buildFrpcToml(config, opts = {}) {
   const proxy = cfg.customDomain
     ? `[[proxies]]\nname = "exoskeleton-e2ee"\ntype = "http"\nlocalIP = "127.0.0.1"\nlocalPort = ${localPort}\ncustomDomains = ["${cfg.customDomain}"]`
     : `[[proxies]]\nname = "exoskeleton-e2ee"\ntype = "tcp"\nlocalIP = "127.0.0.1"\nlocalPort = ${localPort}\nremotePort = ${cfg.remotePort}`;
-  return `# 外骨骼电脑端 frpc 配置（TLS + exo-e2ee-v1 AES-256-GCM 双重加密）\n# 仅映射本机受限加密入口，非 E2EE 明文请求一律 426 物理拦截。\nserverAddr = "${cfg.serverAddr || "YOUR_SERVER_IP"}"\nserverPort = ${cfg.serverPort}\n\nauth.method = "token"\nauth.token = "${cfg.authToken}"\n\ntransport.tls.enable = ${cfg.useTls ? "true" : "false"}\n\n${proxy}\n`;
+  return `# 外骨骼电脑端 frpc 配置（TLS + exo-e2ee-v1 AES-256-GCM 双重加密）\n# 仅映射本机受限加密入口，非 E2EE 明文请求一律 426 物理拦截。\nserverAddr = "${cfg.serverAddr || "YOUR_SERVER_IP"}"\nserverPort = ${cfg.serverPort}\nloginFailExit = false\n\nauth.method = "token"\nauth.token = "${cfg.authToken}"\n\ntransport.tls.enable = ${cfg.useTls ? "true" : "false"}\n\n${proxy}\n`;
 }
 
 export function buildFrpsToml(config) {
@@ -191,26 +204,35 @@ export function buildSshRelayKeeperScript({
   remotePort = DEFAULT_REMOTE_PORT,
   localIngressPort = DEFAULT_INGRESS_PORT,
   relayUser = "exorelay",
+  publicBaseUrl = "",
 } = {}) {
   const host = stripHostInput(serverAddr || "");
   const sPort = clampPort(sshPort, 22);
   const rPort = clampPort(remotePort, DEFAULT_REMOTE_PORT);
   const lPort = clampPort(localIngressPort, DEFAULT_INGRESS_PORT);
   const user = SAFE_USER_RE.test(String(relayUser || "")) ? String(relayUser) : "exorelay";
+  const defaultPublicBase = typeof publicBaseUrl === "string" && publicBaseUrl.trim()
+    ? publicBaseUrl.trim().replace(/\/+$/, "")
+    : derivePublicBaseUrl({ serverAddr: host, remotePort: rPort, customDomain: "" });
+  const defaultHealthUrl = defaultPublicBase ? `${defaultPublicBase}/api/exoskeleton/v1/e2ee/ping` : "";
   return [
     "#!/usr/bin/env node",
     "/**",
     " * Persistent zero-frpc OpenSSH reverse tunnel keeper for Exoskeleton.",
     ` * Maps local restricted E2EE ingress (127.0.0.1:${lPort}) -> ${host}:${rPort}.`,
-    " * Pure Node ESM, zero external dependencies.",
+    " * Pure Node ESM, zero external dependencies. Includes proxy env isolation, sleep/wake",
+    " * detection, and active HTTP health probe to self-heal half-open zombie SSH tunnels.",
     " */",
     'import { spawn } from "node:child_process";',
     'import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";',
+    'import http from "node:http";',
+    'import https from "node:https";',
     'import { homedir } from "node:os";',
     'import { join } from "node:path";',
     "",
     'const EXO_HOME = process.env.EXOSKELETON_HOME || join(homedir(), ".exoskeleton");',
     'const PID_FILE = join(EXO_HOME, "aliyun-relay.pid");',
+    'const HEALTH_FILE = join(EXO_HOME, "aliyun-relay-health.json");',
     'const LOG_FILE = join(EXO_HOME, "aliyun-relay.log");',
     'const KEY_FILE = process.env.EXO_RELAY_KEY_FILE || join(EXO_HOME, "aliyun_relay_ed25519");',
     `const REMOTE_HOST = process.env.EXO_RELAY_HOST || ${JSON.stringify(host)};`,
@@ -218,7 +240,21 @@ export function buildSshRelayKeeperScript({
     `const SSH_PORT = Number(process.env.EXO_RELAY_SSH_PORT || ${sPort});`,
     `const REMOTE_PORT = Number(process.env.EXO_RELAY_REMOTE_PORT || ${rPort});`,
     `const LOCAL_INGRESS_PORT = Number(process.env.EXO_RELAY_LOCAL_PORT || ${lPort});`,
+    `const HEALTH_URL = process.env.EXO_RELAY_HEALTH_URL || ${JSON.stringify(defaultHealthUrl)};`,
+    "const HEALTH_INTERVAL_MS = Math.max(5000, Number(process.env.EXO_RELAY_HEALTH_INTERVAL_MS || 30000));",
+    "const HEALTH_TIMEOUT_MS = Math.max(1000, Number(process.env.EXO_RELAY_HEALTH_TIMEOUT_MS || 5000));",
+    "const MAX_HEALTH_FAILURES = Math.max(1, Number(process.env.EXO_RELAY_MAX_HEALTH_FAILURES || 3));",
     'const SSH_BIN = process.platform === "win32" ? "C:\\\\Windows\\\\System32\\\\OpenSSH\\\\ssh.exe" : "ssh";',
+    'const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy"]);',
+    "",
+    "function buildCleanTunnelEnv(baseEnv = process.env) {",
+    "  const out = {};",
+    "  for (const [k, v] of Object.entries(baseEnv || {})) {",
+    "    if (v === undefined || PROXY_ENV_KEYS.has(k.toLowerCase())) continue;",
+    "    out[k] = v;",
+    "  }",
+    "  return out;",
+    "}",
     "",
     "mkdirSync(EXO_HOME, { recursive: true });",
     "const log = (msg) => {",
@@ -239,11 +275,84 @@ export function buildSshRelayKeeperScript({
     'writeFileSync(PID_FILE, `${process.pid}\\n`, "utf8");',
     "",
     "let child = null;",
+    "let childStartedAt = 0;",
     "let stopping = false;",
     "let backoffMs = 2000;",
+    "let restartTimer = null;",
+    "let healthTimer = null;",
+    "let healthInFlight = false;",
+    "let consecutiveFailures = 0;",
+    'let lastHealthyAt = "";',
+    "let lastTickAt = Date.now();",
+    "",
+    "function writeHealthSnapshot(healthy, reason = \"\") {",
+    "  const nowIso = new Date().toISOString();",
+    "  if (healthy) lastHealthyAt = nowIso;",
+    "  try {",
+    '    writeFileSync(HEALTH_FILE, JSON.stringify({ pid: process.pid, sshPid: Number(child?.pid || 0), healthy, checkedAt: nowIso, lastHealthyAt, consecutiveFailures, reason, updatedAt: nowIso }), "utf8");',
+    "  } catch {}",
+    "}",
+    "",
+    "function probeDirectPing(rawUrl, timeoutMs) {",
+    "  return new Promise((resolveProbe) => {",
+    "    let parsed;",
+    '    try { parsed = new URL(rawUrl); } catch { resolveProbe({ ok: false, error: "invalid_url" }); return; }',
+    '    const mod = parsed.protocol === "https:" ? https : http;',
+    "    let settled = false;",
+    "    const done = (val) => { if (settled) return; settled = true; clearTimeout(timer); resolveProbe(val); };",
+    "    const req = mod.request(parsed, { method: \"GET\", headers: { accept: \"application/json\" } }, (res) => {",
+    '      let body = "";',
+    '      res.setEncoding("utf8");',
+    "      res.on(\"data\", (chunk) => { if (body.length < 4096) body += chunk; });",
+    '      res.on("end", () => {',
+    "        let data = null;",
+    "        try { data = JSON.parse(body); } catch {}",
+    '        const valid = res.statusCode === 200 && data && typeof data === "object" && !Array.isArray(data) && data.ok === true && data.service === "exoskeleton-e2ee" && data.protocol === "exo-e2ee-v1";',
+    '        done({ ok: valid, status: res.statusCode || 0, error: valid ? "" : `status_${res.statusCode || 0}` });',
+    "      });",
+    "    });",
+    '    const timer = setTimeout(() => { try { req.destroy(); } catch {} done({ ok: false, error: "timeout" }); }, timeoutMs);',
+    "    timer.unref?.();",
+    '    req.on("error", (err) => done({ ok: false, error: err?.message || "request_error" }));',
+    "    req.end();",
+    "  });",
+    "}",
+    "",
+    "async function runHealthCheck(wakeDetected = false) {",
+    "  if (stopping || healthInFlight || !child || !HEALTH_URL) return;",
+    "  if (!wakeDetected && Date.now() - childStartedAt < 10000) return;",
+    "  healthInFlight = true;",
+    "  try {",
+    "    const localUrl = `http://127.0.0.1:${LOCAL_INGRESS_PORT}/api/exoskeleton/v1/e2ee/ping`;",
+    "    const localProbe = await probeDirectPing(localUrl, Math.min(2500, HEALTH_TIMEOUT_MS));",
+    "    if (!localProbe.ok) {",
+    '      writeHealthSnapshot(false, `local_ingress_unreachable:${localProbe.error || "failed"}`);',
+    "      return;",
+    "    }",
+    "    const remoteProbe = await probeDirectPing(HEALTH_URL, HEALTH_TIMEOUT_MS);",
+    "    if (remoteProbe.ok) {",
+    "      consecutiveFailures = 0;",
+    '      writeHealthSnapshot(true, "ok");',
+    "      return;",
+    "    }",
+    "    consecutiveFailures += 1;",
+    "    const reason = wakeDetected ? `wake_probe_failed:${remoteProbe.error}` : `remote_probe_failed:${remoteProbe.error}`;",
+    "    writeHealthSnapshot(false, reason);",
+    "    if (wakeDetected || consecutiveFailures >= MAX_HEALTH_FAILURES) {",
+    "      log(`Tunnel appears half-open/stale (${reason}, failures=${consecutiveFailures}); recycling ssh process.`);",
+    "      consecutiveFailures = 0;",
+    "      const staleChild = child;",
+    "      if (staleChild && !staleChild.killed) { try { staleChild.kill(); } catch {} }",
+    "    }",
+    "  } finally {",
+    "    healthInFlight = false;",
+    "  }",
+    "}",
     "",
     "function cleanup() {",
     "  stopping = true;",
+    "  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }",
+    "  if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }",
     "  if (child && !child.killed) { try { child.kill(); } catch {} }",
     "  try {",
     '    const cur = Number(readFileSync(PID_FILE, "utf8").trim());',
@@ -257,6 +366,7 @@ export function buildSshRelayKeeperScript({
     "",
     "function launch() {",
     "  if (stopping) return;",
+    "  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }",
     "  const args = [",
     '    "-N", "-T",',
     '    "-o", "BatchMode=yes",',
@@ -264,6 +374,7 @@ export function buildSshRelayKeeperScript({
     '    "-o", "ServerAliveInterval=15",',
     '    "-o", "ServerAliveCountMax=3",',
     '    "-o", "ExitOnForwardFailure=yes",',
+    '    "-o", "TCPKeepAlive=yes",',
     '    "-o", "ConnectTimeout=12",',
     '    "-p", String(SSH_PORT),',
     '    "-i", KEY_FILE,',
@@ -272,18 +383,31 @@ export function buildSshRelayKeeperScript({
     "  ];",
     "  log(`Starting OpenSSH reverse tunnel -> ${REMOTE_HOST}:${REMOTE_PORT} => 127.0.0.1:${LOCAL_INGRESS_PORT}`);",
     "  const startedAt = Date.now();",
-    '  child = spawn(SSH_BIN, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });',
+    "  childStartedAt = startedAt;",
+    "  consecutiveFailures = 0;",
+    '  child = spawn(SSH_BIN, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: buildCleanTunnelEnv(process.env) });',
+    '  writeHealthSnapshot(true, "started");',
+    '  child.stdout?.on("data", (buf) => { const t = buf.toString("utf8").trim(); if (t) log(`[ssh stdout] ${t.slice(0, 300)}`); });',
     '  child.stderr?.on("data", (buf) => { const t = buf.toString("utf8").trim(); if (t) log(`[ssh stderr] ${t.slice(0, 300)}`); });',
     '  child.on("exit", (code, sig) => {',
     "    const ranMs = Date.now() - startedAt;",
     "    log(`ssh exited (code=${code}, sig=${sig}, ranMs=${ranMs})`);",
     "    child = null;",
+    '    writeHealthSnapshot(false, `ssh_exited:${code ?? sig ?? -1}`);',
     "    if (stopping) return;",
     "    backoffMs = ranMs > 30000 ? 2000 : Math.min(30000, backoffMs * 2);",
-    "    setTimeout(launch, backoffMs);",
+    "    restartTimer = setTimeout(launch, backoffMs);",
     "  });",
     '  child.on("error", (err) => { log(`ssh spawn error: ${err.message}`); });',
     "}",
+    "",
+    "healthTimer = setInterval(() => {",
+    "  const now = Date.now();",
+    "  const wakeDetected = now - lastTickAt > HEALTH_INTERVAL_MS + 15000;",
+    "  lastTickAt = now;",
+    "  void runHealthCheck(wakeDetected);",
+    "}, HEALTH_INTERVAL_MS);",
+    "healthTimer.unref?.();",
     "",
     "launch();",
     "",
@@ -313,6 +437,9 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   const execFileFn = typeof opts.execFileFn === "function" ? opts.execFileFn : execFileAsync;
   const deploySshRelayFn = typeof opts.deploySshRelayFn === "function" ? opts.deploySshRelayFn : null;
   const startupWaitMs = Math.max(50, Math.min(8000, Number(opts.startupWaitMs) || 1200));
+  const frpcRestartBaseMs = Math.max(20, Math.min(30_000, Number(opts.frpcRestartBaseMs) || DEFAULT_FRPC_RESTART_BASE_MS));
+  const frpcRestartMaxMs = Math.max(frpcRestartBaseMs, Math.min(120_000, Number(opts.frpcRestartMaxMs) || DEFAULT_FRPC_RESTART_MAX_MS));
+  const maxFrpcRestarts = Number.isInteger(opts.maxFrpcRestarts) && opts.maxFrpcRestarts >= 0 ? opts.maxFrpcRestarts : DEFAULT_MAX_FRPC_RESTARTS;
   const exoHome = typeof opts.exoHome === "string" && opts.exoHome.trim() ? opts.exoHome.trim() : "";
   const effectiveHome = exoHome || (typeof opts.configPath === "string" && opts.configPath.trim() ? dirname(opts.configPath.trim()) : join(homedir(), ".exoskeleton"));
   const configPath = typeof opts.configPath === "string" && opts.configPath.trim() ? opts.configPath.trim() : (exoHome ? join(exoHome, "frp-config.json") : "");
@@ -323,9 +450,16 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
   if (configPath && existsSync(configPath)) { try { cfg = normalizeFrpConfig(JSON.parse(readFileSync(configPath, "utf8"))); } catch { cfg = normalizeFrpConfig({}); } }
   else if (configPath) { try { atomicWriteJson(configPath, cfg); } catch {} }
 
-  const procState = { proc: null, running: false, pid: 0, startedAt: "", lastExitCode: null, error: "", logTail: "" };
+  const procState = {
+    proc: null, running: false, pid: 0, externalPid: 0, startedAt: "", lastExitCode: null, error: "", logTail: "",
+    manualStop: false, disposed: false, restartTimer: null, restartAttempts: 0,
+  };
   const ingress = { server: null, port: 0, error: "" };
+  let probeSeq = 0;
+  let configGen = 0;
   let lastProbe = { checked: false, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: "", checkedAt: "", error: "" };
+  let lastReachable = { reachable: false, url: "", latencyMs: 0, checkedAt: "", verifiedAt: "", error: "" };
+  let pairedHostVerified = { verified: false, verifiedAt: "", via: "", deviceId: "", keyId: "" };
 
   const sanitizeConfig = (c = cfg) => ({
     enabled: c.enabled, serverAddr: c.serverAddr, serverPort: c.serverPort, remotePort: c.remotePort,
@@ -350,6 +484,51 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
       return pid;
     } catch { return 0; }
   };
+  const readRelayHealth = (livePid) => {
+    if (!exoHome || !livePid) return null;
+    const healthPath = join(exoHome, "aliyun-relay-health.json");
+    if (!existsSync(healthPath)) return null;
+    try {
+      const data = JSON.parse(readFileSync(healthPath, "utf8"));
+      if (!data || typeof data !== "object" || Number(data.pid) !== livePid) return null;
+      return {
+        healthy: data.healthy !== false,
+        sshPid: Number(data.sshPid || 0),
+        checkedAt: typeof data.checkedAt === "string" ? data.checkedAt : "",
+        lastHealthyAt: typeof data.lastHealthyAt === "string" ? data.lastHealthyAt : "",
+        consecutiveFailures: Number(data.consecutiveFailures || 0),
+        reason: typeof data.reason === "string" ? data.reason : "",
+      };
+    } catch { return null; }
+  };
+  const buildConfiguredState = (mode) => ({
+    configured: Boolean(cfg.enabled && (cfg.serverAddr || cfg.publicBaseUrl)),
+    enabled: Boolean(cfg.enabled),
+    mode,
+    publicBaseUrl: cfg.publicBaseUrl || "",
+    updatedAt: cfg.updatedAt || "",
+  });
+
+  function clearRestartTimer() {
+    if (procState.restartTimer) {
+      clearTimeout(procState.restartTimer);
+      procState.restartTimer = null;
+    }
+  }
+
+  function recordPairedHostVerified(info = {}) {
+    const verifiedAt = typeof info.verifiedAt === "string" && info.verifiedAt.trim()
+      ? info.verifiedAt.trim()
+      : new Date().toISOString();
+    pairedHostVerified = {
+      verified: true,
+      verifiedAt,
+      via: typeof info.via === "string" ? info.via.trim() : "",
+      deviceId: typeof info.deviceId === "string" ? info.deviceId.trim() : "",
+      keyId: typeof info.keyId === "string" ? info.keyId.trim() : "",
+    };
+    return { ...pairedHostVerified };
+  }
 
   function getStatus() {
     const binPath = resolveFrpcBin();
@@ -357,14 +536,25 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     const preferRelay = Boolean(relayKeeper && (cfg.transportMode === "ssh-relay" || !binPath));
     const mode = preferRelay ? "ssh-relay" : (binPath ? "frpc" : "none");
     const externalRelayPid = !procState.running && mode === "ssh-relay" ? readLiveRelayPid() : 0;
-    const effectiveRunning = procState.running || externalRelayPid > 0;
     const effectivePid = procState.running ? procState.pid : externalRelayPid;
+    const relayHealth = mode === "ssh-relay" && effectivePid > 0 ? readRelayHealth(effectivePid) : null;
+    const effectiveRunning = procState.running || (externalRelayPid > 0 && relayHealth?.healthy !== false);
     const installHint = mode === "ssh-relay" && effectiveRunning ? SSH_RELAY_RUNNING_HINT : FRPC_INSTALL_HINT;
+    const effectiveError = procState.error || (relayHealth && relayHealth.healthy === false ? `SSH 反向隧道健康检查异常（${relayHealth.reason || "远端不可达"}），等待自动重拉` : "");
     return {
       ok: true, config: sanitizeConfig(cfg),
-      frpc: { installed: mode !== "none", binPath: mode === "ssh-relay" ? relayKeeper : binPath, mode, running: effectiveRunning, pid: effectivePid, startedAt: procState.startedAt, lastExitCode: procState.lastExitCode, error: procState.error, logTail: procState.logTail, installHint },
+      frpc: {
+        installed: mode !== "none", binPath: mode === "ssh-relay" ? relayKeeper : binPath, mode,
+        running: effectiveRunning, pid: effectivePid, startedAt: procState.startedAt,
+        lastExitCode: procState.lastExitCode, error: effectiveError, logTail: procState.logTail,
+        installHint, restartAttempts: procState.restartAttempts,
+        ...(relayHealth ? { relayHealth } : {}),
+      },
       ingress: { listening: Boolean(ingress.server && ingress.port > 0), port: ingress.port, error: ingress.error },
       probe: { ...lastProbe },
+      configured: buildConfiguredState(mode),
+      lastReachable: { ...lastReachable },
+      pairedHostVerified: { ...pairedHostVerified },
     };
   }
 
@@ -407,39 +597,98 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     });
   }
 
-  function stopFrpc() {
+  function stopFrpc({ keepExternal = false } = {}) {
+    configGen += 1;
+    procState.manualStop = true;
+    clearRestartTimer();
+    procState.restartAttempts = 0;
     const proc = procState.proc;
-    procState.proc = null; procState.running = false; procState.pid = 0; procState.startedAt = "";
+    const trackedExtPid = procState.externalPid;
+    procState.proc = null; procState.running = false; procState.pid = 0; procState.externalPid = 0; procState.startedAt = "";
     if (proc) { try { proc.kill(); } catch {} }
+    if (!keepExternal) {
+      const extPid = trackedExtPid || readLiveRelayPid();
+      if (extPid > 0 && extPid !== process.pid) {
+        try { process.kill(extPid); } catch {}
+        if (exoHome) {
+          try { rmSync(join(exoHome, "aliyun-relay.pid"), { force: true }); } catch {}
+        }
+      }
+      onPublicUrlChanged("", cfg);
+    }
     return getStatus();
   }
 
-  async function startFrpc() {
+  function scheduleTunnelRestart(ranMs, expectedGen) {
+    if (procState.manualStop || procState.disposed || !cfg.enabled || maxFrpcRestarts <= 0) return;
+    if (expectedGen !== configGen) return;
+    if (ranMs > 30_000) procState.restartAttempts = 0;
+    if (procState.restartAttempts >= maxFrpcRestarts) {
+      procState.error = procState.error || `隧道进程连续异常退出达上限（${maxFrpcRestarts} 次），已停止自动拉起`;
+      return;
+    }
+    const attempt = procState.restartAttempts;
+    procState.restartAttempts += 1;
+    const delayMs = Math.min(frpcRestartMaxMs, frpcRestartBaseMs * (2 ** attempt));
+    clearRestartTimer();
+    procState.restartTimer = setTimeout(() => {
+      procState.restartTimer = null;
+      if (procState.manualStop || procState.disposed || !cfg.enabled || expectedGen !== configGen) return;
+      void startFrpc({ isAutoRestart: true }).catch(() => {});
+    }, delayMs);
+    procState.restartTimer.unref?.();
+  }
+
+  async function startFrpc(startOpts = {}) {
     if (!cfg.serverAddr) return { status: 400, body: { ...getStatus(), ok: false, error: "请先填写个人中转服务器的公网 IP 或域名" } };
     const bin = resolveFrpcBin();
     const relayKeeper = resolveRelayKeeper();
     const useRelay = Boolean(relayKeeper && (cfg.transportMode === "ssh-relay" || !bin));
     if (!bin && !relayKeeper) return { status: 200, body: { ...getStatus(), ok: false, error: `本机未检测到 frpc 客户端。${FRPC_INSTALL_HINT}` } };
     if (procState.running && procState.proc) return { status: 200, body: getStatus() };
-    stopFrpc();
+    const prevAttempts = startOpts?.isAutoRestart ? procState.restartAttempts : 0;
+    stopFrpc({ keepExternal: useRelay });
+    procState.manualStop = false;
+    procState.restartAttempts = prevAttempts;
+    const runGen = configGen;
     let activePort = cfg.localIngressPort;
     try { activePort = await ensureIngressListening(); } catch (err) { return { status: 500, body: { ...getStatus(), ok: false, error: `本地受限入口监听失败：${err.message}` } }; }
     if (useRelay) {
       const livePid = readLiveRelayPid();
-      if (livePid > 0) {
+      const liveHealth = livePid > 0 ? readRelayHealth(livePid) : null;
+      if (livePid > 0 && liveHealth?.healthy !== false) {
+        procState.externalPid = livePid;
         onPublicUrlChanged(cfg.publicBaseUrl, cfg);
-        emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort, mode: "ssh-relay", reused: true });
+        emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort, mode: "ssh-relay", reused: true, pid: livePid });
         return { status: 200, body: getStatus() };
       }
       procState.error = ""; procState.logTail = ""; procState.lastExitCode = null;
+      const startedAtMs = Date.now();
+      const relayEnv = buildCleanTunnelEnv(process.env, {
+        EXOSKELETON_HOME: effectiveHome,
+        EXO_RELAY_HOST: cfg.serverAddr,
+        EXO_RELAY_SSH_PORT: String(cfg.sshPort || 22),
+        EXO_RELAY_REMOTE_PORT: String(cfg.remotePort),
+        EXO_RELAY_LOCAL_PORT: String(activePort),
+        ...(cfg.publicBaseUrl ? { EXO_RELAY_HEALTH_URL: `${cfg.publicBaseUrl}/api/exoskeleton/v1/e2ee/ping` } : {}),
+      });
       const relayProc = spawnFn(process.execPath, [relayKeeper], {
         stdio: "ignore",
         windowsHide: true,
-        env: { ...process.env, EXOSKELETON_HOME: effectiveHome, EXO_RELAY_HOST: cfg.serverAddr, EXO_RELAY_SSH_PORT: String(cfg.sshPort || 22), EXO_RELAY_REMOTE_PORT: String(cfg.remotePort), EXO_RELAY_LOCAL_PORT: String(activePort) },
+        env: relayEnv,
       });
       procState.proc = relayProc; procState.running = true; procState.pid = Number(relayProc?.pid || 0); procState.startedAt = new Date().toISOString();
-      relayProc.once("error", (e) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.error = e.message; });
-      relayProc.once("exit", (code) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.lastExitCode = code ?? -1; });
+      relayProc.once("error", (e) => {
+        if (procState.proc === relayProc) { procState.proc = null; procState.running = false; procState.pid = 0; }
+        procState.error = e.message;
+      });
+      relayProc.once("exit", (code) => {
+        const isCurrent = procState.proc === relayProc;
+        if (isCurrent) { procState.proc = null; procState.running = false; procState.pid = 0; procState.lastExitCode = code ?? -1; onPublicUrlChanged("", cfg); }
+        if (isCurrent && !procState.manualStop && !procState.disposed) {
+          scheduleTunnelRestart(Date.now() - startedAtMs, runGen);
+        }
+      });
       onPublicUrlChanged(cfg.publicBaseUrl, cfg);
       emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort, mode: "ssh-relay" });
       return { status: 200, body: getStatus() };
@@ -449,56 +698,116 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
     writeFileSync(targetToml, buildFrpcToml(cfg, { localPort: activePort }), { encoding: "utf8", mode: 0o600 });
     return new Promise((done) => {
       let settled = false;
+      const startedAtMs = Date.now();
       const finish = (res) => { if (settled) return; settled = true; clearTimeout(timer); done(res); };
       procState.error = ""; procState.logTail = ""; procState.lastExitCode = null;
-      const proc = spawnFn(bin, ["-c", targetToml], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const proc = spawnFn(bin, ["-c", targetToml], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: buildCleanTunnelEnv(process.env),
+      });
       procState.proc = proc; procState.running = true; procState.pid = Number(proc?.pid || 0); procState.startedAt = new Date().toISOString();
       const notifyStarted = () => { onPublicUrlChanged(cfg.publicBaseUrl, cfg); emitEvent("frp.started", { publicBaseUrl: cfg.publicBaseUrl, ingressPort: activePort }); finish({ status: 200, body: getStatus() }); };
       const onChunk = (c) => { const txt = String(c); procState.logTail = `${procState.logTail}${txt}`.slice(-1200); if (/start proxy success|login to server success/i.test(txt)) notifyStarted(); };
       proc.stdout?.on("data", onChunk); proc.stderr?.on("data", onChunk);
-      proc.once("error", (e) => { procState.proc = null; procState.running = false; procState.pid = 0; procState.error = e.message; finish({ status: 200, body: { ...getStatus(), ok: false, error: `frpc 启动失败：${e.message}` } }); });
-      proc.once("exit", (code) => {
-        procState.proc = null; procState.running = false; procState.pid = 0; procState.lastExitCode = code ?? -1;
-        if (!settled) { procState.error = procState.logTail.trim() || `frpc 提前退出（退出码 ${procState.lastExitCode}）`; finish({ status: 200, body: { ...getStatus(), ok: false, error: procState.error } }); }
+      proc.once("error", (e) => {
+        if (procState.proc === proc) { procState.proc = null; procState.running = false; procState.pid = 0; }
+        procState.error = e.message;
+        finish({ status: 200, body: { ...getStatus(), ok: false, error: `frpc 启动失败：${e.message}` } });
       });
-      const timer = setTimeout(() => { if (procState.running) notifyStarted(); }, startupWaitMs);
+      proc.once("exit", (code) => {
+        const isCurrent = procState.proc === proc;
+        if (isCurrent) { procState.proc = null; procState.running = false; procState.pid = 0; procState.lastExitCode = code ?? -1; onPublicUrlChanged("", cfg); }
+        if (!settled) {
+          procState.error = procState.logTail.trim() || `frpc 提前退出（退出码 ${procState.lastExitCode}）`;
+          finish({ status: 200, body: { ...getStatus(), ok: false, error: procState.error } });
+        } else if (isCurrent && !procState.manualStop && !procState.disposed) {
+          procState.error = procState.logTail.trim() || `frpc 运行中断开退出（退出码 ${procState.lastExitCode}），正在自动重连`;
+          scheduleTunnelRestart(Date.now() - startedAtMs, runGen);
+        }
+      });
+      const timer = setTimeout(() => { if (procState.running && procState.proc === proc) notifyStarted(); }, startupWaitMs);
       timer.unref?.();
     });
   }
 
   async function probePublicEndpoint(explicitUrl = "", timeoutMs = 4000) {
+    const seq = ++probeSeq;
+    const gen = configGen;
     const base = String(explicitUrl || cfg.publicBaseUrl || "").trim().replace(/\/+$/, "");
     const checkedAt = new Date().toISOString();
-    if (!base) return (lastProbe = { checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: "", checkedAt, error: "尚未配置公网地址，无法探活" });
-    let parsedBase;
-    try { parsedBase = new URL(base); } catch { return (lastProbe = { checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: base, checkedAt, error: "公网探测地址格式无效，请提供合法的 http/https 地址" }); }
-    if (parsedBase.protocol !== "http:" && parsedBase.protocol !== "https:") {
-      return (lastProbe = { checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: base, checkedAt, error: "仅支持探测 http:// 或 https:// 公网入口地址" });
+    const binPath = resolveFrpcBin();
+    const relayKeeper = resolveRelayKeeper();
+    const mode = Boolean(relayKeeper && (cfg.transportMode === "ssh-relay" || !binPath)) ? "ssh-relay" : (binPath ? "frpc" : "none");
+
+    const commit = (probeResult) => {
+      const isLatest = seq === probeSeq && gen === configGen;
+      if (isLatest) {
+        lastProbe = probeResult;
+        lastReachable = {
+          reachable: Boolean(probeResult.reachable),
+          url: probeResult.url,
+          latencyMs: probeResult.latencyMs,
+          checkedAt: probeResult.checkedAt,
+          verifiedAt: probeResult.reachable ? probeResult.checkedAt : lastReachable.verifiedAt,
+          error: probeResult.error,
+        };
+      }
+      return {
+        ...probeResult,
+        ...(isLatest ? {} : { stale: true }),
+        configured: buildConfiguredState(mode),
+        lastReachable: { ...lastReachable },
+        pairedHostVerified: { ...pairedHostVerified },
+      };
+    };
+
+    if (!base) {
+      return commit({ checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: "", checkedAt, error: "尚未配置公网地址，无法探活" });
     }
-    const safeOrigin = parsedBase.origin;
+    let parsedBase;
+    try { parsedBase = new URL(base); } catch {
+      return commit({ checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: base, checkedAt, error: "公网探测地址格式无效，请提供合法的 http/https 地址" });
+    }
+    if (parsedBase.protocol !== "http:" && parsedBase.protocol !== "https:") {
+      return commit({ checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: base, checkedAt, error: "仅支持探测 http:// 或 https:// 公网入口地址" });
+    }
+    const basePath = parsedBase.pathname && parsedBase.pathname !== "/" ? parsedBase.pathname.replace(/\/+$/, "") : "";
+    const safeBase = `${parsedBase.origin}${basePath}`;
     const started = Date.now();
     const tryPath = async (p) => {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), Math.max(500, Math.min(10_000, Number(timeoutMs) || 4000)));
       t.unref?.();
       try {
-        const res = await fetchFn(`${safeOrigin}${p}`, { method: "GET", headers: { accept: "application/json" }, signal: ctrl.signal });
-        let data = {}; try { data = await res.json(); } catch {}
-        return { status: res.status, data };
+        const res = await fetchFn(`${safeBase}${p}`, { method: "GET", headers: { accept: "application/json" }, signal: ctrl.signal });
+        let data = null;
+        let jsonParseFailed = false;
+        try { data = await res.json(); } catch { jsonParseFailed = true; data = null; }
+        return { status: res.status, data, jsonParseFailed };
       } finally { clearTimeout(t); }
     };
     try {
       let r = await tryPath("/api/exoskeleton/v1/e2ee/ping");
       if (r.status === 404) r = await tryPath("/health");
       const latencyMs = Date.now() - started;
-      lastProbe = r.status === 200 && r.data?.ok === true
-        ? { checked: true, ok: true, reachable: true, e2eeVerified: Boolean(r.data.e2eeRequired), latencyMs, url: base, checkedAt, error: "" }
-        : { checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs, url: base, checkedAt, error: `公网入口返回异常状态（HTTP ${r.status}），请检查 frpc 是否运行及服务器安全组端口` };
+      if (isValidExoskeletonPingPayload(r.status, r.data)) {
+        // Plaintext /ping only proves reachability to an exoskeleton ingress; it NEVER proves
+        // paired-key E2EE cryptographic verification (`e2eeVerified` must stay false here).
+        return commit({
+          checked: true, ok: true, reachable: true, e2eeVerified: false,
+          e2eeRequired: Boolean(r.data.e2eeRequired), service: r.data.service, protocol: r.data.protocol,
+          latencyMs, url: base, checkedAt, error: "",
+        });
+      }
+      const error = r.status === 200
+        ? NON_EXOSKELETON_ENDPOINT_ERROR
+        : `公网入口返回异常状态（HTTP ${r.status}），请检查隧道是否运行及服务器安全组端口`;
+      return commit({ checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs, url: base, checkedAt, error });
     } catch (err) {
       const msg = err?.name === "AbortError" ? "远程中转探测超时（请确认服务器防火墙/安全组已放行对应端口且中转服务正在运行）" : `无法连通远程入口：${err instanceof Error ? err.message : String(err)}`;
-      lastProbe = { checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: Date.now() - started, url: base, checkedAt, error: msg };
+      return commit({ checked: true, ok: false, reachable: false, e2eeVerified: false, latencyMs: Date.now() - started, url: base, checkedAt, error: msg });
     }
-    return lastProbe;
   }
 
   async function ensureRelayEd25519Keypair({ regenerate = false } = {}) {
@@ -532,7 +841,7 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
         effectiveKey = tmpKey;
       }
       const args = ["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15", "-p", String(sshPort)];
-      const env = { ...process.env };
+      const env = buildCleanTunnelEnv(process.env);
       if (effectiveKey) {
         args.push("-o", "BatchMode=yes", "-i", effectiveKey);
       } else if (password) {
@@ -627,7 +936,8 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
 
     const keeperPath = join(effectiveHome, "bin", "start-aliyun-relay.mjs");
     mkdirSync(dirname(keeperPath), { recursive: true });
-    writeFileSync(keeperPath, buildSshRelayKeeperScript({ serverAddr, sshPort, remotePort, localIngressPort, relayUser: "exorelay" }), { encoding: "utf8", mode: 0o700 });
+    const nextPublicBaseUrl = derivePublicBaseUrl({ serverAddr, remotePort, customDomain });
+    writeFileSync(keeperPath, buildSshRelayKeeperScript({ serverAddr, sshPort, remotePort, localIngressPort, relayUser: "exorelay", publicBaseUrl: nextPublicBaseUrl }), { encoding: "utf8", mode: 0o700 });
 
     const oldExternalPid = readLiveRelayPid();
     stopFrpc();
@@ -636,6 +946,7 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
       try { rmSync(join(effectiveHome, "aliyun-relay.pid"), { force: true }); } catch {}
     }
 
+    const prevPublicBase = cfg.publicBaseUrl;
     try {
       cfg = normalizeFrpConfig({
         enabled: true,
@@ -648,6 +959,10 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
       }, cfg);
     } catch (err) {
       return { status: 400, body: { ok: false, error: err instanceof Error ? err.message : String(err) } };
+    }
+    configGen += 1;
+    if (prevPublicBase !== cfg.publicBaseUrl) {
+      pairedHostVerified = { ...pairedHostVerified, verified: false };
     }
     if (configPath) atomicWriteJson(configPath, cfg);
     emitEvent("frp.config.updated", { enabled: cfg.enabled, publicBaseUrl: cfg.publicBaseUrl, serverAddr: cfg.serverAddr, remotePort: cfg.remotePort, mode: "ssh-relay" });
@@ -712,7 +1027,15 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
         if (m === "GET") { sendJson(res, 200, getStatus()); return; }
         if (m !== "POST") { res.setHeader?.("allow", "GET, POST"); sendJson(res, 405, { ok: false, error: "仅支持 GET 或 POST" }); return; }
         let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+        const prevPublicBase = cfg.publicBaseUrl;
+        const prevEnabled = cfg.enabled;
         try { cfg = normalizeFrpConfig(body, cfg); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+        configGen += 1;
+        if (prevPublicBase !== cfg.publicBaseUrl || (prevEnabled && !cfg.enabled)) {
+          lastProbe = { checked: false, ok: false, reachable: false, e2eeVerified: false, latencyMs: 0, url: "", checkedAt: "", error: "" };
+          lastReachable = { ...lastReachable, reachable: false };
+          pairedHostVerified = { ...pairedHostVerified, verified: false };
+        }
         if (configPath) atomicWriteJson(configPath, cfg);
         if (cfg.enabled) { try { await ensureIngressListening(); } catch {} } else { stopFrpc(); await closeIngress(); }
         onPublicUrlChanged(cfg.enabled ? cfg.publicBaseUrl : "", cfg);
@@ -752,7 +1075,7 @@ export function mountFrpTunnelRoutes(webServer, opts = {}) {
 
   return {
     getConfig: () => sanitizeConfig(cfg), getPublicBaseUrl: () => (cfg.enabled && cfg.publicBaseUrl ? cfg.publicBaseUrl : ""),
-    getStatus, getIngressPort: () => ingress.port, ensureIngressListening, startFrpc, stopFrpc, probePublicEndpoint, autoDeploySshRelay,
-    async dispose() { stopFrpc(); await closeIngress(); while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
+    getStatus, getIngressPort: () => ingress.port, ensureIngressListening, startFrpc, stopFrpc, probePublicEndpoint, autoDeploySshRelay, recordPairedHostVerified,
+    async dispose() { procState.disposed = true; stopFrpc(); await closeIngress(); while (disposers.length) { try { disposers.pop()?.(); } catch {} } },
   };
 }

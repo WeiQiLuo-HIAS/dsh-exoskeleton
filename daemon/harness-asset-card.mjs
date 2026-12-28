@@ -1109,9 +1109,22 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
     try {
       if (existsSync(codexBridgePath)) codexBridgeMeta = JSON.parse(readFileSync(codexBridgePath, "utf8"));
     } catch { codexBridgeMeta = null; }
-    const codexBridgeActive = Boolean(
+    const isBridgePidAlive = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        return Boolean(err && typeof err === "object" && err.code === "EPERM");
+      }
+    };
+    const codexBridgeMetaValid = Boolean(
       codexBridgeMeta && Number(codexBridgeMeta.port) > 0 && typeof codexBridgeMeta.token === "string" && codexBridgeMeta.token.length >= 16,
     );
+    const codexBridgePidAlive = codexBridgeMetaValid && Number.isInteger(Number(codexBridgeMeta.pid))
+      ? isBridgePidAlive(Number(codexBridgeMeta.pid))
+      : false;
+    const codexBridgeActive = Boolean(codexBridgeMetaValid && (codexBridgePidAlive || sessHost?.online));
     const installed = Boolean(codexExe || existsSync(codexHome));
     const running = codexProcCount > 0 || Boolean(shell) || Boolean(sessHost?.online) || codexBridgeActive;
     const modelIds = Array.isArray(sessHost?.models)
@@ -1124,7 +1137,7 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
       category: "desktop_ai_harness",
       dimensions: {
         installAndLiveness: makeDimension(
-          running && (codexExe || sessHost?.online || codexBridgeActive) ? "verified" : (installed || running ? "detected" : "unknown"),
+          running && (sessHost?.online || codexBridgeActive || shell) ? "verified" : (installed || running ? "detected" : "unknown"),
           running
             ? `已安装且运行中（进程=${codexProcCount}，二进制=${Boolean(codexExe)}，Mux桥=${codexBridgeActive ? "在线" : "未启"}）`
             : (installed ? "检测到本机 Codex 二进制或 ~/.codex 目录" : "未探测到 Codex 安装"),
@@ -1145,7 +1158,7 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
           ],
         ),
         uiAndHotReloadBoundary: makeDimension(
-          installed ? "verified" : "unknown",
+          installed ? "detected" : "unknown",
           installed
             ? "官方 Desktop 原生内置 passiveTurnId 流式渲染与 beginDiscovery；Windows 默认以私有 stdio 独占 app-server 并屏蔽本地共享 Daemon（致 app-server-control.sock 报 os error 10050），且 UI 仅靠 JSON-RPC 通知流刷新不 watch 磁盘"
             : "未探测到 Codex，UI 边界未知",
@@ -1198,7 +1211,7 @@ async function probeHarnesses(paths, projectsAndPlugins, opts = {}) {
           [codexSubdirs.length > 0 ? `codex_dirs:${codexSubdirs.length}` : ""],
         ),
         verifiedShortestPathAndCaveats: makeDimension(
-          codexExe ? "verified" : "unknown",
+          codexBridgeActive || sessHost?.online ? "verified" : (codexExe ? "detected" : "unknown"),
           "首选 CODEX_CLI_PATH 极薄透明 Stdio JSON-RPC 多路复用桥（100% 保留官方原版窗口实时吐字与全部桌面插件，同时手握 turn/steer、turn/interrupt、thread/goal/set 全权控制）；零配置兜底走 codex queue --thread + 不抢焦点深链 codex://threads/wake/<id> + PreToolUse/PostToolUse Hooks",
           {
             shortestPath: codexBridgeActive
@@ -1614,21 +1627,37 @@ function readPersistedAssetCard(storePath) {
  * Empirically scan Exoskeleton's own built-in UI modules, workflow loop panels & hot-reload entries
  * so agents read the asset card first instead of re-grepping the codebase.
  */
-function scanExoskeletonBuiltins(repoRoot) {
-  const root = repoRoot || DEFAULT_REPO_ROOT;
+function scanExoskeletonBuiltins(repoRoot, verifiedLedger = null) {
+  const root = repoRoot !== undefined ? String(repoRoot || "").trim() : DEFAULT_REPO_ROOT;
   const specs = [
     { id: "sidebar-sessions", label: "左侧会话与群聊栏", files: ["daemon/cockpit-client/10-hosts-and-sessions.js", "daemon/cockpit-client/40-view-workbench-and-stages.js"], reuseNote: "直接复用左侧「已连接」会话状态与自建群聊列表，勿在群顶重复造条" },
     { id: "workflow-collab", label: "主脑派活-工人干活-独立验收实时工作流", files: ["daemon/cockpit-client/20-view-overview-blueprint.js", "daemon/surface-routes.mjs", "daemon/team-page.mjs"], reuseNote: "renderCollabStage + surface.taskGlass + 工单看板" },
     { id: "right-workbench", label: "右侧工作台卡片(待确认/任务进度/快照/循环微调)", files: ["daemon/cockpit-client/40-view-workbench-and-stages.js"], reuseNote: "decisions/progress/snapshots/workflow_loop/telemetry" },
-    { id: "project-room", label: "多AI群聊与双速度渲染", files: ["daemon/project-room.mjs", "daemon/project-room-page.mjs", "daemon/cockpit-client/25-dual-speed-room.js", "daemon/cockpit-client/26-right-drawer-inspector.js"], reuseNote: "SSE 实时推送 + 自动已读 + 三句速览 + 待机主指示" },
+    { id: "project-room", label: "多AI群聊与双速度渲染", files: ["daemon/project-room.mjs", "daemon/project-room-page.mjs"], reuseNote: "SSE 实时推送 + 自动已读 + 三句速览 + 待机主指示" },
     { id: "ui-hot-reload", label: "前端免重启热更新与SSE总线", files: ["daemon/server-routes-ui.mjs", "daemon/cockpit-client/80-events-delegated-and-bootstrap.js"], reuseNote: "改前端文件自动推送 ui.updated，免重启后端与壳" },
   ];
+  const rootExists = Boolean(root && existsSync(root));
   return specs.map((spec) => {
-    const present = spec.files.filter((rel) => existsSync(join(root, rel)));
+    const present = rootExists ? spec.files.filter((rel) => existsSync(join(root, rel))) : [];
+    const targetFacts = verifiedLedger && typeof verifiedLedger === "object" ? verifiedLedger[spec.id] : null;
+    const hasEmpiricalVerified = Boolean(
+      targetFacts && typeof targetFacts === "object"
+      && Object.values(targetFacts).some((f) => f && f.status === "verified"),
+    );
+    const hasEmpiricalUnsupported = Boolean(
+      !hasEmpiricalVerified && targetFacts && typeof targetFacts === "object"
+      && Object.values(targetFacts).some((f) => f && f.status === "unsupported"),
+    );
+    const allFilesPresent = present.length === spec.files.length && spec.files.length > 0;
+    const status = hasEmpiricalVerified
+      ? "verified"
+      : (hasEmpiricalUnsupported ? "unsupported" : (present.length > 0 ? "detected" : "unknown"));
     return {
       id: spec.id,
       label: spec.label,
-      status: present.length === spec.files.length ? "verified" : (present.length > 0 ? "detected" : "unknown"),
+      status,
+      verified: hasEmpiricalVerified,
+      allFilesPresent,
       files: present,
       reuseNote: spec.reuseNote,
     };
@@ -1756,7 +1785,7 @@ export async function loadOrBuildAssetCards(opts = {}) {
     if (freshEnough) {
       const sanitizedCached = sanitizeAssetPayload(existing);
       if (!Array.isArray(sanitizedCached.exoskeletonBuiltins) || sanitizedCached.exoskeletonBuiltins.length === 0) {
-        sanitizedCached.exoskeletonBuiltins = scanExoskeletonBuiltins(paths.workbenchRepo);
+        sanitizedCached.exoskeletonBuiltins = scanExoskeletonBuiltins(paths.repoRoot, existingLedger);
       }
       sanitizedCached.storePath = paths.storePath;
       sanitizedCached.fromCache = true;
@@ -1792,7 +1821,7 @@ export async function loadOrBuildAssetCards(opts = {}) {
   }
 
   const nowIso = new Date().toISOString();
-  const exoskeletonBuiltins = scanExoskeletonBuiltins(paths.workbenchRepo);
+  const exoskeletonBuiltins = scanExoskeletonBuiltins(paths.repoRoot, existingLedger);
   const payload = sanitizeAssetPayload({
     ok: true,
     schemaVersion: ASSET_CARD_SCHEMA_VERSION,
@@ -1885,14 +1914,31 @@ export async function recordVerifiedFact(targetId, factKey, status, evidence, op
     const proj = card.projectsAndPlugins.projects.find((p) => p && p.id === cleanTarget);
     if (proj) {
       proj.verifiedFacts = { ...ledger[cleanTarget] };
-      if (cleanStatus === "verified") proj.status = "verified";
+      const statuses = Object.values(proj.verifiedFacts).map((f) => f?.status);
+      if (statuses.includes("verified")) proj.status = "verified";
+      else if (statuses.includes("unsupported")) proj.status = "unsupported";
+      else proj.status = "detected";
     }
   }
   if (Array.isArray(card.projectsAndPlugins?.installedPlugins)) {
     const plug = card.projectsAndPlugins.installedPlugins.find((p) => p && p.id === cleanTarget);
     if (plug) {
       plug.verifiedFacts = { ...ledger[cleanTarget] };
-      if (cleanStatus === "verified") plug.status = "verified";
+      const statuses = Object.values(plug.verifiedFacts).map((f) => f?.status);
+      if (statuses.includes("verified")) plug.status = "verified";
+      else if (statuses.includes("unsupported")) plug.status = "unsupported";
+      else plug.status = "detected";
+    }
+  }
+  if (Array.isArray(card.exoskeletonBuiltins)) {
+    const builtin = card.exoskeletonBuiltins.find((b) => b && b.id === cleanTarget);
+    if (builtin) {
+      const statuses = Object.values(ledger[cleanTarget] || {}).map((f) => f?.status);
+      const hasVer = statuses.includes("verified");
+      builtin.verified = hasVer;
+      if (hasVer) builtin.status = "verified";
+      else if (statuses.includes("unsupported")) builtin.status = "unsupported";
+      else builtin.status = Array.isArray(builtin.files) && builtin.files.length > 0 ? "detected" : "unknown";
     }
   }
 

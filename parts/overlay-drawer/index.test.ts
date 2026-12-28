@@ -936,4 +936,70 @@ describe("two-tier hot swap bridge (T-0011)", () => {
     bridge.dispose();
     expect(disposedInject).toBe(1);
   });
+
+  it("emits periodic SSE ': ping' keep-alive frames and immediately evicts throwing or destroyed zombie sockets", async () => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    const clientCounts: number[] = [];
+    const { deps, listeners } = makeDeps(abort.signal);
+    const bridge = mountWebServerBridge(host.server, {
+      ...deps,
+      sseHeartbeatMs: 30,
+      onClientsChanged: (n) => clientCounts.push(n),
+    });
+
+    const healthy = makeResponse();
+    const throwingChunks: string[] = [];
+    let shouldThrow = false;
+    const zombieThrowRes = {
+      statusCode: 0,
+      destroyed: false,
+      setHeader: () => {},
+      write: (chunk: string) => {
+        if (shouldThrow) throw new Error("ECONNRESET");
+        throwingChunks.push(chunk);
+        return true;
+      },
+      end: () => {},
+      destroy: () => { zombieThrowRes.destroyed = true; },
+      on: () => zombieThrowRes,
+    };
+    const zombieDestroyedRes = {
+      statusCode: 0,
+      destroyed: false,
+      socket: { destroyed: false },
+      setHeader: () => {},
+      write: () => true,
+      end: () => {},
+      on: () => zombieDestroyedRes,
+    };
+
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events`), healthy.res);
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events`), zombieThrowRes);
+    await host.routes.get(`${API_PREFIX}/events`)!(request("GET", `${API_PREFIX}/events`), zombieDestroyedRes);
+    expect(clientCounts.at(-1)).toBe(3);
+
+    // Wait for at least one periodic heartbeat ping on healthy client
+    await new Promise((r) => setTimeout(r, 75));
+    expect(healthy.body()).toContain(": ping\n\n");
+
+    // Simulate zombie connections: one throws on write, one has destroyed socket
+    shouldThrow = true;
+    zombieDestroyedRes.socket.destroyed = true;
+
+    // Next heartbeat or event immediately evicts both dead sockets while keeping healthy intact
+    for (const listener of listeners) {
+      listener("surface.changed", { panels: [] });
+    }
+    expect(clientCounts.at(-1)).toBe(1);
+    expect(healthy.body()).toContain("event: surface.changed");
+
+    // Mark the remaining healthy client ended and let next heartbeat stop timer cleanly
+    (healthy.res as unknown as { writableEnded?: boolean }).writableEnded = true;
+    await new Promise((r) => setTimeout(r, 75));
+    expect(clientCounts.at(-1)).toBe(0);
+
+    abort.abort();
+    bridge.dispose();
+  });
 });

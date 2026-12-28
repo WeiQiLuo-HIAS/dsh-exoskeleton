@@ -280,7 +280,22 @@ function readRuntimeFile(runtimeFilePath) {
       try { origin = new URL(rawApiBase).origin; } catch { origin = ""; }
     }
     if (!origin) return null;
-    const apiBase = rawApiBase || `${origin}/api/workbench-v2`;
+    try {
+      const parsedOrigin = new URL(origin);
+      if (parsedOrigin.protocol !== "http:" || !isLoopbackHostname(parsedOrigin.hostname)) return null;
+      origin = parsedOrigin.origin;
+    } catch {
+      return null;
+    }
+    let apiBase = `${origin}/api/workbench-v2`;
+    if (rawApiBase) {
+      try {
+        const parsedApi = new URL(rawApiBase);
+        if (parsedApi.protocol === "http:" && isLoopbackHostname(parsedApi.hostname)) {
+          apiBase = rawApiBase;
+        }
+      } catch { /* fallback to safe loopback apiBase */ }
+    }
     const uiUrl = typeof raw.uiUrl === "string" && raw.uiUrl.trim() ? raw.uiUrl.trim() : `${origin}/`;
     return { ...raw, origin, apiBase, uiUrl, runtimeFilePath };
   } catch {
@@ -297,7 +312,7 @@ function httpRequestJson(targetUrl, opts = {}) {
   } catch {
     return Promise.reject(new Error(`无效的本地中枢地址：${targetUrl}`));
   }
-  if (parsed.protocol !== "http:") {
+  if (parsed.protocol !== "http:" || !isLoopbackHostname(parsed.hostname)) {
     return Promise.reject(new Error(`仅支持本机 http 回环访问：${targetUrl}`));
   }
 
@@ -407,19 +422,19 @@ function findDaemonLocator() {
   };
   pushRoot(CLI.repoRoot);
   pushRoot(process.env.EXOSKELETON_REPO_ROOT);
-  // Running inside `<repo>/shells/antigravity`
-  pushRoot(resolve(PLUGIN_ROOT, "..", ".."));
-  // Installed inside `~/.gemini/config/plugins/exoskeleton-shell`
-  pushRoot(resolve(PLUGIN_ROOT, "..", "..", "..", "antigravity", "scratch", "dsh-workbench-v2"));
-  // Standard home-relative checkout
-  pushRoot(join(homedir(), ".gemini", "antigravity", "scratch", "dsh-workbench-v2"));
-  // Optional pointer file inside `~/.exoskeleton/repo-root.txt`
+  // Explicit pointer file inside `<exoHome>/repo-root.txt` takes priority over hardcoded defaults
   const pointerFile = join(resolveExoHome(), "repo-root.txt");
   if (existsSync(pointerFile)) {
     try {
       pushRoot(readFileSync(pointerFile, "utf8").trim());
     } catch { /* ignore */ }
   }
+  // Running inside `<repo>/shells/antigravity`
+  pushRoot(resolve(PLUGIN_ROOT, "..", ".."));
+  // Installed inside `~/.gemini/config/plugins/exoskeleton-shell`
+  pushRoot(resolve(PLUGIN_ROOT, "..", "..", "..", "antigravity", "scratch", "dsh-workbench-v2"));
+  // Standard home-relative checkout
+  pushRoot(join(homedir(), ".gemini", "antigravity", "scratch", "dsh-workbench-v2"));
 
   for (const root of candidateRoots) {
     const serverScript = join(root, "daemon", "server.mjs");
@@ -1406,7 +1421,7 @@ const TOOL_DEFINITIONS = [
     name: "exo_bus",
     title: "外骨骼总线、全知目录、跨软件会话与治理边界",
     description:
-      "读取 Agent 全知自描述目录与本机实时全景(manifest，紧凑 <6KB，一次掌握能力、意图映射、完整个人偏好与在线宿主/模型/策略/撤回状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，可选 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)与整机可借能力地图(directory)，跨宿主借力(borrow)，列出全机在线 AI 会话并定向发消息、拉取完整原文或显式签收(sessions 默认紧凑 <4KB / send_session / session_status / read_delivery / ack_delivery)，一键生成给外部 AI 查 bug 的去噪脱敏改动交接包与发送完工交接卡(handoff_pack/handoff_ready)，公网 E2EE 电脑反控手机双向中转与 frp 隧道状态(mobile_relay/frp_status)，按需读取各工作区客观状态快照(overview，供汇总时调用)，待决项稍后再看(snooze_question)，读写调度规则/专注时段与不额外花钱边界(policies/set_policy/check_policy/notify_policy/quiet_digest)，以及读写共享时间线(sync/timeline)和非侵入跨会话交接便笺(handoff/inbox/ack_handoff)。只留便笺用 tryLiveWake=false。发件人用 handoff_status 加 noteId 或 idempotencyKey 只读回执，无需重提正文。",
+      "外骨骼总线：全知目录与资产盘点(manifest/assets/status/capabilities/directory)、跨宿主借力(borrow)、跨软件会话收发与签收(sessions/send_session/session_status/read_delivery/ack_delivery)、脱敏交接包与完工卡(handoff_pack/handoff_ready)、远程手机中转与隧道(mobile_relay/frp_status)、工作区快照与策略边界(overview/snooze_question/policies/set_policy/check_policy/notify_policy/quiet_digest)、时间线与交接便笺(sync/timeline/handoff/handoff_status/inbox/ack_handoff；只留便笺传 tryLiveWake=false，查回执用 handoff_status 加 noteId 或 idempotencyKey)。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1414,81 +1429,81 @@ const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "handoff_status", "inbox", "ack_handoff"],
           description:
-            "操作类型：manifest（Agent 全知自描述目录：默认精简 <6KB，含完整活跃偏好与本机实时快照）| assets（查询或 refresh=true 刷新本机 AI 软件、项目与插件资产盘点卡，默认紧凑）| status（中枢与宿主汇总）| capabilities（能力协商明细）| directory（整机可借能力地图与生态补齐指引）| borrow（向其他在线宿主或本地工具薄桥借力）| sessions（列出全机各 AI 软件真实在线会话与可用模型清单，默认紧凑 <4KB，传 full=true 返回完整版）| send_session（给其他 AI 软件的指定既有会话或新建会话真发消息、可选指定模型与等待回复）| session_status（查询跨会话消息送达状态或对话运行态）| read_delivery（按 deliveryId 读取完整跨软件原文，或查指定宿主未签收指针）| ack_delivery（提交跨软件投递显式签收证据：acknowledged/in_progress/done）| handoff_pack（一键生成去噪脱敏、可直接粘给外部 AI 查 bug 的改动交接包）| handoff_ready（发出大阶段完工可交接信号推送至桌面浮岛，或查/消解待交接项）| mobile_relay（经公网 E2EE 通道查手机在线态或下发实时反控指令）| frp_status（只读查公网 frp 隧道状态）| overview（按需读取各工作区当前客观状态快照，供 AI 需要汇总时调用）| snooze_question（将待决问题标记为稍后再看，不改优先级不关闭）| policies/set_policy/check_policy/notify_policy/quiet_digest（可查可改可撤回的调度规则、专注时段与不额外花钱边界）| sync（发送跨代理同步消息）| timeline（读取近期时间线、待裁决事项与未签收便笺）| handoff（发送非侵入式交接便笺）| inbox（读取未签收交接便笺）| ack_handoff（签收交接便笺）。",
+            "操作：manifest(紧凑全知目录) | assets(本机资产，refresh=true重扫) | status/capabilities/directory(中枢状态、能力与可借地图) | borrow(跨宿主借力) | sessions(在线会话，full=true全量) | send_session/session_status/read_delivery/ack_delivery(跨会话发信、查态、读原文与签收) | handoff_pack/handoff_ready(脱敏交接包/完工卡) | mobile_relay/frp_status(公网手机/隧道) | overview(工作区快照) | snooze_question(待决暂收) | policies/set_policy/check_policy/notify_policy/quiet_digest(调度与边界策略) | sync/timeline(同步与时间线) | handoff/handoff_status/inbox/ack_handoff(交接便笺)。",
         },
-        capability: { type: "string", description: "op=borrow 时要借用的能力标识（如 host.delegate、desktop.cua 或本地工具薄桥能力 ID）。" },
-        targetHostId: { type: "string", description: "op=borrow / send_session / sessions 时可选指定目标宿主 ID（如 dsh / antigravity 或已注册薄桥）。" },
-        hostId: { type: "string", description: "op=sessions / session_status / read_delivery 时的宿主标识过滤。" },
-        mode: { type: "string", enum: ["existing", "new", "auto"], description: "op=send_session 时投递模式：existing（发往指定既有会话）| new（拉起新会话立即执行）| auto。" },
-        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 发往反重力已有会话时可选。queue 仅留信，existing 经授权用目标会话 UUID 和稳定的 idempotencyKey 请求提示。受理后按原编号核对签收。" },
-        model: { type: "string", description: "op=send_session 且 mode=new 时可选指定目标宿主的模型（如 flash / deepseek-chat / pro）。" },
-        provider: { type: "string", description: "op=send_session 时可选指定模型提供方。" },
-        projectId: { type: "string", description: "op=send_session 发往 Antigravity 新会话时可选指定项目 ID。" },
-        waitForReply: { type: "boolean", description: "op=send_session 时是否等待目标会话返回真实回复。" },
-        deliveryId: { type: "string", description: "op=session_status / read_delivery / ack_delivery 时要查询或签收的跨会话投递编号。" },
-        forHost: { type: "string", description: "read_delivery 的收件或发件宿主筛选，默认 antigravity。" },
-        forSessionId: { type: "string", description: "与 forHost 匹配同一侧的会话。默认按宿主提供的当前会话查未签收指针，按 deliveryId 也可读已签收的原件。" },
-        status: { type: "string", enum: ["acknowledged", "in_progress", "done"], description: "op=ack_delivery 时的签收状态。" },
-        summary: { type: "string", description: "op=ack_delivery 时的简短签收摘要。" },
-        evidence: { type: "string", description: "op=ack_delivery 时的简短签收证据说明。" },
-        messageSha256: { type: "string", description: "op=ack_delivery 时可选附带的正文 SHA-256 校验值。" },
-        conversationId: { type: "string", description: "op=send_session / session_status 时目标对话 ID（与 sessionId 等价）。" },
-        tryLiveWake: { type: "boolean", description: "handoff 默认尝试直达指定原会话。只留便笺、不唤醒时务必设为 false。" },
-        targetWorkspaceDir: { type: "string", description: "op=handoff 时目标项目工作区路径（绝不改动该目录内任何源码或蓝图文件）。" },
-        targetSessionId: { type: "string", description: "send_session、session_status、handoff 的目标会话，不用填写发件会话。" },
-        title: { type: "string", description: "op=handoff 时便笺标题。" },
-        attachments: { type: "array", items: { type: "string" }, description: "op=handoff 时可选附带的只读参考文件路径列表。" },
-        idempotencyKey: { type: "string", description: "send_session 和 handoff 的稳定请求号。重试沿用原编号、目标与原文。" },
-        noteId: { type: "string", description: "op=inbox 时指定要核对的原便笺，列表不记打开。ack_handoff 须带原便笺 ID。" },
-        reply: { type: "string", description: "op=ack_handoff 时可选简短签收回执。" },
-        task: { type: "string", description: "op=borrow 且为宿主委托（command 模式）时必填的任务说明，或 rpc 模式的可选补充说明。" },
-        action: { type: "string", description: "op=borrow 且目标为本地工具薄桥（rpc 模式）时的动作名（默认 run）。" },
-        args: { type: "object", additionalProperties: true, description: "op=borrow 且为 rpc 模式时的结构化参数。" },
-        dryRun: { type: "boolean", description: "op=borrow 时设为 true 仅预检命中目标，不真正发起调用。" },
-        idempotent: { type: "boolean", description: "op=borrow 时标记是否为只读/可安全重放操作（默认 false，遇超时/断连返回 retrySafe=false 禁止自动重放）。" },
-        timeoutMs: { type: "number", description: "op=borrow 时的可选超时毫秒（默认 15000，上限 45000）。" },
-        to: { type: "string", description: "op=sync 时接收者，如 @coordinator / @human / broadcast。" },
-        topic: { type: "string", description: "op=sync 时的简短主题键。" },
-        message: { type: "string", description: "op=sync 时的同步正文。" },
-        ticketId: { type: "string", description: "可选：关联工单号。" },
-        urgent: { type: "boolean", description: "可选：是否紧急提醒。" },
-        needDecision: { type: "boolean", description: "可选：是否登记为待拍板问题。" },
-        options: { type: "array", items: { type: "string" }, description: "可选：供拍板选择的候选方案。" },
-        focus: { type: "string", description: "op=handoff_pack 时的关注重点说明。" },
-        maxDiffLines: { type: "number", description: "op=handoff_pack 时的 diff 最大行数。" },
-        projectName: { type: "string", description: "op=handoff_pack / handoff_ready 时的项目显示名。" },
-        handoffId: { type: "string", description: "op=handoff_ready 且 ack=true 时的待交接编号。" },
-        summaryLines: { type: "array", items: { type: "string" }, description: "op=handoff_ready 时的完工要点列表。" },
-        changedFilesCount: { type: "number", description: "op=handoff_ready 时的改动文件数。" },
-        testSummary: { type: "string", description: "op=handoff_ready 时的测试验证结论。" },
-        ack: { type: "boolean", description: "op=handoff_ready 时传 true 消解已读交接项。" },
-        deviceId: { type: "string", description: "op=mobile_relay 时的目标手机设备 ID。" },
-        commandType: { type: "string", description: "op=mobile_relay 时的反控指令类型。" },
-        payload: { type: "object", additionalProperties: true, description: "op=mobile_relay 时的指令参数对象。" },
-        waitForResult: { type: "boolean", description: "op=mobile_relay 时是否等待手机回执。" },
-        questionId: { type: "string", description: "op=snooze_question / notify_policy 时的待拍板编号。" },
-        snoozed: { type: "boolean", description: "op=snooze_question 时设为 true 暂收、false 恢复提醒。" },
-        until: { type: "string", description: "op=snooze_question 时的暂收截止 ISO 时间（untilIso 别名）。" },
-        untilIso: { type: "string", description: "op=snooze_question 时的暂收截止 ISO 时间。" },
-        policy: { type: "object", additionalProperties: true, description: "op=set_policy 时的策略配置对象。" },
-        rule: { type: "object", additionalProperties: true, description: "op=set_policy 时的单条调度规则对象。" },
-        ruleId: { type: "string", description: "op=set_policy 时的规则 ID。" },
-        quietWindow: { type: "object", additionalProperties: true, description: "op=set_policy 时的专注免打扰时段配置。" },
-        resourceBounds: { type: "object", additionalProperties: true, description: "op=set_policy 时的不额外花钱/外发确认边界。" },
-        project: { type: "string", description: "op=check_policy / notify_policy 时的项目名。" },
-        extraCost: { type: "boolean", description: "op=check_policy 时是否产生额外费用。" },
-        priceUnknown: { type: "boolean", description: "op=check_policy 时费用是否未知。" },
-        isExternalShare: { type: "boolean", description: "op=check_policy 时是否对外共享资料。" },
-        modelUnavailable: { type: "boolean", description: "op=check_policy 时指定模型是否不可用。" },
-        fallbackModel: { type: "string", description: "op=check_policy 时的备选模型。" },
-        kind: { type: "string", description: "op=notify_policy 时的提醒类型。" },
-        consume: { type: "boolean", description: "op=quiet_digest 时是否消费清空暂存提醒。" },
-        includeAcked: { type: "boolean", description: "op=inbox / read_delivery / handoff_ready 时是否包含已签收项。" },
-        markRead: { type: "boolean", description: "op=inbox 时是否标记已读。" },
-        refresh: { type: "boolean", description: "op=assets 时传 true 触发实时重新盘点。" },
-        workspaceDir: { type: "string", description: "指定项目时传实际绝对目录。查询投递不根据插件目录或当前目录推断项目。" },
-        sessionId: { type: "string", description: "send_session、session_status 的目标会话，read_delivery 的会话筛选。ack_delivery 的签收身份由宿主提供。" },
-        full: { type: "boolean", description: "op=manifest / sessions / assets 时默认返回紧凑摘要，传 true 返回完整全量数据。" },
+        capability: { type: "string", description: "borrow 借用能力 ID（如 host.delegate）。" },
+        targetHostId: { type: "string", description: "borrow / send_session / sessions 目标宿主 ID。" },
+        hostId: { type: "string", description: "sessions / session_status / read_delivery 宿主筛选。" },
+        mode: { type: "string", enum: ["existing", "new", "auto"], description: "send_session 模式：existing | new | auto。" },
+        wake: { type: "string", enum: ["existing", "queue"], description: "发往反重力已有会话：queue 仅留信，existing 直接唤醒（需 UUID 与稳定 idempotencyKey）。" },
+        model: { type: "string", description: "send_session(new) 可选模型。" },
+        provider: { type: "string", description: "send_session 可选提供方。" },
+        projectId: { type: "string", description: "send_session 新建 Antigravity 会话时的项目 ID。" },
+        waitForReply: { type: "boolean", description: "send_session 是否等待回复。" },
+        deliveryId: { type: "string", description: "session_status / read_delivery / ack_delivery 投递编号。" },
+        forHost: { type: "string", description: "read_delivery 宿主筛选，默认 antigravity。" },
+        forSessionId: { type: "string", description: "read_delivery 会话筛选（按 deliveryId 可读已签收原件）。" },
+        status: { type: "string", enum: ["acknowledged", "in_progress", "done"], description: "ack_delivery 签收状态。" },
+        summary: { type: "string", description: "ack_delivery 签收摘要。" },
+        evidence: { type: "string", description: "ack_delivery 签收证据。" },
+        messageSha256: { type: "string", description: "ack_delivery 可选正文 SHA-256。" },
+        conversationId: { type: "string", description: "send_session / session_status 目标对话 ID。" },
+        tryLiveWake: { type: "boolean", description: "handoff 是否直达原会话，只留便笺传 false。" },
+        targetWorkspaceDir: { type: "string", description: "handoff 目标项目路径（只读不改文件）。" },
+        targetSessionId: { type: "string", description: "send_session / session_status / handoff 目标会话 ID。" },
+        title: { type: "string", description: "handoff 标题。" },
+        attachments: { type: "array", items: { type: "string" }, description: "handoff 参考文件路径列表。" },
+        idempotencyKey: { type: "string", description: "send_session / handoff 稳定请求号，重试沿用原号。" },
+        noteId: { type: "string", description: "inbox / handoff_status / ack_handoff 便笺 ID。" },
+        reply: { type: "string", description: "ack_handoff 签收回执。" },
+        task: { type: "string", description: "borrow 任务说明。" },
+        action: { type: "string", description: "borrow(rpc) 动作名，默认 run。" },
+        args: { type: "object", additionalProperties: true, description: "borrow(rpc) 结构化参数。" },
+        dryRun: { type: "boolean", description: "borrow 设为 true 仅预检不执行。" },
+        idempotent: { type: "boolean", description: "borrow 是否只读可重放，默认 false。" },
+        timeoutMs: { type: "number", description: "borrow 超时毫秒（默认 15000，上限 45000）。" },
+        to: { type: "string", description: "sync 接收者（@coordinator / @human / broadcast）。" },
+        topic: { type: "string", description: "sync 主题键。" },
+        message: { type: "string", description: "sync / send_session / handoff 正文。" },
+        ticketId: { type: "string", description: "可选关联工单号。" },
+        urgent: { type: "boolean", description: "可选是否紧急。" },
+        needDecision: { type: "boolean", description: "可选是否登记待拍板。" },
+        options: { type: "array", items: { type: "string" }, description: "待拍板候选方案。" },
+        focus: { type: "string", description: "handoff_pack 关注重点。" },
+        maxDiffLines: { type: "number", description: "handoff_pack diff 最大行数。" },
+        projectName: { type: "string", description: "handoff_pack / handoff_ready 项目名。" },
+        handoffId: { type: "string", description: "handoff_ready 交接编号。" },
+        summaryLines: { type: "array", items: { type: "string" }, description: "handoff_ready 完工要点。" },
+        changedFilesCount: { type: "number", description: "handoff_ready 改动文件数。" },
+        testSummary: { type: "string", description: "handoff_ready 验证结论。" },
+        ack: { type: "boolean", description: "handoff_ready 传 true 消解已读交接。" },
+        deviceId: { type: "string", description: "mobile_relay 手机设备 ID。" },
+        commandType: { type: "string", description: "mobile_relay 指令类型。" },
+        payload: { type: "object", additionalProperties: true, description: "mobile_relay 指令参数。" },
+        waitForResult: { type: "boolean", description: "mobile_relay 是否等待回执。" },
+        questionId: { type: "string", description: "snooze_question / notify_policy 问题 ID。" },
+        snoozed: { type: "boolean", description: "snooze_question 暂收或恢复。" },
+        until: { type: "string", description: "snooze_question 暂收截止 ISO 时间。" },
+        untilIso: { type: "string", description: "until 别名。" },
+        policy: { type: "object", additionalProperties: true, description: "set_policy 策略配置。" },
+        rule: { type: "object", additionalProperties: true, description: "set_policy 调度规则。" },
+        ruleId: { type: "string", description: "set_policy 规则 ID。" },
+        quietWindow: { type: "object", additionalProperties: true, description: "set_policy 免打扰时段。" },
+        resourceBounds: { type: "object", additionalProperties: true, description: "set_policy 费用/外发边界。" },
+        project: { type: "string", description: "check_policy / notify_policy 项目名。" },
+        extraCost: { type: "boolean", description: "check_policy 是否产生额外费用。" },
+        priceUnknown: { type: "boolean", description: "check_policy 费用是否未知。" },
+        isExternalShare: { type: "boolean", description: "check_policy 是否对外共享。" },
+        modelUnavailable: { type: "boolean", description: "check_policy 指定模型是否不可用。" },
+        fallbackModel: { type: "string", description: "check_policy 备选模型。" },
+        kind: { type: "string", description: "notify_policy 提醒类型。" },
+        consume: { type: "boolean", description: "quiet_digest 是否消费清空。" },
+        includeAcked: { type: "boolean", description: "inbox / read_delivery / handoff_ready 是否含已签收。" },
+        markRead: { type: "boolean", description: "inbox 是否标读。" },
+        refresh: { type: "boolean", description: "assets 传 true 重新盘点。" },
+        workspaceDir: { type: "string", description: "项目绝对路径（不按插件或当前目录推断）。" },
+        sessionId: { type: "string", description: "send_session / session_status 目标会话或 read_delivery 筛选。" },
+        full: { type: "boolean", description: "manifest / sessions / assets 传 true 返回全量。" },
       },
       required: ["op"],
       additionalProperties: true,
@@ -1498,7 +1513,7 @@ const TOOL_DEFINITIONS = [
     name: "exo_organ",
     title: "外骨骼零件、跨端协作、蓝图验收与扩展插槽",
     description:
-      "项目来信用 op=call, organId=project-team, action=inbox, workspaceDir 放顶层，args.deliveryId 查单条原文，不传编号列指针。签收用 action=ack，args 带 deliveryId 和 summary。列出零件/扩展与内置诚实成熟度清单(list)、调用公共跨端协作器官 project-team（方向换版/对齐/协商/认领/inbox/ack/finding/交付含invite与preview/接班resume与handoverSummary/独立复验，由反重力薄壳固定 actor=antigravity 与可信环境 sessionId，拒绝冒名并原样透传）、内核工具(wb_plan 含只读目录 toc、1 步写方案配预览 quick 与批注 annotate 需传 text / wb_ticket / wb_submit / wb_review)、热插拔器官(workflow-loop 支持 help / war-room / adaptive-swarm)及第三方本地工具(call)、按需显示或固定界面模块与任务进度(assemble/pin/surface_state)、并发跨宿主盲审调度与零外发安全预检(review_dispatch，支持 dryRun=true)及防同模型反回音壁对照与定案(review_compare，支持 action=resolve)、热插拔注册或卸载自定义视图/工具扩展(extensions/register_extension/unregister_extension)以及读取宿主自适配契约(adapter_spec)。",
+      "外骨骼器官与扩展插槽：调用(call) project-team（workspaceDir 放顶层、业务放 args，薄壳固定 actor=antigravity 与当前 sessionId；支持 discover/inbox/ack/resume/align/room_send/room_history 等）、内核工具(wb_plan 含 toc/quick/annotate、wb_ticket/wb_submit/wb_review)与扩展器官(workflow-loop/war-room/adaptive-swarm)；面板装配与任务进度(assemble/pin/surface_state)；跨宿主盲审与防回音壁定案(review_dispatch 支持 dryRun=true / review_compare 支持 action=resolve)；清单、扩展热插拔与宿主契约(list/extensions/register_extension/unregister_extension/adapter_spec)。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1506,23 +1521,23 @@ const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"],
           description:
-            "操作类型：call（安全调用已挂载扩展器官、外部扩展工具或总线能力）| assemble（显示或收起功能面板并更新任务进度）| pin（固定或取消固定界面模块）| surface_state（查询当前显示的功能面板与任务进度）| review_dispatch（并发向至少 2 个独立宿主模型或扩展器官发盲审并自动反回音壁对照，支持 dryRun=true 零外发预检）| review_compare（记录、查看或传 action=resolve 定案防同模型演双簧的多方独立复核分歧对照）| extensions/register_extension/unregister_extension（查询/热插拔注册/卸载任意自定义可视化视图或本地 RPC 工具扩展）| list（列出已挂载零件、扩展与内置成熟度声明）| adapter_spec（读取宿主自适配契约）。",
+            "操作：call(调用器官/内核/扩展工具) | assemble/pin/surface_state(面板装配、固定与任务进度) | review_dispatch(多宿主盲审，dryRun=true预检) | review_compare(分歧对照，action=resolve定案) | list(零件与成熟度清单) | extensions/register_extension/unregister_extension(扩展热插拔) | adapter_spec(宿主契约)。",
         },
-        sessionId: { type: "string", description: "project-team 的原会话身份由宿主提供，不要手填。若仅有宿主身份，先用 status 查询 projectAccess.client。" },
-        organId: { type: "string", description: "op=call 时目标扩展器官 ID、内核工具名或总线能力 ID。" },
-        action: { type: "string", description: "op=call 时的子动作，或 op=review_compare 时传 resolve 定案。project-team 的 artifact_track、artifact_check、artifact_write 均需在 args 带最新 directionRef，保存需用原版本和摘要。先看 help。" },
-        args: { type: "object", additionalProperties: true, description: "业务字段放 args。project-team 的 workspaceDir、action 放顶层。入群用 align，room_send 用 text 与 requestId，点名另将 room_history 里的完整 address 放入 notify.recipients 数组并设 notify.mode=insert。兼容旧 payload，和 args 二选一。" },
-        payload: { type: "object", additionalProperties: true, description: "向下兼容别名：等同于 args。" },
-        task: { type: "string", description: "op=call 走总线借力时的可选任务说明。" },
-        topic: { type: "string", description: "op=review_compare / review_dispatch 时的复核主题，或 wb_plan 草稿主题。" },
-        compareId: { type: "string", description: "op=review_compare 且 action=resolve 时必填的复核记录编号。" },
-        choice: { type: "string", enum: ["adopt_a", "adopt_b", "accept_partial", "merge_compromise", "request_more_evidence", "dismiss", "retry"], description: "op=review_compare 且 action=resolve 时的定案选项。" },
-        note: { type: "string", description: "op=review_compare 且 action=resolve 时的可选定案说明。" },
-        dryRun: { type: "boolean", description: "op=review_dispatch 时传 true 仅做参数、目标在线态与模型匹配安全预检，绝不发起任何外部会话创建或真实消息投递。" },
+        sessionId: { type: "string", description: "project-team 原会话身份由宿主自动注入，勿手填；缺会话身份时先调 status 查 projectAccess.client。" },
+        organId: { type: "string", description: "call 目标器官/内核工具/总线能力 ID。" },
+        action: { type: "string", description: "call 子动作或 review_compare 定案(resolve)。project-team 文本守卫动作需在 args 带最新 directionRef。" },
+        args: { type: "object", additionalProperties: true, description: "业务参数放 args（project-team 的 workspaceDir/action 放顶层）。入群用 align，room_send 用 text 与 requestId，点名用 room_history 的完整 address 放 notify.recipients 并设 notify.mode=insert。" },
+        payload: { type: "object", additionalProperties: true, description: "兼容别名，等同于 args（二选一）。" },
+        task: { type: "string", description: "call 走总线借力时的任务说明。" },
+        topic: { type: "string", description: "review_compare / review_dispatch 主题，或 wb_plan 草稿主题。" },
+        compareId: { type: "string", description: "review_compare(resolve) 必填复核 ID。" },
+        choice: { type: "string", enum: ["adopt_a", "adopt_b", "accept_partial", "merge_compromise", "request_more_evidence", "dismiss", "retry"], description: "review_compare(resolve) 定案选项。" },
+        note: { type: "string", description: "review_compare(resolve) 定案说明。" },
+        dryRun: { type: "boolean", description: "review_dispatch 传 true 仅做零外发预检。" },
         reviews: {
           type: "array",
           items: { type: "object", additionalProperties: true },
-          description: "op=review_compare 时的多方独立复核列表。",
+          description: "review_compare 多方复核列表。",
         },
         targets: {
           type: "array",
@@ -1530,87 +1545,87 @@ const TOOL_DEFINITIONS = [
             type: "object",
             properties: {
               hostId: { type: "string", description: "目标宿主 ID（如 dsh / antigravity / codex）。" },
-              organId: { type: "string", description: "或目标扩展器官 ID。" },
-              model: { type: "string", description: "可选指定模型 ID。" },
-              provider: { type: "string", description: "可选指定模型提供方（避免同名模型歧义）。" },
-              reviewerId: { type: "string", description: "可选评审员自定义标识。" },
+              organId: { type: "string", description: "目标扩展器官 ID。" },
+              model: { type: "string", description: "可选模型 ID。" },
+              provider: { type: "string", description: "可选模型提供方。" },
+              reviewerId: { type: "string", description: "可选评审员标识。" },
               mode: { type: "string", enum: ["new", "existing", "auto"] },
               action: { type: "string" },
             },
             additionalProperties: true,
           },
-          description: "op=review_dispatch 时的独立评审目标列表（至少 2 个，元素含 hostId/organId/model/provider）。",
+          description: "review_dispatch 独立评审目标（至少 2 个）。",
         },
-        prompt: { type: "string", description: "op=review_dispatch 时的审阅任务提示。" },
-        content: { type: "string", description: "op=review_dispatch 时的待审正文，或 wb_plan 平铺传参时的章节正文。" },
-        title: { type: "string", description: "wb_plan 顶层平铺传参时的方案/章节标题。" },
-        summary: { type: "string", description: "wb_plan 顶层平铺传参时的摘要或草稿内容。" },
-        text: { type: "string", description: "wb_plan(action=annotate) 时的批注正文（请传 text 字段）。" },
-        sectionId: { type: "string", description: "wb_plan(quick/commit) 时的章节 ID。" },
+        prompt: { type: "string", description: "review_dispatch 审阅提示。" },
+        content: { type: "string", description: "review_dispatch 待审正文或 wb_plan 章节正文。" },
+        title: { type: "string", description: "wb_plan 标题。" },
+        summary: { type: "string", description: "wb_plan 摘要或草稿。" },
+        text: { type: "string", description: "wb_plan(annotate) 批注正文。" },
+        sectionId: { type: "string", description: "wb_plan(quick/commit) 章节 ID。" },
         previewBindings: {
           anyOf: [
             { type: "object", additionalProperties: true },
             { type: "array", items: { type: "object", additionalProperties: true } },
           ],
-          description: "可选：op=review_compare 顶层预览绑定（支持对象如 { A: 'verA', B: 'verB' } 或数组 [{ label, versionId }]）。",
+          description: "review_compare 预览绑定（对象或数组）。",
         },
-        previewHtml: { type: "string", description: "wb_plan(quick) 顶层平铺传参时的完整 HTML 预览字符串（<=512KB）。" },
-        previewLabel: { type: "string", description: "wb_plan(quick) 顶层平铺传参时的预览标题。" },
-        draftNote: { type: "string", description: "wb_plan(quick) 顶层平铺传参时的可选待定草稿备注。" },
-        autoShow: { type: "boolean", description: "wb_plan(quick) 顶层平铺传参时是否自动展开蓝图与预览面板，默认 true。" },
-        artifactPaths: { type: "array", items: { type: "string" }, description: "op=review_dispatch 时的待审成品文件路径。" },
-        fields: { type: "array", items: { type: "string" }, description: "op=review_dispatch 时要求各评审对齐的字段清单。" },
-        requireIndependentModels: { type: "boolean", description: "op=review_dispatch 时是否强制异构独立模型。" },
-        id: { type: "string", description: "op=register_extension / unregister_extension 时的扩展 ID，或 wb_plan 章节 ID。" },
-        name: { type: "string", description: "op=register_extension 时的扩展显示名称。" },
-        slot: { type: "string", enum: ["view", "organ", "tool", "panel_widget"], description: "op=extensions / register_extension 时的插槽类型。" },
-        url: { type: "string", description: "op=register_extension 且 slot=view|panel_widget 时的本机回环视图 URL。" },
-        endpoint: { type: "string", description: "op=register_extension 且 slot=organ|tool 时的本机回环 RPC 端点。" },
-        replaces: { type: "string", description: "op=register_extension 且 slot=view 时可声明替代的内置视图（如 preview）。" },
-        persist: { type: "boolean", description: "op=register_extension 时是否持久化落盘。" },
-        capabilities: { type: "array", items: { type: "string" }, description: "op=register_extension 时的能力标识列表。" },
-        includeBuiltin: { type: "boolean", description: "op=extensions 时传 true 返回完整内置成熟度清单（默认紧凑不重复输出）。" },
-        idempotent: { type: "boolean", description: "op=call 时标记是否为只读幂等操作（默认 false）。" },
-        timeoutMs: { type: "number", description: "op=call 时的可选超时毫秒。" },
-        moduleId: { type: "string", description: "op=pin 时要固定或取消固定的界面模块 ID。" },
-        pinned: { type: "boolean", description: "op=pin 时设为 true 固定、false 取消固定。" },
+        previewHtml: { type: "string", description: "wb_plan(quick) 完整 HTML 预览（<=512KB）。" },
+        previewLabel: { type: "string", description: "wb_plan(quick) 预览标题。" },
+        draftNote: { type: "string", description: "wb_plan(quick) 草稿备注。" },
+        autoShow: { type: "boolean", description: "wb_plan(quick) 是否自动展开预览，默认 true。" },
+        artifactPaths: { type: "array", items: { type: "string" }, description: "review_dispatch 待审成品路径。" },
+        fields: { type: "array", items: { type: "string" }, description: "review_dispatch 对齐字段清单。" },
+        requireIndependentModels: { type: "boolean", description: "review_dispatch 是否强制异构模型。" },
+        id: { type: "string", description: "register_extension / unregister_extension 扩展 ID，或 wb_plan 章节 ID。" },
+        name: { type: "string", description: "register_extension 显示名。" },
+        slot: { type: "string", enum: ["view", "organ", "tool", "panel_widget"], description: "扩展插槽类型。" },
+        url: { type: "string", description: "register_extension(view|panel_widget) 回环 URL。" },
+        endpoint: { type: "string", description: "register_extension(organ|tool) 回环 RPC 端点。" },
+        replaces: { type: "string", description: "register_extension(view) 替代的内置视图。" },
+        persist: { type: "boolean", description: "register_extension 是否持久化。" },
+        capabilities: { type: "array", items: { type: "string" }, description: "register_extension 能力标识列表。" },
+        includeBuiltin: { type: "boolean", description: "extensions 传 true 返回内置成熟度清单。" },
+        idempotent: { type: "boolean", description: "call 是否只读幂等，默认 false。" },
+        timeoutMs: { type: "number", description: "call 超时毫秒。" },
+        moduleId: { type: "string", description: "pin 目标界面模块 ID。" },
+        pinned: { type: "boolean", description: "pin 是否固定。" },
         pin: {
           anyOf: [
             { type: "object", properties: { moduleId: { type: "string" }, pinned: { type: "boolean" } } },
             { type: "array", items: { type: "object", properties: { moduleId: { type: "string" }, pinned: { type: "boolean" } } } },
           ],
-          description: "op=assemble 时可选顺带固定或取消固定界面模块。",
+          description: "assemble 顺带固定或取消固定模块。",
         },
         modules: {
           type: "array",
           items: { type: "string", enum: ["glass", "mobile", "memory", "preview", "undo", "fleet", "blueprint", "decision", "rooms", "assets"] },
-          description: "op=assemble 时要显示的功能 ID 列表（glass 任务进度 / mobile 连接手机 / memory 我的记忆 / preview 预览 / undo 撤销修改 / fleet 任务协作图 / blueprint 项目方案 / decision 方案对比 / rooms 多 AI 群聊 / assets 本机软件与项目）。",
+          description: "assemble 要显示的模块 ID 列表。",
         },
         dismiss: {
           type: "array",
           items: { type: "string", enum: ["glass", "mobile", "memory", "preview", "undo", "fleet", "blueprint", "decision", "rooms", "assets"] },
-          description: "op=assemble 时要收起的临时功能 ID 列表（支持上述全部 10 个功能 ID；已由用户固定的功能不会被 Agent 强制收起）。",
+          description: "assemble 要收起的临时模块 ID 列表（不收起用户固定模块）。",
         },
         customCards: {
           type: "array",
           items: { type: "object" },
-          description: "op=assemble 时由高权限 Agent 按当前情景直接编排并推到用户手边的任意情景卡片（含 title/summary/badge/tone/needHuman/evidence/artifactPath/actions）。",
+          description: "assemble 自定义情景卡片列表。",
         },
         dismissCards: {
           type: "array",
           items: { type: "string" },
-          description: "op=assemble 时要收起的自定义情景卡片 ID 列表。",
+          description: "assemble 要收起的自定义卡片 ID 列表。",
         },
-        reason: { type: "string", description: "本次显示或更新原因说明（面向用户的简短中文）。" },
+        reason: { type: "string", description: "本次更新原因简述。" },
         trigger: { type: "string", enum: ["agent", "auto", "human"], description: "触发来源，默认 agent。" },
-        goal: { type: "string", description: "任务进度：当前长任务标题。" },
+        goal: { type: "string", description: "任务进度标题。" },
         attentionState: {
           type: "string",
           enum: ["idle", "hands_off", "need_human", "stalled", "done"],
-          description: "任务进度：当前提示状态（idle / hands_off / need_human / stalled / done）。",
+          description: "任务进度状态。",
         },
-        attentionText: { type: "string", description: "任务进度：自定义简短中文状态说明。" },
-        lastActionSummary: { type: "string", description: "任务进度：几秒前刚完成的真实动作摘要（支持单独传入做增量热更新）。" },
+        attentionText: { type: "string", description: "自定义简短状态说明。" },
+        lastActionSummary: { type: "string", description: "刚完成的动作摘要（支持单独增量热更新）。" },
         stepUpdate: {
           type: "object",
           properties: {
@@ -1620,7 +1635,7 @@ const TOOL_DEFINITIONS = [
             elapsedSec: { type: "number" },
           },
           required: ["title", "status"],
-          description: "op=assemble 时按 title 原地增量更新或追加单步任务进度，无需重传整张 steps 数组。",
+          description: "assemble 按 title 增量更新或追加单步进度。",
         },
         steps: {
           type: "array",
@@ -1634,7 +1649,7 @@ const TOOL_DEFINITIONS = [
             },
             required: ["title", "status"],
           },
-          description: "任务进度：3–5 个大阶段进度列表。",
+          description: "大阶段进度列表。",
         },
         lanes: {
           type: "array",
@@ -1649,7 +1664,7 @@ const TOOL_DEFINITIONS = [
             },
             required: ["name", "status"],
           },
-          description: "任务进度：多路并行分路状态。",
+          description: "多路并行分路状态。",
         },
         artifacts: {
           type: "array",
@@ -1663,11 +1678,10 @@ const TOOL_DEFINITIONS = [
             },
             required: ["kind", "label"],
           },
-          description: "任务进度：刚产出的真实半成品痕迹（文件/测试/预览）。",
+          description: "半成品痕迹（文件/测试/预览）。",
         },
-        taskGlass: { type: "object", description: "可选：嵌套形式的 taskGlass 对象。", additionalProperties: true },
-        workspaceDir: { type: "string", description: "可选：指定工作区目录。" },
-        sessionId: { type: "string", description: "可选：指定会话 ID。" },
+        taskGlass: { type: "object", description: "可选嵌套 taskGlass 对象。", additionalProperties: true },
+        workspaceDir: { type: "string", description: "项目绝对路径。" },
       },
       required: ["op"],
       additionalProperties: true,

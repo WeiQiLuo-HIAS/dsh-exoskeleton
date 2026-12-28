@@ -164,7 +164,18 @@ function friendlyHostName(hostId, rawName) {
 function isUuidLikeSegment(seg) {
   var t = String(seg || "").trim();
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t)
-    || /^[0-9a-f]{32}$/i.test(t);
+    || /^[0-9a-f]{6,10}(?:\.\.\.|…)[0-9a-f]{4,8}$/i.test(t)
+    || /^[0-9a-f]{16,64}$/i.test(t)
+    || /^(?:p-[0-9a-f]{22}|group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})$/i.test(t);
+}
+
+function stripSystemCodeTokens(raw) {
+  return String(raw || "")
+    .replace(/\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,10}(?:\.\.\.|…)[0-9a-f]{4,8}|p-[0-9a-f]{22}|group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})\b/gi, "")
+    .replace(/\(\s*\)|（\s*）|\[\s*\]/g, "")
+    .replace(/\s*[·•]\s*(?=[·•]|$)/g, "")
+    .replace(/^[\s·•\-—:：]+|[\s·•\-—:：]+$/g, "")
+    .trim();
 }
 
 function isHeartbeatSessionTitle(raw) {
@@ -187,10 +198,15 @@ function isNoiseDisplayName(raw) {
 }
 
 function cleanHumanWorkspaceName(rawName, wsDir) {
-  var cand = String(rawName || "").trim();
-  if (cand && !isNoiseDisplayName(cand)) return cand;
+  var rawCand = String(rawName || "").trim();
+  if (/^group-[a-z0-9]{4,32}$/i.test(rawCand)) return "自建群聊";
+  if (rawCand && !isNoiseDisplayName(rawCand)) {
+    var cand = stripSystemCodeTokens(rawCand);
+    if (cand && !isNoiseDisplayName(cand) && !/^[/\\]\s*(?:scratch|default-workspace)$/i.test(cand)) return cand;
+  }
   var s = String(wsDir || "").trim().replace(/[\\/]+$/, "");
   if (!s) return "默认工作区";
+  if (/^group-[a-z0-9]{4,32}$/i.test(s)) return "自建群聊";
   var parts = s.split(/[\\/]/).filter(Boolean);
   var last = parts[parts.length - 1] || "";
   var prev = parts.length >= 2 ? parts[parts.length - 2] : "";
@@ -199,7 +215,7 @@ function cleanHumanWorkspaceName(rawName, wsDir) {
   if (/^scratch$/i.test(last) && isUuidLikeSegment(prev)) return "临时草稿";
   if (isUuidLikeSegment(last)) return "临时工作区";
   if (/^scratch$/i.test(last)) return "临时草稿";
-  return last || "默认工作区";
+  return stripSystemCodeTokens(last) || "默认工作区";
 }
 
 function lookupKnownWorkspaceName(wsDir) {
@@ -240,11 +256,11 @@ function isEmptyOrBracketOnly(raw) {
 }
 
 function sanitizeSessionDisplayTitle(rawTitle, hostId, sessionObj) {
-  var t = String(rawTitle || "").trim()
-    .replace(/反重力回合结束[^\n)）]*/gi, "")
-    .replace(/\bNO_TOOL_CALL\b/gi, "")
-    .replace(/\(\s*\)|（\s*）|\[\s*\]/g, "")
-    .replace(/^[\s·•\-—:：]+|[\s·•\-—:：]+$/g, "");
+  var t = stripSystemCodeTokens(
+    String(rawTitle || "").trim()
+      .replace(/反重力回合结束[^\n)）]*/gi, "")
+      .replace(/\bNO_TOOL_CALL\b/gi, "")
+  );
   if (t && !isEmptyOrBracketOnly(t) && !isNoiseDisplayName(t)) return t;
   var hostLabel = friendlyHostName(hostId, hostId);
   var s = sessionObj && typeof sessionObj === "object" ? sessionObj : {};
@@ -252,14 +268,14 @@ function sanitizeSessionDisplayTitle(rawTitle, hostId, sessionObj) {
   if (String(hostId || "").toLowerCase() === "dsh" && /(?:^|[\\/])\.dsh[\\/]profiles[\\/]desktop$/i.test(sWs)) {
     return "DSH 主对话";
   }
-  var proj = String(s.projectName || s.workspaceName || "").trim();
+  var proj = stripSystemCodeTokens(String(s.projectName || s.workspaceName || "").trim());
   if (!proj || isEmptyOrBracketOnly(proj) || isNoiseDisplayName(proj)) {
     proj = sWs ? workspaceBaseName(sWs) : "";
   }
   if (proj && !isEmptyOrBracketOnly(proj) && proj !== "默认工作区" && proj !== "临时草稿" && proj !== "临时工作区") {
     return hostLabel + " · " + proj;
   }
-  return hostLabel ? (hostLabel + " 活跃会话") : "活跃会话";
+  return hostLabel ? (hostLabel + " · 活跃会话") : "活跃会话";
 }
 
 function buildMemoryRefsHtml(refs) {
@@ -579,8 +595,8 @@ function renderSidebarSessions() {
       var webSubs = (Array.isArray(h.sessions) ? h.sessions : []).slice(0, 4).map(function (wsItem) {
         var sid = String(wsItem.sessionId || wsItem.id || "");
         var stLabel = wsItem.status === "ready" ? "在线" : "待验证";
-        var webTitle = String(wsItem.title || wsItem.providerId || sid || "").trim();
-        if (isEmptyOrBracketOnly(webTitle)) webTitle = "活跃会话";
+        var webTitle = stripSystemCodeTokens(String(wsItem.title || wsItem.providerId || "").trim());
+        if (isEmptyOrBracketOnly(webTitle) || isNoiseDisplayName(webTitle)) webTitle = "网页 AI · 活跃会话";
         return '<button type="button" class="session-sub-item" data-open-modal="webAiModal">' +
           '<span class="session-sub-top">' +
             '<span class="session-sub-title">' + escapeHtml(webTitle) + '</span>' +
@@ -626,13 +642,16 @@ function renderSidebarSessions() {
       var bt = deduped[ci].baseTitle;
       titleCounts[bt] = (titleCounts[bt] || 0) + 1;
     }
-    var subsHtml = deduped.map(function (entry) {
+    var subsHtml = deduped.map(function (entry, entryIdx) {
       var s = entry.s;
       var sid = entry.sid;
       var title = isEmptyOrBracketOnly(entry.baseTitle) ? "活跃会话" : entry.baseTitle;
       if (titleCounts[title] > 1) {
-        var modelHint = s.model ? String(s.model).trim() : "";
-        var hintTag = !isEmptyOrBracketOnly(modelHint) ? modelHint : (sid.length > 6 ? ("#" + sid.slice(-6)) : "");
+        var modelHint = s.model ? stripSystemCodeTokens(String(s.model).trim()) : "";
+        var projHint = s.projectName ? stripSystemCodeTokens(String(s.projectName).trim()) : "";
+        var hintTag = !isEmptyOrBracketOnly(modelHint)
+          ? modelHint
+          : (!isEmptyOrBracketOnly(projHint) && title.indexOf(projHint) < 0 ? projHint : ("会话 " + (entryIdx + 1)));
         if (hintTag) title = title + " (" + hintTag + ")";
       }
       var busy = s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING";

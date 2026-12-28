@@ -85,8 +85,8 @@ function selectSpace(spaceId, opts) {
   applySpaceLayoutForKey(targetId);
 
   if (targetId === "@all") {
-    renderAllVisible();
     switchView("rooms", { workspaceDir: "@all" });
+    renderSidebarSpaces();
     if (!(opts && opts.silent)) showToast("已切入全员群聊");
     return;
   }
@@ -97,34 +97,41 @@ function selectSpace(spaceId, opts) {
     return;
   }
 
-  renderSidebarSpaces();
-
-  if (sp.workspaceDir) {
-    if (!sameWorkspace(sp.workspaceDir, getTargetWorkspaceDir())) {
-      switchWorkspace(sp.workspaceDir);
-    }
+  var needWorkspaceSwitch = Boolean(sp.workspaceDir && !sameWorkspace(sp.workspaceDir, getTargetWorkspaceDir()));
+  if (needWorkspaceSwitch) {
+    switchWorkspace(sp.workspaceDir, { deferRender: true, silentToast: true });
+  } else if (sp.workspaceDir) {
     broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: sp.workspaceDir });
   }
 
   var recipeViews = (sp.recipe && Array.isArray(sp.recipe.views)) ? sp.recipe.views : ["chat"];
   var hiddenMap = getCurrentSpaceHiddenViews();
+  var targetView = "";
+  var targetOpts = undefined;
   if (sp.isTopicSpace || sp.templateId === "cyber_pet" || sp.templateId === "blank") {
     if (!hiddenMap["chat"]) {
-      switchView("rooms", { workspaceDir: sp.workspaceDir || "@all" });
+      targetView = "rooms";
+      targetOpts = { workspaceDir: sp.workspaceDir || "@all" };
     } else {
-      switchView("home");
+      targetView = "home";
     }
   } else if (sp.templateId === "research_dev") {
     if (state.activeView === "ext_stage" || state.activeView === "compare_stage") {
-      switchView("home");
-    } else {
-      renderAllVisible();
+      targetView = "home";
+    } else if (state.activeView === "rooms" && sp.workspaceDir) {
+      targetView = "rooms";
+      targetOpts = { workspaceDir: sp.workspaceDir };
     }
   } else if (recipeViews.length > 0 && !hiddenMap[recipeViews[0]]) {
-    switchView(mapSpaceViewTokenToStage(recipeViews[0]), { workspaceDir: sp.workspaceDir || "@all" });
-  } else {
-    renderAllVisible();
+    targetView = mapSpaceViewTokenToStage(recipeViews[0]);
+    if (targetView === "rooms") targetOpts = { workspaceDir: sp.workspaceDir || "@all" };
   }
+
+  if (targetView) {
+    switchView(targetView, targetOpts);
+  }
+  renderAllVisible();
+  if (needWorkspaceSwitch) renderUndoPanel();
   if (!(opts && opts.silent)) showToast("已切换空间：" + (sp.displayName || sp.name));
 }
 
@@ -209,6 +216,16 @@ function saveCurrentSpaceRecipe(patch, toastMsg) {
   }
   var body = Object.assign({ spaceId: sp.spaceId }, patch || {});
   if (sp.workspaceDir) body.workspaceDir = sp.workspaceDir;
+  // Merge any queued layout persistence into this single recipe POST to avoid concurrent clobbering writes.
+  if (typeof cancelPendingLayoutSync === "function") {
+    var hadPendingLayout = Boolean(state.layoutSyncTimer && (!state.pendingLayoutSyncSpaceId || state.pendingLayoutSyncSpaceId === sp.spaceId));
+    if (hadPendingLayout) {
+      cancelPendingLayoutSync(sp.spaceId);
+      if (!body.layout && typeof buildCurrentSpaceLayoutSnapshot === "function") {
+        body.layout = buildCurrentSpaceLayoutSnapshot();
+      }
+    }
+  }
   return fetchJson("/api/exoskeleton/spaces/recipe", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -244,43 +261,95 @@ function saveCurrentSpaceRecipe(patch, toastMsg) {
   });
 }
 
+var inputPromptHandler = null;
+function openInputPromptModal(opts) {
+  var cfg = opts && typeof opts === "object" ? opts : {};
+  var modalEl = $("inputPromptModal");
+  var titleEl = $("inputPromptTitle");
+  var descEl = $("inputPromptDesc");
+  var fieldEl = $("inputPromptField");
+  var confirmBtn = $("inputPromptConfirmBtn");
+  var copyBtn = $("inputPromptCopyBtn");
+  if (!modalEl || !fieldEl) return;
+  if (titleEl) titleEl.textContent = cfg.title || "输入内容";
+  if (descEl) {
+    descEl.textContent = cfg.description || "";
+    descEl.classList.toggle("hidden", !cfg.description);
+  }
+  fieldEl.value = cfg.defaultValue != null ? String(cfg.defaultValue) : "";
+  fieldEl.placeholder = cfg.placeholder || "";
+  fieldEl.readOnly = Boolean(cfg.readOnly);
+  if (confirmBtn) {
+    confirmBtn.textContent = cfg.confirmText || "确认";
+    confirmBtn.classList.toggle("hidden", cfg.hideConfirm === true);
+  }
+  if (copyBtn) {
+    copyBtn.classList.toggle("hidden", !cfg.showCopy);
+  }
+  inputPromptHandler = typeof cfg.onConfirm === "function" ? cfg.onConfirm : null;
+  openModal("inputPromptModal");
+  setTimeout(function () {
+    try {
+      fieldEl.focus();
+      fieldEl.select();
+    } catch (e) {}
+  }, 20);
+}
+
+function submitInputPromptModal() {
+  var fieldEl = $("inputPromptField");
+  var val = fieldEl ? fieldEl.value : "";
+  var fn = inputPromptHandler;
+  inputPromptHandler = null;
+  closeModal("inputPromptModal");
+  if (typeof fn === "function") fn(val);
+}
+
 function renameSpace(spaceId) {
   var sp = (state.spaces || []).find(function (s) { return s && s.spaceId === spaceId; }) || null;
-  if (!sp || typeof window.prompt !== "function") return;
+  if (!sp) return;
   var curName = sp.displayName || sp.name || "";
-  var next = window.prompt("修改空间人类可读名称：", curName);
-  if (next === null) return;
-  var trimmed = next.trim();
-  if (!trimmed || trimmed === curName) return;
-  if (!sp.isTopicSpace && sp.workspaceDir) {
-    fetchJson("/api/exoskeleton/workspaces/alias", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workspaceDir: sp.workspaceDir, alias: trimmed })
-    }).then(function (res) {
-      if (res.ok && res.data && res.data.ok !== false) {
-        showToast("已更新项目别名：" + trimmed);
-        refreshSpaces();
-        refreshWorkbenchState();
-        refreshWorkspacesOverview();
+  openInputPromptModal({
+    title: "修改空间名称",
+    description: "输入更易识别的名称，只影响显示名，不会重命名本地文件夹。",
+    defaultValue: curName,
+    placeholder: "输入新的空间名称",
+    confirmText: "保存名称",
+    showCopy: true,
+    onConfirm: function (next) {
+      var trimmed = String(next || "").trim();
+      if (!trimmed || trimmed === curName) return;
+      if (!sp.isTopicSpace && sp.workspaceDir) {
+        fetchJson("/api/exoskeleton/workspaces/alias", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspaceDir: sp.workspaceDir, alias: trimmed })
+        }).then(function (res) {
+          if (res.ok && res.data && res.data.ok !== false) {
+            showToast("已更新项目别名：" + trimmed);
+            refreshSpaces();
+            refreshWorkbenchState();
+            refreshWorkspacesOverview();
+          } else {
+            showToast((res.data && res.data.error) || "修改别名失败");
+          }
+        });
       } else {
-        showToast((res.data && res.data.error) || "修改别名失败");
+        fetchJson("/api/exoskeleton/spaces/recipe", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ spaceId: sp.spaceId, name: trimmed })
+        }).then(function (res) {
+          if (res.ok && res.data && res.data.ok !== false) {
+            showToast("已改名为：" + trimmed);
+            refreshSpaces();
+          } else {
+            showToast((res.data && res.data.error) || "改名失败");
+          }
+        });
       }
-    });
-  } else {
-    fetchJson("/api/exoskeleton/spaces/recipe", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ spaceId: sp.spaceId, name: trimmed })
-    }).then(function (res) {
-      if (res.ok && res.data && res.data.ok !== false) {
-        showToast("已改名为：" + trimmed);
-        refreshSpaces();
-      } else {
-        showToast((res.data && res.data.error) || "改名失败");
-      }
-    });
-  }
+    }
+  });
 }
 
 function deleteTopicSpaceById(spaceId) {
@@ -463,7 +532,8 @@ function sendWebAiQuickMessage(sessionId, providerId, text) {
   fetchJson("/api/exoskeleton/web-ai/send", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sessionId: sessionId, providerId: providerId, text: text })
+    body: JSON.stringify({ sessionId: sessionId, providerId: providerId, text: text }),
+    timeoutMs: 90000
   }).then(function (res) {
     var d = res.data || {};
     if (res.ok && d.ok && d.reply) {
@@ -565,31 +635,14 @@ function isUserEditingInput() {
 function syncUiUpdateBanner() {
   var topBtn = $("uiUpdateBannerTop");
   var footBtn = $("uiUpdateBannerFooter");
-  if (topBtn) topBtn.classList.add("hidden");
-  if (footBtn) footBtn.classList.add("hidden");
-  if (!state.newerUiBuildId) return;
-  if (!isUserEditingInput()) {
-    if (!state._autoReloadScheduled) {
-      state._autoReloadScheduled = true;
-      setTimeout(function () {
-        if (state.newerUiBuildId && !isUserEditingInput()) {
-          window.location.reload();
-        } else {
-          state._autoReloadScheduled = false;
-        }
-      }, 250);
-    }
-  } else if (!state._autoReloadBlurHooked) {
-    state._autoReloadBlurHooked = true;
-    document.addEventListener("focusout", function onEditBlur() {
-      setTimeout(function () {
-        if (state.newerUiBuildId && !isUserEditingInput()) {
-          document.removeEventListener("focusout", onEditBlur);
-          state._autoReloadBlurHooked = false;
-          window.location.reload();
-        }
-      }, 300);
-    });
+  var hasNewer = Boolean(state.newerUiBuildId);
+  if (topBtn) {
+    topBtn.classList.toggle("hidden", !hasNewer);
+    if (hasNewer) topBtn.textContent = "界面已有新版 · 点击刷新";
+  }
+  if (footBtn) {
+    footBtn.classList.toggle("hidden", !hasNewer);
+    if (hasNewer) footBtn.textContent = "界面已有新版 · 点击刷新";
   }
 }
 
@@ -597,7 +650,7 @@ function refreshHealthMeta() {
   return fetchJson("/health").then(function (res) {
     if (res.ok && res.data) {
       recordDaemonUrls(res.data);
-      if ($("bottomStatusText")) $("bottomStatusText").textContent = "本地核心运行中 · v" + String(res.data.version || BOOT.version || "0.7.0");
+      if ($("bottomStatusText")) $("bottomStatusText").textContent = "本地核心运行中";
       var serverBuildId = typeof res.data.uiBuildId === "string" ? res.data.uiBuildId.trim() : "";
       var pageBuildId = getCurrentPageBuildId();
       if (serverBuildId && pageBuildId && serverBuildId !== pageBuildId) {
@@ -1099,7 +1152,7 @@ function sendPeekMessage() {
   var token = state.hostSending = {};
   renderSidePeek();
   fetchJson(url, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload), timeoutMs: 90000
   }).then(function (res) {
     if (state.hostSending !== token) return;
     state.hostSending = false;

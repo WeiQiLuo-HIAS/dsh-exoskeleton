@@ -309,4 +309,103 @@ describe("Per-Space Surface Recipe Engine (daemon/space-recipe.mjs)", () => {
     expect(events.some((e) => e.name === "space.recipe_updated")).toBe(true);
     expect(events.some((e) => e.name === "space.deleted")).toBe(true);
   });
+
+  it("persists unified layout fields (sidebarRail, collapsedWidgetIds, widgetHeights, hiddenViews) to disk for both disk workspaces and topic spaces and accepts legacy aliases", async () => {
+    const root = makeTemp("exo-space-layout-");
+    const exoHome = join(root, "home");
+    const wsDev = join(root, "LayoutProject");
+    mkdirSync(exoHome, { recursive: true });
+    mkdirSync(join(wsDev, ".git"), { recursive: true });
+
+    const webServer = createHttpWebServerAdapter();
+    const mounted = mountSpaceRecipeRoutes(webServer, {
+      exoHome,
+      getWorkspacesPayload: () => ({
+        activeWorkspaceDir: wsDev,
+        workspaces: [{ workspaceDir: wsDev, projectName: "布局项目", isActive: true, isGitRepo: true }],
+      }),
+    });
+    cleanups.push(() => mounted.dispose());
+    const { origin } = await startTestServer(webServer);
+
+    // 1. Save canonical layout fields on disk workspace
+    const saveDisk = await fetch(`${origin}/api/exoskeleton/spaces/recipe`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        workspaceDir: wsDev,
+        layout: {
+          sidebarWidth: 260,
+          sidebarRail: true,
+          workbenchWidth: 340,
+          workbenchCollapsed: false,
+          collapsedWidgetIds: { progress: true },
+          widgetHeights: { decisions: 220 },
+          hiddenViews: { preview: true },
+        },
+      }),
+    });
+    expect(saveDisk.status).toBe(200);
+    const savedDiskData = await saveDisk.json();
+    expect(savedDiskData.recipe.layout).toEqual({
+      sidebarWidth: 260,
+      sidebarRail: true,
+      workbenchWidth: 340,
+      workbenchCollapsed: false,
+      collapsedWidgetIds: { progress: true },
+      widgetHeights: { decisions: 220 },
+      hiddenViews: { preview: true },
+    });
+
+    // Verify written to disk and restored cleanly on cold read (simulating daemon restart)
+    const diskJson = JSON.parse(readFileSync(join(wsDev, ".workbench", "surface-recipe.json"), "utf8"));
+    expect(diskJson.layout).toEqual(savedDiskData.recipe.layout);
+    const restoredDisk = readWorkspaceRecipe(wsDev);
+    expect(restoredDisk?.layout).toEqual(savedDiskData.recipe.layout);
+
+    // 2. Topic space layout persistence + legacy alias compatibility (sidebarCollapsed / collapsedWidgets)
+    const createdTopic = await (
+      await fetch(`${origin}/api/exoskeleton/spaces`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "布局话题空间", templateId: "cyber_pet" }),
+      })
+    ).json();
+    const topicId = createdTopic.space.spaceId as string;
+
+    const saveTopicLegacy = await fetch(`${origin}/api/exoskeleton/spaces/recipe`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        spaceId: topicId,
+        layout: {
+          sidebarWidth: 196,
+          sidebarCollapsed: true,
+          workbenchWidth: 312,
+          workbenchCollapsed: true,
+          collapsedWidgets: { budget_guard: true },
+          widgetHeights: { persona_notes: 180 },
+          hiddenViews: { chat: true },
+        },
+      }),
+    });
+    expect(saveTopicLegacy.status).toBe(200);
+    const savedTopic = await saveTopicLegacy.json();
+    expect(savedTopic.recipe.layout).toEqual({
+      sidebarWidth: 196,
+      sidebarRail: true,
+      workbenchWidth: 312,
+      workbenchCollapsed: true,
+      collapsedWidgetIds: { budget_guard: true },
+      widgetHeights: { persona_notes: 180 },
+      hiddenViews: { chat: true },
+    });
+
+    // Cold list reloads topic space layout directly from spaces-registry.json
+    const regJson = JSON.parse(readFileSync(join(exoHome, "spaces", "spaces-registry.json"), "utf8"));
+    expect(regJson.spaces[0].recipe.layout).toEqual(savedTopic.recipe.layout);
+    const listRes = await (await fetch(`${origin}/api/exoskeleton/spaces`)).json();
+    const topicAfter = listRes.spaces.find((s: any) => s.spaceId === topicId);
+    expect(topicAfter.recipe.layout).toEqual(savedTopic.recipe.layout);
+  });
 });

@@ -28,6 +28,7 @@ import {
   ISLAND_MARGIN_PX,
   ISLAND_PILL_HEIGHT,
   ISLAND_PILL_WIDTH,
+  normalizeReviewCompareChoice,
 } from "../src/decision-island-manager.mjs";
 
 test("computeIslandBounds anchors card and 28px pill cleanly to top-right of primary workArea", () => {
@@ -686,5 +687,348 @@ test("A1 in-process regression (GPT scenario): createDecisionIslandController + 
     assert.equal(controller.getState().mode, "hidden");
   } finally {
     routes.dispose();
+  }
+});
+
+test("D5 regression 1: dual-model review_conflict resolves via /api/exoskeleton/review-compares/:compareId/resolve with { choice, note, workspaceDir }", async () => {
+  assert.equal(normalizeReviewCompareChoice("选方案 A").choice, "adopt_a");
+  assert.equal(normalizeReviewCompareChoice("选方案 B").choice, "adopt_b");
+  assert.equal(normalizeReviewCompareChoice("折中合并").choice, "merge_compromise");
+  assert.equal(normalizeReviewCompareChoice("adopt_b").choice, "adopt_b");
+
+  const resolvedCalls = [];
+  const wrongApproveCalls = [];
+  const sseClients = new Set();
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/api/workbench-v2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+      res.write("retry: 1000\n\n");
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/workspaces/overview") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, needHumanByProject: [], pendingMemoryProposals: [] }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/policies") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, quietWindow: { enabled: false } }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/handoff/ready") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, items: [] }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/mobile/approve") {
+      wrongApproveCalls.push(u.pathname);
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, status: "not_found" }));
+      return;
+    }
+    const m = /^\/api\/exoskeleton\/review-compares\/([^/]+)\/resolve$/.exec(u.pathname);
+    if (m && req.method === "POST") {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const parsed = body ? JSON.parse(body) : {};
+        resolvedCalls.push({ compareId: decodeURIComponent(m[1]), body: parsed });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          compareId: decodeURIComponent(m[1]),
+          alreadyResolved: false,
+          pendingCount: 0,
+          resolution: { choice: parsed.choice, note: parsed.note || "" },
+        }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const ipcHandlers = new Map();
+  class MinimalWin {
+    constructor() { this.visible = false; this.destroyed = false; this.webContents = { once: () => {}, send: () => {} }; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on() {}
+    loadFile() { return Promise.resolve(); }
+    setBounds() {}
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    isVisible() { return this.visible; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; }
+  }
+
+  const manager = createDecisionIslandManager({
+    BrowserWindow: MinimalWin,
+    clipboard: { writeText: () => {} },
+    ipcMain: {
+      handle: (ch, fn) => ipcHandlers.set(ch, fn),
+      removeHandler: (ch) => ipcHandlers.delete(ch),
+      on: () => {},
+      removeAllListeners: () => {},
+    },
+    nativeTheme: { shouldUseDarkColors: false },
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    coreManager: {
+      getCoreOrigin: () => origin,
+      fetchCoreJson: async (path, opts = {}) => {
+        const resp = await fetch(`${origin}${path}`, {
+          method: opts.method || "GET",
+          headers: opts.body ? { "content-type": "application/json" } : {},
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok, status: resp.status, data };
+      },
+    },
+  });
+
+  try {
+    await manager.start();
+    for (let i = 0; i < 40 && sseClients.size === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    for (const c of sseClients) {
+      c.write(`event: review.compared\ndata: ${JSON.stringify({
+        compareId: "cmp-99",
+        topic: "路由策略分歧",
+        workspaceDir: "C:/repo/demo",
+        needsHumanDecision: true,
+        conflicts: [{ summary: "A 主张缓存，B 主张直连" }],
+      })}\n\n`);
+    }
+    for (let i = 0; i < 40 && manager.getState().count === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(manager.getState().count, 1);
+    assert.equal(manager.getState().items[0].subkind, "review_conflict");
+
+    const res = await ipcHandlers.get("exo:island:choose")(null, {
+      cardId: "rc:cmp-99",
+      subkind: "review_conflict",
+      compareId: "cmp-99",
+      workspaceDir: "C:/repo/demo",
+      choice: "选方案 A",
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.choice, "adopt_a");
+    assert.equal(wrongApproveCalls.length, 0, "review_conflict must never hit /api/exoskeleton/mobile/approve");
+    assert.equal(resolvedCalls.length, 1);
+    assert.equal(resolvedCalls[0].compareId, "cmp-99");
+    assert.equal(resolvedCalls[0].body.choice, "adopt_a");
+    assert.equal(resolvedCalls[0].body.note, "选方案 A");
+    assert.equal(resolvedCalls[0].body.workspaceDir, "C:/repo/demo");
+    assert.equal(manager.getState().count, 0);
+    assert.equal(manager.getState().mode, "hidden");
+  } finally {
+    manager.dispose();
+    for (const c of sseClients) { try { c.end(); } catch {} }
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("D5 regression 2: last batch_handoff_ready card clears & hides when readyItems snapshot becomes empty, while fetch failure preserves it", () => {
+  const notifications = [];
+  const ctrl = createDecisionIslandController({
+    onChange: (st) => notifications.push(st),
+  });
+
+  ctrl.ingestEvent({
+    event: "task.handoff_ready",
+    payload: {
+      handoffId: "hf-last",
+      projectName: "demo",
+      title: "最后一张交接卡",
+      summaryLines: ["全部改动完成"],
+    },
+  });
+  assert.equal(ctrl.getState().count, 1);
+  assert.equal(ctrl.getState().mode, "card");
+
+  // Failed ready fetch (`readyLoaded: false`) must NOT mistakenly wipe the local card
+  ctrl.syncFromSnapshots({
+    overview: { needHumanByProject: [], pendingMemoryProposals: [] },
+    readyItems: null,
+    overviewLoaded: true,
+    readyLoaded: false,
+  });
+  assert.equal(ctrl.getState().count, 1);
+  assert.equal(ctrl.getState().mode, "card");
+
+  // Authoritative empty snapshot (`readyItems: []`) MUST clear the last handoff card and hide the island
+  ctrl.syncFromSnapshots({
+    overview: { needHumanByProject: [], pendingMemoryProposals: [] },
+    readyItems: [],
+  });
+  assert.equal(ctrl.getState().count, 0, "last handoff card must be cleared when snapshot returns []");
+  assert.equal(ctrl.getState().mode, "hidden", "island must transition to hidden once last handoff card clears");
+  assert.equal(notifications[notifications.length - 1]?.mode, "hidden");
+});
+
+test("D5 regression 3: SSE reconnect dynamically resolves updated coreOrigin and immediately backfills missed questions/compares/handoffs", async () => {
+  const sseClients1 = new Set();
+  const sseClients2 = new Set();
+  let backfillRequestedOnServer2 = 0;
+
+  const server1 = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/api/workbench-v2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+      res.write("retry: 1000\n\n");
+      sseClients1.add(res);
+      req.on("close", () => sseClients1.delete(res));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/workspaces/overview") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, needHumanByProject: [], pendingMemoryProposals: [] }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/policies") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, quietWindow: { enabled: false } }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/handoff/ready") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, items: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const server2 = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/api/workbench-v2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+      res.write("retry: 1000\n\n");
+      sseClients2.add(res);
+      req.on("close", () => sseClients2.delete(res));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/workspaces/overview") {
+      backfillRequestedOnServer2 += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        needHumanByProject: [
+          {
+            projectName: "demo",
+            workspaceDir: "C:/demo",
+            questions: [{ questionId: "q-missed", topic: "断线期间漏卡", question: "重连后应立刻补拉出现", options: ["同意", "拒绝"] }],
+            reviewConflicts: [{ compareId: "rc-missed", topic: "断线期间分歧", needsHumanDecision: true, conflicts: [{ summary: "冲突 1" }] }],
+          },
+        ],
+        pendingMemoryProposals: [],
+      }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/policies") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, quietWindow: { enabled: false } }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/handoff/ready") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        items: [{ handoffId: "hf-missed", projectName: "demo", title: "断线期间完工卡", summaryLines: ["已就绪"] }],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server1.listen(0, "127.0.0.1", r));
+  await new Promise((r) => server2.listen(0, "127.0.0.1", r));
+  const origin1 = `http://127.0.0.1:${server1.address().port}`;
+  const origin2 = `http://127.0.0.1:${server2.address().port}`;
+
+  let activeOrigin = origin1;
+  let ensureCalls = 0;
+  let switchedTo2 = false;
+
+  class MinimalWin {
+    constructor() { this.visible = false; this.destroyed = false; this.webContents = { once: () => {}, send: () => {} }; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on() {}
+    loadFile() { return Promise.resolve(); }
+    setBounds() {}
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    isVisible() { return this.visible; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; }
+  }
+
+  const manager = createDecisionIslandManager({
+    BrowserWindow: MinimalWin,
+    clipboard: { writeText: () => {} },
+    ipcMain: { handle: () => {}, removeHandler: () => {}, on: () => {}, removeAllListeners: () => {} },
+    nativeTheme: { shouldUseDarkColors: false },
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    reconnectBaseDelayMs: 40,
+    coreManager: {
+      getCoreOrigin: () => activeOrigin,
+      ensureCoreStarted: async () => {
+        ensureCalls += 1;
+        if (switchedTo2) activeOrigin = origin2;
+        return { ok: true, origin: activeOrigin };
+      },
+      fetchCoreJson: async (path, opts = {}) => {
+        const resp = await fetch(`${activeOrigin}${path}`, {
+          method: opts.method || "GET",
+          headers: opts.body ? { "content-type": "application/json" } : {},
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok, status: resp.status, data };
+      },
+    },
+  });
+
+  try {
+    await manager.start();
+    for (let i = 0; i < 40 && sseClients1.size === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(sseClients1.size, 1, "should initially connect SSE to origin1");
+    assert.equal(manager.getState().count, 0);
+
+    // Simulate core restarting on a new port (origin2) and dropping old server1 SSE
+    switchedTo2 = true;
+    for (const c of sseClients1) c.end();
+    await new Promise((r) => server1.close(r));
+
+    for (let i = 0; i < 80 && (sseClients2.size === 0 || manager.getState().count < 3); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(ensureCalls >= 1, "reconnect must refresh coreOrigin dynamically via ensureCoreStarted/getCoreOrigin");
+    assert.equal(sseClients2.size, 1, "SSE must reconnect to the new coreOrigin (origin2)");
+    assert.ok(backfillRequestedOnServer2 >= 1, "SSE reconnect must immediately backfill snapshots");
+    const ids = manager.getState().items.map((x) => x.id).sort();
+    assert.deepEqual(ids, ["hf:hf-missed", "q:q-missed", "rc:rc-missed"], "all missed questions/compares/handoffs must be backfilled after reconnect");
+    assert.equal(manager.getState().mode, "card");
+  } finally {
+    manager.dispose();
+    for (const c of sseClients1) { try { c.end(); } catch {} }
+    for (const c of sseClients2) { try { c.end(); } catch {} }
+    try { await new Promise((r) => server1.close(r)); } catch {}
+    await new Promise((r) => server2.close(r));
   }
 });

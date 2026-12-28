@@ -13,12 +13,12 @@ const { test } = process.env.VITEST ? await import("vitest") : await import("nod
 const body = { deliveryId: "SD-example1-123", replyTo: "SD-example2-456", targetSessionId: randomUUID(),
   targetHostId: "codex", fromHost: "antigravity", workspaceDir: join(tmpdir(), "私有 路径"), message: "私人正文" };
 
-function simulate({ stdout = [], stderr = [], code = 0, signal = null, fail = "", hang = false } = {}) {
+function simulate({ stdout = [], stderr = [], code = 0, signal = null, fail = "", hang = false, allowLegacyQueue = true } = {}) {
   const calls = [];
   let killed = 0;
   return {
     calls, killed: () => killed,
-    async queue(data = body, file = join(tmpdir(), "not-a-command")) {
+    async queue(data = body, file = join(tmpdir(), "not-a-command"), opts = { allowLegacyQueue }) {
       return queueCodex(file, data, (...args) => {
         calls.push(args);
         if (fail === "throw") throw Error("cannot start");
@@ -35,7 +35,7 @@ function simulate({ stdout = [], stderr = [], code = 0, signal = null, fail = ""
           if (!hang) p.emit("close", code, signal);
         });
         return p;
-      }, 20);
+      }, 20, opts);
     },
   };
 }

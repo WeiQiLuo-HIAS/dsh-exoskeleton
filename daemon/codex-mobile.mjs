@@ -7,6 +7,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { installedCodex } from "./codex-return.mjs";
 import { codexLocal, deliverCodex } from "./codex-local-client.mjs";
 import * as history from "./codex-mobile-read.mjs";
+import {
+  findExistingClaim,
+  listClaimableIds,
+  markConsumedByRoom,
+  readClaimRecord,
+  reserveClaim,
+  transitionClaim,
+  tryBeginReconnectClaim,
+} from "../shells/codex/delivery-claim.mjs";
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const idOk = x => typeof x === "string" && x.length > 0 && x.length <= 120 && x.trim() === x && !/[\x00-\x1f]/.test(x);
@@ -36,6 +45,13 @@ function delegateFields(v) {
   return Object.keys(fields).length ? fields : undefined;
 }
 
+function bindDeliveryTurn(row, result) {
+  if (row.promptFormat !== "plain" || result?.state !== "inserted" ||
+      typeof result.turnId !== "string" || !result.turnId) return;
+  row.deliveryTurn = result.turnId;
+  row.startsTurn = ["turn_start", "mux_turn_start"].includes(result.reason);
+}
+
 function loadReceipts(db) {
   let st;
   try { st = lstatSync(db); } catch (e) { if (e.code === "ENOENT") return []; throw e; }
@@ -61,7 +77,7 @@ function loadReceipts(db) {
     if (r.expired !== undefined || !idOk(r.outcome) ||
         (r.settledAt !== undefined && !Number.isSafeInteger(r.settledAt)) ||
         (r.prompt === undefined ? !hex(r.promptHash) :
-          r.promptHash !== undefined || !history.isDeliveryPrompt(r.prompt,r.id)))
+          r.promptHash !== undefined || !history.isDeliveryPrompt(r.prompt,r.id,r.promptFormat)))
       throw Error("invalid receipt prompt");
   }
   return rows;
@@ -87,7 +103,10 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       if (retire.has(r)) {
         patch={expired:true,prompt:undefined,promptHash:undefined,settledAt:undefined,
           outcome:undefined,reason:undefined,at:undefined};
-      } else if (i < rows.length-receiptWindow && r.prompt !== undefined) {
+      } else if (i < rows.length-receiptWindow && r.prompt !== undefined &&
+          !(r.settledAt === undefined && r.outcome === "waiting_host")) {
+        // Never strip plaintext from unclaimed offline-pending (`waiting_host`) room deliveries;
+        // only compact already-submitted or settled history rows outside the recent window.
         patch={promptHash:history.promptDigest(r.prompt),prompt:undefined};
       } else return r;
       updates.push([r,patch]);
@@ -98,7 +117,20 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     mkdirSync(folder,{recursive:true,mode:0o700});
     const tmp = db + "." + randomBytes(8).toString("hex") + ".tmp";
     writeFileSync(tmp, bytes, {flag:"wx",mode:0o600});
-    try { renameSync(tmp, db); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
+    let renamed = false, renameErr;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try { renameSync(tmp, db); renamed = true; break; }
+      catch (e) {
+        renameErr = e;
+        if (e?.code === "EPERM" || e?.code === "EBUSY" || e?.code === "EACCES") {
+          const end = Date.now() + 15 * (attempt + 1);
+          while (Date.now() < end) {}
+          continue;
+        }
+        break;
+      }
+    }
+    if (!renamed) { try { unlinkSync(tmp); } catch {} throw renameErr; }
     // Keep in-flight object references. A failed write must not retire a row.
     for (const [row,patch] of updates) Object.assign(row,patch);
   };
@@ -250,22 +282,112 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     if (complete || partial) return {ok:true,...base,deliveryStatus:complete ? "replied":"in_progress",reply:r.reply};
     if (["rejected","unavailable"].includes(row.outcome) || r?.state === "failed")
       return {...base,...fail("codex_rejected","原会话没有接受本次请求，请检查桌面端并按原投递核对。"),queued:false};
-    if (r?.state === "pending" && r?.reason !== "prompt_not_found" && r?.turnStatus)
-      return {ok:true,...base,deliveryStatus:"in_progress",reply:"已在原会话看到本条消息，尚待回复。"};
+    if (r?.state === "pending" && r?.reason !== "prompt_not_found" && r?.reason !== "prompt_not_seen" && r?.turnStatus)
+      return {ok:true,...base,queued:false,deliveryStatus:"in_progress",reply:"已在原会话看到本条消息，尚待回复。"};
+    if (row.outcome === "waiting_host")
+      return {ok:true,...base,queued:false,deliveryStatus:"waiting_host",
+        reply:"等待原会话接入，未写入原生排队。"};
     const queued = ["queued","queued_warning"].includes(row.outcome);
     return {ok:true,...base,queued,deliveryStatus:queued ? "queued_codex" : row.outcome==="inserted"?"inserted":"unconfirmed",
       reply:row.outcome==="inserted"?"已插入正在进行的会话，等候回复。" : queued ?
         (row.outcome==="queued_warning" ? "已排入原会话，宿主未确认恢复。":"已排入原会话，尚未确认执行。") :
-        "尚未核实投递，请查原号，不要重发。"};
+        "交接待确认：已发出或未核实宿主回包，请查原号，不要重发。"};
+  };
+  const isPreSubmitOfflineError = (err) => {
+    if (!err) return false;
+    if (err.muxConnectFailure === true || err.bridgeOffline === true) return true;
+    const em = String(err?.message || err || "");
+    return /codex_control_socket_offline|mux_bridge_offline|mux_connect_timeout|mux_socket_error|mux_socket_closed|codex_proxy_timeout|codex_proxy_unavailable|waiting_host|app-server-control\.sock|10050|ECONNREFUSED|ENOENT/i.test(em);
+  };
+  const isRetryableTurnChange = (r) => Boolean(
+    r
+    && r.reason === "turn_changed"
+    && typeof r.expectedTurnId === "string"
+    && r.expectedTurnId
+    && typeof r.activeTurnId === "string"
+    && r.activeTurnId
+    && r.expectedTurnId !== r.activeTurnId,
+  );
+  const transitionClaimWithRetry = (deliveryId, patch) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        transitionClaim(exoHome, deliveryId, patch);
+        return true;
+      } catch {
+        // Retry transiently contended lock writes so claims never stay stranded in `claiming`.
+      }
+    }
+    return false;
+  };
+  const syncClaimFromOutcome = (row, r) => {
+    const outcome = r?.state || row.outcome || "unknown";
+    const reason = r?.reason || row.reason || "";
+    if (outcome === "inserted") {
+      return transitionClaimWithRetry(row.id, {
+        state: "handed_off",
+        claimedBy: `direct:${reason || "inserted"}`,
+        turnId: r?.turnId || "",
+        clientUserMessageId: r?.clientUserMessageId || row.id,
+        reason,
+        sessionId: row.sid,
+      });
+    }
+    if (outcome === "waiting_host" || isRetryableTurnChange(r)) {
+      return transitionClaimWithRetry(row.id, {
+        state: "claimable",
+        claimedBy: "",
+        reason: reason || "waiting_host",
+        sessionId: row.sid,
+      });
+    }
+    if (outcome === "queued" || outcome === "queued_warning") {
+      return transitionClaimWithRetry(row.id, {
+        state: "queued",
+        claimedBy: `queue:${reason || outcome}`,
+        reason,
+        sessionId: row.sid,
+      });
+    }
+    if (outcome === "rejected" || outcome === "unavailable") {
+      return transitionClaimWithRetry(row.id, {
+        state: "failed",
+        reason,
+        sessionId: row.sid,
+      });
+    }
+    // Sent but response lost (`unknown` / `steer_unconfirmed`):
+    // NEVER release to Hook or queue to avoid duplicate turns.
+    return transitionClaimWithRetry(row.id, {
+      state: "unconfirmed",
+      claimedBy: `direct:${reason || "unconfirmed"}`,
+      clientUserMessageId: r?.clientUserMessageId || row.id,
+      reason: reason || "unconfirmed",
+      sessionId: row.sid,
+    });
   };
   async function check(row) {
     if (row.expired) return expired(row);
     if (checking.has(row.id)) return checking.get(row.id);
     const lookup={targetSessionId:row.sid,deliveryId:row.id,
+      ...(row.promptFormat === "dated" ? {promptFormat:"dated"} : {}),
+      ...(row.promptFormat === "plain" ? {promptFormat:"plain", expectedTurnId:row.deliveryTurn,
+        startsTurn:row.startsTurn === true} : {}),
       ...(row.prompt ? {expectedPrompt:row.prompt} : {expectedPromptDigest:row.promptHash})};
     const job=Promise.resolve().then(()=>read(file,lookup))
       .then(r=>{
         const answer=result(row,r);
+        try {
+          if (answer.completed) {
+            transitionClaim(exoHome, row.id, { state: "replied", claimedBy: "reconcile:replied", sessionId: row.sid });
+          } else if (r?.state === "failed") {
+            transitionClaim(exoHome, row.id, { state: "failed", reason: r.reason || "turn_failed", sessionId: row.sid });
+          } else if (r?.state === "pending" && r?.reason !== "prompt_not_found" && r?.reason !== "prompt_not_seen" && r?.turnStatus) {
+            const cur = readClaimRecord(exoHome, row.id);
+            if (!cur || cur.state === "unconfirmed" || cur.state === "claimable" || cur.state === "claiming") {
+              transitionClaim(exoHome, row.id, { state: "handed_off", claimedBy: "reconcile:seen_in_thread", reason: r.reason || "in_progress", sessionId: row.sid });
+            }
+          }
+        } catch {}
         if (!row.expired && row.settledAt === undefined && (answer.completed || r?.state === "failed")) {
           row.settledAt=Date.now();
           // Losing a cleanup write keeps the original reservation readable.
@@ -301,19 +423,40 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       const project=input.projectWorkspaceDir || "";
       const delegateReceipt=delegateFields(input.delegateReceipt);
       const device=deviceKey(deviceId), fp=digest(JSON.stringify([sessionId,t.workspaceDir,text]));
+      const directOnly = input.directOnly === true || input.deliveryPolicy === "direct_only" || deviceId.startsWith("room:");
+      const roomId = typeof input.roomId === "string" ? input.roomId.trim() : "";
+      const roomMessageId = typeof input.roomMessageId === "string" ? input.roomMessageId.trim() : "";
       const prior = rows.find(x=>x.device===device && x.key===key);
       if (prior) return prior.fp===fp && matchesProject(prior.project,project)
         && JSON.stringify(prior.delegateReceipt)===JSON.stringify(delegateReceipt)
         ? await check(prior) : fail("request_conflict","同一编号已用于其他项目、版本、内容或会话，未再次发送。");
+      // Stable (roomId, eventId, targetSessionId) single-handoff guard: even across
+      // retries/reconnects/renames, the same room event never creates a second delivery.
+      if (directOnly && roomMessageId) {
+        const existingClaim = findExistingClaim(exoHome, { roomId, eventId: roomMessageId, sessionId });
+        if (existingClaim?.deliveryId) {
+          const matchedRow = rows.find(x => x.id === existingClaim.deliveryId && x.sid === sessionId);
+          if (matchedRow) return await check(matchedRow);
+        }
+      }
       if (typeof allowed !== "function" || allowed(t.workspaceDir)!==true ||
           (project && !same(project,t.workspaceDir) && allowed(project)!==true))
         return fail("paused","已暂停执行或当前策略不允许发信。",403);
       if (ongoing.has(sessionId)) return fail("busy","上一条正在交给原会话，请先查看进度。");
       const id="SD-"+Date.now().toString(36)+"-"+randomBytes(5).toString("hex");
-      const origin = deviceId === "desktop:peek" ? "外骨骼桌面来信" :
-        deviceId.startsWith("room:") ? "外骨骼群消息" : "ShellMind 手机来信";
-      const prompt="【"+origin+" "+id+"】\n"+text.trim();
-      const row={id,sid:sessionId,dir:t.workspaceDir,key,fp,device,prompt,outcome:"attempting",at:new Date().toISOString(),
+      const at = new Date().toISOString();
+      let prompt = text.trim();
+      // Native queue fallback does not preserve RPC item IDs. Use a readable
+      // sending time, distinguishing messages in the same second on this thread.
+      if (!directOnly) {
+        const origin = deviceId === "desktop:peek" ? "来自电脑" : "来自手机";
+        const second = at.slice(0,19);
+        const count = rows.filter(r=>r.sid===sessionId && r.at?.startsWith(second)).length;
+        const time = new Date(at).toLocaleString("zh-CN",{hour12:false});
+        prompt = origin+" · "+time+(count ? " · 第"+(count+1)+"条" : "")+"\n"+prompt;
+      }
+      const row={id,sid:sessionId,dir:t.workspaceDir,key,fp,device,prompt,outcome:"attempting",at,
+        promptFormat:directOnly ? "plain" : "dated",
         ...(project ? {project}:{}),...(delegateReceipt ? {delegateReceipt}:{})};
       rows.push(row);
       // Never submit without the durable reservation. A failed preflight
@@ -322,14 +465,108 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
         rows.pop();
         return fail("receipt_store_unavailable","无法保存投递原号，本次未发送。请检查本机存档。",503);
       }
-      ongoing.set(sessionId,id);
+      // Enforce strict per-session FIFO ordering for automated direct-only deliveries:
+      // if older claimable items exist for this exact session, drain them FIRST so a
+      // newer correction never jumps ahead of an older pending instruction (`2 -> 1`).
+      let blockedByOlderWaiting = false;
+      if (directOnly) {
+        const olderClaimable = listClaimableIds(exoHome, { sessionId });
+        if (olderClaimable.length > 0) {
+          const drained = await flushClaimableRoomDeliveries({ sessionId });
+          if (drained.stillWaiting > 0 || listClaimableIds(exoHome, { sessionId }).length > 0) {
+            blockedByOlderWaiting = true;
+          }
+        }
+      }
+      let claimSynced = false;
+      let reserveRes = null;
       try {
-        const r=await deliver(file,{sessionId,text:prompt,mode:"insert"});
-        row.outcome=r?.state||"unknown";
-        row.reason=r?.reason;
-        if (["unavailable","rejected"].includes(row.outcome)) row.settledAt=Date.now();
-      } catch { row.outcome="unknown"; }
-      finally { ongoing.delete(sessionId); save(); }
+        reserveRes = reserveClaim(exoHome, {
+          deliveryId: id,
+          sessionId,
+          roomId,
+          eventId: roomMessageId,
+          source: deviceId.startsWith("room:") ? "room" : (directOnly ? "relay" : "mobile"),
+          clientUserMessageId: id,
+        });
+      } catch {
+        rows.pop();
+        try { save(); } catch {}
+        return fail("claim_ledger_busy", "投递账本正忙，本次未发送。请稍后核对原件。", 503);
+      }
+      if (!reserveRes || reserveRes.reserved !== true) {
+        rows.pop();
+        try { save(); } catch {}
+        const existingId = reserveRes?.existing?.deliveryId;
+        const matchedRow = existingId ? rows.find((x) => x.id === existingId && x.sid === sessionId) : null;
+        if (matchedRow) return await check(matchedRow);
+        return fail("duplicate_delivery_claimed", "同一消息已有有效交接记录，未重复投递。");
+      }
+      if (blockedByOlderWaiting) {
+        row.outcome = "waiting_host";
+        row.reason = "older_pending_waiting_host";
+        claimSynced = syncClaimFromOutcome(row, { state: "waiting_host", reason: "older_pending_waiting_host" });
+        if (!claimSynced) {
+          transitionClaimWithRetry(row.id, {
+            state: "claimable",
+            claimedBy: "",
+            reason: "older_pending_waiting_host",
+            sessionId: row.sid,
+            allowFrom: ["claiming"],
+          });
+        }
+        save();
+        return result(row);
+      }
+      ongoing.set(sessionId,id);
+      let deliverRes = null;
+      try {
+        const deliverParams = directOnly
+          ? { sessionId, text: prompt, mode: "direct", clientUserMessageId: id }
+          : { sessionId, text: prompt, mode: "insert" };
+        deliverRes = await deliver(file, deliverParams);
+        bindDeliveryTurn(row, deliverRes);
+        if (directOnly && (!deliverRes || typeof deliverRes !== "object" || !deliverRes.state)) {
+          deliverRes = { state: "waiting_host", reason: "codex_control_socket_offline" };
+        }
+        if (isRetryableTurnChange(deliverRes)) {
+          // Explicit expected-turn mismatch rejection: message was NOT written to any turn.
+          // Roll back cleanly to `waiting_host` / `claimable` for safe retry instead of locking `unconfirmed`.
+          row.outcome = "waiting_host";
+          row.reason = "turn_changed";
+        } else {
+          row.outcome = deliverRes?.state || "unknown";
+          row.reason = deliverRes?.reason;
+          if (["unavailable", "rejected"].includes(row.outcome)) row.settledAt = Date.now();
+        }
+      } catch (err) {
+        if (directOnly && isPreSubmitOfflineError(err)) {
+          const em = String(err?.message || "");
+          row.outcome = "waiting_host";
+          row.reason = em.includes("timeout") ? "codex_proxy_timeout" : "codex_control_socket_offline";
+          deliverRes = {
+            state: "waiting_host",
+            reason: row.reason,
+            ...(err?.bridgeOffline || err?.muxConnectFailure ? { bridgeOffline: true } : {}),
+          };
+        } else {
+          row.outcome="unknown";
+          deliverRes = { state: "unknown", reason: "deliver_threw" };
+        }
+      } finally {
+        ongoing.delete(sessionId);
+        claimSynced = syncClaimFromOutcome(row, deliverRes);
+        if (!claimSynced && (!deliverRes || deliverRes.state === "waiting_host" || isRetryableTurnChange(deliverRes))) {
+          transitionClaimWithRetry(row.id, {
+            state: "claimable",
+            claimedBy: "",
+            reason: row.reason || deliverRes?.reason || "codex_control_socket_offline",
+            sessionId: row.sid,
+            allowFrom: ["claiming"],
+          });
+        }
+        save();
+      }
       if (["unavailable","rejected"].includes(row.outcome)) return result(row);
       const stop=Date.now()+Math.min(85000, Math.max(0, Number(timeoutMs)||0));
       let answer=result(row), gap=950;
@@ -342,6 +579,155 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       return answer;
     } catch { return fail("codex_uncertain","尚未核实投递，请保留原编号并查回复，不要另发。",503); }
   }
+  /**
+   * Capability-restricted room/collaboration delivery interface.
+   * Structurally enforces direct-only delivery with zero access to Codex's user queue.
+   */
+  async function deliverCodexRoom(input) {
+    return sendCodexMobile({ ...input, directOnly: true, deliveryPolicy: "direct_only" });
+  }
+  /**
+   * Synchronize room reads, acks, and replies into the shared claim ledger so
+   * Hooks and reconnect flush never re-deliver already opened or replied events.
+   */
+  function markCodexRoomConsumed({ sessionId, deliveryIds = [], eventIds = [], roomId = "", state = "claimed", by = "room:history" } = {}) {
+    try {
+      const res = markConsumedByRoom(exoHome, { sessionId, deliveryIds, eventIds, roomId, state, by });
+      if (state === "replied" && res.deliveryIds.length) {
+        const set = new Set(res.deliveryIds);
+        let dirty = false;
+        const nowTs = Date.now();
+        for (const r of rows) {
+          if (r && set.has(r.id) && r.settledAt === undefined && !r.expired) {
+            r.settledAt = nowTs;
+            dirty = true;
+          }
+        }
+        if (dirty) {
+          try { save(); } catch {}
+        }
+      }
+      return res;
+    } catch {
+      return { updated: 0, deliveryIds: [] };
+    }
+  }
+  /**
+   * Re-attempt direct-only handoff for `claimable` room deliveries after a host reconnects.
+   * Atomically claims `claimable -> claiming` before sending and never writes to native queue.
+   *
+   * Per-session FIFO isolation (zero cross-session head-of-line blocking):
+   * - If session A returns `waiting_host`, only subsequent items for session A are skipped
+   *   in this pass; independent session B continues delivering normally.
+   * - Stops the global pass ONLY when the entire control bridge is confirmed offline.
+   */
+  async function flushClaimableRoomDeliveries({ sessionId = "", skipSessionIds = null } = {}) {
+    if (locked || !file) {
+      return {
+        attempted: 0,
+        handedOff: 0,
+        stillWaiting: 0,
+        unconfirmed: 0,
+        waitingSessionIds: [],
+        handedOffSessionIds: [],
+        bridgeOffline: false,
+      };
+    }
+    const claimableIds = listClaimableIds(exoHome, { sessionId });
+    const blockedSessions = new Set(
+      skipSessionIds instanceof Set
+        ? skipSessionIds
+        : (Array.isArray(skipSessionIds) ? skipSessionIds.filter((s) => typeof s === "string" && s) : []),
+    );
+    const waitingSessions = new Set();
+    const handedOffSessions = new Set();
+    let attempted = 0, handedOff = 0, stillWaiting = 0, unconfirmed = 0;
+    let bridgeOffline = false;
+
+    for (const id of claimableIds) {
+      const row = rows.find((r) => r && r.id === id && !r.expired && r.settledAt === undefined && typeof r.prompt === "string");
+      if (!row) continue;
+      // Preserve strict FIFO ordering within the same target session without blocking other sessions.
+      if (blockedSessions.has(row.sid)) continue;
+      if (ongoing.has(row.sid)) {
+        blockedSessions.add(row.sid);
+        continue;
+      }
+      if (typeof allowed !== "function" || allowed(row.dir) !== true) continue;
+      if (!tryBeginReconnectClaim(exoHome, id, { sessionId: row.sid, by: "direct:reconnect" })) continue;
+      attempted++;
+      ongoing.set(row.sid, id);
+      let deliverRes = null;
+      try {
+        deliverRes = await deliver(file, { sessionId: row.sid, text: row.prompt, mode: "direct", clientUserMessageId: id });
+        bindDeliveryTurn(row, deliverRes);
+        if (!deliverRes || typeof deliverRes !== "object" || !deliverRes.state) {
+          deliverRes = { state: "waiting_host", reason: "codex_control_socket_offline", bridgeOffline: true };
+        }
+        if (isRetryableTurnChange(deliverRes)) {
+          row.outcome = "waiting_host";
+          row.reason = "turn_changed";
+        } else {
+          row.outcome = deliverRes.state;
+          row.reason = deliverRes.reason;
+          if (["unavailable", "rejected"].includes(row.outcome)) row.settledAt = Date.now();
+        }
+      } catch (err) {
+        if (isPreSubmitOfflineError(err)) {
+          const em = String(err?.message || "");
+          row.outcome = "waiting_host";
+          row.reason = em.includes("timeout") ? "codex_proxy_timeout" : "codex_control_socket_offline";
+          deliverRes = {
+            state: "waiting_host",
+            reason: row.reason,
+            ...(err?.bridgeOffline || err?.muxConnectFailure ? { bridgeOffline: true } : {}),
+          };
+        } else {
+          row.outcome = "unknown";
+          row.reason = "reconnect_deliver_threw";
+          deliverRes = { state: "unknown", reason: "reconnect_deliver_threw" };
+        }
+      } finally {
+        ongoing.delete(row.sid);
+        const synced = syncClaimFromOutcome(row, deliverRes);
+        if (!synced && (!deliverRes || deliverRes.state === "waiting_host" || isRetryableTurnChange(deliverRes))) {
+          transitionClaimWithRetry(row.id, {
+            state: "claimable",
+            claimedBy: "",
+            reason: row.reason || deliverRes?.reason || "codex_control_socket_offline",
+            sessionId: row.sid,
+            allowFrom: ["claiming"],
+          });
+        }
+        try { save(); } catch {}
+      }
+      if (row.outcome === "inserted") {
+        handedOff++;
+        handedOffSessions.add(row.sid);
+      } else if (row.outcome === "waiting_host") {
+        stillWaiting++;
+        blockedSessions.add(row.sid);
+        waitingSessions.add(row.sid);
+        // Stop global pass ONLY when the entire host control bridge is confirmed offline;
+        // single-session waiting_host must NEVER head-of-line block other sessions.
+        if (deliverRes?.bridgeOffline === true) {
+          bridgeOffline = true;
+          break;
+        }
+      } else if (row.outcome === "unknown") {
+        unconfirmed++;
+      }
+    }
+    return {
+      attempted,
+      handedOff,
+      stillWaiting,
+      unconfirmed,
+      waitingSessionIds: [...waitingSessions],
+      handedOffSessionIds: [...handedOffSessions],
+      bridgeOffline,
+    };
+  }
   async function checkCodexTarget(input) {
     if (locked) return fail("receipt_store_unavailable","无法读取本机投递记录，请保留原号并检查存档。",503);
     try {
@@ -353,5 +739,15 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       return {ok:true,sessionId:t.id,workspaceDir:t.workspaceDir};
     } catch { return unavailable(); }
   }
-  return {entryAvailable:!!file,listCodexMobile,historyCodexMobile,sendCodexMobile,readCodexMobile,checkCodexTarget};
+  return {
+    entryAvailable:!!file,
+    listCodexMobile,
+    historyCodexMobile,
+    sendCodexMobile,
+    deliverCodexRoom,
+    markCodexRoomConsumed,
+    flushClaimableRoomDeliveries,
+    readCodexMobile,
+    checkCodexTarget,
+  };
 }

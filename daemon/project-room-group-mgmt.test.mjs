@@ -415,6 +415,29 @@ withFixture("前端 UI 联调：+ 新建群聊自动切入、群成员弹窗切�
     }
     get isConnected() { return true; }
     get childNodes() { return this.children; }
+    get firstChild() { return this.children[0] || null; }
+    get nextSibling() {
+      const a = this.parentNode?.children;
+      return a?.[a.indexOf(this) + 1] || null;
+    }
+    remove() {
+      const a = this.parentNode?.children;
+      if (a && a.includes(this)) a.splice(a.indexOf(this), 1);
+      this.parentNode = null;
+    }
+    insertBefore(node, before) {
+      if (node === before) return;
+      node.remove();
+      const i = before ? this.children.indexOf(before) : this.children.length;
+      if (i < 0) throw Error("Missing reference node");
+      this.children.splice(i, 0, node);
+      node.parentNode = this;
+    }
+    replaceWith(node) {
+      if (node === this) return;
+      this.parentNode?.insertBefore(node, this);
+      this.remove();
+    }
     get className() { return this._className; }
     set className(v) { this._className = String(v || ""); }
     get classList() {

@@ -314,8 +314,8 @@ scenario("已签收或已由旧端取走的信不重复唤醒，错误发件会�
   assert.equal(c.calls.length, 0);
 });
 
-test("假宿主命令经 shell:false 直接带入消息正文与投递号，超长截断至 4000 字并附 read_delivery 提示", async () => {
-  const delivery = { deliveryId: "SD-example1-1234", targetSessionId: randomUUID(), workspaceDir: tmpdir(), message: "original-body" };
+test("假宿主命令经 shell:false 直接透传干净纯人话正文（无英文面单前缀），超长截断至 7000 字并附 read_delivery 提示", async () => {
+  const delivery = { deliveryId: "SD-example1-1234", targetSessionId: randomUUID(), workspaceDir: tmpdir(), fromHost: "project-room", message: "original-body" };
   const command = join(tmpdir(), "never-execute");
   let killed = false, argv, options;
   const fake = (path, args, opts) => {
@@ -331,11 +331,13 @@ test("假宿主命令经 shell:false 直接带入消息正文与投递号，超�
   assert.equal(killed, true);
   assert.deepEqual(argv.slice(0, 2), ["send-message", delivery.targetSessionId]);
   assert.equal(argv.length, 3);
-  assert.ok(argv[2].includes(delivery.deliveryId) && argv[2].includes(delivery.message) && argv[2].includes(delivery.workspaceDir));
+  assert.equal(argv[2], delivery.message);
+  assert.ok(!argv[2].includes("deliveryId=") && !argv[2].includes("workspaceDir=") && !argv[2].includes("from=project-room") && !argv[2].includes("[外骨骼来信直达"));
   assert.deepEqual(options, { shell: false, windowsHide: true, stdio: "ignore" });
-  const longSpec = invocation(command, { ...delivery, message: "测".repeat(5000) });
-  assert.ok(longSpec.args[2].includes("read_delivery") && longSpec.args[2].includes("inbox"));
-  assert.ok(!longSpec.args[2].includes("测".repeat(4500)));
+  const longSpec = invocation(command, { ...delivery, message: "测".repeat(8000) });
+  assert.ok(longSpec.args[2].includes("read_delivery") && longSpec.args[2].includes("inbox") && longSpec.args[2].includes(delivery.deliveryId));
+  assert.ok(!longSpec.args[2].includes("deliveryId=") && !longSpec.args[2].includes("workspaceDir="));
+  assert.ok(!longSpec.args[2].includes("测".repeat(7500)));
 });
 
 scenario("无工作区独立反重力会话可经真实回环管道以 --as-user 原文直达并返回 sent_live", async c => {

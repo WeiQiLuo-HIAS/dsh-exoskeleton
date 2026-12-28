@@ -87,6 +87,30 @@ function parseBoolParam(val, fallback) {
   return fallback;
 }
 
+function resolveDefaultMobileProposeBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const hasExplicitPath = body.path !== undefined && body.path !== null && !(typeof body.path === "string" && body.path.trim() === "");
+  if (hasExplicitPath) return body;
+  const rawContent = typeof body.content === "string" && body.content.trim()
+    ? body.content.trim()
+    : (typeof body.summary === "string" && body.summary.trim() ? body.summary.trim() : "");
+  if (!rawContent) return body;
+  const rawDomain = typeof body.domain === "string" ? body.domain.trim().toLowerCase() : "";
+  const slug = rawDomain.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  const safePath = slug ? `domains/${slug}.md` : "domains/mobile-notes.md";
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+  const formattedContent = title && !rawContent.startsWith("#") && !rawContent.startsWith("---")
+    ? `## ${title}\n${rawContent}`
+    : rawContent;
+  return {
+    ...body,
+    path: safePath,
+    mode: typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : "append",
+    content: formattedContent,
+    ...(typeof body.actor === "string" && body.actor.trim() ? {} : { actor: "human" }),
+  };
+}
+
 function resolveMarkStaleCardPath(body) {
   let raw = "";
   for (const key of ["path", "cardId", "id"]) {
@@ -231,7 +255,8 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
   // 4. POST /api/exoskeleton/memory/propose
   disposers.push(
     registerEndpoint("/api/exoskeleton/memory/propose", ["POST"], async (req, res) => {
-      const body = await readJsonBody(req);
+      const rawBody = await readJsonBody(req);
+      const body = resolveDefaultMobileProposeBody(rawBody);
       const result = cortex.propose(body);
       if (typeof onCortexActivity === "function" && !result.blocked) {
         try { onCortexActivity({ action: "propose", path: result.path || body.path || "", status: result.status || "updated", result }); } catch { /* ignore */ }

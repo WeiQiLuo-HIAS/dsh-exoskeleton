@@ -13,6 +13,30 @@ import { headerValue } from "../core/shared-http.mjs";
 export { atomicWriteJson, headerValue };
 
 const VIRTUAL_NIC_RE = /vethernet|wsl|hyper-v|docker|vbox|vmware|virtual|loopback|tun|tap|wintun|zerotier|tailscale|wireguard|clash|mihomo|sing-box|meta|radmin|hamachi|vpn|nekobox|v2ray|shadowsocks|openvpn|nordlynx|proton/i;
+const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy"]);
+
+/**
+ * Strip inherited HTTP/HTTPS/ALL proxy variables (case-insensitively) for outbound tunnel
+ * subprocesses (`ssh`, `frpc`, `cloudflared`), while preserving `NO_PROXY` and all other env vars.
+ */
+export function buildCleanTunnelEnv(baseEnv = process.env, extra = null) {
+  const out = {};
+  if (baseEnv && typeof baseEnv === "object") {
+    for (const [k, v] of Object.entries(baseEnv)) {
+      if (v === undefined) continue;
+      if (PROXY_ENV_KEYS.has(k.toLowerCase())) continue;
+      out[k] = v;
+    }
+  }
+  if (extra && typeof extra === "object") {
+    for (const [k, v] of Object.entries(extra)) {
+      if (v === undefined) continue;
+      if (PROXY_ENV_KEYS.has(k.toLowerCase())) continue;
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
 export const computeKeyId = (keyBuf) => createHash("sha256").update(keyBuf).digest("hex").slice(0, 8);
 
@@ -202,10 +226,11 @@ export function createSleepGuard({ idleReleaseMs, driver }) {
       + "$t=Add-Type -MemberDefinition $s -Name ExoSleep -Namespace Win32 -PassThru;"
       + "[void]$t::SetThreadExecutionState(0x80000001);try{[Console]::In.ReadLine()|Out-Null}finally{[void]$t::SetThreadExecutionState(0x80000000)}";
     try {
-      child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
-      child.unref?.();
-      child.once("exit", () => { child = null; active = false; });
-      child.once("error", () => { child = null; active = false; });
+      const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      child = proc;
+      proc.unref?.();
+      proc.once("exit", () => { if (child === proc) { child = null; active = false; } });
+      proc.once("error", () => { if (child === proc) { child = null; active = false; } });
     } catch { child = null; active = false; }
   };
   return {

@@ -233,6 +233,57 @@ function isRealPathInsideRoot(candidatePath, rootPath) {
   return isPathInsideRoot(realCandidate, realRoot);
 }
 
+function isFilesystemRoot(absPath) {
+  const norm = resolve(String(absPath || ""));
+  return dirname(norm) === norm;
+}
+
+function normalizeAuthorizedRoot(rawDir, { requireExistingDir = false } = {}) {
+  if (typeof rawDir !== "string") return "";
+  const trimmed = rawDir.trim();
+  if (!trimmed || trimmed.includes("\0") || /[\r\n]/.test(trimmed)) return "";
+  if (!isAbsolute(trimmed)) return "";
+  if (trimmed.split(/[\\/]+/).includes("..")) return "";
+  const norm = normalizeWorkspacePath(trimmed);
+  if (!norm || isFilesystemRoot(norm)) return "";
+  if (requireExistingDir) {
+    try {
+      if (!existsSync(norm) || !statSync(norm).isDirectory()) return "";
+    } catch {
+      return "";
+    }
+  }
+  return norm;
+}
+
+function filterAuthorizedWorkspaces(authorizedWorkspaces, boundWorkspaces = []) {
+  const validAuth = [];
+  const seenAuth = new Set();
+  for (const ws of Array.isArray(authorizedWorkspaces) ? authorizedWorkspaces : []) {
+    const norm = normalizeAuthorizedRoot(ws, { requireExistingDir: true });
+    if (!norm) continue;
+    const key = canonicalPathKey(norm);
+    if (seenAuth.has(key)) continue;
+    seenAuth.add(key);
+    validAuth.push(norm);
+  }
+  if (!Array.isArray(boundWorkspaces) || boundWorkspaces.length === 0) {
+    return validAuth;
+  }
+  const narrowed = [];
+  const seenBound = new Set();
+  for (const bws of boundWorkspaces) {
+    const normBound = normalizeAuthorizedRoot(bws, { requireExistingDir: true });
+    if (!normBound) continue;
+    if (!validAuth.some((authRoot) => isRealPathInsideRoot(normBound, authRoot))) continue;
+    const key = canonicalPathKey(normBound);
+    if (seenBound.has(key)) continue;
+    seenBound.add(key);
+    narrowed.push(normBound);
+  }
+  return narrowed;
+}
+
 /**
  * Resolve & validate a `micro_html` single-file path strictly inside `extDir`
  * or one of the explicitly allowed workspace roots. Blocks path traversal and symlink escapes.
@@ -253,8 +304,13 @@ export function resolveSafeMicroHtmlPath(rawHtmlPath, { extDir, allowedRoots = [
 
   const roots = [];
   const seen = new Set();
-  for (const r of [extDir, ...allowedRoots]) {
-    const norm = normalizeWorkspacePath(r);
+  const normExtDir = normalizeAuthorizedRoot(extDir, { requireExistingDir: false });
+  if (normExtDir) {
+    seen.add(canonicalPathKey(normExtDir));
+    roots.push(normExtDir);
+  }
+  for (const r of Array.isArray(allowedRoots) ? allowedRoots : []) {
+    const norm = normalizeAuthorizedRoot(r, { requireExistingDir: true });
     if (!norm) continue;
     const key = canonicalPathKey(norm);
     if (seen.has(key)) continue;
@@ -333,8 +389,11 @@ function normalizeBoundWorkspaces(rawBound) {
     if (trimmed.includes("\0") || /[\r\n]/.test(trimmed)) {
       return { ok: false, error: "boundWorkspaces 包含非法路径字符" };
     }
+    if (!isAbsolute(trimmed) || trimmed.split(/[\\/]+/).includes("..")) {
+      return { ok: false, error: `boundWorkspaces 仅允许不含穿越段的绝对路径：${trimmed}` };
+    }
     const norm = normalizeWorkspacePath(trimmed);
-    if (!norm) return { ok: false, error: `无效的工作区路径：${trimmed}` };
+    if (!norm || isFilesystemRoot(norm)) return { ok: false, error: `无效的工作区路径：${trimmed}` };
     const key = canonicalPathKey(norm);
     if (!seen.has(key)) {
       seen.add(key);
@@ -467,10 +526,10 @@ function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
   const hasAiToolSlot = slotTypes.includes("ai_tool");
 
   if (hostKind === "micro_html") {
-    const allowedRoots = [
-      ...(Array.isArray(pathCtx.allowedWorkspaces) ? pathCtx.allowedWorkspaces : []),
-      ...boundWorkspaces,
-    ];
+    // Strictly authorize only mounted daemon workspaces; never let untrusted `boundWorkspaces`
+    // widen the filesystem read allowlist. When `boundWorkspaces` is provided, intersect it
+    // against already-mounted authorized workspaces.
+    const allowedRoots = filterAuthorizedWorkspaces(pathCtx.allowedWorkspaces, boundWorkspaces);
     const pathRes = resolveSafeMicroHtmlPath(rawHtmlPath, { extDir: pathCtx.extDir, allowedRoots });
     if (!pathRes.ok) return { ok: false, error: pathRes.error };
     htmlPath = pathRes.resolvedPath;
@@ -1186,13 +1245,13 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
 
   const runtimeMap = new Map();
 
-  function currentAllowedWorkspaces(extra = []) {
+  function currentAllowedWorkspaces() {
     let fromOpt = [];
     try {
       const r = getAllowedWorkspaces();
       if (Array.isArray(r)) fromOpt = r;
     } catch { /* ignore */ }
-    return [...fromOpt, ...extra];
+    return filterAuthorizedWorkspaces(fromOpt);
   }
 
   function loadViewReplacementsState() {
@@ -1528,15 +1587,19 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       : (ext.slotTypes.includes("stage_tab") ? "stage_tab" : "side_widget");
 
     if (ext.hostKind === "micro_html") {
-      // Strictly trust only extDir, extension's own boundWorkspaces, and daemon-authorized workspaces.
-      // Never expand filesystem allowlist from untrusted query parameter `workspaceDir`.
-      const allowedRoots = currentAllowedWorkspaces([...ext.boundWorkspaces]);
+      // Strictly trust only extDir and daemon-mounted authorized workspaces (narrowed by
+      // validated boundWorkspaces if declared). Never expand allowlist from untrusted
+      // `boundWorkspaces` or query parameter `workspaceDir`.
+      const allowedRoots = filterAuthorizedWorkspaces(currentAllowedWorkspaces(), ext.boundWorkspaces);
       const pathRes = resolveSafeMicroHtmlPath(ext.htmlPath, { extDir, allowedRoots });
       if (!pathRes.ok) {
         return { ok: false, status: pathRes.status || 403, error: pathRes.error };
       }
       if (!existsSync(pathRes.resolvedPath)) {
         return { ok: false, status: 404, error: `微扩展文件不存在：${ext.id}` };
+      }
+      if (!isRealPathInsideRoot(pathRes.resolvedPath, pathRes.matchedRoot)) {
+        return { ok: false, status: 403, error: "安全拦截：微扩展真实路径越出允许目录" };
       }
       let st;
       try { st = statSync(pathRes.resolvedPath); } catch {

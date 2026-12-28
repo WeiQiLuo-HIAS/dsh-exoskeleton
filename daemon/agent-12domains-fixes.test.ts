@@ -976,7 +976,7 @@ describe("Backend Agent 12-Domain Remediation Regression Suite (P0 + P1 + P2)", 
         proc.kill = () => { proc.emit("exit", 0); };
         return proc;
       },
-      fetchFn: async () => ({ status: 200, json: async () => ({ ok: true, e2eeRequired: true }) }),
+      fetchFn: async () => ({ status: 200, json: async () => ({ ok: true, service: "exoskeleton-e2ee", protocol: "exo-e2ee-v1", e2eeRequired: true }) }),
       readJsonBody: async (req: any) => req.body || {},
       sendJson: (res: any, status: number, body: unknown) => { res.statusCode = status; res.end(JSON.stringify(body)); },
     });

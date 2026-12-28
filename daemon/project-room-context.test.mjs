@@ -103,9 +103,10 @@ async function delivery() {
     assert.equal(seen.length, 1);
     assert.equal(seen[0].args[1], sid);
     const prompt = seen[0].args[2];
-    assert.ok(prompt.includes(r.deliveryId) && prompt.includes(ws) && prompt.includes("群消息"));
-    const deliveryId = prompt.match(/\bSD-[\w-]+/)?.[0];
-    assert.equal(deliveryId, r.deliveryId);
+    assert.ok(prompt.includes("群消息") && prompt.includes("群消息29"), "inline prompt must carry full readable message body");
+    assert.ok(!prompt.includes("deliveryId=") && !prompt.includes("workspaceDir="), "human-facing prompt must omit raw machine envelope headers");
+    const deliveryId = r.deliveryId;
+    assert.ok(/^SD-[\w-]+$/.test(deliveryId));
     const raw = await ag.invoke("exo_bus", { op: "read_delivery", deliveryId });
     const original = raw.delivery || raw.data?.delivery;
     assert.ok(original, "short prompt must resolve to a complete receipt");

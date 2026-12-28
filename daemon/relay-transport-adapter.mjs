@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { findCloudflaredBinary, scanInterfaceEndpoints } from "./e2ee-codec.mjs";
+import { buildCleanTunnelEnv, findCloudflaredBinary, scanInterfaceEndpoints } from "./e2ee-codec.mjs";
 import { findFrpcBinary, resolveSshBin } from "./frp-tunnel.mjs";
 import { createUnifiedRelayClient } from "./unified-relay-client.mjs";
 
@@ -28,6 +28,16 @@ export const RELAY_TRANSPORT_PROTOCOL = "exo-relay-transport-v1";
 
 const SAFE_DRIVER_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const CF_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+
+function drainChildPipes(child, onStderr) {
+  if (!child) return;
+  try { child.stdout?.on?.("data", () => {}); } catch {}
+  try {
+    child.stderr?.on?.("data", (chunk) => {
+      if (typeof onStderr === "function") onStderr(String(chunk));
+    });
+  } catch {}
+}
 
 function normalizeHttpUrl(raw) {
   const s = String(raw || "").trim().replace(/\/+$/, "");
@@ -150,6 +160,7 @@ export function createUnifiedRelayTransport(deps = {}) {
         localBaseUrl: config.localBaseUrl,
         reconnectDelaysMs: config.reconnectDelaysMs,
         pingIntervalMs: config.pingIntervalMs,
+        pongTimeoutMs: config.pongTimeoutMs,
         requestTimeoutMs: config.requestTimeoutMs,
         maxBulkConcurrency: config.maxBulkConcurrency,
         WebSocketImpl,
@@ -157,6 +168,28 @@ export function createUnifiedRelayTransport(deps = {}) {
         onRequest: config.onRequest,
       });
       client.start();
+      if (config.backgroundReconnect === true) {
+        try {
+          await client.waitUntilConnected(Number(config.connectTimeoutMs) || 3500);
+          lastLatencyMs = Date.now() - started;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          const curSt = client.status();
+          if (!curSt.running) {
+            await client.stop().catch(() => {});
+            client = null;
+            throw err;
+          }
+        }
+        return {
+          publicBaseUrl: client.publicBaseUrl,
+          healthUrl,
+          mode: "unified-relay",
+          detail: client.status().connected
+            ? `已连通单端口统一云节点（握手耗时 ${lastLatencyMs}ms）`
+            : `单端口统一云节点已在后台重连中（${lastError || "等待远端可达"}）`,
+        };
+      }
       try {
         await client.waitUntilConnected(Number(config.connectTimeoutMs) || 8000);
         lastLatencyMs = Date.now() - started;
@@ -198,6 +231,8 @@ export function createSshReverseTransport(deps = {}) {
   const spawnFn = deps.spawnFn || spawn;
   const resolveSshFn = deps.resolveSshFn || resolveSshBin;
   let proc = null;
+  let externalPid = 0;
+  let externalMode = false;
   let publicBaseUrl = "";
   let healthUrl = "";
   let lastError = "";
@@ -228,26 +263,44 @@ export function createSshReverseTransport(deps = {}) {
       publicBaseUrl = normalizeHttpUrl(config.publicBaseUrl || "");
       healthUrl = normalizeHttpUrl(config.healthUrl || (publicBaseUrl ? `${publicBaseUrl}/api/exoskeleton/v1/e2ee/ping` : ""));
       if (config.keeperScriptPath && existsSync(config.keeperScriptPath)) {
-        proc = spawnFn(process.execPath, [config.keeperScriptPath], {
+        const child = spawnFn(process.execPath, [config.keeperScriptPath], {
           stdio: "ignore",
           windowsHide: true,
-          env: { ...process.env, ...(config.env || {}) },
+          env: buildCleanTunnelEnv(process.env, config.env || {}),
         });
-        proc.once("error", (e) => { lastError = e.message; proc = null; });
-        proc.once("exit", () => { proc = null; });
-      } else if (!publicBaseUrl) {
+        proc = child;
+        child.once("error", (e) => { if (proc === child) { lastError = e.message; proc = null; publicBaseUrl = ""; healthUrl = ""; } });
+        child.once("exit", () => { if (proc === child) { proc = null; publicBaseUrl = ""; healthUrl = ""; } });
+      } else if (publicBaseUrl) {
+        externalMode = true;
+        const pidNum = Number(config.externalPid || 0);
+        externalPid = Number.isInteger(pidNum) && pidNum > 0 ? pidNum : 0;
+      } else {
         throw new Error("ssh-reverse 启动需要提供 keeperScriptPath 或已运行的 publicBaseUrl");
       }
       return { publicBaseUrl, healthUrl, mode: "ssh-reverse" };
     },
     async stop() {
       const p = proc;
+      const extPid = externalPid;
       proc = null;
+      externalPid = 0;
+      externalMode = false;
+      publicBaseUrl = "";
+      healthUrl = "";
       if (p) { try { p.kill(); } catch {} }
+      if (extPid > 0 && extPid !== process.pid) {
+        try { process.kill(extPid); } catch {}
+      }
     },
     async status() {
+      let extAlive = externalMode && Boolean(publicBaseUrl);
+      if (extAlive && externalPid > 0) {
+        try { process.kill(externalPid, 0); } catch { extAlive = false; externalMode = false; externalPid = 0; publicBaseUrl = ""; healthUrl = ""; }
+      }
       return {
-        running: Boolean(proc || publicBaseUrl),
+        running: Boolean(proc || extAlive),
+        ...(externalPid > 0 ? { externalPid } : {}),
         publicBaseUrl,
         healthUrl,
         error: lastError,
@@ -290,14 +343,22 @@ export function createFrpTransport(deps = {}) {
       }
       publicBaseUrl = normalizeHttpUrl(config.publicBaseUrl || "");
       healthUrl = normalizeHttpUrl(config.healthUrl || (publicBaseUrl ? `${publicBaseUrl}/api/exoskeleton/v1/e2ee/ping` : ""));
-      proc = spawnFn(bin, ["-c", config.configPath], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-      proc.once("error", (e) => { lastError = e.message; proc = null; });
-      proc.once("exit", () => { proc = null; });
+      const child = spawnFn(bin, ["-c", config.configPath], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: buildCleanTunnelEnv(process.env),
+      });
+      proc = child;
+      drainChildPipes(child);
+      child.once("error", (e) => { if (proc === child) { lastError = e.message; proc = null; publicBaseUrl = ""; healthUrl = ""; } });
+      child.once("exit", () => { if (proc === child) { proc = null; publicBaseUrl = ""; healthUrl = ""; } });
       return { publicBaseUrl, healthUrl, mode: "frp" };
     },
     async stop() {
       const p = proc;
       proc = null;
+      publicBaseUrl = "";
+      healthUrl = "";
       if (p) { try { p.kill(); } catch {} }
     },
     async status() {
@@ -358,6 +419,7 @@ export function createCloudflaredTransport(deps = {}) {
         const child = spawnFn(bin, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${localPort}`], {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
+          env: buildCleanTunnelEnv(process.env),
         });
         proc = child;
         const onChunk = (chunk) => {
@@ -371,12 +433,11 @@ export function createCloudflaredTransport(deps = {}) {
         child.stdout?.on("data", onChunk);
         child.stderr?.on("data", onChunk);
         child.once("error", (err) => {
-          lastError = err.message;
-          proc = null;
+          if (proc === child) { lastError = err.message; proc = null; publicBaseUrl = ""; healthUrl = ""; }
           finish(err);
         });
         child.once("exit", (code) => {
-          proc = null;
+          if (proc === child) { proc = null; publicBaseUrl = ""; healthUrl = ""; }
           if (!settled) {
             lastError = `cloudflared 提前退出（退出码 ${code ?? -1}）`;
             finish(new Error(lastError));
@@ -532,7 +593,7 @@ export function createCommunityManifestTransport(manifest, { manifestPath = "", 
 
       if (command) {
         const mergedArgs = Array.isArray(config.args) ? config.args.map(String) : args;
-        proc = spawnFn(command, mergedArgs, {
+        const child = spawnFn(command, mergedArgs, {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
           shell: false,
@@ -544,11 +605,16 @@ export function createCommunityManifestTransport(manifest, { manifestPath = "", 
             ...(config.hostId ? { EXO_HOST_ID: String(config.hostId) } : {}),
           },
         });
-        proc.once("error", (err) => { lastError = err.message; running = false; proc = null; });
-        proc.once("exit", (code) => {
+        proc = child;
+        drainChildPipes(child);
+        child.once("error", (err) => { if (proc === child) { lastError = err.message; running = false; proc = null; activePublicUrl = ""; activeHealthUrl = ""; } });
+        child.once("exit", (code) => {
+          if (proc !== child) return;
           if (running && code && code !== 0) lastError = `插件进程退出（退出码 ${code}）`;
           running = false;
           proc = null;
+          activePublicUrl = "";
+          activeHealthUrl = "";
         });
       }
 
@@ -572,6 +638,8 @@ export function createCommunityManifestTransport(manifest, { manifestPath = "", 
       running = false;
       const p = proc;
       proc = null;
+      activePublicUrl = "";
+      activeHealthUrl = "";
       if (p) { try { p.kill(); } catch {} }
     },
     async status() {

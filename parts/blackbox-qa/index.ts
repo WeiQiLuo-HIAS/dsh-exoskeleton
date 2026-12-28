@@ -109,16 +109,36 @@ export async function submitBlackboxReview(
 
   requireBlueprintCheckWhenCommitted(workspaceDir, meta, review.verdict, blueprintCheck);
 
+  const environment = typeof input.environment === "string" && input.environment.trim() ? input.environment.trim() : undefined;
+  const coveredScope = cleanStringList(input.coveredScope);
+  const uncoveredScope = cleanStringList(input.uncoveredScope) ?? (review.missingBlocks.length > 0 ? [...review.missingBlocks] : undefined);
+  const operations = cleanStringList(input.operations);
+  if (shouldMove && uncoveredScope?.length) throw new Error("尚有未覆盖范围，不可通过。");
+  if (shouldMove && meta?.executionMode === "participants") {
+    // Direct wb_review and project-team must gate the same delivery before any
+    // review file, board column, finalize hook or downstream task is touched.
+    const { checkParticipantPass } = await import("../../organs/team/participation.mjs");
+    const { BlueprintStore } = await import("../blueprint-board/blueprint.ts");
+    const board = new BlueprintStore({ workspaceDir });
+    const guidePath = join(sourceDir, "usage-guide.md");
+    const usageGuideMd = readFileSync(guidePath, "utf8");
+    await checkParticipantPass({
+      workspaceDir, board, timeline: input.timeline, ticketId, meta, usageGuideMd, actor,
+      testedVersion: input.testedVersion?.trim(), environment, operations, coveredScope, blueprintCheck,
+    });
+    // Manifest and preview inspection yield to other writers.
+    if (JSON.stringify(readTicketMeta(sourceDir)) !== JSON.stringify(meta) ||
+        readFileSync(guidePath, "utf8") !== usageGuideMd) {
+      throw new Error("核对期间工单或使用说明已变更，请重新读取当前交付。");
+    }
+  }
+
   const markdown = formatReviewMarkdown(review);
   const sourceReviewPath = join(sourceDir, "review.md");
   const prevReview = existsSync(sourceReviewPath) ? readFileSync(sourceReviewPath, "utf8") : undefined;
   writeFileSync(sourceReviewPath, markdown, "utf8");
 
   const nowIso = new Date().toISOString();
-  const environment = typeof input.environment === "string" && input.environment.trim() ? input.environment.trim() : undefined;
-  const coveredScope = cleanStringList(input.coveredScope);
-  const uncoveredScope = cleanStringList(input.uncoveredScope) ?? (review.missingBlocks.length > 0 ? [...review.missingBlocks] : undefined);
-  const operations = cleanStringList(input.operations);
 
   let ticketDir = sourceDir;
   let autoReworkHandled = false;

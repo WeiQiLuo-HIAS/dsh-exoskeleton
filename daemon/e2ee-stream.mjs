@@ -23,6 +23,7 @@ export const HKDF_INFO_S2C = "exo-e2ee-stream-s2c-v1";
 export const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 const DEFAULT_MAX_FRAME_BYTES = 1024 * 1024; // 1 MiB
+const MAX_SOCKET_BACKPRESSURE_BYTES = 4 * 1024 * 1024; // 4 MiB write buffer ceiling
 const DEFAULT_RING_SIZE = 256;
 const DEFAULT_PING_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_TIMEOUT_MS = 60_000;
@@ -288,6 +289,7 @@ export function createE2eeStreamServer(opts = {}) {
   const onControlAction = typeof opts.onControlAction === "function" ? opts.onControlAction : null;
   const onRelayAck = typeof opts.onRelayAck === "function" ? opts.onRelayAck : null;
   const onRelayResult = typeof opts.onRelayResult === "function" ? opts.onRelayResult : null;
+  const onE2eeVerified = typeof opts.onE2eeVerified === "function" ? opts.onE2eeVerified : null;
   const streamPath = typeof opts.path === "string" && opts.path.trim() ? opts.path.trim() : E2EE_STREAM_PATH;
 
   let disposed = false;
@@ -336,12 +338,22 @@ export function createE2eeStreamServer(opts = {}) {
     if (st.conn !== conn || !conn.authenticated || !conn.bearerVerified || conn.closed) return;
     st.lastVerifiedAt = new Date(nowFn()).toISOString();
     st.lastVerifiedEntry = conn.entry;
+    try {
+      onE2eeVerified?.({
+        via: conn.entry === "restricted" ? "frp-stream" : "stream",
+        deviceId: st.deviceId,
+        keyId: resolveHostKey()?.keyId || "",
+        verifiedAt: st.lastVerifiedAt,
+      });
+    } catch {}
   }
 
   function sendEncryptedOnConn(conn, seq, payloadObj) {
     if (!conn || conn.closed || !conn.authenticated) return false;
     const env = encryptStreamFrame({ keyBuf: conn.s2cKey, direction: "s2c", seq, deviceId: conn.deviceId, payloadObj });
-    return conn.sendText(JSON.stringify(env));
+    const ok = conn.sendText(JSON.stringify(env));
+    if (!ok && !conn.closed) closeConn(conn, 1006, "write_failed");
+    return ok;
   }
 
   function recordAndSend(st, payloadObj, { storeInRing = true } = {}) {
@@ -508,7 +520,7 @@ export function createE2eeStreamServer(opts = {}) {
       }
       try {
         const res = await onSessionSend({ deviceId: st.deviceId, paired: conn.bearerVerified && conn.authenticated, requestId, hostId, sessionId, workspaceDir, text, inputMode, attachments, model, provider, mode, autoActivateIdle: msg.autoActivateIdle !== false,
-          queueOnly: msg.queueOnly === true, emitDelta, explicitTarget, action:msg.action, deliveryId:msg.deliveryId, selectionNote:selectionNote(msg,hostId,sessionId) });
+          queueOnly: msg.queueOnly === true, ...(typeof msg.timeoutMs === "number" && Number.isFinite(msg.timeoutMs) ? { timeoutMs: msg.timeoutMs } : {}), emitDelta, explicitTarget, action:msg.action, deliveryId:msg.deliveryId, selectionNote:selectionNote(msg,hostId,sessionId) });
         recordAndSend(st, streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}));
       } catch (err) {
         recordAndSend(st, { type: "session.send_ack", requestId, ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -695,9 +707,30 @@ export function createE2eeStreamServer(opts = {}) {
     const reqResumeRaw = hello.resumeFromSeq;
     const wantsResume = typeof reqResumeRaw === "number" && Number.isSafeInteger(reqResumeRaw) && reqResumeRaw > 0;
     const reqSessionId = cleanStr(hello.sessionId, 80);
+
+    const initialPlan = computeResumePlan(st, { wantsResume, reqResumeRaw, reqSessionId });
+
+    conn.sendText(JSON.stringify({
+      type: "hello_ok", v: 1, serverNonceB64, sessionId: st.sessionId,
+      resumedCount: initialPlan.replayFrames.length, latestSeq: st.serverSeq, authTagB64,
+    }));
+
+    if (canTakeoverNow) {
+      for (const entry of initialPlan.replayFrames) sendEncryptedOnConn(conn, entry.seq, entry.payload);
+      if (initialPlan.needsResync) {
+        recordAndSend(st, { type: "resync_required", earliestSeq: st.ring[0]?.seq ?? 0, latestSeq: st.serverSeq, reason: initialPlan.resyncReason }, { storeInRing: false });
+      }
+      emitEvent("e2ee.stream.connected", { deviceId, sessionId: st.sessionId, resumedCount: initialPlan.replayFrames.length, needsResync: initialPlan.needsResync });
+    } else {
+      // Do not freeze replayFrames here: frames produced during the takeover proof window
+      // must be recomputed live from st.ring at the exact moment takeover succeeds.
+      conn.pendingResume = { wantsResume, reqResumeRaw, reqSessionId, helloLatestSeq: st.serverSeq };
+    }
+  }
+
+  function computeResumePlan(st, { wantsResume, reqResumeRaw, reqSessionId }) {
     const sessionMatches = !reqSessionId || reqSessionId === st.sessionId;
     const earliestSeq = st.ring.length > 0 ? st.ring[0].seq : (st.serverSeq > 0 ? st.serverSeq + 1 : 0);
-
     let replayFrames = [];
     let needsResync = false;
     let resyncReason = "";
@@ -712,21 +745,7 @@ export function createE2eeStreamServer(opts = {}) {
         needsResync = true; resyncReason = "window_overflow";
       }
     }
-
-    conn.sendText(JSON.stringify({
-      type: "hello_ok", v: 1, serverNonceB64, sessionId: st.sessionId,
-      resumedCount: replayFrames.length, latestSeq: st.serverSeq, authTagB64,
-    }));
-
-    if (canTakeoverNow) {
-      for (const entry of replayFrames) sendEncryptedOnConn(conn, entry.seq, entry.payload);
-      if (needsResync) {
-        recordAndSend(st, { type: "resync_required", earliestSeq: st.ring[0]?.seq ?? 0, latestSeq: st.serverSeq, reason: resyncReason }, { storeInRing: false });
-      }
-      emitEvent("e2ee.stream.connected", { deviceId, sessionId: st.sessionId, resumedCount: replayFrames.length, needsResync });
-    } else {
-      conn.pendingResume = { replayFrames, needsResync, resyncReason };
-    }
+    return { replayFrames, needsResync, resyncReason };
   }
 
   function handleUpgrade(req, socket, head) {
@@ -758,8 +777,20 @@ export function createE2eeStreamServer(opts = {}) {
       entry: req.exoRestrictedIngress === true ? "restricted" : "direct",
       c2sKey: null, s2cKey: null, lastClientSeq: 0, lastPongMs: nowFn(), helloTimer: null, pingTimer: null,
       sendText(text) {
-        if (this.closed || this.socket.destroyed) return false;
-        try { this.socket.write(encodeWsFrame(0x1, Buffer.from(text, "utf8"))); return true; } catch { return false; }
+        if (this.closed || this.socket.destroyed || this.socket.writableEnded || this.socket.writable === false) return false;
+        if (typeof this.socket.writableLength === "number" && this.socket.writableLength > MAX_SOCKET_BACKPRESSURE_BYTES) {
+          closeConn(this, 1006, "write_backpressure_overflow");
+          return false;
+        }
+        try {
+          this.socket.write(encodeWsFrame(0x1, Buffer.from(text, "utf8")), (err) => {
+            if (err && !this.closed) closeConn(this, 1006, "write_failed");
+          });
+          return true;
+        } catch {
+          closeConn(this, 1006, "write_failed");
+          return false;
+        }
       },
     };
     activeConns.add(conn);
@@ -812,11 +843,20 @@ export function createE2eeStreamServer(opts = {}) {
           st.lastSeenMs = nowFn();
           const pr = conn.pendingResume;
           conn.pendingResume = null;
+          let resumedCount = 0;
+          let needsResync = false;
           if (pr) {
-            for (const entry of pr.replayFrames) sendEncryptedOnConn(conn, entry.seq, entry.payload);
-            if (pr.needsResync) recordAndSend(st, { type: "resync_required", earliestSeq: st.ring[0]?.seq ?? 0, latestSeq: st.serverSeq, reason: pr.resyncReason }, { storeInRing: false });
+            const plan = pr.wantsResume
+              ? computeResumePlan(st, { wantsResume: true, reqResumeRaw: pr.reqResumeRaw, reqSessionId: pr.reqSessionId })
+              : (st.serverSeq > pr.helloLatestSeq
+                ? computeResumePlan(st, { wantsResume: true, reqResumeRaw: pr.helloLatestSeq, reqSessionId: st.sessionId })
+                : { replayFrames: [], needsResync: false, resyncReason: "" });
+            resumedCount = plan.replayFrames.length;
+            needsResync = plan.needsResync;
+            for (const entry of plan.replayFrames) sendEncryptedOnConn(conn, entry.seq, entry.payload);
+            if (plan.needsResync) recordAndSend(st, { type: "resync_required", earliestSeq: st.ring[0]?.seq ?? 0, latestSeq: st.serverSeq, reason: plan.resyncReason }, { storeInRing: false });
           }
-          emitEvent("e2ee.stream.connected", { deviceId: st.deviceId, sessionId: st.sessionId, resumedCount: pr?.replayFrames.length ?? 0, needsResync: Boolean(pr?.needsResync) });
+          emitEvent("e2ee.stream.connected", { deviceId: st.deviceId, sessionId: st.sessionId, resumedCount, needsResync });
         }
         rememberVerifiedStream(st, conn);
         void handleBusinessFrame(conn, st, dec.payload);
@@ -833,6 +873,7 @@ export function createE2eeStreamServer(opts = {}) {
       if (conn.helloTimer) { clearTimeout(conn.helloTimer); conn.helloTimer = null; }
       if (conn.pingTimer) { clearInterval(conn.pingTimer); conn.pingTimer = null; }
       if (conn.deviceId) { const st = deviceStates.get(conn.deviceId); if (st && st.conn === conn) st.conn = null; }
+      if (conn.authenticated) emitEvent("e2ee.stream.disconnected", { deviceId: conn.deviceId, code: 1006, reason: "socket_closed" });
     });
     if (head && head.length > 0) parser(head);
     return true;

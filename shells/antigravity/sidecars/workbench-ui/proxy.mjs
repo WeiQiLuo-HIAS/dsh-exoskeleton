@@ -59,10 +59,12 @@ const TOKEN_EXEMPT_GET_PATHS = new Set([
   "/favicon.ico",
   "/rooms",
   "/team",
+  "/swarm",
+  "/swarm/",
   "/peek",
 ]);
 
-const SUBPAGE_INJECT_PATHS = new Set(["/rooms", "/team", "/peek"]);
+const SUBPAGE_INJECT_PATHS = new Set(["/rooms", "/team", "/swarm", "/swarm/", "/peek"]);
 
 const STRIP_REQUEST_HEADERS = new Set([
   "connection",
@@ -264,11 +266,6 @@ function findDaemonLocator(exoHome) {
     if (typeof p === "string" && p.trim()) candidateRoots.push(resolve(p.trim()));
   };
   pushRoot(process.env.EXOSKELETON_REPO_ROOT);
-  // Running inside `<repo>/shells/antigravity/sidecars/workbench-ui`
-  pushRoot(resolve(PLUGIN_ROOT, "..", ".."));
-  // Installed inside `~/.gemini/config/plugins/exoskeleton-shell/sidecars/workbench-ui`
-  pushRoot(resolve(PLUGIN_ROOT, "..", "..", "..", "antigravity", "scratch", "dsh-workbench-v2"));
-  pushRoot(join(homedir(), ".gemini", "antigravity", "scratch", "dsh-workbench-v2"));
   const pointerFile = join(exoHome, "repo-root.txt");
   if (existsSync(pointerFile)) {
     try {
@@ -277,6 +274,11 @@ function findDaemonLocator(exoHome) {
       /* ignore */
     }
   }
+  // Running inside `<repo>/shells/antigravity/sidecars/workbench-ui`
+  pushRoot(resolve(PLUGIN_ROOT, "..", ".."));
+  // Installed inside `~/.gemini/config/plugins/exoskeleton-shell/sidecars/workbench-ui`
+  pushRoot(resolve(PLUGIN_ROOT, "..", "..", "..", "antigravity", "scratch", "dsh-workbench-v2"));
+  pushRoot(join(homedir(), ".gemini", "antigravity", "scratch", "dsh-workbench-v2"));
 
   for (const root of candidateRoots) {
     const serverScript = join(root, "daemon", "server.mjs");

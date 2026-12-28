@@ -29,6 +29,18 @@ async function check() {
       workspaceDir:d.workspaceDir,data:{roomProtocol:protocol}});
     const args = team ? d.args : d;
     if (args.cursor === "denied") { res.statusCode = 403; return send({ ok: false, error: "非成员" }); }
+    if (!team && d.action === "pending") {
+      return send({
+        ok: true,
+        count: 2,
+        totalCount: 2,
+        unrepliedCount: 2,
+        items: [
+          { index: 1, messageId: "m-new", workspaceDir: "@all", roomTitle: "总群", from: "机主", preview: "最新话题B", replied: false },
+          { index: 2, messageId: "m-old", workspaceDir: "group-ab12cd34", roomTitle: "测试群", from: "Codex", preview: "较早话题A", replied: false },
+        ],
+      });
+    }
     const workspaceDir = args.cursor==="wrong" ? "@all" : args.groupId || d.workspaceDir;
     const targetIds = args.notify?.recipients.map(r=>({id:r.id})) || [];
     const room = {ok:true,workspaceDir,message:{id:"m123",targets:targetIds},
@@ -73,7 +85,8 @@ async function check() {
       ["send",{...write,workspaceDir:"@all",notify}], ["send",{...write,workspaceDir:custom.workspaceDir,notify}],
       ["send",{...write,projectDir:home,notify}], ["send",{...write,notify:{mode:"queue",recipients:[address]}}],
       ["join", { ...read, participantId: "member1" }], ["send", { ...write, targets: ["a"] }],
-      ["reply", write], ["ack", { ...read, summary: "x" }], ["send", { ...write, text: "a".repeat(6001) }],
+      ["reply", { ...write, index: 0 }], ["reply", { ...write, replyTo: "m1", index: 1 }],
+      ["pending", { limit: 0 }], ["ack", { ...read, summary: "x" }], ["send", { ...write, text: "a".repeat(6001) }],
     ]) assert.notEqual((await cli(cmd, body, env)).code, 0, cmd);
     assert.equal(seen.length, 0);
     // No room call is safe after a missing capability. The old project-team
@@ -118,16 +131,33 @@ async function check() {
       assert.ok(JSON.parse(r.out).ok);
       const identity={actor:byAg?"antigravity":"codex",sessionId:byAg?ag:codex};
       const action=cmd==="reply"?"send":cmd;
-      if(body.workspaceDir===home || body.projectDir) {
-        const {workspaceDir,projectDir,...args}=body;
+      const expectedBody = cmd === "reply"
+        ? { ...body, ...(!body.notify ? { autoReplyTarget: true } : {}), keepWorking: true }
+        : body;
+      if(expectedBody.workspaceDir===home || expectedBody.projectDir) {
+        const {workspaceDir,projectDir,...args}=expectedBody;
         assert.deepEqual(seen.at(-1),{method:"POST",path:"/api/exoskeleton/organ/call",...identity,
           workspaceDir:home,organId:"project-team",action:"room_"+action,args:projectDir?{...args,groupId:workspaceDir}:args});
-      } else assert.deepEqual(seen.at(-1), {method:"POST",path:"/api/exoskeleton/project-room",...body,action,...identity});
+      } else assert.deepEqual(seen.at(-1), {method:"POST",path:"/api/exoskeleton/project-room",...expectedBody,action,...identity});
     }
     assert.notEqual((await cli("history", { ...read, cursor: "wrong" })).code, 0);
     assert.notEqual((await cli("history", { ...read, messageId: "wrong-id" })).code, 0);
     assert.notEqual((await cli("history", { ...read, sentRequestId:"wrong-sender" })).code, 0);
     assert.match((await cli("history", { ...read, cursor: "denied" })).err, /非成员/);
+    // Zero-config pending & auto-reply without replyTo/workspaceDir/requestId
+    const pend = await cli("pending", {}, { ANTIGRAVITY_CONVERSATION_ID: ag });
+    assert.equal(pend.code, 0, pend.err);
+    assert.equal(JSON.parse(pend.out).items.length, 2);
+    const autoNew = await cli("reply", { text: "直接回最新话题" }, { ANTIGRAVITY_CONVERSATION_ID: ag });
+    assert.equal(autoNew.code, 0, autoNew.err);
+    assert.equal(JSON.parse(autoNew.out).repliedTo.messageId, "m-new");
+    assert.equal(seen.at(-1).replyTo, "m-new");
+    assert.equal(seen.at(-1).workspaceDir, "@all");
+    const autoOld = await cli("reply", { index: 2, text: "精准回旧话题" }, { ANTIGRAVITY_CONVERSATION_ID: ag });
+    assert.equal(autoOld.code, 0, autoOld.err);
+    assert.equal(JSON.parse(autoOld.out).repliedTo.messageId, "m-old");
+    assert.equal(seen.at(-1).replyTo, "m-old");
+    assert.equal(seen.at(-1).workspaceDir, "group-ab12cd34");
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

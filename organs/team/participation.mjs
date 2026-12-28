@@ -1,6 +1,8 @@
 import { check, digest, only, text } from "./common.mjs";
+import { basis, projectTeam } from "./coordination.mjs";
+import { evaluatePassValidity, inspectDelivery, verifyRecord } from "./files.mjs";
 import { blocking, findingType, reports } from "./handover.mjs";
-import { preview } from "./project.mjs";
+import { checkAttachment, preview } from "./project.mjs";
 import { readTicket } from "./resume.mjs";
 
 const request = v => check(typeof v === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(v), "需提供稳定的 requestId");
@@ -9,6 +11,34 @@ const normalize = x => Array.isArray(x) ? x.map(normalize) :
 const fingerprint = v => digest(JSON.stringify(normalize(v)));
 const sameCaller = (api, e, key) => e.actor === api.actor && e.data?.requestId === key &&
   (e.data.participantSessionId || "") === (api.sessionId || "");
+
+// Use the same evidence as work.review and resume, including for a direct
+// wb_review. Do not turn an attempted review into a repair of the timeline.
+export async function checkParticipantPass({ workspaceDir, board, timeline, ticketId, meta, usageGuideMd, actor,
+  testedVersion, environment, operations, coveredScope, blueprintCheck }) {
+  const api = { timeline: { readAll: () => timeline.readAll() } };
+  const ticket = { ticketId, meta, usageGuideMd };
+  const info = verifyRecord(api, ticket, await inspectDelivery(workspaceDir, meta, usageGuideMd));
+  if (info.previewRef) {
+    await checkAttachment(api, { workspaceDir, previews: board.loadLivePreview() }, info);
+  }
+  const events = timeline.readAll();
+  const snapshot = { timeline: { readAll: () => events } };
+  const scope = events.find(e => e.topic === ticketId && e.data?.protocol === "exo.review-scope.v1"
+    && e.data.createdAt === meta.createdAt);
+  const state = { workspaceDir, blueprint: board.load() };
+  const result = evaluatePassValidity({
+    column: "in-review", verdict: "pass", deliveryState: meta.deliveryState,
+    deliveryVersion: meta.deliveryVersion, deliveredBy: meta.deliveredBy, testedVersion,
+    reviewerActor: actor, integrity: info.integrity,
+    directionCurrent: info.basisRef === basis(projectTeam(snapshot.timeline, workspaceDir), state, meta.nodeId),
+    requiredScope: scope?.data.requiredScope || [], coveredScope,
+    openBlockingCount: blocking(reports(snapshot, ticketId), meta).length,
+    blueprintCheck, requireBlueprintCheck: true,
+  });
+  check(result.valid, result.reasons[0] || "不满足独立验收通过条件");
+  check(environment && operations?.length && coveredScope?.length, "请写明验收环境、实操步骤和已覆盖范围。");
+}
 
 export function checkInvite(a) {
   only(a, ["targetHostId", "targetSessionId", "requestId", "wake", "message", "allowReply"]);
@@ -185,8 +215,21 @@ export async function applyPlan(api, action, params, execute, work = false) {
     receipt.lastVerification = { id, verdict, testedVersion, actor };
   }
   if (result.node?.id) receipt.nodeId = result.node.id;
-  const e = api.timeline.append({ actor: api.actor, kind: "sync", topic: receipt.ticketId || receipt.nodeId || "project-team",
+  const event = { actor: api.actor, kind: "sync", topic: receipt.ticketId || receipt.nodeId || "project-team",
     summary: (work ? "工单" : "蓝图") + "写入回执 · " + action, data: { protocol, operation:action, requestId, fingerprint: fp,
-      directionRef: api.team.ref, participantSessionId: api.sessionId, result: receipt } });
+      directionRef: api.team.ref, participantSessionId: api.sessionId, result: receipt } };
+  let e;
+  try {
+    e = api.timeline.append(event);
+  } catch (error) {
+    // An append can throw after the journal write. Never repeat the business action.
+    if (!work || !["submit", "review"].includes(action)) throw error;
+    try {
+      e = api.timeline.readAll().findLast(entry => entry.data?.protocol === protocol &&
+        sameCaller(api, entry, requestId) && entry.data.fingerprint === fp);
+    } catch { /* preserve the completed ticket result even if the journal is offline */ }
+    if (!e) return { ...result, requestId, receiptState: "unknown", refreshRequired: true,
+      activityNotice: "工单操作已完成，未核实请求回执。请用原请求号查 request_status，再按工单回读，勿重复提交。" };
+  }
   return { ...result, receiptId: e.id };
 }

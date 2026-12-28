@@ -281,10 +281,18 @@ export async function runDesktopE2eScenario({
   reportFile,
   fakeHome,
   app,
+  BrowserWindow,
+  screen,
   core,
+  coreManager,
   isolation,
   appVersion,
   createMainWindow,
+  openMainWindowFromShell,
+  showPeekWindow,
+  hidePeekWindow,
+  getMainWindow,
+  getPeekWindow,
   performGracefulShutdown,
 }) {
   const outDir = resolve(captureDir);
@@ -488,24 +496,241 @@ export async function runDesktopE2eScenario({
   }
 
   let mWin = null;
+  let occluderWin = null;
+  let pWin = null;
   let mockDsh = null;
   let fatalError = "";
+
+  const waitHostCond = async (fn, timeoutMs = 4000, pollMs = 40) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        if (await fn()) return true;
+      } catch {
+        // retry
+      }
+      await sleepMs(pollMs);
+    }
+    return false;
+  };
 
   try {
     assertCond(Boolean(isolation.isIsolated), "运行在严格隔离模式 (isolated=true)", assertions);
     assertCond(Boolean(core?.origin && core.origin.startsWith("http://127.0.0.1:")), `随包隔离核心启动在线 (${core?.origin})`, assertions);
 
-    mWin = createMainWindow({
-      url: `${core.origin}/?theme=light`,
-      backgroundColor: "#f7f8fa",
-    });
-    attachObservers(mWin, scenario);
-    await waitLoadFinish(mWin, 15_000);
-    await installPageErrorHook(mWin);
-    mWin.showInactive();
-    await sleepMs(500);
+    if (scenario === "peek-open-main-and-buttons") {
+      // ===== 隔离真 Electron 实测：全按钮交互 + 遮挡窗/最小化/离屏/销毁重建 4 态实壳拉起 =====
+      const initRes = await openMainWindowFromShell({
+        url: `${core.origin}/?theme=light`,
+        backgroundColor: "#f7f8fa",
+        source: "e2e-init",
+        hidePeek: false,
+        forceActivate: true,
+        waitUntilRevealed: true,
+      });
+      assertCond(Boolean(initRes?.ok && initRes.window), "初始主窗口通过 openMainWindowFromShell 拉起成功", assertions);
+      mWin = initRes.window;
+      attachObservers(mWin, "main-initial");
+      await waitLoadFinish(mWin, 15_000);
+      await installPageErrorHook(mWin);
+      await sleepMs(260);
+      assertCond(mWin.isVisible() && !mWin.isAlwaysOnTop(), "初始主窗口可见且临时置顶脉冲已自动恢复 false", assertions);
 
-    if (scenario === "dsh-3act") {
+      // 创建真实遮挡窗口模拟全屏第三方软件压在 mainWindow 上方
+      const wa = screen.getPrimaryDisplay().workArea;
+      occluderWin = new BrowserWindow({
+        x: wa.x,
+        y: wa.y,
+        width: wa.width,
+        height: wa.height,
+        frame: false,
+        show: false,
+        backgroundColor: "#111827",
+        title: "模拟全屏遮挡应用",
+      });
+      await occluderWin.loadURL("data:text/html;charset=utf-8,%3Chtml%3E%3Cbody%20style%3D%22background%3A%23111827%3Bcolor%3A%23fff%3Bfont-family%3Asans-serif%3Bpadding%3A32px%22%3E%E6%A8%A1%E6%8B%9F%E5%85%A8%E5%B1%8F%E5%BA%94%E7%94%A8%3C%2Fbody%3E%3C%2Fhtml%3E");
+      occluderWin.show();
+      occluderWin.focus();
+      const occFocused = await waitHostCond(() => !occluderWin.isDestroyed() && occluderWin.isFocused() && !mWin.isFocused(), 3000);
+      assertCond(occFocused && mWin.isVisible() && !mWin.isMinimized(), "现场复现：主窗口已可见但被全屏遮挡窗压在底层失焦", assertions);
+
+      // 弹出真实悬浮窗 peekWindow
+      pWin = await showPeekWindow();
+      assertCond(Boolean(pWin && !pWin.isDestroyed()), "悬浮窗 peekWindow 创建并弹出成功", assertions);
+      attachObservers(pWin, "peek");
+      await waitLoadFinish(pWin, 12_000);
+      await installPageErrorHook(pWin);
+      const peekReady = await waitForCondition(
+        pWin,
+        `Boolean(document.getElementById("openMainBtn") && document.getElementById("hintPhoneBtn") && document.getElementById("hintHabitBtn") && document.getElementById("stopBtn") && window.__EXO_DESKTOP__)`,
+        8000,
+      );
+      assertCond(peekReady, "悬浮窗完整渲染所有交互按钮且注入 __EXO_DESKTOP__", assertions);
+
+      // 1) 真点击「记住一条习惯」
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("hintHabitBtn").click(); })();`);
+      const habitState = await pWin.webContents.executeJavaScript(`(() => {
+        const el = document.getElementById("msgInput");
+        return { value: el.value, focused: document.activeElement === el, selStart: el.selectionStart, selEnd: el.selectionEnd };
+      })();`);
+      assertCond(
+        habitState.value === "帮我记住一条习惯：" && habitState.focused && habitState.selStart === habitState.value.length,
+        `点击「记住一条习惯」自动填入前缀并把光标聚焦在末尾 (${JSON.stringify(habitState)})`,
+        assertions,
+      );
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("msgInput").value = ""; })();`);
+
+      // 2) 真点击「连手机」
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("hintPhoneBtn").click(); })();`);
+      const phoneReplied = await waitForCondition(
+        pWin,
+        `(() => {
+          const txt = document.getElementById("feed")?.innerText || "";
+          return txt.includes("ShellMind") && Boolean(document.querySelector("#feed .btn-pri"));
+        })()`,
+        6000,
+      );
+      assertCond(phoneReplied, "点击「连手机」在悬浮窗内给出真实配对指引与复制按钮（无静默吞错）", assertions);
+      await pWin.webContents.executeJavaScript(`(() => { const b = document.querySelector("#feed .btn-pri"); if (b) b.click(); })();`);
+      const copiedOk = await waitForCondition(
+        pWin,
+        `(document.querySelector("#feed .btn-pri")?.textContent || "").includes("已复制")`,
+        2000,
+      );
+      assertCond(copiedOk, "点击配对卡片「复制」按钮成功写入剪贴板并切换为「已复制」", assertions);
+
+      // 3) 真点击「停下」
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("stopBtn").click(); })();`);
+      const stopReplied = await waitForCondition(
+        pWin,
+        `(document.getElementById("feed")?.innerText || "").includes("已暂停自动执行")`,
+        6000,
+      );
+      assertCond(stopReplied, "点击「停下」获得后端确认并提示「已暂停自动执行」", assertions);
+      const safetyAfterStop = await coreManager.fetchCoreJson("/api/exoskeleton/safety/status", { timeoutMs: 3000 });
+      assertCond(safetyAfterStop?.ok && safetyAfterStop.data?.halted === true, "核心安全状态真实切换为 halted=true", assertions);
+      await coreManager.fetchCoreJson("/api/exoskeleton/safety/resume", {
+        method: "POST",
+        body: { actor: "e2e-cleanup" },
+        timeoutMs: 3000,
+      });
+
+      // 4) 验证添加附件 blur 锁与真实文本附件拖入/移除
+      const blurLockRes = await pWin.webContents.executeJavaScript(`(async () => {
+        const a = await window.__EXO_DESKTOP__.setPeekBlurLocked(true);
+        const b = await window.__EXO_DESKTOP__.setPeekBlurLocked(false);
+        return { locked: a?.locked, unlocked: b?.locked };
+      })();`);
+      assertCond(blurLockRes.locked === true && blurLockRes.unlocked === false, "添加附件 blur 锁 IPC 开关生效", assertions);
+      pWin.webContents.send("exo:peek-drop", {
+        kind: "drop",
+        files: [{ name: "note.txt", type: "text/plain", size: 12, content: "测试附件正文" }],
+      });
+      const attShown = await waitForCondition(
+        pWin,
+        `(document.getElementById("attachmentSummary")?.textContent || "").includes("1 件附件已读取") && document.querySelectorAll("#attBar .att-chip").length === 1`,
+        4000,
+      );
+      assertCond(attShown, "悬浮窗附件投递正常渲染芯片与已读计数", assertions);
+      await pWin.webContents.executeJavaScript(`(() => { document.querySelector("#attBar .att-chip button")?.click(); })();`);
+      const attCleared = await waitForCondition(
+        pWin,
+        `document.querySelectorAll("#attBar .att-chip").length === 0`,
+        2000,
+      );
+      assertCond(attCleared, "点击附件移除按钮可清空附件", assertions);
+
+      // 5) 核心场景 A：主窗口被全屏遮挡窗压在底层时，真点击悬浮窗「打开完整窗口」
+      occluderWin.show();
+      occluderWin.focus();
+      await sleepMs(100);
+      await showPeekWindow();
+      await waitHostCond(() => pWin.isVisible() && pWin.isFocused(), 2500);
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("openMainBtn").click(); })();`);
+      const pulledAboveOccluder = await waitHostCond(
+        () => !mWin.isDestroyed() && mWin.isVisible() && !mWin.isMinimized() && mWin.isFocused() && !pWin.isVisible(),
+        3500,
+      );
+      assertCond(pulledAboveOccluder, "场景 A（压在全屏遮挡窗底下）：真点击「打开完整窗口」后主窗口拉起并获焦、悬浮窗自动收回", assertions);
+      await sleepMs(260);
+      assertCond(!mWin.isAlwaysOnTop(), "场景 A：临时 alwaysOnTop 脉冲在 ~120ms 后自动恢复 false，不常驻遮挡其他软件", assertions);
+
+      // 6) 核心场景 B：主窗口最小化时，从悬浮窗真点击「打开完整窗口」
+      mWin.minimize();
+      const minimized = await waitHostCond(() => mWin.isMinimized(), 2500);
+      assertCond(minimized, "场景 B 前置：主窗口已最小化", assertions);
+      await showPeekWindow();
+      await waitHostCond(() => pWin.isVisible() && pWin.isFocused(), 2500);
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("openMainBtn").click(); })();`);
+      const restoredFromMin = await waitHostCond(
+        () => !mWin.isDestroyed() && !mWin.isMinimized() && mWin.isVisible() && mWin.isFocused() && !pWin.isVisible(),
+        3500,
+      );
+      assertCond(restoredFromMin, "场景 B（最小化态）：真点击「打开完整窗口」后自动还原并置前获焦", assertions);
+      await sleepMs(260);
+      assertCond(!mWin.isAlwaysOnTop(), "场景 B：alwaysOnTop 恢复 false", assertions);
+
+      // 7) 核心场景 C：主窗口离屏坐标时，从悬浮窗真点击「打开完整窗口」
+      if (mWin.isMaximized()) mWin.unmaximize();
+      mWin.setBounds({ x: -6000, y: -6000, width: 1000, height: 700 });
+      await sleepMs(80);
+      await showPeekWindow();
+      await waitHostCond(() => pWin.isVisible() && pWin.isFocused(), 2500);
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("openMainBtn").click(); })();`);
+      const recenteredOk = await waitHostCond(() => {
+        if (mWin.isDestroyed() || !mWin.isVisible() || !mWin.isFocused() || pWin.isVisible()) return false;
+        const b = mWin.getBounds();
+        return b.x >= wa.x - 20 && b.y >= wa.y - 20 && b.x < wa.x + wa.width && b.y < wa.y + wa.height;
+      }, 3500);
+      const afterBounds = mWin.getBounds();
+      assertCond(recenteredOk, `场景 C（离屏坐标态）：自动迁回主屏可见区域并置前获焦 (${JSON.stringify(afterBounds)})`, assertions);
+      await sleepMs(260);
+      assertCond(!mWin.isAlwaysOnTop(), "场景 C：alwaysOnTop 恢复 false", assertions);
+
+      // 8) 核心场景 D：主窗口已关闭销毁（模拟关到托盘释放渲染进程），压着遮挡窗从悬浮窗真点击「打开完整窗口」
+      await collectPageErrors(mWin, "main-initial");
+      mWin.destroy();
+      const destroyedOk = await waitHostCond(() => !getMainWindow(), 2500);
+      assertCond(destroyedOk, "场景 D 前置：旧主窗口已销毁（模拟关到托盘）", assertions);
+      occluderWin.show();
+      occluderWin.focus();
+      await sleepMs(100);
+      await showPeekWindow();
+      await waitHostCond(() => pWin.isVisible() && pWin.isFocused(), 2500);
+      await pWin.webContents.executeJavaScript(`(() => { document.getElementById("openMainBtn").click(); })();`);
+      const recreatedOk = await waitHostCond(() => {
+        const nw = getMainWindow();
+        return Boolean(nw && !nw.isDestroyed() && nw.isVisible() && nw.isFocused() && !pWin.isVisible());
+      }, 5000);
+      mWin = getMainWindow();
+      assertCond(recreatedOk && Boolean(mWin), "场景 D（关闭销毁后新建态）：真点击「打开完整窗口」后新建主窗口自动顶到遮挡窗上方获焦、浮窗收回", assertions);
+      attachObservers(mWin, "main-recreated");
+      await waitLoadFinish(mWin, 12_000);
+      await installPageErrorHook(mWin);
+      await sleepMs(260);
+      assertCond(!mWin.isAlwaysOnTop(), "场景 D：新建主窗口 alwaysOnTop 恢复 false", assertions);
+
+      await collectPageErrors(pWin, "peek");
+      await collectPageErrors(mWin, "main-recreated");
+      details.peekOpenMain = {
+        recenteredBounds: afterBounds,
+        finalMainVisible: mWin.isVisible(),
+        finalMainFocused: mWin.isFocused(),
+        finalMainAlwaysOnTop: mWin.isAlwaysOnTop(),
+        finalPeekVisible: pWin.isVisible(),
+      };
+    } else {
+      mWin = createMainWindow({
+        url: `${core.origin}/?theme=light`,
+        backgroundColor: "#f7f8fa",
+      });
+      attachObservers(mWin, scenario);
+      await waitLoadFinish(mWin, 15_000);
+      await installPageErrorHook(mWin);
+      mWin.showInactive();
+      await sleepMs(500);
+
+      if (scenario === "dsh-3act") {
       // ===== 第 1 幕：模拟已装 DSH 但未装外骨骼（含假旧残留 config.json）=====
       const s1Ready = await waitForCondition(
         mWin,
@@ -805,11 +1030,12 @@ export async function runDesktopE2eScenario({
       );
 
       await captureShot(mWin, "S4_empty_machine_universal_guide.png", "S4_empty_machine_universal_guide");
-    } else {
-      throw new Error(`未知的 E2E 场景: ${scenario}`);
-    }
+      } else {
+        throw new Error(`未知的 E2E 场景: ${scenario}`);
+      }
 
-    await collectPageErrors(mWin, scenario);
+      await collectPageErrors(mWin, scenario);
+    }
   } catch (err) {
     fatalError = err instanceof Error ? err.stack || err.message : String(err);
   } finally {
@@ -817,13 +1043,15 @@ export async function runDesktopE2eScenario({
       await mockDsh.shutdown().catch(() => {});
       mockDsh = null;
     }
-    if (mWin && !mWin.isDestroyed()) {
-      try { mWin.hide(); } catch {}
-      try { mWin.destroy(); } catch {}
+    for (const w of [occluderWin, pWin, mWin]) {
+      if (w && !w.isDestroyed()) {
+        try { w.hide(); } catch {}
+        try { w.destroy(); } catch {}
+      }
     }
   }
 
-  const expectedShots = scenario === "dsh-3act" ? 3 : 1;
+  const expectedShots = scenario === "dsh-3act" ? 3 : (scenario === "peek-open-main-and-buttons" ? 0 : 1);
   const ok = Boolean(
     !fatalError
       && assertions.length > 0

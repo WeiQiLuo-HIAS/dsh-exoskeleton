@@ -162,13 +162,15 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
       };
       expect(body.ok).toBe(true);
       expect(body.detectedCount).toBe(5);
-      expect(body.connectedCount).toBe(1);
+      expect(body.connectedCount).toBe(0);
+      expect((body as unknown as { installedCount: number }).installedCount).toBe(1);
       const ids = body.detected.map((x) => x.id);
       expect(ids).toEqual(expect.arrayContaining(["antigravity", "dsh", "cursor", "claude-desktop", "gemini-cli"]));
       expect(ids).not.toContain("claude-code");
 
       const byId = Object.fromEntries(body.detected.map((x) => [x.id, x]));
-      expect(byId["claude-desktop"].connected).toBe(true);
+      expect((byId["claude-desktop"] as unknown as { installed: boolean; live: boolean }).installed).toBe(true);
+      expect(byId["claude-desktop"].connected).toBe(false);
       expect(byId.cursor.connected).toBe(false);
       expect(byId.cursor.canAutoConnect).toBe(true);
       expect(byId.dsh.canAutoConnect).toBe(false);
@@ -223,8 +225,8 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
       const connBody = (await connRes.json()) as { ok: boolean; id: string; name: string; connected: boolean; backupPath: string; message: string };
       expect(connBody.ok).toBe(true);
       expect(connBody.id).toBe("cursor");
-      expect(connBody.connected).toBe(true);
-      expect(connBody).toMatchObject({ installed: true, live: false, needsRestart: true });
+      expect(connBody.connected).toBe(false);
+      expect(connBody).toMatchObject({ installed: true, configured: true, live: false, needsRestart: true });
       expect(connBody.message).toContain("已写入 Cursor 配置");
       expect(connBody.message).toContain("尚未确认在线");
       expect(connBody.backupPath).toMatch(/mcp\.json\.exo-backup-.*\.json$/);

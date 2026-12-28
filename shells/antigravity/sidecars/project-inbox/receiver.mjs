@@ -2,7 +2,7 @@
 // No timers to initiate work, no remote service, no arbitrary command/prompt.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
@@ -62,7 +62,188 @@ export function findHostCommand(path) {
 // fixed verb and two restricted ASCII identifiers, never for a supplied text.
 const safeLauncher = f => /^[a-z]:\\(?:[^\x00-\x1f"<>|&^%!*?:\\/]+\\)*agentapi\.(?:bat|cmd)$/i.test(f);
 const isLanguageServerExe = command => /^language_server(?:\.exe)?$/i.test(basename(command));
-const MAX_INLINE_WAKE_BODY = 4000;
+const MAX_INLINE_WAKE_BODY = 7000;
+const PUSHED_CACHE_TTL_MS = 10 * 60 * 1000;
+const PUSHED_CACHE_MAX = 64;
+const PUSHED_DIR_MAX = 128;
+
+function normalizeHomeDir(home) {
+  return typeof home === "string" && home.trim() ? resolve(home.trim()) : "";
+}
+
+function pushedMarkerFile(home, deliveryId) {
+  return join(home, "cache", "ag-pushed", `${deliveryId}.json`);
+}
+
+function writeJsonAtomic(dir, file, obj) {
+  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}`;
+  const body = JSON.stringify(obj) + "\n";
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, body, { mode: 0o600 });
+    try { renameSync(tmp, file); } catch {
+      writeFileSync(file, body, { mode: 0o600 });
+      remove(tmp);
+    }
+  } catch { remove(tmp); }
+}
+
+function prunePushedMarkerDir(dir, now) {
+  try {
+    const names = readdirSync(dir);
+    if (names.length <= PUSHED_DIR_MAX) return;
+    const dated = [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const full = join(dir, name);
+      try {
+        const parsed = readJson(full, 8192);
+        const at = typeof parsed?.at === "number" ? parsed.at : 0;
+        if (!at || now - at < 0 || now - at >= PUSHED_CACHE_TTL_MS) {
+          remove(full);
+        } else {
+          dated.push({ full, at });
+        }
+      } catch {
+        remove(full);
+      }
+    }
+    if (dated.length > PUSHED_DIR_MAX) {
+      dated.sort((a, b) => a.at - b.at);
+      for (const item of dated.slice(0, dated.length - PUSHED_DIR_MAX)) remove(item.full);
+    }
+  } catch { /* non-fatal */ }
+}
+
+function readPushedCacheMap(file, now) {
+  const map = {};
+  try {
+    if (existsSync(file)) {
+      const parsed = readJson(file, 64 * 1024);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === "object" && typeof v.at === "number" && now - v.at >= 0 && now - v.at < PUSHED_CACHE_TTL_MS) {
+            map[k] = v;
+          }
+        }
+      }
+    }
+  } catch { /* ignore corrupted cache */ }
+  return map;
+}
+
+function writePushedCacheMap(cacheDir, file, map) {
+  const entries = Object.entries(map).sort((a, b) => (a[1]?.at || 0) - (b[1]?.at || 0));
+  const trimmed = entries.length > PUSHED_CACHE_MAX ? Object.fromEntries(entries.slice(entries.length - PUSHED_CACHE_MAX)) : map;
+  writeJsonAtomic(cacheDir, file, trimmed);
+}
+
+function computeInlinePushMeta(command, delivery) {
+  if (typeof command !== "string" || (isWin && /\.(bat|cmd)$/i.test(command))) return null;
+  if (!delivery || delivery.noticeOnly === true) return null;
+  if (typeof delivery.deliveryId !== "string" || !did.test(delivery.deliveryId)) return null;
+  if (typeof delivery.targetSessionId !== "string" || !uuid.test(delivery.targetSessionId)) return null;
+  if (typeof delivery.message !== "string" || delivery.message.includes("\0")) return null;
+  const rawMessage = delivery.message;
+  const trimmedMessage = rawMessage.trim();
+  if (!trimmedMessage) return null;
+  const totalLen = typeof delivery.messageLength === "number" && Number.isFinite(delivery.messageLength)
+    ? delivery.messageLength
+    : rawMessage.length;
+  if (delivery.directAsUser === true && totalLen > rawMessage.length) {
+    return null;
+  }
+  const sentSlice = delivery.directAsUser === true
+    ? rawMessage
+    : (trimmedMessage.length > MAX_INLINE_WAKE_BODY ? trimmedMessage.slice(0, MAX_INLINE_WAKE_BODY) : trimmedMessage);
+  const truncated = delivery.directAsUser === true
+    ? false
+    : Boolean(totalLen > rawMessage.length || trimmedMessage.length > MAX_INLINE_WAKE_BODY);
+  // Hash verbatim original message (no .trim()) to stay 100% identical with exo-hook.mjs & session-relay.mjs,
+  // plus trimmed and sent-prefix hashes so 4200/7000-char IPC truncations still deduplicate reliably.
+  const sha256 = createHash("sha256").update(rawMessage, "utf8").digest("hex");
+  const trimmedSha256 = createHash("sha256").update(trimmedMessage, "utf8").digest("hex");
+  const sentSha256 = createHash("sha256").update(sentSlice, "utf8").digest("hex");
+  return {
+    deliveryId: delivery.deliveryId,
+    targetSessionId: delivery.targetSessionId,
+    sha256,
+    trimmedSha256,
+    sentLen: sentSlice.length,
+    sentSha256,
+    totalLen,
+    truncated,
+  };
+}
+
+function wasAlreadyInjectedByHook(home, deliveryId, targetSessionId) {
+  const normHome = normalizeHomeDir(home);
+  if (!normHome || typeof deliveryId !== "string" || !did.test(deliveryId) || typeof targetSessionId !== "string") return false;
+  const file = pushedMarkerFile(normHome, deliveryId);
+  if (!existsSync(file)) return false;
+  try {
+    const rec = readJson(file, 8192);
+    const now = Date.now();
+    return Boolean(
+      rec &&
+      rec.source === "hook" &&
+      rec.state === "hook_injected" &&
+      typeof rec.targetSessionId === "string" &&
+      rec.targetSessionId.toLowerCase() === targetSessionId.toLowerCase() &&
+      typeof rec.at === "number" &&
+      now - rec.at >= 0 &&
+      now - rec.at < PUSHED_CACHE_TTL_MS,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function recordInlinePushState(home, command, delivery, state = "accepted") {
+  const normHome = normalizeHomeDir(home);
+  if (!normHome) return false;
+  const meta = computeInlinePushMeta(command, delivery);
+  if (!meta) return false;
+  const now = Date.now();
+  const entry = {
+    deliveryId: meta.deliveryId,
+    targetSessionId: meta.targetSessionId,
+    sha256: meta.sha256,
+    trimmedSha256: meta.trimmedSha256,
+    sentLen: meta.sentLen,
+    sentSha256: meta.sentSha256,
+    totalLen: meta.totalLen,
+    truncated: meta.truncated,
+    source: "receiver",
+    at: now,
+    state,
+  };
+  // 1. Primary race-free per-delivery marker file (concurrent deliveries never overwrite each other).
+  const markerDir = join(normHome, "cache", "ag-pushed");
+  writeJsonAtomic(markerDir, pushedMarkerFile(normHome, meta.deliveryId), entry);
+  prunePushedMarkerDir(markerDir, now);
+  // 2. Legacy combined cache file retained for backward compatibility with older hooks & tests.
+  const cacheDir = join(normHome, "cache");
+  const file = join(cacheDir, "ag-receiver-pushed.json");
+  const map = readPushedCacheMap(file, now);
+  map[meta.deliveryId] = entry;
+  writePushedCacheMap(cacheDir, file, map);
+  return true;
+}
+
+function removeInlinePushState(home, deliveryId) {
+  const normHome = normalizeHomeDir(home);
+  if (!normHome || typeof deliveryId !== "string" || !did.test(deliveryId)) return;
+  remove(pushedMarkerFile(normHome, deliveryId));
+  const cacheDir = join(normHome, "cache");
+  const file = join(cacheDir, "ag-receiver-pushed.json");
+  if (!existsSync(file)) return;
+  const now = Date.now();
+  const map = readPushedCacheMap(file, now);
+  if (!Object.hasOwn(map, deliveryId)) return;
+  delete map[deliveryId];
+  writePushedCacheMap(cacheDir, file, map);
+}
 
 export function invocation(command, delivery) {
   if (typeof command !== "string" || !isAbsolute(command) || typeof delivery?.targetSessionId !== "string" ||
@@ -125,16 +306,10 @@ export function invocation(command, delivery) {
       : rawBody.length;
     const truncated = rawBody.length > MAX_INLINE_WAKE_BODY || totalLen > MAX_INLINE_WAKE_BODY;
     const inlineBody = rawBody.length > MAX_INLINE_WAKE_BODY ? rawBody.slice(0, MAX_INLINE_WAKE_BODY) : rawBody;
-    const meta = [
-      "deliveryId=" + delivery.deliveryId,
-      typeof delivery.fromHost === "string" && delivery.fromHost.trim() ? "from=" + delivery.fromHost.trim() : "",
-      typeof delivery.workspaceDir === "string" && delivery.workspaceDir.trim() ? "workspaceDir=" + delivery.workspaceDir.trim() : "",
-      linked ? "ticket=" + delivery.ticketId : "",
-    ].filter(Boolean).join(" | ");
     const tail = truncated
-      ? `\n\n…（正文共 ${totalLen} 字，已截断至前 ${MAX_INLINE_WAKE_BODY} 字；完整原文请调用 exo_bus read_delivery 或 project-team inbox 按 ${delivery.deliveryId} 读取并签收）`
-      : `\n\n（请按 ${delivery.deliveryId} 签收；属于当前项目分工可直接推进，涉及对外发布、付费或高危系统改动再向机主确认。）`;
-    prompt = `[外骨骼来信直达 · ${meta}]\n${inlineBody}${tail}`;
+      ? `\n…（内容较长已截取前 ${inlineBody.length} 字，共 ${totalLen} 字；如需查阅全文请用 exo_bus read_delivery 或 project-team inbox 读取 ${delivery.deliveryId}）`
+      : "";
+    prompt = `${inlineBody}${tail}`;
   } else {
     prompt = standalone
       ? "Exoskeleton inbox " + delivery.deliveryId +
@@ -212,23 +387,45 @@ export async function startReceiver({ home = process.env.EXOSKELETON_HOME || joi
     if (q.op !== "notify" || typeof q.deliveryId !== "string" || !did.test(q.deliveryId) ||
         typeof q.targetSessionId !== "string" || !uuid.test(q.targetSessionId)) return bad;
     try {
+      const sendAndRecord = async (payload, allowRecord = true) => {
+        if (allowRecord && wasAlreadyInjectedByHook(home, payload?.deliveryId, payload?.targetSessionId)) {
+          return { state: "accepted", reason: "agentapi_exit_0" };
+        }
+        const reserved = allowRecord ? recordInlinePushState(home, command, payload, "in_flight") : false;
+        let out;
+        try {
+          out = await deliver(command, payload);
+        } catch (err) {
+          if (reserved) removeInlinePushState(home, payload?.deliveryId);
+          throw err;
+        }
+        if (allowRecord) {
+          if (out?.state === "accepted") {
+            recordInlinePushState(home, command, payload, "accepted");
+          } else if (reserved && (out?.state === "rejected" || out?.state === "unavailable")) {
+            removeInlinePushState(home, payload?.deliveryId);
+          }
+        }
+        return out;
+      };
       const wsRaw = typeof q.workspaceDir === "string" && isAbsolute(q.workspaceDir) ? q.workspaceDir : "";
       const hasMsg = typeof q.message === "string" && q.message.trim().length > 0 && !q.message.includes("\0");
       const isDirectUser = (q.directAsUser === true ||
         (/^shellmind(?::|$)|^human(?::|$)/.test(String(q.fromHost || "")) && !q.ticketId)) && hasMsg;
       if (isDirectUser) {
-        return await deliver(command, {
+        const directTruncated = !q.noticeOnly && typeof q.messageLength === "number" && q.messageLength > q.message.length;
+        return await sendAndRecord({
           deliveryId: q.deliveryId,
           targetSessionId: q.targetSessionId,
           directAsUser: true,
           // Older senders may have truncated the user instruction in the IPC frame.
-          message: !q.noticeOnly && q.messageLength>q.message.length
+          message: directTruncated
             ? "ShellMind 手机长信 "+q.deliveryId+" 只收到片段。请先用 exo_bus("+
               JSON.stringify({op:"read_delivery",deliveryId:q.deliveryId})+") 查阅原文，再按完整原件处理。"
             : q.message,
           ...(typeof q.model === "string" && safeModelRe.test(q.model.trim()) ? { model: q.model.trim() } : {}),
           ...(!wsRaw ? { standalone: true } : {}),
-        });
+        }, !q.noticeOnly && !directTruncated);
       }
       const extraMsg = hasMsg
         ? {
@@ -238,24 +435,24 @@ export async function startReceiver({ home = process.env.EXOSKELETON_HOME || joi
         : {};
       const extraFrom = typeof q.fromHost === "string" && q.fromHost.trim() ? { fromHost: q.fromHost.trim() } : {};
       if (!wsRaw) {
-        return await deliver(command, {
+        return await sendAndRecord({
           deliveryId: q.deliveryId,
           targetSessionId: q.targetSessionId,
           standalone: true,
           ...extraFrom,
           ...extraMsg,
-        });
+        }, hasMsg && !q.noticeOnly);
       }
       const ws = resolve(wsRaw);
       const projectKey = createHash("sha256").update(isWin ? ws.toLowerCase() : ws).digest("hex").slice(0, 16);
-      return await deliver(command, {
+      return await sendAndRecord({
         deliveryId: q.deliveryId,
         targetSessionId: q.targetSessionId,
         workspaceDir: wsRaw,
         ...extraFrom,
         ...extraMsg,
         ...(typeof q.ticketId === "string" && /^T-[0-9]{1,12}$/.test(q.ticketId) ? { ticketId: q.ticketId, projectKey } : {}),
-      });
+      }, hasMsg && !q.noticeOnly);
     } catch { return { state: "unknown", reason: "host_disconnected" }; }
   };
   const server = createServer(socket => {

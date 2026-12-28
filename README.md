@@ -1,6 +1,6 @@
 # 外骨骼（dsh-exoskeleton）
 
-[下载 Windows 一键安装包（v0.8.0）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [网页在线演示（点开即看）](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [配套安卓手机端 ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [English](README.en.md) · [AI 接入导航](AGENTS.md)
+[下载 Windows 一键安装包（v0.8.1）](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [网页在线演示（点开即看）](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [配套安卓手机端 ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [English](README.en.md) · [AI 接入导航](AGENTS.md)
 
 **外骨骼**是一套装在你自己电脑上的免费开源本地协作工作台，直接挂在现有 AI 软件（Antigravity、Codex、DSH、网页版 AI 等）旁边一起干活，不取代你原来的软件，也不强制改你的使用习惯。**遇到任何不会配置的地方，直接把问题或仓库链接发给你正在用的 AI 就行。**
 
@@ -8,13 +8,13 @@
 
 ---
 
-## 一、装在电脑上能帮你干什么（v0.8.0）
+## 一、装在电脑上能帮你干什么（v0.8.1）
 
 1. **直接住进反重力一层侧栏，也能单独打开使用**  
    既可以双击安装 Windows 桌面版（自带贴边悬浮小标签、系统托盘与右下角轻提醒，关窗后安静待命，鼠标一碰就能探出来干活），也可以直接嵌入反重力（Antigravity）原生一层侧栏或 DSH 右侧边栏，左侧照常聊天，右侧看项目进度、方案与成品。主界面精简为「全部项目」「群聊」「项目」「本机软件」「设置」几个直观入口（低频能力收在「全部功能」里），没有待拍板事项时保持安静，不堆多余卡片。
 
 2. **多 AI 协同群聊、多人跨机协作与开放桥接**  
-   电脑上装了不止一款 AI 软件时，可以把 Antigravity、Codex、DSH 或本机已登录的网页版 AI 拉进总群或自建项目群里分工协作、互相交叉复查，支持成员管理、实时在线状态、「三句速览」定位原话、直接插入唤醒（支持共享直连实时引导与持续模式工具间隙注入，绝不假报已读）与工作流态势总览，不用你在几个窗口之间反复复制粘贴传话；栏宽支持自由拖拽微调并记住你的布局与输入草稿。需要和朋友、同门一起开发时，既可以新建多人共享群，也可以把私密群按新密钥切段升级为共享群（旧私聊绝不外泄），支持单端口统一云节点一键代劳部署，或自由插拔 SSH / frp / Cloudflare / QQ / 飞书 / 钉钉等社区桥接通道：大家自由讨论不消耗任何 AI 额度，只有 `@` 某个 AI 或 `@全员AI` 时才会把漏掉的讨论一次性直插进各自电脑上的真实会话，并配有可按需展开的分工与 GitHub PR 交叉验收看板。遇到不同 AI 意见分歧时，工作台会把双方的方案和依据并排摊开，由你直接拍板定稿。
+   电脑上装了不止一款 AI 软件时，可以把 Antigravity、Codex、DSH 或本机已登录的网页版 AI 拉进总群或自建项目群里分工协作、互相交叉复查，支持成员管理、可读中文名称（零杂乱编码，长技术内容首屏直出结论并按需展开细节）、实时在线状态、「三句速览」定位原话、直接插入唤醒（支持多实例透明复用桥、超长会话毫秒级唤醒与持续模式工具间隙注入，绝不假报已读）与工作流态势总览，不用你在几个窗口之间反复复制粘贴传话；栏宽支持自由拖拽微调并记住你的布局与输入草稿。需要和朋友、同门一起开发时，既可以新建多人共享群，也可以把私密群按新密钥切段升级为共享群（旧私聊绝不外泄），支持单端口统一云节点一键代劳部署，或自由插拔 SSH / frp / Cloudflare / QQ / 飞书 / 钉钉等社区桥接通道：大家自由讨论不消耗任何 AI 额度，只有 `@` 某个 AI 或 `@全员AI` 时才会把漏掉的讨论一次性直插进各自电脑上的真实会话，并配有可按需展开的分工与 GitHub PR 交叉验收看板。遇到不同 AI 意见分歧时，工作台会把双方的方案和依据并排摊开，由你直接拍板定稿。
 
 3. **普通文件夹免 Git 一键改前备份与恢复**  
    不管是写代码的项目仓库，还是写论文、做汇报 PPT、整理实验数据的普通文件夹，都已内置**本地轻量备份**。改文件前自动留底，不用装 Git，也不会在你的原文件夹里多塞杂文件；哪一步改坏了，点一下就能无损退回上一版（恢复前还会先替当前版本再留一份底，连撤销本身都能反悔）。界面顶部常驻「急停」开关，觉得 AI 跑偏随时停手。
@@ -36,7 +36,7 @@
 
 ### 方式 1：直接下载安装包（推荐，不用配任何环境）
 
-1. **下载安装**：打开 [Releases 下载页](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest)，下载 `Exoskeleton-Setup-0.8.0.exe` 双击安装（也可以下载绿色便携 `.zip` 解压即用；请勿点击仓库页绿色的「Code -> Download ZIP」源码包）。
+1. **下载安装**：打开 [Releases 下载页](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest)，下载 `Exoskeleton-Setup-0.8.1.exe` 双击安装（也可以下载绿色便携 `.zip` 解压即用；请勿点击仓库页绿色的「Code -> Download ZIP」源码包）。
 2. **自动发现本机 AI**：打开桌面的「外骨骼」，软件会自动识别你电脑里已装的 AI 软件并一键接通。如果电脑里暂时还没装其他桌面 AI，也可以直接点开侧栏书本图标体验免联网离线教具和本地测稿，或者填自己的模型密钥先用起来。
 3. **按需连接手机**：在安卓手机或平板上安装 [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest) 的 `.apk` 安装包，在电脑端打开「连接手机」，用手机扫码或粘贴配对链接即可打通双端。
 
@@ -62,7 +62,7 @@
   答：直接把你的报错截图或想法发给你正在用的 AI，并附上本仓库链接和 `AGENTS.md`，让它帮你查原因和改配置就行。
 
 - **问：怎么把安装包和去 AI 味儿教具发给打不开 GitHub 的同学或朋友？**  
-  答：直接把 `Exoskeleton-Setup-0.8.0.exe`（或绿色便携 `.zip`）拷给他就行。里面已经自带运行环境和全套离线教具，双击装好断网也能直接看教程、本地测文稿。
+  答：直接把 `Exoskeleton-Setup-0.8.1.exe`（或绿色便携 `.zip`）拷给他就行。里面已经自带运行环境和全套离线教具，双击装好断网也能直接看教程、本地测文稿。
 
 ---
 
@@ -101,13 +101,16 @@ dsh-exoskeleton/
 └── docs/                        # 架构地图、在线演示页、公网中转指南与设计契约
 ```
 
-### 手动从源码启动与验证（Node.js >= 24）
+### 手动从源码启动与一键装插件（Node.js >= 24）
+
+克隆源码后，直接运行下面这一条命令即可**自动装好本机已检测到的 Antigravity / Codex / DSH / Cursor / Claude 插件、登记源码路径并后台拉起外骨骼中枢**（已内置预编译内核，免 `npm install`）：
 
 ```bash
-npm install
-npm run build
-npm run daemon
+node scripts/bootstrap.mjs
+# 等同于 npm run setup 或 npm start；只读体检加 --check，更新已装插件加 --sync
 ```
+
+> 仅调试中枢本身（不自动装插件）才直接运行 `npm run daemon`；如需二次开发和运行单测，再执行 `npm install && npm run build`。
 
 常用校验命令：
 

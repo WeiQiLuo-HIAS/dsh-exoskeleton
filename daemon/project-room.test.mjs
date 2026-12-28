@@ -404,8 +404,9 @@ example("按号仅取所属群一条原件，不能串群或混用翻页",async 
   assert.equal((await c.run("history",{...one,workspaceDir:"@all"})).status,404);
   for(const data of [{...one,cursor:""},{...one,cursor:"x"},{messageId:null},{messageId:""}])
     assert.equal((await c.run("history",data)).status,400);
-  for(const cmd of ["history / context","reply"])
-    assert.ok(c.requests[0].message.includes("node "+JSON.stringify(c.requests[0].message.match(/node "([^"]+)" history/)[1])+" "+cmd));
+  assert.match(c.requests[0].message,/^机主 邀请你加入「甲」：\n/);
+  assert.ok(c.requests[0].message.includes("【本群接班资料，作为上下文读取】"));
+  assert.doesNotMatch(c.requests[0].message,/\[外骨骼群聊/);
   assert.ok(!c.requests[0].message.includes("exo-room.mjs\" ack"));
 });
 

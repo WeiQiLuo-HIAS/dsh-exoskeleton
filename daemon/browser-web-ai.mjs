@@ -238,9 +238,11 @@ export const WEB_AI_PROVIDERS = Object.freeze({
       "textarea",
     ],
     sendButtonSelectors: [
-      "div[role='button'][aria-disabled='false']",
       "button[aria-label*='发送']",
       "button[aria-label*='Send' i]",
+      "div[role='button'][aria-label*='发送'][aria-disabled='false']",
+      "div[role='button'][aria-label*='Send' i][aria-disabled='false']",
+      "div[role='button'][data-testid*='send' i][aria-disabled='false']",
     ],
     stopButtonSelectors: [
       "button[aria-label*='停止']",
@@ -1219,6 +1221,8 @@ export function createBrowserWebAiHost(opts = {}) {
   }
 
   let sessions = readSessionsStore(storePath);
+  let cdpLiveVerified = false;
+  const liveVerifiedSessionIds = new Set();
   const idempotencyCache = new Map();
   const inFlightRequests = new Map();
 
@@ -1397,16 +1401,31 @@ export function createBrowserWebAiHost(opts = {}) {
     if (cdp.reachable) {
       try { targets = await listCdpTargets({ port: cdp.port, fetchImpl }); } catch { targets = []; }
     }
+    cdpLiveVerified = Boolean(cdp.reachable);
+    liveVerifiedSessionIds.clear();
+    if (cdpLiveVerified) {
+      const targetIds = new Set(targets.map((t) => t.id));
+      for (const s of sessions) {
+        const provider = providers.get(s.providerId);
+        const tabAlive = Boolean(
+          (s.targetId && targetIds.has(s.targetId))
+          || (provider && targets.some((t) => targetMatchesProvider(t, provider, s.pageUrl))),
+        );
+        if (tabAlive) liveVerifiedSessionIds.add(s.sessionId);
+      }
+    }
     const providerList = [...providers.values()].map((p) => {
       const matchingSessions = sessions.filter((s) => s.providerId === p.id);
-      const readySession = matchingSessions.find((s) => s.status === "ready") || null;
+      const liveSessions = matchingSessions.filter((s) => cdpLiveVerified && liveVerifiedSessionIds.has(s.sessionId));
+      const readySession = liveSessions.find((s) => s.status === "ready") || null;
       return {
         id: p.id,
         name: p.name,
         shortName: p.shortName,
         url: p.url,
         custom: Boolean(p.custom),
-        connected: matchingSessions.length > 0,
+        savedSessionCount: matchingSessions.length,
+        connected: liveSessions.length > 0,
         ready: Boolean(readySession),
         sessionCount: matchingSessions.length,
         latestSessionId: matchingSessions[matchingSessions.length - 1]?.sessionId || "",
@@ -1430,9 +1449,9 @@ export function createBrowserWebAiHost(opts = {}) {
         probePorts,
       },
       providers: providerList,
-      sessions: sessions.map((s) => ({ ...s })),
+      sessions: sessions.map((s) => ({ ...s, live: cdpLiveVerified && liveVerifiedSessionIds.has(s.sessionId) })),
       sessionCount: sessions.length,
-      readyCount: sessions.filter((s) => s.status === "ready").length,
+      readyCount: sessions.filter((s) => cdpLiveVerified && liveVerifiedSessionIds.has(s.sessionId) && s.status === "ready").length,
     };
   }
 
@@ -1539,6 +1558,8 @@ export function createBrowserWebAiHost(opts = {}) {
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     });
+    cdpLiveVerified = true;
+    liveVerifiedSessionIds.add(session.sessionId);
 
     emitEvent("web_ai.session_connected", {
       sessionId: session.sessionId,
@@ -1587,31 +1608,38 @@ export function createBrowserWebAiHost(opts = {}) {
   }
 
   function listSessions() {
-    const normalized = sessions.map((s) => ({
-      id: s.sessionId,
-      sessionId: s.sessionId,
-      hostId: WEB_AI_HOST_ID,
-      providerId: s.providerId,
-      providerName: s.providerName,
-      title: s.label || s.providerName,
-      model: s.providerId,
-      pageUrl: s.pageUrl,
-      status: s.status,
-      pageState: s.pageState,
-      runState: s.status === "ready" ? "RUN_STATE_IDLE" : "RUN_STATE_WAITING_HUMAN",
-      updatedAt: s.updatedAt,
-      source: "browser_cdp",
-    }));
-    const hasReady = normalized.some((s) => s.status === "ready");
+    const normalized = sessions.map((s) => {
+      const live = cdpLiveVerified && liveVerifiedSessionIds.has(s.sessionId);
+      return {
+        id: s.sessionId,
+        sessionId: s.sessionId,
+        hostId: WEB_AI_HOST_ID,
+        providerId: s.providerId,
+        providerName: s.providerName,
+        title: s.label || s.providerName,
+        model: s.providerId,
+        pageUrl: s.pageUrl,
+        status: s.status,
+        pageState: s.pageState,
+        live,
+        restoredFromDisk: !live,
+        runState: !live ? "RUN_STATE_OFFLINE" : (s.status === "ready" ? "RUN_STATE_IDLE" : "RUN_STATE_WAITING_HUMAN"),
+        updatedAt: s.updatedAt,
+        source: "browser_cdp",
+      };
+    });
+    const hasLive = normalized.some((s) => s.live);
+    const hasLiveReady = normalized.some((s) => s.live && s.status === "ready");
     return {
       hostId: WEB_AI_HOST_ID,
       hostName: WEB_AI_HOST_NAME,
-      online: normalized.length > 0,
-      callable: hasReady,
+      online: hasLive,
+      callable: hasLiveReady,
       sessionCount: normalized.length,
+      liveSessionCount: normalized.filter((s) => s.live).length,
       supportsCreateLive: false,
       supportsVerifiedOpen: false,
-      supportsExistingDirect: hasReady,
+      supportsExistingDirect: hasLiveReady,
       supportsExistingHookInject: false,
       source: "browser_cdp",
       models: [...providers.values()].map((p) => ({ id: p.id, label: p.name })),
@@ -1701,7 +1729,10 @@ export function createBrowserWebAiHost(opts = {}) {
       let targets = [];
       try {
         targets = await listCdpTargets({ port: session.cdpPort, fetchImpl });
+        cdpLiveVerified = true;
       } catch {
+        cdpLiveVerified = false;
+        liveVerifiedSessionIds.clear();
         upsertSession({ ...session, status: "browser_unavailable", pageState: "browser_unavailable", updatedAt: new Date(nowFn()).toISOString() });
         return {
           ok: false,
@@ -1720,6 +1751,7 @@ export function createBrowserWebAiHost(opts = {}) {
         || targets.find((t) => targetMatchesProvider(t, provider, session.pageUrl))
         || null;
       if (!target) {
+        liveVerifiedSessionIds.delete(session.sessionId);
         upsertSession({ ...session, status: "tab_closed", pageState: "tab_closed", updatedAt: new Date(nowFn()).toISOString() });
         return {
           ok: false,
@@ -1855,6 +1887,7 @@ export function createBrowserWebAiHost(opts = {}) {
                   pageState: "ready",
                   updatedAt: finishedIso,
                 });
+                liveVerifiedSessionIds.add(session.sessionId);
                 const result = {
                   ok: true,
                   httpStatus: 200,
@@ -1950,6 +1983,7 @@ export function createBrowserWebAiHost(opts = {}) {
     if (removed.length === 0) {
       return { ok: false, httpStatus: 404, reason: "session_not_found", error: `未找到对应的网页 AI 会话：${sid || pid}` };
     }
+    for (const r of removed) liveVerifiedSessionIds.delete(r.sessionId);
     saveSessions();
     emitEvent("web_ai.session_disconnected", {
       removedSessionIds: removed.map((r) => r.sessionId),

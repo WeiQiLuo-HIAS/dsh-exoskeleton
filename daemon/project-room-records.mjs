@@ -57,22 +57,25 @@ export function roomRecords(events) {
         if (e === last) record = source(type, first.data);
       }
     }
+    const ticketId = safeId(e.topic);
     const version = safeId(type === "submit" ? d.deliveryVersion : type === "review" ? d.testedVersion : "");
     const preview = safeId(d.protocol === delivery ? d.previewRef?.versionId : record?.previewVersionId);
     const check = safeId(record?.verificationId);
     const verdict = type === "review" && Object.hasOwn(decision, d.verdict) ? decision[d.verdict] : "";
-    const title = [kinds[type], e.topic, version, verdict].filter(Boolean).join(" · ");
+    const title = [kinds[type], verdict].filter(Boolean).join(" · ");
     const manifest = d.protocol === delivery && /^[a-f0-9]{64}$/.test(d.sha256 || "") ? d.sha256 : "";
-    const body = [title, preview && (type === "dispatch" ? "派单时原型 " : "送验原型 ") + preview,
-      check && "验收编号 " + check, manifest && "交付摘要 " + manifest,
-      !record && (typeof e.summary === "string" ? e.summary : ""),
+    const summaryText = !record && typeof e.summary === "string" ? e.summary.trim() : "";
+    const body = [
+      record ? record.text : summaryText,
       !record && "这条历史事件仅有摘要。当前工单可另行回查。",
-      record && record.text, record?.excerpted && "〔原文较长，以上为节选。请按工单号核对。〕"]
-      .filter(Boolean).join("\n");
+      record?.excerpted && "〔原文较长，以上为节选。〕",
+    ].filter(Boolean).join("\n") || title;
     result.set(e, { type, title, body, record: {
       type, origin: !record ? "summary" : record.excerpted ? "excerpt" : "event",
+      ...(ticketId ? { ticketId } : {}),
       ...(version ? { version } : {}), ...(preview ? { previewVersionId: preview } : {}),
-      ...(check ? { verificationId: check } : {}), ...(verdict ? { verdict: d.verdict } : {}),
+      ...(check ? { verificationId: check } : {}), ...(manifest ? { sha256: manifest } : {}),
+      ...(verdict ? { verdict: d.verdict } : {}),
     } });
   }
   return result;

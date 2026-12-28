@@ -112,8 +112,11 @@ group("明确点两人，带真实发件者与正文，首次和重放均不得�
   assert.doesNotMatch(JSON.stringify(first),/私人标题/);
   for(const req of f.sent){
     const body=req.text||req.message;
-    assert.ok(body.includes(m.id)&&body.includes(m.text)&&body.includes(m.from));
-    assert.match(body,/项目同伴点名/);assert.doesNotMatch(body,/【机主群消息】/);
+    assert.equal(req.roomMessageId,m.id);
+    assert.ok(body.includes(m.text)&&body.includes(m.from));
+    assert.match(body,new RegExp(`^${m.from} 在「.+」给你发来消息：\\n`));
+    assert.doesNotMatch(body,/\[外骨骼群聊|【机主群消息】|exo-room\.mjs/);
+    assert.ok(!body.includes(m.id));
   }
   assert.equal(m.targets.find(t=>t.id===f.co.id).readConfirmed,true);
   assert.equal(m.targets.find(t=>t.id===f.ds.id).readConfirmed,true);
@@ -295,7 +298,9 @@ group("自建群地址绑定项目、群、本人和方向，移出或借用另�
   const sent=await f.send(n,{groupId});
   assert.equal(sent.deliveryMode,"addressed");
   assert.equal(f.sent[0].sessionId,f.co.sessionId);
-  assert.ok(f.sent[0].text.includes(groupId));
+  assert.equal(f.sent[0].roomId,groupId);
+  assert.ok(f.sent[0].text.includes("合成自建群"));
+  assert.ok(!f.sent[0].text.includes(groupId));
   assert.doesNotMatch(f.sent[0].text,/私人标题|本人确认项目/);
   f.restart();
   assert.ok((await f.send(n,{groupId})).replay);

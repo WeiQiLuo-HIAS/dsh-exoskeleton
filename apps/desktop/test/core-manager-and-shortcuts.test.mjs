@@ -5,8 +5,11 @@
  *     - Reusing an active live daemon recorded in `runtime.json` (even in packaged mode,
  *       never spawning a stale `.staged/core` copy).
  *     - Switching seamlessly when `runtime.json` moves to a newer live daemon origin/buildId.
- *     - Preferring live repo `daemon/server.mjs` via `repo-root.txt` / `EXOSKELETON_REPO_ROOT`
- *       over stale packaged `.staged/core` when cold-starting in non-isolated mode.
+ *     - Preferring bundled `resources/core` in packaged mode by default (never hijacked by external
+ *       `repo-root.txt`), only switching to external source checkout when `EXO_DESKTOP_DEV_CORE_DIR`
+ *       is explicitly configured.
+ *     - Enforcing real `versionCompatible` / protocol checks (rejecting missing/0.0.0/older/major-mismatch).
+ *     - Automatically retrying `fetchCoreJson` with backoff when a fixed port restarts on the same origin.
  *  2. `apps/desktop/scripts/install-shortcuts.mjs`:
  *     - `--dry-run` plans both Desktop and Start Menu 「外骨骼.lnk」 without writing files.
  *     - Real install mode creates valid Windows `.lnk` shortcuts in isolated temp directories,
@@ -19,7 +22,13 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCoreManager, readLiveRuntimeInfo, resolveCorePaths, resolveRequestedCorePort } from "../src/core-manager.mjs";
+import {
+  createCoreManager,
+  evaluateCoreVersionCompatibility,
+  readLiveRuntimeInfo,
+  resolveCorePaths,
+  resolveRequestedCorePort,
+} from "../src/core-manager.mjs";
 import { installShortcuts, planShortcuts, readShortcutInfo } from "../scripts/install-shortcuts.mjs";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -27,9 +36,11 @@ const DESKTOP_ROOT = resolve(TEST_DIR, "..");
 const REPO_ROOT = resolve(DESKTOP_ROOT, "..", "..");
 const INSTALL_SCRIPT = join(DESKTOP_ROOT, "scripts", "install-shortcuts.mjs");
 
-async function startMockHealthServer(buildId) {
-  let port = 0;
+async function startMockHealthServer(buildId, opts = {}) {
+  let port = Number(opts.port) || 0;
   let origin = "";
+  const version = opts.version !== undefined ? opts.version : "0.7.5";
+  const protocolVersion = opts.protocolVersion !== undefined ? opts.protocolVersion : "";
   const srv = http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
@@ -37,7 +48,8 @@ async function startMockHealthServer(buildId) {
         JSON.stringify({
           ok: true,
           pid: process.pid,
-          version: "0.7.5",
+          version,
+          ...(protocolVersion ? { protocolVersion } : {}),
           uiBuildId: buildId,
           port,
           origin,
@@ -46,12 +58,17 @@ async function startMockHealthServer(buildId) {
       );
       return;
     }
+    if (req.url === "/api/ping") {
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, buildId }));
+      return;
+    }
     res.writeHead(404);
     res.end();
   });
   await new Promise((ok, fail) => {
     srv.once("error", fail);
-    srv.listen(0, "127.0.0.1", ok);
+    srv.listen(port, "127.0.0.1", ok);
   });
   port = srv.address().port;
   origin = `http://127.0.0.1:${port}`;
@@ -117,24 +134,113 @@ async function run() {
     assert.equal(stopRes.stopped, false, "must never kill reused external live core");
     console.log("[pass] 1. core-manager reuses live runtime.json daemon and tracks live restarts");
 
-    // 3. resolveCorePaths in non-isolated packaged mode prefers live repo-root.txt over stale packaged core
+    // 3. Packaged mode MUST prefer bundled resources/core by default (never hijacked by repo-root.txt);
+    //    only explicit EXO_DESKTOP_DEV_CORE_DIR switches to external dev checkout.
     const prodHome = join(tmpRoot, "prod-home");
+    const fakePackagedRes = join(tmpRoot, "fake-packaged-resources");
     mkdirSync(prodHome, { recursive: true });
     writeFileSync(join(prodHome, "repo-root.txt"), `${REPO_ROOT}\n`, "utf8");
-    const paths = resolveCorePaths({
+    const packagedDefault = resolveCorePaths({
       isPackaged: true,
       isolated: false,
-      resourcesPath: join(tmpRoot, "fake-packaged-resources"),
+      resourcesPath: fakePackagedRes,
       exoHome: prodHome,
       env: {},
     });
-    assert.equal(paths.coreSource, "live-repo", "packaged non-isolated cold-start should prefer live source repo");
-    assert.equal(paths.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+    assert.equal(packagedDefault.coreSource, "bundled-packaged", "packaged build must default to bundled resources/core even if repo-root.txt exists");
+    assert.equal(packagedDefault.daemonScript, join(fakePackagedRes, "core", "daemon", "server.mjs"));
+
+    const packagedDevOverride = resolveCorePaths({
+      isPackaged: true,
+      isolated: false,
+      resourcesPath: fakePackagedRes,
+      exoHome: prodHome,
+      env: { EXO_DESKTOP_DEV_CORE_DIR: REPO_ROOT },
+    });
+    assert.equal(packagedDevOverride.coreSource, "dev-override", "explicit EXO_DESKTOP_DEV_CORE_DIR should override packaged core");
+    assert.equal(packagedDevOverride.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+
+    const devPaths = resolveCorePaths({
+      isPackaged: false,
+      isolated: false,
+      resourcesPath: fakePackagedRes,
+      exoHome: prodHome,
+      env: {},
+    });
+    assert.equal(devPaths.coreSource, "live-repo", "unpacked dev mode should continue to prefer live source repo");
+    assert.equal(devPaths.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+
     assert.equal(resolveRequestedCorePort({}, {}, false), null, "production cold-start must omit --port 0 so daemon binds fixed 18956");
     assert.equal(resolveRequestedCorePort({}, {}, true), 0, "isolated test mode should keep ephemeral port 0");
     assert.equal(resolveRequestedCorePort({ port: 19999 }, {}, false), 19999, "explicit options.port should win");
     assert.equal(resolveRequestedCorePort({}, { EXOSKELETON_PORT: "18999" }, false), 18999, "EXOSKELETON_PORT env should win");
-    console.log("[pass] 2. resolveCorePaths and fixed-18956 production port resolution verified");
+    console.log("[pass] 2. packaged resources/core precedence, EXO_DESKTOP_DEV_CORE_DIR override, and fixed-18956 port resolution verified");
+
+    // 3b. Real versionCompatible & protocol gate (never silently returns true)
+    assert.equal(evaluateCoreVersionCompatibility("0.8.0", "0.8.0").compatible, true);
+    assert.equal(evaluateCoreVersionCompatibility("0.8.5", "0.7.0").compatible, true);
+    assert.equal(evaluateCoreVersionCompatibility("0.0.0", "0.7.0").compatible, false, "0.0.0 must be rejected");
+    assert.equal(evaluateCoreVersionCompatibility("", "0.7.0").compatible, false, "empty version must be rejected");
+    assert.equal(evaluateCoreVersionCompatibility("not-semver", "0.7.0").compatible, false, "invalid semver must be rejected");
+    assert.equal(evaluateCoreVersionCompatibility("0.6.9", "0.7.0").compatible, false, "older minor version must be rejected");
+    assert.equal(evaluateCoreVersionCompatibility("1.0.0", "0.8.0").compatible, false, "major mismatch must be rejected");
+    assert.equal(
+      evaluateCoreVersionCompatibility("0.8.0", "0.8.0", { coreProtocolVersion: "1", expectedProtocolVersion: "2" }).compatible,
+      false,
+      "protocol mismatch must be rejected",
+    );
+
+    const badVerSrv = await startMockHealthServer("bad-ver", { version: "0.0.0" });
+    try {
+      const badRt = join(fakeHome, "runtime-bad-ver.json");
+      writeFileSync(badRt, JSON.stringify({ origin: badVerSrv.origin, pid: process.pid }), "utf8");
+      const strictMgr = createCoreManager({
+        isPackaged: true,
+        resourcesPath: fakePackagedRes,
+        homeDir: fakeHome,
+        runtimeFilePath: badRt,
+        isolated: true,
+        desktopVersion: "0.8.0",
+      });
+      await assert.rejects(
+        () => strictMgr.ensureCoreStarted(),
+        (err) => err?.code === "EXO_CORE_VERSION_INCOMPATIBLE" && err?.reason === "invalid_or_missing_version",
+        "ensureCoreStarted must reject incompatible 0.0.0 core instead of silently reusing it",
+      );
+    } finally {
+      await badVerSrv.close().catch(() => {});
+    }
+    console.log("[pass] 2b. real versionCompatible & protocol compatibility gate verified");
+
+    // 3c. Fixed-port restart window: fetchCoreJson retries with backoff even when restarted on the EXACT same port
+    let restartedSamePortSrv = null;
+    try {
+      const fixedPort = live2.port;
+      const fixedOrigin = live2.origin;
+      // Confirm initial request works on live2
+      const beforeRestart = await manager.fetchCoreJson("/api/ping");
+      assert.equal(beforeRestart.ok, true);
+      assert.equal(beforeRestart.data?.buildId, "build002");
+
+      // Simulate daemon restart on the exact same port: close live2, bring up new server on fixedPort after 90ms
+      await live2.close();
+      const restartPromise = (async () => {
+        await new Promise((r) => setTimeout(r, 90));
+        restartedSamePortSrv = await startMockHealthServer("build003-restarted", { port: fixedPort });
+      })();
+
+      const afterRestart = await manager.fetchCoreJson("/api/ping", {
+        retries: 4,
+        retryDelaysMs: [60, 100, 140, 180],
+      });
+      await restartPromise;
+      assert.equal(afterRestart.ok, true, "fetchCoreJson must recover across fixed-port restart on same origin");
+      assert.equal(afterRestart.data?.buildId, "build003-restarted");
+      assert.equal(manager.getCoreOrigin(), fixedOrigin);
+    } finally {
+      if (restartedSamePortSrv) await restartedSamePortSrv.close().catch(() => {});
+    }
+    console.log("[pass] 2c. fixed-port same-origin restart backoff retry in fetchCoreJson verified");
 
     // 4. install-shortcuts.mjs --dry-run does not touch disk
     const fakeDesktop = join(tmpRoot, "Desktop");

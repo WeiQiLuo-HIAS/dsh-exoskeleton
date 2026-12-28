@@ -1,17 +1,42 @@
 /* Exoskeleton Cockpit Client: Theme, Rooms Frame, Per-Space Layout, Resizers, Workspaces & Preview Frame */
 /* ===== Theme, Embedded Rooms & Layout Controls ===== */
-function getRoomsTargetOrigin() {
-  if (state.daemonOrigin) return state.daemonOrigin;
+function getSameOrigin() {
   if (window.location && window.location.origin && window.location.origin !== "null") return window.location.origin;
+  return "";
+}
+
+function getRoomsTargetOrigin() {
+  var same = getSameOrigin();
+  if (same) return same;
+  if (state.daemonOrigin) return state.daemonOrigin;
   return "*";
 }
 
+function shouldUseRelativeFramePath() {
+  if (isEmbeddedHost()) return true;
+  return Boolean(getSameOrigin());
+}
+
 function buildRoomsEmbeddedUrl(workspaceDir) {
-  var base = state.daemonOrigin ? (state.daemonOrigin + "/rooms") : "/rooms";
+  var base = shouldUseRelativeFramePath() ? "/rooms" : (state.daemonOrigin ? (state.daemonOrigin + "/rooms") : "/rooms");
   var params = ["embedded=1", "theme=" + encodeURIComponent(state.theme)];
   var ws = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
   if (ws) params.push("workspaceDir=" + encodeURIComponent(ws));
   return base + "?" + params.join("&");
+}
+
+function postSseStatusToFrame(frame) {
+  if (!frame || !frame.contentWindow) return;
+  var targetOrigin = getRoomsTargetOrigin();
+  if (!targetOrigin) return;
+  try {
+    var connected = Boolean(state.sseSource && state.sseSource.readyState !== 2);
+    frame.contentWindow.postMessage({
+      type: "exo:sse",
+      event: "sse.status",
+      data: { connected: connected, at: Date.now() }
+    }, targetOrigin);
+  } catch (e) {}
 }
 
 function postThemeToRoomsFrame() {
@@ -42,7 +67,7 @@ function ensureRoomsFrameLoaded(workspaceDir) {
   var targetWs = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
   if (!state.roomsFrameLoaded) {
     if (targetWs) state.pendingRoomSelectWs = targetWs;
-    if (isEmbeddedHost() && !state.daemonOrigin) {
+    if (!shouldUseRelativeFramePath() && !state.daemonOrigin) {
       if (fallback) fallback.classList.remove("hidden");
       return;
     }
@@ -54,6 +79,7 @@ function ensureRoomsFrameLoaded(workspaceDir) {
         state.roomsFrameLoaded = true;
         if (fallback) fallback.classList.add("hidden");
         postThemeToRoomsFrame();
+        postSseStatusToFrame(frame);
         if (state.pendingRoomSelectWs) {
           var queued = state.pendingRoomSelectWs;
           state.pendingRoomSelectWs = "";
@@ -66,11 +92,12 @@ function ensureRoomsFrameLoaded(workspaceDir) {
   }
   if (fallback) fallback.classList.add("hidden");
   postThemeToRoomsFrame();
+  postSseStatusToFrame(frame);
   if (targetWs) postRoomSelectToFrame(targetWs);
 }
 
 function buildSwarmEmbeddedUrl() {
-  var base = state.daemonOrigin ? (state.daemonOrigin + "/swarm") : "/swarm";
+  var base = shouldUseRelativeFramePath() ? "/swarm" : (state.daemonOrigin ? (state.daemonOrigin + "/swarm") : "/swarm");
   return base + "?embedded=1&theme=" + encodeURIComponent(state.theme);
 }
 
@@ -87,7 +114,7 @@ function ensureSwarmFrameLoaded() {
   var fallback = $("swarmFallback");
   if (!frame) return;
   if (!state.swarmFrameLoaded) {
-    if (isEmbeddedHost() && !state.daemonOrigin) {
+    if (!shouldUseRelativeFramePath() && !state.daemonOrigin) {
       if (fallback) fallback.classList.remove("hidden");
       return;
     }
@@ -99,6 +126,7 @@ function ensureSwarmFrameLoaded() {
         state.swarmFrameLoaded = true;
         if (fallback) fallback.classList.add("hidden");
         postThemeToSwarmFrame();
+        postSseStatusToFrame(frame);
       };
       frame.src = url;
     }
@@ -106,6 +134,22 @@ function ensureSwarmFrameLoaded() {
   }
   if (fallback) fallback.classList.add("hidden");
   postThemeToSwarmFrame();
+  postSseStatusToFrame(frame);
+}
+
+function handleEmbeddedFrameSwitchViewMessage(ev) {
+  var myOrigin = getSameOrigin();
+  if (ev.origin && myOrigin && ev.origin !== myOrigin) return;
+  var msg = ev && ev.data;
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "exo:switchView" && typeof msg.view === "string" && msg.view.trim()) {
+    var nextView = msg.view.trim();
+    var wsOpt = typeof msg.workspaceDir === "string" && msg.workspaceDir.trim() ? { workspaceDir: msg.workspaceDir.trim() } : undefined;
+    setActiveView(nextView, wsOpt);
+  }
+}
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("message", handleEmbeddedFrameSwitchViewMessage);
 }
 
 function applyTheme(nextTheme, persist) {
@@ -176,6 +220,7 @@ function applySpaceLayoutForKey(spaceKey) {
       state.sidebarWidth = Math.round(src.sidebarWidth);
     }
     if (typeof src.sidebarRail === "boolean") state.sidebarRail = src.sidebarRail;
+    else if (typeof src.sidebarCollapsed === "boolean") state.sidebarRail = src.sidebarCollapsed;
     if (typeof src.workbenchWidth === "number" && src.workbenchWidth >= 200 && src.workbenchWidth <= 760) {
       state.workbenchWidth = Math.round(src.workbenchWidth);
     }
@@ -190,8 +235,11 @@ function applySpaceLayoutForKey(spaceKey) {
     }
   }
   if (saved) {
-    if (saved.collapsedWidgetIds && typeof saved.collapsedWidgetIds === "object") {
-      state.collapsedWidgetIds = Object.assign({}, saved.collapsedWidgetIds);
+    var savedCollapsedWidgets = (saved.collapsedWidgetIds && typeof saved.collapsedWidgetIds === "object")
+      ? saved.collapsedWidgetIds
+      : ((saved.collapsedWidgets && typeof saved.collapsedWidgets === "object") ? saved.collapsedWidgets : null);
+    if (savedCollapsedWidgets) {
+      state.collapsedWidgetIds = Object.assign({}, savedCollapsedWidgets);
     } else {
       state.collapsedWidgetIds = {};
     }
@@ -220,7 +268,13 @@ function syncLayoutCssVars() {
   var sb = $("sidebar");
   if (sb) sb.classList.toggle("is-rail", Boolean(state.sidebarRail) && !isNarrow);
   var leftRes = $("leftPaneResizer");
-  if (leftRes) leftRes.classList.toggle("is-hidden", !state.sidebarOpen || isEmbeddedHost() || isNarrow);
+  if (leftRes) {
+    leftRes.classList.toggle("is-hidden", isEmbeddedHost() || isNarrow);
+    leftRes.classList.toggle("is-collapsed-edge", !state.sidebarOpen && !isEmbeddedHost() && !isNarrow);
+    leftRes.title = !state.sidebarOpen
+      ? "向右拖动或双击展开左侧导航"
+      : "左右拖动调整侧栏宽度；双击切换 52px 图标轨";
+  }
   var pane = $("sideWorkbenchPane");
   if (pane) {
     if (isNarrow || isEmbeddedHost()) {
@@ -234,19 +288,23 @@ function syncLayoutCssVars() {
   var wbScrim = $("workbenchScrim");
   if (wbScrim) wbScrim.classList.toggle("open", Boolean(state.workbenchDrawerOpen) && (isNarrow || isEmbeddedHost()));
   var rightRes = $("rightPaneResizer");
-  if (rightRes) rightRes.classList.toggle("is-hidden", Boolean(state.workbenchCollapsed) || isEmbeddedHost() || isNarrow);
+  if (rightRes) {
+    rightRes.classList.toggle("is-hidden", isEmbeddedHost() || isNarrow);
+    rightRes.classList.toggle("is-collapsed-edge", Boolean(state.workbenchCollapsed) && !isEmbeddedHost() && !isNarrow);
+    rightRes.title = state.workbenchCollapsed
+      ? "向左拖动或双击展开右侧面板"
+      : "左右拖动调整右侧面板宽度；双击收起或展开";
+  }
 }
 
-function persistCurrentSpaceLayout(syncBackend) {
-  var key = getActiveSpaceKey();
-  var all = readAllSpaceLayouts();
+function buildCurrentSpaceLayoutSnapshot() {
   var effectiveCollapsed = state.workbenchCollapsed;
   if (state.activeView === "compare_stage" && state.workbenchCollapsedBeforeCompare !== null) {
     effectiveCollapsed = Boolean(state.workbenchCollapsedBeforeCompare);
   } else if (state.peekMode && state.workbenchCollapsedBeforePeek !== null) {
     effectiveCollapsed = Boolean(state.workbenchCollapsedBeforePeek);
   }
-  var snapshot = {
+  return {
     sidebarWidth: state.sidebarWidth,
     sidebarRail: Boolean(state.sidebarRail),
     workbenchWidth: state.workbenchWidth,
@@ -255,6 +313,20 @@ function persistCurrentSpaceLayout(syncBackend) {
     widgetHeights: Object.assign({}, state.widgetHeights || {}),
     hiddenViews: Object.assign({}, getCurrentSpaceHiddenViews())
   };
+}
+
+function cancelPendingLayoutSync(spaceId) {
+  if (state.layoutSyncTimer && (!spaceId || !state.pendingLayoutSyncSpaceId || state.pendingLayoutSyncSpaceId === spaceId)) {
+    clearTimeout(state.layoutSyncTimer);
+    state.layoutSyncTimer = null;
+    state.pendingLayoutSyncSpaceId = "";
+  }
+}
+
+function persistCurrentSpaceLayout(syncBackend) {
+  var key = getActiveSpaceKey();
+  var all = readAllSpaceLayouts();
+  var snapshot = buildCurrentSpaceLayoutSnapshot();
   all[key] = snapshot;
   var sp = getActiveSpaceObject();
   var wsDir = (sp && sp.workspaceDir) || getTargetWorkspaceDir();
@@ -270,15 +342,24 @@ function persistCurrentSpaceLayout(syncBackend) {
   writeAllSpaceLayouts(all);
   if (syncBackend) {
     if (sp && sp.spaceId && sp.spaceId !== "@all" && sp.spaceId !== "default-space" && sp.spaceId !== "ws-fallback") {
-      var payload = { spaceId: sp.spaceId, layout: snapshot };
-      if (sp.workspaceDir) payload.workspaceDir = sp.workspaceDir;
-      fetchJson("/api/exoskeleton/spaces/recipe", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload)
-      });
+      cancelPendingLayoutSync();
+      var targetSpaceId = sp.spaceId;
+      var targetWsDir = sp.workspaceDir || "";
+      state.pendingLayoutSyncSpaceId = targetSpaceId;
+      state.layoutSyncTimer = setTimeout(function () {
+        state.layoutSyncTimer = null;
+        state.pendingLayoutSyncSpaceId = "";
+        var payload = { spaceId: targetSpaceId, layout: buildCurrentSpaceLayoutSnapshot() };
+        if (targetWsDir) payload.workspaceDir = targetWsDir;
+        fetchJson("/api/exoskeleton/spaces/recipe", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      }, 120);
     }
   }
+  return snapshot;
 }
 
 function initPaneResizers() {
@@ -289,9 +370,15 @@ function initPaneResizers() {
     if (!handleEl) return;
     handleEl.addEventListener("dblclick", function () {
       if (side === "left") {
-        state.sidebarRail = !state.sidebarRail;
-        if (!state.sidebarRail && state.sidebarWidth < 180) state.sidebarWidth = 248;
-        syncLayoutCssVars();
+        if (!state.sidebarOpen) {
+          state.sidebarOpen = true;
+          state.sidebarRail = false;
+          setSidebarOpen(true);
+        } else {
+          state.sidebarRail = !state.sidebarRail;
+          if (!state.sidebarRail && state.sidebarWidth < 180) state.sidebarWidth = 248;
+          syncLayoutCssVars();
+        }
         persistCurrentSpaceLayout(true);
       } else {
         state.workbenchCollapsed = !state.workbenchCollapsed;
@@ -306,8 +393,9 @@ function initPaneResizers() {
       if (ev.button !== 0 || isNarrowDrawerViewport()) return;
       ev.preventDefault();
       var startX = ev.clientX;
-      var startLeftW = state.sidebarRail ? 52 : (state.sidebarWidth || 248);
-      var startRightW = state.workbenchWidth || 308;
+      var startLeftW = !state.sidebarOpen ? 0 : (state.sidebarRail ? 52 : (state.sidebarWidth || 248));
+      var startRightW = state.workbenchCollapsed ? 0 : (state.workbenchWidth || 308);
+      var cleaned = false;
       handleEl.classList.add("is-dragging");
       document.body.classList.add("is-resizing");
 
@@ -315,11 +403,17 @@ function initPaneResizers() {
         var dx = moveEv.clientX - startX;
         if (side === "left") {
           var nextW = startLeftW + dx;
-          if (nextW < 92) {
-            state.sidebarRail = true;
-          } else {
-            state.sidebarRail = false;
-            state.sidebarWidth = Math.max(150, Math.min(520, Math.round(nextW)));
+          if (!state.sidebarOpen && nextW >= 36) {
+            state.sidebarOpen = true;
+            setSidebarOpen(true);
+          }
+          if (state.sidebarOpen) {
+            if (nextW < 92) {
+              state.sidebarRail = true;
+            } else {
+              state.sidebarRail = false;
+              state.sidebarWidth = Math.max(150, Math.min(520, Math.round(nextW)));
+            }
           }
           syncLayoutCssVars();
         } else {
@@ -334,18 +428,39 @@ function initPaneResizers() {
         }
       }
 
-      function onUp() {
+      function onKey(keyEv) {
+        if (keyEv && keyEv.key === "Escape") cleanup();
+      }
+
+      function onVisibility() {
+        if (document.hidden) cleanup();
+      }
+
+      function cleanup() {
+        if (cleaned) return;
+        cleaned = true;
         document.removeEventListener("mousemove", onMove);
-        document.removeEventListener("mouseup", onUp);
+        document.removeEventListener("mouseup", cleanup);
+        document.removeEventListener("pointerup", cleanup);
+        document.removeEventListener("pointercancel", cleanup);
+        document.removeEventListener("keydown", onKey);
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("blur", cleanup);
         handleEl.classList.remove("is-dragging");
         document.body.classList.remove("is-resizing");
+        document.body.classList.remove("is-resizing-row");
         renderSideWorkbench();
         renderSpaceTabsBar();
         persistCurrentSpaceLayout(true);
       }
 
       document.addEventListener("mousemove", onMove);
-      document.addEventListener("mouseup", onUp);
+      document.addEventListener("mouseup", cleanup);
+      document.addEventListener("pointerup", cleanup);
+      document.addEventListener("pointercancel", cleanup);
+      document.addEventListener("keydown", onKey);
+      document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("blur", cleanup);
     });
   }
 
@@ -364,7 +479,7 @@ function initPaneResizers() {
         delete state.widgetHeights[wid];
         var card = handle.closest(".wb-widget");
         if (card) { card.style.height = ""; card.style.flexShrink = ""; }
-        persistCurrentSpaceLayout(false);
+        persistCurrentSpaceLayout(true);
       }
     });
     wbBox.addEventListener("mousedown", function (ev) {
@@ -377,8 +492,10 @@ function initPaneResizers() {
       ev.preventDefault();
       var startY = ev.clientY;
       var startH = card.getBoundingClientRect().height;
+      var cleaned = false;
       handle.classList.add("is-dragging");
       document.body.classList.add("is-resizing");
+      document.body.classList.add("is-resizing-row");
       function onMove(moveEv) {
         var nextH = Math.max(96, Math.min(720, Math.round(startH + (moveEv.clientY - startY))));
         card.style.height = nextH + "px";
@@ -386,15 +503,34 @@ function initPaneResizers() {
         if (!state.widgetHeights) state.widgetHeights = {};
         state.widgetHeights[wid] = nextH;
       }
-      function onUp() {
+      function onKey(keyEv) {
+        if (keyEv && keyEv.key === "Escape") cleanup();
+      }
+      function onVisibility() {
+        if (document.hidden) cleanup();
+      }
+      function cleanup() {
+        if (cleaned) return;
+        cleaned = true;
         document.removeEventListener("mousemove", onMove);
-        document.removeEventListener("mouseup", onUp);
+        document.removeEventListener("mouseup", cleanup);
+        document.removeEventListener("pointerup", cleanup);
+        document.removeEventListener("pointercancel", cleanup);
+        document.removeEventListener("keydown", onKey);
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("blur", cleanup);
         handle.classList.remove("is-dragging");
         document.body.classList.remove("is-resizing");
-        persistCurrentSpaceLayout(false);
+        document.body.classList.remove("is-resizing-row");
+        persistCurrentSpaceLayout(true);
       }
       document.addEventListener("mousemove", onMove);
-      document.addEventListener("mouseup", onUp);
+      document.addEventListener("mouseup", cleanup);
+      document.addEventListener("pointerup", cleanup);
+      document.addEventListener("pointercancel", cleanup);
+      document.addEventListener("keydown", onKey);
+      document.addEventListener("visibilitychange", onVisibility);
+      window.addEventListener("blur", cleanup);
     });
   }
 }
@@ -738,9 +874,10 @@ function renderWorkspaceSelector() {
   }).join("");
 }
 
-function switchWorkspace(wsDir) {
+function switchWorkspace(wsDir, opts) {
   var next = String(wsDir || "").trim();
   if (!next || (sameWorkspace(next, state.selectedWorkspaceDir) && state.workspaceStatus !== "error")) return;
+  var cfg = opts && typeof opts === "object" ? opts : {};
   var epoch = ++state.workspaceEpoch;
   state.copyRequest++;
   state.selectedWorkspaceDir = next;
@@ -750,6 +887,10 @@ function switchWorkspace(wsDir) {
     applySpaceLayoutForKey(matchedSpace.spaceId);
   }
   broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: next });
+  if (state.roomsFrameLoaded) {
+    state.roomsFrameTargetDir = next;
+    postRoomSelectToFrame(next);
+  }
   state.workspaceStatus = "loading";
   state.lastSyncTime = "";
   state.wbState = state.undo = state.surface = null;
@@ -778,12 +919,14 @@ function switchWorkspace(wsDir) {
     frame.style.display = "none";
     frame.src = "about:blank";
   }
-  renderAllVisible();
-  renderUndoPanel();
+  if (!cfg.deferRender) {
+    renderAllVisible();
+    renderUndoPanel();
+  }
   connectSse();
   refreshWorkbenchState().then(function () {
     if (epoch !== state.workspaceEpoch || !currentWorkspaceReady()) return;
-    showToast("已切换到项目：" + workspaceBaseName(next));
+    if (!cfg.silentToast) showToast("已切换到项目：" + workspaceBaseName(next));
   });
   refreshUndoList();
   refreshSurfaceState();

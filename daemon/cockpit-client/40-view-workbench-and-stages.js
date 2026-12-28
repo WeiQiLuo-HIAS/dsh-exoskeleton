@@ -63,7 +63,9 @@ function getActiveSpaceObject() {
     var customGroups = Array.isArray(state.customRoomGroups) ? state.customRoomGroups : [];
     for (var cg = 0; cg < customGroups.length; cg += 1) {
       if (customGroups[cg] && customGroups[cg].workspaceDir === state.activeSpaceId) {
-        var cgTitle = sanitizePlainCopy(String(customGroups[cg].title || "自建群聊"));
+        var rawCgTitle = String(customGroups[cg].title || "").trim();
+        var cleanedCgTitle = typeof stripSystemCodeTokens === "function" ? stripSystemCodeTokens(rawCgTitle) : rawCgTitle.replace(/\b(?:group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})\b/gi, "").trim();
+        var cgTitle = sanitizePlainCopy(cleanedCgTitle || "自建群聊");
         return {
           spaceId: customGroups[cg].workspaceDir,
           displayName: cgTitle,
@@ -163,7 +165,9 @@ function renderSidebarSpaces() {
   for (var cg = 0; cg < customGroups.length; cg += 1) {
     var grp = customGroups[cg];
     if (!grp || !grp.workspaceDir) continue;
-    var cgTitle = sanitizePlainCopy(String(grp.title || "自建群聊"));
+    var rawGrpTitle = String(grp.title || "").trim();
+    var cleanGrpTitle = typeof stripSystemCodeTokens === "function" ? stripSystemCodeTokens(rawGrpTitle) : rawGrpTitle.replace(/\b(?:group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})\b/gi, "").trim();
+    var cgTitle = sanitizePlainCopy(cleanGrpTitle || "自建群聊");
     var cgAct = activeSp && activeSp.spaceId === grp.workspaceDir;
     var cgGlyph = (cgTitle && cgTitle.length > 0) ? cgTitle.slice(0, 1) : "群";
     rows.push(
@@ -186,7 +190,7 @@ function renderSidebarSpaces() {
     var tpl = SPACE_TEMPLATE_META[sp.templateId] || SPACE_TEMPLATE_META.blank;
     var isAct = activeSp && activeSp.spaceId === sp.spaceId;
     var disp = sp.isTopicSpace
-      ? sanitizePlainCopy(String(sp.displayName || sp.name || "自建话题"))
+      ? sanitizePlainCopy((typeof stripSystemCodeTokens === "function" ? stripSystemCodeTokens(String(sp.displayName || sp.name || "")) : String(sp.displayName || sp.name || "")) || "自建话题")
       : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir);
     var glyph = (disp && disp.length > 0) ? disp.slice(0, 1) : tpl.glyph;
     rows.push(

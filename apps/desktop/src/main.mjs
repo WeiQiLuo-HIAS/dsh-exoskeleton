@@ -3,7 +3,7 @@
  *
  * Native Electron 35+ shell providing:
  *  - Single-instance lock & managed single-instance Core Daemon reuse/spawn
- *  - Frameless Mica/translucent Main Window (releases renderer on close-to-tray)
+ *  - Frameless Mica/translucent Main Window (hides cleanly on close-to-tray, preserving renderer state)
  *  - Translucent draggable right-edge floating tab (click or drag-in to peek)
  *  - Frameless translucent Peek Window (`Alt+Space` / blur & Esc auto-hide)
  *  - Bottom-right Corner Decision popup (adaptive 6s visible / 15s hidden polling, auto-hide when resolved)
@@ -33,6 +33,7 @@ import { renderAppIconPng } from "./icons.mjs";
 import { createDesktopSettingsStore, normalizeShortcut } from "./settings-store.mjs";
 import { checkForDesktopUpdate } from "./updater.mjs";
 import { createDecisionIslandManager } from "./decision-island-manager.mjs";
+import { createMainWindowLifecycle, resolveMainWindowCloseBehavior } from "./window-lifecycle.mjs";
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = resolve(SRC_DIR, "..");
@@ -55,6 +56,7 @@ const E2E_SCENARIO = typeof process.env.EXO_DESKTOP_E2E_SCENARIO === "string"
   ? process.env.EXO_DESKTOP_E2E_SCENARIO.trim()
   : "";
 const IS_E2E_MODE = Boolean(E2E_SCENARIO);
+const IS_INTERACTIVE_E2E_MODE = E2E_SCENARIO === "peek-open-main-and-buttons";
 const CAPTURE_DIR = typeof process.env.EXO_DESKTOP_CAPTURE_DIR === "string"
   ? process.env.EXO_DESKTOP_CAPTURE_DIR.trim()
   : "";
@@ -79,6 +81,7 @@ const CORNER_HEIGHT = 230;
 const POLL_INTERVAL_VISIBLE_MS = 6000;
 const POLL_INTERVAL_HIDDEN_MS = 15000;
 const POLL_IMMEDIATE_MIN_GAP_MS = 800;
+const PEEK_BLUR_LOCK_MAX_MS = 60_000;
 
 function isSafeExternalUrl(raw) {
   const s = typeof raw === "string" ? raw.trim() : "";
@@ -159,7 +162,15 @@ function detectEmergencyStopped(safetyStatus) {
 }
 
 // Single-instance lock (skipped in isolated / smoke test mode so it never collides with user instance)
-if (!isolation.isIsolated) {
+if (isolation.isIsolated) {
+  try {
+    const isolatedUserData = join(isolation.exoHome, "electron-userdata");
+    mkdirSync(isolatedUserData, { recursive: true });
+    app.setPath("userData", isolatedUserData);
+  } catch {
+    // ignore
+  }
+} else {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
@@ -198,10 +209,13 @@ let lastPollCompletedAt = 0;
 let pollingStarted = false;
 let currentShortcut = "";
 let lastPeekBlurHideAt = 0;
+let peekBlurLockDepth = 0;
+let peekBlurLockUntil = 0;
 let cornerPendingIds = [];
 const dismissedPendingIds = new Set();
 
 const liveState = {
+  online: null,
   status: "idle", // "idle" | "busy" | "pending" | "stopped"
   emergencyStopped: false,
   pendingCount: 0,
@@ -261,18 +275,42 @@ function pushEdgeTabState() {
   }
 }
 
-function broadcastThemeChange() {
-  const payload = {
+function buildThemePayload() {
+  return {
     theme: getThemeName(),
     shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
   };
+}
+
+function pushPeekLiveStatus(targetWin = peekWindow) {
+  if (!targetWin || targetWin.isDestroyed()) return;
+  if (typeof liveState.online !== "boolean") return;
+  try {
+    targetWin.webContents.send("exo:status-changed", {
+      online: liveState.online,
+      status: liveState.status,
+      emergencyStopped: Boolean(liveState.emergencyStopped),
+      pendingCount: Number(liveState.pendingCount) || 0,
+      busy: Boolean(liveState.busy),
+      coreOrigin: coreManager.getCoreOrigin() || "",
+    });
+  } catch {
+    // ignore
+  }
+}
+
+function pushThemeToWindow(targetWin) {
+  if (!targetWin || targetWin.isDestroyed()) return;
+  try {
+    targetWin.webContents.send("exo:theme-changed", buildThemePayload());
+  } catch {
+    // ignore
+  }
+}
+
+function broadcastThemeChange() {
   for (const win of [mainWindow, peekWindow, cornerWindow]) {
-    if (!win || win.isDestroyed()) continue;
-    try {
-      win.webContents.send("exo:theme-changed", payload);
-    } catch {
-      // ignore
-    }
+    pushThemeToWindow(win);
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
@@ -320,18 +358,21 @@ function computeCornerBounds() {
   return { x, y, width: CORNER_WIDTH, height: CORNER_HEIGHT };
 }
 
+function isSilentAutomationMode() {
+  return Boolean(IS_SMOKE_MODE || IS_CAPTURE_MODE || (IS_E2E_MODE && !IS_INTERACTIVE_E2E_MODE));
+}
+
 function createMainWindow(opts = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!IS_SMOKE_MODE && !IS_CAPTURE_MODE && !IS_E2E_MODE) {
-      mainWindow.show();
-      mainWindow.focus();
-      triggerImmediateStatusPoll();
+    if (!opts.deferLoad) {
+      bringMainWindowToFront(mainWindow, { forceActivate: opts.forceActivate });
     }
     return mainWindow;
   }
 
-  const origin = coreManager.getCoreOrigin();
+  const origin = typeof opts.origin === "string" && opts.origin
+    ? opts.origin
+    : coreManager.getCoreOrigin();
   const bgColor = typeof opts.backgroundColor === "string" && opts.backgroundColor
     ? opts.backgroundColor
     : getMainBgColor();
@@ -346,7 +387,7 @@ function createMainWindow(opts = {}) {
     minHeight: MAIN_MIN_HEIGHT,
     frame: false,
     show: false,
-    skipTaskbar: IS_SMOKE_MODE || IS_CAPTURE_MODE || IS_E2E_MODE,
+    skipTaskbar: isSilentAutomationMode(),
     title: "外骨骼",
     icon: getWindowIcon(),
     backgroundColor: bgColor,
@@ -365,22 +406,46 @@ function createMainWindow(opts = {}) {
   }
   attachSafeNavigation(win);
 
-  win.once("ready-to-show", () => {
-    if (!win.isDestroyed() && !IS_SMOKE_MODE && !IS_CAPTURE_MODE && !IS_E2E_MODE) {
-      win.show();
-      win.focus();
+  if (!opts.deferLoad) {
+    let revealedDirect = false;
+    let directFallbackTimer = null;
+    const revealDirect = () => {
+      if (revealedDirect) return;
+      revealedDirect = true;
+      if (directFallbackTimer) {
+        clearTimeout(directFallbackTimer);
+        directFallbackTimer = null;
+      }
+      if (!win.isDestroyed()) {
+        bringMainWindowToFront(win, { forceActivate: opts.forceActivate });
+      }
+    };
+    win.once("ready-to-show", revealDirect);
+    if (!isSilentAutomationMode() || opts.forceActivate) {
+      directFallbackTimer = setTimeout(revealDirect, 1000);
+      directFallbackTimer.unref?.();
     }
-  });
+    win.once("closed", () => {
+      if (directFallbackTimer) {
+        clearTimeout(directFallbackTimer);
+        directFallbackTimer = null;
+      }
+    });
+  }
 
   win.on("close", (event) => {
-    if (isQuitting) return;
-    if (settingsStore.get().closeToTray !== false) {
+    const decision = resolveMainWindowCloseBehavior({
+      isQuitting,
+      closeToTray: settingsStore.get().closeToTray,
+      action: "close",
+    });
+    if (decision.preventDefault) {
       event.preventDefault();
-      // Hide and destroy the main window renderer to release background memory while tray & edge tab stay alive
-      win.hide();
-      setImmediate(() => {
-        if (!win.isDestroyed()) win.destroy();
-      });
+      // Hide main window cleanly to preserve renderer state (drafts, scroll, expanded sections)
+      // while tray, edge tab, core daemon, and mobile channel remain alive.
+      if (decision.shouldHide && !win.isDestroyed()) {
+        win.hide();
+      }
     }
   });
 
@@ -415,18 +480,30 @@ function createMainWindow(opts = {}) {
   win.on("closed", clearReconnectTimer);
   win.webContents.on("did-finish-load", () => {
     const curUrl = win.webContents.getURL() || "";
-    if (curUrl.startsWith(origin)) clearReconnectTimer();
+    const activeOrigin = coreManager.getCoreOrigin() || origin;
+    if (activeOrigin && curUrl.startsWith(activeOrigin)) clearReconnectTimer();
   });
 
   win.webContents.on("did-fail-load", (_e, code, desc, validatedUrl, isMainFrame) => {
     if (code === -3 || isMainFrame === false || win.isDestroyed()) return;
     if (typeof validatedUrl === "string" && validatedUrl.startsWith("data:")) return;
-    const retryTarget = (typeof validatedUrl === "string" && validatedUrl.startsWith(origin)) ? validatedUrl : `${origin}/`;
+    let retryPath = "/";
+    try {
+      if (typeof validatedUrl === "string" && /^https?:\/\//i.test(validatedUrl)) {
+        const parsed = new URL(validatedUrl);
+        retryPath = `${parsed.pathname || "/"}${parsed.search || ""}${parsed.hash || ""}`;
+      }
+    } catch {
+      retryPath = "/";
+    }
     const fallback = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>外骨骼</title>
 <style>body{margin:0;font-family:"Microsoft YaHei UI",system-ui,sans-serif;background:${getMainBgColor()};color:${nativeTheme.shouldUseDarkColors ? "#eef0f4" : "#15181e"};display:flex;align-items:center;justify-content:center;height:100vh;padding:24px;box-sizing:border-box}
 .card{max-width:420px;line-height:1.7}h2{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 8px;opacity:.8;font-size:14px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;margin-right:8px;animation:pulse 1.2s ease-in-out infinite}@keyframes pulse{0%,100%{opacity:.3}50%{opacity:1}}</style></head>
 <body><div class="card"><h2><span class="dot"></span>正在自动重连本机外骨骼…</h2><p>核心服务刚刚重载（${String(desc || code).replace(/</g, "&lt;")}），连上后会自动进入工作台，无需手动点击。</p></div></body></html>`;
     void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fallback)}`);
+    if (!opts.deferLoad && (!isSilentAutomationMode() || opts.forceActivate)) {
+      bringMainWindowToFront(win, { forceActivate: opts.forceActivate });
+    }
     if (!reconnectTimer) {
       let probing = false;
       reconnectTimer = setInterval(async () => {
@@ -434,29 +511,70 @@ function createMainWindow(opts = {}) {
         if (probing) return;
         probing = true;
         try {
-          const res = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1200) });
-          if (res.ok && !win.isDestroyed()) {
+          let activeOrigin = coreManager.getCoreOrigin() || origin;
+          if (activeOrigin) {
+            const res = await fetch(`${activeOrigin}/health`, { signal: AbortSignal.timeout(1200) }).catch(() => null);
+            if (res?.ok && !win.isDestroyed()) {
+              clearReconnectTimer();
+              void win.loadURL(`${activeOrigin}${retryPath}`);
+              return;
+            }
+          }
+          const refreshed = await coreManager?.ensureCoreStarted?.().catch(() => null);
+          if (refreshed?.origin && !win.isDestroyed()) {
             clearReconnectTimer();
-            void win.loadURL(retryTarget);
+            void win.loadURL(`${refreshed.origin}${retryPath}`);
           }
         } catch {
-          try { await coreManager?.ensureCore?.(); } catch {}
+          // retry on next tick
         } finally {
           probing = false;
         }
       }, 700);
+      reconnectTimer.unref?.();
     }
   });
 
-  if (targetUrl) {
+  if (!opts.deferLoad && targetUrl) {
     void win.loadURL(targetUrl);
   }
   return win;
 }
 
-function openKitsInMainWindow() {
-  const win = createMainWindow();
-  if (!win || win.isDestroyed()) return;
+const mainWindowLifecycle = createMainWindowLifecycle({
+  screen,
+  app,
+  coreManager,
+  createWindow: (opts) => createMainWindow({ ...opts, deferLoad: true }),
+  getMainWindow: () => mainWindow,
+  hidePeekWindow: () => hidePeekWindow(),
+  isPeekVisible: () => Boolean(peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()),
+  onMainActivated: () => triggerImmediateStatusPoll(),
+  isHeadlessSilentMode: () => isSilentAutomationMode(),
+  fallbackWidth: MAIN_WIDTH,
+  fallbackHeight: MAIN_HEIGHT,
+  topPulseMs: 120,
+  readyFallbackMs: 1000,
+  peekGuardMs: 400,
+});
+
+function bringMainWindowToFront(win, opts = {}) {
+  return mainWindowLifecycle.bringMainWindowToFront(win, opts);
+}
+
+function openMainWindowFromShell(opts = {}) {
+  return mainWindowLifecycle.openMainWindowFromShell(opts);
+}
+
+async function openKitsInMainWindow() {
+  const res = await openMainWindowFromShell({
+    source: "tray-kits",
+    hidePeek: true,
+    waitUntilRevealed: true,
+    forceActivate: IS_INTERACTIVE_E2E_MODE,
+  });
+  const win = res?.window;
+  if (!res?.ok || !win || win.isDestroyed()) return res;
   const triggerOpen = () => {
     if (win.isDestroyed()) return;
     void win.webContents.executeJavaScript(`(() => {
@@ -464,7 +582,7 @@ function openKitsInMainWindow() {
       const attempt = () => {
         const btn = document.querySelector('[data-open-kits]');
         if (btn) { btn.click(); return; }
-        if (++tries < 30) setTimeout(attempt, 150);
+        if (++tries < 40) setTimeout(attempt, 150);
       };
       attempt();
     })();`).catch(() => {});
@@ -474,6 +592,7 @@ function openKitsInMainWindow() {
   } else {
     triggerOpen();
   }
+  return res;
 }
 
 function createEdgeTabWindow() {
@@ -581,6 +700,8 @@ function ensurePeekWindow() {
   win.on("blur", () => {
     if (IS_CAPTURE_MODE) return;
     if (win.isDestroyed() || !win.isVisible()) return;
+    if (mainWindowLifecycle.isOpeningMainGuardActive()) return;
+    if (peekBlurLockDepth > 0 && Date.now() < peekBlurLockUntil) return;
     lastPeekBlurHideAt = Date.now();
     win.hide();
   });
@@ -588,7 +709,7 @@ function ensurePeekWindow() {
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type === "keyDown" && input.key === "Escape") {
       event.preventDefault();
-      if (!win.isDestroyed()) win.hide();
+      hidePeekWindow();
     }
   });
 
@@ -605,6 +726,14 @@ function ensurePeekWindow() {
     rescheduleStatusPollCadence();
   });
 
+  win.webContents.on("did-finish-load", () => {
+    if (win.isDestroyed()) return;
+    if (!IS_CAPTURE_MODE) {
+      pushThemeToWindow(win);
+    }
+    pushPeekLiveStatus(win);
+  });
+
   const origin = coreManager.getCoreOrigin();
   if (origin) {
     void win.loadURL(`${origin}/peek?theme=${getThemeName()}`);
@@ -612,18 +741,33 @@ function ensurePeekWindow() {
   return win;
 }
 
-function showPeekWindow(dropPayload = null) {
-  const origin = coreManager.getCoreOrigin();
-  if (!origin) return;
+async function showPeekWindow(dropPayload = null) {
+  let origin = coreManager.getCoreOrigin();
+  if (!origin) {
+    const started = await coreManager.ensureCoreStarted().catch(() => null);
+    origin = started?.origin || coreManager.getCoreOrigin();
+  }
+  if (!origin) return null;
   const win = ensurePeekWindow();
   const targetUrl = `${origin}/peek?theme=${getThemeName()}`;
   const currentUrl = win.webContents.getURL();
   if (!currentUrl || !currentUrl.startsWith(`${origin}/peek`)) {
     void win.loadURL(targetUrl);
   }
+  peekBlurLockDepth = 0;
+  peekBlurLockUntil = 0;
   win.setBounds(computePeekBounds());
+  try { win.setAlwaysOnTop(true, "pop-up-menu"); } catch {}
+  try { win.moveTop?.(); } catch {}
   win.show();
   win.focus();
+
+  if (!win.webContents.isLoading()) {
+    if (!IS_CAPTURE_MODE) {
+      pushThemeToWindow(win);
+    }
+    pushPeekLiveStatus(win);
+  }
 
   if (dropPayload && dropPayload.kind === "drop") {
     const deliver = () => {
@@ -640,24 +784,39 @@ function showPeekWindow(dropPayload = null) {
       deliver();
     }
   }
+  return win;
 }
 
 function hidePeekWindow() {
+  peekBlurLockDepth = 0;
+  peekBlurLockUntil = 0;
   if (peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()) {
+    lastPeekBlurHideAt = Date.now();
     peekWindow.hide();
   }
 }
 
+function setPeekBlurLocked(locked) {
+  if (locked) {
+    peekBlurLockDepth = Math.min(8, peekBlurLockDepth + 1);
+    peekBlurLockUntil = Date.now() + PEEK_BLUR_LOCK_MAX_MS;
+  } else {
+    peekBlurLockDepth = 0;
+    peekBlurLockUntil = 0;
+  }
+  return { ok: true, locked: peekBlurLockDepth > 0 };
+}
+
 function togglePeekWindow({ fromEdgeTab = false } = {}) {
   if (peekWindow && !peekWindow.isDestroyed() && peekWindow.isVisible()) {
-    peekWindow.hide();
+    hidePeekWindow();
     return false;
   }
   // Prevent hide-then-immediately-reopen jitter when clicking Edge Tab while Peek was focused
   if (fromEdgeTab && Date.now() - lastPeekBlurHideAt < 220) {
     return false;
   }
-  showPeekWindow();
+  void showPeekWindow();
   return true;
 }
 
@@ -742,13 +901,13 @@ function updateTrayAppearance() {
     {
       label: "打开外骨骼",
       click: () => {
-        createMainWindow();
+        void openMainWindowFromShell({ source: "tray-menu", hidePeek: true });
       },
     },
     {
       label: "离线教具（论文去 AI 味教程）",
       click: () => {
-        openKitsInMainWindow();
+        void openKitsInMainWindow();
       },
     },
     {
@@ -780,7 +939,7 @@ function updateTrayAppearance() {
       },
     },
     {
-      label: "完全退出",
+      label: "彻底退出",
       click: () => {
         isQuitting = true;
         app.quit();
@@ -794,7 +953,7 @@ function createAppTray() {
   if (tray && !tray.isDestroyed()) return tray;
   tray = new Tray(getTrayIcon(liveState.status));
   tray.on("click", () => {
-    createMainWindow();
+    void openMainWindowFromShell({ source: "tray-click", hidePeek: true });
   });
   updateTrayAppearance();
   return tray;
@@ -842,10 +1001,12 @@ async function toggleEmergencyStop() {
     }
     // A failed status poll must not turn a confirmed stop into a resume.
     liveState.safetyRevision = (liveState.safetyRevision || 0) + 1;
+    liveState.online = true;
     liveState.emergencyStopped = stop;
     liveState.status = stop ? "stopped" : (liveState.pendingCount ? "pending" : (liveState.busy ? "busy" : "idle"));
     updateTrayAppearance();
     pushEdgeTabState();
+    pushPeekLiveStatus();
     await pollCoreStatusOnce({ force: true });
     const message = liveState.emergencyStopped !== stop
       ? "运行状态已变化，请打开主窗口核对。"
@@ -957,6 +1118,7 @@ async function pollCoreStatusOnce({ force = false } = {}) {
       if (revision !== liveState.safetyRevision) return;
       const mobData = mobRes?.ok && mobRes.data?.ok !== false ? mobRes.data : null;
       const safetyData = safetyRes?.ok && safetyRes.data?.ok !== false ? safetyRes.data : null;
+      const online = Boolean(mobData || safetyData);
       const known = typeof safetyData?.halted === "boolean" || typeof safetyData?.emergencyStopped === "boolean";
       const emergencyStopped = known ? detectEmergencyStopped(safetyData) : liveState.emergencyStopped;
       const pendingIds = mobData ? extractPendingItems(mobData) : cornerPendingIds;
@@ -967,10 +1129,12 @@ async function pollCoreStatusOnce({ force = false } = {}) {
         : (pendingIds.length > 0 ? "pending" : (busy ? "busy" : "idle"));
 
       const statusChanged =
-        nextStatus !== liveState.status
+        online !== liveState.online
+        || nextStatus !== liveState.status
         || emergencyStopped !== liveState.emergencyStopped
         || pendingIds.length !== liveState.pendingCount;
 
+      liveState.online = online;
       liveState.status = nextStatus;
       liveState.emergencyStopped = emergencyStopped;
       liveState.pendingCount = pendingIds.length;
@@ -979,6 +1143,7 @@ async function pollCoreStatusOnce({ force = false } = {}) {
       if (statusChanged) {
         updateTrayAppearance();
         pushEdgeTabState();
+        pushPeekLiveStatus();
       }
 
       if (!mobData) return;
@@ -1202,19 +1367,77 @@ function registerIpcHandlers() {
 
   ipcMain.handle("exo:window:close-to-tray", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) win.close();
-    return { ok: true };
+    if (win && !win.isDestroyed()) {
+      win.hide();
+    }
+    return { ok: true, action: "hidden", preservedState: true };
   });
 
-  ipcMain.handle("exo:window:quit", () => {
-    isQuitting = true;
-    setImmediate(() => app.quit());
-    return { ok: true };
+  ipcMain.handle("exo:window:close", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const decision = resolveMainWindowCloseBehavior({
+      isQuitting,
+      closeToTray: settingsStore.get().closeToTray,
+      action: "close",
+    });
+    if (win && !win.isDestroyed()) {
+      if (decision.shouldHide) {
+        win.hide();
+      } else {
+        win.close();
+      }
+    }
+    return {
+      ok: true,
+      action: decision.shouldHide ? "hidden_to_tray" : "closed",
+      preservedState: Boolean(decision.shouldHide),
+      quit: false,
+    };
   });
 
-  ipcMain.handle("exo:window:open-main", () => {
-    createMainWindow();
-    return { ok: true };
+  ipcMain.handle("exo:window:quit", (event, rawOpts) => {
+    const forceQuit = Boolean(rawOpts && typeof rawOpts === "object" && rawOpts.force === true);
+    const decision = resolveMainWindowCloseBehavior({
+      isQuitting,
+      closeToTray: settingsStore.get().closeToTray,
+      forceQuit,
+      action: "close",
+    });
+    if (decision.shouldQuit) {
+      isQuitting = true;
+      setImmediate(() => app.quit());
+      return { ok: true, action: "quit", quit: true };
+    }
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (win && !win.isDestroyed()) {
+      if (decision.shouldHide) {
+        win.hide();
+      } else {
+        win.close();
+      }
+    }
+    return {
+      ok: true,
+      action: decision.shouldHide ? "hidden_to_tray" : "closed",
+      preservedState: Boolean(decision.shouldHide),
+      quit: false,
+    };
+  });
+
+  ipcMain.handle("exo:window:open-main", async () => {
+    const res = await openMainWindowFromShell({
+      source: "peek-ipc",
+      hidePeek: true,
+      waitUntilRevealed: true,
+      forceActivate: IS_INTERACTIVE_E2E_MODE,
+    });
+    return {
+      ok: Boolean(res?.ok),
+      created: Boolean(res?.created),
+      reloadedUrl: Boolean(res?.reloadedUrl),
+      origin: res?.origin || "",
+      ...(res?.error ? { error: res.error } : {}),
+    };
   });
 
   ipcMain.handle("exo:peek:toggle", () => ({ ok: true, visible: togglePeekWindow() }));
@@ -1222,6 +1445,7 @@ function registerIpcHandlers() {
     hidePeekWindow();
     return { ok: true };
   });
+  ipcMain.handle("exo:peek:set-blur-lock", (_event, locked) => setPeekBlurLocked(Boolean(locked)));
   ipcMain.handle("exo:corner:dismiss", () => {
     dismissCornerDecision();
     return { ok: true };
@@ -1332,7 +1556,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.on("exo:edge-tab:open-peek-drop", (_event, payload) => {
-    showPeekWindow(payload && typeof payload === "object" ? payload : null);
+    void showPeekWindow(payload && typeof payload === "object" ? payload : null);
   });
 
   ipcMain.on("exo:edge-tab:move-y", (_event, screenY) => {
@@ -1360,8 +1584,8 @@ function registerIpcHandlers() {
   ipcMain.on("exo:edge-tab:context-menu", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const menu = Menu.buildFromTemplate([
-      { label: "展开快捷对话", click: () => showPeekWindow() },
-      { label: "打开主窗口", click: () => createMainWindow() },
+      { label: "展开快捷对话", click: () => { void showPeekWindow(); } },
+      { label: "打开主窗口", click: () => { void openMainWindowFromShell({ source: "edge-tab-menu", hidePeek: true }); } },
       { type: "separator" },
       { label: "暂时隐藏到托盘", click: () => setEdgeTabVisibility(false) },
     ]);
@@ -1370,7 +1594,7 @@ function registerIpcHandlers() {
 }
 
 app.on("second-instance", () => {
-  createMainWindow();
+  void openMainWindowFromShell({ source: "second-instance", hidePeek: true });
 });
 
 app.on("window-all-closed", () => {
@@ -1756,6 +1980,9 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   nativeTheme.on("updated", () => broadcastThemeChange());
   screen.on("display-metrics-changed", () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      mainWindowLifecycle.ensureWindowOnScreen(mainWindow);
+    }
     if (edgeTabWindow && !edgeTabWindow.isDestroyed()) {
       edgeTabWindow.setBounds(computeEdgeTabBounds());
     }
@@ -1766,6 +1993,7 @@ app.whenReady().then(async () => {
   });
 
   const core = await coreManager.ensureCoreStarted();
+  liveState.online = Boolean(core?.origin);
   const settings = settingsStore.get();
 
   if (app.isPackaged && !isolation.isIsolated) {
@@ -1780,10 +2008,19 @@ app.whenReady().then(async () => {
       reportFile: process.env.EXO_E2E_REPORT_FILE?.trim() || "",
       fakeHome: process.env.EXO_E2E_FAKE_HOME?.trim() || "",
       app,
+      BrowserWindow,
+      screen,
       core,
+      coreManager,
       isolation,
       appVersion: APP_VERSION,
       createMainWindow,
+      openMainWindowFromShell,
+      bringMainWindowToFront,
+      showPeekWindow,
+      hidePeekWindow,
+      getMainWindow: () => mainWindow,
+      getPeekWindow: () => peekWindow,
       performGracefulShutdown,
     });
     return;
@@ -1807,7 +2044,7 @@ app.whenReady().then(async () => {
     nativeTheme,
     screen,
     coreManager,
-    openMainWindow: () => createMainWindow(),
+    openMainWindow: () => openMainWindowFromShell({ source: "decision-island", hidePeek: true }),
     resourcesPath: process.resourcesPath,
     disabled: IS_SMOKE_MODE || IS_CAPTURE_MODE || IS_E2E_MODE,
   });
@@ -1815,7 +2052,7 @@ app.whenReady().then(async () => {
 
   const silentStart = process.argv.includes("--silent-start");
   if (!silentStart) {
-    createMainWindow();
+    await openMainWindowFromShell({ source: "startup", hidePeek: false });
   }
 
   if (IS_SMOKE_MODE) {

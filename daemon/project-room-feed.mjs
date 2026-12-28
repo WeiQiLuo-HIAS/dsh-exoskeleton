@@ -9,10 +9,163 @@ export const validRoomAddress = (hostId,sid) => typeof sid === "string" && (host
 export const hash = v => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export const keyOf = (host, sid) => "p-" + hash([host, sid || ""]).slice(0,22);
 export const protocol = "exo.project-room.v1";
-const hostName = host => ({codex:"Codex",antigravity:"反重力",dsh:"DSH",shellmind:"ShellMind",human:"机主"})[host] || host || "参与者";
+export const hostName = host => ({codex:"Codex",antigravity:"反重力",dsh:"DSH",shellmind:"ShellMind",human:"机主",owner:"机主"})[host] || host || "参与者";
 const activeAt = at => !!at && Date.now() - Date.parse(at) < 15*60*1000;
 const short = sid => sid ? sid.slice(0,8) + "…" + sid.slice(-4) : "";
-const clean = s => typeof s === "string" ? s.trim() : "";
+const clean = s => typeof s === "string" ? s.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() : "";
+
+const SHORT_HEX_TOKEN_RE = /^(?:[a-f0-9]{6,}[…\.]{1,3}[a-f0-9]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[a-z0-9_.:@-]{4,}…[a-z0-9_.:@-]{2,})$/i;
+const PLACEHOLDER_TITLE_RE = /^(?:default-workspace|desktop|scratch|workspace|默认工作区|临时草稿|未命名对话|未命名会话|未命名|会话|heartbeat|no_tool_call|反重力(?:活跃)?对话(?:\s*[（(]#[a-f0-9]+[）)])?|codex\s*对话(?:\s*[（(]#[a-f0-9]+[）)])?|dsh\s*(?:主)?对话(?:\s*[（(]#[a-f0-9]+[）)])?|.+?\s*活跃对话\s*[（(]#[a-f0-9]+[）)])$/i;
+const LEGACY_HOST_HEX_RE = /^(Codex|反重力|DSH|ShellMind|参与者|成员)\s*[·•]\s*(?:[a-f0-9]{6,}[…\.]{1,3}[a-f0-9]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[a-z0-9_.:@-]{4,}…[a-z0-9_.:@-]{2,})$/i;
+const LEGACY_HOST_TAG_RE = /^(Codex|反重力|DSH|ShellMind)\s*(?:活跃)?对话\s*[（(]#[a-f0-9]{3,12}[）)]$/i;
+const TRAILING_HEX_SEGMENT_RE = /\s*[·•]\s*(?:[a-f0-9]{6,}[…\.]{1,3}[a-f0-9]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[a-z0-9_.:@-]{4,}…[a-z0-9_.:@-]{2,})$/i;
+const SYSTEM_KICK_TEXT_RE = /^已将\s+(.+?)\s+移出群聊$/;
+const SYSTEM_JOIN_TEXT_RE = /^邀请\s+.+?\s+加入本群，并交接当前上下文。$/;
+
+export function isMachinePlaceholderLabel(raw) {
+  const s = clean(raw);
+  if (!s) return true;
+  if (SHORT_HEX_TOKEN_RE.test(s) || PLACEHOLDER_TITLE_RE.test(s)) return true;
+  if (LEGACY_HOST_HEX_RE.test(s) || LEGACY_HOST_TAG_RE.test(s)) return true;
+  return false;
+}
+
+export function compactDisplayLabel(raw, maxLen = 18) {
+  const s = clean(raw);
+  if (!s) return "";
+  const isPureAscii = /^[\x20-\x7E]+$/.test(s);
+  const capLen = isPureAscii ? Math.max(maxLen, 22) : maxLen;
+  if (s.length <= capLen) return s;
+  const cut = s.slice(0, Math.max(1, capLen - 1)).replace(/[\uD800-\uDBFF]$/, "");
+  const spaceIdx = isPureAscii ? cut.lastIndexOf(" ") : -1;
+  return `${(spaceIdx >= 4 ? cut.slice(0, spaceIdx) : cut).trimEnd()}…`;
+}
+
+export function cleanLegacyParticipantName(rawName, { hostIdHint = "", historicalFallback = true } = {}) {
+  const s = clean(rawName);
+  if (!s) return hostIdHint ? hostName(hostIdHint) : "成员";
+  const hostHex = LEGACY_HOST_HEX_RE.exec(s);
+  if (hostHex) {
+    return historicalFallback ? `${hostHex[1]}（历史会话）` : hostHex[1];
+  }
+  const hostTag = LEGACY_HOST_TAG_RE.exec(s);
+  if (hostTag) {
+    return historicalFallback ? `${hostTag[1]}（历史会话）` : hostTag[1];
+  }
+  if (SHORT_HEX_TOKEN_RE.test(s)) {
+    const label = hostIdHint ? hostName(hostIdHint) : "成员";
+    return historicalFallback ? `${label}（历史会话）` : label;
+  }
+  const stripped = clean(s.replace(TRAILING_HEX_SEGMENT_RE, ""));
+  if (stripped) return stripped;
+  return hostIdHint ? hostName(hostIdHint) : "成员";
+}
+
+function startsWithHost(text, host) {
+  if (!text || !host) return false;
+  return text.toLowerCase().startsWith(host.toLowerCase());
+}
+
+function stripHostPrefix(text, host) {
+  const s = clean(text);
+  if (!s || !host) return s;
+  const esc = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`^${esc}\\s*[·•]\\s*(.+)$`, "i").exec(s);
+  return m ? clean(m[1]) : s;
+}
+
+export function formatReadableMemberName({ hostId, title = "", projectName = "" } = {}) {
+  const host = hostName(hostId);
+  const rawTitle = clean(title).replace(TRAILING_HEX_SEGMENT_RE, "").trim();
+  if (rawTitle && !isMachinePlaceholderLabel(rawTitle)) {
+    const withoutPrefix = stripHostPrefix(rawTitle, host);
+    if (withoutPrefix && withoutPrefix !== rawTitle) {
+      if (!isMachinePlaceholderLabel(withoutPrefix)) {
+        return `${host} · ${compactDisplayLabel(withoutPrefix, 18)}`;
+      }
+    } else if (startsWithHost(rawTitle, host)) {
+      return compactDisplayLabel(rawTitle, 18);
+    } else {
+      return `${host} · ${compactDisplayLabel(rawTitle, 18)}`;
+    }
+  }
+  const rawProject = clean(projectName).replace(TRAILING_HEX_SEGMENT_RE, "").trim();
+  if (rawProject && !isMachinePlaceholderLabel(rawProject)) {
+    if (startsWithHost(rawProject, host)) {
+      return compactDisplayLabel(rawProject, 18);
+    }
+    return `${host} · ${compactDisplayLabel(rawProject, 18)}`;
+  }
+  return host;
+}
+
+export function buildDisambiguatedNames(members, { mode = "owner" } = {}) {
+  const list = Array.isArray(members) ? members.filter(p => p && typeof p.id === "string" && p.id) : [];
+  const sorted = [...list].sort((a, b) => a.id.localeCompare(b.id));
+  const baseById = new Map();
+  for (const p of sorted) {
+    const base = mode === "shared"
+      ? hostName(p.hostId)
+      : formatReadableMemberName({ hostId: p.hostId, title: p.title, projectName: p.projectName });
+    baseById.set(p.id, base);
+  }
+  const buckets = new Map();
+  for (const p of sorted) {
+    const base = baseById.get(p.id);
+    let arr = buckets.get(base);
+    if (!arr) { arr = []; buckets.set(base, arr); }
+    arr.push(p);
+  }
+  // Pass 1 (owner mode only): if collided members belong to distinct readable projects,
+  // append concise project name before falling back to numeric suffixes.
+  if (mode === "owner") {
+    for (const [base, group] of buckets.entries()) {
+      if (group.length < 2) continue;
+      const projLabels = group.map(p => {
+        const proj = clean(p.projectName);
+        if (!proj || isMachinePlaceholderLabel(proj) || base.includes(proj)) return "";
+        return compactDisplayLabel(proj, 12);
+      });
+      const distinct = new Set(projLabels.filter(Boolean));
+      if (distinct.size >= 2) {
+        for (let i = 0; i < group.length; i += 1) {
+          if (projLabels[i]) {
+            baseById.set(group[i].id, `${base}（${projLabels[i]}）`);
+          }
+        }
+      }
+    }
+  }
+  // Pass 2: deterministic numeric disambiguation for any remaining collisions.
+  const finalMap = new Map();
+  const usedNames = new Set();
+  const finalBuckets = new Map();
+  for (const p of sorted) {
+    const name = baseById.get(p.id);
+    let arr = finalBuckets.get(name);
+    if (!arr) { arr = []; finalBuckets.set(name, arr); }
+    arr.push(p);
+  }
+  for (const [name, group] of finalBuckets.entries()) {
+    if (group.length === 1 && !usedNames.has(name)) {
+      finalMap.set(group[0].id, name);
+      usedNames.add(name);
+      continue;
+    }
+    for (let i = 0; i < group.length; i += 1) {
+      let candidate = i === 0 ? name : `${name} (${i + 1})`;
+      let seq = i + 1;
+      while (usedNames.has(candidate)) {
+        seq += 1;
+        candidate = `${name} (${seq})`;
+      }
+      finalMap.set(group[i].id, candidate);
+      usedNames.add(candidate);
+    }
+  }
+  return finalMap;
+}
+
 export const person = p => ({id:p.id,hostId:p.hostId,name:p.name,sessionHint:short(p.sid),active:p.active===true,
   canSend:p.canSend===true,projectName:p.projectName || ""});
 export function makePeople() {
@@ -28,8 +181,11 @@ export function makePeople() {
     }
     p.active ||= activeAt(at) || online;
     if (!p.last || at > p.last) p.last = at;
-    p.title = clean(title).slice(0,100) || p.title;
-    p.name = hostName(hostId) + " · " + (p.title || short(sid));
+    const cleanedTitle = clean(title).slice(0,100);
+    if (cleanedTitle && !isMachinePlaceholderLabel(cleanedTitle)) {
+      p.title = cleanedTitle;
+    }
+    p.name = formatReadableMemberName({ hostId, title: p.title, projectName: p.projectName });
     p.canSend = p.canSend === true || hostId === "codex" || hostId === "antigravity";
     map.set(id,p);
     return p;
@@ -92,13 +248,25 @@ function mergeReceipt(slot, receipt) {
   }
 }
 
-export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {
+export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayNames}) {
   const isVirtualRoom = workspaceDir === "@all" || /^group-[a-z0-9]{4,32}$/i.test(String(workspaceDir || ""));
   events=events.filter(e=>inProject(workspaceDir,e));
   letters=letters.filter(d=>isVirtualRoom ? d.fromHost==="project-room" && !d.mobileTurn : inProject(workspaceDir,d));
   const records=roomRecords(events);
   const feed=[], index=new Map();
-  const label = (host,sid) => people.map.get(keyOf(host,sid))?.name || hostName(host)+(sid?" · "+short(sid):"");
+  const resolveDisplay = (id, fallbackLabel = "", hostIdHint = "") => {
+    if (id === "owner") return "机主";
+    if (id === "system") return "系统";
+    if (displayNames instanceof Map && displayNames.has(id)) return displayNames.get(id);
+    if (people?.map?.has(id)) return people.map.get(id).name;
+    return cleanLegacyParticipantName(fallbackLabel, { hostIdHint, historicalFallback: true });
+  };
+  const label = (host,sid) => {
+    const id = keyOf(host, sid);
+    if (displayNames instanceof Map && displayNames.has(id)) return displayNames.get(id);
+    if (people?.map?.has(id)) return people.map.get(id).name;
+    return sid ? `${hostName(host)}（历史会话）` : hostName(host);
+  };
   const push = m => { if (m?.id && m.text && !index.has(m.id)) { feed.push(m); index.set(m.id,m); } };
   for (const e of events) {
     const d=e.data||{},t=d.team,f=d.finding, sid=d.participantSessionId||d.fromSessionId;
@@ -159,6 +327,31 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir}) {
     if (m.replyTo && m.kind==="group") {
       const slot=index.get(m.replyTo)?.targets?.find(t=>t.id===m.fromId);
       mergeReceipt(slot,{status:"已回复",readConfirmed:true,at:m.at,reply:m.text});
+    }
+    // Dynamic readable identity projection for historical & live room messages.
+    if (m.fromId) {
+      m.from = resolveDisplay(m.fromId, m.from);
+    } else if (m.from) {
+      m.from = cleanLegacyParticipantName(m.from, { historicalFallback: true });
+    }
+    if (Array.isArray(m.targets)) {
+      for (const t of m.targets) {
+        if (!t || typeof t !== "object") continue;
+        if (t.id && t.id.startsWith("p-")) {
+          t.name = resolveDisplay(t.id, t.name);
+        } else if (t.name) {
+          t.name = cleanLegacyParticipantName(t.name, { historicalFallback: true });
+        }
+      }
+    }
+    if (m.kind === "join" && m.targets?.[0]?.name && SYSTEM_JOIN_TEXT_RE.test(String(m.text || ""))) {
+      m.text = "邀请 " + m.targets[0].name + " 加入本群，并交接当前上下文。";
+    }
+    if (m.kind === "system" && m.title === "成员变动") {
+      const kickMatch = SYSTEM_KICK_TEXT_RE.exec(String(m.text || "").trim());
+      if (kickMatch && isMachinePlaceholderLabel(kickMatch[1])) {
+        m.text = "已将 " + cleanLegacyParticipantName(kickMatch[1], { historicalFallback: true }) + " 移出群聊";
+      }
     }
   }
   // A room log is already in append order. UUIDs are random, so an id tie-break

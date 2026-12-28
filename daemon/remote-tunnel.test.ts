@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { startUnifiedRelayServer } from "../scripts/unified-relay-server.mjs";
 import {
   computeKeyId,
   decodePairUri,
@@ -100,6 +101,7 @@ describe("exo-e2ee-v1 cross-platform vector, remote tunnel, 426 guard, pair-uri,
 
     let sleepStarted = 0;
     let sleepStopped = 0;
+    let companionPort = 0;
     const daemon = await startExoskeletonDaemon({
       host: "127.0.0.1",
       port: 0,
@@ -107,6 +109,7 @@ describe("exo-e2ee-v1 cross-platform vector, remote tunnel, 426 guard, pair-uri,
       workspaceDir: wsDir,
       runtimeFilePath: join(exoHome, "runtime.json"),
       legacyEndpointPath: null,
+      getCompanionPort: () => companionPort,
       sleepGuardDriver: {
         start() { sleepStarted += 1; },
         stop() { sleepStopped += 1; },
@@ -128,10 +131,10 @@ describe("exo-e2ee-v1 cross-platform vector, remote tunnel, 426 guard, pair-uri,
     const token = remoteCfg.token;
     expect(token.length).toBeGreaterThanOrEqual(16);
 
-    // 1. Remote status discovers LAN, Tailscale, IPv6, and honest cloudflared uninstalled state
-    const stRes = await fetch(`${daemon.origin}/api/exoskeleton/remote/status`);
-    expect(stRes.status).toBe(200);
-    const st = (await stRes.json()) as {
+    // 1. Remote status: when companionPort=0, loopback-only daemonPort MUST NOT leak into lanUrls; usbUrl stays 127.0.0.1:<daemonPort>
+    const stUnboundRes = await fetch(`${daemon.origin}/api/exoskeleton/remote/status`);
+    expect(stUnboundRes.status).toBe(200);
+    const stUnbound = (await stUnboundRes.json()) as {
       ok: boolean;
       lanUrls: string[];
       usbUrl: string;
@@ -141,15 +144,35 @@ describe("exo-e2ee-v1 cross-platform vector, remote tunnel, 426 guard, pair-uri,
       cloudflare: { installed: boolean; running: boolean };
       e2ee: { enabled: boolean; keyId: string };
     };
+    expect(stUnbound.ok).toBe(true);
+    expect(stUnbound.usbUrl).toBe(`http://127.0.0.1:${daemon.port}`);
+    expect(stUnbound.lanUrls).toEqual([]);
+    expect(stUnbound.tailscaleUrls).toEqual([]);
+    expect(stUnbound.ipv6Urls).toEqual([]);
+    expect(daemon.remoteTunnel.getPairMeta().lanUrls).toEqual([]);
+
+    // When companionPort is listening (e.g. 8955), LAN/Tailscale/IPv6 URLs advertise companionPort (never daemonPort), while usbUrl stays daemonPort
+    companionPort = 8955;
+    const stRes = await fetch(`${daemon.origin}/api/exoskeleton/remote/status`);
+    expect(stRes.status).toBe(200);
+    const st = (await stRes.json()) as typeof stUnbound;
     expect(st.ok).toBe(true);
     expect(st.usbUrl).toBe(`http://127.0.0.1:${daemon.port}`);
     expect(st.usbUrl).not.toContain(":8955");
-    expect(st.lanUrls.some((u) => u.includes(`192.168.70.42:${daemon.port}`))).toBe(true);
-    expect(st.tailscaleUrls.some((u) => u.includes(`100.88.12.34:${daemon.port}`))).toBe(true);
-    expect(st.ipv6Urls.some((u) => u.includes(`[240e:3b0:1234::88]:${daemon.port}`))).toBe(true);
+    expect(st.lanUrls).toContain("http://192.168.70.42:8955");
+    expect(st.lanUrls.some((u) => u.endsWith(`:${daemon.port}`))).toBe(false);
+    expect(st.tailscaleUrls).toContain("http://100.88.12.34:8955");
+    expect(st.ipv6Urls).toContain("http://[240e:3b0:1234::88]:8955");
     expect(st.cloudflare.installed).toBe(false);
     expect(st.e2ee.enabled).toBe(true);
     expect(st.e2ee.keyId).toMatch(/^[0-9a-f]{8}$/);
+
+    // Stopping companionPort immediately zeroes lanUrls again without leaking daemonPort
+    companionPort = 0;
+    const stStopped = daemon.remoteTunnel.getRemoteStatus();
+    expect(stStopped.lanUrls).toEqual([]);
+    expect(daemon.remoteTunnel.getPairMeta().lanUrls).toEqual([]);
+    expect(stStopped.usbUrl).toBe(`http://127.0.0.1:${daemon.port}`);
 
     // 2. pair-uri & bootstrap-bundle match shared contract
     const pairRes = await fetch(`${daemon.origin}/api/workbench-v2/mobile/pair-uri`);
@@ -384,88 +407,173 @@ describe("exo-e2ee-v1 cross-platform vector, remote tunnel, 426 guard, pair-uri,
     mkdirSync(wsDir, { recursive: true });
 
     let killedMockCf = false;
-    const daemon = await startExoskeletonDaemon({
-      host: "127.0.0.1",
-      port: 0,
-      homeDir: exoHome,
-      workspaceDir: wsDir,
-      runtimeFilePath: join(exoHome, "runtime.json"),
-      legacyEndpointPath: null,
-      discoveryPort: 0,
-      findCloudflaredFn: () => "mock-cloudflared",
-      spawnFn: () => {
-        const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; kill: () => void };
-        proc.stderr = new EventEmitter();
-        proc.stdout = new EventEmitter();
-        proc.kill = () => {
-          killedMockCf = true;
-          proc.emit("exit", 0);
-        };
-        setTimeout(() => {
-          proc.stderr.emit("data", "INF | https://mock-exo-tunnel.trycloudflare.com |\n");
-        }, 30);
-        return proc;
-      },
-      networkInterfacesFn: () => ({
-        "Hotspot-Wi-Fi": [
-          { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", internal: false },
-          { address: "192.168.70.18", netmask: "255.255.255.0", family: "IPv4", internal: false },
-        ],
-      }),
-    });
-    liveDaemons.push(daemon);
-
-    // 1. Start & stop mock cloudflared tunnel
-    const startCf = await fetch(`${daemon.origin}/api/exoskeleton/remote/tunnel`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "start_cloudflare" }),
-    });
-    const startBody = (await startCf.json()) as { ok: boolean; running: boolean; publicUrl: string };
-    expect(startBody.ok).toBe(true);
-    expect(startBody.running).toBe(true);
-    expect(startBody.publicUrl).toBe("https://mock-exo-tunnel.trycloudflare.com");
-
-    const stopCf = await fetch(`${daemon.origin}/api/exoskeleton/remote/tunnel`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "stop_cloudflare" }),
-    });
-    expect(((await stopCf.json()) as { running: boolean }).running).toBe(false);
-    expect(killedMockCf).toBe(true);
-
-    // 2. Wait briefly for ephemeral UDP discovery socket to bind, then send exo_discover
-    let discPort = 0;
-    for (let i = 0; i < 20; i += 1) {
-      discPort = daemon.remoteTunnel.getDiscoveryPort();
-      if (discPort > 0) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(discPort).toBeGreaterThan(0);
-
-    const client = dgram.createSocket("udp4");
-    liveSockets.push(client);
-    const ack = await new Promise<Record<string, unknown>>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("UDP exo_discover timed out")), 3000);
-      client.once("message", (msg) => {
-        clearTimeout(timer);
-        resolveAck(JSON.parse(msg.toString("utf8")) as Record<string, unknown>);
+    let capturedCfEnv: Record<string, string | undefined> | null = null;
+    const savedProxy = { HTTP_PROXY: process.env.HTTP_PROXY, HTTPS_PROXY: process.env.HTTPS_PROXY, ALL_PROXY: process.env.ALL_PROXY, NO_PROXY: process.env.NO_PROXY };
+    process.env.HTTP_PROXY = "http://127.0.0.1:7890";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:7890";
+    process.env.ALL_PROXY = "socks5://127.0.0.1:7891";
+    process.env.NO_PROXY = "127.0.0.1,localhost";
+    try {
+      const daemon = await startExoskeletonDaemon({
+        host: "127.0.0.1",
+        port: 0,
+        homeDir: exoHome,
+        workspaceDir: wsDir,
+        runtimeFilePath: join(exoHome, "runtime.json"),
+        legacyEndpointPath: null,
+        discoveryPort: 0,
+        findCloudflaredFn: () => "mock-cloudflared",
+        spawnFn: (_bin: string, _args: string[], opts?: { env?: Record<string, string | undefined> }) => {
+          capturedCfEnv = { ...(opts?.env || {}) };
+          const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; kill: () => void };
+          proc.stderr = new EventEmitter();
+          proc.stdout = new EventEmitter();
+          proc.kill = () => {
+            killedMockCf = true;
+            proc.emit("exit", 0);
+          };
+          setTimeout(() => {
+            proc.stderr.emit("data", "INF | https://mock-exo-tunnel.trycloudflare.com |\n");
+          }, 30);
+          return proc;
+        },
+        networkInterfacesFn: () => ({
+          "Hotspot-Wi-Fi": [
+            { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", internal: false },
+            { address: "192.168.70.18", netmask: "255.255.255.0", family: "IPv4", internal: false },
+          ],
+        }),
       });
-      const probe = Buffer.from(JSON.stringify({ type: "exo_discover", v: 1, nonce: "hotspot-probe-77" }), "utf8");
-      client.send(probe, discPort, "127.0.0.1");
-    });
+      liveDaemons.push(daemon);
 
-    expect(ack.type).toBe("exo_discover_ack");
-    expect(ack.v).toBe(1);
-    expect(ack.nonce).toBe("hotspot-probe-77");
-    expect(ack.e2eeEnabled).toBe(true);
-    expect(ack.pairRequired).toBe(true);
-    expect(String(ack.keyId)).toMatch(/^[0-9a-f]{8}$/);
-    expect(typeof ack.port).toBe("number");
-    expect(Array.isArray(ack.lanUrls)).toBe(true);
+      // 1. Start & stop mock cloudflared tunnel (and verify proxy env vars stripped, NO_PROXY preserved)
+      const startCf = await fetch(`${daemon.origin}/api/exoskeleton/remote/tunnel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "start_cloudflare" }),
+      });
+      const startBody = (await startCf.json()) as { ok: boolean; running: boolean; publicUrl: string };
+      expect(startBody.ok).toBe(true);
+      expect(startBody.running).toBe(true);
+      expect(startBody.publicUrl).toBe("https://mock-exo-tunnel.trycloudflare.com");
+      expect(capturedCfEnv).toBeTruthy();
+      expect(capturedCfEnv!.HTTP_PROXY).toBeUndefined();
+      expect(capturedCfEnv!.HTTPS_PROXY).toBeUndefined();
+      expect(capturedCfEnv!.ALL_PROXY).toBeUndefined();
+      expect(capturedCfEnv!.NO_PROXY).toBe("127.0.0.1,localhost");
+
+      const stopCf = await fetch(`${daemon.origin}/api/exoskeleton/remote/tunnel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "stop_cloudflare" }),
+      });
+      expect(((await stopCf.json()) as { running: boolean }).running).toBe(false);
+      expect(killedMockCf).toBe(true);
+
+      // 2. Wait briefly for ephemeral UDP discovery socket to bind, then send exo_discover
+      let discPort = 0;
+      for (let i = 0; i < 20; i += 1) {
+        discPort = daemon.remoteTunnel.getDiscoveryPort();
+        if (discPort > 0) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(discPort).toBeGreaterThan(0);
+
+      const client = dgram.createSocket("udp4");
+      liveSockets.push(client);
+      const ack = await new Promise<Record<string, unknown>>((resolveAck, rejectAck) => {
+        const timer = setTimeout(() => rejectAck(new Error("UDP exo_discover timed out")), 3000);
+        client.once("message", (msg) => {
+          clearTimeout(timer);
+          resolveAck(JSON.parse(msg.toString("utf8")) as Record<string, unknown>);
+        });
+        const probe = Buffer.from(JSON.stringify({ type: "exo_discover", v: 1, nonce: "hotspot-probe-77" }), "utf8");
+        client.send(probe, discPort, "127.0.0.1");
+      });
+
+      expect(ack.type).toBe("exo_discover_ack");
+      expect(ack.v).toBe(1);
+      expect(ack.nonce).toBe("hotspot-probe-77");
+      expect(ack.e2eeEnabled).toBe(true);
+      expect(ack.pairRequired).toBe(true);
+      expect(String(ack.keyId)).toMatch(/^[0-9a-f]{8}$/);
+      // With companionPort disabled, UDP ack must NOT broadcast fake loopback daemonPort LAN URLs
+      expect(ack.port).toBe(0);
+      expect(ack.lanUrls).toEqual([]);
+      expect(ack.usbUrl).toBe(`http://127.0.0.1:${daemon.port}`);
     // Strict privacy check: discovery ack MUST NEVER contain token or e2eeKey
     expect(ack.token).toBeUndefined();
     expect(ack.e2eeKey).toBeUndefined();
     expect(JSON.stringify(ack)).not.toContain("e2eeKey");
+    } finally {
+      for (const [k, v] of Object.entries(savedProxy)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }, 20_000);
+
+  it("auto-starts unified-relay on demand ONLY when explicitly enabled in config and publishes its remoteUrl", async () => {
+    const relay = await startUnifiedRelayServer({ host: "127.0.0.1", port: 0 });
+    liveDaemons.push({ close: () => relay.close() });
+
+    const root = makeTempDir("exo-unified-autostart-");
+    const exoHomeA = join(root, "home-disabled");
+    const wsDirA = join(root, "ws-a");
+    mkdirSync(wsDirA, { recursive: true });
+
+    // 1. Default (unconfigured): unified-relay MUST NOT auto-start
+    const daemonDisabled = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: exoHomeA,
+      workspaceDir: wsDirA,
+      runtimeFilePath: join(exoHomeA, "runtime.json"),
+      legacyEndpointPath: null,
+      discoveryPort: null,
+      sleepGuardDriver: { start() {}, stop() {} },
+    });
+    liveDaemons.push(daemonDisabled);
+    const stDisabled = await daemonDisabled.relayTransports.status("unified-relay");
+    expect(stDisabled.running).toBe(false);
+    expect(daemonDisabled.remoteTunnel.getRemoteStatus().remoteUrls).toEqual([]);
+
+    // 2. Explicitly enabled config: daemon auto-starts unified-relay and publishes publicBaseUrl into remoteUrls
+    const exoHomeB = join(root, "home-enabled");
+    const wsDirB = join(root, "ws-b");
+    mkdirSync(wsDirB, { recursive: true });
+    const hostId = "pc-autostart-relay-01";
+    const daemonEnabled = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: exoHomeB,
+      workspaceDir: wsDirB,
+      runtimeFilePath: join(exoHomeB, "runtime.json"),
+      legacyEndpointPath: null,
+      discoveryPort: null,
+      sleepGuardDriver: { start() {}, stop() {} },
+      unifiedRelayConfig: {
+        enabled: true,
+        relayUrl: relay.url,
+        hostId,
+        hostToken: "autostart-host-token-1234567890",
+        reconnectDelaysMs: [50, 100],
+      },
+    });
+    liveDaemons.push(daemonEnabled);
+
+    for (let i = 0; i < 40; i += 1) {
+      if (relay.isHostOnline(hostId) && daemonEnabled.remoteTunnel.getRemoteStatus().remoteUrls.length > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(relay.isHostOnline(hostId)).toBe(true);
+    const expectedPublic = `${relay.url}/tunnel/call/${hostId}`;
+    expect(daemonEnabled.remoteTunnel.getRemoteStatus().remoteUrls).toContain(expectedPublic);
+    const pingViaRelay = await fetch(`${expectedPublic}/api/exoskeleton/v1/e2ee/ping`);
+    expect(pingViaRelay.status).toBe(200);
+    const pingBody = (await pingViaRelay.json()) as { ok: boolean; service: string; protocol: string };
+    expect(pingBody.ok).toBe(true);
+    expect(pingBody.service).toBe("exoskeleton-e2ee");
+    expect(pingBody.protocol).toBe("exo-e2ee-v1");
   }, 20_000);
 });

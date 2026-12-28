@@ -21,6 +21,8 @@ export const UI_SOURCE_FILES = Object.freeze([
   "cockpit-script.mjs",
   "cockpit-script-views.mjs",
   "project-room-page.mjs",
+  "team-swarm-page.mjs",
+  "peek-ui.mjs",
   "mobile-report-panel.mjs",
   "team-page.mjs",
   ...COCKPIT_CLIENT_FILES,
@@ -664,8 +666,6 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
       <button type="button" class="ui-update-pill ui-update-pill-footer hidden" id="uiUpdateBannerFooter" title="界面已有新版，点击平滑刷新">界面已有新版 · 点击刷新</button>
     </div>
     <div class="bottom-right">
-      <span id="uiBuildId" class="ui-build-subtle" data-build-id="${escapeHtml(buildId)}" title="当前界面构建版本：build ${escapeHtml(buildId)}">build ${escapeHtml(buildId)}</span>
-      <span class="ui-build-sep">·</span>
       <span>&#8984;K 搜索</span>
       <span>·</span>
       <span id="syncTime">同步：--:--:--</span>
@@ -856,7 +856,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           </div>
           <div class="setting-item">
             <span>桌面外骨骼版本</span>
-            <span class="exo-num" style="font-size:12px;color:var(--exo-ink-tertiary)">v${escapeHtml(version)}</span>
+            <span class="exo-num" style="font-size:12px;color:var(--exo-ink-tertiary)">v${escapeHtml(version)}<span id="uiBuildId" class="ui-build-subtle hidden" data-build-id="${escapeHtml(buildId)}" aria-hidden="true">build ${escapeHtml(buildId)}</span></span>
           </div>
           <div class="setting-item">
             <span>经典视图（兼容旧版界面）</span>
@@ -1031,6 +1031,27 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             </div>
           </div>
         </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 8: In-Page Input Prompt Dialog (Electron-safe replacement for browser prompt) -->
+  <div class="modal-backdrop" id="inputPromptModal" role="dialog" aria-modal="true" aria-labelledby="inputPromptTitle">
+    <div class="modal-card" style="width:min(440px,92vw)">
+      <div class="modal-head">
+        <span id="inputPromptTitle">输入内容</span>
+        <button type="button" class="icon-btn" id="inputPromptCloseBtn" data-close-modal="inputPromptModal" title="关闭">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="gap:10px">
+        <div id="inputPromptDesc" style="font-size:12.5px;color:var(--exo-ink-secondary);line-height:1.5"></div>
+        <input type="text" class="exo-input" id="inputPromptField" autocomplete="off" />
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-secondary hidden" id="inputPromptCopyBtn">一键复制</button>
+          <button type="button" class="btn-secondary" id="inputPromptCancelBtn" data-close-modal="inputPromptModal">取消</button>
+          <button type="button" class="btn-primary" id="inputPromptConfirmBtn">确认</button>
+        </div>
       </div>
     </div>
   </div>

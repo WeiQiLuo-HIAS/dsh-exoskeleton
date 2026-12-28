@@ -12,7 +12,6 @@ import { fileURLToPath } from "node:url";
 import {
   COCKPIT_VIEW_CLIENT_FILES,
   classifyReviewCompareCard,
-  renderCockpitViewHelpers,
   renderReviewCompareCardHtml,
 } from "./cockpit-script-views.mjs";
 import { explicitHostReply } from "./host-execution.mjs";
@@ -24,6 +23,15 @@ const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
 const COCKPIT_PRE_VIEW_CLIENT_FILES = Object.freeze([
   "cockpit-client/00-state-helpers.js",
 ]);
+
+const DEAD_INLINE_VIEW_CLIENT_FILES = new Set([
+  "cockpit-client/25-dual-speed-room.js",
+  "cockpit-client/26-right-drawer-inspector.js",
+]);
+
+const ACTIVE_VIEW_CLIENT_FILES = Object.freeze(
+  COCKPIT_VIEW_CLIENT_FILES.filter((rel) => !DEAD_INLINE_VIEW_CLIENT_FILES.has(rel)),
+);
 
 const COCKPIT_POST_VIEW_CLIENT_FILES = Object.freeze([
   "cockpit-client/50-layout-and-preview.js",
@@ -40,7 +48,7 @@ export const COCKPIT_CORE_CLIENT_FILES = Object.freeze([
 
 export const COCKPIT_CLIENT_FILES = Object.freeze([
   ...COCKPIT_PRE_VIEW_CLIENT_FILES,
-  ...COCKPIT_VIEW_CLIENT_FILES,
+  ...ACTIVE_VIEW_CLIENT_FILES,
   ...COCKPIT_POST_VIEW_CLIENT_FILES,
 ]);
 
@@ -231,7 +239,7 @@ export function renderCockpitScript(bootConfig = {}) {
   }`;
 
   const preViewSource = COCKPIT_PRE_VIEW_CLIENT_FILES.map(readClientFragment).join("\n");
-  const viewsSource = renderCockpitViewHelpers();
+  const viewsSource = ACTIVE_VIEW_CLIENT_FILES.map(readClientFragment).join("\n");
   const postViewSource = COCKPIT_POST_VIEW_CLIENT_FILES.map(readClientFragment).join("\n");
 
   return `(function () {

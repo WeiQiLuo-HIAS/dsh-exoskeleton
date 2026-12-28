@@ -583,14 +583,16 @@ function bindDelegatedClickEvents() {
       var currentlyShown = (curViews.indexOf(viewIdTok) >= 0 || (viewIdTok === "home" && curSpObj.templateId === "research_dev")) && !state.spaceHiddenViews[sKey][viewIdTok];
       if (currentlyShown) {
         state.spaceHiddenViews[sKey][viewIdTok] = true;
-        persistCurrentSpaceLayout(true);
-        if (viewIdTok !== "chat") saveCurrentSpaceRecipe({ removeViews: [viewIdTok] }, "");
+        var nextLayoutHide = persistCurrentSpaceLayout(false);
+        var hidePatch = { layout: nextLayoutHide };
+        if (viewIdTok !== "chat") hidePatch.removeViews = [viewIdTok];
+        saveCurrentSpaceRecipe(hidePatch, "");
         fallbackAfterHidingSpaceView(viewIdTok);
         showToast("已收起「" + (SPACE_VIEW_LABELS[viewIdTok] || viewIdTok) + "」");
       } else {
         delete state.spaceHiddenViews[sKey][viewIdTok];
-        persistCurrentSpaceLayout(true);
-        saveCurrentSpaceRecipe({ addViews: [viewIdTok] }, "已装配「" + (SPACE_VIEW_LABELS[viewIdTok] || viewIdTok) + "」");
+        var nextLayoutShow = persistCurrentSpaceLayout(false);
+        saveCurrentSpaceRecipe({ addViews: [viewIdTok], layout: nextLayoutShow }, "已装配「" + (SPACE_VIEW_LABELS[viewIdTok] || viewIdTok) + "」");
         if (state.activeView === "empty_stage") {
           setActiveView(mapSpaceViewTokenToStage(viewIdTok), viewIdTok === "chat" ? { workspaceDir: (curSpObj && curSpObj.workspaceDir) || "@all" } : undefined);
         }
@@ -1027,12 +1029,42 @@ function bindEvents() {
   bindKeyboardAndBridgeEvents();
 }
 
-/* ===== Pure SSE Event-Driven Live Sync (Zero Polling Timers) ===== */
+/* ===== Pure SSE Event-Driven Live Sync (Zero Polling Timers, Single Shared SSE -> Embedded Iframes) ===== */
+function parseSseEventPayload(raw) {
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "object") return raw;
+  try { return JSON.parse(String(raw)); } catch (e) { return { raw: String(raw) }; }
+}
+
+function forwardSseToEmbeddedFrames(eventName, rawData) {
+  var targetOrigin = typeof getSameOrigin === "function" ? getSameOrigin() : "";
+  if (!targetOrigin) return;
+  var parsed = parseSseEventPayload(rawData);
+  var msg = { type: "exo:sse", event: eventName, data: parsed };
+  var roomsFrame = $("roomsEmbeddedFrame");
+  if (roomsFrame && roomsFrame.contentWindow && state.roomsFrameLoaded) {
+    try { roomsFrame.contentWindow.postMessage(msg, targetOrigin); } catch (e) {}
+  }
+  var swarmFrame = $("swarmEmbeddedFrame");
+  if (swarmFrame && swarmFrame.contentWindow && state.swarmFrameLoaded) {
+    try { swarmFrame.contentWindow.postMessage(msg, targetOrigin); } catch (e) {}
+  }
+}
+
 function connectSse() {
   if (typeof EventSource !== "function") return;
   if (state.sseSource) {
     try { state.sseSource.close(); } catch (e) {}
     state.sseSource = null;
+  }
+  if (!state.sseUnloadHooked) {
+    state.sseUnloadHooked = true;
+    window.addEventListener("beforeunload", function () {
+      if (state.sseSource) {
+        try { state.sseSource.close(); } catch (e) {}
+        state.sseSource = null;
+      }
+    });
   }
   try {
     var es = new EventSource(withWorkspaceQuery(API + "/events"));
@@ -1049,13 +1081,17 @@ function connectSse() {
         refreshMobileHosts();
       }, 260);
     };
-    es.addEventListener("shell.updated", function () {
+    es.addEventListener("shell.updated", function (ev) {
+      forwardSseToEmbeddedFrames("shell.updated", ev && ev.data);
       onState();
       refreshOnboarding();
       refreshDesktopDiscovery();
       refreshCrossHarnessExtras();
     });
-    es.addEventListener("state.changed", onState);
+    es.addEventListener("state.changed", function (ev) {
+      forwardSseToEmbeddedFrames("state.changed", ev && ev.data);
+      onState();
+    });
     es.addEventListener("blueprint.updated", onState);
     es.addEventListener("preview.updated", function () {
       onState();
@@ -1076,12 +1112,24 @@ function connectSse() {
     es.addEventListener("policy.alert_held", function () { refreshCrossHarnessExtras(); });
     es.addEventListener("review.compared", function () { refreshCrossHarnessExtras(); refreshWorkspacesOverview(); });
     es.addEventListener("review.resolved", function () { refreshCrossHarnessExtras(); refreshWorkspacesOverview(); });
-    es.addEventListener("session.message_sent", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
-    es.addEventListener("session.message_queued", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
-    es.addEventListener("session.message_injected", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
-    es.addEventListener("session.delivery_acked", function () { refreshCrossHarnessExtras(); refreshCustomRoomGroups(); });
-    es.addEventListener("room.updated", function () { refreshCustomRoomGroups(); refreshWorkbenchState(); });
+    var onSessionEvent = function (name) {
+      return function (ev) {
+        forwardSseToEmbeddedFrames(name, ev && ev.data);
+        refreshCrossHarnessExtras();
+        refreshCustomRoomGroups();
+      };
+    };
+    es.addEventListener("session.message_sent", onSessionEvent("session.message_sent"));
+    es.addEventListener("session.message_queued", onSessionEvent("session.message_queued"));
+    es.addEventListener("session.message_injected", onSessionEvent("session.message_injected"));
+    es.addEventListener("session.delivery_acked", onSessionEvent("session.delivery_acked"));
+    es.addEventListener("room.updated", function (ev) {
+      forwardSseToEmbeddedFrames("room.updated", ev && ev.data);
+      refreshCustomRoomGroups();
+      refreshWorkbenchState();
+    });
     es.addEventListener("room.needs_human", function (ev) {
+      forwardSseToEmbeddedFrames("room.needs_human", ev && ev.data);
       try {
         var parsed = ev && ev.data ? JSON.parse(ev.data) : null;
         if (parsed && parsed.messageId) {
@@ -1098,12 +1146,21 @@ function connectSse() {
       renderSidebarSessions();
       renderSideWorkbench();
     });
+    var onTeamSwarmEvent = function (name) {
+      return function (ev) {
+        forwardSseToEmbeddedFrames(name, ev && ev.data);
+      };
+    };
+    es.addEventListener("team_swarm", onTeamSwarmEvent("team_swarm"));
+    es.addEventListener("team_swarm.updated", onTeamSwarmEvent("team_swarm.updated"));
     es.addEventListener("ui.updated", function (ev) {
-      var nextBuildId = "";
-      try {
-        var parsed = ev && ev.data ? JSON.parse(ev.data) : null;
-        nextBuildId = parsed && typeof parsed.uiBuildId === "string" ? parsed.uiBuildId.trim() : "";
-      } catch (e) {}
+      var parsed = parseSseEventPayload(ev && ev.data);
+      forwardSseToEmbeddedFrames("ui.updated", parsed);
+      var targets = parsed && Array.isArray(parsed.targets) ? parsed.targets : null;
+      if (targets && targets.length > 0 && targets.indexOf("cockpit") < 0 && targets.indexOf("all") < 0) {
+        return;
+      }
+      var nextBuildId = parsed && typeof parsed.uiBuildId === "string" ? parsed.uiBuildId.trim() : "";
       var pageBuildId = getCurrentPageBuildId();
       if (nextBuildId && pageBuildId && nextBuildId !== pageBuildId) {
         state.newerUiBuildId = nextBuildId;
@@ -1114,11 +1171,15 @@ function connectSse() {
     });
     var sseOpenedOnce = false;
     es.onopen = function () {
+      forwardSseToEmbeddedFrames("sse.open", { connected: true, reconnect: sseOpenedOnce, at: Date.now() });
       if (sseOpenedOnce) {
         refreshHealthMeta();
         onState();
       }
       sseOpenedOnce = true;
+    };
+    es.onerror = function () {
+      forwardSseToEmbeddedFrames("sse.error", { connected: false, at: Date.now() });
     };
     es.addEventListener("extensions.updated", function () { refreshCrossHarnessExtras(); });
     es.addEventListener("extensions.view_replaced", function () { refreshCrossHarnessExtras(); refreshSpaces(); });
@@ -1136,7 +1197,6 @@ function connectSse() {
     es.addEventListener("e2ee.stream.connected", function () { refreshMobileHosts(); });
     es.addEventListener("e2ee.stream.disconnected", function () { refreshMobileHosts(); });
     es.addEventListener("mobile.usb_ignited", function () { refreshMobileHosts(); });
-    window.addEventListener("beforeunload", function () { try { es.close(); } catch (e) {} });
   } catch (e) {}
 }
 
@@ -1163,6 +1223,43 @@ function triggerFullRefresh() {
     refreshLocalAssets(false)
   ]).then(function () { refreshInFlight = null; }, function () { refreshInFlight = null; });
   return refreshInFlight;
+}
+
+var visibleRefreshInFlight = null;
+function triggerVisibleRefresh() {
+  if (visibleRefreshInFlight) return visibleRefreshInFlight;
+  if (state.sseSource && state.sseSource.readyState === 2) {
+    connectSse();
+  }
+  var tasks = [refreshHealthMeta(), refreshSafetyStatus()];
+  var v = state.activeView;
+  if (v === "rooms") {
+    tasks.push(refreshCustomRoomGroups());
+    forwardSseToEmbeddedFrames("sse.status", { connected: Boolean(state.sseSource && state.sseSource.readyState !== 2), visible: true, at: Date.now() });
+  } else if (v === "swarm") {
+    forwardSseToEmbeddedFrames("sse.status", { connected: Boolean(state.sseSource && state.sseSource.readyState !== 2), visible: true, at: Date.now() });
+  } else if (v === "home") {
+    tasks.push(refreshWorkbenchState(), refreshWorkspacesOverview(), refreshSpaces());
+  } else if (v === "blueprint" || v === "preview") {
+    tasks.push(refreshWorkbenchState());
+  } else if (v === "collab") {
+    tasks.push(refreshSurfaceState(), refreshWorkbenchState());
+  } else if (v === "memory") {
+    tasks.push(refreshMemoryCards(), refreshBlindReview());
+  } else if (v === "vault") {
+    tasks.push(refreshUndoList(), refreshCrossHarnessExtras());
+  } else if (v === "local_apps") {
+    tasks.push(refreshLocalAssets(false));
+  } else if (v === "connect") {
+    tasks.push(refreshMobileHosts());
+  } else {
+    tasks.push(refreshWorkbenchState());
+  }
+  visibleRefreshInFlight = Promise.all(tasks).then(
+    function () { visibleRefreshInFlight = null; },
+    function () { visibleRefreshInFlight = null; }
+  );
+  return visibleRefreshInFlight;
 }
 
 function init() {
@@ -1252,15 +1349,26 @@ function init() {
     }
   });
 
-  // Also listen for embedded rooms iframe draft dirty state so parent auto-reload never wipes typing.
+  // Listen for embedded iframe draft state and SSE heartbeat pings (single shared SSE bridge).
   window.addEventListener("message", function (ev) {
+    var myOrigin = typeof getSameOrigin === "function" ? getSameOrigin() : "";
+    if (ev.origin && myOrigin && ev.origin !== myOrigin) return;
     var msg = ev && ev.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "exo:roomDraftDirty") {
       state.roomsDraftDirty = Boolean(msg.dirty);
-      if (!state.roomsDraftDirty && state.newerUiBuildId) {
-        syncUiUpdateBanner();
-      }
+    } else if (msg.type === "exo:sse.ping" && ev.source && typeof ev.source.postMessage === "function" && myOrigin) {
+      try {
+        ev.source.postMessage({
+          type: "exo:sse",
+          event: "sse.pong",
+          data: {
+            connected: Boolean(state.sseSource && state.sseSource.readyState !== 2),
+            readyState: state.sseSource ? state.sseSource.readyState : -1,
+            at: Date.now()
+          }
+        }, myOrigin);
+      } catch (e) {}
     }
   });
 

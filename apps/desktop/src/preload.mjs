@@ -23,7 +23,8 @@ const appVersion = versionArg ? versionArg.slice("--exo-version=".length) : "0.7
 const minimizeWindow = () => ipcRenderer.invoke("exo:window:minimize");
 const toggleMaximizeWindow = () => ipcRenderer.invoke("exo:window:toggle-maximize");
 const closeToTray = () => ipcRenderer.invoke("exo:window:close-to-tray");
-const quitApp = () => ipcRenderer.invoke("exo:window:quit");
+const closeWindow = () => ipcRenderer.invoke("exo:window:close");
+const quitApp = (opts) => ipcRenderer.invoke("exo:window:quit", opts && opts.force === true ? { force: true } : { force: false });
 const openMainWindow = () => ipcRenderer.invoke("exo:window:open-main");
 
 function sanitizePickerOptions(raw) {
@@ -59,12 +60,13 @@ const desktopBridge = Object.freeze({
   hideToEdge: closeToTray,
   closeToSide: closeToTray,
   hideWindow: closeToTray,
-  closeWindow: quitApp,
+  closeWindow,
   quitApp,
   openMainWindow,
 
   togglePeekWindow: () => ipcRenderer.invoke("exo:peek:toggle"),
   hidePeekWindow: () => ipcRenderer.invoke("exo:peek:hide"),
+  setPeekBlurLocked: (locked) => ipcRenderer.invoke("exo:peek:set-blur-lock", Boolean(locked)),
   dismissCornerDecision: () => ipcRenderer.invoke("exo:corner:dismiss"),
 
   pickDirectory: (opts) => ipcRenderer.invoke("exo-desktop:pick-directory", sanitizePickerOptions(opts)),
@@ -128,6 +130,21 @@ const desktopBridge = Object.freeze({
     ipcRenderer.on("exo:peek-drop", listener);
     return () => {
       ipcRenderer.removeListener("exo:peek-drop", listener);
+    };
+  },
+
+  onStatusChanged: (cb) => {
+    if (typeof cb !== "function") return () => {};
+    const listener = (_event, payload) => {
+      try {
+        cb(payload);
+      } catch {
+        // isolate renderer callback errors
+      }
+    };
+    ipcRenderer.on("exo:status-changed", listener);
+    return () => {
+      ipcRenderer.removeListener("exo:status-changed", listener);
     };
   },
 });

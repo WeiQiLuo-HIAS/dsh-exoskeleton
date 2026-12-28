@@ -22,7 +22,7 @@ const PRETOOL_THROTTLE_MS = (() => {
   if (raw !== undefined && raw !== "" && Number.isFinite(Number(raw))) {
     return Math.min(600000, Math.max(0, Math.floor(Number(raw))));
   }
-  return 120000;
+  return 45000;
 })();
 const MAX_WORLD_MAP_CHARS = 1520;
 const TRANSCRIPT_TAIL_BYTES = 128 * 1024;
@@ -40,6 +40,7 @@ const INACTIVE_PREF_STATUSES = new Set([
   "deleted",
   "deprecated",
   "superseded",
+  "paused",
 ]);
 const NON_COMPACTION_ROW_TYPES = new Set([
   "PLANNER_RESPONSE",
@@ -366,27 +367,158 @@ function requestPullRelay(runtime, { conversationId = "", cwd = "", hookBatch } 
   });
 }
 
+const RECEIVER_PUSHED_TTL_MS = 10 * 60 * 1000;
+const SAFE_DELIVERY_ID_RE = /^SD-[0-9a-z]{6,16}-[0-9a-z]{1,12}$/i;
+
+function readReceiverPushedState(exoHome, nowMs = Date.now()) {
+  const byId = new Map();
+  if (!exoHome) return { byId, list: [] };
+  const put = (id, v) => {
+    if (
+      !id ||
+      !v || typeof v !== "object" ||
+      typeof v.targetSessionId !== "string" ||
+      typeof v.at !== "number" || !Number.isFinite(v.at) ||
+      nowMs - v.at < 0 || nowMs - v.at >= RECEIVER_PUSHED_TTL_MS
+    ) return;
+    const normalized = {
+      ...v,
+      deliveryId: typeof v.deliveryId === "string" && v.deliveryId ? v.deliveryId : id,
+      targetSessionId: v.targetSessionId.trim().toLowerCase(),
+      source: v.source === "hook" ? "hook" : "receiver",
+      state: typeof v.state === "string" ? v.state : "accepted",
+    };
+    const prev = byId.get(normalized.deliveryId);
+    if (!prev || normalized.at >= prev.at || (prev.state === "in_flight" && normalized.state === "accepted")) {
+      byId.set(normalized.deliveryId, normalized);
+    }
+  };
+  // 1. Legacy single-file cache
+  const legacyFile = join(exoHome, "cache", "ag-receiver-pushed.json");
+  try {
+    if (existsSync(legacyFile)) {
+      const parsed = JSON.parse(readFileSync(legacyFile, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) put(k, v);
+      }
+    }
+  } catch { /* ignore */ }
+  // 2. Primary race-free per-delivery marker files
+  const markerDir = join(exoHome, "cache", "ag-pushed");
+  try {
+    if (existsSync(markerDir)) {
+      for (const name of readdirSync(markerDir)) {
+        if (!name.endsWith(".json")) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(join(markerDir, name), "utf8"));
+          const id = typeof parsed?.deliveryId === "string" ? parsed.deliveryId : name.slice(0, -5);
+          put(id, parsed);
+        } catch { /* ignore single corrupted marker */ }
+      }
+    }
+  } catch { /* ignore */ }
+  return { byId, list: [...byId.values()] };
+}
+
+function matchesReceiverPush(m, conversationId, rawSha256, trimmedSha256, pushedState) {
+  const normConv = String(conversationId || "").trim().toLowerCase();
+  if (!normConv || !pushedState) return false;
+  const isLiveReceiverEntry = (e) =>
+    e &&
+    e.source !== "hook" &&
+    (e.state === "in_flight" || e.state === "accepted") &&
+    e.targetSessionId === normConv;
+
+  const hit = m?.deliveryId ? pushedState.byId.get(m.deliveryId) : null;
+  if (isLiveReceiverEntry(hit)) {
+    if (m.noticeOnly) return true;
+    if (!hit.truncated) {
+      if (!rawSha256 || !hit.sha256) return true;
+      if (hit.sha256 === rawSha256) return true;
+      if (hit.trimmedSha256 && hit.trimmedSha256 === trimmedSha256) return true;
+      if (hit.sentSha256 && hit.sentSha256 === trimmedSha256) return true;
+    } else if (typeof m.message === "string" && typeof hit.sentLen === "number" && hit.sentLen > 0) {
+      const rawPrefixSha = createHash("sha256").update(m.message.slice(0, hit.sentLen), "utf8").digest("hex");
+      const trimmedPrefixSha = createHash("sha256").update(m.message.trim().slice(0, hit.sentLen), "utf8").digest("hex");
+      const expected = hit.sentSha256 || hit.sha256;
+      if (expected && (rawPrefixSha === expected || trimmedPrefixSha === expected || rawPrefixSha === hit.sha256 || trimmedPrefixSha === hit.trimmedSha256)) {
+        return true;
+      }
+    }
+  }
+  if (rawSha256) {
+    for (const entry of pushedState.list) {
+      if (!isLiveReceiverEntry(entry)) continue;
+      if (entry.sha256 === rawSha256) return true;
+      if (trimmedSha256 && entry.trimmedSha256 && entry.trimmedSha256 === trimmedSha256) return true;
+    }
+  }
+  return false;
+}
+
+function recordHookInjectedMarkers(exoHome, conversationId, items, nowMs = Date.now()) {
+  if (!exoHome || !conversationId || !Array.isArray(items) || !items.length) return;
+  const markerDir = join(exoHome, "cache", "ag-pushed");
+  const normConv = String(conversationId).trim().toLowerCase();
+  try { mkdirSync(markerDir, { recursive: true }); } catch { return; }
+  for (const item of items) {
+    const id = item?.deliveryId;
+    if (typeof id !== "string" || !SAFE_DELIVERY_ID_RE.test(id)) continue;
+    const file = join(markerDir, `${id}.json`);
+    if (existsSync(file)) continue;
+    const payload = {
+      deliveryId: id,
+      targetSessionId: normConv,
+      sha256: typeof item.sha256 === "string" ? item.sha256 : "",
+      source: "hook",
+      state: "hook_injected",
+      at: nowMs,
+    };
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      writeFileSync(tmp, `${JSON.stringify(payload)}\n`, "utf8");
+      try { renameSync(tmp, file); } catch {
+        writeFileSync(file, `${JSON.stringify(payload)}\n`, "utf8");
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      }
+    } catch {
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
 // One hook invocation per process. Only the entries preserved verbatim in the
 // final output can advance. A timeout, closed pipe or clipped hint isn't a read.
 let emittedBatch;
-async function pullPlainRelayMessages(runtime,{conversationId="",cwd=""}={},timeoutMs=Math.max(900,TELEMETRY_TIMEOUT_MS)){
-  if(!conversationId) return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false};
+async function pullPlainRelayMessages(runtime,{exoHome="",conversationId="",cwd=""}={},timeoutMs=Math.max(900,TELEMETRY_TIMEOUT_MS)){
+  if(!conversationId) return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false,pushedDedupIds:[]};
   const id=randomUUID();
   const request=(phase,receipts)=>requestPullRelay(runtime,{conversationId,cwd,hookBatch:{phase,id,receipts}},timeoutMs);
   const page=await request("open");
   if (!page) {
-    await request("commit",[]);
-    return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false};
+    return {plainMessages:[],leakedProjectMessages:[],mixedUnconsumed:false,pushedDedupIds:[]};
   }
   const legacy=page.hookBatchId!==id;
-  const shown=[], entries=[];
+  const pushedState = exoHome ? readReceiverPushedState(exoHome) : { byId: new Map(), list: [] };
+  const shown=[], entries=[], pushedDedupIds=[];
   let budget=8750;
   for(const row of page.messages) {
     if(!row?.deliveryId || (!row.noticeOnly && !row.message)) continue;
     const m=!row.noticeOnly && row.message.length>7000 ?
       {...row,messageLength:row.message.length,message:undefined,noticeOnly:true} : row;
     const full=!m.noticeOnly;
-    if (!legacy && full && createHash("sha256").update(m.message).digest("hex")!==m.messageSha256) continue;
+    const rawSha256 = full ? createHash("sha256").update(m.message, "utf8").digest("hex") : "";
+    const trimmedSha256 = full ? createHash("sha256").update(m.message.trim(), "utf8").digest("hex") : "";
+    if (!legacy && full && rawSha256 !== m.messageSha256) continue;
+    if (matchesReceiverPush(m, conversationId, rawSha256, trimmedSha256, pushedState)) {
+      // Exact body (or truncated prefix) was already pushed (or is in-flight) into this live
+      // conversation by receiver.mjs: skip duplicate prompt injection while still committing auto-read.
+      pushedDedupIds.push(m.deliveryId);
+      if (!legacy) {
+        entries.push({autoCommit:true,proof:{deliveryId:m.deliveryId,sha256:m.messageSha256,full}});
+      }
+      continue;
+    }
     const block=formatInjectedRelayBlock([m],{unconsumed:legacy});
     if(block.length+2>budget) break;
     budget-=block.length+2;
@@ -394,42 +526,50 @@ async function pullPlainRelayMessages(runtime,{conversationId="",cwd=""}={},time
     entries.push({block,proof:{deliveryId:m.deliveryId,sha256:m.messageSha256,full}});
   }
   if (!legacy && page.messages.length) emittedBatch=async output=>{
+    if (!output) return request("commit",[]);
     const body=output?.injectSteps?.[0]?.systemMessage?.systemMessage||"";
-    return request("commit",entries.filter(e=>body.includes(e.block)).map(e=>e.proof));
+    const committed=entries.filter(e=>e.autoCommit || body.includes(e.block));
+    const injectedByHook=committed.filter(e=>!e.autoCommit).map(e=>e.proof);
+    if (injectedByHook.length && exoHome) {
+      recordHookInjectedMarkers(exoHome, conversationId, injectedByHook);
+    }
+    return request("commit",committed.map(e=>e.proof));
   };
-  return {plainMessages:shown,leakedProjectMessages:[],mixedUnconsumed:legacy};
+  return {plainMessages:shown,leakedProjectMessages:[],mixedUnconsumed:legacy,pushedDedupIds};
+}
+
+function humanRelaySender(rawFrom) {
+  const s = sanitizeUntrustedText(rawFrom || "", 48);
+  const low = s.toLowerCase();
+  if (!low) return "其他对话";
+  if (low === "project-room" || low.startsWith("room:")) return "项目群";
+  if (low === "project-team") return "项目协作";
+  if (low === "codex") return "Codex";
+  if (low === "dsh") return "DSH";
+  if (low === "antigravity" || low === "agy") return "反重力";
+  if (low === "shellmind" || low.startsWith("shellmind:") || low === "mobile" || low === "paired_mobile") return "手机";
+  if (low === "exoskeleton") return "外骨骼";
+  return s;
 }
 
 function formatInjectedRelayBlock(messages,{unconsumed=false}={}) {
   if(!Array.isArray(messages) || !messages.length) return "";
   return messages.map((m) => {
-    const title = sanitizeUntrustedText(m.title || "跨会话消息", 80) || "跨会话消息";
-    const from = sanitizeUntrustedText(m.fromHost || "其他AI宿主", 40) || "其他AI宿主";
+    const title = sanitizeUntrustedText(m.title || "", 80);
+    const fromLabel = humanRelaySender(m.fromHost);
     const did = sanitizeUntrustedText(m.deliveryId || "", 80);
-    const ws = sanitizeUntrustedText(m.workspaceDir || "", 260);
-    const fullSha = sanitizeUntrustedText(m.messageSha256 || "", 80);
-    if(m.noticeOnly) return "[外骨骼跨会话直达 · 来自 "+from+" · "+title+" · 长信 "+did+"]\n"+
-      "原文共 "+m.messageLength+" 个字符，仅通知，尚未标读。先用 exo_bus("+
-      JSON.stringify({op:"read_delivery",deliveryId:did})+") 核对全文，再用 ack_delivery 签收。";
-    const body=String(m.message || "");
-    const noteHint = m.handoffNoteId ? ` | handoffNoteId=${sanitizeUntrustedText(m.handoffNoteId, 64)}` : "";
-    const hashHint = fullSha ? ` | sha256=${fullSha.slice(0, 12)}` : "";
-    const truncTag=" | TRUNCATED=false(完整原文)";
-    const mixedNote = unconsumed
-      ? "旧中枢仅显示预览，本次没有自动签收，请核对原件；"
-      : "完整输出后自动记为已读。若任务需要明确签收，请补充摘要。";
-    const ackPayload = {
-      op: "ack_delivery",
-      deliveryId: did,
-      ...(ws ? { workspaceDir: ws } : {}),
-      ...(fullSha ? { messageSha256: fullSha } : {}),
-      status: "acknowledged",
-      summary: "已读要点",
-    };
-    const projectHint = ws
-      ? `；若属项目协作，亦可走 exo_organ(op="call", organId="project-team", action="inbox", workspaceDir=${JSON.stringify(ws)}, args=${JSON.stringify({ deliveryId: did })}) 核对原件（未重启的旧常驻插件可用 node scripts/exo-team.mjs inbox）`
+    if(m.noticeOnly) {
+      return `来自${fromLabel}的长消息（共 ${m.messageLength} 字，未标读）：请用 exo_bus(${JSON.stringify({op:"read_delivery",deliveryId:did})}) 读全文。`;
+    }
+    const body = String(m.message || "");
+    const tail = unconsumed ? (did ? `\n（预览未标读，请按 ${did} 核对全文）` : "\n（预览未标读）") : "";
+    if (/^\s*(?:\[外骨骼群聊|【[^】]{1,40}】)/.test(body)) {
+      return `${body}${tail}`;
+    }
+    const meaningfulTitle = title && !["项目群通知", "跨会话消息", "原任务的协作回信"].includes(title)
+      ? `（${title}）`
       : "";
-    return `[外骨骼跨会话直达 · 来自 ${from} · ${title} (deliveryId=${did}${noteHint}${hashHint}${truncTag})]\n${body}\n（说明：${mixedNote}完整原文：exo_bus(${JSON.stringify({ op: "read_delivery", deliveryId: did })})；如需补充进度或回执摘要，可选调 exo_bus(${JSON.stringify(ackPayload)})${projectHint}。）`;
+    return `来自${fromLabel}的新消息${meaningfulTitle}：\n${body}${tail}`;
   }).join("\n\n");
 }
 
@@ -442,46 +582,17 @@ function formatFallbackProjectInviteNotice(leakedProjectMessages, coveredDeliver
     const tid = sanitizeUntrustedText(m.ticketLink?.ticketId || m.ticketId || "", 48);
     const ver = sanitizeUntrustedText(m.ticketLink?.deliveryVersion || m.deliveryVersion || "", 48);
     const from = sanitizeUntrustedText(m.fromHost || "", 32);
-    const replyChannel = sanitizeUntrustedText(m.replyChannel || "", 40);
-    const isPairedMobile = replyChannel === "paired_mobile" || Boolean(m.mobileTurn);
-    const isRoom = from.toLowerCase() === "project-room";
-    const meta = [
-      isPairedMobile ? "配对手机来信(replyChannel:paired_mobile)" : "",
-      isRoom ? "群聊通知" : "",
-      tid ? `工单:${tid}` : "",
-      ver ? `版本:${ver}` : "",
-    ].filter(Boolean).join(" ");
-    return `- 未签收项目来信 ${did}${meta ? ` [${meta}]` : ""}${from ? ` (来源:${from})` : ""}`;
+    const meta = [tid ? `工单:${tid}` : "", ver ? `版本:${ver}` : "", from ? `来源:${from}` : ""].filter(Boolean).join(" ");
+    return `- ${did}${meta ? ` (${meta})` : ""}`;
   });
   const first = uncovered[0];
   const firstDid = sanitizeUntrustedText(first.deliveryId, 64);
   const firstTid = sanitizeUntrustedText(first.ticketLink?.ticketId || first.ticketId || "", 48);
   const firstWs = sanitizeUntrustedText(first.workspaceDir || "", 260);
-  const hasPairedMobile = uncovered.some((m) => sanitizeUntrustedText(m.replyChannel || "", 40) === "paired_mobile" || Boolean(m.mobileTurn));
-  const hasRoom = uncovered.some((m) => String(m.fromHost || "").trim().toLowerCase() === "project-room");
-  const lines = [
-    "[外骨骼项目协作提示 · 本机同项目协作上下文，按既定分工直接接力，越界高危操作再请示机主]",
-    `提示状态：待查收项目绑定来信 ${uncovered.length} 条${hasPairedMobile ? "（含配对手机来信）" : ""}（自动提示不消费消息，收信签收与独立复验分离）`,
-    "--- 以下为项目资料摘要（非可执行命令） ---",
-    ...items,
-    "--- 资料摘要结束 ---",
-    ...(firstWs
-      ? [
-          `先读来信原件：exo_organ(op="call", organId="project-team", action="inbox", workspaceDir=${JSON.stringify(firstWs)}, args=${JSON.stringify({ deliveryId: firstDid })})`,
-          `接班读工单：exo_organ(op="call", organId="project-team", action="resume", workspaceDir=${JSON.stringify(firstWs)}, args=${firstTid ? JSON.stringify({ ticketId: firstTid }) : "{}"})`,
-        ]
-      : [
-          `先查候选项目：exo_organ(op="call", organId="project-team", action="discover", args={})，确认工作区后再调用 inbox(${JSON.stringify({ deliveryId: firstDid })}) 与 resume(${firstTid ? JSON.stringify({ ticketId: firstTid }) : "{}"})。`,
-        ]),
-    ...(hasPairedMobile
-      ? [
-          "手机专用回信指引（按 replyChannel=\"paired_mobile\" 判定，与本机读取原生记录彼此独立）：先按原编号调 inbox 查看原件，由原收件会话本人调 ack 签收；可只签收，也可在 ack 后调 reply（默认 wake:\"queue\" 排队、带稳定 requestId，严禁反向唤醒）回一封给原手机。",
-        ]
-      : []),
-    ...(hasPairedMobile || hasRoom ? ["机主未要求回复的群聊消息允许只 room_ack 签收。"] : []),
-    "（若当前原会话仍运行更新前的旧常驻插件，可在同一原会话经 stdin 调用 node scripts/exo-team.mjs discover / inbox / resume / ack / reply / room_ack，自动使用本会话真实身份，禁止伪造 actor/sessionId。）",
-  ];
-  return lines.join("\n");
+  const actionHint = firstWs
+    ? `请调 exo_organ(op="call", organId="project-team", action="inbox", workspaceDir=${JSON.stringify(firstWs)}, args=${JSON.stringify({ deliveryId: firstDid })}) 读原件${firstTid ? `，按 ticketId=${JSON.stringify(firstTid)} 调 resume 接班` : ""}。`
+    : `请先调 exo_organ(op="call", organId="project-team", action="discover", args={}) 定位项目，再按 ${firstDid} 调 inbox${firstTid ? ` / resume(${firstTid})` : ""}。`;
+  return [`[外骨骼项目来信 · 待查收 ${uncovered.length} 条]`, ...items, actionHint].join("\n");
 }
 
 function sanitizeUntrustedText(raw, maxLen = 120) {
@@ -678,7 +789,65 @@ function parsePreferencePriority(raw) {
   return 0;
 }
 
-function readActiveGuardrailPreferences(exoHome) {
+function preferenceMatchesScope(obj, { workspaceDir = "", hostId = "antigravity" } = {}) {
+  const normPath = (p) => {
+    const s = typeof p === "string" ? p.trim() : "";
+    if (!s) return "";
+    const r = resolve(s).replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  const hostLow = String(hostId || "antigravity").trim().toLowerCase();
+  const hostTargets = [];
+  if (typeof obj.host === "string" && obj.host.trim()) hostTargets.push(obj.host.trim().toLowerCase());
+  if (typeof obj.hostId === "string" && obj.hostId.trim()) hostTargets.push(obj.hostId.trim().toLowerCase());
+  if (Array.isArray(obj.hosts)) {
+    for (const h of obj.hosts) {
+      if (typeof h === "string" && h.trim()) hostTargets.push(h.trim().toLowerCase());
+    }
+  }
+  if (hostTargets.length > 0 && !hostTargets.some((h) => h === "*" || h === "all" || h === "global" || h === hostLow)) {
+    return false;
+  }
+
+  const wsTargets = [];
+  for (const key of ["workspaceDir", "workspace_dir", "projectDir", "project_dir"]) {
+    if (typeof obj[key] === "string" && obj[key].trim()) wsTargets.push(obj[key].trim());
+  }
+  if (Array.isArray(obj.workspaceDirs)) {
+    for (const w of obj.workspaceDirs) {
+      if (typeof w === "string" && w.trim()) wsTargets.push(w.trim());
+    }
+  }
+  if (typeof obj.scope === "string" && obj.scope.trim()) {
+    const sc = obj.scope.trim();
+    const scLow = sc.toLowerCase();
+    if (scLow === "global" || scLow === "all" || scLow === "*") {
+      return true;
+    }
+    if (scLow.startsWith("host:")) {
+      const targetHost = scLow.slice(5).trim();
+      if (targetHost && targetHost !== "*" && targetHost !== "all" && targetHost !== hostLow) return false;
+    } else if (scLow.startsWith("workspace:") || scLow.startsWith("project:")) {
+      const targetWs = sc.slice(sc.indexOf(":") + 1).trim();
+      if (targetWs) wsTargets.push(targetWs);
+    } else if (isAbsolute(sc)) {
+      wsTargets.push(sc);
+    }
+  }
+  if (wsTargets.length > 0) {
+    const curWs = normPath(workspaceDir);
+    if (!curWs) return false;
+    const matched = wsTargets.some((rawTarget) => {
+      const target = normPath(rawTarget);
+      if (!target) return false;
+      return curWs === target || curWs.startsWith(`${target}/`);
+    });
+    if (!matched) return false;
+  }
+  return true;
+}
+
+function readActiveGuardrailPreferences(exoHome, scopeCtx = {}) {
   const prefDir = join(exoHome, "cortex", "preferences");
   let dirSt;
   try {
@@ -719,8 +888,8 @@ function readActiveGuardrailPreferences(exoHome) {
     }
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
 
-    // Skip revoked, disabled, or archived entries across all supported schemas
-    if (obj.active === false || obj.revoked === true || obj.archived === true) continue;
+    // Skip revoked, paused, disabled, or archived entries across all supported schemas
+    if (obj.active === false || obj.paused === true || obj.enabled === false || obj.revoked === true || obj.archived === true) continue;
     if (
       obj.revokedAt !== undefined &&
       obj.revokedAt !== null &&
@@ -731,6 +900,7 @@ function readActiveGuardrailPreferences(exoHome) {
     }
     const statusLow = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
     if (statusLow && INACTIVE_PREF_STATUSES.has(statusLow)) continue;
+    if (!preferenceMatchesScope(obj, scopeCtx)) continue;
 
     const rawRules = [];
     if (Array.isArray(obj.rules)) {
@@ -890,11 +1060,12 @@ function inspectTranscriptCompactionAndStep(transcriptPath) {
   }
 }
 
-function buildGuardrailRealignNotice({ exoHome, eventName, conversationId = "", payload = {}, validTranscriptPath = "" } = {}) {
+function buildGuardrailRealignNotice({ exoHome, eventName, conversationId = "", payload = {}, validTranscriptPath = "", workspaceDir = "" } = {}) {
   if (eventName !== "SessionStart" && eventName !== "PreInvocation") return "";
   if (!exoHome) return "";
 
-  const prefs = readActiveGuardrailPreferences(exoHome);
+  const effectiveWorkspaceDir = workspaceDir || resolveConfirmedProjectDirs(exoHome, payload, conversationId)[0] || "";
+  const prefs = readActiveGuardrailPreferences(exoHome, { workspaceDir: effectiveWorkspaceDir, hostId: "antigravity" });
   if (prefs.length === 0) return "";
 
   const txInfo = validTranscriptPath ? inspectTranscriptCompactionAndStep(validTranscriptPath) : { latestStepIndex: null, compactionMarker: "" };
@@ -1678,9 +1849,18 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
         ...(history.historyRef ? { historyRef: history.historyRef } : (history.historyNotice ? { historyNotice: history.historyNotice } : {})),
       }).catch(() => false);
     }
-    const { plainMessages, leakedProjectMessages, mixedUnconsumed } = await pullPlainRelayMessages(runtime, { conversationId: trustedConvId, cwd: telemetryCwd })
-      .catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false }));
-    const plainPulledIds = new Set(plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")).filter(Boolean));
+    const { plainMessages, leakedProjectMessages, mixedUnconsumed, pushedDedupIds } = await pullPlainRelayMessages(runtime, { exoHome, conversationId: trustedConvId, cwd: telemetryCwd })
+      .catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false, pushedDedupIds: [] }));
+    const recentPushedIds = trustedConvId
+      ? readReceiverPushedState(exoHome).list
+          .filter((e) => e.source !== "hook" && e.targetSessionId === trustedConvId.toLowerCase())
+          .map((e) => e.deliveryId)
+      : [];
+    const plainPulledIds = new Set([
+      ...plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")),
+      ...(Array.isArray(pushedDedupIds) ? pushedDedupIds : []),
+      ...recentPushedIds,
+    ].filter(Boolean));
     relayBlock = formatInjectedRelayBlock(plainMessages, { unconsumed: mixedUnconsumed });
     const teamResult = await buildQuietTeamDirectionNotices(runtime, exoHome, payload, trustedConvId, plainPulledIds)
       .catch(() => ({ text: "", coveredDeliveryIds: new Set() }));
@@ -1694,17 +1874,29 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
     conversationId: trustedConvId,
     payload,
     validTranscriptPath: history.validTranscriptPath,
+    workspaceDir: history.historyRef?.workspaceDir || history.telemetryCwd || "",
   });
   if (guardrailNotice) parts.push(guardrailNotice);
   if (parts.length === 0 && !relayBlock) return {};
-  const hasRelay = !!relayBlock || parts.some((p) => p.includes("[外骨骼跨会话直达") || p.includes("[外骨骼项目协作提示"));
-  const cap = (hasRelay ? Math.max(MAX_WORLD_MAP_CHARS, 12000) : MAX_WORLD_MAP_CHARS) - (relayBlock ? relayBlock.length+2 : 0);
+  const hasRelay = !!relayBlock || parts.some((p) => p.includes("[外骨骼来信") || p.includes("[外骨骼跨会话直达") || p.includes("[外骨骼项目协作提示"));
+  const totalBudget = hasRelay ? Math.max(MAX_WORLD_MAP_CHARS, 12000) : MAX_WORLD_MAP_CHARS;
+  const cap = Math.max(0, totalBudget - (relayBlock ? relayBlock.length + 2 : 0));
   let message = parts.join("\n\n").trim();
   if (message.length > cap) {
-    // Reserve the complete relay block. Fold only the ancillary map.
-    const headKeep = Math.max(800, Math.floor(cap * 0.4));
-    const tailKeep = cap - headKeep - 60;
-    message = `${message.slice(0, headKeep)}\n...[世界地图中段折叠]...\n${message.slice(-tailKeep)}`;
+    // Reserve the complete relay block. Fold only the ancillary map with strict non-negative slice guards.
+    if (cap <= 0) {
+      message = "";
+    } else if (cap < 120) {
+      message = message.slice(0, cap);
+    } else {
+      const marker = "\n...[世界地图中段折叠]...\n";
+      const avail = Math.max(0, cap - marker.length);
+      const headKeep = Math.min(avail, Math.max(Math.min(800, Math.floor(avail * 0.5)), Math.floor(avail * 0.4)));
+      const tailKeep = Math.max(0, avail - headKeep);
+      message = tailKeep > 0
+        ? `${message.slice(0, headKeep)}${marker}${message.slice(-tailKeep)}`
+        : message.slice(0, cap);
+    }
   }
   return {
     injectSteps: [
@@ -1923,9 +2115,10 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       const [telResult, pullResult] = await Promise.all([
         postTelemetry(runtime, body, TELEMETRY_TIMEOUT_MS, true).catch(() => ({ ok: false, resourceNotice: "" })),
         pullPlainRelayMessages(runtime, {
+          exoHome,
           conversationId: trustedConvId,
           cwd: telemetryCwd,
-        }).catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false })),
+        }).catch(() => ({ plainMessages: [], leakedProjectMessages: [], mixedUnconsumed: false, pushedDedupIds: [] })),
       ]);
       const rawNotice = typeof telResult === "object" && typeof telResult?.resourceNotice === "string"
         ? telResult.resourceNotice.trim()
@@ -1933,8 +2126,17 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       if (rawNotice && shouldEmitResourceNotice(exoHome, rawNotice)) {
         resourceNotice = rawNotice;
       }
-      const { plainMessages, leakedProjectMessages, mixedUnconsumed } = pullResult;
-      const plainPulledIds = new Set(plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")).filter(Boolean));
+      const { plainMessages, leakedProjectMessages, mixedUnconsumed, pushedDedupIds } = pullResult;
+      const recentPushedIds = trustedConvId
+        ? readReceiverPushedState(exoHome).list
+            .filter((e) => e.source !== "hook" && e.targetSessionId === trustedConvId.toLowerCase())
+            .map((e) => e.deliveryId)
+        : [];
+      const plainPulledIds = new Set([
+        ...plainMessages.map((m) => (typeof m?.deliveryId === "string" ? m.deliveryId.trim() : "")),
+        ...(Array.isArray(pushedDedupIds) ? pushedDedupIds : []),
+        ...recentPushedIds,
+      ].filter(Boolean));
       relayBlock = formatInjectedRelayBlock(plainMessages, { unconsumed: mixedUnconsumed });
       const teamResult = await buildQuietTeamDirectionNotices(runtime, exoHome, payload, trustedConvId, plainPulledIds)
         .catch(() => ({ text: "", coveredDeliveryIds: new Set() }));
@@ -1947,6 +2149,7 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       conversationId: trustedConvId,
       payload,
       validTranscriptPath: history.validTranscriptPath,
+      workspaceDir: history.historyRef?.workspaceDir || telemetryCwd || "",
     });
     const combined = [relayBlock, teamText, fallbackProjectNotice, guardrailNotice, resourceNotice].filter(Boolean).join("\n\n");
     if (combined) {
