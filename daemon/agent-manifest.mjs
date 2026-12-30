@@ -753,7 +753,7 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
     ]),
     hotOrgans: Object.freeze([
       { id: "project-team", summary: "机主从任一端定方向，参加者按项目协商、接班和独立验收。先用 resume 或 help。" },
-      { id: "workflow-loop", summary: "循环迭代工作流引擎（每轮改前自动留原件备份、跨端人类验收门禁与正面结论归档）。" },
+      { id: "workflow-loop", summary: "循环迭代工作流引擎（支持跨项目模板分支微调 branch/fork/sync_base、每轮自动留底回滚、拍板自动唤醒原会话与正面结论归档）。" },
       { id: "war-room", summary: "多角色协作作战室与消息路由。" },
       { id: "adaptive-swarm", summary: "按本机资源并发上限自适应调度的工作区蜂群执行引擎。" },
     ]),

@@ -2140,22 +2140,36 @@ function buildCompanionAnnotationNotice({
   const candidates = [];
   for (const item of rawList) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    if (item.acked === true) continue;
+    if (item.acked === true || item.read === true) continue;
     if (typeof item.ackedAt === "string" && item.ackedAt.trim()) continue;
 
     const note = sanitizeUntrustedText(item.note ?? item.text ?? item.comment ?? item.message ?? "", 240);
     if (!note) continue;
 
+    const rawTime = item.updatedAt ?? item.createdAt ?? item.at;
+    const parsedTime = typeof rawTime === "string" ? Date.parse(rawTime) : (typeof rawTime === "number" ? rawTime : NaN);
+    const ts = Number.isFinite(parsedTime) ? parsedTime : 0;
+
     const rawAnnWs = typeof item.workspaceDir === "string"
       ? item.workspaceDir
       : (typeof item.workspace_dir === "string" ? item.workspace_dir : (typeof item.projectDir === "string" ? item.projectDir : ""));
     const annWs = normalizeCompareDir(rawAnnWs);
+    const itemSessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+    const isInterrupt = String(item.severity || "").trim().toLowerCase() === "interrupt";
+    const isFreshInterrupt = isInterrupt && (!ts || (nowMs - ts) <= 5 * 60 * 1000);
     let scopeRank = 0;
-    if (annWs) {
-      if (!curWs) continue;
-      if (curWs === annWs) scopeRank = 2;
-      else if (curWs.startsWith(`${annWs}/`) || annWs.startsWith(`${curWs}/`)) scopeRank = 1;
-      else continue;
+    if (itemSessionId && conversationId && itemSessionId === conversationId) {
+      scopeRank = 3;
+    } else if (annWs) {
+      if (curWs) {
+        if (curWs === annWs) scopeRank = 2;
+        else if (curWs.startsWith(`${annWs}/`) || annWs.startsWith(`${curWs}/`)) scopeRank = 1;
+        else continue;
+      } else if (isFreshInterrupt) {
+        scopeRank = 1;
+      } else {
+        continue;
+      }
     }
 
     const source = sanitizeUntrustedText(item.source ?? item.app ?? item.from ?? "外部画布", 48) || "外部画布";
@@ -2164,9 +2178,6 @@ function buildCompanionAnnotationNotice({
       ? item.id.trim()
       : (typeof item.annotationId === "string" && item.annotationId.trim() ? item.annotationId.trim() : "");
     const id = rawId || createHash("sha256").update(`${source}|${targetRef}|${note}|${String(item.createdAt || "")}`).digest("hex").slice(0, 16);
-    const rawTime = item.updatedAt ?? item.createdAt ?? item.at;
-    const parsedTime = typeof rawTime === "string" ? Date.parse(rawTime) : (typeof rawTime === "number" ? rawTime : NaN);
-    const ts = Number.isFinite(parsedTime) ? parsedTime : 0;
 
     candidates.push({ id, source, note, targetRef, scopeRank, ts });
   }

@@ -539,6 +539,11 @@ function renderSettingsApiObserverHtml() {
         var permCls = isWrite ? "amber" : "ok";
         var launching = ao.launchingId === pid;
         var testingThis = ao.testingProfileId === pid;
+        var confirmingDelete = ao.confirmDeleteId === pid;
+        var deleteBtnsHtml = confirmingDelete
+          ? '<button type="button" class="btn-mini btn-danger-soft" data-api-obs-delete-confirm="' + escapeHtml(pid) + '"' + (ao.busy ? ' disabled' : '') + '>确认删除</button>' +
+            '<button type="button" class="btn-mini" data-api-obs-delete-cancel="1"' + (ao.busy ? ' disabled' : '') + '>取消</button>'
+          : '<button type="button" class="btn-mini btn-danger-soft" data-api-obs-delete="' + escapeHtml(pid) + '"' + (ao.busy ? ' disabled' : '') + '>删除</button>';
         return '<div class="api-obs-item">' +
           '<div class="api-obs-item-top">' +
             '<div class="api-obs-item-title-row">' +
@@ -557,7 +562,7 @@ function renderSettingsApiObserverHtml() {
             '<button type="button" class="btn-mini primary" data-api-obs-launch="' + escapeHtml(pid) + '"' + (launching || ao.busy ? ' disabled' : '') + '>' + (launching ? '正在启动…' : '一键启动并入群') + '</button>' +
             '<button type="button" class="btn-mini" data-api-obs-test-profile="' + escapeHtml(pid) + '"' + (testingThis || ao.testing ? ' disabled' : '') + '>' + (testingThis ? '测试中…' : '测试') + '</button>' +
             '<button type="button" class="btn-mini" data-api-obs-edit="' + escapeHtml(pid) + '">编辑</button>' +
-            '<button type="button" class="btn-mini btn-danger-soft" data-api-obs-delete="' + escapeHtml(pid) + '"' + (ao.busy ? ' disabled' : '') + '>删除</button>' +
+            deleteBtnsHtml +
           '</div>' +
         '</div>';
       }).join("") + '</div>'

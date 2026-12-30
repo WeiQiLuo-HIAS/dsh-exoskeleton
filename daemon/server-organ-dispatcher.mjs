@@ -313,6 +313,13 @@ export function createOrganDispatcher(ctx) {
       const organArgs = scopedOrgan || (!isTeam && wsHint.workspaceDir && args.workspaceDir === undefined)
         ? { ...args, workspaceDir: resolvedWs.workspaceDir }
         : { ...args };
+      delete organArgs.__callerHostId;
+      delete organArgs.__callerSessionId;
+      if (organId === workflowLoopOrgan.meta.id && wsHint.sessionId) {
+        const callerActor = typeof input.actor === "string" ? input.actor.trim() : "";
+        organArgs.__callerHostId = callerActor || "antigravity";
+        organArgs.__callerSessionId = wsHint.sessionId;
+      }
       if (
         isTeam
         && Object.prototype.hasOwnProperty.call(organArgs, "action")

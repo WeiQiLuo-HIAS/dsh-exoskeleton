@@ -762,6 +762,9 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     fetchWorkflowOverview: fetchWorkflowOverview,
     submitWorkflowGateCustomFeedback: submitWorkflowGateCustomFeedback,
     submitWorkflowGateDecision: submitWorkflowGateDecision,
+    submitWorkflowBranchFromForm: submitWorkflowBranchFromForm,
+    formatWorkflowWakeupToast: formatWorkflowWakeupToast,
+    bindWorkflowEvents: bindWorkflowEvents,
     startWorkflowRunFromForm: startWorkflowRunFromForm,
     launchWorkflowInNewSession: launchWorkflowInNewSession,
     rollbackWorkflowRun: rollbackWorkflowRun,
@@ -789,8 +792,8 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     getElementById: (id) => elements.get(id) || null,
     querySelector: typeof extraDoc.querySelector === "function" ? extraDoc.querySelector : (() => null),
     querySelectorAll: typeof extraDoc.querySelectorAll === "function" ? extraDoc.querySelectorAll : (() => []),
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: typeof extraDoc.addEventListener === "function" ? extraDoc.addEventListener : (() => {}),
+    removeEventListener: typeof extraDoc.removeEventListener === "function" ? extraDoc.removeEventListener : (() => {}),
   };
   const storage = new Map();
   const mockStorage = {
@@ -802,8 +805,8 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     innerWidth: 1280,
     location: { origin: "http://127.0.0.1:18956", href: "http://127.0.0.1:18956/" },
     localStorage: mockStorage,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: typeof extraDoc.addEventListener === "function" ? extraDoc.addEventListener : (() => {}),
+    removeEventListener: typeof extraDoc.removeEventListener === "function" ? extraDoc.removeEventListener : (() => {}),
     navigator: {
       userAgent: "Mozilla/5.0",
       clipboard: typeof extraDoc.clipboardWriteText === "function"
@@ -3744,4 +3747,393 @@ test("renderProjectRoom includes api-observer host identity, styling and one-cli
   assert.ok(dlgMatch, "apiObserverDialog markup must exist");
   const dlgText = dlgMatch[0].replace(/<[^>]+>/g, " ");
   assert.equal(/\b(?:CODEX_HOME|app-server|wire_api|workspaceDir|sessionId|profileId)\b/.test(dlgText), false);
+});
+
+// ============================================================================
+// 10. Desktop Workflow Branching UI & Human-Friendly Wakeup Feedback
+// ============================================================================
+
+test("branched workflow templates render plain-Chinese origin, diff chips, step highlights and zero raw English diff keys", async () => {
+  const { renderCockpitStyles } = await import("./cockpit-styles.mjs");
+  const css = renderCockpitStyles();
+  assert.ok(css.includes(".wf-def-head-actions"));
+  assert.ok(css.includes(".wf-branch-pill"));
+  assert.ok(css.includes(".wf-branch-diff-bar"));
+  assert.ok(css.includes(".wf-def-step-pill.is-branched"));
+  assert.ok(css.includes(".wf-branch-form"));
+  assert.ok(css.includes(".wf-branch-step-row"));
+  assert.ok(css.includes(".wf-wakeup-note"));
+
+  const wsDir = "C:\\work\\chemsmith";
+  const collabBox = { innerHTML: "", contains: () => false, querySelector: () => null };
+  const api = bootCockpitScriptSandbox({ collabContent: collabBox });
+  api.state.selectedWorkspaceDir = wsDir;
+  api.state.activeView = "collab";
+  api.state.workflowOverview = {
+    definitions: [
+      {
+        id: "base-qa-loop",
+        title: "通用工程验收闭环",
+        domain: "工程交付",
+        maxRounds: 5,
+        description: "先规划后执行并做人工验收",
+        steps: [
+          { id: "step-1", title: "生成方案与改动" },
+          { id: "step-2", title: "自测与截图核验" },
+          { id: "step-gate", title: "人工终审拍板", kind: "human_gate" },
+        ],
+      },
+      {
+        id: "chemsmith-qa-branch",
+        title: "ChemSmith 重构验收流",
+        extends: "base-qa-loop",
+        baseTitle: "通用工程验收闭环",
+        branchNotes: "补强化学结构构象核验，并收紧收敛阈值",
+        branchDiff: {
+          overriddenStepIds: ["step-2"],
+          insertedStepIds: ["step-chem"],
+          removedStepIds: ["step-legacy"],
+          changedTargetFiles: true,
+          changedStopRule: true,
+        },
+        domain: "化学绘图",
+        maxRounds: 4,
+        description: "面向 ChemSmith 的特化验收分支",
+        steps: [
+          { id: "step-1", title: "生成方案与改动" },
+          { id: "step-2", title: "ChemSmith 真图回归核验" },
+          { id: "step-chem", title: "立体化学与键角复核" },
+          { id: "step-gate", title: "人工终审拍板", kind: "human_gate" },
+        ],
+      },
+      {
+        id: "fallback-title-branch",
+        title: "仅传 extends 回查父标题分支",
+        extends: "base-qa-loop",
+        branchDiff: { overriddenStepIds: ["step-1"], changedStopRule: true },
+        steps: [
+          { id: "step-1", title: "改写后的首步" },
+        ],
+      },
+    ],
+    runs: [],
+    definitionCount: 3,
+    runCount: 0,
+    activeRunCount: 0,
+    waitingHumanCount: 0,
+    loaded: true,
+    loading: false,
+    error: "",
+  };
+
+  api.renderCollabStage();
+  const html = collabBox.innerHTML;
+
+  // Parent origin badge, plain-Chinese diff summary & branch notes
+  assert.ok(html.includes('class="pill-chip wf-branch-pill">派生自：通用工程验收闭环</span>'));
+  assert.ok(html.includes("wf-branch-diff-bar"));
+  assert.ok(html.includes("微调 1 步"));
+  assert.ok(html.includes("新增 1 步"));
+  assert.ok(html.includes("删减 1 步"));
+  assert.ok(html.includes("专属目标文件"));
+  assert.ok(html.includes("专属收敛指标"));
+  assert.ok(html.includes("补强化学结构构象核验，并收紧收敛阈值"));
+
+  // Overridden & inserted step highlights + tooltips
+  assert.ok(html.includes('class="wf-def-step-pill is-branched" title="本分支微调步骤"'));
+  assert.ok(html.includes('class="wf-def-step-pill is-branched" title="本分支新增步骤"'));
+
+  // Inline action buttons on definition card header
+  assert.ok(html.includes('data-wf-branch-toggle="base-qa-loop"'));
+  assert.ok(html.includes("创建微调分支"));
+
+  // Zero raw English diff keys leaked anywhere in rendered HTML
+  for (const rawKey of ["overriddenStepIds", "insertedStepIds", "removedStepIds", "changedTargetFiles", "changedStopRule"]) {
+    assert.equal(html.includes(rawKey), false, `must not leak raw diff key "${rawKey}" into workflow UI`);
+  }
+
+  // Fallback lookup of parent title via defById when baseTitle is omitted
+  const branchOriginMatches = html.match(/派生自：通用工程验收闭环/g) || [];
+  assert.equal(branchOriginMatches.length, 2, "both explicit baseTitle and defById lookup should resolve parent title");
+});
+
+test("inline workflow branch creation form toggles, validates, submits action='branch' with stepOverrides and clears state", async () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  const listeners = new Map();
+  const addDocListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, []);
+    listeners.get(type).push(fn);
+  };
+  const emitDoc = (type, ev) => {
+    for (const fn of listeners.get(type) || []) fn(ev);
+  };
+
+  const collabBox = { innerHTML: "", contains: () => false, querySelector: () => null };
+  const toasts = [];
+  const toastEl = {
+    _text: "",
+    classList: makeClassList(),
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); toasts.push(this._text); },
+  };
+  const branchTitleInput = { value: "", focused: false, focus() { this.focused = true; }, getAttribute: (a) => (a === "data-wf-branch-title" ? "base-qa-loop" : null) };
+  const branchNoteInput = { value: "", getAttribute: (a) => (a === "data-wf-branch-note" ? "base-qa-loop" : null) };
+  const branchStepSelect = { value: "", getAttribute: (a) => (a === "data-wf-branch-step" ? "base-qa-loop" : null) };
+  const branchStepTitleInput = { value: "", getAttribute: (a) => (a === "data-wf-branch-step-title" ? "base-qa-loop" : null) };
+
+  const queryMap = {
+    '[data-wf-branch-title="base-qa-loop"]': branchTitleInput,
+    '[data-wf-branch-note="base-qa-loop"]': branchNoteInput,
+    '[data-wf-branch-step="base-qa-loop"]': branchStepSelect,
+    '[data-wf-branch-step-title="base-qa-loop"]': branchStepTitleInput,
+  };
+
+  const api = bootCockpitScriptSandbox(
+    { collabContent: collabBox, toast: toastEl },
+    {
+      addEventListener: addDocListener,
+      querySelector: (sel) => queryMap[sel] || null,
+    },
+  );
+
+  const posted = [];
+  let overviewFetchCount = 0;
+  api.setFetchJson(async (url, opts) => {
+    if (String(url).includes("/workflows/action")) {
+      posted.push(JSON.parse(String(opts?.body || "{}")));
+      return { ok: true, status: 200, data: { ok: true, definition: { id: "auto-gen-id", title: "ChemSmith 重构验收流" } } };
+    }
+    if (String(url).includes("/workflows")) {
+      overviewFetchCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          definitions: [
+            {
+              id: "base-qa-loop",
+              title: "通用工程验收闭环",
+              steps: [
+                { id: "step-1", title: "生成方案" },
+                { id: "step-2", title: "沙盘核验" },
+              ],
+            },
+          ],
+          runs: [],
+        },
+      };
+    }
+    return { ok: true, status: 200, data: { ok: true } };
+  });
+
+  api.state.activeView = "collab";
+  api.state.workflowStartOpenId = "base-qa-loop";
+  api.bindWorkflowEvents();
+  await new Promise((r) => setImmediate(r));
+
+  // Clicking 「创建微调分支」 opens branch form and closes start form
+  const makeTarget = (attrName, attrVal) => ({
+    closest: (sel) => (sel === `[${attrName}]` ? { getAttribute: (k) => (k === attrName ? attrVal : null) } : null),
+  });
+  emitDoc("click", { preventDefault() {}, target: makeTarget("data-wf-branch-toggle", "base-qa-loop") });
+  assert.equal(api.state.workflowBranchOpenId, "base-qa-loop");
+  assert.equal(api.state.workflowStartOpenId, "", "opening branch form should close start form");
+  assert.equal(branchTitleInput.focused, true);
+  assert.ok(collabBox.innerHTML.includes('data-wf-branch-form="base-qa-loop"'));
+  assert.ok(collabBox.innerHTML.includes('data-wf-branch-step="base-qa-loop"'));
+  assert.ok(collabBox.innerHTML.includes("1. 生成方案"));
+  assert.ok(collabBox.innerHTML.includes("2. 沙盘核验"));
+  assert.ok(collabBox.innerHTML.includes("保存微调分支"));
+
+  // Empty title shows friendly validation toast and does not post
+  emitDoc("click", { preventDefault() {}, target: makeTarget("data-wf-branch-submit", "base-qa-loop") });
+  assert.equal(posted.length, 0);
+  assert.equal(toasts.at(-1), "请先输入新分支的名称");
+
+  // Fill title + note + step override via input/change events, then submit
+  branchTitleInput.value = "ChemSmith 重构验收流";
+  emitDoc("input", { target: branchTitleInput });
+  branchNoteInput.value = "将第二步改成 ChemSmith 专项真图验收";
+  emitDoc("input", { target: branchNoteInput });
+  branchStepSelect.value = "step-2";
+  emitDoc("change", { target: branchStepSelect });
+  branchStepTitleInput.value = "ChemSmith 专项真图验收";
+  emitDoc("input", { target: branchStepTitleInput });
+
+  assert.deepEqual({ ...api.state.workflowBranchDrafts["base-qa-loop"] }, {
+    title: "ChemSmith 重构验收流",
+    branchNotes: "将第二步改成 ChemSmith 专项真图验收",
+    stepId: "step-2",
+    stepTitle: "ChemSmith 专项真图验收",
+  });
+
+  const fetchesBeforeSubmit = overviewFetchCount;
+  emitDoc("click", { preventDefault() {}, target: makeTarget("data-wf-branch-submit", "base-qa-loop") });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0], {
+    action: "branch",
+    args: {
+      baseWorkflowId: "base-qa-loop",
+      title: "ChemSmith 重构验收流",
+      branchNotes: "将第二步改成 ChemSmith 专项真图验收",
+      stepOverrides: {
+        "step-2": { title: "ChemSmith 专项真图验收" },
+      },
+    },
+  });
+  assert.equal(api.state.workflowBranchOpenId, "");
+  assert.equal(api.state.workflowBranchDrafts["base-qa-loop"], undefined);
+  assert.equal(toasts.at(-1), "已创建微调分支「ChemSmith 重构验收流」");
+  assert.ok(overviewFetchCount > fetchesBeforeSubmit, "branch creation should silently refresh workflow overview");
+});
+
+test("workflow gate & rollback surface clear wakeup toast and render run.lastWakeup status on run cards", async () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  const wsDir = "E:\\nmr-project";
+  const collabBox = { innerHTML: "", contains: () => false, querySelector: () => null };
+  const toasts = [];
+  const toastEl = {
+    _text: "",
+    classList: makeClassList(),
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); toasts.push(this._text); },
+  };
+  const api = bootCockpitScriptSandbox({ collabContent: collabBox, toast: toastEl });
+
+  let nextWakeup = {
+    attempted: true,
+    ok: true,
+    hostId: "antigravity",
+    sessionId: "sess-nmr-1",
+    title: "Resume DSH NMR Project Development",
+    at: "2026-12-30T10:15:00.000Z",
+  };
+  api.setFetchJson(async (url) => {
+    if (String(url).includes("/workflows/action")) {
+      return { ok: true, status: 200, data: { ok: true, wakeup: nextWakeup } };
+    }
+    return { ok: true, status: 200, data: { ok: true, definitions: [], runs: [] } };
+  });
+
+  api.state.selectedWorkspaceDir = wsDir;
+  api.state.activeView = "collab";
+  api.state.workflowOverview = {
+    definitions: [],
+    runs: [
+      {
+        runId: "run-wk-ok",
+        workflowId: "nmr-loop",
+        title: "核磁精修闭环",
+        workspaceDir: wsDir,
+        inCurrentWorkspace: true,
+        status: "running",
+        currentRound: 2,
+        maxRounds: 6,
+        lastHumanFeedback: "保留 3.45 ppm 主峰并重跑",
+        lastWakeup: {
+          attempted: true,
+          ok: true,
+          hostId: "antigravity",
+          sessionId: "sess-nmr-1",
+          title: "Resume DSH NMR Project Development",
+          at: "2026-12-30T10:15:00.000Z",
+        },
+      },
+      {
+        runId: "run-wk-warn",
+        workflowId: "nmr-loop",
+        title: "离线会话核磁闭环",
+        workspaceDir: wsDir,
+        inCurrentWorkspace: true,
+        status: "running",
+        currentRound: 1,
+        maxRounds: 6,
+        lastHumanFeedback: "请检查基线",
+        lastWakeup: {
+          attempted: true,
+          ok: false,
+          reason: "no_session_found",
+          at: "2026-12-30T10:16:00.000Z",
+        },
+      },
+    ],
+    definitionCount: 0,
+    runCount: 2,
+    activeRunCount: 2,
+    waitingHumanCount: 0,
+    loaded: true,
+    loading: false,
+    error: "",
+  };
+
+  // 1. Run cards render both green wakeup confirmation and honest amber fallback note
+  api.renderCollabStage();
+  const rendered = collabBox.innerHTML;
+  assert.ok(rendered.includes('class="wf-wakeup-note is-ok"'));
+  assert.ok(rendered.includes("已自动唤醒对应会话：Resume DSH NMR Project Development"));
+  assert.ok(rendered.includes('class="wf-wakeup-note is-warn"'));
+  assert.ok(rendered.includes("已保存决定，暂未自动匹配到对应会话（请前往原对话窗口继续）"));
+
+  // 2. submit_human_feedback with wakeup.ok === true -> explicit wakeup toast
+  assert.equal(
+    api.formatWorkflowWakeupToast("已提交意见", { attempted: true, ok: true, title: "Resume DSH NMR Project Development" }),
+    "已提交意见，并已自动唤醒「Resume DSH NMR Project Development」",
+  );
+  await api.submitWorkflowGateDecision("run-wk-ok", wsDir, "continue", "继续下一轮");
+  assert.equal(
+    toasts.at(-1),
+    "已提交确认意见，继续下一轮，并已自动唤醒「Resume DSH NMR Project Development」",
+  );
+
+  // 3. submit_human_feedback with wakeup.ok === false -> honest fallback toast
+  nextWakeup = { attempted: true, ok: false, reason: "no_matching_session" };
+  await api.submitWorkflowGateDecision("run-wk-warn", wsDir, "approve_finish", "通过并完成");
+  assert.equal(
+    toasts.at(-1),
+    "已通过并完成本工作流（暂未自动匹配到关联会话，请切到对应对话窗口提醒继续）",
+  );
+
+  // 4. rollback with wakeup.ok === true & wakeup.ok === false -> matching wakeup toast
+  nextWakeup = { attempted: true, ok: true, title: "Resume DSH NMR Project Development" };
+  await api.rollbackWorkflowRun("run-wk-ok", wsDir, 1);
+  assert.equal(
+    toasts.at(-1),
+    "已回退到第 1 轮快照，并已自动唤醒「Resume DSH NMR Project Development」",
+  );
+
+  nextWakeup = { attempted: true, ok: false, reason: "host_offline" };
+  await api.rollbackWorkflowRun("run-wk-warn", wsDir, 0);
+  assert.equal(
+    toasts.at(-1),
+    "已回退到第 0 轮快照（暂未自动匹配到关联会话，请切到对应对话窗口提醒继续）",
+  );
 });

@@ -313,9 +313,11 @@ state.workflowOverview = {
 };
 state.workflowScope = "all";
 state.workflowStartOpenId = "";
+state.workflowBranchOpenId = "";
 state.workflowPendingActionKey = "";
 state.workflowConfirmRollbackKey = "";
 state.workflowGoalDrafts = {};
+state.workflowBranchDrafts = {};
 state.workflowFeedbackDrafts = {};
 state.workflowExpandedRounds = {};
 state.workflowLaunchHostByDef = {};
@@ -3407,6 +3409,16 @@ function openWorkspaceLocalFile(workspaceDir, relPath, reveal) {
   });
 }
 
+function formatWorkflowWakeupToast(baseMsg, wakeup) {
+  var base = String(baseMsg || "").trim();
+  if (!wakeup || typeof wakeup !== "object" || !wakeup.attempted) return base;
+  if (wakeup.ok) {
+    var target = String(wakeup.title || wakeup.hostId || "对应会话").trim();
+    return base + "，并已自动唤醒「" + target + "」";
+  }
+  return base + "（暂未自动匹配到关联会话，请切到对应对话窗口提醒继续）";
+}
+
 function submitWorkflowGateCustomFeedback(runId, workspaceDir) {
   var rid = String(runId || "").trim();
   if (!rid || state.workflowPendingActionKey) return Promise.resolve();
@@ -3468,7 +3480,7 @@ function submitWorkflowGateDecision(runId, workspaceDir, decision, optText, extr
       var okMsg = decision === "approve_finish"
         ? "已通过并完成本工作流"
         : (decision === "rollback" ? "已提交回退指令" : "已提交拍板意见，继续下一轮");
-      showToast(okMsg);
+      showToast(formatWorkflowWakeupToast(okMsg, d.wakeup));
       fetchWorkflowOverview({ silent: true });
       refreshWorkspacesOverview();
       refreshWorkbenchState();
@@ -3605,6 +3617,69 @@ function launchWorkflowInNewSession(workflowId, explicitWs, explicitHostId) {
   showToast("已打开 " + friendlyHostName(hostId, hostId) + " 新会话并填好启动指令，确认后直接回车发送");
 }
 
+function ensureWorkflowBranchDraft(baseWorkflowId) {
+  var bid = String(baseWorkflowId || "").trim();
+  if (!bid) return null;
+  if (!state.workflowBranchDrafts || typeof state.workflowBranchDrafts !== "object") {
+    state.workflowBranchDrafts = {};
+  }
+  if (!state.workflowBranchDrafts[bid] || typeof state.workflowBranchDrafts[bid] !== "object") {
+    state.workflowBranchDrafts[bid] = { title: "", branchNotes: "", stepId: "", stepTitle: "" };
+  }
+  return state.workflowBranchDrafts[bid];
+}
+
+function submitWorkflowBranchFromForm(baseWorkflowId) {
+  var baseId = String(baseWorkflowId || "").trim();
+  if (!baseId || state.workflowPendingActionKey) return Promise.resolve();
+  var draft = (state.workflowBranchDrafts && state.workflowBranchDrafts[baseId]) || {};
+  var escAttr = baseId.replace(/"/g, '\\"');
+  var titleInp = document.querySelector ? document.querySelector('[data-wf-branch-title="' + escAttr + '"]') : null;
+  var noteInp = document.querySelector ? document.querySelector('[data-wf-branch-note="' + escAttr + '"]') : null;
+  var stepSel = document.querySelector ? document.querySelector('[data-wf-branch-step="' + escAttr + '"]') : null;
+  var stepTitleInp = document.querySelector ? document.querySelector('[data-wf-branch-step-title="' + escAttr + '"]') : null;
+
+  var title = titleInp ? String(titleInp.value || "").trim() : String(draft.title || "").trim();
+  if (!title) {
+    showToast("请先输入新分支的名称");
+    if (titleInp && typeof titleInp.focus === "function") titleInp.focus();
+    return Promise.resolve();
+  }
+  var branchNotes = noteInp ? String(noteInp.value || "").trim() : String(draft.branchNotes || "").trim();
+  var stepId = stepSel ? String(stepSel.value || "").trim() : String(draft.stepId || "").trim();
+  var stepTitle = stepTitleInp ? String(stepTitleInp.value || "").trim() : String(draft.stepTitle || "").trim();
+
+  var payload = {
+    baseWorkflowId: baseId,
+    title: title
+  };
+  if (branchNotes) payload.branchNotes = branchNotes;
+  if (stepId && stepTitle) {
+    payload.stepOverrides = {};
+    payload.stepOverrides[stepId] = { title: stepTitle };
+  }
+
+  state.workflowPendingActionKey = "branch:" + baseId;
+  if (state.activeView === "collab") renderCollabStage();
+
+  return postWorkflowAction("branch", payload).then(function (res) {
+    state.workflowPendingActionKey = "";
+    var d = res && res.data && typeof res.data === "object" ? res.data : {};
+    if (res && res.ok && d.ok !== false) {
+      if (state.workflowBranchDrafts) delete state.workflowBranchDrafts[baseId];
+      state.workflowBranchOpenId = "";
+      showToast("已创建微调分支「" + title + "」");
+      fetchWorkflowOverview({ silent: true });
+    } else {
+      var rawErr = (d && (d.error || d.message)) || (res && res.error) || "创建微调分支失败，请重试";
+      var humanized = typeof humanizeUiError === "function" ? humanizeUiError(rawErr, "创建微调分支失败，请重试") : rawErr;
+      showToast(sanitizePlainCopy(humanized));
+      if (state.activeView === "collab") renderCollabStage();
+    }
+    return res;
+  });
+}
+
 function rollbackWorkflowRun(runId, workspaceDir, toRound) {
   var rid = String(runId || "").trim();
   var roundNum = Number(toRound);
@@ -3624,7 +3699,7 @@ function rollbackWorkflowRun(runId, workspaceDir, toRound) {
     state.workflowPendingActionKey = "";
     var d = res && res.data && typeof res.data === "object" ? res.data : {};
     if (res.ok && d.ok !== false) {
-      showToast("已回退到第 " + roundNum + " 轮快照");
+      showToast(formatWorkflowWakeupToast("已回退到第 " + roundNum + " 轮快照", d.wakeup));
       fetchWorkflowOverview({ silent: true });
       refreshWorkbenchState();
       refreshWorkspacesOverview();
@@ -3687,6 +3762,15 @@ renderCollabStage = function () {
     } else if (activeEl.getAttribute("data-wf-start-goal")) {
       focusedAttr = "data-wf-start-goal";
       focusedVal = activeEl.getAttribute("data-wf-start-goal");
+    } else if (activeEl.getAttribute("data-wf-branch-title")) {
+      focusedAttr = "data-wf-branch-title";
+      focusedVal = activeEl.getAttribute("data-wf-branch-title");
+    } else if (activeEl.getAttribute("data-wf-branch-note")) {
+      focusedAttr = "data-wf-branch-note";
+      focusedVal = activeEl.getAttribute("data-wf-branch-note");
+    } else if (activeEl.getAttribute("data-wf-branch-step-title")) {
+      focusedAttr = "data-wf-branch-step-title";
+      focusedVal = activeEl.getAttribute("data-wf-branch-step-title");
     }
     if (focusedAttr) {
       try {
@@ -3896,10 +3980,11 @@ function bindWorkflowEvents() {
       ev.preventDefault();
       var wfId = startToggle.getAttribute("data-wf-start-toggle") || "";
       state.workflowStartOpenId = state.workflowStartOpenId === wfId ? "" : wfId;
+      if (state.workflowStartOpenId) state.workflowBranchOpenId = "";
       if (state.activeView === "collab") {
         renderCollabStage();
         if (state.workflowStartOpenId) {
-          var gInp = document.querySelector('[data-wf-start-goal="' + state.workflowStartOpenId + '"]');
+          var gInp = document.querySelector('[data-wf-start-goal="' + state.workflowStartOpenId.replace(/"/g, '\\"') + '"]');
           if (gInp && typeof gInp.focus === "function") gInp.focus();
         }
       }
@@ -3910,6 +3995,36 @@ function bindWorkflowEvents() {
       ev.preventDefault();
       state.workflowStartOpenId = "";
       if (state.activeView === "collab") renderCollabStage();
+      return;
+    }
+
+    var branchToggle = t.closest("[data-wf-branch-toggle]");
+    if (branchToggle) {
+      ev.preventDefault();
+      var bWfId = branchToggle.getAttribute("data-wf-branch-toggle") || "";
+      state.workflowBranchOpenId = state.workflowBranchOpenId === bWfId ? "" : bWfId;
+      if (state.workflowBranchOpenId) state.workflowStartOpenId = "";
+      if (state.activeView === "collab") {
+        renderCollabStage();
+        if (state.workflowBranchOpenId) {
+          var btInp = document.querySelector('[data-wf-branch-title="' + state.workflowBranchOpenId.replace(/"/g, '\\"') + '"]');
+          if (btInp && typeof btInp.focus === "function") btInp.focus();
+        }
+      }
+      return;
+    }
+
+    if (t.closest("[data-wf-branch-cancel]")) {
+      ev.preventDefault();
+      state.workflowBranchOpenId = "";
+      if (state.activeView === "collab") renderCollabStage();
+      return;
+    }
+
+    var branchSubmit = t.closest("[data-wf-branch-submit]");
+    if (branchSubmit) {
+      ev.preventDefault();
+      submitWorkflowBranchFromForm(branchSubmit.getAttribute("data-wf-branch-submit") || "");
       return;
     }
 
@@ -3982,6 +4097,24 @@ function bindWorkflowEvents() {
     var goalWfId = el.getAttribute("data-wf-start-goal");
     if (goalWfId) {
       state.workflowGoalDrafts[goalWfId] = el.value;
+      return;
+    }
+    var bTitleId = el.getAttribute("data-wf-branch-title");
+    if (bTitleId) {
+      var dTitle = ensureWorkflowBranchDraft(bTitleId);
+      if (dTitle) dTitle.title = el.value;
+      return;
+    }
+    var bNoteId = el.getAttribute("data-wf-branch-note");
+    if (bNoteId) {
+      var dNote = ensureWorkflowBranchDraft(bNoteId);
+      if (dNote) dNote.branchNotes = el.value;
+      return;
+    }
+    var bStepTitleId = el.getAttribute("data-wf-branch-step-title");
+    if (bStepTitleId) {
+      var dStepTitle = ensureWorkflowBranchDraft(bStepTitleId);
+      if (dStepTitle) dStepTitle.stepTitle = el.value;
     }
   });
 
@@ -3991,6 +4124,12 @@ function bindWorkflowEvents() {
     var hostWfId = el.getAttribute("data-wf-launch-host");
     if (hostWfId) {
       state.workflowLaunchHostByDef[hostWfId] = el.value || "antigravity";
+      return;
+    }
+    var bStepWfId = el.getAttribute("data-wf-branch-step");
+    if (bStepWfId) {
+      var dStep = ensureWorkflowBranchDraft(bStepWfId);
+      if (dStep) dStep.stepId = el.value || "";
     }
   });
 
@@ -4007,6 +4146,12 @@ function bindWorkflowEvents() {
     if (goalWfId && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !state.isComposing) {
       ev.preventDefault();
       startWorkflowRunFromForm(goalWfId, "");
+      return;
+    }
+    var bTitleWfId = el.getAttribute("data-wf-branch-title");
+    if (bTitleWfId && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !state.isComposing) {
+      ev.preventDefault();
+      submitWorkflowBranchFromForm(bTitleWfId);
     }
   });
 
@@ -4040,6 +4185,7 @@ connectSse = function () {
   var workflowSseEvents = [
     "workflow.updated",
     "workflow.started",
+    "workflow.branched",
     "workflow.step_completed",
     "workflow.round_completed",
     "workflow.waiting_human",
@@ -4229,11 +4375,7 @@ function deleteApiObserverProfile(profileId) {
   var pid = String(profileId || "").trim();
   var ao = state.apiObservers;
   if (!pid || ao.busy) return Promise.resolve({ ok: false, skipped: true });
-  if (typeof window !== "undefined" && typeof window.confirm === "function") {
-    if (!window.confirm("确定要删除这条观察员配置吗？")) {
-      return Promise.resolve({ ok: false, cancelled: true });
-    }
-  }
+  ao.confirmDeleteId = "";
   ao.busy = true;
   syncApiObserverSettingsUi();
   return fetchJson(API + "/api-observers/profiles/delete", {
@@ -4435,10 +4577,25 @@ function bindApiObserverEvents() {
       return;
     }
 
+    var delConfirmBtn = t.closest("[data-api-obs-delete-confirm]");
+    if (delConfirmBtn) {
+      ev.preventDefault();
+      deleteApiObserverProfile(delConfirmBtn.getAttribute("data-api-obs-delete-confirm") || "");
+      return;
+    }
+
+    if (t.closest("[data-api-obs-delete-cancel]")) {
+      ev.preventDefault();
+      state.apiObservers.confirmDeleteId = "";
+      syncApiObserverSettingsUi();
+      return;
+    }
+
     var delBtn = t.closest("[data-api-obs-delete]");
     if (delBtn) {
       ev.preventDefault();
-      deleteApiObserverProfile(delBtn.getAttribute("data-api-obs-delete") || "");
+      state.apiObservers.confirmDeleteId = delBtn.getAttribute("data-api-obs-delete") || "";
+      syncApiObserverSettingsUi();
       return;
     }
 

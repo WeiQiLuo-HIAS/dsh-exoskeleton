@@ -1781,6 +1781,28 @@ function renderWorkflowRunCardHtml(run, defById, curWs) {
     ? '<div class="wf-last-feedback"><span class="wf-last-feedback-lbl">上次意见：</span><span>' + escapeHtml(run.lastHumanFeedback) + '</span></div>'
     : '';
 
+  var wakeupHtml = "";
+  if (run.lastWakeup && typeof run.lastWakeup === "object" && run.lastWakeup.attempted) {
+    var wk = run.lastWakeup;
+    var wkTimeHtml = wk.at ? ('<span class="exo-num wf-muted-time">' + escapeHtml(formatTime(wk.at)) + '</span>') : '';
+    if (wk.ok) {
+      var wkTarget = String(wk.title || wk.hostId || "关联对话").trim();
+      wakeupHtml =
+        '<div class="wf-wakeup-note is-ok">' +
+          '<span class="status-dot" aria-hidden="true"></span>' +
+          '<span class="wf-wakeup-text">已自动唤醒对应会话：' + escapeHtml(wkTarget) + '</span>' +
+          wkTimeHtml +
+        '</div>';
+    } else {
+      wakeupHtml =
+        '<div class="wf-wakeup-note is-warn">' +
+          '<span class="status-dot amber" aria-hidden="true"></span>' +
+          '<span class="wf-wakeup-text">已保存决定，暂未自动匹配到对应会话（请前往原对话窗口继续）</span>' +
+          wkTimeHtml +
+        '</div>';
+    }
+  }
+
   // Historical rounds & rollback snapshots collapsible drawer
   var roundsFoldHtml = "";
   if (rounds.length > 0 || snapshots.length > 0) {
@@ -1881,24 +1903,71 @@ function renderWorkflowRunCardHtml(run, defById, curWs) {
     quickFilesHtml +
     gateHtml +
     lastFbHtml +
+    wakeupHtml +
     roundsFoldHtml +
   '</article>';
 }
 
-function renderWorkflowDefCardHtml(def, relatedRuns, curWs) {
+function renderWorkflowDefCardHtml(def, relatedRuns, curWs, defById) {
   var defId = String(def.id || "");
+  var defsMap = (defById && typeof defById === "object") ? defById : {};
+  var relRuns = Array.isArray(relatedRuns) ? relatedRuns : [];
   var steps = Array.isArray(def.steps) ? def.steps.filter(Boolean) : [];
   var targetFiles = Array.isArray(def.targetFiles) ? def.targetFiles.filter(Boolean) : [];
   var isStartOpen = state.workflowStartOpenId === defId;
+  var isBranchOpen = state.workflowBranchOpenId === defId;
   var pendingKey = String(state.workflowPendingActionKey || "");
   var startBusy = pendingKey === ("start:" + defId);
+  var branchBusy = pendingKey === ("branch:" + defId);
   var anyBusy = Boolean(pendingKey);
+
+  // Branch inheritance metadata & plain-language diff summary
+  var extendsId = String(def.extends || "").trim();
+  var parentLabel = extendsId
+    ? String(def.baseTitle || (defsMap[extendsId] && defsMap[extendsId].title) || extendsId).trim()
+    : "";
+  var branchDiff = (def.branchDiff && typeof def.branchDiff === "object") ? def.branchDiff : null;
+  var overriddenStepIds = (branchDiff && Array.isArray(branchDiff.overriddenStepIds)) ? branchDiff.overriddenStepIds.filter(Boolean) : [];
+  var insertedStepIds = (branchDiff && Array.isArray(branchDiff.insertedStepIds)) ? branchDiff.insertedStepIds.filter(Boolean) : [];
+  var removedStepIds = (branchDiff && Array.isArray(branchDiff.removedStepIds)) ? branchDiff.removedStepIds.filter(Boolean) : [];
+  var overriddenStepMap = {};
+  for (var oi = 0; oi < overriddenStepIds.length; oi += 1) overriddenStepMap[String(overriddenStepIds[oi])] = true;
+  var insertedStepMap = {};
+  for (var ii = 0; ii < insertedStepIds.length; ii += 1) insertedStepMap[String(insertedStepIds[ii])] = true;
+
+  var branchDiffBarHtml = "";
+  if (extendsId) {
+    var diffChips = [];
+    if (overriddenStepIds.length > 0) {
+      diffChips.push('<span class="wf-branch-diff-chip">微调 ' + overriddenStepIds.length + ' 步</span>');
+    }
+    if (insertedStepIds.length > 0) {
+      diffChips.push('<span class="wf-branch-diff-chip">新增 ' + insertedStepIds.length + ' 步</span>');
+    }
+    if (removedStepIds.length > 0) {
+      diffChips.push('<span class="wf-branch-diff-chip">删减 ' + removedStepIds.length + ' 步</span>');
+    }
+    if (branchDiff && branchDiff.changedTargetFiles) {
+      diffChips.push('<span class="wf-branch-diff-chip">专属目标文件</span>');
+    }
+    if (branchDiff && branchDiff.changedStopRule) {
+      diffChips.push('<span class="wf-branch-diff-chip">专属收敛指标</span>');
+    }
+    var branchNotesText = String(def.branchNotes || "").trim();
+    if (diffChips.length > 0 || branchNotesText) {
+      branchDiffBarHtml =
+        '<div class="wf-branch-diff-bar">' +
+          (diffChips.length > 0 ? ('<div class="wf-branch-diff-chips">' + diffChips.join("") + '</div>') : '') +
+          (branchNotesText ? ('<div class="wf-branch-note-text">' + escapeHtml(branchNotesText) + '</div>') : '') +
+        '</div>';
+    }
+  }
 
   // Resolve preferred target workspace for starting a new run
   var inferredWs = curWs || "";
   if (!inferredWs && def.workspaceDir) inferredWs = String(def.workspaceDir);
-  if (!inferredWs && relatedRuns.length > 0 && relatedRuns[0].workspaceDir) {
-    inferredWs = String(relatedRuns[0].workspaceDir);
+  if (!inferredWs && relRuns.length > 0 && relRuns[0].workspaceDir) {
+    inferredWs = String(relRuns[0].workspaceDir);
   }
   var inferredWsLabel = inferredWs ? cleanHumanWorkspaceName("", inferredWs) : "当前默认工作区";
 
@@ -1915,7 +1984,12 @@ function renderWorkflowDefCardHtml(def, relatedRuns, curWs) {
 
   var stepPreviewHtml = steps.length > 0
     ? '<div class="wf-def-steps">' + steps.map(function (s, idx) {
-        return '<span class="wf-def-step-pill' + (isWorkflowHumanGateStep(s) ? ' is-gate' : '') + '">' +
+        var sId = String((s && s.id) || "");
+        var isIns = Boolean(sId && insertedStepMap[sId]);
+        var isOvr = Boolean(sId && overriddenStepMap[sId]);
+        var isBr = isIns || isOvr;
+        var tipAttr = isIns ? ' title="本分支新增步骤"' : (isOvr ? ' title="本分支微调步骤"' : '');
+        return '<span class="wf-def-step-pill' + (isWorkflowHumanGateStep(s) ? ' is-gate' : '') + (isBr ? ' is-branched' : '') + '"' + tipAttr + '>' +
           '<span class="exo-num">' + (idx + 1) + '.</span> ' + escapeHtml(s.title || s.id || ("步骤 " + (idx + 1))) +
         '</span>';
       }).join('<span class="wf-def-step-arrow" aria-hidden="true">&#8594;</span>') + '</div>'
@@ -1954,25 +2028,65 @@ function renderWorkflowDefCardHtml(def, relatedRuns, curWs) {
       '</div>'
     : '';
 
+  var bDraft = (state.workflowBranchDrafts && state.workflowBranchDrafts[defId] && typeof state.workflowBranchDrafts[defId] === "object")
+    ? state.workflowBranchDrafts[defId]
+    : {};
+  var bTitleVal = typeof bDraft.title === "string" ? bDraft.title : "";
+  var bNoteVal = typeof bDraft.branchNotes === "string" ? bDraft.branchNotes : "";
+  var bStepIdVal = typeof bDraft.stepId === "string" ? bDraft.stepId : "";
+  var bStepTitleVal = typeof bDraft.stepTitle === "string" ? bDraft.stepTitle : "";
+  var branchStepRowHtml = "";
+  if (steps.length > 0) {
+    var stepOptsHtml = '<option value="">可选：顺手改写某一步标题…</option>' + steps.map(function (s, idx) {
+      var optId = String((s && s.id) || ("step-" + (idx + 1)));
+      var optText = (idx + 1) + ". " + String((s && (s.title || s.id)) || ("步骤 " + (idx + 1)));
+      return '<option value="' + escapeHtml(optId) + '"' + (bStepIdVal === optId ? ' selected' : '') + '>' + escapeHtml(optText) + '</option>';
+    }).join("");
+    branchStepRowHtml =
+      '<div class="wf-branch-step-row">' +
+        '<select class="exo-select wf-branch-step-select" data-wf-branch-step="' + escapeHtml(defId) + '" aria-label="选择要改写标题的步骤"' + (branchBusy ? ' disabled' : '') + '>' +
+          stepOptsHtml +
+        '</select>' +
+        '<input type="text" class="exo-input wf-branch-step-title" data-wf-branch-step-title="' + escapeHtml(defId) + '" value="' + escapeHtml(bStepTitleVal) + '" placeholder="输入该步骤的新标题（选填）" autocomplete="off"' + (branchBusy ? ' disabled' : '') + ' />' +
+      '</div>';
+  }
+  var branchFormHtml = isBranchOpen
+    ? '<div class="wf-branch-form" data-wf-branch-form="' + escapeHtml(defId) + '">' +
+        '<input type="text" class="exo-input wf-branch-input" data-wf-branch-title="' + escapeHtml(defId) + '" value="' + escapeHtml(bTitleVal) + '" placeholder="新分支名称，例如：ChemSmith 重构验收流" autocomplete="off"' + (branchBusy ? ' disabled' : '') + ' />' +
+        '<input type="text" class="exo-input wf-branch-input" data-wf-branch-note="' + escapeHtml(defId) + '" value="' + escapeHtml(bNoteVal) + '" placeholder="一句话说明相对原模板微调了什么（选填）" autocomplete="off"' + (branchBusy ? ' disabled' : '') + ' />' +
+        branchStepRowHtml +
+        '<div class="wf-start-form-actions">' +
+          '<button type="button" class="btn-mini primary" data-wf-branch-submit="' + escapeHtml(defId) + '"' + (anyBusy ? ' disabled' : '') + '>' + (branchBusy ? '保存中…' : '保存微调分支') + '</button>' +
+          '<button type="button" class="btn-mini" data-wf-branch-cancel="1"' + (branchBusy ? ' disabled' : '') + '>取消</button>' +
+        '</div>' +
+      '</div>'
+    : '';
+
   return '<article class="wf-def-card" data-wf-def-id="' + escapeHtml(defId) + '">' +
     '<div class="wf-def-head">' +
       '<div class="wf-def-title-wrap">' +
         '<h3 class="wf-def-title">' + escapeHtml(def.title || defId || "未命名工作流") + '</h3>' +
         '<div class="wf-def-badges">' +
+          (extendsId ? '<span class="pill-chip wf-branch-pill">派生自：' + escapeHtml(parentLabel) + '</span>' : '') +
           (def.domain ? '<span class="pill-chip">' + escapeHtml(def.domain) + '</span>' : '') +
           (def.maxRounds ? '<span class="pill-chip exo-num">最多 ' + escapeHtml(String(def.maxRounds)) + ' 轮</span>' : '') +
           (def.inCurrentWorkspace === true ? '<span class="pill-chip teal">当前项目</span>' : '') +
         '</div>' +
       '</div>' +
-      '<button type="button" class="btn-mini' + (isStartOpen ? '' : ' primary') + '" data-wf-start-toggle="' + escapeHtml(defId) + '"' + (anyBusy ? ' disabled' : '') + '>' + (isStartOpen ? '收起' : '发起新一轮') + '</button>' +
+      '<div class="wf-def-head-actions">' +
+        '<button type="button" class="btn-mini" data-wf-branch-toggle="' + escapeHtml(defId) + '"' + (anyBusy ? ' disabled' : '') + '>' + (isBranchOpen ? '收起' : '创建微调分支') + '</button>' +
+        '<button type="button" class="btn-mini' + (isStartOpen ? '' : ' primary') + '" data-wf-start-toggle="' + escapeHtml(defId) + '"' + (anyBusy ? ' disabled' : '') + '>' + (isStartOpen ? '收起' : '发起新一轮') + '</button>' +
+      '</div>' +
     '</div>' +
     (def.description ? '<div class="wf-def-desc" title="' + escapeHtml(def.description) + '">' + escapeHtml(def.description) + '</div>' : '') +
+    branchDiffBarHtml +
     filesHtml +
     stepPreviewHtml +
     stopRuleHtml +
     startFormHtml +
+    branchFormHtml +
     '<div class="wf-def-foot">' +
-      '<span class="wf-muted-time">' + (relatedRuns.length > 0 ? ('已有 ' + relatedRuns.length + ' 条运行记录') : '尚未运行') + '</span>' +
+      '<span class="wf-muted-time">' + (relRuns.length > 0 ? ('已有 ' + relRuns.length + ' 条运行记录') : '尚未运行') + '</span>' +
       (def.updatedAt ? '<span class="exo-num wf-muted-time">更新于 ' + escapeHtml(formatTime(def.updatedAt)) + '</span>' : '') +
     '</div>' +
   '</article>';
@@ -2117,7 +2231,7 @@ function renderWorkflowSectionHtml() {
   if (visibleDefs.length > 0) {
     defsBodyHtml = '<div class="wf-def-grid">' +
       visibleDefs.map(function (def) {
-        return renderWorkflowDefCardHtml(def, runsByDefId[def.id] || [], curWs);
+        return renderWorkflowDefCardHtml(def, runsByDefId[def.id] || [], curWs, defById);
       }).join("") +
     '</div>';
   } else if (scope === "current" && allDefs.length > 0) {

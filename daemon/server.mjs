@@ -1853,12 +1853,281 @@ export async function startExoskeletonDaemon(options = {}) {
     // Desktop loopback generic workflow panel read & action routes (zero domain hardcoding)
     const WORKFLOW_PANEL_ALLOWED_ACTIONS = new Set([
       "start",
+      "branch",
+      "fork",
+      "sync_base",
       "submit_human_feedback",
       "rollback",
       "conclude",
       "stop_all",
       "status",
     ]);
+
+    const WORKFLOW_WAKEUP_UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+    const WORKFLOW_WAKEUP_STOP_WORDS = new Set([
+      "app", "src", "dev", "web", "lab", "loop", "engine", "project",
+      "workspace", "workbench", "workflow", "curation", "delivery", "dsh", "v2", "general",
+    ]);
+
+    const collectLiveSessionsForWakeup = async () => {
+      try {
+        const res = await dispatchInternalGetJson("/api/exoskeleton/sessions");
+        const payload = res?.data;
+        if (!payload || typeof payload !== "object") return [];
+        const byKey = new Map();
+        const pushRow = (s, fallbackHost = "") => {
+          if (!s || typeof s !== "object") return;
+          const hostId = String(s.hostId || fallbackHost || "").trim().toLowerCase();
+          const sessionId = String(s.sessionId || s.id || "").trim();
+          if (!hostId || !sessionId) return;
+          const key = `${hostId}:${sessionId}`;
+          const tsRaw = String(s.updatedAt || s.updateTime || "");
+          const parsedTs = Date.parse(tsRaw);
+          const entry = {
+            hostId,
+            sessionId,
+            title: String(s.title || s.name || "").trim(),
+            workspaceDir: String(s.workspaceDir || s.cwd || "").trim(),
+            archived: Boolean(s.archived === true || String(s.status || "").toLowerCase() === "archived"),
+            updatedAtMs: Number.isFinite(parsedTs) ? parsedTs : 0,
+          };
+          const prev = byKey.get(key);
+          if (!prev || entry.updatedAtMs >= prev.updatedAtMs) byKey.set(key, entry);
+        };
+        if (Array.isArray(payload.hosts)) {
+          for (const h of payload.hosts) {
+            if (!h || !Array.isArray(h.sessions)) continue;
+            for (const s of h.sessions) pushRow(s, h.hostId);
+          }
+        }
+        if (Array.isArray(payload.sessions)) {
+          for (const s of payload.sessions) pushRow(s, s?.hostId);
+        }
+        return [...byKey.values()];
+      } catch {
+        return [];
+      }
+    };
+
+    const extractWorkflowWakeupTokens = (run) => {
+      const sources = [
+        run?.workspaceDir ? basename(String(run.workspaceDir)) : "",
+        typeof run?.domain === "string" ? run.domain : "",
+        typeof run?.workflowId === "string" ? run.workflowId : "",
+      ];
+      const out = [];
+      const seen = new Set();
+      for (const raw of sources) {
+        const parts = String(raw || "").toLowerCase().split(/[^a-z0-9]+/);
+        for (const tok of parts) {
+          if (tok.length < 3 || WORKFLOW_WAKEUP_STOP_WORDS.has(tok) || seen.has(tok)) continue;
+          seen.add(tok);
+          out.push(tok);
+        }
+      }
+      return out;
+    };
+
+    const aBetterSession = (a, b) => {
+      if (a.archived !== b.archived) return !a.archived;
+      return a.updatedAtMs > b.updatedAtMs;
+    };
+
+    const selectWorkflowWakeupTarget = (run, organArgs, liveSessions) => {
+      const findLiveTitle = (hostId, sessionId) => {
+        const exact = liveSessions.find((s) => s.hostId === hostId && s.sessionId === sessionId);
+        if (exact?.title) return exact.title;
+        const bySid = liveSessions.find((s) => s.sessionId === sessionId);
+        return bySid?.title || "";
+      };
+
+      const explicitSid = typeof organArgs?.notifySessionId === "string" ? organArgs.notifySessionId.trim() : "";
+      if (explicitSid) {
+        const hostId = typeof organArgs?.notifyHostId === "string" && organArgs.notifyHostId.trim()
+          ? organArgs.notifyHostId.trim().toLowerCase()
+          : "antigravity";
+        return { hostId, sessionId: explicitSid, title: findLiveTitle(hostId, explicitSid), matchedBy: "explicit" };
+      }
+
+      const ownerSid = typeof run?.ownerSession?.sessionId === "string" ? run.ownerSession.sessionId.trim() : "";
+      if (ownerSid) {
+        const hostId = typeof run?.ownerSession?.hostId === "string" && run.ownerSession.hostId.trim()
+          ? run.ownerSession.hostId.trim().toLowerCase()
+          : "antigravity";
+        return { hostId, sessionId: ownerSid, title: findLiveTitle(hostId, ownerSid), matchedBy: "owner_session" };
+      }
+
+      const runWs = typeof run?.workspaceDir === "string" ? run.workspaceDir.trim() : "";
+      if (runWs) {
+        const wsMatches = liveSessions
+          .filter((s) => s.workspaceDir && sameWorkspace(s.workspaceDir, runWs))
+          .sort((a, b) => {
+            if (a.archived !== b.archived) return a.archived ? 1 : -1;
+            return b.updatedAtMs - a.updatedAtMs;
+          });
+        if (wsMatches.length > 0) {
+          const hit = wsMatches[0];
+          return { hostId: hit.hostId, sessionId: hit.sessionId, title: hit.title, matchedBy: "workspace_exact" };
+        }
+      }
+
+      const tokens = extractWorkflowWakeupTokens(run);
+      if (tokens.length > 0) {
+        let best = null;
+        for (const s of liveSessions) {
+          if (!s.title) continue;
+          const lowerTitle = s.title.toLowerCase();
+          const titleWords = new Set(lowerTitle.split(/[^a-z0-9]+/).filter(Boolean));
+          let score = 0;
+          for (const tok of tokens) {
+            if (titleWords.has(tok)) score += 3;
+            else if (lowerTitle.includes(tok)) score += 1;
+          }
+          if (score <= 0) continue;
+          if (
+            !best
+            || score > best.score
+            || (score === best.score && aBetterSession(s, best.session))
+          ) {
+            best = { score, session: s };
+          }
+        }
+        if (best && best.score > 0) {
+          const hit = best.session;
+          return { hostId: hit.hostId, sessionId: hit.sessionId, title: hit.title, matchedBy: "title_token" };
+        }
+      }
+      return null;
+    };
+
+    const wakeupWorkflowSessionAfterHumanAction = async ({ run, action, decision, feedback, toRound, organArgs }) => {
+      const at = new Date().toISOString();
+      const targetRunId = String(run?.runId || organArgs?.runId || "").trim();
+      let fullRun = run && typeof run === "object" && run.runId ? run : null;
+      if (!fullRun && targetRunId) {
+        try {
+          const st = await workflowLoopOrgan.invoke("status", {
+            runId: targetRunId,
+            ...(organArgs?.workspaceDir ? { workspaceDir: organArgs.workspaceDir } : {}),
+          });
+          if (st?.ok && st.run) fullRun = st.run;
+        } catch { /* fall back to minimal run metadata */ }
+      }
+      if (!fullRun) {
+        fullRun = {
+          runId: targetRunId,
+          title: "",
+          workflowId: String(organArgs?.workflowId || ""),
+          domain: "",
+          workspaceDir: String(organArgs?.workspaceDir || ""),
+          currentRound: 0,
+        };
+      }
+
+      const liveSessions = await collectLiveSessionsForWakeup();
+      const target = selectWorkflowWakeupTarget(fullRun, organArgs, liveSessions);
+      if (!target) {
+        const noTarget = { attempted: true, ok: false, reason: "no_target_session", at };
+        if (fullRun.runId) workflowLoopOrgan.recordWakeup?.(fullRun.runId, noTarget);
+        return noTarget;
+      }
+
+      const isRollback = action === "rollback" || decision === "rollback";
+      const isApprove = !isRollback && decision === "approve_finish";
+      const resolvedToRound = toRound ?? fullRun.restoredFromRound ?? 0;
+      const actionSummary = isRollback
+        ? `回退至第 ${resolvedToRound} 轮（rollback）`
+        : isApprove
+          ? "审核通过放行（approve_finish）"
+          : "打回重跑（continue）";
+      const nextStep = isApprove
+        ? "机主已拍板放行，请完成收口与正面经验归档。"
+        : "请按机主意见修改后推进下一轮并重新登记预览与拍板。";
+      const cleanFeedback = typeof feedback === "string" ? feedback.trim() : "";
+      const message = [
+        `【工作流人工拍板通知】${actionSummary}`,
+        `工作流：${fullRun.title || fullRun.workflowId || fullRun.runId}（runId: ${fullRun.runId}，当前第 ${fullRun.currentRound ?? 0} 轮）`,
+        ...(fullRun.workspaceDir ? [`工作区：${fullRun.workspaceDir}`] : []),
+        `机主意见：${cleanFeedback || "（未填写附加说明）"}`,
+        `下一步：${nextStep}`,
+      ].join("\n");
+
+      const cleanWs = typeof fullRun.workspaceDir === "string" && isAbsolute(fullRun.workspaceDir.trim())
+        ? fullRun.workspaceDir.trim()
+        : "";
+      const canWakeExisting = (target.hostId === "antigravity" || target.hostId === "codex")
+        && WORKFLOW_WAKEUP_UUID_RE.test(target.sessionId);
+      const sendBody = {
+        targetHostId: target.hostId,
+        targetSessionId: target.sessionId,
+        hostId: target.hostId,
+        sessionId: target.sessionId,
+        mode: "existing",
+        ...(canWakeExisting
+          ? { wake: "existing" }
+          : (target.hostId === "antigravity" ? { autoActivateIdle: true } : {})),
+        fromHost: "exoskeleton-workflow",
+        ...(cleanWs ? { workspaceDir: cleanWs } : {}),
+        idempotencyKey: `wf-wakeup-${fullRun.runId}-r${fullRun.currentRound ?? 0}-${Date.now().toString(36)}`,
+        message,
+      };
+
+      let timer = null;
+      let wakeup;
+      try {
+        const sendRes = await Promise.race([
+          dispatchInternalPostJson("/api/exoskeleton/sessions/send", sendBody),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("会话唤醒请求超时")), 8000);
+            timer.unref?.();
+          }),
+        ]);
+        const sendOk = Boolean(sendRes && sendRes.status >= 200 && sendRes.status < 300 && sendRes.data?.ok === true);
+        if (sendOk) {
+          wakeup = {
+            attempted: true,
+            ok: true,
+            hostId: target.hostId,
+            sessionId: target.sessionId,
+            title: target.title,
+            matchedBy: target.matchedBy,
+            ...(sendRes.data?.deliveryId ? { deliveryId: sendRes.data.deliveryId } : {}),
+            ...(sendRes.data?.deliveryStatus ? { deliveryStatus: sendRes.data.deliveryStatus } : {}),
+            ...(sendRes.data?.wake?.state ? { wakeState: sendRes.data.wake.state } : {}),
+            at,
+          };
+        } else {
+          wakeup = {
+            attempted: true,
+            ok: false,
+            hostId: target.hostId,
+            sessionId: target.sessionId,
+            title: target.title,
+            matchedBy: target.matchedBy,
+            reason: "send_failed",
+            ...(sendRes?.data?.reason ? { detailReason: sendRes.data.reason } : {}),
+            error: String(sendRes?.data?.error || `会话投递返回状态 ${sendRes?.status || 0}`),
+            at,
+          };
+        }
+      } catch (err) {
+        wakeup = {
+          attempted: true,
+          ok: false,
+          hostId: target.hostId,
+          sessionId: target.sessionId,
+          title: target.title,
+          matchedBy: target.matchedBy,
+          reason: "send_failed",
+          error: err instanceof Error ? err.message : String(err),
+          at,
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (fullRun.runId) workflowLoopOrgan.recordWakeup?.(fullRun.runId, wakeup);
+      return wakeup;
+    };
 
     const readWorkflowPreviewVersions = (wsDir, cache) => {
       if (typeof wsDir !== "string" || !wsDir.trim()) return [];
@@ -2034,11 +2303,28 @@ export async function startExoskeletonDaemon(options = {}) {
             sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
             return;
           }
+          if (
+            (action === "submit_human_feedback" || action === "rollback")
+            && result?.ok
+            && !result?.idempotent
+            && !result?.alreadyResolved
+            && organArgs.skipWakeup !== true
+          ) {
+            const wakeup = await wakeupWorkflowSessionAfterHumanAction({
+              run: result.run,
+              action,
+              decision: result.decision || organArgs.decision || "",
+              feedback: result.feedback || organArgs.feedback || organArgs.reason || organArgs.note || "",
+              toRound: result.rollbackResult?.toRound ?? result.toRound ?? organArgs.toRound ?? organArgs.rollbackToRound,
+              organArgs,
+            });
+            result = { ...result, wakeup };
+          }
           if (result?.ok && action !== "status") {
             emitDaemonEvent("workflow.updated", {
               action,
               runId: result.runId || result.run?.runId || organArgs.runId || "",
-              workflowId: result.run?.workflowId || organArgs.workflowId || "",
+              workflowId: result.definition?.id || result.run?.workflowId || organArgs.workflowId || "",
               workspaceDir: result.workspaceDir || result.run?.workspaceDir || organArgs.workspaceDir || "",
               at: new Date().toISOString(),
             });

@@ -8,15 +8,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { atomicWriteJson, ensureGitRepo, tryGitAutoCommit } from "../cortex/fs-utils.mjs";
 import { createWorkflowGates } from "./workflow-gates.mjs";
+import { resolveBranchedDefinition, syncBranchedDefinition } from "./workflow-branch.mjs";
 import { SAFE_ID_RE, cleanStr, sha256Buf, readJsonSafe, sameWsPath,
   sanitizeDomain, validateTargetList, normalizeDefinition, computeMetricsDiff,
   pickBestRound, buildPositiveConclusionMd, createWorkflowFiles } from "./workflow-details.mjs";
 
 export const WORKFLOW_LOOP_META = Object.freeze({
   id: "workflow-loop", name: "循环工作流",
-  summary: "热插拔通用循环工作流器官：纯文本流程定义、轮次防爆与急停保护、目标文件自动快照与字节级一键回滚、跨端人类验收门禁与正面结论归档。",
+  summary: "热插拔通用循环工作流器官：纯文本流程定义、模板派生同步、轮次防爆与急停保护、目标文件自动快照与字节级一键回滚、跨端人类验收门禁与正面结论归档。",
   kind: "organ", enabled: true, status: "ready", provides: ["organ:workflow-loop"],
-  actions: ["help", "define", "list", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "rollback", "conclude", "stop_all"],
+  actions: ["help", "define", "branch", "fork", "sync_base", "list", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "rollback", "conclude", "stop_all"],
 });
 const VALID_WORKFLOW_ACTIONS = new Set(WORKFLOW_LOOP_META.actions);
 const WORKFLOW_LOOP_HELP = Object.freeze({
@@ -24,7 +25,10 @@ const WORKFLOW_LOOP_HELP = Object.freeze({
   actions: [...WORKFLOW_LOOP_META.actions],
   descriptions: {
     help: "查看全部可用动作与最小调用示例。",
-    define: "保存或更新一个循环工作流定义（需 definition 对象或 id/title/steps）。",
+    define: "保存或更新一个循环工作流定义（支持 extends 继承父模板）。",
+    branch: "基于父工作流模板派生项目分支，覆写/增删指定步骤、目标文件或收敛规则。",
+    fork: "branch 的兼容别名：基于父工作流模板派生项目分支。",
+    sync_base: "按分支补丁（branchPatch）与最新父模板重新合并同步。",
     list: "兼容别名：列出本机已保存的全部循环工作流定义与运行概览。",
     list_definitions: "列出本机已保存的全部循环工作流定义。",
     list_runs: "列出当前工作区（或全部）的循环运行记录。",
@@ -39,6 +43,7 @@ const WORKFLOW_LOOP_HELP = Object.freeze({
   },
   examples: {
     define: { action: "define", args: { definition: { id: "paper-polish", title: "论文去 AI 味循环", domain: "writing", targetFiles: ["draft.md"], maxRounds: 5, steps: [{ id: "polish", title: "润色一遍" }] } } },
+    branch: { action: "branch", args: { baseWorkflowId: "paper-polish", id: "chem-paper-polish", stepOverrides: { polish: { title: "按化学规范润色" } } } },
     start: { action: "start", args: { workflowId: "paper-polish", goal: "把第 2 章润色自然" } },
     run_round: { action: "run_round", args: { runId: "wf-...", skipBorrow: true, summary: "删去 6 处套话", metrics: { issueCount: 2 } } },
     status: { action: "status", args: { runId: "wf-..." } },
@@ -56,11 +61,27 @@ export function createWorkflowLoopOrgan(opts = {}) {
   const cortexDir = join(exoHome, "cortex"), defsDir = join(cortexDir, "workflows"), runsDir = join(exoHome, "tape", "workflows");
   let lastStoppedAt = "";
   const defPathOf = (id) => join(defsDir, `${id}.json`), runPathOf = (runId) => join(runsDir, `${runId}.json`), snapDirOf = (runId, tag) => join(runsDir, `${runId}.snapshots`, tag);
+  const loadDefById = (id) => { const k = cleanStr(id, 64); return k && SAFE_ID_RE.test(k) ? readJsonSafe(defPathOf(k)) : null; };
   const listJsonFiles = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJsonSafe(join(dir, f))).filter(Boolean) : []);
-  const stripGitPromise = (g) => {
-    if (!g || typeof g !== "object" || Array.isArray(g)) return g;
-    const { promise: _ignored, ...safe } = g;
-    return safe;
+  const stripGitPromise = (g) => (g && typeof g === "object" && !Array.isArray(g) ? (({ promise: _p, ...safe }) => safe)(g) : g);
+  const extractOwnerSession = (a, nowIso) => {
+    const sid = cleanStr(a?.ownerSessionId || a?.__callerSessionId, 120);
+    if (!sid || sid.toLowerCase() === "mcp-http") return null;
+    const rawHost = cleanStr(a?.ownerHostId || a?.__callerHostId, 64).toLowerCase();
+    return { hostId: rawHost && rawHost !== "mcp-http" ? rawHost : "antigravity", sessionId: sid, updatedAt: nowIso };
+  };
+  const saveDefAndCommit = (def, opTag, nowIso) => {
+    mkdirSync(defsDir, { recursive: true }); atomicWriteJson(defPathOf(def.id), def); ensureGitRepo(cortexDir);
+    const git = stripGitPromise(tryGitAutoCommit(cortexDir, `workflow(${opTag}): ${def.id}`, [`workflows/${def.id}.json`]));
+    emitEvent("workflow.defined", { workflowId: def.id, title: def.title, domain: def.domain, ...(def.extends ? { extends: def.extends } : {}), at: nowIso });
+    return { filePath: `cortex/workflows/${def.id}.json`, git };
+  };
+  const sortedDefs = () => listJsonFiles(defsDir).sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
+  const filterRuns = (a) => {
+    const wf = cleanStr(a.workflowId, 64), st = cleanStr(a.status, 32).toLowerCase(), ws = cleanStr(a.workspaceDir, 400);
+    return listJsonFiles(runsDir)
+      .filter((r) => (!wf || r.workflowId === wf) && (!st || r.status === st) && (!ws || a.allWorkspaces === true || sameWsPath(r.workspaceDir, ws)))
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   };
   const summarizeRun = (r) => ({
     runId: r.runId, workflowId: r.workflowId, workspaceDir: r.workspaceDir, title: r.title, status: r.status,
@@ -93,55 +114,26 @@ export function createWorkflowLoopOrgan(opts = {}) {
 
   async function handleAction(actionRaw, args = {}) {
     const action = cleanStr(actionRaw, 48).toLowerCase(), now = nowFn(), nowIso = new Date(now).toISOString();
-    if (action === "help") {
-      return { ok: true, ...WORKFLOW_LOOP_HELP };
-    }
+    if (action === "help") return { ok: true, ...WORKFLOW_LOOP_HELP };
     if (!VALID_WORKFLOW_ACTIONS.has(action)) {
-      return {
-        ok: false,
-        status: 400,
-        reason: "unknown_action",
-        validActions: [...WORKFLOW_LOOP_META.actions],
-        error: `循环工作流不支持动作：${action || "(空)"}。可用动作：${WORKFLOW_LOOP_META.actions.join(" | ")}（可调 action="help" 查看示例）`,
-      };
+      return { ok: false, status: 400, reason: "unknown_action", validActions: [...WORKFLOW_LOOP_META.actions], error: `循环工作流不支持动作：${action || "(空)"}。可用动作：${WORKFLOW_LOOP_META.actions.join(" | ")}（可调 action="help" 查看示例）` };
     }
     if (action === "list") {
-      const defs = listJsonFiles(defsDir).sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
-      const wf = cleanStr(args.workflowId, 64), st = cleanStr(args.status, 32).toLowerCase(), ws = cleanStr(args.workspaceDir, 400);
-      const runs = listJsonFiles(runsDir)
-        .filter((r) => (!wf || r.workflowId === wf) && (!st || r.status === st) && (!ws || args.allWorkspaces === true || sameWsPath(r.workspaceDir, ws)))
-        .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-      return {
-        ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitionCount: defs.length, runCount: runs.length,
-        activeRunCount: runs.filter((r) => r.status === "running" || r.status === "waiting_human").length,
-        definitions: defs, runs: runs.slice(0, 20).map(summarizeRun),
-      };
+      const defs = sortedDefs(), runs = filterRuns(args);
+      return { ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitionCount: defs.length, runCount: runs.length, activeRunCount: runs.filter((r) => r.status === "running" || r.status === "waiting_human").length, definitions: defs, runs: runs.slice(0, 20).map(summarizeRun) };
     }
-    if (action === "list_definitions") {
-      const defs = listJsonFiles(defsDir).sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
-      return { ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitions: defs };
-    }
-    if (action === "list_runs") {
-      const wf = cleanStr(args.workflowId, 64), st = cleanStr(args.status, 32).toLowerCase(), ws = cleanStr(args.workspaceDir, 400);
-      const runs = listJsonFiles(runsDir)
-        .filter((r) => (!wf || r.workflowId === wf) && (!st || r.status === st) && (!ws || args.allWorkspaces === true || sameWsPath(r.workspaceDir, ws)))
-        .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-      return { ok: true, organId: WORKFLOW_LOOP_META.id, count: runs.length, runs };
-    }
+    if (action === "list_definitions") { const defs = sortedDefs(); return { ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitions: defs }; }
+    if (action === "list_runs") { const runs = filterRuns(args); return { ok: true, organId: WORKFLOW_LOOP_META.id, count: runs.length, runs }; }
     if (action === "status") {
       if (args.runId) {
         const run = loadRunChecked(args.runId, args.workspaceDir);
         return run ? { ok: true, organId: WORKFLOW_LOOP_META.id, run, bestRound: pickBestRound(run) } : { ok: false, reason: "run_not_found", error: `未找到工作流运行记录：${cleanStr(args.runId, 96)}` };
       }
-      const ws = cleanStr(args.workspaceDir, 400);
-      const defs = listJsonFiles(defsDir);
-      const runs = listJsonFiles(runsDir)
-        .filter((r) => !ws || args.allWorkspaces === true || sameWsPath(r.workspaceDir, ws))
-        .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      const defs = listJsonFiles(defsDir), runs = filterRuns({ workspaceDir: args.workspaceDir, allWorkspaces: args.allWorkspaces });
       return {
         ok: true, organId: WORKFLOW_LOOP_META.id, definitionCount: defs.length, runCount: runs.length,
         activeRunCount: runs.filter((r) => r.status === "running" || r.status === "waiting_human").length, lastStoppedAt,
-        definitions: defs.map((d) => ({ id: d.id, title: d.title, domain: d.domain, maxRounds: d.maxRounds })),
+        definitions: defs.map((d) => ({ id: d.id, title: d.title, domain: d.domain, maxRounds: d.maxRounds, ...(d.extends ? { extends: d.extends, baseTitle: d.baseTitle || "", branchDiff: d.branchDiff } : {}) })),
         runs: runs.slice(0, 20).map(summarizeRun),
       };
     }
@@ -161,19 +153,28 @@ export function createWorkflowLoopOrgan(opts = {}) {
     const gate = checkAllowed({ readOnly: false });
     if (!gate.allowed) return { ok: false, blocked: true, reason: gate.reason, error: gate.message };
 
-    if (action === "define") {
+    if (action === "define" || action === "branch" || action === "fork") {
+      const src = args?.definition && typeof args.definition === "object" ? args.definition : args;
+      const isBranch = action === "branch" || action === "fork" || Boolean(cleanStr(src?.extends || src?.baseWorkflowId, 64));
       let def;
-      try { def = normalizeDefinition(args, nowIso); }
+      try { def = isBranch ? resolveBranchedDefinition(args, { loadDefById, nowIso }) : normalizeDefinition(args, nowIso); }
       catch (err) { return { ok: false, blocked: /traversal|escapes|Absolute|符号链接/i.test(String(err?.message)), reason: "invalid_definition", error: err instanceof Error ? err.message : String(err) }; }
-      mkdirSync(defsDir, { recursive: true }); atomicWriteJson(defPathOf(def.id), def);
-      ensureGitRepo(cortexDir);
-      const git = stripGitPromise(tryGitAutoCommit(cortexDir, `workflow(define): ${def.id}`, [`workflows/${def.id}.json`]));
-      emitEvent("workflow.defined", { workflowId: def.id, title: def.title, domain: def.domain, at: nowIso });
-      return { ok: true, definition: def, filePath: `cortex/workflows/${def.id}.json`, git };
+      const saved = saveDefAndCommit(def, action === "define" ? "define" : "branch", nowIso);
+      return { ok: true, ...(action === "branch" || action === "fork" ? { branched: true } : {}), definition: def, ...saved };
+    }
+    if (action === "sync_base") {
+      const wfId = cleanStr(args.workflowId || args.id, 64);
+      const existing = loadDefById(wfId);
+      if (!existing) return { ok: false, reason: "definition_not_found", error: `未找到工作流定义：${wfId || "(未指定)"}` };
+      if (!existing.extends) return { ok: false, reason: "not_a_branch", error: `工作流 ${existing.id} 不是分支模板（无 extends），无需同步父模板` };
+      let def;
+      try { def = syncBranchedDefinition(existing, { loadDefById, nowIso }); }
+      catch (err) { return { ok: false, reason: "invalid_definition", error: err instanceof Error ? err.message : String(err) }; }
+      return { ok: true, synced: true, definition: def, ...saveDefAndCommit(def, "sync_base", nowIso) };
     }
     if (action === "start") {
       const wfId = cleanStr(args.workflowId || args.id || args.definition?.id, 64);
-      let def = wfId && SAFE_ID_RE.test(wfId) ? readJsonSafe(defPathOf(wfId)) : null;
+      let def = loadDefById(wfId);
       if (!def && args.definition) { const dRes = await handleAction("define", { definition: args.definition }); if (!dRes.ok) return dRes; def = dRes.definition; }
       if (!def) return { ok: false, reason: "definition_not_found", error: `未找到工作流定义：${wfId || "(未指定)"}` };
       const workspaceDir = resolve(cleanStr(args.workspaceDir, 400) || getWorkspaceDir());
@@ -185,9 +186,11 @@ export function createWorkflowLoopOrgan(opts = {}) {
       if (existsSync(runPathOf(runId)) || existsSync(snapDirOf(runId, "round-0"))) {
         return { ok: false, blocked: true, reason: "run_exists", error: "此运行号已有记录，不能覆盖。请查询原运行或使用新的运行号。" };
       }
+      const ownerSession = extractOwnerSession(args, nowIso);
       const run = {
         schemaVersion: 1, runId, workflowId: def.id, title: def.title, domain: def.domain, goal: cleanStr(args.goal, 300),
         workspaceDir, targetFiles, steps: def.steps, stopRule: def.stopRule ?? null, maxRounds: def.maxRounds, stagnationLimit: def.stagnationLimit,
+        ...(ownerSession ? { ownerSession } : {}),
         status: "running", currentRound: 0, rounds: [], snapshots: [], rollbacks: [], pendingGate: null, lastHumanFeedback: "", createdAt: nowIso, updatedAt: nowIso,
       };
       const baselineSnapshot = captureSnapshot(run, 0, "round-0", "baseline");
@@ -210,6 +213,8 @@ export function createWorkflowLoopOrgan(opts = {}) {
         try { run.targetFiles = validateTargetList(run.workspaceDir, args.targetFiles); }
         catch (err) { return { ok: false, blocked: true, reason: "path_outside_workspace", error: err instanceof Error ? err.message : String(err) }; }
       }
+      const ownerSession = extractOwnerSession(args, nowIso);
+      if (ownerSession) run.ownerSession = ownerSession;
       const nextRound = run.currentRound + 1;
       const epoch = stopEpoch;
       const tentativeTag = `pre-round-${nextRound}`;
@@ -259,7 +264,12 @@ export function createWorkflowLoopOrgan(opts = {}) {
       const pendingGate = question?.pendingGate;
       return { ok: true, runId: run.runId, round: nextRound, status: run.status, roundRecord: roundRec, bestRound: pickBestRound(run), stagnated, ...(pendingGate ? { pendingGate } : {}) };
     }
-    if (action === "request_human_gate") return openGateForRun(run, args, nowIso);
+    if (action === "request_human_gate") {
+      const owner = extractOwnerSession(args, nowIso);
+      const res = await openGateForRun(run, args, nowIso);
+      if (res?.ok && owner) { run.ownerSession = owner; saveRun(run); }
+      return res;
+    }
     if (action === "submit_human_feedback") return submitFeedback(run, args, nowIso);
     if (action === "rollback") {
       const res = applyRollback(run, args.toRound ?? args.rollbackToRound, cleanStr(args.reason, 200) || "手动回滚", cleanStr(args.actor, 60) || "human", nowIso);
@@ -269,16 +279,7 @@ export function createWorkflowLoopOrgan(opts = {}) {
     }
     if (action === "conclude") {
       if (run.status === "waiting_human" || run.pendingGate) {
-        return {
-          ok: false,
-          blocked: true,
-          reason: "pending_human_decision",
-          runId: run.runId,
-          workspaceDir: run.workspaceDir,
-          status: run.status,
-          pendingGate: run.pendingGate,
-          error: "当前仍有等待人类确认的待决事项，禁止跳过人工拍板直接结束或写入长期结论记忆。",
-        };
+        return { ok: false, blocked: true, reason: "pending_human_decision", runId: run.runId, workspaceDir: run.workspaceDir, status: run.status, pendingGate: run.pendingGate, error: "当前仍有等待人类确认的待决事项，禁止跳过人工拍板直接结束或写入长期结论记忆。" };
       }
       const approval = run.gateHistory?.at(-1);
       if (run.status !== "completed" || approval?.decision !== "approve_finish" || approval.round !== run.currentRound) {
@@ -307,5 +308,10 @@ export function createWorkflowLoopOrgan(opts = {}) {
     return { ok: false, reason: "unknown_action", error: `循环工作流不支持动作：${action}` };
   }
 
-  return { meta: WORKFLOW_LOOP_META, invoke, stopAll: (reason) => handleAction("stop_all", { reason }) };
+  const recordWakeup = (runId, wakeupObj) => {
+    const run = loadRunChecked(runId);
+    if (!run || !wakeupObj || typeof wakeupObj !== "object") return null;
+    run.lastWakeup = { ...wakeupObj }; saveRun(run); return run.lastWakeup;
+  };
+  return { meta: WORKFLOW_LOOP_META, invoke, recordWakeup, stopAll: (reason) => handleAction("stop_all", { reason }) };
 }

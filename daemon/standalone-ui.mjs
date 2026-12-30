@@ -340,7 +340,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
               <button type="button" class="icon-btn composer-attach-btn" id="homeQuickAttachBtn" title="添加附件（支持拖拽文件或 Ctrl+V 贴图）" aria-label="添加附件">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               </button>
-              <input type="text" class="home-quick-input" id="homeQuickInput" placeholder="一句话说想办的事，回车直达电脑主脑；也可拖拽或贴图添附件…" autocomplete="off" aria-label="一句话说想办的事" />
+              <input type="text" class="home-quick-input" id="homeQuickInput" placeholder="说件想办的事，回车直达，支持拖图或贴图…" autocomplete="off" aria-label="说件想办的事" />
               <button type="button" class="home-quick-chip" id="homeQuickMultiBrainToggle" aria-pressed="false" title="开启后走统一议题讨论，可自选模型与匿名首轮">多脑讨论</button>
               <button type="button" class="btn-mini primary" id="homeQuickSendBtn">发送</button>
             </div>

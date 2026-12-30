@@ -2055,6 +2055,43 @@ export function renderCockpitLiveStyles() {
     color: var(--exo-ink-tertiary);
     font-weight: 540;
   }
+  .wf-wakeup-note {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    line-height: 1.45;
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: var(--exo-bg-canvas);
+    border: 1px solid var(--exo-border-hairline);
+    color: var(--exo-ink-secondary);
+  }
+  .wf-wakeup-note .status-dot {
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+  }
+  .wf-wakeup-note.is-ok {
+    background: var(--exo-ok-soft);
+    border-color: var(--exo-ok-border);
+    color: var(--exo-ink-primary);
+  }
+  .wf-wakeup-note.is-ok .status-dot {
+    background: var(--exo-ok);
+    box-shadow: 0 0 0 2px var(--exo-ok-soft);
+  }
+  .wf-wakeup-note.is-warn {
+    background: var(--exo-amber-soft);
+    border-color: var(--exo-amber-border);
+    color: var(--exo-ink-primary);
+  }
+  .wf-wakeup-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+  }
 
   /* Historical Rounds & Snapshots Fold */
   .wf-rounds-fold {
@@ -2164,6 +2201,14 @@ export function renderCockpitLiveStyles() {
     justify-content: space-between;
     gap: 10px;
   }
+  .wf-def-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
   .wf-def-title-wrap {
     display: flex;
     flex-direction: column;
@@ -2183,6 +2228,17 @@ export function renderCockpitLiveStyles() {
     gap: 5px;
     flex-wrap: wrap;
   }
+  .wf-branch-pill {
+    display: inline-block;
+    vertical-align: middle;
+    background: var(--exo-brand-accent-soft);
+    color: var(--exo-brand-accent-ink);
+    border: 1px solid var(--exo-ok-border);
+    max-width: min(300px, 100%);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .wf-def-desc {
     font-size: 12.5px;
     line-height: 1.55;
@@ -2191,6 +2247,41 @@ export function renderCockpitLiveStyles() {
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  .wf-branch-diff-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: var(--exo-bg-canvas);
+    border: 1px solid var(--exo-border-hairline);
+    border-left: 2.5px solid var(--exo-brand-accent);
+  }
+  .wf-branch-diff-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    flex: 0 0 auto;
+  }
+  .wf-branch-diff-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: var(--exo-radius-pill);
+    font-size: 11px;
+    font-weight: 540;
+    line-height: 1.4;
+    background: var(--exo-brand-accent-soft);
+    color: var(--exo-brand-accent-ink);
+  }
+  .wf-branch-note-text {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--exo-ink-secondary);
+    word-break: break-word;
+    flex: 0 0 auto;
   }
   .wf-def-files {
     display: flex;
@@ -2228,6 +2319,19 @@ export function renderCockpitLiveStyles() {
   .wf-def-step-pill.is-gate {
     color: var(--exo-amber);
     font-weight: 540;
+  }
+  .wf-def-step-pill.is-branched {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--exo-brand-accent-soft);
+    border: 1px solid var(--exo-ok-border);
+    color: var(--exo-brand-accent-ink);
+    font-weight: 560;
+  }
+  .wf-def-step-pill.is-gate.is-branched {
+    background: var(--exo-amber-soft);
+    border-color: var(--exo-amber-border);
+    color: var(--exo-amber);
   }
   .wf-def-step-arrow {
     font-size: 11px;
@@ -2278,6 +2382,44 @@ export function renderCockpitLiveStyles() {
   .wf-start-form-hint {
     font-size: 11px;
     color: var(--exo-ink-tertiary);
+  }
+  .wf-branch-form {
+    padding: 10px 11px;
+    border-radius: 9px;
+    background: var(--exo-bg-canvas);
+    border: 1px solid var(--exo-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .wf-branch-input {
+    width: 100%;
+    height: 31px;
+    font-size: 12.5px;
+    background: var(--exo-bg-surface);
+    flex: 0 0 auto;
+  }
+  .wf-branch-step-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex: 0 0 auto;
+  }
+  .wf-branch-step-select {
+    flex: 0 1 210px;
+    min-width: 0;
+    max-width: 100%;
+    height: 31px;
+    font-size: 12px;
+    background: var(--exo-bg-surface);
+  }
+  .wf-branch-step-title {
+    flex: 1 1 160px;
+    min-width: 0;
+    height: 31px;
+    font-size: 12.5px;
+    background: var(--exo-bg-surface);
   }
   .wf-def-foot {
     margin-top: auto;
@@ -2396,7 +2538,13 @@ export function renderCockpitLiveStyles() {
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  .api-obs-item-top,
+  .api-obs-item-top {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 0 0 auto;
+  }
   .api-obs-running-info {
     display: flex;
     flex-direction: column;
@@ -2571,6 +2719,22 @@ export function renderCockpitLiveStyles() {
       flex-direction: column;
       align-items: stretch;
       gap: 7px;
+    }
+    .wf-def-head-actions {
+      width: 100%;
+      justify-content: flex-start;
+    }
+    .wf-def-head-actions .btn-mini {
+      flex: 1 1 auto;
+    }
+    .wf-branch-step-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .wf-branch-step-select,
+    .wf-branch-step-title {
+      flex: 0 0 auto;
+      width: 100%;
     }
     .wf-run-head-left {
       flex: 0 0 auto;

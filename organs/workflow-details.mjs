@@ -37,6 +37,61 @@ function validateTargetList(workspaceDir, rawList) {
   return out;
 }
 
+function normalizeStep(st, i = 0) {
+  const kind = cleanStr(st?.kind, 24).toLowerCase();
+  if (!VALID_STEP_KINDS.has(kind)) throw new Error(`步骤 #${i + 1} 类型不支持：${kind}（仅支持 borrow / analyze / human_gate）`);
+  if (kind === "borrow" && !cleanStr(st?.capability)) throw new Error(`步骤 #${i + 1} 缺少借用能力 capability`);
+  return {
+    id: cleanStr(st?.id, 48) || `step-${i + 1}`, kind, title: cleanStr(st?.title, 120) || `步骤 ${i + 1}`,
+    ...(st?.capability ? { capability: cleanStr(st.capability, 80) } : {}),
+    ...(st?.action ? { action: cleanStr(st.action, 80) } : {}),
+    ...(st?.args && typeof st.args === "object" && !Array.isArray(st.args) ? { args: st.args } : {}),
+    ...(st?.idempotent === true ? { idempotent: true } : {}),
+    ...(Array.isArray(st?.options) ? { options: st.options.map((x) => cleanStr(x, 60)).filter(Boolean).slice(0, 8) } : {}),
+  };
+}
+
+function sanitizeBranchMeta(src) {
+  const out = {};
+  const ext = cleanStr(src?.extends, 64);
+  if (ext && SAFE_ID_RE.test(ext)) out.extends = ext;
+  const baseTitle = cleanStr(src?.baseTitle, 120);
+  if (baseTitle) out.baseTitle = baseTitle;
+  const branchNotes = cleanStr(src?.branchNotes, 200);
+  if (branchNotes) out.branchNotes = branchNotes;
+  if (src?.branchPatch && typeof src.branchPatch === "object" && !Array.isArray(src.branchPatch)) {
+    const bp = {};
+    if (src.branchPatch.stepOverrides && typeof src.branchPatch.stepOverrides === "object" && !Array.isArray(src.branchPatch.stepOverrides)) {
+      const ov = {};
+      for (const [k, v] of Object.entries(src.branchPatch.stepOverrides)) {
+        const sid = cleanStr(k, 48);
+        if (sid && v && typeof v === "object" && !Array.isArray(v)) ov[sid] = v;
+      }
+      if (Object.keys(ov).length > 0) bp.stepOverrides = ov;
+    }
+    if (Array.isArray(src.branchPatch.insertSteps)) {
+      const ins = src.branchPatch.insertSteps.filter((x) => x && typeof x === "object" && x.step && typeof x.step === "object");
+      if (ins.length > 0) bp.insertSteps = ins;
+    }
+    if (Array.isArray(src.branchPatch.removeStepIds)) {
+      const rem = [...new Set(src.branchPatch.removeStepIds.map((x) => cleanStr(x, 48)).filter(Boolean))];
+      if (rem.length > 0) bp.removeStepIds = rem;
+    }
+    out.branchPatch = bp;
+  }
+  if (src?.branchDiff && typeof src.branchDiff === "object" && !Array.isArray(src.branchDiff)) {
+    const toIds = (arr) => (Array.isArray(arr) ? [...new Set(arr.map((x) => cleanStr(x, 48)).filter(Boolean))] : []);
+    out.branchDiff = {
+      overriddenStepIds: toIds(src.branchDiff.overriddenStepIds),
+      insertedStepIds: toIds(src.branchDiff.insertedStepIds),
+      removedStepIds: toIds(src.branchDiff.removedStepIds),
+      changedTargetFiles: src.branchDiff.changedTargetFiles === true,
+      changedStopRule: src.branchDiff.changedStopRule === true,
+    };
+  }
+  return out;
+}
+
 function normalizeDefinition(raw, nowIso) {
   const src = raw?.definition && typeof raw.definition === "object" ? raw.definition : raw;
   const id = cleanStr(src?.id || src?.workflowId, 64);
@@ -44,26 +99,16 @@ function normalizeDefinition(raw, nowIso) {
   const rawSteps = Array.isArray(src?.steps) ? src.steps : [];
   if (rawSteps.length === 0) throw new Error("工作流至少需要定义 1 个步骤（steps）");
   if (rawSteps.length > 24) throw new Error("单个工作流最多支持 24 个步骤，请先缩减步骤。");
-  const steps = rawSteps.map((st, i) => {
-    const kind = cleanStr(st?.kind, 24).toLowerCase();
-    if (!VALID_STEP_KINDS.has(kind)) throw new Error(`步骤 #${i + 1} 类型不支持：${kind}（仅支持 borrow / analyze / human_gate）`);
-    if (kind === "borrow" && !cleanStr(st?.capability)) throw new Error(`步骤 #${i + 1} 缺少借用能力 capability`);
-    return {
-      id: cleanStr(st?.id, 48) || `step-${i + 1}`, kind, title: cleanStr(st?.title, 120) || `步骤 ${i + 1}`,
-      ...(st?.capability ? { capability: cleanStr(st.capability, 80) } : {}),
-      ...(st?.action ? { action: cleanStr(st.action, 80) } : {}),
-      ...(st?.args && typeof st.args === "object" && !Array.isArray(st.args) ? { args: st.args } : {}),
-      ...(st?.idempotent === true ? { idempotent: true } : {}),
-      ...(Array.isArray(st?.options) ? { options: st.options.map((x) => cleanStr(x, 60)).filter(Boolean).slice(0, 8) } : {}),
-    };
-  });
+  const steps = rawSteps.map((st, i) => normalizeStep(st, i));
   const targetFiles = validateTargetList(join(tmpdir(), "wf-schema-check"), src?.targetFiles);
   return {
     schemaVersion: 1, id, title: cleanStr(src?.title, 120) || id, description: cleanStr(src?.description, 260),
     domain: sanitizeDomain(src?.domain),
     maxRounds: Math.max(1, Math.min(50, Math.floor(Number(src?.maxRounds) || DEFAULT_MAX_ROUNDS))),
     stagnationLimit: Math.max(2, Math.min(10, Math.floor(Number(src?.stagnationLimit) || DEFAULT_STAGNATION_LIMIT))),
-    targetFiles, steps, ...(src?.stopRule !== undefined ? { stopRule: src.stopRule } : {}), updatedAt: nowIso,
+    targetFiles, steps, ...(src?.stopRule !== undefined ? { stopRule: src.stopRule } : {}),
+    ...sanitizeBranchMeta(src),
+    updatedAt: nowIso,
   };
 }
 
@@ -171,6 +216,6 @@ export function createWorkflowFiles({ snapDirOf, nowFn }) {
   return { captureSnapshot, applyRollback, computeArtifactFingerprint };
 }
 
-export { DEFAULT_GATE_OPTIONS, SAFE_ID_RE, cleanStr, sha256Buf, readJsonSafe, sameWsPath,
-  sanitizeDomain, validateTargetList, normalizeDefinition, normalizeDecision, computeMetricsDiff,
+export { DEFAULT_GATE_OPTIONS, SAFE_ID_RE, VALID_STEP_KINDS, cleanStr, sha256Buf, readJsonSafe, sameWsPath,
+  sanitizeDomain, validateTargetList, normalizeStep, normalizeDefinition, normalizeDecision, computeMetricsDiff,
   pickBestRound, formatMetricsLine, buildPositiveConclusionMd };
