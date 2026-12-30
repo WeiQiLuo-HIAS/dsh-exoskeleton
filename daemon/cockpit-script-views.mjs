@@ -1948,10 +1948,10 @@ function renderWorkflowDefCardHtml(def, relatedRuns, curWs, defById) {
       diffChips.push('<span class="wf-branch-diff-chip">删减 ' + removedStepIds.length + ' 步</span>');
     }
     if (branchDiff && branchDiff.changedTargetFiles) {
-      diffChips.push('<span class="wf-branch-diff-chip">专属目标文件</span>');
+      diffChips.push('<span class="wf-branch-diff-chip">改了目标文件</span>');
     }
     if (branchDiff && branchDiff.changedStopRule) {
-      diffChips.push('<span class="wf-branch-diff-chip">专属收敛指标</span>');
+      diffChips.push('<span class="wf-branch-diff-chip">改了完成标准</span>');
     }
     var branchNotesText = String(def.branchNotes || "").trim();
     if (diffChips.length > 0 || branchNotesText) {
@@ -1997,13 +1997,11 @@ function renderWorkflowDefCardHtml(def, relatedRuns, curWs, defById) {
 
   var stopRuleHtml = "";
   if (def.stopRule && typeof def.stopRule === "object") {
-    var srParts = [];
-    if (def.stopRule.description) srParts.push(String(def.stopRule.description));
-    if (def.stopRule.metricKey) {
-      srParts.push(String(def.stopRule.metricKey) + (def.stopRule.target != null ? (" → " + String(def.stopRule.target)) : ""));
-    }
-    if (srParts.length > 0) {
-      stopRuleHtml = '<div class="wf-def-stop"><span class="wf-goal-lbl">收敛目标</span><span>' + escapeHtml(srParts.join(" · ")) + '</span></div>';
+    var srText = def.stopRule.description
+      ? String(def.stopRule.description).trim()
+      : (def.stopRule.metricKey ? (String(def.stopRule.metricKey) + (def.stopRule.target != null ? (" → " + String(def.stopRule.target)) : "")) : "");
+    if (srText) {
+      stopRuleHtml = '<div class="wf-def-stop"><span class="wf-goal-lbl">完成标准</span><span>' + escapeHtml(srText) + '</span></div>';
     }
   }
 
@@ -2255,7 +2253,7 @@ function renderWorkflowSectionHtml() {
             '<span class="wf-sub-title">已保存的工作流</span>' +
             '<span class="pill-chip">' + visibleDefs.length + ' 个</span>' +
           '</div>' +
-          '<span class="wf-sub-hint">按项目保存步骤、收敛目标与防改乱快照</span>' +
+          '<span class="wf-sub-hint">把常用流程存下来，下次直接照着跑，随时能退回上一版</span>' +
         '</div>' +
         defsBodyHtml +
       '</section>'

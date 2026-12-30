@@ -3835,8 +3835,8 @@ test("branched workflow templates render plain-Chinese origin, diff chips, step 
   assert.ok(html.includes("微调 1 步"));
   assert.ok(html.includes("新增 1 步"));
   assert.ok(html.includes("删减 1 步"));
-  assert.ok(html.includes("专属目标文件"));
-  assert.ok(html.includes("专属收敛指标"));
+  assert.ok(html.includes("改了目标文件"));
+  assert.ok(html.includes("改了完成标准"));
   assert.ok(html.includes("补强化学结构构象核验，并收紧收敛阈值"));
 
   // Overridden & inserted step highlights + tooltips
