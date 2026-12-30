@@ -21,6 +21,18 @@
   const COMPOSER_HEIGHT_KEY = "exo.room.composerHeight.v2";
   const HOT_RELOADED_BUILD_KEY = "exo_rooms_reloaded_build";
   const HOT_RESTORE_KEY = "exo_rooms_hot_restore";
+  const ROOM_FEED_CACHE_KEY = "exo_room_feed_cache_v1";
+  const ROOM_GROUPS_CACHE_KEY = "exo_room_groups_cache_v1";
+  const ROOM_FEED_CACHE_MAX_ROOMS = 12;
+  const ROOM_FEED_CACHE_MAX_MSGS = 60;
+  const ROOM_HISTORY_TIMEOUT_MS = 10000;
+  const ROOM_CACHE_ORIGIN = (() => {
+    try { return String((typeof location !== "undefined" && location.origin) || url.origin || ""); } catch { return ""; }
+  })();
+  const roomSnapshotCache = new Map();
+  let roomSyncStripEl = null;
+  let roomSyncRetryTimer = null;
+  let bootHydratedWs = "";
   const roomDraftScopeKey = targetWs => {
     const k = normWsKey(targetWs);
     return k ? ("room:" + k) : "";
@@ -224,6 +236,375 @@
     return isWin ? trimmed.toLowerCase() : trimmed;
   };
   const sameWs = (a, b) => Boolean(a && b && normWsKey(a) === normWsKey(b));
+
+  function compactCachedParticipant(p) {
+    if (!p || typeof p !== "object" || !p.id) return null;
+    return {
+      id: String(p.id),
+      hostId: typeof p.hostId === "string" ? p.hostId : "",
+      name: typeof p.name === "string" ? p.name.slice(0, 120) : "",
+      ...(p.sessionHint ? { sessionHint: String(p.sessionHint).slice(0, 64) } : {}),
+      ...(p.projectName ? { projectName: String(p.projectName).slice(0, 80) } : {}),
+      ...(p.workspaceDir ? { workspaceDir: String(p.workspaceDir).slice(0, 320) } : {}),
+      active: Boolean(p.active),
+      busy: Boolean(p.busy),
+      ...(p.muted ? { muted: true } : {}),
+      ...(p.canSend !== undefined ? { canSend: Boolean(p.canSend) } : {}),
+      ...(p.runState ? { runState: String(p.runState) } : {}),
+      ...(p.phase ? { phase: String(p.phase) } : {}),
+      ...(p.liveState ? { liveState: String(p.liveState) } : {}),
+      ...(p.statusText ? { statusText: String(p.statusText).slice(0, 120) } : {}),
+      ...(p.activityText ? { activityText: String(p.activityText).slice(0, 140) } : {}),
+      ...(p.lastActiveAt ? { lastActiveAt: String(p.lastActiveAt) } : {}),
+      ...(typeof p.recipientRef === "string" ? { recipientRef: p.recipientRef } : {}),
+    };
+  }
+
+  function compactCachedMessage(m, { dropDetail = false } = {}) {
+    if (!m || typeof m !== "object" || !m.id) return null;
+    const out = {
+      id: String(m.id),
+      ...(Number.isSafeInteger(m.seq) ? { seq: m.seq } : {}),
+      ...(m.at ? { at: String(m.at) } : {}),
+      ...(m.kind ? { kind: String(m.kind) } : {}),
+      ...(m.from != null ? { from: String(m.from).slice(0, 120) } : {}),
+      ...(m.fromId != null ? { fromId: String(m.fromId).slice(0, 120) } : {}),
+      ...(m.self === true ? { self: true } : {}),
+      ...(m.title ? { title: String(m.title).slice(0, 160) } : {}),
+      text: typeof m.text === "string" ? m.text.slice(0, 6000) : "",
+      ...(m.replyTo ? { replyTo: String(m.replyTo) } : {}),
+      ...(m.needsHuman ? { needsHuman: true } : {}),
+      ...(m.milestone ? { milestone: String(m.milestone).slice(0, 80) } : {}),
+      ...(m.broadcast ? { broadcast: true } : {}),
+      ...(m.anonymous ? { anonymous: true } : {}),
+      ...(m.anonymousId ? { anonymousId: String(m.anonymousId) } : {}),
+      ...(m.anonymousAlias ? { anonymousAlias: String(m.anonymousAlias).slice(0, 80) } : {}),
+      ...(m.selfAnonymous ? { selfAnonymous: true } : {}),
+      ...(m.refVersionId ? { refVersionId: String(m.refVersionId) } : {}),
+      ...(m.threadId ? { threadId: String(m.threadId) } : {}),
+      ...(m.visibility ? { visibility: String(m.visibility) } : {}),
+      ...(m.nextWork && typeof m.nextWork === "object" ? { nextWork: m.nextWork } : {}),
+      ...(m.threadSummary && typeof m.threadSummary === "object" ? { threadSummary: m.threadSummary } : {}),
+      targets: Array.isArray(m.targets)
+        ? m.targets.slice(0, 24).map(t => (t && typeof t === "object" ? {
+            id: String(t.id || ""),
+            name: typeof t.name === "string" ? t.name.slice(0, 120) : "",
+            ...(t.status ? { status: String(t.status) } : {}),
+            ...(t.deliveryState ? { deliveryState: String(t.deliveryState) } : {}),
+            ...(t.readConfirmed !== undefined ? { readConfirmed: Boolean(t.readConfirmed) } : {}),
+            ...(t.liveThinking !== undefined ? { liveThinking: Boolean(t.liveThinking) } : {}),
+            ...(t.at ? { at: String(t.at) } : {}),
+            ...(t.ackSummary ? { ackSummary: String(t.ackSummary).slice(0, 200) } : {}),
+            ...(t.reply ? { reply: String(t.reply).slice(0, 240) } : {}),
+            ...(t.error ? { error: String(t.error).slice(0, 200) } : {}),
+          } : null)).filter(Boolean)
+        : [],
+    };
+    if (!dropDetail && typeof m.detail === "string" && m.detail.trim()) {
+      out.detail = m.detail.slice(0, 2000);
+    }
+    if (Array.isArray(m.attachments) && m.attachments.length) {
+      out.attachments = m.attachments.slice(0, MAX_ATTACHMENTS).map(a => (a && typeof a === "object" ? {
+        id: String(a.id || ""),
+        name: typeof a.name === "string" ? a.name.slice(0, 160) : "附件",
+        kind: a.kind === "image" ? "image" : "file",
+        ...(a.mime ? { mime: String(a.mime).slice(0, 80) } : {}),
+        ...(Number.isFinite(Number(a.size)) ? { size: Number(a.size) } : {}),
+        ...(a.url ? { url: String(a.url) } : {}),
+        ...(a.sha256 ? { sha256: String(a.sha256) } : {}),
+      } : null)).filter(Boolean);
+    }
+    return out;
+  }
+
+  function compactRoomSnapshotForStorage(workspaceDir, roomData, msgList, nextCursorVal, opts = {}) {
+    const maxMsgs = Number.isInteger(opts.maxMsgs) && opts.maxMsgs > 0 ? opts.maxMsgs : ROOM_FEED_CACHE_MAX_MSGS;
+    const dropDetail = Boolean(opts.dropDetail);
+    const msgs = (Array.isArray(msgList) ? msgList.slice(-maxMsgs) : [])
+      .map(m => compactCachedMessage(m, { dropDetail }))
+      .filter(Boolean);
+    return {
+      workspaceDir: String(workspaceDir),
+      title: typeof roomData?.title === "string" ? roomData.title.slice(0, 120) : "",
+      ...(roomData?.isCustomGroup ? { isCustomGroup: true } : {}),
+      ...(roomData?.kind ? { kind: String(roomData.kind) } : {}),
+      ...(roomData?.recipientRefsSupported ? { recipientRefsSupported: true } : {}),
+      ...(roomData?.ownerAnonymousAlias ? { ownerAnonymousAlias: String(roomData.ownerAnonymousAlias).slice(0, 80) } : {}),
+      ...(roomData?.sharedCloakSeat && typeof roomData.sharedCloakSeat === "object" ? { sharedCloakSeat: roomData.sharedCloakSeat } : {}),
+      participants: (Array.isArray(roomData?.participants) ? roomData.participants.slice(0, 80) : [])
+        .map(compactCachedParticipant).filter(Boolean),
+      candidates: (Array.isArray(roomData?.candidates) ? roomData.candidates.slice(0, 40) : [])
+        .map(compactCachedParticipant).filter(Boolean),
+      pendingInvitations: Array.isArray(roomData?.pendingInvitations) ? roomData.pendingInvitations.slice(0, 20) : [],
+      ...(Array.isArray(roomData?.activeWork) && roomData.activeWork.length ? { activeWork: roomData.activeWork.slice(0, 16) } : {}),
+      messages: msgs,
+      nextCursor: nextCursorVal || null,
+      cachedAt: Date.now(),
+    };
+  }
+
+  function readPersistedFeedStore() {
+    try {
+      const raw = window.localStorage?.getItem(ROOM_FEED_CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      if (parsed.origin && ROOM_CACHE_ORIGIN && parsed.origin !== ROOM_CACHE_ORIGIN) return {};
+      const rooms = parsed.rooms && typeof parsed.rooms === "object" && !Array.isArray(parsed.rooms) ? parsed.rooms : {};
+      return rooms;
+    } catch {
+      return {};
+    }
+  }
+
+  function readRoomSnapshotCache(targetWs) {
+    const k = normWsKey(targetWs);
+    if (!k) return null;
+    if (roomSnapshotCache.has(k)) {
+      const hit = roomSnapshotCache.get(k);
+      roomSnapshotCache.delete(k);
+      roomSnapshotCache.set(k, hit);
+      return hit;
+    }
+    const persisted = readPersistedFeedStore();
+    const rawEntry = persisted[k] || Object.values(persisted).find(item => item && sameWs(item.workspaceDir, targetWs));
+    if (!rawEntry || typeof rawEntry !== "object" || !Array.isArray(rawEntry.messages)) return null;
+    const normalized = {
+      workspaceDir: String(rawEntry.workspaceDir || targetWs),
+      title: typeof rawEntry.title === "string" ? rawEntry.title : "",
+      ...(rawEntry.isCustomGroup ? { isCustomGroup: true } : {}),
+      ...(rawEntry.kind ? { kind: rawEntry.kind } : {}),
+      ...(rawEntry.recipientRefsSupported ? { recipientRefsSupported: true } : {}),
+      ...(rawEntry.ownerAnonymousAlias ? { ownerAnonymousAlias: rawEntry.ownerAnonymousAlias } : {}),
+      ...(rawEntry.sharedCloakSeat ? { sharedCloakSeat: rawEntry.sharedCloakSeat } : {}),
+      participants: Array.isArray(rawEntry.participants) ? rawEntry.participants : [],
+      candidates: Array.isArray(rawEntry.candidates) ? rawEntry.candidates : [],
+      pendingInvitations: Array.isArray(rawEntry.pendingInvitations) ? rawEntry.pendingInvitations : [],
+      ...(Array.isArray(rawEntry.activeWork) ? { activeWork: rawEntry.activeWork } : {}),
+      messages: rawEntry.messages.slice(-ROOM_FEED_CACHE_MAX_MSGS),
+      nextCursor: rawEntry.nextCursor || null,
+      cachedAt: Number(rawEntry.cachedAt) || 0,
+    };
+    roomSnapshotCache.set(k, normalized);
+    while (roomSnapshotCache.size > ROOM_FEED_CACHE_MAX_ROOMS) {
+      const oldestKey = roomSnapshotCache.keys().next().value;
+      if (!oldestKey) break;
+      roomSnapshotCache.delete(oldestKey);
+    }
+    return normalized;
+  }
+
+  function saveRoomSnapshotCache(targetWs, roomData, msgList, nextCursorVal) {
+    const k = normWsKey(targetWs);
+    if (!k || !roomData || typeof roomData !== "object") return;
+    const compact = compactRoomSnapshotForStorage(roomData.workspaceDir || targetWs, roomData, msgList, nextCursorVal);
+    roomSnapshotCache.delete(k);
+    roomSnapshotCache.set(k, compact);
+    while (roomSnapshotCache.size > ROOM_FEED_CACHE_MAX_ROOMS) {
+      const oldestKey = roomSnapshotCache.keys().next().value;
+      if (!oldestKey) break;
+      roomSnapshotCache.delete(oldestKey);
+    }
+    try {
+      if (!window.localStorage) return;
+      const merged = { ...readPersistedFeedStore(), [k]: compact };
+      const sortedEntries = Object.entries(merged)
+        .filter(([, v]) => v && typeof v === "object" && Array.isArray(v.messages))
+        .sort((a, b) => (Number(b[1].cachedAt) || 0) - (Number(a[1].cachedAt) || 0));
+      const tryWrite = (entries) => {
+        const roomsObj = Object.fromEntries(entries);
+        window.localStorage.setItem(ROOM_FEED_CACHE_KEY, JSON.stringify({
+          version: 1,
+          origin: ROOM_CACHE_ORIGIN,
+          rooms: roomsObj,
+        }));
+      };
+      const plans = [
+        () => tryWrite(sortedEntries.slice(0, ROOM_FEED_CACHE_MAX_ROOMS)),
+        () => tryWrite(sortedEntries.slice(0, 6)),
+        () => tryWrite(sortedEntries.slice(0, 3)),
+        () => tryWrite([[k, compactRoomSnapshotForStorage(roomData.workspaceDir || targetWs, roomData, msgList, nextCursorVal, { maxMsgs: 30, dropDetail: true })]]),
+      ];
+      for (const attemptWrite of plans) {
+        try {
+          attemptWrite();
+          return;
+        } catch {
+          // QuotaExceededError or transient storage error -> gracefully degrade to smaller footprint
+        }
+      }
+    } catch { /* storage disabled or unavailable */ }
+  }
+
+  function compactCachedGroupItem(g) {
+    if (!g || typeof g !== "object" || !g.workspaceDir) return null;
+    return {
+      workspaceDir: String(g.workspaceDir),
+      title: typeof g.title === "string" ? g.title.slice(0, 120) : "",
+      active: Boolean(g.active),
+      ...(g.isCustomGroup ? { isCustomGroup: true } : {}),
+      ...(g.kind ? { kind: String(g.kind) } : {}),
+      ...(Number.isFinite(g.memberCount) ? { memberCount: g.memberCount } : {}),
+      ...(Number.isFinite(g.activeCount) ? { activeCount: g.activeCount } : {}),
+      ...(Number.isFinite(g.unreadCount) ? { unreadCount: g.unreadCount } : {}),
+      ...(Number.isFinite(g.pendingInvitationsCount) ? { pendingInvitationsCount: g.pendingInvitationsCount } : {}),
+      ...(Number.isFinite(g.messageCount) ? { messageCount: g.messageCount } : {}),
+      ...(Number.isFinite(g.realGroupMessageCount) ? { realGroupMessageCount: g.realGroupMessageCount } : {}),
+      ...(g.implicitSingleRoom === true ? { implicitSingleRoom: true } : {}),
+      ...(g.lastAt ? { lastAt: String(g.lastAt) } : {}),
+      ...(g.lastFrom ? { lastFrom: String(g.lastFrom).slice(0, 120) } : {}),
+      ...(g.lastPreview ? { lastPreview: String(g.lastPreview).slice(0, 120) } : {}),
+    };
+  }
+
+  function readRoomGroupsCache() {
+    try {
+      const raw = window.localStorage?.getItem(ROOM_GROUPS_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      if (parsed.origin && ROOM_CACHE_ORIGIN && parsed.origin !== ROOM_CACHE_ORIGIN) return null;
+      if (!Array.isArray(parsed.projects)) return null;
+      return {
+        projects: parsed.projects.filter(p => p && typeof p.workspaceDir === "string"),
+        directory: Array.isArray(parsed.directory) ? parsed.directory.filter(p => p && p.id && p.hostId) : [],
+        cachedAt: Number(parsed.cachedAt) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function saveRoomGroupsCache(projectsList, dirList) {
+    if (!Array.isArray(projectsList)) return;
+    try {
+      if (!window.localStorage) return;
+      const compactProjects = projectsList.slice(0, 80).map(compactCachedGroupItem).filter(Boolean);
+      const compactDir = (Array.isArray(dirList) ? dirList.slice(0, 120) : [])
+        .map(d => {
+          const base = compactCachedParticipant(d);
+          if (!base) return null;
+          return {
+            ...base,
+            ...(Array.isArray(d.roomIds) ? { roomIds: d.roomIds.slice(0, 20) } : {}),
+          };
+        })
+        .filter(Boolean);
+      try {
+        window.localStorage.setItem(ROOM_GROUPS_CACHE_KEY, JSON.stringify({
+          version: 1,
+          origin: ROOM_CACHE_ORIGIN,
+          cachedAt: Date.now(),
+          projects: compactProjects,
+          directory: compactDir,
+        }));
+      } catch {
+        try {
+          window.localStorage.setItem(ROOM_GROUPS_CACHE_KEY, JSON.stringify({
+            version: 1,
+            origin: ROOM_CACHE_ORIGIN,
+            cachedAt: Date.now(),
+            projects: compactProjects,
+            directory: [],
+          }));
+        } catch { /* QuotaExceededError or disabled storage */ }
+      }
+    } catch { /* storage optional */ }
+  }
+
+  function buildHydratedRoomFromCache(snap, matchedGroup = null) {
+    return {
+      workspaceDir: snap.workspaceDir,
+      title: snap.title || matchedGroup?.title || "",
+      ...(snap.isCustomGroup || matchedGroup?.isCustomGroup ? { isCustomGroup: true } : {}),
+      ...(snap.kind || matchedGroup?.kind ? { kind: snap.kind || matchedGroup.kind } : {}),
+      ...(snap.recipientRefsSupported ? { recipientRefsSupported: true } : {}),
+      ...(snap.ownerAnonymousAlias ? { ownerAnonymousAlias: snap.ownerAnonymousAlias } : {}),
+      ...(snap.sharedCloakSeat ? { sharedCloakSeat: snap.sharedCloakSeat } : {}),
+      participants: Array.isArray(snap.participants) ? snap.participants.slice() : [],
+      candidates: Array.isArray(snap.candidates) ? snap.candidates.slice() : [],
+      pendingInvitations: Array.isArray(snap.pendingInvitations) ? snap.pendingInvitations.slice() : [],
+      ...(Array.isArray(snap.activeWork) ? { activeWork: snap.activeWork.slice() } : {}),
+      messages: Array.isArray(snap.messages) ? snap.messages.slice() : [],
+      nextCursor: snap.nextCursor || null,
+      _fromCache: true,
+      _cachedAt: Number(snap.cachedAt) || 0,
+    };
+  }
+
+  function ensureRoomSyncStrip() {
+    if (roomSyncStripEl) return roomSyncStripEl;
+    const existing = $("roomSyncStrip");
+    if (existing) {
+      roomSyncStripEl = existing;
+      return roomSyncStripEl;
+    }
+    const strip = make("div", null, "room-sync-strip");
+    strip.id = "roomSyncStrip";
+    strip.setAttribute("role", "status");
+    strip.setAttribute("aria-live", "polite");
+    strip.hidden = true;
+    const feed = $("feed");
+    if (feed?.parentNode && typeof feed.parentNode.insertBefore === "function") {
+      feed.parentNode.insertBefore(strip, feed);
+    } else if (feed && typeof feed.insertBefore === "function") {
+      feed.insertBefore(strip, feed.firstChild);
+    }
+    roomSyncStripEl = strip;
+    return strip;
+  }
+
+  function clearRoomSyncRetryTimer() {
+    if (roomSyncRetryTimer && typeof clearTimeout === "function") {
+      clearTimeout(roomSyncRetryTimer);
+    }
+    roomSyncRetryTimer = null;
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", clearRoomSyncRetryTimer);
+  }
+
+  function setRoomSyncStrip(mode, text = "", onRetry = null) {
+    const strip = ensureRoomSyncStrip();
+    if (!strip) return;
+    if (!mode || mode === "idle") {
+      strip.hidden = true;
+      strip.className = "room-sync-strip";
+      strip.replaceChildren();
+      return;
+    }
+    const isWarn = mode === "stale_error";
+    strip.hidden = false;
+    strip.className = "room-sync-strip " + (isWarn ? "is-warn" : "is-syncing");
+    strip.replaceChildren();
+    strip.append(make("span", null, "room-sync-dot " + (isWarn ? "is-warn" : "is-syncing")));
+    strip.append(make("span", text || (isWarn ? "同步暂未完成，当前展示本机已缓存记录" : "正在同步最新消息…"), "room-sync-text"));
+    if (isWarn && typeof onRetry === "function") {
+      strip.append(button("立即重试", () => {
+        clearRoomSyncRetryTimer();
+        void onRetry();
+      }, "room-sync-retry"));
+    }
+    if ($("clock")) {
+      $("clock").textContent = isWarn ? "同步暂未完成（展示缓存）" : "正在同步最新消息…";
+    }
+  }
+
+  function renderEmptyLoadError(errObj, onRetry = null) {
+    const emptyEl = $("empty");
+    if (!emptyEl) return;
+    emptyEl.replaceChildren();
+    const box = make("div", null, "empty-error-box");
+    const msg = errObj?.isTimeout
+      ? "读取群聊超时，本机服务可能正忙，请重试。"
+      : humanizeNetworkError(errObj, "暂时无法读取群聊记录，请点击重新加载。");
+    box.append(make("p", msg, "empty-error-title"));
+    box.append(button("重新加载", () => {
+      if (typeof onRetry === "function") void onRetry();
+      else reconnectToHub();
+    }, "invite-btn empty-error-btn"));
+    emptyEl.append(box);
+  }
   const draft = new Map(), attempts = new Map();
   const draftDirtyRooms = new Set();
   const pendingAttachmentsByRoom = new Map();
@@ -398,6 +779,9 @@
   const tempExcludedIds = new Set();
   let activeThread = null;
   let threadPickMode = false;
+  let threadReturnAnchor = null;
+  let threadReturnScrollTop = 0;
+  let threadReturnAutoFollow = true;
   const textBoundMentionIds = new Set();
   const autoInsertedMentionTags = new Set();
   const mentionState = { open: false, query: "", start: -1, end: -1, activeIdx: 0, items: [] };
@@ -707,7 +1091,7 @@
   const HOST_META = {
     antigravity: { label: "Antigravity（反重力）", short: "反重力", abbr: "反", cls: "host-ag" },
     codex: { label: "Codex", short: "Codex", abbr: "Cx", cls: "host-codex" },
-    "api-observer": { label: "API 观察员", short: "API观察员", abbr: "观", cls: "host-api" },
+    "api-observer": { label: "API 助手", short: "API助手", abbr: "助", cls: "host-api" },
     dsh: { label: "DSH", short: "DSH", abbr: "DS", cls: "host-dsh" },
     mobile: { label: "手机（ShellMind）", short: "手机", abbr: "机", cls: "host-mobile" },
   };
@@ -747,11 +1131,11 @@
   }
   function humanizeNetworkError(e, fallback = "请求暂时未完成，请稍后重试。") {
     if (!e) return fallback;
-    if (isTransientNetworkError(e)) return "与本机中枢连接暂时中断，可点击重连";
+    if (isTransientNetworkError(e)) return "与本机服务连接暂时中断，可点击重连";
     const msg = String(e.message || "").trim();
     if (!msg) return fallback;
     if (/^(?:typeerror|syntaxerror|error):/i.test(msg) && /fetch|network|json|timeout|abort/i.test(msg)) {
-      return "与本机中枢连接暂时中断，可点击重连";
+      return "与本机服务连接暂时中断，可点击重连";
     }
     return typeof humanizeUiError === "function" ? humanizeUiError(msg, fallback) : msg;
   }
@@ -773,7 +1157,7 @@
     else void initialize();
   }
   function showConnectionLostNotice() {
-    notify("与本机中枢连接暂时中断，可点击重连", {
+    notify("与本机服务连接暂时中断，可点击重连", {
       actionLabel: "重新连接",
       onAction: reconnectToHub,
       isConnectionError: true,
@@ -798,13 +1182,47 @@
   const isAnonId = id => /^anon-\d{4}$/.test(String(id || ""));
   const isSelfAnonMessage = m => Boolean(m && (m.selfAnonymous === true || (m.self === true && (m.anonymous === true || isAnonId(m.fromId)))));
   const isPublicCloakMessage = m => Boolean(m && !isSelfAnonMessage(m) && (isAnonId(m.fromId) || m.anonymous === true));
+  const RAW_SENDER_TOKEN_RE = /^(?:human(?::[a-z0-9._-]+)?|shellmind(?::[a-z0-9._-]+)?|antigravity(?::[a-z0-9._-]+)?|codex(?::[a-z0-9._-]+)?|dsh(?::[a-z0-9._-]+)?)$/i;
+  const RAW_RELAY_HEADER_LINE_RE = /^(?:\[|【)?来自\s+[^\r\n\]】]{1,80}?\s*的跨会话消息(?:\]|】)?\s*(?:[:：]\s*)?/;
+  function formatKnownSenderName(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^human(?::.*)?$/i.test(s)) return "我";
+    if (/^shellmind(?::.*)?$/i.test(s)) return "手机 ShellMind";
+    if (/^antigravity(?::.*)?$/i.test(s)) return "反重力";
+    if (/^codex(?::.*)?$/i.test(s)) return "Codex";
+    if (/^dsh(?::.*)?$/i.test(s)) return "DSH";
+    return "";
+  }
+  function cleanMachineTokensInText(text) {
+    return String(text || "")
+      .replace(/\bshellmind:shellmind-[a-z0-9._-]+\b/gi, "手机 ShellMind")
+      .replace(/\bshellmind:[a-z0-9._-]{4,}\b/gi, "手机 ShellMind")
+      .replace(/\bhuman:[a-z0-9._-]+\b/gi, "我");
+  }
+  function cleanRoomPreviewText(raw) {
+    let s = String(raw || "").replace(/\r\n/g, "\n").trim();
+    if (!s) return "";
+    s = s.replace(RAW_RELAY_HEADER_LINE_RE, "").trim();
+    s = cleanMachineTokensInText(s);
+    s = s.replace(/(?:\n|^)(?:\[附件\]|【附件】|【附件清单】|\[附件清单\])[\s\S]*$/i, "").trim();
+    s = s.replace(/\[附件[:：]([^\]]+)\][^\n]*/g, "[附件：$1]").trim();
+    s = s.replace(/\s+/g, " ").trim();
+    return s || (String(raw || "").includes("附件") ? "[附件]" : "");
+  }
   function humanSenderName(rawName, fromId) {
     if (isAnonId(fromId)) {
       const cleanedAnon = cleanExposedUuid(rawName || "");
       return cleanedAnon || ("同伴 " + String(fromId).slice(5));
     }
-    if (fromId === "owner") return "机主";
+    if (fromId === "owner") return "我";
     if (fromId === "system") return "系统";
+    const knownFromId = formatKnownSenderName(fromId);
+    if (knownFromId && (!rawName || RAW_SENDER_TOKEN_RE.test(String(rawName).trim()))) {
+      return knownFromId;
+    }
+    const knownRaw = formatKnownSenderName(rawName);
+    if (knownRaw) return knownRaw;
     let participant = null;
     if (fromId) {
       participant = (room?.participants || []).find(p => p && p.id === fromId) ||
@@ -812,16 +1230,18 @@
         (room?.candidates || []).find(p => p && p.id === fromId) ||
         null;
     }
-    const fromParticipant = participant ? cleanExposedUuid(participant.name || "") : "";
-    if (fromParticipant) return fromParticipant;
-    const fromRaw = cleanExposedUuid(rawName || "");
-    if (fromRaw) return fromRaw;
+    const fromParticipant = participant ? cleanExposedUuid(cleanMachineTokensInText(participant.name || "")) : "";
+    if (fromParticipant) return formatKnownSenderName(fromParticipant) || fromParticipant;
+    const fromRaw = cleanExposedUuid(cleanMachineTokensInText(rawName || ""));
+    if (fromRaw) return formatKnownSenderName(fromRaw) || fromRaw;
     if (participant?.hostId && HOST_META[participant.hostId]) return HOST_META[participant.hostId].short;
+    if (knownFromId) return knownFromId;
     return "成员";
   }
   const label = p => {
-    const cleanName = cleanExposedUuid(p.name || "") || (p.hostId && HOST_META[p.hostId] ? HOST_META[p.hostId].short : "成员");
-    const hint = !isUuidHint(p.sessionHint) ? cleanExposedUuid(p.sessionHint) : "";
+    const cleanName = formatKnownSenderName(p.name) || cleanExposedUuid(cleanMachineTokensInText(p.name || "")) || (p.hostId && HOST_META[p.hostId] ? HOST_META[p.hostId].short : "成员");
+    const rawHint = cleanMachineTokensInText(p.sessionHint || "");
+    const hint = !isUuidHint(p.sessionHint) && rawHint !== cleanName ? cleanExposedUuid(rawHint) : "";
     return [cleanName, hint].filter(Boolean).join(" · ");
   };
   const shortMemberName = p => {
@@ -854,7 +1274,7 @@
   const isCustomWs = id => /^group-[a-z0-9]{4,32}$/i.test(String(id || ""));
   const isCustomGroup = p => Boolean(p && (p.isCustomGroup === true || p.kind === "custom" || isCustomWs(p.workspaceDir)));
   const groupTitle = p => {
-    if (p?.workspaceDir === "@all") return "全部活跃大群";
+    if (p?.workspaceDir === "@all") return "全员群";
     if (isCustomGroup(p)) return cleanExposedUuid(String(p?.title || "").trim()) || "自建群聊";
     const title = cleanTitleText(p?.title, p?.workspaceDir);
     const same = groups.filter(g => g.workspaceDir !== "@all" && !isCustomGroup(g) && cleanTitleText(g.title, g.workspaceDir) === title);
@@ -883,13 +1303,13 @@
     } else {
       $("team").href = "/team";
       $("team").setAttribute("aria-disabled", "true");
-      $("team").title = "当前暂无已挂载项目，请先在主工作台打开项目";
+      $("team").title = "当前暂无已挂载项目，请先在首页打开项目";
     }
   }
   $("team").onclick = e => {
     if ($("team").getAttribute("aria-disabled") === "true") {
       e.preventDefault();
-      notify("当前暂无已挂载项目，请先返回主工作台打开一个项目后再看协作进度。");
+      notify("当前暂无已挂载项目，请先返回首页打开一个项目后再看协作进度。");
     }
   };
 
@@ -900,6 +1320,48 @@
     if (!timeoutSig) return externalSignal;
     if (typeof AbortSignal.any === "function") return AbortSignal.any([externalSignal, timeoutSig]);
     return externalSignal;
+  }
+
+  function createTimedRequestSignal(timeoutMs, externalSignal) {
+    let timedOut = false;
+    let timer = null;
+    if (typeof AbortController === "function") {
+      const ac = new AbortController();
+      const onExtAbort = () => {
+        try { ac.abort(); } catch { /* ignore */ }
+      };
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          onExtAbort();
+        } else {
+          externalSignal.addEventListener?.("abort", onExtAbort, { once: true });
+        }
+      }
+      if (timeoutMs > 0 && typeof setTimeout === "function") {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try { ac.abort(); } catch { /* ignore */ }
+        }, timeoutMs);
+      }
+      return {
+        signal: ac.signal,
+        didTimeout: () => timedOut,
+        cleanup: () => {
+          if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+          timer = null;
+          externalSignal?.removeEventListener?.("abort", onExtAbort);
+        },
+      };
+    }
+    return {
+      signal: buildRequestSignal(timeoutMs, externalSignal),
+      didTimeout: () => timedOut,
+      markTimeout: () => { timedOut = true; },
+      cleanup: () => {
+        if (timer && typeof clearTimeout === "function") clearTimeout(timer);
+        timer = null;
+      },
+    };
   }
 
   const READ_ONLY_ROOM_ACTIONS = new Set([
@@ -928,31 +1390,64 @@
     });
   }
 
-  async function request(body, externalSignal = null) {
-    const timeoutMs = body.action === "send" || body.action === "join" ? 90000 : 20000;
-    const retryDelays = READ_ONLY_ROOM_ACTIONS.has(body?.action) ? [250, 600] : [];
+  async function request(body, externalSignal = null, reqOpts = null) {
+    const defaultTimeout = (body.action === "send" || body.action === "join")
+      ? 90000
+      : ((body.action === "history" || body.action === "projects") ? ROOM_HISTORY_TIMEOUT_MS : 20000);
+    const timeoutMs = (reqOpts && Number.isFinite(reqOpts.timeoutMs) && reqOpts.timeoutMs > 0)
+      ? reqOpts.timeoutMs
+      : defaultTimeout;
+    const retryDelays = (!reqOpts?.noRetry && READ_ONLY_ROOM_ACTIONS.has(body?.action)) ? [250, 600] : [];
     const maxAttempts = 1 + retryDelays.length;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       let res;
+      const timed = createTimedRequestSignal(timeoutMs, externalSignal);
+      let raceTimer = null;
       try {
-        res = await fetch("/api/exoskeleton/project-room", {
+        const fetchPromise = fetch("/api/exoskeleton/project-room", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
           cache: "no-store", redirect: "error",
-          signal: buildRequestSignal(timeoutMs, externalSignal),
+          signal: timed.signal,
         });
+        if (typeof AbortController !== "function" && timeoutMs > 0 && typeof setTimeout === "function") {
+          res = await Promise.race([
+            fetchPromise,
+            new Promise((_, reject) => {
+              raceTimer = setTimeout(() => {
+                timed.markTimeout?.();
+                const te = new Error("Request timed out");
+                te.name = "TimeoutError";
+                reject(te);
+              }, timeoutMs);
+            }),
+          ]);
+        } else {
+          res = await fetchPromise;
+        }
       } catch (e) {
-        if (externalSignal?.aborted) throw e;
+        if (externalSignal?.aborted && !timed.didTimeout()) throw e;
+        const isTimeoutErr = timed.didTimeout() || String(e?.name || "") === "TimeoutError" || /timed?\s*out/i.test(String(e?.message || ""));
+        if (isTimeoutErr) {
+          throw Object.assign(Error("请求超时，与本机服务连接暂时中断，可点击重连"), {
+            isConnectionLost: true,
+            isTimeout: true,
+            originalName: "TimeoutError",
+          });
+        }
         if (attempt < retryDelays.length && isTransientNetworkError(e)) {
           await waitWithSignal(retryDelays[attempt], externalSignal);
           continue;
         }
         if (isTransientNetworkError(e)) {
-          throw Object.assign(Error("与本机中枢连接暂时中断，可点击重连"), {
+          throw Object.assign(Error("与本机服务连接暂时中断，可点击重连"), {
             isConnectionLost: true,
             originalName: e?.name || "",
           });
         }
         throw e;
+      } finally {
+        if (raceTimer && typeof clearTimeout === "function") clearTimeout(raceTimer);
+        timed.cleanup();
       }
       let data;
       try {
@@ -962,7 +1457,7 @@
           await waitWithSignal(retryDelays[attempt], externalSignal);
           continue;
         }
-        throw Object.assign(Error("与本机中枢连接暂时中断，可点击重连"), { isConnectionLost: true });
+        throw Object.assign(Error("与本机服务连接暂时中断，可点击重连"), { isConnectionLost: true });
       }
       if (data.workspaceDir && body.workspaceDir && !sameWs(data.workspaceDir, body.workspaceDir))
         throw Error("项目不一致，未显示这批内容。");
@@ -1062,20 +1557,51 @@
   }
 
   async function fetchProjectsList(signal = null) {
+    let data = null;
     try {
-      const data = await request({ action: "projects", summary: "overview" }, signal);
+      data = await request({ action: "projects", summary: "overview" }, signal);
       if (Array.isArray(data.directory)) overviewDirectory = data.directory;
-      return data;
     } catch (e) {
       if (signal?.aborted || e?.name === "AbortError") throw e;
-      return request({ action: "projects" }, signal);
+      try {
+        data = await request({ action: "projects", includeImplicitSingle: false }, signal, { noRetry: Boolean(e?.isTimeout) });
+      } catch (fallbackErr) {
+        if (!signal?.aborted && fallbackErr?.name !== "AbortError") {
+          if (room && messages.length > 0) {
+            setRoomSyncStrip("stale_error", "同步暂未完成，当前展示本机已缓存记录", () => reconnectToHub());
+          } else if (!room) {
+            if ($("title") && $("title").textContent === "正在读取群聊…") $("title").textContent = "群聊暂未连通";
+            renderEmptyLoadError(fallbackErr, () => reconnectToHub());
+          }
+        }
+        throw fallbackErr;
+      }
     }
+    try {
+      if (data && Array.isArray(data.projects)) {
+        saveRoomGroupsCache(roomList(data), overviewDirectory);
+      }
+    } catch { /* keep fetchProjectsList resilient */ }
+    return data;
+  }
+
+  function isImplicitSingleProjectRoom(p) {
+    if (!p || !p.workspaceDir) return false;
+    if (p.workspaceDir === "@all" || isCustomGroup(p)) return false;
+    if (p.implicitSingleRoom === true) return true;
+    if (typeof p.memberCount === "number" && p.memberCount < 2 && !(Number(p.pendingInvitationsCount) > 0)) {
+      if (typeof p.realGroupMessageCount === "number") return p.realGroupMessageCount === 0;
+      if (typeof p.messageCount === "number") return p.messageCount === 0;
+    }
+    return false;
   }
 
   function roomList(data) {
     if (!Array.isArray(data.projects)) throw Error("无法核对群聊列表。");
     const rank = p => p.workspaceDir === "@all" ? 2 : isCustomGroup(p) ? 1 : 0;
-    return data.projects.filter(p => p?.workspaceDir).sort((a, b) => rank(b) - rank(a));
+    return data.projects
+      .filter(p => p?.workspaceDir && !isImplicitSingleProjectRoom(p))
+      .sort((a, b) => rank(b) - rank(a));
   }
 
   function mergedDirectory() {
@@ -1111,10 +1637,10 @@
       change(id);
     }, "room-btn" + (isAll ? " is-all" : custom ? " is-custom" : ""));
     row.disabled = busy;
-    row.title = isAll ? "全部活跃大群 · 聚合当前活跃跨厂会话" : custom ? "自建群聊 · " + groupTitle(p) : ("项目群聊 · " + groupTitle(p));
+    row.title = isAll ? "全员群 · 汇总所有当前活跃的对话" : custom ? "自建群聊 · " + groupTitle(p) : ("项目群聊 · " + groupTitle(p));
     row.setAttribute("aria-current", String(!directTarget && id === ws));
     const title = groupTitle(p);
-    const icon = make("span", isAll ? "总" : (Array.from(title)[0] || "群"), "room-icon");
+    const icon = make("span", isAll ? "全" : (Array.from(title)[0] || "群"), "room-icon");
     const meta = make("div", null, "room-meta");
     const topLine = make("div", null, "room-line");
     topLine.append(make("span", title, "room-name"));
@@ -1126,8 +1652,9 @@
     if (p.active && !isAll && !custom) badges.append(make("span", "当前", "badge ok"));
     topLine.append(badges);
     const lastFromClean = p.lastFrom ? humanSenderName(p.lastFrom, "") : "";
-    const subText = isAll ? (p.lastPreview || "聚合所有当前活跃跨厂会话") :
-      (p.lastPreview ? (lastFromClean ? lastFromClean + ": " : "") + p.lastPreview : (custom ? "自建群聊" : baseDirName(id)));
+    const cleanedPreview = cleanRoomPreviewText(p.lastPreview);
+    const subText = isAll ? (cleanedPreview || "汇总当前活跃的对话") :
+      (cleanedPreview ? (lastFromClean ? lastFromClean + ": " : "") + cleanedPreview : (custom ? "自建群聊" : baseDirName(id)));
     meta.append(topLine, make("span", subText, "room-preview"));
     row.append(icon, meta);
     return row;
@@ -1170,7 +1697,7 @@
           const emptyHostHint = hostId === "mobile"
             ? "暂未连接已验证手机，可点顶栏「手机汇报」查看。"
             : (hostId === "api-observer"
-              ? "暂未拉入 API 观察员，点顶部「+ API 观察员」即可用独立额度拉起。"
+              ? "暂未添加 API 助手，点顶部「+ API 助手」即可用独立额度添加。"
               : "当前未发现该软件会话。");
           group.append(make("small", emptyHostHint, "small"));
         } else {
@@ -1197,20 +1724,21 @@
         }
         const meta = make("div", null, "room-meta");
         const line1 = make("div", null, "room-line");
-        line1.append(make("span", cleanExposedUuid(m.name) || label(m), "room-name"));
+        const displayName = formatKnownSenderName(m.name) || cleanExposedUuid(cleanMachineTokensInText(m.name || "")) || label(m);
+        line1.append(make("span", displayName, "room-name"));
         const tag = m.active ? "活跃" : "闲置";
         line1.append(make("span", tag, m.active ? "badge ok" : "badge"));
-        const cleanHint = !isUuidHint(m.sessionHint) ? cleanExposedUuid(m.sessionHint) : "";
+        const cleanHint = !isUuidHint(m.sessionHint) ? cleanExposedUuid(cleanMachineTokensInText(m.sessionHint)) : "";
         const sub = hostId === "mobile"
-          ? [m.appVersion ? "v" + m.appVersion : "ShellMind", cleanHint].filter(Boolean).join(" · ")
-          : [m.projectName || baseDirName(m.workspaceDir), cleanHint].filter(Boolean).join(" · ");
+          ? [m.appVersion ? "v" + m.appVersion : "ShellMind", cleanHint && cleanHint !== displayName ? cleanHint : ""].filter(Boolean).join(" · ")
+          : [m.projectName || baseDirName(m.workspaceDir), cleanHint && cleanHint !== displayName ? cleanHint : ""].filter(Boolean).join(" · ");
         meta.append(line1, make("span", sub || info.short, "room-preview"));
         row.append(av, meta);
         group.append(row);
       }
       container.append(group);
     }
-    if (filter && !rendered) container.append(make("small", "未找到匹配的成员或原会话。"));
+    if (filter && !rendered) container.append(make("small", "未找到匹配的成员。"));
   }
 
   function showGroups() {
@@ -1226,7 +1754,7 @@
       $("switch").add(new Option(groupTitle(allRoom), allRoom.workspaceDir));
       $("channelAll").append(renderRoomRow(allRoom, true));
       const allCnt = ws === "@all" && room ? (room.participants?.length || 0) : allRoom.memberCount;
-      $("allCount").textContent = Number.isFinite(allCnt) ? allCnt + " 位活跃" : "跨厂聚合";
+      $("allCount").textContent = Number.isFinite(allCnt) ? allCnt + " 位活跃" : "";
     }
     let shownCustom = 0;
     for (const p of customRooms) {
@@ -1250,7 +1778,7 @@
     }
     $("projectCount").textContent = projectRooms.length + " 个";
     if (!shownProjects) {
-      $("channels").append(make("small", filter ? "没有匹配的项目群。" : "暂未挂载项目群，可在主工作台打开工作区。"));
+      $("channels").append(make("small", filter ? "没有匹配的项目群。" : "暂未挂载项目群，可在首页打开工作区。"));
     }
     $("switch").value = ws;
     $("switch").disabled = busy;
@@ -1284,7 +1812,8 @@
     directTarget = null;
     $("directView").hidden = true;
     $("chatView").hidden = false;
-    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "群聊与原会话双视图");
+    $("viewBadge").textContent = ws === "@all" ? "全员群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "");
+    $("viewBadge").hidden = true;
     showGroups();
   }
 
@@ -1431,6 +1960,64 @@
     $("text").focus();
   }
 
+  function nudgeUnreadRecipients(m) {
+    if (busy || !room || !m) return;
+    const latestMsg = messages.find(x => x.id === m.id) || m;
+    const pool = targetable();
+    const poolById = new Map(pool.map(p => [p.id, p]));
+    const unreadMembers = [];
+    const seen = new Set();
+    for (const t of Array.isArray(latestMsg.targets) ? latestMsg.targets : []) {
+      if (!t || t.readConfirmed === true || !t.id || seen.has(t.id)) continue;
+      const live = poolById.get(t.id);
+      if (live) {
+        seen.add(live.id);
+        unreadMembers.push(live);
+      }
+    }
+    if (!unreadMembers.length) {
+      notify("当前已无在群且未读的收件人，无需再提醒。");
+      return;
+    }
+    const box = $("text");
+    if (box) {
+      const tagsToStrip = [];
+      for (const tag of autoInsertedMentionTags) {
+        if (tag) tagsToStrip.push(tag);
+      }
+      for (const b of boundMentions) {
+        if (b?.tag) tagsToStrip.push(b.tag);
+      }
+      if (tagsToStrip.length) {
+        const cleaned = stripMentionTagsFromText(box.value, tagsToStrip);
+        if (cleaned !== box.value) box.value = cleaned;
+      }
+    }
+    const unreadIds = unreadMembers.map(p => p.id);
+    const replyAuthor = resolveReplyAuthor(latestMsg);
+    manualTargets = unreadIds;
+    boundMentions = [];
+    textBoundMentionIds.clear();
+    autoInsertedMentionTags.clear();
+    targets = [];
+    selectedRefs = undefined;
+    reply = latestMsg;
+    replySilent = Boolean(replyAuthor && !unreadIds.includes(replyAuthor.id));
+    hideUnknownMentionNotice();
+    closeMentionPopup();
+    if (box && !visibleText(box.value)) {
+      localDraftRevision += 1;
+      box.value = "提醒看一下这条消息";
+      try { box.setSelectionRange(box.value.length, box.value.length); } catch { /* ignore */ }
+    }
+    autoGrowTextarea();
+    syncAddressingState();
+    syncCurrentDraftSnapshot();
+    composer();
+    notifyRemoteDraftMetaChange();
+    box?.focus?.();
+  }
+
   function formatBytes(bytes) {
     const n = Number(bytes) || 0;
     if (n < 1024) return n + " B";
@@ -1561,9 +2148,9 @@
     const typeField = make("div", null, "dialog-field");
     typeField.append(make("label", "记录方式"));
     const typeSel = make("select");
-    typeSel.add(new Option("仅记为原图框选标注", "anchor"));
-    typeSel.add(new Option("记为原图框选并附提异议（dispute）", "dispute"));
-    typeSel.add(new Option("记为原图框选并附补证据（evidence）", "evidence"));
+    typeSel.add(new Option("仅保存原图框选标注", "anchor"));
+    typeSel.add(new Option("原图框选并提出异议", "dispute"));
+    typeSel.add(new Option("原图框选并补充证据", "evidence"));
     typeField.append(typeSel);
 
     const textField = make("div", null, "dialog-field");
@@ -1649,12 +2236,12 @@
     quoteField.append(quoteInput);
 
     const typeField = make("div", null, "dialog-field");
-    typeField.append(make("label", "附注类型"));
+    typeField.append(make("label", "批注类型"));
     const typeSel = make("select");
-    typeSel.add(new Option("补证据（evidence）", "evidence"));
-    typeSel.add(new Option("提异议 / 反例（dispute）", "dispute"));
-    typeSel.add(new Option("原作者更正说明（correction）", "correction"));
-    typeSel.add(new Option("机主登记要求变更（requirement_change）", "requirement_change"));
+    typeSel.add(new Option("补充证据", "evidence"));
+    typeSel.add(new Option("提出异议", "dispute"));
+    typeSel.add(new Option("作者更正", "correction"));
+    typeSel.add(new Option("要求有变更", "requirement_change"));
     typeField.append(typeSel);
 
     const textField = make("div", null, "dialog-field");
@@ -1777,13 +2364,13 @@
 
   async function openAnchorAffectedDialog(anchorId) {
     if (!anchorId || !ws || busy) return;
-    modal("受影响引用反查", "正在从该原句反查受影响的汇总、消息与任务…", "");
+    modal("查看关联结论", "正在查找引用这句话的相关结论、消息与任务…", "");
     try {
       const res = await request({ action: "claim_affected", workspaceDir: ws, anchorId });
       $("people").replaceChildren();
       const list = Array.isArray(res?.affected) ? res.affected : [];
       if (!list.length) {
-        $("people").append(make("p", "暂未登记引用这条原句的下游汇总或任务。"));
+        $("people").append(make("p", "暂无引用这句话的结论或任务。"));
         return;
       }
       for (const item of list) {
@@ -1797,6 +2384,6 @@
         $("people").append(row);
       }
     } catch (e) {
-      $("people").replaceChildren(make("p", "反查失败：" + e.message));
+      $("people").replaceChildren(make("p", "查询失败：" + e.message));
     }
   }

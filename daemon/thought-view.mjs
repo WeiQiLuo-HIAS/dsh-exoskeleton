@@ -568,10 +568,17 @@ function thoughtClient(materialControls) {
       for(const item of conclusion.unresolvedItems || []) result.append(el("div","待核对 · "+item));
       if(conclusion.hasNewInputAfterReview===true && Number.isInteger(conclusion.reviewedUpToSeq))
         result.append(el("div","复核开始时，讨论到第 "+conclusion.reviewedUpToSeq+" 楼。汇报时又读到了后续补充。","hint"));
+      const returnTargetKind=topic.returnTargetKind||((topic.origin?.hostId&&topic.origin?.sessionId)?"session":(topic.origin?.roomId?"room":""));
+      const canReturn=topic.returnAvailable??!!returnTargetKind;
       if(stale) result.append(el("small","有新发言未纳入这份结论，可按新条件再议。"));
-      else if(manager && state==="concluded" && (topic.returnAvailable ?? (topic.origin?.hostId && topic.origin?.sessionId))) {
-        const sent={read:"提问处已读",sent:"已送出，等对方阅读",queued:"已排队，等原会话接收",pending:"正在送回提问处"};
-        result.append(topic.delivery ? el("small",sent[topic.delivery] || "送达情况未确认，请回提问处核对。") : button("送回提问处",()=>write("return")));
+      else if(manager && state==="concluded" && canReturn) {
+        const isRoomReturn=returnTargetKind==="room";
+        const sent=isRoomReturn
+          ? {read:"已发回原群",sent:"已发回原群（未通知全群 AI）",queued:"正在发回原群",pending:"正在将结论发回原群"}
+          : {read:"提问处已读",sent:"已送出，等对方阅读",queued:"已排队，等原会话接收",pending:"正在送回提问处"};
+        const unknownText=isRoomReturn?"发回情况未确认，请回原群核对。":"送达情况未确认，请回提问处核对。";
+        result.append(topic.delivery ? el("small",sent[topic.delivery] || unknownText)
+          : button(isRoomReturn?"将结论发回原群":"送回提问处",()=>write("return")));
       }
     }
     const wasOpen=audience.firstChild?.open, previous=review;

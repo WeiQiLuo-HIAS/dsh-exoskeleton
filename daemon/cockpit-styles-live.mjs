@@ -105,9 +105,11 @@ export function renderCockpitLiveStyles() {
     font-size: 12px;
   }
   .att-chip-rm {
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 5px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -405,6 +407,8 @@ export function renderCockpitLiveStyles() {
   }
   .session-sub-split-btn {
     width: 24px;
+    min-width: 24px;
+    min-height: 24px;
     margin: 4px 4px 4px 0;
     border-radius: 6px;
     display: inline-flex;
@@ -415,6 +419,7 @@ export function renderCockpitLiveStyles() {
     flex-shrink: 0;
   }
   .session-sub-wrap:hover .session-sub-split-btn,
+  .session-sub-wrap:focus-within .session-sub-split-btn,
   .session-sub-wrap.is-active .session-sub-split-btn,
   .session-sub-split-btn.is-pinned {
     opacity: 1;
@@ -487,8 +492,8 @@ export function renderCockpitLiveStyles() {
     white-space: nowrap;
   }
   .catalog-group-body {
-    padding: 2px 12px 12px;
-    border-top: 1px solid var(--exo-border-hairline);
+    padding: 4px 12px 12px;
+    border-top: none;
     background: var(--exo-bg-canvas);
   }
   .catalog-group-body .catalog-grid {
@@ -643,9 +648,12 @@ export function renderCockpitLiveStyles() {
     min-width: 0;
   }
   .space-live-tab-close {
-    width: 16px;
-    height: 16px;
-    border-radius: 4px;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    margin-right: -5px;
+    border-radius: 5px;
     display: inline-grid;
     place-items: center;
     font-size: 13px;
@@ -850,7 +858,8 @@ export function renderCockpitLiveStyles() {
   .live-sess-proj-pill {
     display: inline-flex;
     align-items: center;
-    height: 22px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
     border-radius: var(--exo-radius-pill);
     background: var(--exo-bg-subtle);
@@ -1049,7 +1058,8 @@ export function renderCockpitLiveStyles() {
     gap: 5px;
   }
   .live-failed-act-btn {
-    height: 22px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
     border-radius: 6px;
     font-size: 11px;
@@ -1058,7 +1068,7 @@ export function renderCockpitLiveStyles() {
     background: var(--exo-bg-surface);
     border: 1px solid var(--exo-border-hairline);
     cursor: pointer;
-    transition: border-color var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out), background var(--exo-dur-fast) var(--exo-ease-out);
+    transition: border-color var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out), background-color var(--exo-dur-fast) var(--exo-ease-out);
   }
   .live-failed-act-btn:hover {
     color: var(--exo-ink-primary);
@@ -1214,7 +1224,8 @@ export function renderCockpitLiveStyles() {
     font-family: var(--exo-font-mono);
   }
   .md-code-copy {
-    height: 22px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
     border-radius: 5px;
     font-family: var(--exo-font-sans);
@@ -1475,6 +1486,10 @@ export function renderCockpitLiveStyles() {
     resize: none;
     overflow-y: auto;
   }
+  .live-composer-input:focus-visible {
+    outline-offset: -1px;
+    border-radius: 6px;
+  }
   .live-composer-input::placeholder {
     color: var(--exo-ink-tertiary);
   }
@@ -1544,7 +1559,8 @@ export function renderCockpitLiveStyles() {
     border: 1px solid var(--exo-border-hairline);
   }
   .wf-scope-btn {
-    height: 23px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 9px;
     border-radius: 6px;
     font-size: 11.5px;
@@ -1605,6 +1621,7 @@ export function renderCockpitLiveStyles() {
     font-size: 11.5px;
     color: var(--exo-ink-tertiary);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Run Cards */
@@ -1675,6 +1692,7 @@ export function renderCockpitLiveStyles() {
     border-radius: var(--exo-radius-pill);
     background: var(--exo-bg-subtle);
     border: 1px solid var(--exo-border-hairline);
+    font-variant-numeric: tabular-nums;
   }
   .wf-run-goal {
     display: flex;
@@ -1694,7 +1712,7 @@ export function renderCockpitLiveStyles() {
     flex-shrink: 0;
   }
 
-  /* Ordered Visual Step Rail */
+  /* Ordered Visual Step Rail (Borderless surface contrast, prevents 3-level Carditis) */
   .wf-step-rail {
     display: flex;
     flex-direction: column;
@@ -1703,7 +1721,7 @@ export function renderCockpitLiveStyles() {
     padding: 9px 11px;
     border-radius: 10px;
     background: var(--exo-bg-canvas);
-    border: 1px solid var(--exo-border-hairline);
+    border: none;
   }
   .wf-step-node {
     display: flex;
@@ -1724,6 +1742,7 @@ export function renderCockpitLiveStyles() {
     place-items: center;
     font-size: 10.5px;
     font-weight: 620;
+    font-variant-numeric: tabular-nums;
     background: var(--exo-bg-subtle);
     color: var(--exo-ink-secondary);
     flex-shrink: 0;
@@ -1813,6 +1832,7 @@ export function renderCockpitLiveStyles() {
   .wf-metric-val {
     color: var(--exo-ink-primary);
     font-weight: 580;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Preview & Conclude Links Row */
@@ -1869,10 +1889,13 @@ export function renderCockpitLiveStyles() {
     color: var(--exo-ink-secondary);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
     gap: 4px;
     cursor: pointer;
     font-family: inherit;
-    transition: background var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
+    transition: background-color var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
   }
   .wf-qfile-open {
     padding: 4px 8px;
@@ -1904,10 +1927,11 @@ export function renderCockpitLiveStyles() {
   .wf-gate-preview-pill {
     cursor: pointer;
     font-family: inherit;
+    min-height: 24px;
     border: 1px solid var(--exo-brand-accent);
     background: var(--exo-bg-surface);
     color: var(--exo-brand-accent);
-    transition: background var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
+    transition: background-color var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
   }
   .wf-gate-preview-pill:hover {
     background: var(--exo-brand-accent);
@@ -1917,7 +1941,8 @@ export function renderCockpitLiveStyles() {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    padding: 1px 6px;
+    min-height: 24px;
+    padding: 2px 7px;
     margin: 0 2px;
     border-radius: 5px;
     border: 1px solid var(--exo-border-subtle);
@@ -1929,7 +1954,7 @@ export function renderCockpitLiveStyles() {
     line-height: 1.45;
     vertical-align: baseline;
     cursor: pointer;
-    transition: border-color var(--exo-dur-fast) var(--exo-ease-out), background var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
+    transition: border-color var(--exo-dur-fast) var(--exo-ease-out), background-color var(--exo-dur-fast) var(--exo-ease-out), color var(--exo-dur-fast) var(--exo-ease-out);
   }
   .wf-inline-chip .ic {
     width: 11px;
@@ -2027,8 +2052,9 @@ export function renderCockpitLiveStyles() {
     flex-wrap: wrap;
     padding: 9px 11px;
     border-radius: 8px;
-    background: var(--exo-amber-soft, rgba(217, 119, 6, 0.1));
-    border: 1px solid rgba(217, 119, 6, 0.32);
+    background: var(--exo-bg-surface);
+    border: none;
+    border-left: 2.5px solid var(--exo-amber);
     font-size: 12.5px;
     color: var(--exo-ink-primary);
     line-height: 1.5;
@@ -2131,7 +2157,7 @@ export function renderCockpitLiveStyles() {
     padding: 8px 10px;
     border-radius: 8px;
     background: var(--exo-bg-canvas);
-    border: 1px solid var(--exo-border-hairline);
+    border: none;
     flex-wrap: wrap;
   }
   .wf-round-row.is-rolled-back {
@@ -2477,7 +2503,7 @@ export function renderCockpitLiveStyles() {
     margin-top: 12px;
     padding: 13px 14px;
     border-radius: var(--exo-radius-md);
-    border: 1px solid var(--exo-border-hairline);
+    border: none;
     background: var(--exo-bg-canvas);
     display: flex;
     flex-direction: column;
@@ -2841,11 +2867,163 @@ export function renderCockpitLiveStyles() {
     }
   }
 
+  .settings-advanced-fold {
+    margin-top: 10px;
+    border-radius: var(--exo-radius-md);
+    border: 1px solid var(--exo-border-hairline);
+    background: var(--exo-bg-subtle);
+    padding: 9px 12px;
+  }
+  .settings-advanced-fold[open] {
+    background: var(--exo-bg-canvas);
+  }
+  .settings-advanced-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--exo-ink-secondary);
+    list-style: none;
+  }
+  .settings-advanced-summary::-webkit-details-marker {
+    display: none;
+  }
+  .settings-advanced-summary:hover {
+    color: var(--exo-ink-primary);
+  }
+  .settings-advanced-summary-meta {
+    font-size: 11px;
+    font-weight: 450;
+    color: var(--exo-ink-tertiary);
+    flex-shrink: 0;
+  }
+  .settings-advanced-body {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* P0 Continuity Fixes: Clickable Progress Chips, Ticket Filter Bar, Review Actions, Smart Search & Vault Plugins */
+  button.pill-chip-btn {
+    min-width: 24px;
+    min-height: 24px;
+    height: 24px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: border-color var(--exo-dur-fast) var(--exo-ease-out), background-color var(--exo-dur-fast) var(--exo-ease-out), transform var(--exo-dur-fast) var(--exo-ease-out);
+  }
+  button.pill-chip-btn:hover {
+    border-color: var(--exo-border-strong);
+    filter: brightness(0.97);
+  }
+  button.pill-chip-btn:focus-visible {
+    outline: 2px solid var(--exo-brand-accent);
+    outline-offset: 1px;
+  }
+  .tk-filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .tk-filter-bar .filter-chip {
+    min-height: 26px;
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+  .tk-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .tk-item.is-highlighted {
+    background: var(--exo-brand-accent-soft);
+    box-shadow: inset 3px 0 0 var(--exo-brand-accent);
+  }
+  .mem-smart-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--exo-radius-md);
+    background: var(--exo-bg-surface);
+    border: 1px solid var(--exo-border-subtle);
+  }
+  .mem-smart-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mem-smart-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 8px;
+  }
+  .mem-smart-item {
+    padding: 9px 11px;
+    border-radius: var(--exo-radius-sm);
+    background: var(--exo-bg-canvas);
+    border: 1px solid transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: background-color var(--exo-dur-fast) var(--exo-ease-out), box-shadow var(--exo-dur-fast) var(--exo-ease-out);
+  }
+  .mem-smart-item[data-open-mem-peek] {
+    cursor: pointer;
+  }
+  .mem-smart-item[data-open-mem-peek]:hover {
+    background: var(--exo-bg-surface-hover);
+    box-shadow: inset 2px 0 0 var(--exo-brand-accent);
+  }
+  .mem-blind-banner {
+    padding: 8px 12px;
+    border-radius: var(--exo-radius-sm);
+    background: var(--exo-amber-soft);
+    color: var(--exo-amber);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .vault-sub-head {
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--exo-ink-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto !important;
+    }
     *, *::before, *::after {
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
+    }
+    button:active:not(:disabled),
+    .toast {
+      transform: none !important;
+    }
+    .exo-avatar[data-state="active"]::after,
+    .exo-avatar[data-state="stalled_auto_nudged"]::before,
+    .exo-avatar[data-state="nudged"]::before,
+    .session-sub-dot.is-busy,
+    .live-thinking-dots span {
+      animation: none !important;
     }
   }`;
 }

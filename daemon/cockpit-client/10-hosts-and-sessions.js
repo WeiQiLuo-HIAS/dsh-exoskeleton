@@ -11,8 +11,8 @@ function sanitizePlainCopy(raw) {
   s = s.replace(/与\s*可\s*借\s*模型/gi, "与可用模型");
   s = s.replace(/可\s*借\s*模型/gi, "可用模型");
   s = s.replace(/零\s*Tokens?/gi, "不消耗额度");
-  s = s.replace(/零\s*API\s*Key/gi, "免填接口密钥");
-  s = s.replace(/零凭据落盘/gi, "不保存登录凭据");
+  s = s.replace(/零\s*API\s*Key/gi, "免填 API 密钥");
+  s = s.replace(/零凭据落盘/gi, "不保存登录信息");
   s = s.replace(/建立\s*SHA-256\s*与版本基线/gi, "建立文件防改写校验");
   s = s.replace(/建立\s+SHA-256/gi, "建立文件校验值");
   s = s.replace(/检查\s*SHA-256/gi, "校验文件完整性");
@@ -46,10 +46,10 @@ function sanitizePlainCopy(raw) {
     ["\\bSSE\\b", "实时推送"],
     ["\\bE2EE\\b", "端到端加密"],
     ["\\bfrpc?\\b", "公网中转"],
-    ["\\bdaemon\\b", "本地核心"],
+    ["\\bdaemon\\b", "本机服务"],
     ["\\bMarkdown\\b", "图文文档"],
     ["\\bpass\\b", "通过"],
-    ["API\\s*Key", "接口密钥"],
+    ["API\\s*Key", "API 密钥"],
     ["\\bAPI\\b", "接口"],
     ["\\bAgent\\b", "助手"],
     ["\\bbug\\b", "问题"],
@@ -73,7 +73,7 @@ function sanitizePlainCopy(raw) {
     ["摸清" + "家底", "本机软件"],
     ["绝不擅自" + "决定", "由你最终确认"],
     ["总览与" + "大群", "全部项目"],
-    ["全员聊天" + "大群|全员活跃" + "大群", "全员群聊"],
+    ["全员聊天" + "大群|全员活跃" + "大群", "全员群"],
     ["搭" + "子空间", "话题空间"],
     ["养搭" + "子", "日常话题"],
     ["搭" + "子", "伙伴"],
@@ -109,6 +109,71 @@ function sanitizePlainCopy(raw) {
   s = s.replace(/([\u4e00-\u9fa5])[ \t]+([\u4e00-\u9fa5])/g, "$1$2");
   s = s.replace(/([\u4e00-\u9fa5])[ \t]+([\u4e00-\u9fa5])/g, "$1$2");
   return s;
+}
+
+function resolveFriendlyWorkflowTitle(workflowId) {
+  var wfId = String(workflowId || "").trim();
+  if (!wfId) return "";
+  var defs = (state.workflowOverview && Array.isArray(state.workflowOverview.definitions))
+    ? state.workflowOverview.definitions : [];
+  for (var i = 0; i < defs.length; i += 1) {
+    if (defs[i] && String(defs[i].id || "").trim().toLowerCase() === wfId.toLowerCase()) {
+      var title = String(defs[i].title || "").trim();
+      if (title) return sanitizePlainCopy(title);
+    }
+  }
+  return "工作流确认";
+}
+
+function unescapeQuestionNewlines(raw) {
+  return String(raw == null ? "" : raw)
+    .replace(/\\r\\n|\\n/g, "\n")
+    .replace(/\\t/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function parseHumanQuestionDisplay(rawTopic, rawQuestion) {
+  var topic = unescapeQuestionNewlines(rawTopic);
+  var question = unescapeQuestionNewlines(rawQuestion);
+  var wfBadge = "";
+  var wfRe = /^workflow:([a-z0-9_.-]+)\s*(?:[:：]\s*)?/i;
+
+  var mTopic = topic.match(wfRe);
+  if (mTopic) {
+    wfBadge = resolveFriendlyWorkflowTitle(mTopic[1]);
+    topic = topic.slice(mTopic[0].length).trim();
+  }
+  var mQ = question.match(wfRe);
+  if (mQ) {
+    if (!wfBadge) wfBadge = resolveFriendlyWorkflowTitle(mQ[1]);
+    question = question.slice(mQ[0].length).trim();
+  }
+
+  topic = sanitizePlainCopy(topic);
+  question = sanitizePlainCopy(question);
+  if (topic && question && question.indexOf(topic + "：") === 0) {
+    question = question.slice(topic.length + 1).trim();
+  } else if (topic && question && question.indexOf(topic + ":") === 0) {
+    question = question.slice(topic.length + 1).trim();
+  }
+  if (!topic && !question && wfBadge) {
+    topic = wfBadge;
+  }
+  return {
+    workflowBadge: wfBadge,
+    topic: topic,
+    question: question
+  };
+}
+
+function renderMultilineEscapedHtml(raw) {
+  var text = unescapeQuestionNewlines(raw);
+  if (!text) return "";
+  return text.split("\n").map(function (ln) {
+    return escapeHtml(ln);
+  }).join("<br />");
 }
 
 function formatRelativeSec(sec) {
@@ -548,6 +613,101 @@ function renderTopbarHostCapsules() {
   }
 }
 
+function getCurrentProjectActiveTicketCount() {
+  var snap = (state.wbState && state.wbState.tickets) || null;
+  var cols = (snap && snap.columns && typeof snap.columns === "object") ? snap.columns : null;
+  if (cols) {
+    var inProg = Array.isArray(cols.inProgress) ? cols.inProgress.length : (Array.isArray(cols.in_progress) ? cols.in_progress.length : 0);
+    var inRev = Array.isArray(cols.inReview) ? cols.inReview.length : (Array.isArray(cols.in_review) ? cols.in_review.length : 0);
+    return inProg + inRev;
+  }
+  var curWs = typeof getTargetWorkspaceDir === "function" ? getTargetWorkspaceDir() : "";
+  var ov = state.workspacesOverview;
+  var projs = (ov && Array.isArray(ov.projects)) ? ov.projects : [];
+  for (var i = 0; i < projs.length; i += 1) {
+    if (projs[i] && curWs && sameWorkspace(projs[i].workspaceDir, curWs)) {
+      return Number(projs[i].inProgressCount || 0) + Number(projs[i].inReviewCount || 0);
+    }
+  }
+  return 0;
+}
+
+function getKnowledgeAndMemoryBadgeStats() {
+  var allMems = Array.isArray(state.memories) ? state.memories : [];
+  var allPrefs = Array.isArray(state.preferences) ? state.preferences : [];
+  var activeMems = 0;
+  for (var i = 0; i < allMems.length; i += 1) {
+    if (allMems[i] && !allMems[i].stale) activeMems += 1;
+  }
+  var activePrefs = 0;
+  for (var j = 0; j < allPrefs.length; j += 1) {
+    var p = allPrefs[j];
+    if (p && p.revoked !== true && p.active !== false) activePrefs += 1;
+  }
+  var ext = (state.extSources && typeof state.extSources === "object") ? state.extSources : null;
+  var cSum = ext && ext.cortexSummary ? ext.cortexSummary : null;
+  var ownBase = (activeMems > 0 || !cSum || typeof cSum.activeFiles !== "number")
+    ? (activeMems + activePrefs)
+    : (Number(cSum.activeFiles || 0) + activePrefs);
+  var extList = (ext && Array.isArray(ext.sources)) ? ext.sources : [];
+  var enabledSources = 0;
+  var extDocs = 0;
+  for (var s = 0; s < extList.length; s += 1) {
+    var src = extList[s];
+    if (!src || src.enabled === false) continue;
+    enabledSources += 1;
+    extDocs += Number(src.fileCount || 0);
+  }
+  if (extDocs === 0 && ext && ext.totals && typeof ext.totals.externalFiles === "number" && ext.totals.externalFiles > 0) {
+    extDocs = Number(ext.totals.externalFiles || 0);
+  }
+  var extCount = extDocs > 0 ? extDocs : enabledSources;
+  return {
+    ownCount: ownBase,
+    enabledSources: enabledSources,
+    extDocs: extDocs,
+    total: ownBase + extCount
+  };
+}
+
+function getBlueprintSubtabCounts() {
+  var wb = state.wbState || null;
+  var snap = (wb && wb.tickets) || null;
+  var cols = (snap && snap.columns && typeof snap.columns === "object") ? snap.columns : null;
+  var ticketsCount = 0;
+  if (cols) {
+    var addLen = function (a, b) {
+      if (Array.isArray(cols[a])) return cols[a].length;
+      if (b && Array.isArray(cols[b])) return cols[b].length;
+      return 0;
+    };
+    ticketsCount = addLen("backlog") + addLen("inProgress", "in_progress") + addLen("inReview", "in_review") + addLen("done") + addLen("blocked");
+  }
+  var bp = (wb && wb.blueprint) || null;
+  var outlineCount = (bp && Array.isArray(bp.nodes)) ? bp.nodes.length : 0;
+  var draftsCount = (bp && Array.isArray(bp.scratchpad)) ? bp.scratchpad.length : 0;
+
+  if (!wb) {
+    var curWs = typeof getTargetWorkspaceDir === "function" ? getTargetWorkspaceDir() : "";
+    var ov = state.workspacesOverview;
+    var projs = (ov && Array.isArray(ov.projects)) ? ov.projects : [];
+    for (var i = 0; i < projs.length; i += 1) {
+      var pr = projs[i];
+      if (pr && curWs && sameWorkspace(pr.workspaceDir, curWs)) {
+        ticketsCount = Number(pr.inProgressCount || 0) + Number(pr.inReviewCount || 0) + Number(pr.verifiedCount || 0);
+        outlineCount = Number(pr.blueprintNodeCount || 0);
+        draftsCount = Number(pr.openDraftsCount || 0);
+        break;
+      }
+    }
+  }
+  return {
+    tickets: ticketsCount,
+    outline: outlineCount,
+    drafts: draftsCount
+  };
+}
+
 function renderGlobalBadges() {
   var total = getGlobalPendingCount();
   var wsBadge = $("wsGlobalBadge");
@@ -560,6 +720,37 @@ function renderGlobalBadges() {
     navHome.textContent = String(total);
     navHome.classList.toggle("hidden", total === 0);
     navHome.classList.toggle("is-alert", total > 0);
+  }
+  var navTasks = $("navTasksBadge");
+  if (navTasks) {
+    var activeTickets = getCurrentProjectActiveTicketCount();
+    navTasks.textContent = String(activeTickets);
+    navTasks.classList.toggle("hidden", activeTickets === 0);
+  }
+  var navMem = $("navMemoryBadge");
+  if (navMem) {
+    var memStats = getKnowledgeAndMemoryBadgeStats();
+    navMem.textContent = String(memStats.total);
+    if (navMem.classList && typeof navMem.classList.add === "function") navMem.classList.add("exo-num");
+    navMem.classList.toggle("hidden", memStats.total === 0);
+    navMem.title = "外骨骼记忆 " + memStats.ownCount + " 条" + (memStats.enabledSources > 0 ? (" · 已接入外部知识源 " + memStats.enabledSources + " 个（" + memStats.extDocs + " 份文档）") : "");
+  }
+  var bpCounts = getBlueprintSubtabCounts();
+  var tkTabCnt = $("bpSubTabTicketsCount");
+  if (tkTabCnt) {
+    tkTabCnt.textContent = String(bpCounts.tickets);
+    if (tkTabCnt.classList && typeof tkTabCnt.classList.add === "function") tkTabCnt.classList.add("exo-num");
+  }
+  var outTabCnt = $("bpSubTabOutlineCount");
+  if (outTabCnt) {
+    outTabCnt.textContent = String(bpCounts.outline);
+    if (outTabCnt.classList && typeof outTabCnt.classList.add === "function") outTabCnt.classList.add("exo-num");
+  }
+  var drTabCnt = $("bpSubTabDraftsCount");
+  if (drTabCnt) {
+    drTabCnt.textContent = String(bpCounts.drafts);
+    if (drTabCnt.classList && typeof drTabCnt.classList.add === "function") drTabCnt.classList.add("exo-num");
+    if (drTabCnt.classList && typeof drTabCnt.classList.toggle === "function") drTabCnt.classList.toggle("is-alert", bpCounts.drafts > 0);
   }
   var sentHome = $("sentinelHomeBadge");
   if (sentHome) {
@@ -582,7 +773,47 @@ function renderGlobalBadges() {
   syncCollabNavVisibility();
 }
 
-/* ===== Sidebar Live Sessions Entity Rail ===== */
+/* ===== Sidebar Live Sessions Collapsible Host Tree ===== */
+var SIDEBAR_SESSION_HOST_TREE_KEY = "exo_sidebar_session_hosts_v1";
+var SIDEBAR_SESSION_DEFAULT_LIMIT = 5;
+
+function readSidebarSessionHostCollapsedMap() {
+  var fallback = (state && state.sidebarSessionHostCollapsed && typeof state.sidebarSessionHostCollapsed === "object")
+    ? state.sidebarSessionHostCollapsed : {};
+  try {
+    if (typeof readJsonPref === "function") {
+      var parsed = readJsonPref(SIDEBAR_SESSION_HOST_TREE_KEY, null);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (state) state.sidebarSessionHostCollapsed = Object.assign({}, parsed);
+        return state ? state.sidebarSessionHostCollapsed : parsed;
+      }
+    }
+  } catch (e) {}
+  return fallback;
+}
+
+function writeSidebarSessionHostCollapsedMap(map) {
+  var next = (map && typeof map === "object") ? Object.assign({}, map) : {};
+  if (state) state.sidebarSessionHostCollapsed = next;
+  try {
+    if (typeof writeJsonPref === "function") {
+      writeJsonPref(SIDEBAR_SESSION_HOST_TREE_KEY, next);
+    }
+  } catch (e) {}
+}
+
+function isSidebarSessionHostExpandedAll(hostId) {
+  return Boolean(state && state.sidebarSessionHostExpandedAll && state.sidebarSessionHostExpandedAll[hostId]);
+}
+
+function setSidebarSessionHostExpandedAll(hostId, val) {
+  if (!state) return;
+  if (!state.sidebarSessionHostExpandedAll || typeof state.sidebarSessionHostExpandedAll !== "object") {
+    state.sidebarSessionHostExpandedAll = {};
+  }
+  state.sidebarSessionHostExpandedAll[hostId] = Boolean(val);
+}
+
 function renderSidebarSessions() {
   var box = $("sidebarSessionsBox");
   if (!box) return;
@@ -591,12 +822,15 @@ function renderSidebarSessions() {
     box.innerHTML = '<div style="padding:6px 9px;font-size:12px;color:var(--exo-ink-tertiary)">暂无在线 AI 软件</div>';
     return;
   }
-  box.innerHTML = hosts.map(function (h) {
+  var collapsedMap = readSidebarSessionHostCollapsedMap();
+  var chevronSvg = '<svg class="ic ic-xs tree-chevron session-host-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
+
+  function renderSingleHostGroupHtml(h) {
     var role = resolveRoleTheme(h.hostId, h.isMobile ? "mobile" : "host");
-    var dotCls = h.online ? "status-dot" : "status-dot muted";
+    var isCollapsed = Boolean(collapsedMap[h.hostId]);
     if (h.isMobile) {
-      return '<div class="session-host-group">' +
-        '<button type="button" class="session-host-row" data-open-modal="pairModal">' +
+      return '<div class="session-host-group" data-exo-session-tree="1" data-host-online="' + (h.online ? '1' : '0') + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+        '<button type="button" class="session-host-row" style="min-height:28px" data-open-modal="pairModal">' +
           '<span class="session-host-main">' +
             '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
             '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
@@ -606,29 +840,46 @@ function renderSidebarSessions() {
       '</div>';
     }
     if (h.isWebAi || h.hostId === "web-ai") {
-      var webSubs = (Array.isArray(h.sessions) ? h.sessions : []).slice(0, 4).map(function (wsItem) {
-        var sid = String(wsItem.sessionId || wsItem.id || "");
+      var allWeb = Array.isArray(h.sessions) ? h.sessions : [];
+      var showAllWeb = isSidebarSessionHostExpandedAll(h.hostId);
+      var visibleWeb = showAllWeb ? allWeb : allWeb.slice(0, SIDEBAR_SESSION_DEFAULT_LIMIT);
+      var hiddenWeb = Math.max(0, allWeb.length - visibleWeb.length);
+      var webSubs = visibleWeb.map(function (wsItem) {
         var stLabel = wsItem.status === "ready" ? "在线" : "待验证";
         var webTitle = stripSystemCodeTokens(String(wsItem.title || wsItem.providerId || "").trim());
         if (isEmptyOrBracketOnly(webTitle) || isNoiseDisplayName(webTitle)) webTitle = "网页 AI · 活跃会话";
-        return '<button type="button" class="session-sub-item" data-open-modal="webAiModal">' +
+        return '<button type="button" class="session-sub-item" style="min-height:28px" data-open-modal="webAiModal">' +
           '<span class="session-sub-top">' +
             '<span class="session-sub-title">' + escapeHtml(webTitle) + '</span>' +
             '<span class="session-sub-state">' + escapeHtml(stLabel) + '</span>' +
           '</span>' +
         '</button>';
-      }).join("");
-      return '<div class="session-host-group">' +
-        '<button type="button" class="session-host-row" data-open-modal="webAiModal">' +
-          '<span class="session-host-main">' +
-            '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
-            '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
-          '</span>' +
-          '<span class="pill-chip ' + (h.online ? 'ok' : 'teal') + '">' + (h.online ? (h.sessionCount + ' 在线') : '连接') + '</span>' +
-        '</button>' +
-        webSubs +
+      }).join("") + (allWeb.length > SIDEBAR_SESSION_DEFAULT_LIMIT
+        ? '<button type="button" class="session-sub-item session-sub-more-btn" style="min-height:28px" data-toggle-session-host-more="' + escapeHtml(h.hostId) + '">' +
+            '<span class="session-sub-top">' +
+              '<span class="session-sub-title">' + (showAllWeb ? '收起多余会话' : ('展开其余 ' + hiddenWeb + ' 个会话')) + '</span>' +
+              '<span class="session-sub-state exo-num">' + allWeb.length + '</span>' +
+            '</span>' +
+          '</button>'
+        : '');
+      var hasWebKids = allWeb.length > 0;
+      return '<div class="session-host-group sidebar-tree-group' + (hasWebKids && isCollapsed ? ' is-collapsed' : ' is-open') + '" data-exo-session-tree="1" data-host-online="' + (h.online ? '1' : '0') + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+        '<div class="session-host-head" style="display:flex;align-items:center;gap:2px;min-width:0">' +
+          (hasWebKids
+            ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话') + '">' + chevronSvg + '</button>'
+            : '') +
+          '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-modal="webAiModal">' +
+            '<span class="session-host-main">' +
+              '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
+              '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
+            '</span>' +
+            '<span class="pill-chip ' + (h.online ? 'ok' : 'teal') + '">' + (h.online ? (h.sessionCount + ' 在线') : '连接') + '</span>' +
+          '</button>' +
+        '</div>' +
+        (hasWebKids ? ('<div class="session-host-children tree-group-body' + (isCollapsed ? ' hidden' : '') + '">' + webSubs + '</div>') : '') +
       '</div>';
     }
+
     var seenSid = {};
     var realUnique = [];
     var fallbackUnique = [];
@@ -649,14 +900,20 @@ function renderSidebarSessions() {
       }
     }
     var allUnique = realUnique.length > 0 ? realUnique : fallbackUnique;
-    var deduped = allUnique.slice(0, 4);
-    var hiddenCount = Math.max(0, allUnique.length - deduped.length);
+    var hasBusySession = allUnique.some(function (entry) {
+      var s = entry && entry.s;
+      return Boolean(s && (s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING"));
+    });
+    var dotCls = h.online ? (hasBusySession ? "status-dot pulse" : "status-dot") : "status-dot muted";
+    var showAll = isSidebarSessionHostExpandedAll(h.hostId);
+    var visibleList = showAll ? allUnique : allUnique.slice(0, SIDEBAR_SESSION_DEFAULT_LIMIT);
+    var hiddenCount = Math.max(0, allUnique.length - visibleList.length);
     var titleCounts = {};
-    for (var ci = 0; ci < deduped.length; ci += 1) {
-      var bt = deduped[ci].baseTitle;
+    for (var ci = 0; ci < visibleList.length; ci += 1) {
+      var bt = visibleList[ci].baseTitle;
       titleCounts[bt] = (titleCounts[bt] || 0) + 1;
     }
-    var subsHtml = deduped.map(function (entry, entryIdx) {
+    var subsHtml = visibleList.map(function (entry, entryIdx) {
       var s = entry.s;
       var sid = entry.sid;
       var title = isEmptyOrBracketOnly(entry.baseTitle) ? "活跃会话" : entry.baseTitle;
@@ -682,7 +939,7 @@ function renderSidebarSessions() {
         ? sanitizePlainCopy(String(s.statusText).trim())
         : "";
       var detailText = waitingItem
-        ? ("等你指示：" + String(waitingItem.summary || "需要拍板").slice(0, 26))
+        ? ("等你指示：" + String(waitingItem.summary || "需要确认").slice(0, 26))
         : (matchedLane && matchedLane.step
           ? String(matchedLane.step).slice(0, 28)
           : (busy ? (liveStatusText || (s.projectName ? ("正在「" + s.projectName + "」处理任务") : "正在运行处理任务")) : ""));
@@ -690,36 +947,270 @@ function renderSidebarSessions() {
         ? ("群里等你指示：" + String(waitingItem.summary || ""))
         : (matchedLane && matchedLane.step ? ("当前步骤：" + matchedLane.step) : (busy ? (liveStatusText || "正在运行处理任务") : "点击查看或传话"));
       var detailCls = waitingItem ? "session-sub-detail is-waiting" : (busy ? "session-sub-detail is-working" : "session-sub-detail");
-      return '<button type="button" class="session-sub-item' + (detailText ? ' has-detail' : '') + '" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
+      return '<button type="button" class="session-sub-item' + (detailText ? ' has-detail' : '') + '" style="min-height:28px" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
         '<span class="session-sub-top">' +
           '<span class="session-sub-title">' + escapeHtml(title) + '</span>' +
           '<span class="session-sub-state"' + stateStyle + '>' + escapeHtml(stateLabel) + '</span>' +
         '</span>' +
         (detailText ? ('<span class="' + detailCls + '">' + escapeHtml(detailText) + '</span>') : '') +
       '</button>';
-    }).join("") + (hiddenCount > 0
-      ? '<button type="button" class="session-sub-item" data-open-host-peek="' + escapeHtml(h.hostId) + '" style="opacity:0.75">' +
+    }).join("") + (allUnique.length > SIDEBAR_SESSION_DEFAULT_LIMIT
+      ? '<button type="button" class="session-sub-item session-sub-more-btn" style="min-height:28px" data-toggle-session-host-more="' + escapeHtml(h.hostId) + '">' +
           '<span class="session-sub-top">' +
-            '<span class="session-sub-title">还有 ' + hiddenCount + ' 个会话…</span>' +
-            '<span class="session-sub-state">全部</span>' +
+            '<span class="session-sub-title">' + (showAll ? ('收起其余 ' + (allUnique.length - SIDEBAR_SESSION_DEFAULT_LIMIT) + ' 个会话') : ('展开其余 ' + hiddenCount + ' 个会话')) + '</span>' +
+            '<span class="session-sub-state exo-num">' + allUnique.length + '</span>' +
           '</span>' +
         '</button>'
       : '');
     var countPill = h.online && h.sessionCount > 0
-      ? '<span class="nav-count" style="margin-right:4px">' + h.sessionCount + '</span>'
+      ? '<span class="nav-count exo-num" style="margin-right:4px">' + h.sessionCount + '</span>'
       : '';
-    return '<div class="session-host-group">' +
-      '<button type="button" class="session-host-row" data-open-host-peek="' + escapeHtml(h.hostId) + '">' +
-        '<span class="session-host-main">' +
-          '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
-          '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
-        '</span>' +
-        '<span style="display:inline-flex;align-items:center;gap:4px">' + countPill + '<span class="' + dotCls + '"></span></span>' +
-      '</button>' +
-      subsHtml +
+    var hasKids = allUnique.length > 0;
+    return '<div class="session-host-group sidebar-tree-group' + (hasKids && isCollapsed ? ' is-collapsed' : ' is-open') + '" data-exo-session-tree="1" data-host-online="' + (h.online ? '1' : '0') + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+      '<div class="session-host-head" style="display:flex;align-items:center;gap:2px;min-width:0">' +
+        (hasKids
+          ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话列表') + '">' + chevronSvg + '</button>'
+          : '') +
+        '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-host-peek="' + escapeHtml(h.hostId) + '">' +
+          '<span class="session-host-main">' +
+            '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
+            '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
+          '</span>' +
+          '<span style="display:inline-flex;align-items:center;gap:4px">' + countPill + '<span class="' + dotCls + '"></span></span>' +
+        '</button>' +
+      '</div>' +
+      (hasKids ? ('<div class="session-host-children tree-group-body' + (isCollapsed ? ' hidden' : '') + '">' + subsHtml + '</div>') : '') +
     '</div>';
-  }).join("");
+  }
+
+  var onlineHosts = hosts.filter(function (h) { return Boolean(h && h.online); });
+  var offlineHosts = hosts.filter(function (h) { return Boolean(h && !h.online); });
+  var onlineHtml = onlineHosts.length > 0
+    ? onlineHosts.map(renderSingleHostGroupHtml).join("")
+    : '<div style="padding:4px 8px;font-size:11.5px;color:var(--exo-ink-tertiary)">暂无在线 AI 软件</div>';
+  var offlineOpenAttr = (state && state.sidebarOfflineHostsOpen) ? ' open' : '';
+  var offlineHtml = offlineHosts.length > 0
+    ? '<details class="sidebar-offline-hosts" data-exo-offline-hosts="1"' + offlineOpenAttr + '>' +
+        '<summary style="cursor:pointer;user-select:none;font-size:11.5px;color:var(--exo-ink-tertiary);padding:5px 8px;min-height:26px;display:flex;align-items:center;justify-content:space-between;border-radius:6px">' +
+          '<span>可连接的其他 AI (' + offlineHosts.length + ')</span>' +
+        '</summary>' +
+        '<div class="sidebar-offline-hosts-body" style="padding-top:2px">' + offlineHosts.map(renderSingleHostGroupHtml).join("") + '</div>' +
+      '</details>'
+    : '';
+  box.innerHTML = onlineHtml + offlineHtml;
 }
+
+function enhanceSidebarSessionsTreeDom(box) {
+  if (!box || typeof box.querySelectorAll !== "function" || typeof document === "undefined" || typeof document.createElement !== "function") return;
+  var groups = box.querySelectorAll(".session-host-group");
+  if (!groups || !groups.length) return;
+  var collapsedMap = readSidebarSessionHostCollapsedMap();
+  var offlineGroups = [];
+  var onlineCount = 0;
+
+  for (var i = 0; i < groups.length; i += 1) {
+    var grp = groups[i];
+    if (!grp) continue;
+    var alreadyEnhanced = grp.getAttribute("data-exo-session-tree") === "1";
+    var headRow = grp.querySelector(".session-host-row");
+    var avatarEl = grp.querySelector(".exo-avatar");
+    var isOffline = grp.getAttribute("data-host-online") === "0"
+      || Boolean(avatarEl && avatarEl.getAttribute("data-state") === "offline");
+    if (isOffline) {
+      if (!grp.closest || !grp.closest(".sidebar-offline-hosts")) offlineGroups.push(grp);
+    } else {
+      onlineCount += 1;
+    }
+    if (alreadyEnhanced) continue;
+    grp.setAttribute("data-exo-session-tree", "1");
+    grp.setAttribute("data-host-online", isOffline ? "0" : "1");
+    if (!headRow) continue;
+    var hostId = headRow.getAttribute("data-open-host-peek")
+      || (headRow.getAttribute("data-open-modal") === "webAiModal" ? "web-ai" : "")
+      || (headRow.getAttribute("data-open-modal") === "pairModal" ? "shellmind" : "");
+    if (hostId) grp.setAttribute("data-host-group-id", hostId);
+    headRow.style.minHeight = "28px";
+
+    var childNodes = [];
+    var cur = headRow.nextElementSibling;
+    while (cur) {
+      childNodes.push(cur);
+      cur = cur.nextElementSibling;
+    }
+    if (!childNodes.length || !hostId) continue;
+
+    var isCollapsed = Boolean(collapsedMap[hostId]);
+    var showAll = isSidebarSessionHostExpandedAll(hostId);
+    grp.classList.add("sidebar-tree-group");
+    grp.classList.toggle("is-collapsed", isCollapsed);
+    grp.classList.toggle("is-open", !isCollapsed);
+    var headWrap = document.createElement("div");
+    headWrap.className = "session-host-head";
+    headWrap.style.display = "flex";
+    headWrap.style.alignItems = "center";
+    headWrap.style.gap = "2px";
+    headWrap.style.minWidth = "0";
+    var toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "icon-btn icon-btn-compact tree-group-toggle session-host-toggle";
+    toggleBtn.style.flex = "0 0 26px";
+    toggleBtn.style.width = "26px";
+    toggleBtn.style.height = "28px";
+    toggleBtn.style.padding = "0";
+    toggleBtn.style.justifyContent = "center";
+    toggleBtn.setAttribute("data-toggle-session-host-group", hostId);
+    toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    toggleBtn.title = (isCollapsed ? "展开" : "收起") + "会话列表";
+    toggleBtn.innerHTML = '<svg class="ic ic-xs tree-chevron session-host-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
+    headRow.style.flex = "1 1 auto";
+    headRow.style.minWidth = "0";
+
+    grp.insertBefore(headWrap, headRow);
+    headWrap.appendChild(toggleBtn);
+    headWrap.appendChild(headRow);
+
+    var childrenBox = document.createElement("div");
+    childrenBox.className = "session-host-children tree-group-body" + (isCollapsed ? " hidden" : "");
+    var realItemCount = 0;
+    var hiddenRealCount = 0;
+    for (var ci = 0; ci < childNodes.length; ci += 1) {
+      var child = childNodes[ci];
+      var isSessionRow = child.classList && (child.classList.contains("session-sub-wrap") || (child.classList.contains("session-sub-item") && !child.getAttribute("data-open-host-peek")));
+      if (isSessionRow) {
+        realItemCount += 1;
+        var itemBtn = child.classList.contains("session-sub-item") ? child : child.querySelector(".session-sub-item");
+        if (itemBtn && itemBtn.style) itemBtn.style.minHeight = "28px";
+        if (!showAll && realItemCount > SIDEBAR_SESSION_DEFAULT_LIMIT) {
+          child.classList.add("hidden");
+          child.setAttribute("data-session-overflow", "1");
+          hiddenRealCount += 1;
+        }
+      } else if (child.style) {
+        child.style.minHeight = "28px";
+      }
+      childrenBox.appendChild(child);
+    }
+    if (realItemCount > SIDEBAR_SESSION_DEFAULT_LIMIT) {
+      var moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "session-sub-item session-sub-more-btn";
+      moreBtn.style.minHeight = "28px";
+      moreBtn.setAttribute("data-toggle-session-host-more", hostId);
+      moreBtn.innerHTML = '<span class="session-sub-top"><span class="session-sub-title">' +
+        (showAll ? ('收起其余 ' + (realItemCount - SIDEBAR_SESSION_DEFAULT_LIMIT) + ' 个会话') : ('展开其余 ' + hiddenRealCount + ' 个会话')) +
+        '</span><span class="session-sub-state exo-num">' + realItemCount + '</span></span>';
+      childrenBox.appendChild(moreBtn);
+    }
+    grp.appendChild(childrenBox);
+    if (isCollapsed) grp.classList.add("is-collapsed");
+  }
+
+  // Group offline hosts into a single compact collapsible <details class="sidebar-offline-hosts">
+  if (offlineGroups.length > 0 && !box.querySelector(".sidebar-offline-hosts")) {
+    if (onlineCount === 0 && !box.querySelector("[data-exo-no-online-hint]")) {
+      var emptyHint = document.createElement("div");
+      emptyHint.setAttribute("data-exo-no-online-hint", "1");
+      emptyHint.style.padding = "4px 8px";
+      emptyHint.style.fontSize = "11.5px";
+      emptyHint.style.color = "var(--exo-ink-tertiary)";
+      emptyHint.textContent = "暂无在线 AI 软件";
+      box.insertBefore(emptyHint, box.firstChild);
+    }
+    var detailsEl = document.createElement("details");
+    detailsEl.className = "sidebar-offline-hosts";
+    detailsEl.setAttribute("data-exo-offline-hosts", "1");
+    if (state && state.sidebarOfflineHostsOpen) detailsEl.open = true;
+    var summaryEl = document.createElement("summary");
+    summaryEl.style.cursor = "pointer";
+    summaryEl.style.userSelect = "none";
+    summaryEl.style.fontSize = "11.5px";
+    summaryEl.style.color = "var(--exo-ink-tertiary)";
+    summaryEl.style.padding = "5px 8px";
+    summaryEl.style.minHeight = "26px";
+    summaryEl.style.display = "flex";
+    summaryEl.style.alignItems = "center";
+    summaryEl.style.justifyContent = "space-between";
+    summaryEl.style.borderRadius = "6px";
+    summaryEl.textContent = "可连接的其他 AI (" + offlineGroups.length + ")";
+    var bodyEl = document.createElement("div");
+    bodyEl.className = "sidebar-offline-hosts-body";
+    bodyEl.style.paddingTop = "2px";
+    for (var oi = 0; oi < offlineGroups.length; oi += 1) {
+      bodyEl.appendChild(offlineGroups[oi]);
+    }
+    detailsEl.appendChild(summaryEl);
+    detailsEl.appendChild(bodyEl);
+    box.appendChild(detailsEl);
+  }
+}
+
+function bindSidebarSessionTreeEvents() {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  if (typeof window !== "undefined" && window.__exoSessionTreeBound) return;
+  if (typeof window !== "undefined") window.__exoSessionTreeBound = true;
+
+  var observing = false;
+  var attachObserver = function () {
+    var box = $("sidebarSessionsBox");
+    if (!box || observing || typeof MutationObserver !== "function") return;
+    observing = true;
+    var enhancing = false;
+    var runEnhance = function () {
+      if (enhancing) return;
+      enhancing = true;
+      try { enhanceSidebarSessionsTreeDom(box); } finally { enhancing = false; }
+    };
+    runEnhance();
+    try {
+      var obs = new MutationObserver(runEnhance);
+      obs.observe(box, { childList: true });
+    } catch (e) {}
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", attachObserver, { once: true });
+  } else {
+    attachObserver();
+  }
+
+  // Capture phase so clicking the collapse chevron never triggers host live-session navigation
+  document.addEventListener("click", function (ev) {
+    var t = ev && ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+    var togHost = t.closest("[data-toggle-session-host-group]");
+    if (togHost) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var hid = String(togHost.getAttribute("data-toggle-session-host-group") || "").trim();
+      if (!hid) return;
+      var curMap = readSidebarSessionHostCollapsedMap();
+      var nextMap = Object.assign({}, curMap);
+      nextMap[hid] = !Boolean(curMap[hid]);
+      writeSidebarSessionHostCollapsedMap(nextMap);
+      if (typeof renderSidebarSessions === "function") renderSidebarSessions();
+      return;
+    }
+    var togMore = t.closest("[data-toggle-session-host-more]");
+    if (togMore) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var mhid = String(togMore.getAttribute("data-toggle-session-host-more") || "").trim();
+      if (!mhid) return;
+      setSidebarSessionHostExpandedAll(mhid, !isSidebarSessionHostExpandedAll(mhid));
+      if (typeof renderSidebarSessions === "function") renderSidebarSessions();
+      return;
+    }
+  }, true);
+
+  document.addEventListener("toggle", function (ev) {
+    var el = ev && ev.target;
+    if (el && el.classList && el.classList.contains("sidebar-offline-hosts") && state) {
+      state.sidebarOfflineHostsOpen = Boolean(el.open);
+    }
+  }, true);
+}
+
+bindSidebarSessionTreeEvents();
 
 /* ===== Multi-AI Collaboration Single Truth (surface taskGlass) ===== */
 function getMergedCollabLanes() {

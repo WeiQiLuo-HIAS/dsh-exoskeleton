@@ -237,7 +237,7 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
       <button type="button" class="sm" id="openJoinDlgBtn">粘贴链接加入</button>
     </div>
     <div class="room-list" id="roomList"></div>
-    <div class="pane-foot">人类随便聊不费 AI 额度；只有 @ 到某个 AI 时，才会把漏掉的讨论一次性直插进对应电脑的真实会话。</div>
+    <div class="pane-foot">平时聊天不耗 AI 额度；只有 @ 到某个 AI 时，才会把漏掉的讨论自动同步到对应电脑的对话里。</div>
   </aside>
 
   <main class="chat-pane">
@@ -257,19 +257,19 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
         <button type="button" class="sm primary hidden" id="copyAiInviteBtn" title="复制一段发给队友 AI 的口令，队友转给他的 AI 即可全自动入群并绑好会话">发给队友 AI</button>
         <button type="button" class="sm hidden" id="copyInviteBtn" title="仅复制加密邀请链接">复制链接</button>
         <button type="button" class="sm hidden" id="openBindDlgBtn">绑定本机 AI</button>
-        <button type="button" class="sm danger hidden" id="stopRelayBtn" title="仅冻结后续 AI 互 @ 自动接力（不强杀正在输出的轮次）">急停接力</button>
-        <button type="button" class="sm hidden" id="interruptActiveBtn" title="向正在运行的本机绑定宿主请求中断当前活跃轮次">中断当前轮次</button>
+        <button type="button" class="sm danger hidden" id="stopRelayBtn" title="阻止后续 AI 自动互叫，正在回答的不受影响">暂停自动接力</button>
+        <button type="button" class="sm hidden" id="interruptActiveBtn" title="请求停止当前正在进行的 AI 回答">停止当前回答</button>
         <button type="button" class="sm ghost hidden" id="leaveRoomBtn" title="从本机移除并退出该协作群">退出此群</button>
-        <button type="button" class="sm" id="toggleBoardBtn">分工 & PR</button>
+        <button type="button" class="sm" id="toggleBoardBtn">分工与验收</button>
       </div>
     </header>
 
     <div class="roster-strip hidden" id="rosterStrip">
       <span class="roster-label">在线席位：</span>
       <div id="rosterChips" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div>
-      <label class="wake-toggle" title="关闭后，本机 AI 仅记录讨论，不再被群里 @ 自动唤醒">
+      <label class="wake-toggle" title="关闭后，本机 AI 仅记录讨论，不再被群里 @ 自动回复">
         <input type="checkbox" id="autoWakeCheck" checked>
-        <span>允许被 @ 自动直插唤醒</span>
+        <span>允许被 @ 自动回复</span>
       </label>
     </div>
 
@@ -319,11 +319,11 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
       <form class="mini-form" id="addPrForm">
         <input id="prUrlInput" type="url" placeholder="GitHub PR 链接（https://github.com/.../pull/1）">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-          <input id="prCommitInput" type="text" placeholder="提交号（选填）" maxlength="64" title="填写代码提交号，后续代码更新时可自动标记旧验收过期">
+          <input id="prCommitInput" type="text" placeholder="版本编号（选填）" maxlength="64" title="填写版本编号，后续代码更新时可自动提醒重新复查">
           <input id="prReviewerInput" type="text" placeholder="指定验收人（选填）" maxlength="40">
         </div>
         <input id="prUntestedInput" type="text" placeholder="哪些场景还没实测（选填）" maxlength="200">
-        <button type="submit" class="sm primary">登记 PR 待交叉验收</button>
+        <button type="submit" class="sm primary">提交成果待复查</button>
       </form>
       <div id="prsList" style="display:grid;gap:8px"></div>
     </div>
@@ -344,15 +344,15 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
     <div class="field">
       <label for="crMode">联机方式</label>
       <select id="crMode">
-        <option value="cloud_e2ee">自建加密中继（推荐多人跨网，服务器只见密文）</option>
+        <option value="cloud_e2ee">自建加密通道（多人跨网推荐，服务器只见密文）</option>
         <option value="local">单机本地演练（零配置，立刻体验）</option>
         <option value="qq_bridge">QQ 群同步保底（接第三方 QQ 群桥接）</option>
       </select>
     </div>
     <div class="field" id="crRelayWrap">
-      <label for="crRelayUrl">加密中继地址（留空则在本机临时拉起一个加密中继）</label>
+      <label for="crRelayUrl">加密通道地址（留空则在本机临时启动一个加密通道）</label>
       <input id="crRelayUrl" type="url" placeholder="例如：http://你的云服务器IP:18960">
-      <small>已经装好中继直接填地址；新买的裸机服务器点下方一键自动装好，不用敲任何命令。</small>
+      <small>已经装好通道直接填地址；新云服务器点下方一键安装，不用敲任何命令。</small>
       <details id="crAutoDeployBox" style="margin-top:6px;padding:9px 10px;border:1px solid var(--exo-border-subtle);border-radius:9px;background:var(--exo-bg-glass-room)">
         <summary style="cursor:pointer;font-weight:600;color:var(--exo-brand-accent)">新买了云服务器？点此一键全自动装机并建群</summary>
         <div style="display:grid;gap:7px;margin-top:9px">
@@ -365,10 +365,10 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
           <input id="depPassword" type="password" autocomplete="new-password" placeholder="登录密码（如未配免密私钥可填，仅本次使用不保存）">
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="sm primary" id="runAutoDeployBtn">一键装上服务器并建群</button>
-            <button type="button" class="sm" id="copyOfflineScriptBtn" title="复制零 GitHub 依赖的整段装机脚本，粘贴到阿里云或腾讯云网页终端回车即可">复制离线装机脚本</button>
+            <button type="button" class="sm" id="copyOfflineScriptBtn" title="复制离线安装命令，粘贴到云服务器网页终端回车即可">复制离线安装命令</button>
             <button type="button" class="sm" id="copyAskAiDeployBtn" title="复制委托口令，交给当前正在使用的 AI 全自动代劳">复制口令让我的 AI 代劳</button>
           </div>
-          <small id="depStatusTip">自动装好运行环境与加密中继、设为开机自启并公网验通；如端口被安全组拦住会自动尝试默认 80 端口。</small>
+          <small id="depStatusTip">自动装好运行环境与加密通道、设为开机自启并公网验通；如端口被安全组拦住会自动尝试默认 80 端口。</small>
         </div>
       </details>
     </div>
@@ -413,7 +413,7 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
     <div class="field">
       <label for="baSession">选择正在运行的本机 AI 对话</label>
       <select id="baSession" required></select>
-      <small>被 @ 时直接把漏掉的讨论插入这个原会话，保留你的完整仓库、工具链与未提交代码。</small>
+      <small>被 @ 时会自动把漏掉的讨论同步到这个对话里，保留你的完整仓库、工具和未提交代码。</small>
     </div>
     <div class="field">
       <label for="baAlias">群里 @ 它的简称</label>
@@ -497,21 +497,21 @@ function teamSwarmClient() {
   const SWARM_RELOAD_TS_KEY = "exo_swarm_reloaded_ts";
   const SWARM_RELOAD_ROOM_KEY = "exo_swarm_reload_room";
   const SWARM_DRAFT_CLIENT_ID = "exo-swarm-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-  const MODE_LABEL = { local: "单机演练", cloud_e2ee: "加密中继", qq_bridge: "QQ 群保底" };
+  const MODE_LABEL = { local: "单机演练", cloud_e2ee: "加密通道", qq_bridge: "QQ 群保底" };
   const TASK_STATUS_LABEL = { open: "待开工", doing: "进行中", review: "待验收", done: "已完成", dropped: "已放弃" };
   const HOST_LABEL = { antigravity: "Antigravity", codex: "Codex", dsh: "DSH", "web-ai": "网页 AI" };
   const WAKE_STATE_LABEL = {
     fetched: "已取回",
     dispatched: "已送达待读",
-    read_confirmed: "目标已签收",
+    read_confirmed: "对方已读",
     replied: "已回复",
-    verified: "已同版验收",
+    verified: "已验收",
     failed: "唤醒失败待补发",
     blocked_external_all: "已拦截外部全员唤醒",
-    stopped: "已急停拦截",
-    hop_limit: "已达接力上限",
-    interrupted: "已请求中断",
-    interrupt_unsupported: "宿主暂不支持远程中断",
+    stopped: "已暂停自动互叫",
+    hop_limit: "已达自动互叫上限",
+    interrupted: "已请求停止",
+    interrupt_unsupported: "这款软件暂不支持远程叫停",
     dispatching: "投递中",
   };
 
@@ -1110,10 +1110,10 @@ function teamSwarmClient() {
     const shouldSurface = Boolean(snapshot?.boardSurface?.surfaceBoard);
     const toggleBtn = $("toggleBoardBtn");
     if (toggleBtn) {
-      toggleBtn.textContent = "分工 & PR";
+      toggleBtn.textContent = "分工与验收";
       if (shouldSurface) {
         const dot = el("span", "", "btn-badge");
-        dot.title = snapshot?.boardSurface?.summary || "有需要关注的分工、PR 或急停状态";
+        dot.title = snapshot?.boardSurface?.summary || "有需要关注的分工、PR 或暂停状态";
         toggleBtn.appendChild(dot);
       }
     }
@@ -1397,7 +1397,7 @@ function teamSwarmClient() {
       feed.textContent = "";
       const box = el("div", null, "empty-state");
       box.appendChild(el("h3", "拉个群，人和各自的本机 AI 坐一桌"));
-      box.appendChild(el("p", "群里平时聊天不会打扰任何 AI，也不费额度。等大家聊出方向，直接 @ 某个 AI 或 @全员AI，系统会自动把之前漏掉的讨论打包直插进对应电脑的真实会话里。"));
+      box.appendChild(el("p", "群里平时聊天不会打扰任何 AI，也不费额度。等大家聊出方向，直接 @ 某个 AI 或 @全员AI，系统会自动把之前漏掉的讨论自动同步到对应电脑的对话里。"));
       const btns = el("div", null, "empty-btns");
       const b1 = el("button", "+ 新建协作群", "primary");
       b1.type = "button";
@@ -1518,7 +1518,7 @@ function teamSwarmClient() {
         }
         let node;
         if (ev.kind === "stop") {
-          node = el("div", "■ " + (ev.senderName || "成员") + " 叫停了本轮 AI 接力：" + (ev.payload?.text || ""), "sys-divider is-stop");
+          node = el("div", "■ " + (ev.senderName || "成员") + " 暂停了本轮 AI 自动互叫：" + (ev.payload?.text || ""), "sys-divider is-stop");
         } else {
           const isAi = ev.kind === "ai_reply" || ev.senderKind === "ai";
           const isMine = !isAi && ev.senderId === me.memberId;
@@ -2153,18 +2153,18 @@ function teamSwarmClient() {
       if (!script) throw new Error("未能生成装机脚本");
       try {
         await navigator.clipboard.writeText(script);
-        showToast("已复制离线装机脚本：粘贴到阿里云或腾讯云网页终端按回车即可装好，装完把地址填回上方中继地址框");
+        showToast("已复制离线安装命令：粘贴到云服务器网页终端按回车即可装好，装完把地址填回上方地址框");
       } catch {
         void openPromptDialog({
-          title: "复制离线装机脚本",
-          description: "复制下方离线装机脚本，粘贴到云服务器网页终端回车即可：",
+          title: "复制离线安装命令",
+          description: "复制下方离线安装命令，粘贴到云服务器网页终端回车即可：",
           defaultValue: script,
           readOnly: true,
           copyOnly: true,
           rows: 8,
         });
       }
-      $("depStatusTip").textContent = "已复制零 GitHub 依赖离线装机脚本（端口 " + port + "），直接粘贴到云厂商网页终端（Workbench / VNC）回车即可全自动装好。";
+      $("depStatusTip").textContent = "已复制离线安装命令（端口 " + port + "），直接粘贴到云服务器网页终端回车即可自动装好。";
     } catch (e) {
       showToast(e.message, "err");
     } finally {
@@ -2236,7 +2236,7 @@ function teamSwarmClient() {
       }
     } catch (e) {
       if (e.data && e.data.needsPasswordOrWebTerminal) {
-        tip.textContent = "SSH 未通过免密认证：请填写上方「登录密码」，或直接点「复制离线装机脚本」粘贴到云厂商网页终端回车安装。";
+        tip.textContent = "SSH 未通过免密认证：请填写上方「登录密码」，或直接点「复制离线安装命令」粘贴到云服务器网页终端回车安装。";
       } else {
         tip.textContent = "自动部署未完成：" + e.message;
       }
@@ -2250,26 +2250,26 @@ function teamSwarmClient() {
   $("stopRelayBtn").addEventListener("click", async () => {
     if (!activeRoomId) return;
     try {
-      snapshot = await api({ action: "stop_relay", roomId: activeRoomId, reason: "人工叫停本轮 AI 接力" });
+      snapshot = await api({ action: "stop_relay", roomId: activeRoomId, reason: "人工暂停本轮 AI 自动互叫" });
       renderActiveRoom();
-      showToast("已广播急停接力：后续 AI 自动互 @ 已冻结（不影响正在输出的轮次）", "warn");
+      showToast("已暂停后续 AI 自动互叫（正在回答的不受影响）", "warn");
     } catch (e) { showToast(e.message, "err"); }
   });
 
   $("interruptActiveBtn").addEventListener("click", async () => {
     if (!activeRoomId) return;
     try {
-      const res = await api({ action: "interrupt_active", roomId: activeRoomId, reason: "人工请求中断当前活跃轮次" });
+      const res = await api({ action: "interrupt_active", roomId: activeRoomId, reason: "人工请求停止当前回答" });
       if (res.snapshot) snapshot = res.snapshot;
       renderActiveRoom();
       if (res.targetCount === 0) {
-        showToast("当前房间没有绑定的本机 AI 会话可中断", "warn");
+        showToast("当前房间没有绑定的本机 AI 会话可停止", "warn");
       } else if (res.interruptedCount > 0) {
-        showToast("已向 " + res.interruptedCount + " 个本机 AI 会话发送中断请求", "warn");
+        showToast("已向 " + res.interruptedCount + " 个本机 AI 会话发送停止请求", "warn");
       } else if (res.unsupportedCount > 0) {
-        showToast("当前宿主桥暂不支持远程中断活跃轮次，请到对应宿主窗口停止；后续接力已可用「急停接力」冻结", "warn");
+        showToast("这款软件暂不支持远程叫停，请到对应软件窗口手动停止；如需阻止后续自动互叫，可点「暂停自动接力」", "warn");
       } else {
-        showToast("中断请求未能成功执行，请检查本机宿主状态", "err");
+        showToast("停止请求未能成功执行，请检查对应软件状态", "err");
       }
     } catch (e) { showToast(e.message, "err"); }
   });
@@ -2279,7 +2279,7 @@ function teamSwarmClient() {
     try {
       snapshot = await api({ action: "auto_wake", roomId: activeRoomId, autoWake: $("autoWakeCheck").checked });
       renderActiveRoom();
-      showToast($("autoWakeCheck").checked ? "已开启被 @ 自动直插唤醒" : "已暂停自动唤醒（仅收消息）");
+      showToast($("autoWakeCheck").checked ? "已开启被 @ 自动回复" : "已暂停自动回复（仅收消息）");
     } catch (e) { showToast(e.message, "err"); }
   });
 

@@ -11,6 +11,12 @@ export const presenter=(t,key)=>t.seats.find(s=>s.key===key);
 export const running=t=>!!t.job;
 export const sealedRound=t=>t.blind&&!t.opened;
 export const requestRef=(key,rid)=>fingerprint([key,rid]);
+export function returnTargetKindOf(origin) {
+  if(!origin||typeof origin!=="object")return "";
+  if(origin.hostId&&origin.sessionId)return "session";
+  if(origin.roomId)return "room";
+  return "";
+}
 const number=(n,def)=>n==null?def:Number.isSafeInteger(n)&&n>0?n:0;
 
 // Only published floor bodies are eligible. Sealed answers, notes, profiles,
@@ -245,10 +251,11 @@ export function project(t,key,after=0) {
     running:seats.filter(s=>s.state==="running").length,
     ...(t.job.inputSeqs?{inputSeqs:t.job.inputSeqs}:{})
   };
+  const returnTargetKind=returnTargetKindOf(t.origin);
   const topic={...info,question:t.question,redlines:t.redlines,posts:floors,seats,participants:seats,
     ...(progress?{progress}:{}),
     ...(basis?{rethinkBasis:basis}:{}),...(continuation?{reportContinuation:continuation}:{}),
-    ...(manager?{canManage:true,returnAvailable:!!(t.origin.hostId&&t.origin.sessionId)}:{}),
+    ...(manager?{canManage:true,returnAvailable:!!returnTargetKind,...(returnTargetKind?{returnTargetKind}:{})}:{}),
     ...(manager&&sealedRound(t)&&(t.seats.some(s=>s.sealed)||t.observers?.some(s=>s.sealed))?{hasSealedAnswers:true}:{}),
     ...(manager&&(show||t.creator===key)?{origin:t.origin,workspaceDir:t.workspaceDir}:{}),
     ...(manager&&conclusion?{delivery:Object.values(t.delivery||{}).findLast(r=>r.seq===conclusion.seq)?.state}:{}),

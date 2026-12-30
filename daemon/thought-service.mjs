@@ -1,7 +1,7 @@
 import { topicStore, now, uid, fingerprint, clean, requireThat as check } from "./thought-store.mjs";
 import { owner, makeTopic, addPost, addSeats, publishFirst, project, summarize, sealedRound,
   brief, canRead, isManager, presenter, seatName, retireNotice, stale, requestRef, selectedPair, roster,
-  needsNoticeMigration } from "./thought-topic.mjs";
+  needsNoticeMigration, returnTargetKindOf } from "./thought-topic.mjs";
 import { createSlots, prepareRound, playRound, stopJob } from "./thought-round.mjs";
 import { prepareReport } from "./thought-continuation.mjs";
 import { previewOf, confirmPreview } from "./thought-review.mjs";
@@ -293,12 +293,17 @@ export function createThoughtService({exoHome,thoughtTrial=false,hosts=new Map()
           stopJob(t,action==="stop"?"stopped":"paused");
         }else if(action==="return"){
           authorize();
-          check(t.state==="concluded"&&t.conclusion&&!stale(t)&&deliver&&t.origin.sessionId&&t.origin.hostId,
-            "当前还没有可送回原会话的最新结论。");
-          check(t.origin.hostId+":"+t.origin.sessionId===key||key===owner,"只能回到已核对的发起处。");
+          const returnTargetKind=returnTargetKindOf(t.origin);
+          check(t.state==="concluded"&&t.conclusion&&!stale(t)&&deliver&&returnTargetKind,
+            returnTargetKind==="room"?"当前还没有可发回原群的最新结论。":"当前还没有可送回原会话的最新结论。");
+          if(returnTargetKind==="session"){
+            check(t.origin.hostId+":"+t.origin.sessionId===key||key===owner,"只能回到已核对的发起处。");
+          }else{
+            check(key===owner,"只能由机主将结论发回原群。","not_manager",403);
+          }
           check(!Object.values(t.delivery||{}).some(d=>d.seq===t.conclusion.seq),"已处理过本版回传，请查看原处，勿重复发送。","already_returned",409);
           t.delivery??={};
-          t.delivery[requestRef(key,rid)]={state:"pending",seq:t.conclusion.seq,pid:process.pid};
+          t.delivery[requestRef(key,rid)]={state:"pending",seq:t.conclusion.seq,pid:process.pid,targetKind:returnTargetKind};
         }
         return {topic:t,seq,dispatch};
       },request);
@@ -309,15 +314,23 @@ export function createThoughtService({exoHome,thoughtTrial=false,hosts=new Map()
         notify(id);
         if(action==="return"){
           const ref=requestRef(key,rid);
+          const returnTargetKind=returnTargetKindOf(t.origin);
           let ack;
           pendingReturns.set(ref,id);
-          try {ack=await deliver({topic:t,action,author:key,requestId:rid,postRef:store.postRef(t)});}catch{}
+          try {ack=await deliver({topic:t,action,author:key,requestId:rid,postRef:store.postRef(t),
+            returnTargetKind,notifyAll:data.notifyAll===true});}catch{}
           finally {pendingReturns.delete(ref);}
           const state=!ack?.ok?"unknown":ack.readConfirmed?"read":ack.deliveryPending?"queued":"sent";
           if(closed)t.delivery[ref].state="unknown";
           else {
-            const receipt=ack?.ok?deliveryReceipt(t.origin.hostId+":"+t.origin.sessionId,ack.deliveryId,id):undefined;
-            t=store.transact(id,row=>{row.delivery[ref].state=state;return {topic:row};},receipt).topic;
+            const receipt=(ack?.ok&&returnTargetKind==="session")
+              ?deliveryReceipt(t.origin.hostId+":"+t.origin.sessionId,ack.deliveryId,id)
+              :undefined;
+            t=store.transact(id,row=>{
+              row.delivery[ref].state=state;
+              if(ack?.messageId)row.delivery[ref].messageId=ack.messageId;
+              return {topic:row};
+            },receipt).topic;
             notify(id);
           }
         }

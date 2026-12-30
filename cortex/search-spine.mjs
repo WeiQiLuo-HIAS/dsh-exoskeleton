@@ -11,7 +11,7 @@ import { loadSparseGraph, runSparsePpr } from "./graph-ppr.mjs";
 import { createIndexDb } from "./index-db.mjs";
 import { rankAndFormatCandidates, readBoundedRange } from "./search-ranker.mjs";
 import { buildFtsQuery, extractQueryTerms } from "./tokenizer.mjs";
-import { buildTreeIndex, loadTreeIndex, queryTreeIndex } from "./tree-index.mjs";
+import { buildTreeIndex, loadTreeIndex, queryTreeIndex, updateTreeDocument } from "./tree-index.mjs";
 
 const RRF_K = 40;
 const MEMRL_ALPHA = 0.25;
@@ -30,6 +30,26 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
 
   function markDirty() {
     dirty = true;
+  }
+
+  // Never turn a cold or incomplete cache into an apparently complete one.
+  // A hot one can absorb a known local edit without opening unrelated files.
+  function updateLocalDocument(path, raw, mtimeMs) {
+    if (!cachedTree || !indexDb.isCachePresent() || !existsSync(join(outDir, "tree-index.json"))) {
+      markDirty();
+      return;
+    }
+    try {
+      const parsed = indexDb.syncLocalDocument(path, raw, mtimeMs);
+      cachedTree = updateTreeDocument(outDir, cachedTree, path, raw, parsed);
+      cachedGraph = null; // Reload from SQLite only if a search needs it.
+      lastSyncAt = Date.now(); // Leave any other pending dirty flag intact.
+    } catch {
+      // Markdown is already durable. Discard both derived views so the next
+      // full read can repair even a partly completed cache refresh.
+      cachedTree = cachedGraph = null;
+      markDirty();
+    }
   }
 
   function syncIndex(force = false) {
@@ -69,11 +89,16 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
       cachedTree = loadTreeIndex(outDir) || buildTreeIndex({ homeDir, cortexDir: cDir, tapeDir: tDir, cacheDir: outDir });
     }
     const filterDomain = typeof opts.domain === "string" && opts.domain.trim() ? opts.domain.trim().toLowerCase() : "";
+    const filterSourceId = typeof opts.sourceId === "string" ? opts.sourceId.trim() : "";
+    const sourcePrefix = filterSourceId ? `external/${filterSourceId}/` : "";
     const includeArchive = opts.includeArchive === true;
-    const includeTape = opts.includeTape !== false;
+    const includeTape = filterSourceId ? false : opts.includeTape !== false;
 
     const cortex = (cachedTree.cortex || []).filter(
-      (doc) => (includeArchive || doc.status !== "archived") && (!filterDomain || doc.domain.toLowerCase() === filterDomain),
+      (doc) =>
+        (includeArchive || doc.status !== "archived") &&
+        (!filterDomain || doc.domain.toLowerCase() === filterDomain) &&
+        (!sourcePrefix || String(doc.path || "").startsWith(sourcePrefix)),
     );
     const tape = includeTape
       ? (cachedTree.tape || [])
@@ -85,21 +110,27 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
       : [];
 
     const matchedNodes = opts.query || (Array.isArray(opts.queries) && opts.queries.length > 0)
-      ? queryTreeIndex(cachedTree, { ...opts, includeArchive, includeTape })
+      ? queryTreeIndex(cachedTree, { ...opts, sourceId: filterSourceId || undefined, includeArchive, includeTape })
       : undefined;
 
     return { ok: true, generatedAt: cachedTree.generatedAt, stats: cachedTree.stats, cortex, tape, ...(matchedNodes ? { matches: matchedNodes } : {}) };
   }
 
-  function runFtsBucket(conn, tableName, parsedQueries, limit) {
+  function runFtsBucket(conn, tableName, parsedQueries, limit, pathPrefix = "") {
     const byRowid = new Map();
-    const stmt = conn.prepare(
-      `SELECT rowid, bm25(${tableName}, 1.0, 2.5, 2.0) AS rank FROM ${tableName} WHERE ${tableName} MATCH ? ORDER BY rank LIMIT ?`,
-    );
+    const stmt = pathPrefix
+      ? conn.prepare(
+          `SELECT ${tableName}.rowid AS rowid, bm25(${tableName}, 1.0, 2.5, 2.0) AS rank FROM ${tableName} JOIN chunks c ON c.rowid = ${tableName}.rowid WHERE ${tableName} MATCH ? AND substr(c.path, 1, ?) = ? ORDER BY rank LIMIT ?`,
+        )
+      : conn.prepare(
+          `SELECT rowid, bm25(${tableName}, 1.0, 2.5, 2.0) AS rank FROM ${tableName} WHERE ${tableName} MATCH ? ORDER BY rank LIMIT ?`,
+        );
     const execExpr = (expr, boost) => {
       if (!expr) return 0;
       let rows;
-      try { rows = stmt.all(expr, limit); } catch { return 0; }
+      try {
+        rows = pathPrefix ? stmt.all(expr, pathPrefix.length, pathPrefix, limit) : stmt.all(expr, limit);
+      } catch { return 0; }
       for (let i = 0; i < rows.length; i += 1) {
         const rowid = Number(rows[i].rowid);
         const strength = (1 / (1 + i * 0.25)) * boost + Math.min(2.0, Math.abs(Number(rows[i].rank) || 0) * 0.05);
@@ -155,8 +186,10 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
     }
 
     const filterDomain = typeof opts.domain === "string" && opts.domain.trim() ? opts.domain.trim().toLowerCase() : "";
+    const filterSourceId = typeof opts.sourceId === "string" ? opts.sourceId.trim() : "";
+    const sourcePrefix = filterSourceId ? `external/${filterSourceId}/` : "";
     const includeArchive = opts.includeArchive === true;
-    const includeTape = opts.includeTape !== false;
+    const includeTape = filterSourceId ? false : opts.includeTape !== false;
     const topK = Math.max(1, Math.min(50, Number(opts.topK) || 10));
     const activeEnvFp = typeof opts.envFingerprint === "string" ? opts.envFingerprint.trim() : "";
 
@@ -165,8 +198,8 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
     const { db: conn } = indexDb.ensureDb();
     const ftsLimit = Math.max(40, topK * 5);
 
-    // Track 1: Dual-bucket pre-tokenized FTS5 BM25
-    const cortexFtsRaw = runFtsBucket(conn, "cortex_fts", parsedQueries, ftsLimit);
+    // Track 1: Dual-bucket pre-tokenized FTS5 BM25 (pre-filtered by sourcePrefix BEFORE LIMIT!)
+    const cortexFtsRaw = runFtsBucket(conn, "cortex_fts", parsedQueries, ftsLimit, sourcePrefix);
     const tapeFtsRaw = includeTape ? runFtsBucket(conn, "tape_fts", parsedQueries, ftsLimit) : [];
     const chunkByRowid = fetchBy(conn, "rowid", [...cortexFtsRaw.map((x) => x.rowid), ...tapeFtsRaw.map((x) => x.rowid)]);
 
@@ -183,7 +216,8 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
       Boolean(ch) &&
       (includeArchive || ch.status !== "archived") &&
       (includeTape || ch.bucket !== "tape") &&
-      (!filterDomain || ch.domain.toLowerCase() === filterDomain);
+      (!filterDomain || ch.domain.toLowerCase() === filterDomain) &&
+      (!sourcePrefix || String(ch.path || "").startsWith(sourcePrefix));
 
     const pprSeeds = [];
     let cRank = 0;
@@ -209,17 +243,69 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
 
     // Track 2: PageIndex structural & temporal directory tree
     const treeHits = queryTreeIndex(cachedTree, {
-      queries: queryList, domain: filterDomain, includeArchive, includeTape, topK: Math.max(20, topK * 3),
+      queries: queryList, domain: filterDomain, sourceId: filterSourceId || undefined, includeArchive, includeTape, topK: Math.max(20, topK * 3),
     });
     const treeChunkMap = fetchBy(conn, "chunk_id", treeHits.map((h) => h.locator).filter((id) => !candidates.has(id)));
+    const unresolvedTreePaths = [
+      ...new Set(
+        treeHits
+          .filter((th) => th.kind !== "tape_session" && !candidates.has(th.locator) && !treeChunkMap.has(th.locator) && th.path)
+          .map((th) => th.path),
+      ),
+    ];
+    const chunksByPath = new Map();
+    if (unresolvedTreePaths.length > 0) {
+      const pathRows = conn
+        .prepare(`SELECT * FROM chunks WHERE path IN (${unresolvedTreePaths.map(() => "?").join(",")}) ORDER BY line_start ASC`)
+        .all(...unresolvedTreePaths);
+      for (const row of pathRows) {
+        let arr = chunksByPath.get(row.path);
+        if (!arr) { arr = []; chunksByPath.set(row.path, arr); }
+        arr.push(row);
+      }
+    }
+    const resolveTreeChunk = (th) => {
+      const exact = candidates.get(th.locator)?.chunk || treeChunkMap.get(th.locator);
+      if (exact) return exact;
+      if (!th.path) return null;
+      const start = Number(th.lineStart) || 1;
+      const end = Number(th.lineEnd) || start;
+      let bestCand = null;
+      let bestRrf = -1;
+      for (const entry of candidates.values()) {
+        const ch = entry.chunk;
+        if (!ch || ch.path !== th.path) continue;
+        if (ch.line_start <= end && ch.line_end >= start && entry.rrf > bestRrf) {
+          bestRrf = entry.rrf;
+          bestCand = ch;
+        }
+      }
+      if (bestCand) return bestCand;
+      const rows = chunksByPath.get(th.path) || [];
+      let bestRow = null;
+      let bestOverlap = -1;
+      for (const row of rows) {
+        const overlap = Math.min(row.line_end, end) - Math.max(row.line_start, start) + 1;
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestRow = row;
+        }
+      }
+      return bestOverlap > 0 ? bestRow : null;
+    };
+    const treeCredited = new Set();
     for (let i = 0; i < treeHits.length; i += 1) {
       const th = treeHits[i];
-      const ch = candidates.get(th.locator)?.chunk || treeChunkMap.get(th.locator);
+      const ch = th.kind === "tape_session" ? null : resolveTreeChunk(th);
       if (ch && allowedChunk(ch)) {
+        if (treeCredited.has(ch.chunk_id)) continue;
+        treeCredited.add(ch.chunk_id);
         const cand = ensureCand(ch);
         cand.rrf += 0.6 / (RRF_K + i + 1);
         cand.via.add("tree");
       } else if (th.kind === "tape_session" && includeTape) {
+        if (treeCredited.has(th.locator)) continue;
+        treeCredited.add(th.locator);
         const cand = ensureCand({
           chunk_id: th.locator, path: th.path, bucket: "tape", status: "tape", domain: th.domain,
           heading_path: th.headingPath, line_start: th.lineStart, line_end: th.lineEnd,
@@ -231,6 +317,10 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
     }
 
     // Track 3: Zero-LLM Concept-Passage sparse PPR
+    if (!cachedGraph) {
+      cachedGraph = loadSparseGraph(conn);
+      cachedVersion = indexDb.getVersion();
+    }
     const pprHits = runSparsePpr(cachedGraph, {
       queryTerms: allTerms, seedChunks: pprSeeds, includeArchive, includeTape, iterations: 18, topK: Math.max(20, topK * 3),
     });
@@ -314,6 +404,7 @@ export function createSearchSpine({ homeDir, cortexDir, tapeDir, cacheDir }) {
     syncIndex,
     rebuildCache,
     markDirty,
+    updateLocalDocument,
     getStats,
     close: () => indexDb.close(),
   };

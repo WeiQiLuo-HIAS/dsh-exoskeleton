@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-<title>外骨骼递卡浮岛</title>
+<title>外骨骼提醒</title>
 <style>
   :root,
   html[data-theme="light"] {
@@ -338,6 +338,7 @@
     justify-content: space-between;
     gap: 6px;
     padding-top: 2px;
+    min-width: 0;
   }
 
   .actions-main {
@@ -345,26 +346,28 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 0;
+    overflow: hidden;
   }
 
   .actions-util {
     display: flex;
     align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
+    gap: 2px;
+    flex: 0 0 auto;
   }
 
   .btn {
     height: 30px;
-    padding: 0 11px;
+    padding: 0 10px;
     border-radius: 8px;
     font-size: 12px;
     font-weight: 520;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
+    min-width: 0;
     white-space: nowrap;
     transition:
       transform 130ms var(--ease-out),
@@ -379,13 +382,16 @@
   .btn-primary {
     background: var(--pri-bg);
     color: var(--pri-ink);
-    max-width: 188px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
   }
   .btn-primary:hover:not(:disabled) {
     background: var(--pri-hover);
   }
   .btn-primary span,
   .btn-secondary span {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -394,7 +400,12 @@
     background: transparent;
     color: var(--ink-1);
     border: 1px solid var(--border-strong);
+    flex: 0 0 auto;
     max-width: 112px;
+  }
+  .more-options .btn-secondary {
+    flex: 0 1 auto;
+    max-width: 100%;
   }
   .btn-secondary:hover:not(:disabled) {
     background: var(--bg-surface-hover);
@@ -532,8 +543,8 @@
       <div class="actions" id="actions">
         <div class="actions-main" id="actionsMain"></div>
         <div class="actions-util">
-          <button type="button" class="btn btn-ghost" id="openBtn">打开看</button>
-          <button type="button" class="btn btn-ghost" id="pushAwayBtn">推走</button>
+          <button type="button" class="btn btn-ghost" id="openBtn">打开</button>
+          <button type="button" class="btn btn-ghost" id="pushAwayBtn">稍后</button>
         </div>
       </div>
 

@@ -526,7 +526,13 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("role-codex");
     expect(html).toContain("界面已有新版 · 点击刷新");
     expect(html).toContain("全部项目");
-    expect(html).toContain("查看方案");
+    expect(html).toContain('id="navTasksItem" data-view="blueprint"');
+    expect(html).toContain('id="navTasksBadge"');
+    expect(html).toContain("任务面板");
+    expect(html).toContain("任务与方案");
+    expect(html).toContain("打开任务面板");
+    expect(html).toContain("改适用范围");
+    expect(html).toContain("领域知识");
     expect(html).toContain("待定草稿");
     expect(html).toContain("/api/exoskeleton/assets");
     for (const removedJargon of ["现在需要我吗", "并发工作区实况", "切入现场", "看蓝图与草稿", "独立待定草稿列", "复制改动包给外部 AI"]) {
@@ -662,7 +668,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("/api/exoskeleton/sessions/send");
     expect(html).toContain("在本机 ShellMind 中打开并导入");
     expect(html).toContain("data-open-shellmind");
-    expect(html).toContain("屏蔽旧思路");
+    expect(html).toContain("独立复查模式");
     expect(html).toContain("整理最近记录");
     expect(html).toContain('id="settingsPolicyBox"');
     expect(html).toContain('id="extOfflineBanner"');
@@ -671,7 +677,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("function resolvePreviewViewSelection");
     expect(agyAppHtml).toContain("function computeHomeDecisionGate");
     expect(agyAppHtml).toContain("function resolvePreviewViewSelection");
-    expect(agyAppHtml).toContain("屏蔽旧思路");
+    expect(agyAppHtml).toContain("独立复查模式");
     expect(agyAppHtml).toContain("整理最近记录");
     expect(agyAppHtml).toContain("换机与备份同步");
     expect(agyAppHtml).toContain("/api/exoskeleton/memory/sync");
@@ -894,7 +900,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(timeoutHtml).toContain("gpt-5");
     expect(timeoutHtml).toContain("所有接口均已限制本机回环访问。");
     expect(timeoutHtml).toContain('data-choice="accept_partial"');
-    expect(timeoutHtml).toContain("仅按已有结果收口");
+    expect(timeoutHtml).toContain("直接结束");
     expect(timeoutHtml).toContain('data-choice="dismiss"');
     expect(timeoutHtml).toContain("归档移除");
     expect(timeoutHtml).not.toContain("复制改动包给外部 AI");
@@ -936,7 +942,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(sameModelHtml).toContain("同模型复查");
     expect(sameModelHtml).toContain("属于同模型复查");
     expect(sameModelHtml).toContain("逻辑无异常");
-    expect(sameModelHtml).toContain("确认收口");
+    expect(sameModelHtml).toContain("确认完成");
     expect(sameModelHtml).toContain("归档移除");
     expect(sameModelHtml).not.toContain("双模型真分歧");
     expect(sameModelHtml).not.toContain("采纳意见 A");
@@ -988,7 +994,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     const mockState = {
       workspaces: [
         { workspaceDir: "C:\\work\\dsh-workbench-v2", projectName: "外骨骼", name: "dsh-workbench-v2" },
-        { workspaceDir: "C:\\Users\\hp\\.exoskeleton\\default-workspace", name: "default-workspace", isNoise: true },
+        { workspaceDir: "C:\\Users\\alice\\.exoskeleton\\default-workspace", name: "default-workspace", isNoise: true },
       ],
       workspacesOverview: {
         projects: [
@@ -999,7 +1005,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
       sessionHosts: [
         { hostId: "antigravity", hostName: "Antigravity", connected: true, sessions: [{ sessionId: "ag-1", title: "反重力推理心跳 · 第 3 轮" }] },
         { hostId: "codex", hostName: "Codex", online: true, connected: true, sessions: [{ sessionId: "cx-1", title: "架构复核", workspaceDir: "C:\\work\\dsh-workbench-v2" }] },
-        { hostId: "dsh", hostName: "DSH", connected: true, sessions: [{ sessionId: "dsh-1", title: "desktop", workspaceDir: "C:\\Users\\hp\\.dsh\\profiles\\desktop" }] },
+        { hostId: "dsh", hostName: "DSH", connected: true, sessions: [{ sessionId: "dsh-1", title: "desktop", workspaceDir: "C:\\Users\\alice\\.dsh\\profiles\\desktop" }] },
       ],
       mobileHosts: [],
       mobileStatus: { online: true },
@@ -1021,14 +1027,14 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
 
     // 3. Frontend fallback sanitizes UUID/scratch, default-workspace, DSH desktop, and heartbeat titles
     expect(api.workspaceBaseName("C:\\work\\dsh-workbench-v2")).toBe("外骨骼");
-    expect(api.cleanHumanWorkspaceName("default-workspace", "C:\\Users\\hp\\.exoskeleton\\default-workspace")).toBe("默认工作区");
-    expect(api.cleanHumanWorkspaceName("bc24855a-96e7-40bd-b379-99c998a40832 / scratch", "C:\\Users\\hp\\.gemini\\antigravity\\brain\\bc24855a-96e7-40bd-b379-99c998a40832\\scratch")).toBe("临时草稿");
-    expect(api.cleanHumanWorkspaceName("", "C:\\Users\\hp\\.dsh\\profiles\\desktop")).toBe("DSH 主窗口");
+    expect(api.cleanHumanWorkspaceName("default-workspace", "C:\\Users\\alice\\.exoskeleton\\default-workspace")).toBe("默认工作区");
+    expect(api.cleanHumanWorkspaceName("bc24855a-96e7-40bd-b379-99c998a40832 / scratch", "C:\\Users\\alice\\.gemini\\antigravity\\brain\\bc24855a-96e7-40bd-b379-99c998a40832\\scratch")).toBe("临时草稿");
+    expect(api.cleanHumanWorkspaceName("", "C:\\Users\\alice\\.dsh\\profiles\\desktop")).toBe("DSH 主窗口");
     expect(api.isHeartbeatSessionTitle("反重力推理心跳 · 第 12 轮")).toBe(true);
     expect(api.isHeartbeatSessionTitle("反重力回合结束 · NO_TOOL_CALL")).toBe(true);
     expect(api.sanitizeSessionDisplayTitle("反重力推理心跳 · 第 12 轮", "antigravity", { workspaceDir: "C:\\work\\dsh-workbench-v2" })).toBe("反重力 · 外骨骼");
     expect(api.sanitizeSessionDisplayTitle("反重力回合结束 · NO_TOOL_CALL", "antigravity", { workspaceDir: "C:\\work\\dsh-workbench-v2" })).toBe("反重力 · 外骨骼");
-    expect(api.sanitizeSessionDisplayTitle("desktop", "dsh", { workspaceDir: "C:\\Users\\hp\\.dsh\\profiles\\desktop" })).toBe("DSH 主对话");
+    expect(api.sanitizeSessionDisplayTitle("desktop", "dsh", { workspaceDir: "C:\\Users\\alice\\.dsh\\profiles\\desktop" })).toBe("DSH 主对话");
     expect(api.sanitizeSessionDisplayTitle("修复登录弹窗", "codex", {})).toBe("修复登录弹窗");
   });
 
@@ -1100,7 +1106,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
       "exo.extension.bridge",
       "merge_compromise",
       "request_more_evidence",
-      "已检测到 ChemSmith 原生画板 · 一键完整承载（不重造轮子）",
+      "已检测到本项目专属画板",
       "外骨骼是你现有 AI 软件的共享工作台与手机端连接枢纽",
       "效果预览",
       "进原会话追问",
@@ -1255,6 +1261,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(helpers.shouldShowPrefTitle("汇报风格", "先说结论与下一步，少说套话")).toBe(true);
     expect(helpers.formatMemoryScopeLabel({ scope: "global" })).toBe("适用：全部项目");
     expect(helpers.formatMemoryScopeLabel({ appliesTo: ["*"] })).toBe("适用：全部项目");
+    expect(helpers.formatMemoryScopeLabel({ appliesTo: ["核磁", "SI制图"] })).toBe("适用：核磁 · SI制图");
     expect(helpers.isBannedWatchdogCatalogItem({ id: "stall_watchdog", title: "静默失速看门狗与自动叫醒" })).toBe(true);
     expect(helpers.formatBlueprintBodyHtml("总览说明\n1. 第一步\n2. 第二步")).toContain('<ul class="bp-list">');
 
@@ -1265,7 +1272,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(renderTeamPage()).toContain("--exo-bg-canvas: #141513");
     expect(renderPeekHtml()).toContain("--exo-bg-canvas: #F8F7F4");
     expect(renderPeekHtml()).toContain("--exo-bg-canvas: #141513");
-    expect(renderPeekHtml()).toContain("流程配置文件");
+    expect(renderPeekHtml()).toContain("工作流");
     expect(renderPeekHtml()).not.toContain("JSON 流程");
 
     // 8. Main sidebar surfaces custom room groups directly beneath 全员群聊 and switches to rooms view

@@ -331,6 +331,7 @@ function makeMuxConnectError(reason) {
 function openSingleMuxSocket(meta, {
   timeout = 3000,
   subscribe = false,
+  strictDesktop = false,
   connectFn = createConnection,
   onNotification = null,
   onClose = null,
@@ -402,6 +403,10 @@ function openSingleMuxSocket(meta, {
 
         if (!authed) {
           if (msg.type === "auth_result" && msg.ok === true) {
+            if (strictDesktop && (msg.pid !== meta.pid || msg.codexPid !== meta.codexPid
+              || msg.kind !== "desktop" || msg.initialized !== true)) {
+              return failConnect("mux_desktop_not_verified");
+            }
             authed = true;
             if (subscribe) {
               if (!send({ type: "subscribe" })) return failConnect("mux_subscribe_write_failed");
@@ -477,12 +482,15 @@ async function openAuthenticatedMuxSocket({
   sessionId = "",
   timeout = 3000,
   subscribe = false,
+  strictDesktop = false,
   connectFn = createConnection,
   onNotification = null,
   onClose = null,
   onError = null,
 } = {}) {
-  const candidates = listCodexBridgeMetas(exoHome, { threadId, sessionId, pruneStale: true });
+  const candidates = listCodexBridgeMetas(exoHome, { threadId, sessionId, pruneStale: !strictDesktop })
+    .filter(meta => !strictDesktop || meta.kind === "desktop");
+  if (strictDesktop && candidates.length > 1) throw makeMuxConnectError("mux_desktop_ambiguous");
   if (!candidates.length) {
     throw makeMuxConnectError("mux_bridge_offline");
   }
@@ -495,6 +503,7 @@ async function openAuthenticatedMuxSocket({
       return await openSingleMuxSocket(meta, {
         timeout: perAttemptTimeout,
         subscribe,
+        strictDesktop,
         connectFn,
         onNotification,
         onClose,
@@ -558,6 +567,7 @@ export async function subscribeCodexMuxEvents({
   onClose = null,
   onError = null,
   timeout = 3500,
+  strictDesktop = false,
   connectFn = createConnection,
 } = {}) {
   const conn = await openAuthenticatedMuxSocket({
@@ -566,6 +576,7 @@ export async function subscribeCodexMuxEvents({
     sessionId,
     timeout,
     subscribe: true,
+    strictDesktop,
     connectFn,
     onNotification: onEvent,
     onClose,

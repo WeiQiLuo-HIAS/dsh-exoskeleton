@@ -238,6 +238,12 @@ function fallbackClassifyPushCandidate(rawEvent) {
   if (eventName === "question.opened" || eventName === "remote.approval") {
     const qid = String(payload.questionId || payload.approvalId || payload.id || "");
     if (!qid) return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "missing_id" };
+    const rawTopic = String(payload.topic || "待确认事项");
+    const cleanTopic = /^workflow:/i.test(rawTopic) ? "工作流确认" : rawTopic;
+    const ownerHostId = String(payload.ownerHostId || payload.originHostId || payload.ownerSession?.hostId || payload.hostId || "").trim().toLowerCase();
+    const ownerSessionId = String(payload.ownerSessionId || payload.originSessionId || payload.ownerSession?.sessionId || payload.sessionId || "").trim();
+    const createdAt = String(payload.createdAt || payload.recordedAt || payload.at || new Date().toISOString());
+    const createdMs = Date.parse(createdAt);
     return {
       shouldPush: true,
       category: "blocking_decision",
@@ -251,17 +257,26 @@ function fallbackClassifyPushCandidate(rawEvent) {
         blockingCompute: true,
         projectName: String(payload.projectName || (payload.workspaceDir ? basename(payload.workspaceDir) : "当前项目")),
         workspaceDir: String(payload.workspaceDir || ""),
-        batchLabel: String(payload.topic || "待拍板"),
-        statusLine: "算力等待中 · 需拍板",
-        title: String(payload.topic || "待确认事项"),
-        summaryLines: [String(payload.question || payload.reason || payload.topic || "需要你的确认")].slice(0, 2),
+        ...(ownerHostId ? { ownerHostId } : {}),
+        ...(ownerSessionId ? { ownerSessionId } : {}),
+        ...(payload.runId ? { runId: String(payload.runId) } : {}),
+        ...(payload.workflowId ? { workflowId: String(payload.workflowId) } : {}),
+        batchLabel: cleanTopic,
+        statusLine: "等待你确认",
+        title: cleanTopic,
+        summaryLines: [String(payload.question || payload.reason || cleanTopic || "需要你的确认")].slice(0, 2),
         options: Array.isArray(payload.options) && payload.options.length ? payload.options.slice(0, 6) : ["同意继续", "暂缓处理"],
-        createdAt: String(payload.createdAt || new Date().toISOString()),
+        createdAt,
+        ...(Number.isFinite(createdMs) ? { sinceMs: createdMs } : {}),
       },
     };
   }
   if ((eventName === "review.compared" || eventName === "review.dispatched") && (payload.needsHumanDecision === true || (Array.isArray(payload.conflicts) && payload.conflicts.length > 0))) {
     const cid = String(payload.compareId || payload.reviewId || `rc-${Date.now()}`);
+    const ownerHostId = String(payload.ownerHostId || payload.originHostId || payload.ownerSession?.hostId || payload.hostId || "").trim().toLowerCase();
+    const ownerSessionId = String(payload.ownerSessionId || payload.originSessionId || payload.ownerSession?.sessionId || payload.sessionId || "").trim();
+    const createdAt = String(payload.createdAt || new Date().toISOString());
+    const createdMs = Date.parse(createdAt);
     return {
       shouldPush: true,
       category: "blocking_decision",
@@ -275,12 +290,15 @@ function fallbackClassifyPushCandidate(rawEvent) {
         blockingCompute: true,
         projectName: String(payload.projectName || (payload.workspaceDir ? basename(payload.workspaceDir) : "当前项目")),
         workspaceDir: String(payload.workspaceDir || ""),
-        batchLabel: "双模型分歧",
-        statusLine: "停等定案 · 需二选一",
-        title: String(payload.topic || "双模型方案分歧"),
-        summaryLines: [String(payload.topic || "独立复核存在分歧，需要你定案")],
+        ...(ownerHostId ? { ownerHostId } : {}),
+        ...(ownerSessionId ? { ownerSessionId } : {}),
+        batchLabel: "方案分歧",
+        statusLine: "方案有分歧 · 待选择",
+        title: String(payload.topic || "方案存在分歧"),
+        summaryLines: [String(payload.topic || "复核结果存在分歧，需要你选择")],
         options: ["选方案 A", "选方案 B"],
-        createdAt: String(payload.createdAt || new Date().toISOString()),
+        createdAt,
+        ...(Number.isFinite(createdMs) ? { sinceMs: createdMs } : {}),
       },
     };
   }
@@ -350,6 +368,40 @@ function fallbackIsResolutionEvent(rawEvent) {
       const bare = cid.replace(/^rc:/, "");
       ids.push(cid.startsWith("rc:") ? cid : `rc:${cid}`, bare);
     }
+  } else if (eventName === "decision.superseded") {
+    const pushUnique = (val) => {
+      const s = String(val ?? "").trim();
+      if (s && !ids.includes(s)) ids.push(s);
+    };
+    const pushArray = (arr, prefix = "") => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        const s = String(item ?? "").trim();
+        if (!s) continue;
+        if (prefix && !s.startsWith(prefix)) pushUnique(`${prefix}${s}`);
+        pushUnique(s);
+        if (s.startsWith("q:") || s.startsWith("rc:") || s.startsWith("mp:")) {
+          pushUnique(s.slice(s.indexOf(":") + 1));
+        }
+      }
+    };
+    pushArray(payload?.ids);
+    pushArray(payload?.cardIds);
+    pushArray(payload?.questionIds, "q:");
+    pushArray(payload?.compareIds, "rc:");
+    pushArray(payload?.proposalIds, "mp:");
+    const singleCard = String(payload?.cardId || payload?.id || "").trim();
+    if (singleCard) {
+      pushUnique(singleCard);
+      if (singleCard.startsWith("q:") || singleCard.startsWith("rc:") || singleCard.startsWith("mp:")) {
+        pushUnique(singleCard.slice(singleCard.indexOf(":") + 1));
+      }
+    }
+    const singleQid = String(payload?.questionId || payload?.approvalId || "").trim();
+    if (singleQid) {
+      pushUnique(`q:${singleQid}`);
+      pushUnique(singleQid);
+    }
   }
   return { resolved: ids.length > 0, ids, kind: eventName };
 }
@@ -414,6 +466,29 @@ export function createDecisionIslandController(opts = {}) {
   const pushedAwayIds = new Set();
   const copiedHandoffIds = new Set();
   const heldByQuietIds = new Set();
+  const supersededIdsSet = new Set();
+
+  function rememberSupersededId(rawId) {
+    const s = String(rawId ?? "").trim();
+    if (!s) return;
+    supersededIdsSet.add(s);
+    if (s.startsWith("q:") || s.startsWith("rc:") || s.startsWith("mp:")) {
+      supersededIdsSet.add(s.slice(s.indexOf(":") + 1));
+    }
+    if (supersededIdsSet.size > 400) {
+      const oldest = supersededIdsSet.values().next().value;
+      if (oldest !== undefined) supersededIdsSet.delete(oldest);
+    }
+  }
+
+  function isCardMarkedSuperseded(card) {
+    if (!card || typeof card !== "object") return false;
+    if (card.id && supersededIdsSet.has(card.id)) return true;
+    if (card.questionId && (supersededIdsSet.has(card.questionId) || supersededIdsSet.has(`q:${card.questionId}`))) return true;
+    if (card.compareId && (supersededIdsSet.has(card.compareId) || supersededIdsSet.has(`rc:${card.compareId}`))) return true;
+    if (card.proposalId && (supersededIdsSet.has(card.proposalId) || supersededIdsSet.has(`mp:${card.proposalId}`))) return true;
+    return false;
+  }
 
   function getOrderedItems() {
     return sortCards([...cardsMap.values()]);
@@ -488,8 +563,10 @@ export function createDecisionIslandController(opts = {}) {
   function ingestEvent(rawEvent) {
     const resCheck = resolutionFn(rawEvent);
     if (resCheck?.resolved && Array.isArray(resCheck.ids) && resCheck.ids.length > 0) {
+      const isSuperseded = resCheck.kind === "decision.superseded";
       let removed = false;
       for (const rid of resCheck.ids) {
+        if (isSuperseded) rememberSupersededId(rid);
         if (cardsMap.delete(rid)) removed = true;
         pushedAwayIds.delete(rid);
         copiedHandoffIds.delete(rid);
@@ -508,6 +585,9 @@ export function createDecisionIslandController(opts = {}) {
     }
 
     const card = decision.card;
+    if (card.category === "blocking_decision" && isCardMarkedSuperseded(card)) {
+      return { action: "ignored", reason: "superseded", state: snapshot() };
+    }
     const isNew = !cardsMap.has(card.id);
     cardsMap.set(card.id, card);
 
@@ -595,6 +675,7 @@ export function createDecisionIslandController(opts = {}) {
     for (const ev of candidates) {
       const dec = classifyFn(ev);
       if (!dec?.shouldPush || !dec.card?.id) continue;
+      if (dec.card.category === "blocking_decision" && isCardMarkedSuperseded(dec.card)) continue;
       activeSnapshotIds.add(dec.card.id);
       const isNew = !cardsMap.has(dec.card.id);
       cardsMap.set(dec.card.id, dec.card);
@@ -645,8 +726,15 @@ export function createDecisionIslandController(opts = {}) {
     if (cardId) copiedHandoffIds.add(cardId);
   }
 
-  function removeCard(cardId) {
+  function removeCard(cardId, optsRemove = {}) {
     if (!cardId) return snapshot();
+    if (optsRemove?.superseded === true) {
+      const existing = cardsMap.get(cardId);
+      rememberSupersededId(cardId);
+      if (existing?.questionId) rememberSupersededId(`q:${existing.questionId}`);
+      if (existing?.compareId) rememberSupersededId(`rc:${existing.compareId}`);
+      if (existing?.proposalId) rememberSupersededId(`mp:${existing.proposalId}`);
+    }
     cardsMap.delete(cardId);
     pushedAwayIds.delete(cardId);
     copiedHandoffIds.delete(cardId);
@@ -742,6 +830,8 @@ export function createDecisionIslandManager(deps = {}) {
   let sseReq = null;
   let sseRes = null;
   let reconnectTimer = null;
+  let liveCheckTimer = null;
+  let liveCheckInFlight = false;
   let reconnectAttempt = 0;
   let hasConnectedSseOnce = false;
   let connectSeq = 0;
@@ -751,6 +841,7 @@ export function createDecisionIslandManager(deps = {}) {
   let measuredCardHeight = ISLAND_CARD_DEFAULT_HEIGHT;
   let lastAppliedMode = "hidden";
   const reconnectBaseDelayMs = Math.max(20, Number(deps.reconnectBaseDelayMs) || 1500);
+  const liveCheckIntervalMs = Math.max(20, Number(deps.liveCheckIntervalMs) || 4000);
 
   const getTheme = () => (nativeTheme?.shouldUseDarkColors ? "dark" : "light");
 
@@ -758,8 +849,75 @@ export function createDecisionIslandManager(deps = {}) {
     theme: getTheme(),
     onChange: (state) => {
       applyWindowState(state);
+      reconcileLiveCheckTimer(state);
     },
   });
+
+  function getBlockingDecisionCards(state = controller.getState()) {
+    const items = Array.isArray(state?.items) ? state.items : [];
+    return items.filter((item) => item && item.category === "blocking_decision");
+  }
+
+  function stopLiveCheckTimer() {
+    if (liveCheckTimer) {
+      clearInterval(liveCheckTimer);
+      liveCheckTimer = null;
+    }
+  }
+
+  function reconcileLiveCheckTimer(state = controller.getState()) {
+    if (disposed || disabled || deps.liveCheckDisabled === true || !coreManager?.fetchCoreJson) {
+      stopLiveCheckTimer();
+      return;
+    }
+    const blocking = getBlockingDecisionCards(state);
+    if (blocking.length === 0) {
+      stopLiveCheckTimer();
+      return;
+    }
+    if (!liveCheckTimer) {
+      liveCheckTimer = setInterval(() => {
+        void runLiveDecisionCheck();
+      }, liveCheckIntervalMs);
+      liveCheckTimer.unref?.();
+    }
+  }
+
+  async function runLiveDecisionCheck() {
+    if (disposed || disabled || liveCheckInFlight || !coreManager?.fetchCoreJson) return;
+    const blocking = getBlockingDecisionCards();
+    if (blocking.length === 0) {
+      stopLiveCheckTimer();
+      return;
+    }
+    liveCheckInFlight = true;
+    try {
+      const r = await coreManager.fetchCoreJson("/api/workbench-v2/decisions/live-check", {
+        method: "POST",
+        body: { cards: blocking },
+        timeoutMs: 3000,
+      });
+      if (disposed || !r?.ok || r.data?.ok === false) return;
+      const supersededIds = Array.isArray(r.data?.supersededIds) ? r.data.supersededIds : [];
+      if (supersededIds.length === 0) return;
+      const supersededSet = new Set(supersededIds.map((x) => String(x ?? "").trim()).filter(Boolean));
+      const currentBlocking = getBlockingDecisionCards();
+      for (const card of currentBlocking) {
+        const matched = supersededSet.has(card.id)
+          || (card.questionId && (supersededSet.has(card.questionId) || supersededSet.has(`q:${card.questionId}`)))
+          || (card.compareId && (supersededSet.has(card.compareId) || supersededSet.has(`rc:${card.compareId}`)))
+          || (card.proposalId && (supersededSet.has(card.proposalId) || supersededSet.has(`mp:${card.proposalId}`)));
+        if (matched) {
+          controller.removeCard(card.id, { superseded: true });
+        }
+      }
+    } catch {
+      // Silent best-effort live status poll; never toast errors or drop active cards on transient failure
+    } finally {
+      liveCheckInFlight = false;
+      reconcileLiveCheckTimer();
+    }
+  }
 
   function pushStateToRenderer(state) {
     if (!win || win.isDestroyed()) return;
@@ -892,6 +1050,7 @@ export function createDecisionIslandManager(deps = {}) {
       overviewLoaded,
       readyLoaded,
     });
+    reconcileLiveCheckTimer();
   }
 
   function scheduleSseReconnect() {
@@ -952,6 +1111,7 @@ export function createDecisionIslandManager(deps = {}) {
         return;
       }
       controller.ingestEvent({ event: eventName, payload });
+      reconcileLiveCheckTimer();
     });
 
     const req = http.request(
@@ -1285,6 +1445,7 @@ export function createDecisionIslandManager(deps = {}) {
 
   function dispose() {
     disposed = true;
+    stopLiveCheckTimer();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -1302,9 +1463,14 @@ export function createDecisionIslandManager(deps = {}) {
     updateTheme,
     reposition,
     syncInitialSnapshots,
-    ingestEvent: (ev) => controller.ingestEvent(ev),
+    ingestEvent: (ev) => {
+      const res = controller.ingestEvent(ev);
+      reconcileLiveCheckTimer();
+      return res;
+    },
     getState: () => controller.getState(),
     isActive: () => started && !disabled && !disposed,
+    isLiveCheckRunning: () => Boolean(liveCheckTimer),
     dispose,
   };
 }

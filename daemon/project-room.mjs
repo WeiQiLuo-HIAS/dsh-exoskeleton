@@ -7,7 +7,7 @@ import { actions as projectActions } from "../organs/team/coordination.mjs";
 import { sharedRoomRow } from "../organs/team/room-attention.mjs";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { audienceChange, catchupReminderBody, createRoomNotifier, digest, dispatchRoom, invitationOutcomes, proof, scheduleRoomDeliveries } from "./project-room-delivery.mjs";
+import { audienceChange, catchupReminderBody, createRoomNotifier, digest, dispatchRoom, invitationOutcomes, proof, reconcileRoomReceiptForLiveState, scheduleRoomDeliveries } from "./project-room-delivery.mjs";
 import { buildRoomContext } from "./project-room-context.mjs";
 import { roomConversation } from "./project-room-conversation.mjs";
 import { duringRead } from "./mobile-workspace-read.mjs";
@@ -24,6 +24,7 @@ import {
   isAnonymousId,
   isAnonymousMessage,
   isMachinePlaceholderLabel,
+  isWorkflowWakeupLetter,
   keyOf,
   letterReceipt,
   makeFeed,
@@ -49,7 +50,8 @@ const idOk = s => typeof s==="string" && /^[\w.:-]{1,120}$/.test(s);
 const good = (s,limit) => typeof s==="string" && !!s.trim() && !s.includes("\0") && s.length<=limit;
 const now = () => new Date().toISOString();
 const HOST_QUERY_TIMEOUT_MS = 6500;
-const CATALOG_FRESH_TTL_MS = 3200;
+const READ_HOST_SOFT_TIMEOUT_MS = 1500;
+const CATALOG_FRESH_TTL_MS = 2500;
 const CATALOG_STALE_TTL_MS = 30_000;
 const CATALOG_STALE_WAIT_MS = 450;
 const FAST_DELIVERY_WAIT_MS = 350;
@@ -464,7 +466,7 @@ function validateRoomLink(input,messages,agent) {
     ...(anchor && {refMessageId:anchor}), ...(version && {refVersionId:version})}};
 }
 
-const fields = new Set(["requireAddressed","sentRequestId","sinceSeq","forceRefresh","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","participantsOnly","targets","participantId","recipientRefs","excludeParticipantIds",
+const fields = new Set(["requireAddressed","sentRequestId","sinceSeq","forceRefresh","includeImplicitSingle","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","participantsOnly","targets","participantId","recipientRefs","excludeParticipantIds",
   "text","detail","index","limit","summary","broadcast","messageId","replyTo","cursor","title","memberIds","muted","reason","scope","task","etaMinutes","etaText","nextWork",
   "attachments","autoReplyTarget","keepWorking","done","mentionTargets","waitForDeliveries","anonymous","anonymousSeat",
   "draftRevision","expectedRevision","draftClientId","draftText","draftMeta",
@@ -886,7 +888,7 @@ function indexParticipants(ws,entry,people) {
     sharedRoomRow(e.data.team,ws) && validRoomAddress(e.actor,e.data.participantSessionId));
   const letters=[];
   for (const d of entry.letters) {
-    if (!inProject(ws,d) || d.fromHost==="project-room") continue;
+    if (!inProject(ws,d) || d.fromHost==="project-room" || isWorkflowWakeupLetter(d)) continue;
     if (letterReceipt(d).readConfirmed) letters.push(d);
     else if (validRoomAddress(d.fromHost,d.fromSessionId)) people.add(d.fromHost,d.fromSessionId,ws,d.createdAt);
   }
@@ -937,7 +939,7 @@ function mergeParticipants(events,people,dir) {
   return {explicit,pending,pendingAt};
 }
 
-export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath,emitEvent,getComputeBrief,getResourceAnnouncements,deliveryWaitMs=FAST_DELIVERY_WAIT_MS,hostQueryTimeoutMs=HOST_QUERY_TIMEOUT_MS,receiptThrottleMs=180,catalogFreshTtlMs=CATALOG_FRESH_TTL_MS,catalogStaleTtlMs=CATALOG_STALE_TTL_MS,catalogStaleWaitMs=CATALOG_STALE_WAIT_MS}) {
+export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath,emitEvent,getComputeBrief,getResourceAnnouncements,deliveryWaitMs=FAST_DELIVERY_WAIT_MS,hostQueryTimeoutMs=HOST_QUERY_TIMEOUT_MS,readHostTimeoutMs=READ_HOST_SOFT_TIMEOUT_MS,cacheHosts=true,receiptThrottleMs=180,catalogFreshTtlMs=CATALOG_FRESH_TTL_MS,catalogStaleTtlMs=CATALOG_STALE_TTL_MS,catalogStaleWaitMs=CATALOG_STALE_WAIT_MS}) {
   const fileLogCache=new Map();
   const globalTimeline=roomFileLog(exoHome,"all-room.jsonl",fileLogCache);
   const customTimelines=new Map();
@@ -1215,6 +1217,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
   let catalogEpoch=0;
   let backgroundCatalogJob=null;
   let backgroundCatalogEpoch=-1;
+  let backgroundReadCatalogJob=null;
+  let backgroundReadCatalogEpoch=-1;
   const invalidateCatalogCache = () => {
     catalogCache = null;
     catalogInvalidated = true;
@@ -1304,22 +1308,61 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     // record cannot establish who received this specific message.
     return !!link.recipientProof || !records.some(r=>r!==link && r.receipt?.deliveryId===receipt.deliveryId);
   }
-  const freshTtl = Number.isFinite(catalogFreshTtlMs) && catalogFreshTtlMs >= 0 ? catalogFreshTtlMs : CATALOG_FRESH_TTL_MS;
-  const staleTtl = Number.isFinite(catalogStaleTtlMs) && catalogStaleTtlMs >= 0 ? catalogStaleTtlMs : CATALOG_STALE_TTL_MS;
+  const freshTtl = cacheHosts === false ? 0 : (Number.isFinite(catalogFreshTtlMs) && catalogFreshTtlMs >= 0 ? catalogFreshTtlMs : CATALOG_FRESH_TTL_MS);
+  const staleTtl = cacheHosts === false ? 0 : (Number.isFinite(catalogStaleTtlMs) && catalogStaleTtlMs >= 0 ? catalogStaleTtlMs : CATALOG_STALE_TTL_MS);
   const defaultStaleWait = Number.isFinite(catalogStaleWaitMs) && catalogStaleWaitMs > 0 ? catalogStaleWaitMs : CATALOG_STALE_WAIT_MS;
-  const probeSessions = (lookup = false) => {
+  const readSoftTimeout = Number.isFinite(readHostTimeoutMs) && readHostTimeoutMs > 0 ? readHostTimeoutMs : READ_HOST_SOFT_TIMEOUT_MS;
+  const slowHostInFlight = new Map();
+  const querySingleHost = (hostId, fetcher, timeoutMs, { readOnly = false, lookup = false } = {}) => {
+    if (readOnly && !lookup && slowHostInFlight.has(hostId)) {
+      const existing = slowHostInFlight.get(hostId);
+      return cap(existing, Math.min(timeoutMs, 60));
+    }
+    const rawPromise = Promise.resolve().then(fetcher).then(v => v ?? null, () => null);
+    let settled = false;
+    rawPromise.finally(() => {
+      settled = true;
+      if (slowHostInFlight.get(hostId) === rawPromise) slowHostInFlight.delete(hostId);
+    });
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!settled && readOnly && !lookup) {
+          slowHostInFlight.set(hostId, rawPromise);
+        }
+        resolve(null);
+      }, timeoutMs);
+      timer.unref?.();
+      rawPromise.then(v => {
+        clearTimeout(timer);
+        resolve(v);
+      });
+    });
+  };
+  const probeSessions = (lookup = false, { readOnly = false } = {}) => {
     const codex = getCodex();
     // The absence of a local entry is known at construction. Never treat
     // failure to query an installed entry as an empty directory.
     const noCodex = !codex || codex.entryAvailable === false;
-    const queryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+    const baseQueryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+    const queryTimeout = (readOnly && !lookup) ? Math.min(baseQueryTimeout, readSoftTimeout) : baseQueryTimeout;
     const epochAtStart = catalogEpoch;
+    const probeOpts = { readOnly, lookup };
     const job = Promise.all([
-      cap(Promise.resolve().then(() => noCodex ? { sessions: [] } : codex.listCodexMobile({})), queryTimeout),
-      ...["antigravity", "dsh"].map(hostId => cap(Promise.resolve().then(() =>
-        getRelay().listAllSessions({ hostId, ...(lookup ? { roomLookup: true } : {}) })), queryTimeout)),
-      cap(Promise.resolve().then(() =>
-        getRelay().listAllSessions({ hostId: "api-observer", ...(lookup ? { roomLookup: true } : {}) })), queryTimeout),
+      noCodex
+        ? Promise.resolve({ sessions: [] })
+        : querySingleHost("codex", () => codex.listCodexMobile({}), queryTimeout, probeOpts),
+      ...["antigravity", "dsh"].map(hostId => querySingleHost(
+        hostId,
+        () => getRelay().listAllSessions({ hostId, ...(lookup ? { roomLookup: true } : {}) }),
+        queryTimeout,
+        probeOpts,
+      )),
+      querySingleHost(
+        "api-observer",
+        () => getRelay().listAllSessions({ hostId: "api-observer", ...(lookup ? { roomLookup: true } : {}) }),
+        queryTimeout,
+        probeOpts,
+      ),
     ]).then(groups => {
       const hosts = [], missing = [], missingHosts = [], hostWarnings = {};
       const hostLabels = ["Codex", "反重力", "DSH", "API 观察员"];
@@ -1364,11 +1407,15 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           if (catalogCache?.job === job) catalogCache = null;
         } else {
           const completedAt = Date.now();
-          lastGoodCatalog = { rows: hosts, fetchedAt: completedAt };
+          if (cacheHosts !== false) {
+            lastGoodCatalog = { rows: hosts, fetchedAt: completedAt };
+          }
           lastCatalogHadWarning = false;
           if (epochAtStart === catalogEpoch) {
             catalogInvalidated = false;
-            catalogCache = { job: Promise.resolve(hosts), expires: completedAt + freshTtl };
+            if (freshTtl > 0) {
+              catalogCache = { job: Promise.resolve(hosts), expires: completedAt + freshTtl };
+            }
           }
         }
       }
@@ -1379,10 +1426,23 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     });
     return job;
   };
-  const startBackgroundRefresh = () => {
+  const startBackgroundRefresh = ({ readOnly = false } = {}) => {
+    if (readOnly) {
+      if (backgroundReadCatalogJob && backgroundReadCatalogEpoch === catalogEpoch) return backgroundReadCatalogJob;
+      const epoch = catalogEpoch;
+      const job = probeSessions(false, { readOnly: true });
+      backgroundReadCatalogJob = job;
+      backgroundReadCatalogEpoch = epoch;
+      job.then(() => {
+        if (backgroundReadCatalogJob === job) backgroundReadCatalogJob = null;
+      }, () => {
+        if (backgroundReadCatalogJob === job) backgroundReadCatalogJob = null;
+      });
+      return job;
+    }
     if (backgroundCatalogJob && backgroundCatalogEpoch === catalogEpoch) return backgroundCatalogJob;
     const epoch = catalogEpoch;
-    const job = probeSessions(false);
+    const job = probeSessions(false, { readOnly: false });
     backgroundCatalogJob = job;
     backgroundCatalogEpoch = epoch;
     job.then(() => {
@@ -1392,8 +1452,10 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     });
     return job;
   };
-  const raceWithStaleSnapshot = async (job, snapshotRows, waitMs) => {
-    const queryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+  const raceWithStaleSnapshot = async (job, snapshotRows, waitMs, effectiveQueryTimeout) => {
+    const queryTimeout = Number.isFinite(effectiveQueryTimeout) && effectiveQueryTimeout > 0
+      ? effectiveQueryTimeout
+      : (Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS);
     if (!(waitMs > 0) || queryTimeout <= waitMs) return job;
     let timer;
     const outcome = await Promise.race([
@@ -1410,39 +1472,46 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     return outcome;
   };
   const serviceSessions = async (fresh, lookup = false, opts = {}) => {
+    const readOnly = opts?.readOnly === true;
     const nowMs = Date.now();
+    const baseQueryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+    const effectiveTimeout = (readOnly && !lookup) ? Math.min(baseQueryTimeout, readSoftTimeout) : baseQueryTimeout;
     const hasStaleSnapshot = Boolean(
       !lookup &&
+      cacheHosts !== false &&
       staleTtl > 0 &&
       lastGoodCatalog &&
       (nowMs - lastGoodCatalog.fetchedAt) < staleTtl,
     );
     if (lookup) {
-      return probeSessions(true);
+      return probeSessions(true, { readOnly: false });
+    }
+    if (cacheHosts === false) {
+      return probeSessions(false, { readOnly });
     }
     if (fresh) {
       if (opts?.allowStaleOnSlow === true && hasStaleSnapshot && !lastCatalogHadWarning) {
-        const job = probeSessions(false);
+        const job = probeSessions(false, { readOnly: false });
         const waitMs = Number.isFinite(opts.staleWaitMs) && opts.staleWaitMs > 0 ? opts.staleWaitMs : defaultStaleWait;
-        return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs);
+        return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs, baseQueryTimeout);
       }
-      return probeSessions(false);
+      return probeSessions(false, { readOnly });
     }
     if (!catalogInvalidated && !lastCatalogHadWarning && catalogCache && nowMs < catalogCache.expires) {
       return catalogCache.job;
     }
     if (hasStaleSnapshot && !catalogInvalidated && !lastCatalogHadWarning) {
       // Stale-while-revalidate: serve recent valid snapshot immediately and refresh in background.
-      void startBackgroundRefresh().catch(() => {});
+      void startBackgroundRefresh({ readOnly }).catch(() => {});
       return lastGoodCatalog.rows;
     }
-    const job = startBackgroundRefresh();
-    if (!catalogInvalidated && !lastCatalogHadWarning) {
+    const job = startBackgroundRefresh({ readOnly });
+    if (!catalogInvalidated && !lastCatalogHadWarning && freshTtl > 0) {
       catalogCache = { job, expires: nowMs + freshTtl };
     }
     if (hasStaleSnapshot && !lastCatalogHadWarning) {
       const waitMs = Number.isFinite(opts?.staleWaitMs) && opts.staleWaitMs > 0 ? opts.staleWaitMs : defaultStaleWait;
-      return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs);
+      return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs, effectiveTimeout);
     }
     return job;
   };
@@ -1876,6 +1945,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const bySinceSeq=Object.hasOwn(input,"sinceSeq") && input.sinceSeq !== undefined;
     if (Object.hasOwn(input,"forceRefresh") && typeof input.forceRefresh !== "boolean")
       return err("forceRefresh 须为布尔值。",400);
+    if (Object.hasOwn(input,"includeImplicitSingle") && typeof input.includeImplicitSingle !== "boolean")
+      return err("includeImplicitSingle 须为布尔值。",400);
     if (bySinceSeq) {
       if (action!=="history" || !Number.isInteger(input.sinceSeq) || input.sinceSeq < 0)
         return err("sinceSeq 须为 history 操作的非负整数。",400);
@@ -1974,7 +2045,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (typeof input.draftRevision !== "number" || !Number.isInteger(input.draftRevision) || input.draftRevision < 0)
         return err("draftRevision 须为非负整数。", 400);
     }
-    if (action==="projects" && owner && input.summary!=="overview") {
+    if (action==="projects" && owner && input.summary!=="overview" && input.includeImplicitSingle!==false) {
       const reg=registryStore.read();
       const customItems=reg.customGroups
         .filter(cg=>cg && isCustomGroupId(cg.id) && !cg.dissolved)
@@ -2014,7 +2085,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       !["conversation", "join", "create_group"].includes(action) && !isBroadcastSend && !hasPinnedRefs;
     let [hosts,entries]=reading
       ? await Promise.all([
-          agent ? agentSessions() : serviceSessions(forceRefresh),
+          agent ? agentSessions() : serviceSessions(forceRefresh, false, { readOnly: true }),
           singlePhysicalOnly
             ? mounts([ws])
             : (agent ? agentMounts() : sharedRows({ onlyVirtualWs })),
@@ -2142,34 +2213,50 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       const baseList=[{workspaceDir:all,title:"全部活跃会话",active:false},...customItems,...projects()];
       const confirmedStatus=s=>["已回复","已签收","处理中","已完成"].includes(s);
       const overviewProjects=baseList.map(item=>{
+        const isAll=item.workspaceDir===all;
         const g=scopes.get(item.workspaceDir);
-        if (!g) return {...item,memberCount:0,activeCount:0,unreadCount:0,pendingInvitationsCount:0,messageCount:0,lastAt:"",lastFrom:"",lastPreview:""};
+        if (!g) {
+          const isCustomItem=Boolean(item.isCustomGroup);
+          return {...item,memberCount:0,activeCount:0,unreadCount:0,pendingInvitationsCount:0,messageCount:0,
+            realGroupMessageCount:0,implicitSingleRoom:!isAll && !isCustomItem,
+            lastAt:"",lastFrom:"",lastPreview:""};
+        }
         const isVirtual=Boolean(g.isVirtual);
+        const isCustomItem=Boolean(item.isCustomGroup || g.isCustomGroup);
         const gMembers=[...people.map.values()].filter(p=>member(g,p));
         const { ownerMap: scopeOwnerNames } = buildScopeNameMaps(gMembers, people);
         const feedLetters=isVirtual ? virtualLettersFor(g,scopes,people) : g.letters;
         const feed=makeFeed({workspaceDir:g.workspaceDir,events:isVirtual?[]:g.events,letters:feedLetters,people,roomEvents:g.records,displayNames:scopeOwnerNames});
         let unreadCount=0;
+        let realGroupMessageCount=0;
         for (const m of feed) {
+          if (m.kind==="group") realGroupMessageCount++;
           if (m.kind!=="group" && m.kind!=="join") continue;
           for (const t of m.targets || []) {
             const read=t.readConfirmed===true || (t.readConfirmed===undefined && confirmedStatus(t.status));
             if (!read) unreadCount++;
           }
         }
+        const implicitSingleRoom = Boolean(
+          !isAll && !isCustomItem && gMembers.length < 2 && realGroupMessageCount === 0 && g.pending.size === 0
+        );
         const last=feed.at(-1);
         return {...item,memberCount:gMembers.length,activeCount:gMembers.filter(p=>p.active).length,
           unreadCount,pendingInvitationsCount:g.pending.size,messageCount:feed.length,
+          realGroupMessageCount,implicitSingleRoom,
           lastAt:last?.at || "",lastFrom:last?.from || "",
           lastPreview:last?.text ? String(last.text).replace(/\s+/g," ").trim().slice(0,64) : ""};
       });
+      const visibleProjects = input.includeImplicitSingle === true
+        ? overviewProjects
+        : overviewProjects.filter(p => !p.implicitSingleRoom);
       const allPeopleList=[...people.map.values()].sort(byName);
       const globalOwnerNames=buildDisambiguatedNames(allPeopleList, { mode: "owner" });
       const directory=allPeopleList.map(p=>({
         ...ownerPerson(p, globalOwnerNames),workspaceDir:p.workspaceDir || "",lastAt:p.last || "",
         roomIds:[...scopes.values()].filter(g=>member(g,p)).map(g=>g.workspaceDir),
       }));
-      return {ok:true,projects:overviewProjects,directory,
+      return {ok:true,projects:visibleProjects,directory,
         ...(hosts.noCodex?{directoryNote:"本机未发现 Codex 入口，可向其他可用会话群发。"}:{}),
         ...(hosts.directoryWarning?{directoryComplete:false,directoryWarning:hosts.directoryWarning,
           ...(hosts.missingHosts?.length?{missingHosts:hosts.missingHosts}:{}),
@@ -2877,8 +2964,20 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           if (!threadByIncluded.has(incId)) threadByIncluded.set(incId, brief);
         }
       }
+      const participantsById = owner && !trustedReadOnlyObserver
+        ? new Map((participants || []).map(p => [p.id, p]))
+        : null;
+      const nowMsForReceipts = Date.now();
       return targetMsgs.map(m => {
         if (!m?.id) return m;
+        const reconciledTargets = participantsById && Array.isArray(m.targets) && m.targets.length
+          ? m.targets.map(t => reconcileRoomReceiptForLiveState(t, {
+              messageAt: m.at,
+              messageKind: m.kind,
+              participant: participantsById.get(t.id) || null,
+              nowMs: nowMsForReceipts,
+            }))
+          : null;
         const msgAnchors = anchorsByMsg.get(m.id);
         const staleCites = [];
         for (const ck of ["room_message", "summary"]) {
@@ -2909,9 +3008,10 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           }
         }
         const thBrief = threadByRoot.get(m.id) || threadByIncluded.get(m.id) || null;
-        if (!msgAnchors?.length && !staleCites.length && !thBrief) return m;
+        if (!reconciledTargets && !msgAnchors?.length && !staleCites.length && !thBrief) return m;
         return {
           ...m,
+          ...(reconciledTargets ? { targets: reconciledTargets } : {}),
           ...(msgAnchors?.length ? { claimAnchors: msgAnchors } : {}),
           ...(staleCites.length ? { staleCitations: staleCites } : {}),
           ...(thBrief ? { threadSummary: thBrief } : {}),

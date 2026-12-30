@@ -92,7 +92,7 @@ test("quick composer does not clear on wrong target, blank delivery reference or
   await f.send();
   assert.equal(f.input.value, "");
   assert.match(f.logs.at(-1).text, /已排队，尚未确认/);
-  assert.match(f.logs.at(-1).text, /demo-delivery/);
+  assert.doesNotMatch(f.logs.at(-1).text, /投递号/);
 });
 
 test("direct mixed media requires the exact selection, byte total, counts and readable reply", async () => {

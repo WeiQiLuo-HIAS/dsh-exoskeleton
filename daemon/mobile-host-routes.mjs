@@ -19,6 +19,7 @@ import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, st
 import { historyTurnReader, mobileTurnIdentity, readMobileTurn, sendMobileTurn, supportsMobileTurns, unavailableTurn } from "./mobile-turn-route.mjs";
 import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 import { listPushedPreviews, registerSessionPreviewWorkspaces } from "./mobile-file-share.mjs";
+import { enrichAssistantMessagesWithAttachments } from "./mobile-session-media.mjs";
 import { cleanStr as cleanStrShared, sameWorkspace } from "../core/shared-text-ws.mjs";
 import { runEnvironmentProbe } from "./env-probe.mjs";
 import { buildUpdateAvailablePayload, pushVerifiedUpdateViaAdb } from "./mobile-update.mjs";
@@ -3224,8 +3225,15 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         if (!pairedPhone(req)) { sendJson(res, 403, { ok: false, error: "请使用已配对的手机。" }); return; }
         const reader = historyTurnReader(opts.sessionHistory,relay,identity,body.requestIds);
         if (!reader.ok) {sendJson(res,reader.status,reader);return;}
-        const history = await selectedMobileHistory(reader.read, { hostId: requested, sessionId: explicitSessionId,
+        let history = await selectedMobileHistory(reader.read, { hostId: requested, sessionId: explicitSessionId,
           workspaceDir: body.workspaceDir, mode: body.mode, cursor: body.cursor });
+        if (history?.ok && Array.isArray(history.messages) && opts.sessionMedia) {
+          const enriched = enrichAssistantMessagesWithAttachments(history.messages, {
+            sessionId: explicitSessionId,
+            sessionMedia: opts.sessionMedia,
+          });
+          if (enriched !== history.messages) history = { ...history, messages: enriched };
+        }
         sendJson(res, history.ok ? 200 : history.status || 409,
           history.ok && supported ? {...history,receiptSupported:true} : history); return;
       }
@@ -3233,8 +3241,15 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         const paired = pairedCodex(req);
         if (!paired) { sendJson(res, 403, codexPairRequired()); return; }
         if (body.action === "history") {
-          const history = await mobileCodexHistory(paired.api, { deviceId: paired.deviceId, sessionId: explicitSessionId,
+          let history = await mobileCodexHistory(paired.api, { deviceId: paired.deviceId, sessionId: explicitSessionId,
             workspaceDir: body.workspaceDir, mode: body.mode, cursor: body.cursor });
+          if (history?.ok && Array.isArray(history.messages) && opts.sessionMedia) {
+            const enriched = enrichAssistantMessagesWithAttachments(history.messages, {
+              sessionId: explicitSessionId,
+              sessionMedia: opts.sessionMedia,
+            });
+            if (enriched !== history.messages) history = { ...history, messages: enriched };
+          }
           sendJson(res, history.ok ? 200 : history.status || 409, history); return;
         }
         if (body.attachments?.length) {

@@ -23,6 +23,7 @@ import {
   runContextHygiene,
 } from "./context-hygiene.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureGitRepo, estimateTokens, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit } from "./fs-utils.mjs";
+import { createPlaybookStore } from "./playbooks.mjs";
 import { createPreferenceStore } from "./preferences.mjs";
 import {
   filterSearchResultForBlindReview,
@@ -33,6 +34,17 @@ import {
   setBlindReviewState,
 } from "./probe-and-blind.mjs";
 import { createSearchSpine } from "./search-spine.mjs";
+import {
+  addExternalSource,
+  discoverLocalKnowledgeSources,
+  listExternalSourceFiles,
+  listMountedSourcesWithSummary,
+  loadSources,
+  mountDiscoveredBatch,
+  parseExternalPath,
+  removeExternalSource,
+  toggleExternalSource,
+} from "./sources.mjs";
 import { buildCardsSnapshot, buildWorldMapFile, firstSummaryLine, importLegacySnapshot, updateCardStaleness } from "./store-views.mjs";
 import { configureSync, getSyncStatus, restoreFromSync, runSync } from "./sync.mjs";
 import { extractQueryTerms } from "./tokenizer.mjs";
@@ -47,6 +59,14 @@ protected: true
 - 平实客观、直奔事实与结论，落盘文档只写确认后的正面认知。
 - 关键架构与核心铁律由人类拍板确认，后台整理只提建议不静默覆写。
 `;
+
+const EXTERNAL_READONLY_ERROR = "该文档来自只读外部知识源，不能直接改写；请去原文件夹修改，或在「外骨骼记忆」里另存一条补充说明。";
+
+function isExternalVirtualPath(rawPath) {
+  if (typeof rawPath !== "string") return false;
+  const norm = rawPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return norm === "external" || norm.startsWith("external/");
+}
 
 function normalizeCortexRelPath(rawPath) {
   const clean = normalizeRelativePath(rawPath);
@@ -82,6 +102,14 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
 
   const spine = createSearchSpine({ homeDir: rootDir, cortexDir, tapeDir, cacheDir });
   const prefStore = createPreferenceStore(rootDir);
+  const playbookStore = createPlaybookStore({
+    cortexDir,
+    blindReview: () => getBlindReviewState(rootDir).enabled,
+    onChange: (path, raw, mtimeMs) => {
+      worldMapEntries = null;
+      spine.updateLocalDocument(path, raw, mtimeMs);
+    },
+  });
   const indexPath = join(cortexDir, "00_INDEX.md");
   const INDEX_SYNC_DEBOUNCE_MS = 60;
   const INDEX_SYNC_MAX_WAIT_MS = 240;
@@ -242,6 +270,16 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
       };
     }
 
+    if (isExternalVirtualPath(opts.path)) {
+      return {
+        ok: false,
+        blocked: true,
+        readOnly: true,
+        reason: "external_readonly",
+        error: EXTERNAL_READONLY_ERROR,
+      };
+    }
+
     const mode = String(opts.mode || "upsert").trim().toLowerCase();
     const relInside = normalizeCortexRelPath(opts.path || "");
     if (relInside === "00_INDEX.md") throw new Error("00_INDEX.md is auto-generated and cannot be edited directly");
@@ -361,6 +399,15 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
 
   function markStale({ path: rawPath, cardId, id, stale = true, reason = "", supersededBy = "", actor = "human", confirmed = false } = {}) {
     const targetPath = [rawPath, cardId, id].find((v) => typeof v === "string" && v.trim()) || "";
+    if (isExternalVirtualPath(targetPath)) {
+      return {
+        ok: false,
+        blocked: true,
+        readOnly: true,
+        reason: "external_readonly",
+        error: EXTERNAL_READONLY_ERROR,
+      };
+    }
     return updateCardStaleness({
       cortexDir,
       path: targetPath,
@@ -490,15 +537,42 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     return out.sort((a, b) => b.score - a.score);
   }
 
+  function enrichExternalSearchHits(result) {
+    if (!result || !Array.isArray(result.hits) || result.hits.length === 0) return result;
+    const hasExt = result.hits.some((h) => h && isExternalVirtualPath(h.path));
+    if (!hasExt) return result;
+    const byId = new Map(loadSources(rootDir).map((s) => [s.id, s]));
+    const nextHits = result.hits.map((h) => {
+      if (!h || !isExternalVirtualPath(h.path)) return h;
+      const parsed = parseExternalPath(h.path);
+      const src = parsed ? byId.get(parsed.sourceId) : null;
+      return {
+        ...h,
+        external: true,
+        readOnly: true,
+        sourceId: parsed?.sourceId || h.sourceId || "",
+        sourceLabel: src?.label || h.sourceLabel || parsed?.sourceId || "外部知识源",
+        ...(src?.kind ? { sourceKind: src.kind } : {}),
+      };
+    });
+    return { ...result, hits: nextHits };
+  }
+
   function searchMemory(opts = {}) {
     const blind = resolveBlindPolicy(rootDir, opts);
     if (blind.active) {
-      const res = filterSearchResultForBlindReview(spine.search({ ...opts, includeTape: false, includeArchive: false }), blind);
+      const res = enrichExternalSearchHits(
+        filterSearchResultForBlindReview(spine.search({ ...opts, includeTape: false, includeArchive: false }), blind),
+      );
       clearPendingIndexSync();
       return res;
     }
-    const base = spine.search(opts);
+    const filterSourceId = typeof opts.sourceId === "string" ? opts.sourceId.trim() : "";
+    const base = enrichExternalSearchHits(spine.search(opts));
     clearPendingIndexSync();
+    if (filterSourceId) {
+      return base;
+    }
     const topK = Math.max(1, Math.min(50, Number(opts.topK) || 10));
     const qTerms = [...new Set([opts.query, ...(Array.isArray(opts.queries) ? opts.queries : [])].filter(Boolean).flatMap(extractQueryTerms).map((t) => t.toLowerCase()))];
     const prefCards = searchPreferences(opts, qTerms);
@@ -585,6 +659,59 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     }
   }
 
+  function syncSourcesImmediately() {
+    clearPendingIndexSync();
+    spine.markDirty();
+    spine.syncIndex(true);
+  }
+
+  function listSources() {
+    return listMountedSourcesWithSummary(rootDir);
+  }
+
+  function discoverSources(opts = {}) {
+    return discoverLocalKnowledgeSources({
+      homeDir: rootDir,
+      ...(opts && typeof opts === "object" ? opts : {}),
+    });
+  }
+
+  function addSource(opts = {}) {
+    const res = addExternalSource(rootDir, opts);
+    if (res.ok && res.changed !== false) {
+      syncSourcesImmediately();
+    }
+    return res;
+  }
+
+  function toggleSource(id, enabled) {
+    const res = toggleExternalSource(rootDir, id, enabled);
+    if (res.ok) {
+      syncSourcesImmediately();
+    }
+    return res;
+  }
+
+  function removeSource(id) {
+    const res = removeExternalSource(rootDir, id);
+    if (res.ok) {
+      syncSourcesImmediately();
+    }
+    return res;
+  }
+
+  function mountDiscoveredSources(items) {
+    const res = mountDiscoveredBatch(rootDir, items);
+    if (res.ok && res.addedCount > 0) {
+      syncSourcesImmediately();
+    }
+    return res;
+  }
+
+  function listSourceFiles(sourceId) {
+    return listExternalSourceFiles(rootDir, sourceId);
+  }
+
   return {
     homeDir: rootDir,
     cortexDir,
@@ -601,12 +728,21 @@ export function createExocortex({ homeDir, legacyMemoryDir } = {}) {
     search: searchMemory,
     readRange: (o) => spine.readRange(o),
     getTree: getMemoryTree,
+    ...playbookStore,
+    listSources,
+    discoverSources,
+    addSource,
+    toggleSource,
+    removeSource,
+    mountDiscoveredSources,
+    listSourceFiles,
     compileMemory: (o) => compileTapeMemory(rootDir, o),
     getCompiledView: (o) => readCompiledWithDelta(rootDir, o),
     getBlindReview: () => getBlindReviewState(rootDir),
     setBlindReview: (o) => setBlindReviewState(rootDir, o),
     probeHistory: (o) => probeMemoryHistory(rootDir, o),
     savePreference: (o) => prefStore.savePreference(o),
+    updatePreferenceScope: (o) => prefStore.updatePreferenceScope(o),
     setPreferencePaused: (o) => prefStore.setPreferencePaused(o),
     revokePreference: (o) => prefStore.revokePreference(o),
     listPreferences: (o) => prefStore.listPreferences(o),

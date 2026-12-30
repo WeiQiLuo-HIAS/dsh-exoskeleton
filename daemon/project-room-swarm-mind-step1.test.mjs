@@ -1123,10 +1123,10 @@ test("场景 3（长明细直取命令 + 原图框选传 openThoughtTopic 契约
   threadBtn.click();
   await flush();
   assert.equal(byId.get("threadFilterBar").hidden, false);
-  assert.ok(byId.get("threadFilterBar").textContent.includes("仅看本线 · 共 2 条"));
+  assert.ok(byId.get("threadFilterBar").textContent.includes("仅看该话题 · 共 2 条"));
   assert.equal(byId.get("list").querySelectorAll("article[data-msg-id]").length, 2, "无关并行施工应被过滤");
 
-  byId.get("threadFilterBar").querySelectorAll("button").find(b => b.textContent === "把旁边消息也放进来").click();
+  byId.get("threadFilterBar").querySelectorAll("button").find(b => b.textContent === "把相关消息归到这一条").click();
   const includeBtns = byId.get("list").querySelectorAll(".thread-pick-btn");
   assert.ok(includeBtns.length >= 1, "挑选模式下旁路消息应出现 + 放进本线 按钮");
   includeBtns[includeBtns.length - 1].click();

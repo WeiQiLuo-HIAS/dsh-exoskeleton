@@ -22,12 +22,17 @@
       }
     }
     hideUnknownMentionNotice();
+    const implicitThreadReplyTo = (!reply && activeThread && !threadPickMode && activeThread.rootMessageId)
+      ? activeThread.rootMessageId
+      : "";
     const data = {
       action: "send",
       text: cleanText,
       ...(anonymousMode ? { anonymous: true } : {}),
       ...(cleanAttachments.length ? { attachments: cleanAttachments } : {}),
-      ...(reply ? { replyTo: reply.id, ...(lockedVer ? { refMessageId: reply.id, refVersionId: lockedVer } : {}) } : {}),
+      ...(reply
+        ? { replyTo: reply.id, ...(lockedVer ? { refMessageId: reply.id, refVersionId: lockedVer } : {}) }
+        : (implicitThreadReplyTo ? { replyTo: implicitThreadReplyTo } : {})),
     };
     if (mode === "silent") { void write(data); return; }
     const excludedIds = mode === "all" ? activeTempExcludedIds() : [];
@@ -448,8 +453,8 @@
     const cloakAv = make("span", "匿", "member-row-avatar");
     const cloakBox = make("div", null, "grow");
     const cloakTop = make("div", null, "flex");
-    cloakTop.append(make("span", "常驻席位", "host-pill"), make("strong", "公共匿名席" + (cloakAlias ? (" · " + cloakAlias) : "")));
-    cloakBox.append(cloakTop, make("div", cloakSeat?.description || "群内所有成员、机主及外部盲审模型均可临时匿名发言，适合跳出原人设提出反向质疑。", "small"));
+    cloakTop.append(make("span", "常驻席位", "host-pill"), make("strong", "临时匿名席" + (cloakAlias ? (" · " + cloakAlias) : "")));
+    cloakBox.append(cloakTop, make("div", cloakSeat?.description || "群内所有成员及外部复查助手均可临时匿名发言，方便客观提出不同意见。", "small"));
     cloakRow.append(cloakAv, cloakBox, make("span", "全员共用", "chip neutral"));
     $("people").append(cloakRow);
     for (const p of room.pendingInvitations || []) {
@@ -736,7 +741,7 @@
     if ($("apiObsDlgNewWs")) $("apiObsDlgNewWs").value = defWs;
     if ($("apiObsDlgTitle")) $("apiObsDlgTitle").value = "";
     if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
-    setApiObsDlgStatus("正在读取已保存的 API 观察员配置…");
+    setApiObsDlgStatus("正在读取已保存的 API 助手配置…");
     if ($("apiObsDlgPickSection")) $("apiObsDlgPickSection").hidden = true;
     if ($("apiObsDlgCreateSection")) $("apiObsDlgCreateSection").hidden = true;
     if ($("apiObsDlgSubmit")) $("apiObsDlgSubmit").disabled = true;
@@ -746,7 +751,7 @@
       const res = await fetch("/api/workbench-v2/api-observers");
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
-        throw Error(data.error || "暂时无法读取观察员配置");
+        throw Error(data.error || "暂时无法读取助手配置");
       }
       apiObsDlgProfiles = Array.isArray(data.profiles) ? data.profiles.filter(Boolean) : [];
       const sel = $("apiObsDlgProfile");
@@ -755,19 +760,19 @@
         for (const p of apiObsDlgProfiles) {
           const hint = p.apiKeyHint ? (" · " + p.apiKeyHint) : "";
           const perm = p.sandbox === "workspace-write" ? "可改文件" : "只读";
-          sel.add(new Option((p.name || "API 观察员") + "（" + (p.model || "gpt-5.4-mini") + " · " + perm + hint + "）", p.id));
+          sel.add(new Option((p.name || "API 助手") + "（" + (p.model || "gpt-5.4-mini") + " · " + perm + hint + "）", p.id));
         }
       }
       if (data.codexAvailable === false) {
-        setApiObsDlgStatus("未检测到本机 Codex 引擎，拉起观察员前请先确认本机已安装 Codex。", "err");
+        setApiObsDlgStatus("未检测到本机 Codex，添加助手前请先确认本机已安装 Codex。", "err");
       } else if (apiObsDlgProfiles.length > 0) {
-        setApiObsDlgStatus("本机引擎已就绪，选择一个已保存配置即可拉入当前群聊。", "ok");
+        setApiObsDlgStatus("本机环境已就绪，选择一个已保存配置即可加入当前群聊。", "ok");
       } else {
-        setApiObsDlgStatus("尚未保存密钥配置，直接在下方填写即可一键保存并拉入本群。");
+        setApiObsDlgStatus("尚未保存密钥配置，直接在下方填写即可一键保存并加入本群。");
       }
       syncApiObsDlgMode(apiObsDlgProfiles.length > 0 ? "pick" : "create");
     } catch (e) {
-      setApiObsDlgStatus(humanizeNetworkError(e, "读取观察员配置失败，可直接填写后重试。"), "err");
+      setApiObsDlgStatus(humanizeNetworkError(e, "读取助手配置失败，可直接填写后重试。"), "err");
       syncApiObsDlgMode("create");
     }
   }
@@ -782,7 +787,7 @@
       let targetWs = "";
       let customTitle = "";
       if (apiObsDlgMode === "create") {
-        const name = String($("apiObsDlgNewName")?.value || "").trim() || "GPT API 观察员";
+        const name = String($("apiObsDlgNewName")?.value || "").trim() || "GPT API 助手";
         const apiKey = String($("apiObsDlgNewKey")?.value || "").trim();
         const baseUrl = String($("apiObsDlgNewBaseUrl")?.value || "").trim();
         const model = String($("apiObsDlgNewModel")?.value || "").trim() || "gpt-5.4-mini";
@@ -795,7 +800,7 @@
           return;
         }
         if (!targetWs) {
-          setApiObsDlgStatus("请填写观察员要读取的项目目录。", "err");
+          setApiObsDlgStatus("请填写助手要读取的项目目录。", "err");
           apiObsDlgBusy = false;
           syncApiObsDlgMode("create");
           return;
@@ -808,7 +813,7 @@
         });
         const saveData = await saveRes.json().catch(() => ({}));
         if (!saveRes.ok || saveData.ok === false || !saveData.profile?.id) {
-          throw Error(saveData.error || "保存观察员配置失败");
+          throw Error(saveData.error || "保存助手配置失败");
         }
         if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
         profileId = saveData.profile.id;
@@ -824,13 +829,13 @@
           return;
         }
         if (!targetWs) {
-          setApiObsDlgStatus("请填写观察员要读取的项目目录。", "err");
+          setApiObsDlgStatus("请填写助手要读取的项目目录。", "err");
           apiObsDlgBusy = false;
           syncApiObsDlgMode("pick");
           return;
         }
       }
-      setApiObsDlgStatus("正在启动本机观察员并加入本群…");
+      setApiObsDlgStatus("正在启动本机助手并加入本群…");
       const launchRes = await fetch("/api/workbench-v2/api-observers/launch", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -843,13 +848,13 @@
       });
       const launchData = await launchRes.json().catch(() => ({}));
       if (!launchRes.ok || launchData.ok === false) {
-        throw Error(launchData.error || "启动观察员失败");
+        throw Error(launchData.error || "启动助手失败");
       }
       if (dlg?.open) dlg.close();
       await read(false, "", false, true);
-      notify("API 观察员已入群，直接 @ 它即可看代码并回复");
+      notify("API 助手已入群，直接 @ 它即可看代码并回复");
     } catch (e) {
-      setApiObsDlgStatus(humanizeNetworkError(e, "拉入观察员未完成，请检查密钥与本机引擎后重试。"), "err");
+      setApiObsDlgStatus(humanizeNetworkError(e, "添加助手未完成，请检查密钥与本机环境后重试。"), "err");
     } finally {
       apiObsDlgBusy = false;
       syncApiObsDlgMode(apiObsDlgMode);

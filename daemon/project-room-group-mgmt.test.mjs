@@ -640,7 +640,7 @@ withFixture("前端 UI 联调：+ 新建群聊自动切入、群成员弹窗切�
   await flush();
   assert.equal(apiCalls.some(x => x.action === "dissolve_group"), true);
   assert.equal(byId.get("customCount").textContent, "0 个");
-  assert.equal(byId.get("title").textContent, "全部活跃大群");
+  assert.equal(byId.get("title").textContent, "全员群");
   assert.equal(byId.get("renameGroupBtn").hidden, true);
 });
 

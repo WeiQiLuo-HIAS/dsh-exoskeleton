@@ -1032,3 +1032,215 @@ test("D5 regression 3: SSE reconnect dynamically resolves updated coreOrigin and
     await new Promise((r) => server2.close(r));
   }
 });
+
+test("Real-time decision state: decision.superseded SSE dismisses card immediately and prevents backfill resurrection", () => {
+  const ctrl = createDecisionIslandController({
+    classifyPushCandidate,
+    isResolutionEvent,
+  });
+
+  ctrl.ingestEvent({
+    event: "question.opened",
+    payload: {
+      questionId: "Q-LIVE-SUP",
+      projectName: "demo",
+      workspaceDir: "C:/repo/demo",
+      ownerHostId: "antigravity",
+      ownerSessionId: "ag-1",
+      topic: "确认继续方式",
+      question: "是否直接继续下一步？",
+      options: ["继续", "暂停"],
+    },
+  });
+  assert.equal(ctrl.getState().count, 1);
+  assert.equal(ctrl.getState().mode, "card");
+  assert.equal(ctrl.getState().items[0].ownerHostId, "antigravity");
+  assert.equal(ctrl.getState().items[0].ownerSessionId, "ag-1");
+
+  // User replies directly in original session -> server broadcasts decision.superseded
+  const res = ctrl.ingestEvent({
+    event: "decision.superseded",
+    payload: {
+      ids: ["q:Q-LIVE-SUP", "Q-LIVE-SUP"],
+      cardIds: ["q:Q-LIVE-SUP"],
+      questionIds: ["Q-LIVE-SUP"],
+      hostId: "antigravity",
+      sessionId: "ag-1",
+      reason: "user_replied_in_session",
+    },
+  });
+  assert.equal(res.action, "resolved_removed");
+  assert.equal(ctrl.getState().count, 0);
+  assert.equal(ctrl.getState().mode, "hidden");
+
+  // Stale overview snapshot backfill MUST NOT resurrect the superseded card
+  ctrl.syncFromSnapshots({
+    overview: {
+      needHumanByProject: [{
+        projectName: "demo",
+        workspaceDir: "C:/repo/demo",
+        questions: [{ questionId: "Q-LIVE-SUP", topic: "确认继续方式", question: "是否直接继续下一步？", options: ["继续", "暂停"] }],
+        reviewConflicts: [],
+      }],
+      pendingMemoryProposals: [],
+    },
+    readyItems: [],
+  });
+  assert.equal(ctrl.getState().count, 0, "superseded blocking card must not resurrect on snapshot backfill");
+  assert.equal(ctrl.getState().mode, "hidden");
+});
+
+test("Real-time decision state: manager polls live-check ONLY while blocking cards exist, auto-dismisses on native reply, and stops polling at 0 blocking cards", async () => {
+  const sseClients = new Set();
+  const liveCheckRequests = [];
+  let shouldSupersede = false;
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    if (u.pathname === "/api/workbench-v2/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+      res.write("retry: 1000\n\n");
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/workspaces/overview") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, needHumanByProject: [], pendingMemoryProposals: [] }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/policies") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, quietWindow: { enabled: false } }));
+      return;
+    }
+    if (u.pathname === "/api/exoskeleton/handoff/ready") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, items: [] }));
+      return;
+    }
+    if (u.pathname === "/api/workbench-v2/decisions/live-check" && req.method === "POST") {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        const parsed = body ? JSON.parse(body) : {};
+        liveCheckRequests.push(parsed);
+        const cards = Array.isArray(parsed.cards) ? parsed.cards : [];
+        const supersededIds = shouldSupersede ? cards.map((c) => c.id) : [];
+        const activeIds = shouldSupersede ? [] : cards.map((c) => c.id);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, supersededIds, activeIds }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  class MinimalWin {
+    constructor() { this.visible = false; this.destroyed = false; this.webContents = { once: () => {}, send: () => {} }; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    on() {}
+    loadFile() { return Promise.resolve(); }
+    setBounds() {}
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    isVisible() { return this.visible; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; }
+  }
+
+  const manager = createDecisionIslandManager({
+    BrowserWindow: MinimalWin,
+    clipboard: { writeText: () => {} },
+    ipcMain: { handle: () => {}, removeHandler: () => {}, on: () => {}, removeAllListeners: () => {} },
+    nativeTheme: { shouldUseDarkColors: false },
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    liveCheckIntervalMs: 35,
+    coreManager: {
+      getCoreOrigin: () => origin,
+      fetchCoreJson: async (path, opts = {}) => {
+        const resp = await fetch(`${origin}${path}`, {
+          method: opts.method || "GET",
+          headers: opts.body ? { "content-type": "application/json" } : {},
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok, status: resp.status, data };
+      },
+    },
+  });
+
+  try {
+    await manager.start();
+    for (let i = 0; i < 40 && sseClients.size === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const emitSse = (event, payload) => {
+      const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+      for (const client of sseClients) client.write(frame);
+    };
+
+    // 1. With 0 cards -> zero polling!
+    assert.equal(manager.isLiveCheckRunning(), false);
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(liveCheckRequests.length, 0, "0 blocking cards MUST produce 0 live-check requests");
+
+    // 2. With only a batch_handoff_ready card (non-blocking) -> still zero polling!
+    emitSse("task.handoff_ready", {
+      handoffId: "HF-ONLY",
+      projectName: "demo",
+      title: "阶段完工",
+      summaryLines: ["无需轮询"],
+    });
+    for (let i = 0; i < 30 && manager.getState().count === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(manager.isLiveCheckRunning(), false, "non-blocking handoff card must not start live-check polling");
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(liveCheckRequests.length, 0, "batch_handoff_ready alone MUST produce 0 live-check requests");
+
+    // 3. Open a blocking_decision card -> live-check starts polling
+    emitSse("question.opened", {
+      questionId: "Q-NATIVE-1",
+      projectName: "demo",
+      workspaceDir: "C:/repo/demo",
+      ownerHostId: "antigravity",
+      ownerSessionId: "ag-native-1",
+      topic: "原生回复测试",
+      question: "继续当前改动？",
+      options: ["继续", "取消"],
+    });
+    for (let i = 0; i < 40 && liveCheckRequests.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(manager.isLiveCheckRunning(), true, "live-check timer must run while blocking card exists");
+    assert.ok(liveCheckRequests.length >= 1, "should have polled /api/workbench-v2/decisions/live-check");
+    assert.equal(liveCheckRequests[0].cards.length, 1);
+    assert.equal(liveCheckRequests[0].cards[0].id, "q:Q-NATIVE-1");
+    assert.equal(manager.getState().items.some((x) => x.id === "q:Q-NATIVE-1"), true);
+
+    // 4. Simulate user directly replying inside native UI -> live-check returns supersededIds
+    shouldSupersede = true;
+    for (let i = 0; i < 40 && manager.getState().items.some((x) => x.id === "q:Q-NATIVE-1"); i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(manager.getState().items.some((x) => x.id === "q:Q-NATIVE-1"), false, "superseded blocking card must auto-dismiss");
+    assert.equal(manager.getState().items.some((x) => x.id === "hf:HF-ONLY"), true, "non-blocking handoff card stays untouched");
+    assert.equal(manager.isLiveCheckRunning(), false, "live-check timer MUST stop immediately once blocking count drops to 0");
+
+    // 5. Confirm zero further polling once blocking count is 0
+    const countAfterStop = liveCheckRequests.length;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(liveCheckRequests.length, countAfterStop, "must issue 0 further live-check polls after blocking cards clear");
+  } finally {
+    manager.dispose();
+    for (const c of sseClients) { try { c.end(); } catch {} }
+    await new Promise((r) => server.close(r));
+  }
+});

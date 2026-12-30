@@ -9,11 +9,14 @@ export const reportStyles = `
 #reportPanel p{margin:5px 0 10px;white-space:normal}
 #reportPanel .small{line-height:1.55}
 #reportPanel input,#reportPanel select{width:100%}
-#reportPanel .release-choice{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start;gap:7px;padding:9px 10px;border:1px solid var(--line);border-radius:10px}
+#reportPanel .release-choice{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:7px;padding:9px 10px;border:1px solid var(--line);border-radius:10px}
 #reportPanel .release-choice input{width:17px;height:17px;margin:2px 0;accent-color:var(--main)}
 #reportPanel .release-choice span{overflow-wrap:anywhere;font-weight:500}
+#reportPanel .release-choice .offer-dl{font-size:12.5px;padding:4px 9px;white-space:nowrap}
 #reportPanel .release-choice:has(:checked){background:var(--pale);border-color:var(--main)}
 #reportPanel .release-choice[hidden]{display:none}
+#reportPanel .device-verify-details{border:0;margin:6px 0 0;padding:0;font-size:12.5px}
+#reportPanel .device-verify-details summary{cursor:pointer;color:var(--main)}
 #reportPanel form{display:grid;gap:9px}
 #reportPanel label{display:grid;gap:4px;font-size:14px;font-weight:600}
 #reportPanel label :is(input,select,textarea){font-weight:400;font-size:15px}
@@ -68,15 +71,15 @@ export const reportMarkup = `
 <form id="reportForm">
 <label>汇报标题<input id="reportSubject" maxlength="120" required placeholder="例如 今天的验收结果" autocomplete="off"></label>
 <label>汇报正文<textarea id="reportBody" rows="4" maxlength="6000" required placeholder="输入要发给这台手机的进展"></textarea></label>
-<label id="reportOffer" class="small release-choice" hidden><input type="checkbox" id="reportAttach" disabled><span id="reportOfferLabel"></span></label>
-<details id="reportOfferDetails" hidden><summary>核对包名、版本号和完整摘要</summary>
+<label id="reportOffer" class="small release-choice" hidden><input type="checkbox" id="reportAttach" disabled><span id="reportOfferLabel"></span><button type="button" id="reportOfferDownload" class="offer-dl" hidden>下载安装包</button></label>
+<details id="reportOfferDetails" hidden><summary>安装包核验信息</summary>
 <p id="reportOfferInfo"></p><div>SHA-256</div><code id="reportOfferDigest"></code></details>
 <div class="flex spread"><small id="reportLength">0 / 6000</small><button id="reportQueue" type="submit" class="primary" disabled>加入待送</button></div>
 </form>
 <details id="reportGuide" tabindex="-1"><summary>首次升级与收取汇报</summary>
 <p id="reportRelease" class="small"></p>
-<p class="small">旧版 ShellMind 先连接这台电脑。在手机点“＋” → “电脑文件” → “全部”或“文档”，打开电脑提供的 ShellMind 更新包，按系统提示确认覆盖安装。</p>
-<p class="small">4.2.1 及以上可在“电脑汇报”里查看消息和检查更新。4.2.2 起可在手机打开汇报后返回打开记录。</p></details>
+<p class="small">旧版 ShellMind 先连接这台电脑。在手机点“＋” → “电脑文件” → “全部”或“文档”，打开电脑提供的 ShellMind 安装包，按系统提示确认覆盖安装。</p>
+<p class="small">升级到新版 ShellMind 后，可在“电脑汇报”里查看消息、接收更新，并在手机打开汇报后自动同步已读记录。</p></details>
 </section>
 <section id="reportLog" tabindex="-1">
 <h3>投递回执</h3>
@@ -100,19 +103,25 @@ export function mobileReportClient() {
     typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
   const chosen = () => attach.checked && releaseCard ? releaseCard.sha256 : "";
   const limit = () => chosen() ? 5750 : 6000;
+  const fmtVersion = v => {
+    const s = String(v || "").trim();
+    return s ? (s.startsWith("v") || s.startsWith("V") ? "v" + s.slice(1) : "v" + s) : "版本未知";
+  };
   function showOffer(draft) {
     $("reportOffer").hidden = !releaseCard;
     $("reportOfferDetails").hidden = !releaseCard;
     $("reportOfferDetails").open = false;
-    $("reportOfferInfo").textContent = releaseCard ? releaseCard.packageName + " · " + releaseCard.versionName +
-      "（版本号 " + releaseCard.versionCode + "）· " + releaseCard.size.toLocaleString("zh-CN") + " 字节" : "";
+    const dlBtn = $("reportOfferDownload");
+    if (dlBtn) dlBtn.hidden = !releaseCard;
+    $("reportOfferInfo").textContent = releaseCard ? releaseCard.packageName + " · " + fmtVersion(releaseCard.versionName) +
+      "（内部版本号 " + releaseCard.versionCode + "）· " + (releaseCard.size / 1048576).toFixed(1) + " MB（" + releaseCard.size.toLocaleString("zh-CN") + " 字节）" : "";
     $("reportOfferDigest").textContent = releaseCard?.sha256 || "";
     const stale = draft?.updateSha256 && draft.updateSha256 !== releaseCard?.sha256;
     attach.checked = !!releaseCard && draft?.updateSha256 === releaseCard.sha256;
-    if (stale) notice("之前选择的更新包已换版或不可用。已取消勾选，请重新核对。", true);
+    if (stale) notice("之前选择的安装包已换版或不可用。已取消勾选，请重新核对。", true);
     if (releaseCard) {
-      $("reportOfferLabel").textContent = "附上 ShellMind " + releaseCard.versionName + " 更新卡 · " +
-        (releaseCard.size / 1048576).toFixed(1) + " MiB · 摘要 " + releaseCard.sha256.slice(0, 12) + "。安装需在手机确认。";
+      $("reportOfferLabel").textContent = "附上 ShellMind " + fmtVersion(releaseCard.versionName) + " 安装包 · " +
+        (releaseCard.size / 1048576).toFixed(1) + " MB（安装需在手机确认）";
     }
   }
   let devices = [], receipts = [], selected = "", epoch = 0, loading = false, sending = false, pendingCancel = "";
@@ -174,23 +183,47 @@ export function mobileReportClient() {
         "尚无已验证的手机。请先在工作台连接手机，再刷新状态。";
       return;
     }
-    const channel = !connected(d) ? "" : d.entry === "restricted" ? " · 受限入口" : d.entry === "direct" ? " · 其他入口" : "";
+    const channel = !connected(d) ? "" : d.entry === "restricted" ? " · 手机专用入口" : d.entry === "direct" ? " · 备用入口" : "";
     const last = time(d.lastVerifiedAt);
-    const wait = !capable(d) ? "等待手机上报 4.2.1 或更高版本。" :
+    const wait = !capable(d) ? "当前手机版本较旧，请先升级到新版 ShellMind。" :
       connected(d) ? "加入后会立即尝试投递。" : "重新连接后才会投递。";
     box.textContent = status(d) + channel + (last ? " · 最近验证 " + last : "") + "。" + wait + "待送最长 48 小时。";
     const current=d.installation?.current===true, record=current?d.installation:d.installation?.lastReported;
     if (record) {
-      const evidence={universal:"与当前通用包一致",first_upgrade:"与当前首升包一致",
-        different_package:"同版本但与当前发布文件不同",different_release:"与当前发布版本不同",no_channel:"暂无当前发布包可比对"};
-      const summary = (current ? "本次连接上报" : "上次记录，当前未核实") + " · " +
-        record.versionName + " (" + record.versionCode + ") · " + (evidence[record.match] || "尚未比对");
-      const details = [record.packageName,
+      const simpleState = {
+        universal: "与当前安装包一致",
+        first_upgrade: "与当前安装包一致",
+        different_package: "同版本但安装包文件不同",
+        different_release: "与当前发布版本不同",
+        no_channel: "暂无发布包可比对",
+      };
+      const techEvidence = {
+        universal: "与当前通用包一致",
+        first_upgrade: "与当前首升包一致",
+        different_package: "同版本但与当前发布文件不同",
+        different_release: "与当前发布版本不同",
+        no_channel: "暂无当前发布包可比对",
+      };
+      const sizeMb = Number.isSafeInteger(record.size) ? (record.size / 1048576).toFixed(1) + " MB" : "";
+      const summary = [
+        current ? "当前运行" : "上次记录",
+        fmtVersion(record.versionName),
+        sizeMb,
+        simpleState[record.match] || "尚未比对",
+      ].filter(Boolean).join(" · ");
+      const detailsWrap = make("details", null, "device-verify-details");
+      detailsWrap.append(make("summary", "安装包核验信息"));
+      const techText = [
+        record.packageName,
+        "内部版本号 " + record.versionCode,
+        techEvidence[record.match] || "尚未比对",
         Number.isSafeInteger(record.size) ? record.size.toLocaleString("zh-CN") + " 字节" : "",
-        "SHA-256 前 12 位 " + record.digestPrefix,
-        time(record.observedAt) ? "手机上报于 " + time(record.observedAt) : ""].filter(Boolean).join(" · ");
-      box.append(make("p", summary, "small"), make("div", details, "small"));
-    } else box.append(make("p", d.appVersion ? "只有版本号，尚未取得正在运行的安装包摘要。" :
+        record.digestPrefix ? "SHA-256 前 12 位 " + record.digestPrefix : "",
+        time(record.observedAt) ? "手机上报于 " + time(record.observedAt) : "",
+      ].filter(Boolean).join(" · ");
+      detailsWrap.append(make("div", techText, "small"));
+      box.append(make("p", summary, "small"), detailsWrap);
+    } else box.append(make("p", d.appVersion ? "已读取版本号，暂未取得安装包核验摘要。" :
       "尚未核实这台手机正在运行的版本和安装包。", "small"));
   }
   function describe(row) {
@@ -219,9 +252,11 @@ export function mobileReportClient() {
         (target ? identify(target) : "手机 · " + String(row.deviceId).slice(-6))));
       item.append(make("div", row.reportId, "report-id"));
       if (row.update) {
-        item.append(make("small", "附带 " + row.update.versionName + " · " + row.update.sha256.slice(0, 12)));
+        const upLabel = make("small", "附带 ShellMind " + fmtVersion(row.update.versionName));
+        if (row.update.sha256) upLabel.title = "SHA-256: " + row.update.sha256;
+        item.append(upLabel);
         if (target?.appVersion && Date.parse(target.lastVerifiedAt) > Date.parse(row.at))
-          item.append(make("small", "该手机随后报告的版本 " + target.appVersion + "，安装结果以手机为准。"));
+          item.append(make("small", "该手机随后报告的版本 " + fmtVersion(target.appVersion) + "，安装结果以手机为准。"));
       }
       const flags = make("div", null, "report-badges");
       for (const [key, yes, no] of [["stored", "已保存", "未确认保存"], ["notified", "已通知", "未确认通知"],
@@ -272,9 +307,10 @@ export function mobileReportClient() {
       receipts = (data.reports || []).filter(r => r?.deviceId && r?.reportId);
       releaseCard = validCard(data.release) ? data.release : null;
       const release = data.firstUpgrade;
+      const releaseVer = release?.versionName ? fmtVersion(release.versionName) : (release?.name || "");
       $("reportRelease").textContent = release?.available ?
-        "这台电脑已提供首次更新包 " + [release.name || release.versionName, release.abi].filter(Boolean).join(" · ") + "。" :
-        "当前电脑尚未提供首次更新包。";
+        "这台电脑已准备好升级安装包 " + releaseVer + "。" :
+        "当前电脑尚未准备好升级安装包。";
       phone.replaceChildren(new Option("请选择已验证的手机", ""));
       for (const d of devices) phone.add(new Option(identify(d) + " · " + status(d), d.deviceId));
       if (!device()) selected = "";
@@ -342,6 +378,44 @@ export function mobileReportClient() {
   };
   subject.oninput = body.oninput = () => { storeDraft(); controls(); };
   attach.onchange = () => { storeDraft(); controls(); };
+  if ($("reportOfferDownload")) {
+    $("reportOfferDownload").onclick = async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!releaseCard) return;
+      const btn = $("reportOfferDownload");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/exoskeleton/mobile/legacy-update/issue", {
+          method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId: selected || undefined }),
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = await res.json().catch(() => ({}));
+        const dlUrl = data?.downloadUrl || data?.url || "";
+        if (res.ok && dlUrl && typeof dlUrl === "string" && dlUrl.startsWith("/")) {
+          const a = document.createElement("a");
+          a.href = dlUrl;
+          a.download = "ShellMind-" + fmtVersion(releaseCard.versionName) + ".apk";
+          a.click();
+          notice("已开始下载 ShellMind " + fmtVersion(releaseCard.versionName) + " 安装包。");
+        } else {
+          attach.checked = true;
+          storeDraft();
+          controls();
+          notice("已为你勾选附带安装包，点击「加入待送」后可在手机上直接确认下载安装。");
+        }
+      } catch {
+        attach.checked = true;
+        storeDraft();
+        controls();
+        notice("已为你勾选附带安装包，点击「加入待送」后可在手机上直接确认下载安装。");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
   reload.onclick = () => { storeDraft(); void refresh(); };
   for (const jump of $("reportJump").querySelectorAll("button")) jump.onclick = () => {
     const destination = $(jump.dataset.section);

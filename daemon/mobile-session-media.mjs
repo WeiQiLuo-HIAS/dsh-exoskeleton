@@ -6,18 +6,19 @@
  * key is stored atomically at `<exoHome>/.session-media-secret` (`0o600`) so tokens stay stable
  * across daemon restarts while remaining irreversible and path-opaque. The phone never receives
  * or submits raw host file paths. On read, every token is re-verified with `lstat` + `realpath`
- * against strict allowlisted user-attachment directories (rejecting symlinks, junctions, hard
- * links, traversal, and internal metadata files) and bounded to <= 4 MiB.
+ * against strict allowlisted user-attachment directories and safe deliverable roots (rejecting
+ * symlinks, junctions, hard links, traversal, secrets, and internal metadata files) and bounded
+ * to <= 25 MiB.
  *
  * Pure Node ESM, zero external dependencies.
  */
 import { createHmac, randomBytes } from "node:crypto";
-import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isPathWithin, sameWorkspace } from "../core/shared-text-ws.mjs";
 
-export const SESSION_MEDIA_MAX_BYTES = 4 * 1024 * 1024;
+export const SESSION_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 const SESSION_MEDIA_SECRET_FILENAME = ".session-media-secret";
 const SECRET_HEX_RE = /^[0-9a-f]{64}$/i;
 const MAX_SECRET_FILE_BYTES = 256;
@@ -28,6 +29,68 @@ const SAFE_HASH_DIR_RE = /^[0-9a-f]{64}$/i;
 const SAFE_ROOM_UPLOAD_FILE_RE = /^sha-[0-9a-f]{8,64}\.[a-z0-9]{1,12}$/i;
 const ANTIGRAVITY_PRODUCTS = new Set(["antigravity", "antigravity-cli", "antigravity-ide"]);
 const ALLOWED_KINDS = new Set(["image", "pdf", "audio", "file"]);
+
+export const SAFE_DELIVERABLE_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".svg",
+  ".pdf",
+  ".pptx",
+  ".ppt",
+  ".docx",
+  ".doc",
+  ".xlsx",
+  ".xls",
+  ".csv",
+  ".tsv",
+  ".md",
+  ".txt",
+  ".html",
+  ".cdxml",
+  ".cdx",
+  ".mnova",
+  ".zip",
+]);
+
+const DELIVERABLE_DENY_SEGMENTS = new Set([
+  "node_modules",
+  ".git",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".docker",
+  ".system_generated",
+  ".user_uploaded",
+  "secrets",
+  "credentials",
+  ".exoskeleton",
+]);
+
+const ALLOWED_DOT_WORKBENCH_CHILDREN = new Set(["preview", "previews", "sandbox"]);
+
+const DELIVERABLE_DENY_EXACT_NAMES = new Set([
+  ".env",
+  "auth.json",
+  "runtime.json",
+  "config.toml",
+  "credentials.json",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "known_hosts",
+  "authorized_keys",
+]);
+
+const DELIVERABLE_DENY_FILE_EXT_RE = /\.(?:key|pem|p12|pfx|jks|keystore)$/i;
+const DELIVERABLE_DENY_ENV_RE = /\.env(?:\.|$)/i;
+const DELIVERABLE_DENY_SSH_KEY_RE = /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$)/i;
+const WIN_FORBIDDEN_ROOT_DIR_RE = /^[a-z]:\/(?:windows|program files|program files \(x86\)|programdata|system volume information|\$recycle\.bin)(?:\/|$)/i;
+const POSIX_FORBIDDEN_ROOT_DIR_RE = /^\/(?:etc|usr|bin|sbin|var|dev|proc|sys|boot|lib|lib64|root|system|library)(?:\/|$)/i;
 
 const EXT_MIME = Object.freeze({
   ".png": "image/png",
@@ -41,6 +104,16 @@ const EXT_MIME = Object.freeze({
   ".heif": "image/heif",
   ".avif": "image/avif",
   ".pdf": "application/pdf",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".doc": "application/msword",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".xls": "application/vnd.ms-excel",
+  ".cdxml": "chemical/x-cdxml",
+  ".cdx": "chemical/x-cdx",
+  ".mnova": "application/octet-stream",
+  ".zip": "application/zip",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".m4a": "audio/mp4",
@@ -52,6 +125,7 @@ const EXT_MIME = Object.freeze({
   ".log": "text/plain",
   ".md": "text/markdown",
   ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
   ".json": "application/json",
   ".html": "text/html",
   ".xml": "application/xml",
@@ -121,12 +195,64 @@ function detectMimeType(buf, name, localPath) {
   return EXT_MIME[ext] || "application/octet-stream";
 }
 
+function isForbiddenDeliverableRoot(realDir) {
+  if (!realDir || typeof realDir !== "string") return true;
+  if (dirname(realDir) === realDir) return true;
+  const posix = realDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!posix || posix === "/" || /^[a-z]:$/i.test(posix)) return true;
+  return WIN_FORBIDDEN_ROOT_DIR_RE.test(posix) || POSIX_FORBIDDEN_ROOT_DIR_RE.test(posix);
+}
+
+function isBlockedDeliverableFileName(fileName) {
+  if (typeof fileName !== "string" || !fileName) return true;
+  const lower = fileName.toLowerCase();
+  if (lower.startsWith(".")) return true;
+  if (DELIVERABLE_DENY_EXACT_NAMES.has(lower)) return true;
+  if (DELIVERABLE_DENY_FILE_EXT_RE.test(lower)) return true;
+  if (DELIVERABLE_DENY_ENV_RE.test(lower)) return true;
+  if (DELIVERABLE_DENY_SSH_KEY_RE.test(lower)) return true;
+  if (lower.includes("secret") || lower.includes("token")) return true;
+  return false;
+}
+
+function isSafeDeliverableRelativeLayout(relParts) {
+  if (!Array.isArray(relParts) || relParts.length === 0) return false;
+  for (let i = 0; i < relParts.length - 1; i++) {
+    const seg = relParts[i];
+    if (!seg || seg === "." || seg === ".." || seg.includes("..")) return false;
+    const low = seg.toLowerCase();
+    if (DELIVERABLE_DENY_SEGMENTS.has(low)) return false;
+    if (seg.startsWith(".")) {
+      const nextLow = i + 1 < relParts.length - 1 ? String(relParts[i + 1] || "").toLowerCase() : "";
+      if (!(low === ".workbench" && ALLOWED_DOT_WORKBENCH_CHILDREN.has(nextLow))) {
+        return false;
+      }
+    }
+  }
+  const fileName = relParts[relParts.length - 1];
+  if (!fileName || fileName === "." || fileName === ".." || fileName.includes("..")) return false;
+  if (isBlockedDeliverableFileName(fileName)) return false;
+  const ext = extname(fileName).toLowerCase();
+  return SAFE_DELIVERABLE_EXTS.has(ext);
+}
+
 async function resolveRealDir(dir) {
   if (!isSafeLocalAbsolutePath(dir)) return "";
   try {
     const st = await lstat(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) return "";
     return await realpath(dir);
+  } catch {
+    return "";
+  }
+}
+
+function resolveRealDirSync(dir) {
+  if (!isSafeLocalAbsolutePath(dir)) return "";
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return "";
+    return realpathSync(dir);
   } catch {
     return "";
   }
@@ -143,6 +269,30 @@ async function verifyNoSymlinkSegments(baseRealDir, targetResolvedPath) {
     let st;
     try {
       st = await lstat(cursor);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    if (i < parts.length - 1) {
+      if (!st.isDirectory()) return false;
+    } else {
+      if (!st.isFile() || st.nlink !== 1) return false;
+    }
+  }
+  return true;
+}
+
+function verifyNoSymlinkSegmentsSync(baseRealDir, targetResolvedPath) {
+  const rel = relative(baseRealDir, targetResolvedPath);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return false;
+  let cursor = baseRealDir;
+  for (let i = 0; i < parts.length; i++) {
+    cursor = join(cursor, parts[i]);
+    let st;
+    try {
+      st = lstatSync(cursor);
     } catch {
       return false;
     }
@@ -197,6 +347,10 @@ function isAllowedRelativeLayout(kind, relParts, expectedSessionId) {
     // <exoHome>/room-uploads/sha-<hex>.<ext>
     if (relParts.length !== 1) return false;
     return SAFE_ROOM_UPLOAD_FILE_RE.test(relParts[0]);
+  }
+
+  if (kind === "deliverable") {
+    return isSafeDeliverableRelativeLayout(relParts);
   }
 
   return false;
@@ -289,6 +443,7 @@ function loadOrCreatePersistedSecret(exoHome) {
 export function createSessionMediaRegistry({
   exoHome = "",
   geminiRoot = "",
+  getDeliverableRoots = null,
   maxEntries = MAX_REGISTRY_ENTRIES,
   persistSecret = true,
 } = {}) {
@@ -297,6 +452,7 @@ export function createSessionMediaRegistry({
     : randomBytes(32);
   const entries = new Map();
   const limitEntries = Number.isInteger(maxEntries) && maxEntries > 0 ? Math.min(maxEntries, 16384) : MAX_REGISTRY_ENTRIES;
+  const readDeliverableRoots = typeof getDeliverableRoots === "function" ? getDeliverableRoots : null;
 
   function makeToken(sessionId, localPath) {
     const sid = typeof sessionId === "string" ? sessionId.trim() : "";
@@ -361,7 +517,137 @@ export function createSessionMediaRegistry({
         }
       }
     }
+    if (readDeliverableRoots) {
+      let candidateDirs = [];
+      try {
+        const raw = readDeliverableRoots();
+        if (Array.isArray(raw)) candidateDirs = raw;
+      } catch {
+        candidateDirs = [];
+      }
+      const seenDeliverable = new Set();
+      for (const item of candidateDirs) {
+        const rawDir = typeof item === "string" ? item.trim() : (typeof item?.dir === "string" ? item.dir.trim() : "");
+        if (!rawDir || !isSafeLocalAbsolutePath(rawDir)) continue;
+        const realDir = await resolveRealDir(rawDir);
+        if (!realDir || isForbiddenDeliverableRoot(realDir)) continue;
+        const key = normKey(realDir);
+        if (seenDeliverable.has(key)) continue;
+        seenDeliverable.add(key);
+        roots.push({ kind: "deliverable", dir: realDir, rawDir: resolve(rawDir) });
+      }
+    }
     return roots;
+  }
+
+  function resolveAllowedRootsSync() {
+    const roots = [];
+    if (geminiRoot) {
+      const realGemini = resolveRealDirSync(geminiRoot);
+      if (realGemini) roots.push({ kind: "gemini", dir: realGemini, rawDir: resolve(geminiRoot) });
+    }
+    if (exoHome) {
+      const realExo = resolveRealDirSync(exoHome);
+      if (realExo) {
+        const rawMobDir = resolve(join(exoHome, "tape", "mobile-attachments"));
+        const mobDir = resolveRealDirSync(join(realExo, "tape", "mobile-attachments"));
+        if (mobDir && isPathWithin(realExo, mobDir)) {
+          roots.push({ kind: "mobile-attachments", dir: mobDir, rawDir: rawMobDir });
+        }
+        const rawUpDir = resolve(join(exoHome, "uploads"));
+        const upDir = resolveRealDirSync(join(realExo, "uploads"));
+        if (upDir && isPathWithin(realExo, upDir)) {
+          roots.push({ kind: "exo-uploads", dir: upDir, rawDir: rawUpDir });
+        }
+        const rawRoomUpDir = resolve(join(exoHome, "room-uploads"));
+        const roomUpDir = resolveRealDirSync(join(realExo, "room-uploads"));
+        if (roomUpDir && isPathWithin(realExo, roomUpDir)) {
+          roots.push({ kind: "room-uploads", dir: roomUpDir, rawDir: rawRoomUpDir });
+        }
+      }
+    }
+    if (readDeliverableRoots) {
+      let candidateDirs = [];
+      try {
+        const raw = readDeliverableRoots();
+        if (Array.isArray(raw)) candidateDirs = raw;
+      } catch {
+        candidateDirs = [];
+      }
+      const seenDeliverable = new Set();
+      for (const item of candidateDirs) {
+        const rawDir = typeof item === "string" ? item.trim() : (typeof item?.dir === "string" ? item.dir.trim() : "");
+        if (!rawDir || !isSafeLocalAbsolutePath(rawDir)) continue;
+        const realDir = resolveRealDirSync(rawDir);
+        if (!realDir || isForbiddenDeliverableRoot(realDir)) continue;
+        const key = normKey(realDir);
+        if (seenDeliverable.has(key)) continue;
+        seenDeliverable.add(key);
+        roots.push({ kind: "deliverable", dir: realDir, rawDir: resolve(rawDir) });
+      }
+    }
+    return roots;
+  }
+
+  function verifyDeliverablePathSync(localPath, sessionId = "", cachedRoots = null) {
+    if (!isSafeLocalAbsolutePath(localPath)) return null;
+    const resolvedPath = resolve(localPath);
+    const allowedRoots = Array.isArray(cachedRoots) ? cachedRoots : resolveAllowedRootsSync();
+    if (!allowedRoots.length) return null;
+
+    const preMatched = allowedRoots.some((root) => {
+      const base = isPathWithin(root.dir, resolvedPath)
+        ? root.dir
+        : (isPathWithin(root.rawDir, resolvedPath) ? root.rawDir : "");
+      if (!base) return false;
+      const rel = relative(base, resolvedPath);
+      if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
+      const relParts = rel.split(/[\\/]+/).filter(Boolean);
+      return isAllowedRelativeLayout(root.kind, relParts, sessionId);
+    });
+    if (!preMatched) return null;
+
+    let initialStat;
+    try {
+      initialStat = lstatSync(resolvedPath);
+    } catch {
+      return null;
+    }
+    if (initialStat.isSymbolicLink() || !initialStat.isFile() || initialStat.nlink !== 1) {
+      return null;
+    }
+    if (initialStat.size <= 0 || initialStat.size > SESSION_MEDIA_MAX_BYTES) {
+      return null;
+    }
+
+    let realFile;
+    try {
+      realFile = realpathSync(resolvedPath);
+    } catch {
+      return null;
+    }
+
+    const normRel = (s) => (process.platform === "win32" ? s.replace(/\\/g, "/").toLowerCase() : s.replace(/\\/g, "/"));
+    for (const root of allowedRoots) {
+      if (!isPathWithin(root.dir, realFile)) continue;
+      const rel = relative(root.dir, realFile);
+      if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+      const relParts = rel.split(/[\\/]+/).filter(Boolean);
+      if (!isAllowedRelativeLayout(root.kind, relParts, sessionId)) continue;
+      if (!verifyNoSymlinkSegmentsSync(root.dir, realFile)) continue;
+      const origBase = isPathWithin(root.dir, resolvedPath)
+        ? root.dir
+        : (isPathWithin(root.rawDir, resolvedPath) ? root.rawDir : "");
+      if (!origBase) continue;
+      const origRel = relative(origBase, resolvedPath);
+      if (normRel(origRel) !== normRel(rel)) continue;
+      const origClean = sameWorkspace(realFile, resolvedPath)
+        ? true
+        : verifyNoSymlinkSegmentsSync(origBase, resolvedPath);
+      if (!origClean) continue;
+      return { realPath: realFile, localPath: resolvedPath, sizeBytes: initialStat.size };
+    }
+    return null;
   }
 
   async function read({ mediaToken, maxBytes } = {}) {
@@ -371,7 +657,12 @@ export function createSessionMediaRegistry({
     let effectiveMax = SESSION_MEDIA_MAX_BYTES;
     if (maxBytes !== undefined) {
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > SESSION_MEDIA_MAX_BYTES) {
-        return { ok: false, status: 400, reason: "invalid_max_bytes", error: "读取上限必须在 1 字节至 4 MiB 之间。" };
+        return {
+          ok: false,
+          status: 400,
+          reason: "invalid_max_bytes",
+          error: `读取上限必须在 1 字节至 ${Math.round(SESSION_MEDIA_MAX_BYTES / (1024 * 1024))} MiB 之间。`,
+        };
       }
       effectiveMax = maxBytes;
     }
@@ -507,5 +798,351 @@ export function createSessionMediaRegistry({
     register,
     read,
     size: () => entries.size,
+    _resolveAllowedRootsSync: resolveAllowedRootsSync,
+    _verifyDeliverablePathSync: verifyDeliverablePathSync,
   });
+}
+
+const DELIVERABLE_EXT_PATTERN = Array.from(SAFE_DELIVERABLE_EXTS)
+  .map((ext) => ext.slice(1))
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+const BARE_FILE_URI_RE = /file:\/\/(?:localhost)?\/[^\s<>"'`\r\n]+|file:\/\/[A-Za-z]:\/[^\s<>"'`\r\n]+/gi;
+const BACKTICK_SPAN_RE = /`([^`\r\n]{3,1024})`/g;
+const PLAIN_WIN_PATH_RE = new RegExp(
+  `(?<![A-Za-z0-9_:])([A-Za-z]:[\\\\/][^<>:"|?*\\r\\n\\[\\]，。；：！？（）【】《》「」『』、]{1,360}?\\.(?:${DELIVERABLE_EXT_PATTERN}))(?![A-Za-z0-9_])`,
+  "gi",
+);
+const PLAIN_POSIX_PATH_RE = new RegExp(
+  `(?<![A-Za-z0-9_.:\\\\/-])(\\/[^<>:"|?*\\r\\n\\s\\[\\]()'\`，。；：！？（）【】《》「」『』、]{1,300}?\\.(?:${DELIVERABLE_EXT_PATTERN}))(?![A-Za-z0-9_])`,
+  "gi",
+);
+const TRAILING_URI_PUNCT_RE = /[.,;:!?)\]}>"'`。，；：！？）】》」』、]+$/;
+const LINE_ANCHOR_SUFFIX_RE = /(?:#[^\s]*|\?[^\s]*)$/;
+
+function safeDecodeUriComponentLoose(raw) {
+  if (typeof raw !== "string" || !raw) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    // Preserve literal `%` signs (e.g. `85%_yield.pdf`) while decoding valid UTF-8 percent-encoded runs.
+    return raw.replace(/(?:%[0-9a-f]{2})+/gi, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
+function fileUriToLocalPath(rawUri) {
+  if (typeof rawUri !== "string") return "";
+  let s = rawUri.trim();
+  if (!s || !/^file:\/\//i.test(s)) return "";
+  if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1).trim();
+  s = s.replace(LINE_ANCHOR_SUFFIX_RE, "");
+  let rest = s.slice("file://".length);
+  if (/^localhost\//i.test(rest)) {
+    rest = rest.slice("localhost".length);
+  }
+  const decoded = safeDecodeUriComponentLoose(rest);
+  if (!decoded || /[\0\r\n]/.test(decoded)) return "";
+
+  if (process.platform === "win32") {
+    let winPath = "";
+    if (/^\/[a-z]:[\\/]/i.test(decoded)) {
+      winPath = decoded.slice(1);
+    } else if (/^[a-z]:[\\/]/i.test(decoded)) {
+      winPath = decoded;
+    } else {
+      // Reject UNC / remote host file://server/share/... URIs
+      return "";
+    }
+    winPath = winPath.replace(/\//g, "\\");
+    return isSafeLocalAbsolutePath(winPath) ? resolve(winPath) : "";
+  }
+
+  // POSIX: must start with single leading slash (reject file://remotehost/...)
+  if (!decoded.startsWith("/") || decoded.startsWith("//")) return "";
+  return isSafeLocalAbsolutePath(decoded) ? resolve(decoded) : "";
+}
+
+function normalizeCandidateLocalPath(rawPath) {
+  if (typeof rawPath !== "string") return "";
+  let s = rawPath.trim();
+  if (!s) return "";
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith("<") && s.endsWith(">"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (/^file:\/\//i.test(s)) {
+    return fileUriToLocalPath(s);
+  }
+  // Strip optional line/query anchors like `#L10-L20`
+  s = s.replace(/#L?\d+(?:-L?\d+)?$/i, "").trim();
+  if (!s || /[\0\r\n]/.test(s)) return "";
+  if (process.platform === "win32") {
+    if (!/^[a-z]:[\\/]/i.test(s)) return "";
+    s = s.replace(/\//g, "\\");
+  } else {
+    if (!s.startsWith("/") || s.startsWith("//")) return "";
+  }
+  return isSafeLocalAbsolutePath(s) ? resolve(s) : "";
+}
+
+function pickPreferredDisplayName(label, localPath) {
+  const fileBase = basename(localPath);
+  const realExt = extname(fileBase).toLowerCase();
+  if (typeof label === "string" && label.trim()) {
+    const cleaned = safeDisplayName(label.trim(), localPath);
+    if (cleaned && extname(cleaned).toLowerCase() === realExt) {
+      return cleaned;
+    }
+  }
+  return safeDisplayName(fileBase, localPath);
+}
+
+function extractMarkdownFileLinks(text) {
+  const out = [];
+  if (typeof text !== "string" || !text.includes("](")) return out;
+  const len = text.length;
+  let pos = 0;
+  while (pos < len) {
+    const mid = text.indexOf("](", pos);
+    if (mid < 0) break;
+    // Find matching opening `[` on the same line (bounded scan)
+    let openBracket = -1;
+    const minStart = Math.max(0, mid - 260);
+    for (let i = mid - 1; i >= minStart; i--) {
+      const ch = text[i];
+      if (ch === "\n" || ch === "\r" || ch === "]") break;
+      if (ch === "[") {
+        openBracket = i;
+        break;
+      }
+    }
+    const targetStart = mid + 2;
+    if (openBracket < 0 || targetStart >= len) {
+      pos = mid + 2;
+      continue;
+    }
+    let cursor = targetStart;
+    while (cursor < len && (text[cursor] === " " || text[cursor] === "\t")) cursor++;
+    let rawTarget = "";
+    let nextPos = targetStart;
+    if (text[cursor] === "<") {
+      const closeAngle = text.indexOf(">", cursor + 1);
+      if (closeAngle > cursor && closeAngle < len - 1 && text[closeAngle + 1] === ")") {
+        rawTarget = text.slice(cursor + 1, closeAngle).trim();
+        nextPos = closeAngle + 2;
+      }
+    } else {
+      let depth = 0;
+      let endParen = -1;
+      const maxEnd = Math.min(len, cursor + 2048);
+      for (let i = cursor; i < maxEnd; i++) {
+        const ch = text[i];
+        if (ch === "\n" || ch === "\r") break;
+        if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          if (depth === 0) {
+            endParen = i;
+            break;
+          }
+          depth--;
+        }
+      }
+      if (endParen > cursor) {
+        rawTarget = text.slice(cursor, endParen).trim();
+        nextPos = endParen + 1;
+      }
+    }
+    if (rawTarget && /^file:\/\//i.test(rawTarget)) {
+      const label = text.slice(openBracket + 1, mid).trim();
+      out.push({ label, rawTarget });
+    }
+    pos = Math.max(nextPos, mid + 2);
+  }
+  return out;
+}
+
+function verifyStandaloneDeliverableFileSync(localPath) {
+  if (!isSafeLocalAbsolutePath(localPath)) return null;
+  const resolvedPath = resolve(localPath);
+  const parts = resolvedPath.split(/[\\/]+/).filter(Boolean);
+  // Strip Windows drive prefix like `C:` before checking path segments
+  const segs = process.platform === "win32" && parts.length > 0 && /^[a-z]:$/i.test(parts[0])
+    ? parts.slice(1)
+    : parts;
+  if (!isSafeDeliverableRelativeLayout(segs)) return null;
+  let st;
+  try {
+    st = lstatSync(resolvedPath);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return null;
+  if (st.size <= 0 || st.size > SESSION_MEDIA_MAX_BYTES) return null;
+  let realPath;
+  try {
+    realPath = realpathSync(resolvedPath);
+  } catch {
+    return null;
+  }
+  if (!sameWorkspace(realPath, resolvedPath)) return null;
+  return { realPath, localPath: resolvedPath, sizeBytes: st.size };
+}
+
+/**
+ * Extract verified, allowlisted local deliverable files referenced in an assistant reply
+ * (Markdown `[label](file:///...)` links, bare `file:///...` URIs, backticked or plain
+ * absolute file paths) and register them into `sessionMedia` as opaque `mediaToken` attachments.
+ */
+export function extractAssistantFileAttachments({
+  text = "",
+  sessionId = "",
+  sessionMedia = null,
+  existingAttachments = [],
+  maxFiles = 6,
+  _cachedRoots = null,
+} = {}) {
+  if (typeof text !== "string" || !text.trim()) return [];
+  const registerFn = typeof sessionMedia === "function"
+    ? sessionMedia
+    : (sessionMedia && typeof sessionMedia.register === "function" ? sessionMedia.register : null);
+  if (!registerFn) return [];
+
+  const limit = Number.isInteger(maxFiles) && maxFiles > 0 ? Math.min(maxFiles, 20) : 6;
+  const verifyWithRegistry = sessionMedia && typeof sessionMedia._verifyDeliverablePathSync === "function"
+    ? sessionMedia._verifyDeliverablePathSync
+    : null;
+  const cachedRoots = verifyWithRegistry
+    ? (Array.isArray(_cachedRoots) ? _cachedRoots : sessionMedia._resolveAllowedRootsSync?.())
+    : null;
+
+  const existingTokens = new Set();
+  const seenKeys = new Set();
+  if (Array.isArray(existingAttachments)) {
+    for (const att of existingAttachments) {
+      if (!att || typeof att !== "object") continue;
+      if (typeof att.mediaToken === "string" && att.mediaToken) existingTokens.add(att.mediaToken);
+      if (typeof att.localPath === "string" && isSafeLocalAbsolutePath(att.localPath)) {
+        seenKeys.add(normKey(att.localPath));
+      }
+    }
+  }
+
+  const candidates = [];
+  const pushCandidate = (rawPath, label = "") => {
+    const normalized = normalizeCandidateLocalPath(rawPath);
+    if (!normalized) return;
+    const ext = extname(normalized).toLowerCase();
+    if (!SAFE_DELIVERABLE_EXTS.has(ext)) return;
+    const key = normKey(normalized);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    candidates.push({ localPath: normalized, label });
+  };
+
+  // 1. Markdown links: `[label](file:///...)`
+  for (const link of extractMarkdownFileLinks(text)) {
+    pushCandidate(link.rawTarget, link.label);
+  }
+
+  // 2. Bare `file:///...` URIs
+  BARE_FILE_URI_RE.lastIndex = 0;
+  let m;
+  while ((m = BARE_FILE_URI_RE.exec(text)) !== null) {
+    const cleaned = m[0].replace(TRAILING_URI_PUNCT_RE, "");
+    if (cleaned) pushCandidate(cleaned, "");
+  }
+
+  // 3. Backticked absolute paths (supports spaces cleanly)
+  BACKTICK_SPAN_RE.lastIndex = 0;
+  while ((m = BACKTICK_SPAN_RE.exec(text)) !== null) {
+    const inner = m[1].trim();
+    if (!inner || /^(?:https?|mailto|data|blob):/i.test(inner)) continue;
+    pushCandidate(inner, "");
+  }
+
+  // 4. Plain-text absolute paths (mask out URLs first so `https://host/a/b.pdf` is never misread)
+  const maskedText = text.replace(/(?:https?|ftp|file):\/\/[^\s<>"'`\r\n]+/gi, (hit) => " ".repeat(hit.length));
+  if (process.platform === "win32") {
+    PLAIN_WIN_PATH_RE.lastIndex = 0;
+    while ((m = PLAIN_WIN_PATH_RE.exec(maskedText)) !== null) {
+      pushCandidate(m[1], "");
+    }
+  } else {
+    PLAIN_POSIX_PATH_RE.lastIndex = 0;
+    while ((m = PLAIN_POSIX_PATH_RE.exec(maskedText)) !== null) {
+      pushCandidate(m[1], "");
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  const registered = [];
+  const registeredRealKeys = new Set();
+  for (const cand of candidates) {
+    if (registered.length >= limit) break;
+    const verified = verifyWithRegistry
+      ? verifyWithRegistry(cand.localPath, sessionId, cachedRoots)
+      : verifyStandaloneDeliverableFileSync(cand.localPath);
+    if (!verified) continue;
+    const realKey = normKey(verified.realPath);
+    if (registeredRealKeys.has(realKey)) continue;
+    registeredRealKeys.add(realKey);
+
+    const displayName = pickPreferredDisplayName(cand.label, verified.localPath);
+    const tokObj = registerFn({
+      sessionId,
+      localPath: verified.localPath,
+      name: displayName,
+      sizeBytes: verified.sizeBytes,
+    });
+    if (!tokObj || !tokObj.mediaToken) continue;
+    if (existingTokens.has(tokObj.mediaToken)) continue;
+    existingTokens.add(tokObj.mediaToken);
+    registered.push(tokObj);
+  }
+
+  return registered;
+}
+
+/**
+ * Append verified deliverable attachments to assistant messages in a unified history list.
+ * Idempotent & deduplicated; returns the original array reference if nothing changed.
+ */
+export function enrichAssistantMessagesWithAttachments(messages, {
+  sessionId = "",
+  sessionMedia = null,
+  maxFiles = 6,
+} = {}) {
+  if (!Array.isArray(messages) || messages.length === 0 || !sessionMedia) return messages;
+  const cachedRoots = typeof sessionMedia._resolveAllowedRootsSync === "function"
+    ? sessionMedia._resolveAllowedRootsSync()
+    : null;
+  let mutated = false;
+  const out = messages.map((msg) => {
+    if (!msg || typeof msg !== "object" || msg.role !== "assistant" || typeof msg.text !== "string" || !msg.text) {
+      return msg;
+    }
+    const existing = Array.isArray(msg.attachments) ? msg.attachments : [];
+    const discovered = extractAssistantFileAttachments({
+      text: msg.text,
+      sessionId: typeof msg.sessionId === "string" && msg.sessionId ? msg.sessionId : sessionId,
+      sessionMedia,
+      existingAttachments: existing,
+      maxFiles,
+      _cachedRoots: cachedRoots,
+    });
+    if (!discovered.length) return msg;
+    mutated = true;
+    return {
+      ...msg,
+      attachments: [...existing, ...discovered],
+    };
+  });
+  return mutated ? out : messages;
 }

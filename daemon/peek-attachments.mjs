@@ -52,7 +52,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
         new Option(c.label + (c.project && !c.direct ? " · " + c.project : ""), c.id)));
       if (choices.some(c => c.id === prior)) target.value = prior;
       else if (prior) targetError = "所选会话已变化，请核实后重选。";
-      if (!choices.length) targetError = "暂无可接收附件的会话。请打开原会话后刷新。";
+      if (!choices.length) targetError = "暂无可接收附件的会话。请打开对话窗口后刷新。";
     } catch {
       if (rev !== epoch) return;
       target.replaceChildren(new Option("暂时无法读取会话", ""));
@@ -64,7 +64,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
 
   async function validateBinary(item, dataB64) {
     if (typeof dataB64 !== "string" || !dataB64 || dataB64.length > Math.ceil(8 * MiB / 3) * 4)
-      throw Error("文件为空或超过 8 MiB");
+      throw Error("文件为空或超过 8 MB");
     const bytes = atob(dataB64);
     if (!bytes.length || bytes.length > 8 * MiB || btoa(bytes) !== dataB64) throw Error("文件数据不完整");
     const valid = {
@@ -85,7 +85,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     }
     item.bytes = bytes.length;
     item.dataB64 = dataB64;
-    item.status = "已读取 · " + Math.ceil(bytes.length / 1024) + " KiB";
+    item.status = "已读取 · " + Math.ceil(bytes.length / 1024) + " KB";
     item.ready = true;
   }
 
@@ -138,7 +138,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     if (empty && empty.style.display !== "none") {
       empty.classList.toggle("with-files", !!attached.length);
       empty.textContent = !attached.length ? emptyText : issue ? "有附件尚未读入" :
-        choice ? (choice.direct ? "直连模型" : "原会话" + (choice.project ? " · " + choice.project : "")) +
+        choice ? (choice.direct ? "直连模型" : "对话" + (choice.project ? " · " + choice.project : "")) +
           "\n" + (choice.direct ? choice.label.replace(/^直连模型\s*·\s*/, "") : choice.label) :
         required ? (loading ? "正在读取可用目标…" : "请在下方选择收件目标") :
         "文本附件\n将随本次提问一起发送";
@@ -146,10 +146,10 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
     target.disabled = busy || loading || !choices.length;
     reload.disabled = busy || loading;
     pick.disabled = busy;
-    help.textContent = total > 12 * MiB ? "图片与 PDF 合计超过 12 MiB，请移除部分附件。" :
-      targetError || (loading ? "正在确认可用目标…" : !choice ? "图片与 PDF 必须指定去向，最多 8 件，单件 8 MiB，合计 12 MiB。" :
+    help.textContent = total > 12 * MiB ? "图片与 PDF 合计超过 12 MB，请移除部分附件。" :
+      targetError || (loading ? "正在确认可用目标…" : !choice ? "图片与 PDF 必须指定去向，最多 8 件，单件 8 MB，合计 12 MB。" :
       choice.direct ? "原文件将发给该模型服务商。不会附上其他会话的历史。" :
-      "将文件副本和你的提问交给所选原会话。已提交、已读和处理完成分开显示。");
+      "将文件副本和你的提问交给所选对话。已提交、已读和处理完成分开显示。");
     sendBtn.disabled = busy || attached.some((x) => !x.ready) || total > 12 * MiB || (required && !choice);
     sendBtn.title = !busy && attached.some(x=>!x.ready) ? "请等待读取完成，或移除未读文件" :
       sendBtn.disabled && !busy ? help.textContent : "发送";
@@ -168,7 +168,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
         const reported = (file.type || "").toLowerCase().replace(/^image\/jpg$/, "image/jpeg");
         if ((reported && reported !== "application/octet-stream" && reported !== formats[ext]) ||
             (file.mimeType && file.mimeType !== formats[ext])) throw Error("文件类型与扩展名不一致");
-        if (file.size > 8 * MiB) throw Error("单件上限 8 MiB，未附上");
+        if (file.size > 8 * MiB) throw Error("单件上限 8 MB，未附上");
         const data = typeof file.dataB64 === "string" ? file.dataB64 : await new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
@@ -202,7 +202,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
       item.status = "已读全文 · " + text.length + " 字符";
       item.ready = true;
     } catch (error) {
-      item.status = error instanceof TypeError ? "读取失败，请用 UTF-8 文本" : error.message;
+      item.status = error instanceof TypeError ? "无法识别这个文件的文字编码，请另存为常规文本文件" : error.message;
     } finally {
       render();
     }
@@ -271,7 +271,7 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
           const reason = response?.status === 0 ? "连接中断，未取到回执。" :
             (d?.error || "回执与本次提交不一致。");
           const next = to.direct ? "再次提交前请核对调用结果，以免重复计费。" :
-            "请先核对原会话。原稿不变时，重试沿用本次投递编号。";
+            "请先核对目标对话。内容不变时，重试不会重复发送。";
           addMsg("assistant", "未确认送达 " + to.label + "，草稿已保留。\n" + reason + "\n" + next);
           return;
         }
@@ -305,11 +305,11 @@ export function installPeekComposer({ input, sendBtn, attBar, dropMask, showWork
       addMsg("user", (to ? "发给 " + to.label + "\n" : "") + text + (files.length ? "（附 " + files.map((a) => a.name).join("、") + "）" : ""));
       const data = response.data;
       const queued = data.queued || /^queued/.test(data.deliveryStatus || "");
-      const reply = data.reply || (data.readConfirmed ? "对方已签收，暂未回复。" :
+      const reply = data.reply || (data.readConfirmed ? "对方已读，暂未回复。" :
         queued ? "已排队，尚未确认对方已读或完成。" : "已提交，等待对方回复。");
       if (!to && !online && !queued) history.push({ role: "user", content: text }, { role: "assistant", content: reply });
       addMsg("assistant", reply + (to ? "\n本次提交 " + files.length + " 件附件" : "") +
-        (to && !to.direct ? "\n投递号 " + data.deliveryId : "") + (data.savedMemory ? "\n已保存这条习惯。" : ""));
+        (data.savedMemory ? "\n已保存这条习惯。" : ""));
     } catch {
       addMsg("assistant", "暂时没有有效回执，已保留草稿。请核对接收端再试。");
     } finally {

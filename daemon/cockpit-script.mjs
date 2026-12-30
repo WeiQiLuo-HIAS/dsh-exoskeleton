@@ -183,8 +183,8 @@ export function deriveMobileConnection(frp, relay, stream) {
     running: !!managed, listening: !!listening, restricted: !!restricted, active: !!selected,
     deviceId: (selected || poll || {}).deviceId || "", lost: lost, polling: !!poll,
     lastVerifiedAt: last, lastVerifiedEntry: recent && (recent.lastVerifiedEntry || recent.entry) || "",
-    phone: restricted ? "手机已连接 · 受限入口" : selected ? "手机已连接 · 其他入口" :
-      poll ? "手机已连接 · 轮询" : lost ? "手机未响应或已断开" : "尚未确认手机连接"
+    phone: restricted ? "手机已连接 · 手机专用入口" : selected ? "手机已连接 · 备用入口" :
+      poll ? "手机已连接（标准模式）" : lost ? "手机未响应或已断开" : "尚未确认手机连接"
   };
 }
 
@@ -2317,6 +2317,7 @@ renderSpaceTabsBar = function () {
     return ext.slot === "view" || (Array.isArray(ext.slotTypes) && ext.slotTypes.indexOf("stage_tab") >= 0);
   });
 
+  var activeTicketCnt = typeof getCurrentProjectActiveTicketCount === "function" ? getCurrentProjectActiveTicketCount() : 0;
   var tabsHtml = [];
   var seen = {};
   for (var i = 0; i < moduleViews.length; i += 1) {
@@ -2334,9 +2335,13 @@ renderSpaceTabsBar = function () {
     var btnAttr = replacedExt
       ? ('data-open-ext-stage="' + escapeHtml(replacedExt.id) + '"')
       : ('data-space-tab-view="' + escapeHtml(tok) + '"');
+    var bpCountBadgeHtml = (tok === "blueprint" && !replacedExt && activeTicketCnt > 0)
+      ? '<span class="space-tab-count exo-num">' + activeTicketCnt + '</span>'
+      : '';
     tabsHtml.push(
       '<button type="button" class="space-tab-btn' + (isAct ? ' is-active' : '') + (replacedExt ? ' is-ext' : '') + '" ' + btnAttr + '>' +
         '<span>' + escapeHtml(sanitizePlainCopy(replacedExt ? (replacedExt.name || label) : label)) + '</span>' +
+        bpCountBadgeHtml +
         (replacedExt ? '<span class="ext-tag">扩展</span>' : '') +
         '<span class="space-tab-close" data-hide-space-view="' + escapeHtml(tok) + '" title="从当前标签条隐藏">&#215;</span>' +
       '</button>'
@@ -2386,7 +2391,7 @@ renderSpaceTabsBar = function () {
   var dispName = isHomeOverview
     ? "总览"
     : (sp.isAllSpace
-      ? "全员群聊"
+      ? "全员群"
       : (sp.isTopicSpace || sp.isCustomGroup
         ? sanitizePlainCopy(sp.displayName || sp.name)
         : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir)));
@@ -2467,23 +2472,23 @@ renderSingleWorkbenchWidget = function (wid, sp, recipe, isPinned) {
   // Honest 0-ticket representation: NEVER fabricate 100% progress bar when totalTk === 0!
   if (totalTk === 0) {
     var badgeHtml = wfWaiting > 0
-      ? ('<span class="pill-chip amber">' + wfWaiting + ' 项待拍板</span>')
-      : (wfActive > 0 ? ('<span class="pill-chip ok">' + wfActive + ' 运行中</span>') : '<span class="pill-chip">0 单</span>');
+      ? ('<span class="pill-chip amber">' + wfWaiting + ' 项待确认</span>')
+      : (wfActive > 0 ? ('<span class="pill-chip ok">' + wfActive + ' 运行中</span>') : '<span class="pill-chip">0 项</span>');
     var noTkBody =
       '<div style="font-size:12px;color:var(--exo-ink-secondary)">' +
         (wfWaiting > 0
-          ? ('有 ' + wfWaiting + ' 项工作流正在等你拍板')
-          : (bpNodes > 0 ? ('方案已建 ' + bpNodes + ' 节 · 暂未拆分工单') : '暂未拆分工单')) +
+          ? ('有 ' + wfWaiting + ' 项工作流正在等你确认')
+          : (bpNodes > 0 ? ('方案已建 ' + bpNodes + ' 节 · 暂未拆分任务') : '暂未拆分任务')) +
       '</div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:5px">' +
-        (wfWaiting > 0 ? '<span class="pill-chip amber">待你拍板 ' + wfWaiting + '</span>' : '') +
-        (wfActive > wfWaiting ? '<span class="pill-chip ok">工作流运行 ' + (wfActive - wfWaiting) + '</span>' : '') +
-        (bpNodes > 0 ? '<span class="pill-chip">方案 ' + bpNodes + ' 节</span>' : '') +
-        (lanes.length > 0 ? '<span class="pill-chip teal">并发 ' + lanes.length + ' 路</span>' : '') +
-        (allTopicTasks.length > 0 ? '<span class="pill-chip">话题 ' + allTopicTasks.length + ' 项</span>' : '') +
+        (wfWaiting > 0 ? '<button type="button" class="pill-chip pill-chip-btn amber" data-jump-view="collab" title="打开工作流确认">待你确认 ' + wfWaiting + '</button>' : '') +
+        (wfActive > wfWaiting ? '<button type="button" class="pill-chip pill-chip-btn ok" data-jump-view="collab" title="查看运行中的工作流">工作流运行 ' + (wfActive - wfWaiting) + '</button>' : '') +
+        (bpNodes > 0 ? '<button type="button" class="pill-chip pill-chip-btn" data-jump-blueprint-top="1" title="打开方案章节">方案 ' + bpNodes + ' 节</button>' : '') +
+        (lanes.length > 0 ? '<button type="button" class="pill-chip pill-chip-btn teal" data-jump-view="collab" title="查看工作流并发进展">并发 ' + lanes.length + ' 路</button>' : '') +
+        (allTopicTasks.length > 0 ? '<button type="button" class="pill-chip pill-chip-btn" data-jump-view="collab" title="查看自由话题任务">话题 ' + allTopicTasks.length + ' 项</button>' : '') +
       '</div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-        '<button type="button" class="btn-mini" data-jump-view="blueprint">打开方案</button>' +
+        '<button type="button" class="btn-mini" data-jump-view="blueprint">打开任务面板</button>' +
         '<button type="button" class="btn-mini' + (wfWaiting > 0 ? ' primary' : '') + '" data-jump-view="collab">打开工作流</button>' +
       '</div>';
     return renderWorkbenchWidgetShell(wid, "任务进度", badgeHtml, noTkBody, isPinned);
@@ -2501,8 +2506,12 @@ renderTicketBoard = function () {
   };
   var total = countArr("backlog") + countArr("inProgress", "in_progress") + countArr("inReview", "in_review") + countArr("done") + countArr("blocked");
   if (total === 0) {
-    if ($("tkCountBadge")) $("tkCountBadge").textContent = "暂未拆工单";
+    if ($("tkCountBadge")) $("tkCountBadge").textContent = "暂未拆任务";
     if ($("tkSummaryRow")) $("tkSummaryRow").innerHTML = "";
+    if ($("tkFilterBar")) {
+      $("tkFilterBar").classList.add("hidden");
+      $("tkFilterBar").innerHTML = "";
+    }
   }
 };
 
@@ -2521,7 +2530,7 @@ renderCatalogModal = function () {
   if (strip) {
     var hiddenMap = getCurrentSpaceHiddenViews();
     var allViewChoices = [
-      { id: "blueprint", label: "方案" },
+      { id: "blueprint", label: "任务与方案" },
       { id: "preview", label: "预览" },
       { id: "memory", label: "记忆与偏好" },
       { id: "snapshots", label: "历史版本" }
@@ -3479,7 +3488,7 @@ function submitWorkflowGateDecision(runId, workspaceDir, decision, optText, extr
       if (state.workflowGateConfirm) delete state.workflowGateConfirm[rid];
       var okMsg = decision === "approve_finish"
         ? "已通过并完成本工作流"
-        : (decision === "rollback" ? "已提交回退指令" : "已提交拍板意见，继续下一轮");
+        : (decision === "rollback" ? "已提交回退指令" : "已提交确认意见，继续下一轮");
       showToast(formatWorkflowWakeupToast(okMsg, d.wakeup));
       fetchWorkflowOverview({ silent: true });
       refreshWorkspacesOverview();
@@ -3494,7 +3503,7 @@ function submitWorkflowGateDecision(runId, workspaceDir, decision, optText, extr
         optText: chosenText,
         feedback: feedback
       };
-      showToast("目标文件在等待拍板期间有新改动，请在卡片下方点「确认新版并继续」");
+      showToast("目标文件在等待确认期间有新改动，请在卡片下方点「确认新版并继续」");
       if (state.activeView === "collab") renderCollabStage();
     } else if (d.conflict === true && d.reason === "already_decided") {
       if (!state.workflowGateConfirm) state.workflowGateConfirm = {};
@@ -3505,10 +3514,10 @@ function submitWorkflowGateDecision(runId, workspaceDir, decision, optText, extr
         optText: chosenText,
         feedback: feedback
       };
-      showToast("本轮已有拍板记录，请在卡片下方确认是否用新意见覆盖");
+      showToast("本轮已有确认记录，请在卡片下方确认是否用新意见覆盖");
       if (state.activeView === "collab") renderCollabStage();
     } else {
-      showToast(sanitizePlainCopy(d.error || d.message || res.error || "拍板提交失败，请重试"));
+      showToast(sanitizePlainCopy(d.error || d.message || res.error || "提交失败，请重试"));
       if (state.activeView === "collab") renderCollabStage();
     }
     return res;
@@ -3552,7 +3561,7 @@ function startWorkflowRunFromForm(workflowId, explicitWs) {
     if (res.ok && d.ok !== false) {
       if (state.workflowGoalDrafts) delete state.workflowGoalDrafts[wfId];
       state.workflowStartOpenId = "";
-      showToast("已启动新一轮工作流并拍下基线快照");
+      showToast("已启动新一轮工作流并先存了一份备份");
       fetchWorkflowOverview({ silent: true });
       refreshWorkspacesOverview();
       refreshWorkbenchState();
@@ -3580,9 +3589,9 @@ function buildWorkflowLaunchPrompt(def, goal, workspaceDir) {
   }
   if (def && def.stopRule && (def.stopRule.description || def.stopRule.metricKey)) {
     var sr = [def.stopRule.description, def.stopRule.metricKey ? (def.stopRule.metricKey + (def.stopRule.target != null ? (" → " + def.stopRule.target) : "")) : ""].filter(Boolean).join(" · ");
-    if (sr) lines.push("收敛目标：" + sr);
+    if (sr) lines.push("完成标准：" + sr);
   }
-  lines.push("请在关键改动前做好快照，并在人工确认节点停下等我拍板。");
+  lines.push("请在关键改动前做好备份，并在人工确认节点停下等我确认。");
   return lines.join("\n");
 }
 
@@ -3784,11 +3793,11 @@ renderCollabStage = function () {
   var legacyInner = stripLegacyCollabHeader(box.innerHTML || "");
   var wfHtml = typeof renderWorkflowSectionHtml === "function" ? renderWorkflowSectionHtml() : "";
   var collabSubHtml =
-    '<section class="wf-collab-sub" aria-label="多 AI 协同动态">' +
+    '<section class="wf-collab-sub" aria-label="多 AI 进展">' +
       '<div class="wf-sub-head">' +
         '<div class="wf-sub-title-row">' +
-          '<span class="wf-sub-title">多 AI 协同动态</span>' +
-          '<span class="wf-sub-hint">多脑议题、正在干活的会话、阶段产物与交接轨</span>' +
+          '<span class="wf-sub-title">多 AI 进展</span>' +
+          '<span class="wf-sub-hint">专题讨论、处理中的会话、产出文件与交接记录</span>' +
         '</div>' +
       '</div>' +
       '<div class="wf-collab-sub-body">' + legacyInner + '</div>' +
@@ -3826,7 +3835,7 @@ syncCollabNavVisibility = function () {
   badge.classList.toggle("hidden", total <= 0);
   if (wfWaiting > 0) {
     badge.classList.add("is-alert");
-    badge.title = wfWaiting + " 项工作流正在等你拍板";
+    badge.title = wfWaiting + " 项工作流正在等你确认";
   } else {
     badge.title = wfActive + " 项工作流运行中";
   }
@@ -4334,7 +4343,7 @@ function saveApiObserverProfile() {
   var sandbox = String(d.sandbox || "read-only") === "workspace-write" ? "workspace-write" : "read-only";
   var rolePrompt = String(d.rolePrompt || "").trim();
   if (!ao.editingId && !apiKey) {
-    showToast("请先填写接口密钥");
+    showToast("请先填写 API 密钥");
     var keyEl = $("apiObsKeyInput");
     if (keyEl && typeof keyEl.focus === "function") keyEl.focus();
     return Promise.resolve({ ok: false, validation: true });
@@ -4414,7 +4423,7 @@ function testApiObserverConnection(profileId) {
     payload.baseUrl = String(d.baseUrl || "").trim() || "https://api.openai.com/v1";
     payload.model = String(d.model || "").trim() || "gpt-5.4-mini";
     if (!payload.profileId && !payload.apiKey) {
-      showToast("请先填写接口密钥再测试连接");
+      showToast("请先填写 API 密钥再测试连接");
       return Promise.resolve({ ok: false, validation: true });
     }
   }
@@ -4478,7 +4487,7 @@ function launchApiObserverFromSettings(profileId) {
       if (typeof refreshSessionHosts === "function") refreshSessionHosts();
       return fetchApiObservers({ silent: true }).then(function () { return res; });
     }
-    showToast(formatApiObserverError(data.error || data.message || res.error, "启动观察员失败，请检查配置与本机引擎"));
+    showToast(formatApiObserverError(data.error || data.message || res.error, "启动观察员失败，请检查配置与本机服务"));
     syncApiObserverSettingsUi();
     return res;
   });
@@ -4551,6 +4560,7 @@ function bindApiObserverEvents() {
       resetApiObserverDraft(null);
       state.apiObservers.testResult = null;
       state.apiObservers.formOpen = true;
+      state.settingsAdvancedOpen = true;
       syncApiObserverSettingsUi();
       return;
     }
@@ -4572,6 +4582,7 @@ function bindApiObserverEvents() {
         resetApiObserverDraft(found);
         state.apiObservers.testResult = null;
         state.apiObservers.formOpen = true;
+        state.settingsAdvancedOpen = true;
         syncApiObserverSettingsUi();
       }
       return;

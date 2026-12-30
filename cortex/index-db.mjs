@@ -18,6 +18,7 @@ import {
   replayFeedbackLog,
   SCHEMA_SQL,
 } from "./index-schema.mjs";
+import { loadSources, scanExternalSourceFiles } from "./sources.mjs";
 
 export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
   const cDir = cortexDir || join(homeDir, "cortex");
@@ -59,7 +60,20 @@ export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
 
   function syncCortexFiles(conn, conceptCache) {
     const diskFiles = listFilesRecursive(cDir, (rel) => /\.md$/i.test(rel));
-    const diskMap = new Map(diskFiles.map((f) => [`cortex/${f.relPath}`, f]));
+    const diskMap = new Map(diskFiles.map((f) => [`cortex/${f.relPath}`, { ...f, isExternal: false }]));
+    const enabledSources = loadSources(homeDir).filter((s) => s.enabled !== false);
+    for (const src of enabledSources) {
+      const scan = scanExternalSourceFiles(src.path);
+      for (const f of scan.files) {
+        diskMap.set(`external/${src.id}/${f.relPath}`, {
+          ...f,
+          isExternal: true,
+          sourceId: src.id,
+          sourceLabel: src.label,
+          sourceKind: src.kind,
+        });
+      }
+    }
     const dbFiles = new Map(
       conn.prepare("SELECT rel_path, sha256, mtime_ms, size_bytes, bucket FROM files").all().map((r) => [r.rel_path, r]),
     );
@@ -83,8 +97,11 @@ export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
       toUpdate.push({ relPath, info, raw, hash });
     }
 
-    if (toDelete.length === 0 && toUpdate.length === 0) return 0;
+    return applyCortexChanges(conn, conceptCache, toDelete, toUpdate);
+  }
 
+  function applyCortexChanges(conn, conceptCache, toDelete, toUpdate) {
+    if (toDelete.length === 0 && toUpdate.length === 0) return 0;
     let touched = 0;
     conn.exec("BEGIN");
     try {
@@ -102,7 +119,15 @@ export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
       `);
       for (const item of toUpdate) {
         deleteChunksForPath(conn, item.relPath, "cortex");
-        const parsed = chunkMarkdownDocument(item.relPath, item.raw);
+        const parsed = item.parsed ?? (item.info.isExternal
+          ? chunkMarkdownDocument(item.relPath, item.raw, { status: "active" })
+          : chunkMarkdownDocument(item.relPath, item.raw));
+        if (item.info.isExternal && !parsed.meta?.domain) {
+          parsed.domain = item.info.sourceId;
+          for (const ch of parsed.chunks) {
+            ch.domain = item.info.sourceId;
+          }
+        }
         insertChunksAndConcepts(conn, parsed.chunks, { conceptCache });
         upsertFile.run(item.relPath, item.hash, item.info.mtimeMs, item.info.sizeBytes, parsed.bucket, parsed.status);
         touched += 1;
@@ -113,6 +138,21 @@ export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
       throw err;
     }
     return touched;
+  }
+
+  // A foreground editor already has the exact bytes. Do not rescan all
+  // mounted sources and tape, or infer deletions from an incomplete file list.
+  function syncLocalDocument(relPath, raw, mtimeMs) {
+    const { db: conn } = ensureDb();
+    const parsed = raw === null ? null : chunkMarkdownDocument(relPath, raw);
+    const updates = parsed ? [{
+      relPath, parsed, hash: sha256(raw),
+      info: { mtimeMs: Math.floor(mtimeMs), sizeBytes: Buffer.byteLength(raw) },
+    }] : [];
+    applyCortexChanges(conn, new Map(), parsed ? [] : [relPath], updates);
+    refreshConceptDocFreq(conn);
+    version += 1;
+    return parsed;
   }
 
   function syncTapeStreams(conn, conceptCache) {
@@ -254,6 +294,7 @@ export function createIndexDb({ homeDir, cortexDir, tapeDir, cacheDir }) {
     dbPath,
     ensureDb,
     syncAll,
+    syncLocalDocument,
     close,
     getVersion: () => version,
     isCachePresent: () => existsSync(dbPath),

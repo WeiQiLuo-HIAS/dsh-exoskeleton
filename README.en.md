@@ -2,31 +2,31 @@
 
 [Download Windows Installer (v0.8.1)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [Android Companion: ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [简体中文](README.md) · [AI Assistant Guide](AGENTS.md)
 
-**Exoskeleton** is a free, open-source local collaboration workbench that sits alongside the AI apps you already use (Antigravity, Codex, DSH, browser web AIs, and more). It does not replace your existing tools or force new habits. **If anything looks unfamiliar during setup, just paste your question and this repo link to the AI you are already using.**
+**Exoskeleton** is a free, open-source local collaboration workbench that sits alongside the AI apps you already use (Antigravity, Codex, DSH, browser web AIs, and more). It does not replace your existing tools or force new habits. **If you run into any setup, pairing, or configuration question, just paste it along with this repo link to the AI you already have open and let it handle it for you.**
 
-![Exoskeleton Workbench UI Preview](docs/assets/preview.png)
+![Exoskeleton Workbench v0.8.1 Preview: 6-item primary navigation, Task Board landing, and right-hand Side Peek ticket drawer](docs/assets/preview.png)
 
 ---
 
 ## 1. What It Helps You Do (v0.8.1)
 
-1. **Native side-pane inside Antigravity, or a standalone desktop app**  
-   Install the standalone Windows app in two clicks (bundled runtime, edge quick-chat tab, system tray, and bottom-right gentle alerts—no Node.js required), or open the identical unified interface directly inside Antigravity's native side pane or DSH's right sidebar. The screen stays quiet when nothing needs your attention and only surfaces real decisions or finished results.
+1. **Clean modern desktop workspace — standalone app or native Antigravity side pane**  
+   Install the standalone Windows app in two clicks (bundled runtime, edge quick-chat tab, system tray, and stacked non-overlapping alerts—no Node.js required), or open the identical unified interface inside Antigravity's native side pane or DSH's right sidebar. Navigation stays clean with 6 primary entries (**All Projects**, **Tasks**, **Workflows**, **AI Rooms**, **Team Swarm**, **Knowledge & Memory**), a 2-level collapsible tree for pinned rooms and project spaces (hover to reveal quick Task / Preview actions), Warm Paper / Deep Ink Night themes, a collapsible right inspector, and an OS-aware `Ctrl+K` / `⌘K` command palette with natural-language search. Resolved confirmations fade away automatically across devices so stale alerts never linger.
 
-2. **Multi-AI group chat, multi-person team rooms & open pluggable bridges**  
-   Bring multiple AI apps running on your computer (Antigravity, Codex, DSH, or logged-in browser web AIs) into the all-hands room or custom project rooms to split tasks and cross-check work without copy-pasting back and forth. Rooms feature clean human-readable names (zero raw UUID/hex noise, collapsed routine transfer logs, and expandable technical details), member management, live status indicators, 3-line catchup summaries with jump-to-original anchors, honest delivery badges with real mid-run injection (including multi-instance transparent mux steering, instant long-session resume, and dual PreToolUse/PostToolUse hooks), workflow progress overview, resizable columns, and automatic draft persistence. When collaborating with teammates across computers, open **Team Swarm** (or cryptographically upgrade a private room with a fresh E2EE key so prior private messages stay strictly isolated), deploy the single-port unified encrypted relay in one click, or plug in any community transport/IM bridge (SSH, frp, Cloudflare, OneBot QQ, generic webhooks for Feishu/DingTalk/Discord/Telegram—with explicit trust & plaintext boundary notices): free human chat costs zero AI tokens, and mentioning any bound AI (or `@all`) packages all missed discussion and injects it directly into that teammate's real local session alongside a collapsible task & GitHub PR cross-review board. When two models disagree, Exoskeleton lays out both sides and their evidence side by side so you make the final call.
+2. **Task Board first, Notion-style Side Peek drawer & workflow branching**  
+   Opening **Tasks** lands directly on the segmented **Task Board | Outline | Drafts** view with a project completion bar and status filters. Clicking any ticket slides out a Side Peek drawer showing recent chapter decisions, copyable deliverables, and folded original requirements; if project direction changed after delivery, the approval button automatically steps down to a neutral secondary style to prevent accidental sign-offs. Inside **Workflows**, you can fork an isolated tuning branch from any round, merge it back only when satisfied, and let approved checkpoints auto-wake the next round.
 
-3. **One-click pre-edit backup and undo — even without Git**  
-   Whether you are working inside a Git code repo or a regular folder of papers, slides, and spreadsheets, Exoskeleton automatically takes lossless local snapshots before edits—completely **without Git** and without cluttering your folder. Restore an earlier copy in one click (your current copy is backed up first so even undo is reversible), or hit the top-bar Emergency Stop at any time.
+3. **Instant 0ms AI group chat, standalone API Observer & E2EE team rooms**  
+   Bring Antigravity, Codex, DSH, or logged-in browser web AIs into shared rooms that open in 0ms from local cache, with clean human-readable names, expandable technical details, and an **Anonymous Seat** mode for independent first-round answers free from herd bias. Need an independent code reviewer? Attach a read-only **API Observer** using your own compatible API quota without consuming your main subscription. For multi-person teamwork, open **Team Swarm** (end-to-end encrypted rooms where human chat costs zero AI quota and mentioning `@AI` or `@all` packages missed messages straight into each teammate's local session alongside a task & PR cross-review board).
 
-4. **Encrypted 5G mobile access to live PC sessions & Desktop Files**  
-   Pair with the open-source Android app [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind). On home Wi-Fi, hotspot, or USB it connects automatically; away on 4G/5G it uses end-to-end encryption to message your live PC AI sessions, send photos, and inspect full-resolution multimodal images right in the thread. Open **Desktop Files** from the phone composer to browse recent PC images, PDFs (with built-in page viewer and offline caching of the latest 15 files), and documents.
+4. **Unified read-only local knowledge bases, playbooks, plain-text memory & offline kits**  
+   In **Knowledge & Memory**, scan and mount existing local folders of notes, skills, or rules as strictly **read-only** search sources—nothing is copied or modified. Save reusable procedures and reviewer personas as **Playbooks & Role Cards**, edit cross-project preference scopes inline, archive or restore entries in one click, and toggle **Shield Old Context** whenever you want a clean second opinion. The Windows installer also bundles offline teaching kits—including an academic de-AI writing guide, a local offline text checker, and a room acoustic tuning template—that work completely without internet access.
 
-5. **Shared plain-text memory, Shield Old Context & offline teaching kits**  
-   Keep your personal preferences, writing style, and project background as transparent plain-text files on your own hard drive so every AI app shares the same context. Turn on Shield Old Context whenever you want an objective second opinion free from earlier assumptions. The Windows installer also bundles offline teaching kits—including a full academic writing de-AI guide, a local offline slop checker, and a room acoustic tuning workflow—that work with zero internet access.
+5. **One-click pre-edit backup and undo — even without Git**  
+   Whether you are editing a Git repository or an ordinary folder of manuscripts, slides, and spreadsheets, Exoskeleton creates lossless local snapshots before edits—completely **without Git** and without cluttering your folder. Restore any earlier state in one click (your current files are backed up first so even undo is reversible), or hit the top-bar Emergency Stop at any time.
 
-6. **Automatic discovery of local AI apps, auto-launch & native zero-hands UX**  
-   On launch, Exoskeleton detects installed desktop AI apps (including Antigravity, Codex, and DSH) for one-click wiring, offers one-click auto-launch toggles in Settings and the system tray, native OS file/folder pickers, one-click restore for archived memories, and one-click encrypted 5G relay auto-deploy without manual third-party downloads. Existing local scripts or web panels also plug straight into the workbench so every AI app and your phone can reuse them.
+6. **Encrypted 5G mobile access to live PC sessions & Desktop Files**  
+   Pair with the open-source Android app [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind). On home Wi-Fi, hotspot, or USB it connects automatically; away on 4G/5G it uses end-to-end encryption to message your live PC AI sessions, send photos, and inspect full-resolution images right in the thread. Open **Desktop Files** from the phone composer to browse recent PC images, PDFs (with built-in page viewer and offline caching of the latest 15 files), and documents.
 
 ---
 
@@ -35,7 +35,7 @@
 ### Option 1: Windows One-Click Installer (Recommended)
 
 1. **Download & install**: Grab `Exoskeleton-Setup-0.8.1.exe` (or the portable `.zip`) from [GitHub Releases](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest). Avoid the green "Code -> Download ZIP" source archive.
-2. **Auto-discover local AI apps**: Launch **Exoskeleton**; it automatically detects installed desktop AI apps for one-click connection. Even without any desktop AI installed, you can open the bundled offline kits and local writing checker right away.
+2. **Auto-discover local AI apps**: Launch **Exoskeleton**; it automatically detects installed desktop AI apps for one-click wiring. Even without other desktop AI apps installed, you can immediately use the bundled offline teaching kits, local writing checker, or your own API Observer.
 3. **Optional phone pairing**: Install the Android `.apk` from [ShellMind Releases](https://github.com/WeiQiLuo-HIAS/ShellMind/releases/latest), open phone pairing on your PC, and scan the QR code or paste the pairing link.
 
 ### Option 2: Let Your Current Desktop AI Install It
@@ -53,17 +53,17 @@ Read AGENTS.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, install Exos
 - **Q: I don't use DSH—I only use Antigravity, Codex, Cursor, Claude, or web AIs. Will this work for me?**  
   **A:** Yes. Exoskeleton runs as a host-neutral local desktop app and service on your machine and connects to whichever AI tools you already prefer.
 
-- **Q: Are my drafts, notes, or files uploaded to a third-party server?**  
-  **A:** No. Memories, local backups, and offline tools stay strictly on your own disk. Remote mobile connections use end-to-end encryption so even an optional self-hosted relay only forwards ciphertext.
+- **Q: Are my drafts, local knowledge folders, or project files uploaded to a third-party server?**  
+  **A:** No. Mounted local knowledge folders are read-only and stay untouched, while memories, local backups, and offline tools remain strictly on your own hard drive. Remote mobile access and multi-person team rooms use end-to-end encryption so any optional self-hosted relay only sees ciphertext.
 
-- **Q: What if I get stuck configuring something?**  
-  **A:** Share your error or goal with the AI you are already using along with `AGENTS.md` from this repo—it is written specifically so AI assistants can diagnose and wire everything for you.
+- **Q: What if I get stuck installing, pairing, or configuring something?**  
+  **A:** Share your error or goal with the AI you already have open along with `AGENTS.md` from this repo—it is written specifically so AI assistants can diagnose and wire everything for you.
 
 ---
 
 ## 4. Technical Reference for AI Assistants & Developers
 
-*Everyday users can stop here. Expand below for repository structure, CLI startup, verification commands, and relay setup.*
+*Everyday users can stop here. Expand below for repository structure, Open-API catalog, CLI startup, verification commands, and relay setup.*
 
 <details>
 <summary>Expand: Architecture, directory layout, manual build/start, Codex team collaboration & relay guide</summary>
@@ -86,9 +86,9 @@ Read AGENTS.md in https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton, install Exos
 dsh-exoskeleton/
 ├── AGENTS.md                    # One-page entry guide for external AI assistants
 ├── apps/desktop/                # Windows Electron desktop app (window, edge tab, tray, bundled Node runtime)
-├── bin/exo.mjs                  # Lightweight CLI (status / memory / bus / pair)
-├── cortex/                      # Plain-text memory, FTS5+tree+PPR search, context hygiene & blind review
-├── daemon/                      # Single-instance local core, unified UI, non-Git snapshots, E2EE & HTTP MCP
+├── bin/exo.mjs                  # Lightweight CLI (status / memory / ticket / bus / pair)
+├── cortex/                      # Plain-text memory, read-only external knowledge sources, playbooks, search & blind review
+├── daemon/                      # Single-instance local core, unified UI, non-Git snapshots, E2EE, Open-API catalog & HTTP MCP
 ├── organs/                      # Pluggable organs (project-team / war-room / adaptive-swarm / workflow-loop)
 ├── shells/                      # Thin host shells (antigravity / codex / dsh), bridge templates & kits
 ├── core/ & parts/ & loader/     # Kernel chassis, decoupled parts & DSH loader

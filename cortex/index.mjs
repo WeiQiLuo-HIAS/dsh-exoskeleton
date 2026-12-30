@@ -27,3 +27,19 @@ export {
   probeMemoryHistory,
 } from "./probe-and-blind.mjs";
 export { createPreferenceStore } from "./preferences.mjs";
+export {
+  SOURCE_KIND_LABELS,
+  SOURCE_KIND_SHORT_LABELS,
+  loadSources,
+  saveSources,
+  addExternalSource,
+  toggleExternalSource,
+  removeExternalSource,
+  mountDiscoveredBatch,
+  discoverLocalKnowledgeSources,
+  scanExternalSourceFiles,
+  listExternalSourceFiles,
+  listMountedSourcesWithSummary,
+  summarizeCortexOwnFiles,
+  parseExternalPath,
+} from "./sources.mjs";

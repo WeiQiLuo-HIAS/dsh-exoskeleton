@@ -188,7 +188,7 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
           await handler(req, res, method);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          const isClientErr = /required|not found|traversal|invalid|cannot|must (not )?be|already archived|already exists|patch target|missing/i.test(msg);
+          const isClientErr = /required|not found|traversal|invalid|cannot|must (not )?be|already archived|already exists|patch target|missing|disabled|只读外部知识源|不能将外骨骼|找不到该文件夹|不是文件夹|敏感系统目录|非法控制字符|请填写需要接入/i.test(msg);
           sendJson(res, isClientErr ? 400 : 500, { ok: false, error: msg });
         }
       },
@@ -201,12 +201,14 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
   disposers.push(
     registerEndpoint("/api/exoskeleton/memory/search", ["POST"], async (req, res) => {
       const body = await readJsonBody(req);
+      const sourceId = typeof body.sourceId === "string" && body.sourceId.trim() ? body.sourceId.trim() : undefined;
       const result = cortex.search({
         query: body.query,
         queries: Array.isArray(body.queries) ? body.queries : undefined,
         domain: body.domain,
+        ...(sourceId ? { sourceId } : {}),
         includeArchive: body.includeArchive === true,
-        includeTape: body.includeTape !== false,
+        includeTape: sourceId ? false : body.includeTape !== false,
         topK: body.topK,
         envFingerprint: body.envFingerprint,
         ...(typeof body.blindReview === "boolean" ? { blindReview: body.blindReview } : {}),
@@ -235,13 +237,15 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
     registerEndpoint("/api/exoskeleton/memory/tree", ["GET"], async (req, res) => {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const domain = url.searchParams.get("domain") || undefined;
+      const sourceId = url.searchParams.get("sourceId") || undefined;
       const query = url.searchParams.get("query") || undefined;
       const includeArchive = parseBoolParam(url.searchParams.get("includeArchive"), false);
-      const includeTape = parseBoolParam(url.searchParams.get("includeTape"), true);
+      const includeTape = sourceId ? false : parseBoolParam(url.searchParams.get("includeTape"), true);
       const topKRaw = url.searchParams.get("topK");
       const blindParam = url.searchParams.get("blindReview");
       const result = cortex.getTree({
         domain,
+        ...(sourceId ? { sourceId } : {}),
         query,
         includeArchive,
         includeTape,
@@ -307,6 +311,12 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
   disposers.push(
     registerEndpoint("/api/exoskeleton/memory/mark-stale", ["POST"], async (req, res) => {
       const body = await readJsonBody(req);
+      const rawTarget = [body?.path, body?.cardId, body?.id].find((v) => typeof v === "string" && v.trim()) || "";
+      if (/^\/?external\//i.test(rawTarget.trim().replace(/\\/g, "/"))) {
+        const blocked = cortex.markStale({ path: rawTarget.trim() });
+        sendJson(res, 403, blocked);
+        return;
+      }
       const cardPath = resolveMarkStaleCardPath(body);
       if (!cardPath) {
         sendJson(res, 400, { ok: false, error: "Missing or invalid cortex card path" });
@@ -527,6 +537,15 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
         return;
       }
       const body = await readJsonBody(req);
+      if (body.action === "update_scope") {
+        const result = cortex.updatePreferenceScope({
+          id: body.id || body.preferenceId,
+          appliesTo: body.appliesTo,
+          ...(typeof body.title === "string" && body.title.trim() ? { title: body.title } : {}),
+        });
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
       if (body.action === "pause" || body.action === "resume") {
         const result = cortex.setPreferencePaused({ id: body.id, paused: body.action === "pause" });
         sendJson(res, result.ok ? 200 : 400, result);
@@ -537,6 +556,21 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
         return;
       }
       sendJson(res, 200, cortex.savePreference(body));
+    }),
+  );
+
+  // 17b. A path returned by this endpoint also works with memory/read, tree and search.
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/playbooks", ["GET", "POST"], async (req, res, method) => {
+      let result;
+      if (method === "GET") {
+        const params = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+        result = params.has("path") ? cortex.getPlaybook(params.get("path")) : cortex.listPlaybooks();
+      } else {
+        const body = await readJsonBody(req);
+        result = cortex.changePlaybook(body);
+      }
+      sendJson(res, result.ok ? 200 : result.status, result);
     }),
   );
 
@@ -553,6 +587,76 @@ export function mountCortexRoutes(webServer, { cortex, ensureAuth, verifyBearerT
     registerEndpoint("/api/exoskeleton/memory/recall-recipe", ["POST"], async (req, res) => {
       const body = await readJsonBody(req);
       sendJson(res, 200, cortex.recallRecipe(body));
+    }),
+  );
+
+  // 20. GET | POST /api/exoskeleton/memory/sources (read-only external knowledge sources management)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/sources", ["GET", "POST"], async (req, res, method) => {
+      if (method === "GET") {
+        sendJson(res, 200, cortex.listSources());
+        return;
+      }
+      const body = await readJsonBody(req);
+      const action = String(body.action || "add").trim().toLowerCase();
+      if (action === "list") {
+        sendJson(res, 200, cortex.listSources());
+        return;
+      }
+      if (action === "add") {
+        const result = cortex.addSource({
+          path: body.path,
+          label: body.label,
+          kind: body.kind,
+          enabled: body.enabled !== false,
+          autoDiscovered: body.autoDiscovered === true,
+          id: body.id,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+      if (action === "toggle") {
+        const targetId = typeof body.id === "string" && body.id.trim()
+          ? body.id.trim()
+          : (typeof body.sourceId === "string" ? body.sourceId.trim() : "");
+        const result = cortex.toggleSource(targetId, body.enabled);
+        sendJson(res, 200, result);
+        return;
+      }
+      if (action === "remove") {
+        const targetId = typeof body.id === "string" && body.id.trim()
+          ? body.id.trim()
+          : (typeof body.sourceId === "string" ? body.sourceId.trim() : "");
+        const result = cortex.removeSource(targetId);
+        sendJson(res, 200, result);
+        return;
+      }
+      if (action === "mount_batch") {
+        const result = cortex.mountDiscoveredSources(Array.isArray(body.items) ? body.items : []);
+        sendJson(res, 200, result);
+        return;
+      }
+      if (action === "files") {
+        const targetId = typeof body.id === "string" && body.id.trim()
+          ? body.id.trim()
+          : (typeof body.sourceId === "string" ? body.sourceId.trim() : "");
+        const result = cortex.listSourceFiles(targetId);
+        sendJson(res, 200, result);
+        return;
+      }
+      sendJson(res, 400, { ok: false, error: `Unsupported sources action: ${action}` });
+    }),
+  );
+
+  // 21. POST /api/exoskeleton/memory/sources/discover (whole-machine generic knowledge discovery)
+  disposers.push(
+    registerEndpoint("/api/exoskeleton/memory/sources/discover", ["POST"], async (req, res) => {
+      const body = await readJsonBody(req);
+      const result = cortex.discoverSources({
+        ...(typeof body.userHome === "string" && body.userHome.trim() ? { userHome: body.userHome.trim() } : {}),
+        ...(Array.isArray(body.extraSearchRoots) ? { extraSearchRoots: body.extraSearchRoots } : {}),
+      });
+      sendJson(res, 200, result);
     }),
   );
 

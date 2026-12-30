@@ -8,6 +8,10 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWriteJson, readJsonSafe as readJsonSafeRaw } from "../core/shared-fs.mjs";
 import { normalizeWorkspaceKey } from "../core/shared-text-ws.mjs";
+import { basis, projectDirections, teamProtocol } from "../core/participant-review/directions.mjs";
+import { blocking, findingType, reports } from "../core/participant-review/pass.mjs";
+import { receiptType } from "../core/participant-review/records.mjs";
+import { inProject } from "./project-room-records.mjs";
 import { isReviewComparePending } from "./review-dispatch.mjs";
 import { filterHumanVisibleWorkspaces, resolveHumanProjectName } from "./workspace-display.mjs";
 
@@ -24,6 +28,122 @@ const readJsonSafe = (filePath, fallback) => {
   const parsed = readJsonSafeRaw(filePath, null);
   return parsed && typeof parsed === "object" ? parsed : fallback;
 };
+
+const unavailableBoard = {
+  inProgressCount: null, inReviewCount: null, blockedCount: null, staleInReviewCount: null,
+  longHorizonError: "工单看板暂时无法读取。",
+};
+const boardBlock = card => card.held === true || card.blocked === true ||
+  (Array.isArray(card.unmetDeps) && card.unmetDeps.length > 0);
+
+function reviewDirections(workspaceDir, state, review, decisions) {
+  const team = projectDirections(decisions);
+  const current = new Map();
+  const snapshot = state.workspaceDir ? state : { ...state, workspaceDir };
+  const staleInReviewTicketIds = [], unverifiedInReviewTicketIds = [];
+  for (const { card, receipt } of review.values()) {
+    const basisRef = receipt?.basisRef;
+    if (!current.has(card.nodeId)) {
+      let ref;
+      try {
+        if (Array.isArray(state.blueprint?.nodes)) ref = basis(team, snapshot, card.nodeId);
+      } catch { /* This chapter cannot be checked against the current blueprint. */ }
+      current.set(card.nodeId, ref);
+    }
+    const ref = current.get(card.nodeId);
+    if (!ref || typeof basisRef !== "string" || !/^[a-f0-9]{24}$/.test(basisRef)) {
+      unverifiedInReviewTicketIds.push(card.ticketId);
+    } else if (basisRef !== ref) {
+      staleInReviewTicketIds.push(card.ticketId);
+    }
+  }
+  const unknown = unverifiedInReviewTicketIds.length;
+  return {
+    staleInReviewTicketIds, unverifiedInReviewTicketIds,
+    staleInReviewCount: unknown ? null : staleInReviewTicketIds.length,
+    ...(unknown ? { longHorizonError: `已确认 ${staleInReviewTicketIds.length} 项需重验，另有 ${unknown} 项缺少同版交付依据或当前蓝图。` } : {}),
+  };
+}
+
+// The board owns the columns. Only a matching receipt can establish that a
+// delivery's basis changed. The last 40 events alone cannot establish either
+// that basis or whether a finding was resolved. Never open delivery files here.
+function overviewCounts(workspaceDir, state, getOverviewEvents) {
+  const columns = state?.tickets?.columns;
+  if (!columns || typeof columns !== "object" || Array.isArray(columns)) return unavailableBoard;
+  const { backlog, inProgress, inReview, done } = columns;
+  if (![backlog, inProgress, inReview, done].every(Array.isArray)) return unavailableBoard;
+  const blocked = new Set([...backlog, ...inProgress, ...inReview].filter(boardBlock).map(c => c.ticketId));
+  const counts = {
+    inProgressCount: inProgress.length, inProgressTicketIds: inProgress.map(c => c.ticketId),
+    inReviewCount: inReview.length, inReviewTicketIds: inReview.map(c => c.ticketId),
+  };
+  if (!inReview.length) return {
+    ...counts, blockedCount: blocked.size, blockedTicketIds: [...blocked],
+    staleInReviewCount: 0, staleInReviewTicketIds: [], unverifiedInReviewTicketIds: [],
+  };
+
+  const review = new Map(inReview.map(card => [card.ticketId, { card, findings: [] }]));
+  const decisions = [];
+  try {
+    const events = getOverviewEvents?.(workspaceDir);
+    if (!Array.isArray(events)) throw new Error("missing timeline");
+    for (const event of events) {
+      const data = event?.data;
+      if (data?.protocol === teamProtocol && data.team?.action === "direction") {
+        if (inProject(workspaceDir, event)) decisions.push(event);
+        continue;
+      }
+      if (data?.protocol !== receiptType && data?.protocol !== findingType) continue;
+      const row = review.get(event.topic);
+      if (!row || !inProject(workspaceDir, event)) continue;
+      const { ticketId, createdAt, deliveryVersion, deliveredAt } = row.card;
+      if (!createdAt || !deliveryVersion) continue;
+      if (data.protocol === findingType) {
+        row.findings.push(event);
+      } else if (!row.receipt && data.phase !== "pre-submit" &&
+          (!data.ticketId || data.ticketId === ticketId) && data.createdAt === createdAt &&
+          data.deliveryVersion === deliveryVersion && (deliveredAt == null || data.deliveredAt === deliveredAt)) {
+        // Keep the first formal binding as in records.mjs. The board may omit
+        // deliveredAt. Recovering pre-submit evidence requires the original files.
+        row.receipt = data;
+      }
+    }
+  } catch {
+    return { ...counts, blockedCount: null, blockedTicketIds: [...blocked],
+      staleInReviewCount: null, staleInReviewTicketIds: [], unverifiedInReviewTicketIds: [...review.keys()],
+      longHorizonError: "无法核对交付和阻塞记录。" };
+  }
+
+  for (const { card, findings } of review.values()) {
+    const last = card.lastVerification;
+    const currentBlock = card.deliveryVersion && last?.verdict === "blocked" &&
+      last.testedVersion === card.deliveryVersion && !last.staleForCurrentVersion;
+    const facts = reports({ timeline: { readAll: () => findings } });
+    if (currentBlock || blocking(facts, card).length) blocked.add(card.ticketId);
+  }
+  return { ...counts, blockedCount: blocked.size, blockedTicketIds: [...blocked],
+    ...reviewDirections(workspaceDir, state, review, decisions) };
+}
+
+function longHorizonSummary(projects) {
+  // Keep a missing measurement unknown. A healthy column can still be totaled
+  // when the only unavailable measurement concerns review evidence.
+  const total = read => projects.reduce((sum, project) => {
+    const count = read(project);
+    return sum === null || count === null ? null : sum + count;
+  }, 0);
+  return {
+    totalActiveProjects: total(p => {
+      const counts = [p.inProgressCount, p.inReviewCount, p.blockedCount];
+      return counts.some(n => n > 0) ? 1 : counts.includes(null) ? null : 0;
+    }),
+    totalInProgress: total(p => p.inProgressCount),
+    totalInReview: total(p => p.inReviewCount),
+    totalBlocked: total(p => p.blockedCount),
+    totalStaleInReview: total(p => p.staleInReviewCount),
+  };
+}
 
 export function mountProjectResumeRoutes(webServer, opts = {}) {
   if (!webServer || typeof webServer.register !== "function") {
@@ -265,7 +385,12 @@ export function mountProjectResumeRoutes(webServer, opts = {}) {
     if (unreadHandoffs.length > 0) nextSuggestedActions.push(`查阅并签收来自 ${unreadHandoffs[0].fromHost} 的交接便笺`);
     if (inReview.length > 0) nextSuggestedActions.push(`由独立验收者核验待验收工单 ${inReview[0].ticketId}`);
     if (openDrafts.length > 0) nextSuggestedActions.push(`审阅蓝图草稿本中的 ${openDrafts.length} 条待定想法`);
-    if (nextSuggestedActions.length === 0) nextSuggestedActions.push("当前项目没有阻塞项，可直接继续下一步或查看最新成品。");
+    if (nextSuggestedActions.length === 0) {
+      const blocked = [...inProgress, ...backlog].find(boardBlock);
+      nextSuggestedActions.push(blocked
+        ? `查看受阻工单「${blocked.title || blocked.ticketId}」`
+        : "可继续下一步或查看最新成品。");
+    }
 
     const totalVerifiedTicketsCount = verifiedDeliverables.length;
     const recentVerifiedTickets = verifiedDeliverables.slice(-5);
@@ -358,7 +483,21 @@ export function mountProjectResumeRoutes(webServer, opts = {}) {
   }
 
   function buildWorkspacesOverview(snapshotRows) {
-    const allSnaps = Array.isArray(snapshotRows) ? snapshotRows : getAllStateSnapshots() || [];
+    const snapshots = Array.isArray(snapshotRows) ? snapshotRows : getAllStateSnapshots() || [];
+    // The mobile snapshot provider omits unreachable kernels. Keep a visible
+    // project in the overview even when its board did not arrive.
+    const byWorkspace = new Map();
+    for (const item of snapshots) {
+      const key = normWs(item?.workspaceDir);
+      if (key) byWorkspace.set(key, item);
+    }
+    if (!Array.isArray(snapshotRows) && opts.listOverviewWorkspaces) {
+      for (const workspaceDir of opts.listOverviewWorkspaces()) {
+        const key = normWs(workspaceDir);
+        if (key && !byWorkspace.has(key)) byWorkspace.set(key, { workspaceDir, state: null });
+      }
+    }
+    const allSnaps = [...byWorkspace.values()];
     const snaps = filterHumanVisibleWorkspaces(allSnaps, {
       exoHome,
       getDir: (item) => item?.workspaceDir || "",
@@ -371,17 +510,30 @@ export function mountProjectResumeRoutes(webServer, opts = {}) {
     const awaitingArtifact = [];
 
     for (const item of snaps) {
-      if (!item?.state) continue;
-      const sum = summarizeWorkspace(item.workspaceDir || "", item.state, owners);
+      const { workspaceDir, state } = item;
+      let sum, counts = unavailableBoard;
+      if (state && state.ok !== false && (!state.workspaceDir || normWs(state.workspaceDir) === normWs(workspaceDir))) {
+        try {
+          sum = summarizeWorkspace(workspaceDir, state, owners);
+          counts = overviewCounts(workspaceDir, state, opts.getOverviewEvents);
+        } catch { /* Keep other projects and any independently available questions. */ }
+      }
+      if (!sum) {
+        projects.push({
+          workspaceDir, projectName: resolveHumanProjectName(workspaceDir, { exoHome, fallback: "默认工作区" }),
+          pendingCount: null, openDraftsCount: null, verifiedCount: null, reworkingCount: null,
+          ...unavailableBoard,
+        });
+        continue;
+      }
       projects.push({
         workspaceDir: sum.workspaceDir,
         projectName: sum.projectName,
         pendingCount: sum.pendingQuestions.length,
-        inProgressCount: sum.inProgressCount,
-        inReviewCount: sum.inReviewCount,
+        ...counts,
         openDraftsCount: sum.openDraftsCount,
-        verifiedCount: sum.totalVerifiedTicketsCount ?? sum.availableDeliverables.verifiedTickets.length,
-        reworkingCount: sum.autoReworking.length,
+        verifiedCount: counts === unavailableBoard ? null : sum.totalVerifiedTicketsCount,
+        reworkingCount: counts === unavailableBoard ? null : sum.autoReworking.length,
       });
       if (sum.pendingQuestions.length > 0 || sum.reviewConflicts.length > 0) {
         needHumanByProject.push({
@@ -405,12 +557,37 @@ export function mountProjectResumeRoutes(webServer, opts = {}) {
       0,
     ) + pendingProposals.length;
 
+    const totals = longHorizonSummary(projects);
     const summaryParts = [];
     if (activeNeedHumanCount > 0) summaryParts.push(`待决定 ${activeNeedHumanCount} 项`);
+    else if (projects.some(p => p.pendingCount === null)) summaryParts.push("部分项目的待办暂时无法核对");
     else summaryParts.push("暂无待拍板事项");
-    if (continuedOnSchedule.length > 0) summaryParts.push(`已验收通过 ${continuedOnSchedule.length} 项`);
+    // Missing evidence in one project must not erase verified work elsewhere.
+    // Keep the exact total null, but show the lower bound and what is missing.
+    const known = key => projects.reduce((n, p) => n + (p[key]?.length ?? 0), 0);
+    const quantity = (total, key) => {
+      const count = total ?? known(key);
+      return count ? (total === null ? "至少 " : "") + count + " 项" : "";
+    };
+    const running = quantity(totals.totalInProgress, "inProgressTicketIds");
+    const waiting = quantity(totals.totalInReview, "inReviewTicketIds");
+    const stale = quantity(totals.totalStaleInReview, "staleInReviewTicketIds");
+    const blocked = quantity(totals.totalBlocked, "blockedTicketIds");
+    const unknown = known("unverifiedInReviewTicketIds");
+    if (running) summaryParts.push("进行中 " + running);
+    if (waiting) {
+      const detail = [stale && stale + "需重验", unknown && unknown + " 项依据待核对"].filter(Boolean);
+      summaryParts.push("待验收 " + waiting + (detail.length ? "，其中 " + detail.join("，另有 ") : ""));
+    }
+    if (blocked) summaryParts.push("受阻 " + blocked);
+    // The per-project recent list is capped at five. Count all recorded
+    // passes without claiming to have rechecked their delivery files.
+    const recorded = projects.reduce((n, p) => n + (p.verifiedCount ?? 0), 0);
+    if (recorded > 0) summaryParts.push(`有验收通过记录 ${recorded} 项`);
     if (autoReworking.length > 0) summaryParts.push(`自动返工中 ${autoReworking.length} 项`);
     if (heldAlerts.length > 0) summaryParts.push(`专注时段暂存 ${heldAlerts.length} 条提醒`);
+    const unavailable = projects.filter(p => p.longHorizonError).length;
+    if (unavailable) summaryParts.push(`${unavailable} 个项目的工单统计不完整`);
 
     return {
       ok: true,
@@ -420,6 +597,7 @@ export function mountProjectResumeRoutes(webServer, opts = {}) {
       summaryLine: summaryParts.join(" · "),
       needHumanCount: activeNeedHumanCount,
       projectCount: projects.length,
+      longHorizonSummary: totals,
       projects,
       needHumanByProject,
       pendingMemoryProposals: pendingProposals,

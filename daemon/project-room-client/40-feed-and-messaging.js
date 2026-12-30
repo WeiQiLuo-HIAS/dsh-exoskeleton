@@ -126,12 +126,131 @@
     return fold;
   }
 
+  const IMAGE_FILE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
+  function inferUploadUrlFromPath(localPath) {
+    const base = String(localPath || "").split(/[\\/]/).pop() || "";
+    if (/^sha-[a-f0-9]{16,64}\.[a-z0-9]{1,8}$/i.test(base)) {
+      const candidate = "/api/exoskeleton/project-room/upload/" + base;
+      if (isSafeUploadUrl(candidate)) return candidate;
+    }
+    return "";
+  }
+  function buildExtractedAttachment({ name, path, url }) {
+    const safeUrl = isSafeUploadUrl(url) ? url : inferUploadUrlFromPath(path);
+    const cleanName = String(name || "").trim() || (safeUrl ? safeUrl.split("/").pop() : "") || (path ? String(path).split(/[\\/]/).pop() : "") || "附件";
+    const ext = attachmentExtOf({ name: cleanName, url: safeUrl, path });
+    const kind = IMAGE_FILE_EXTS.has(ext) ? "image" : "file";
+    return {
+      id: safeUrl ? ("inline-" + (extractUploadShaFromUrl(safeUrl) || cleanName)) : ("inline-" + cleanName),
+      name: cleanName,
+      kind,
+      mime: inferThoughtMime({ name: cleanName, kind, url: safeUrl }),
+      size: 0,
+      ...(path ? { path: String(path).trim() } : {}),
+      ...(safeUrl ? { url: safeUrl } : {}),
+    };
+  }
+  function sanitizeRoomMessageDisplay(m) {
+    const structured = Array.isArray(m?.attachments) ? m.attachments.filter(a => a && typeof a === "object") : [];
+    const merged = structured.slice();
+    const seenUrls = new Set(structured.map(a => a.url).filter(Boolean));
+    const seenPaths = new Set(structured.map(a => String(a.path || "").toLowerCase()).filter(Boolean));
+    const seenNames = new Set(structured.map(a => String(a.name || "").toLowerCase()).filter(Boolean));
+    const pushAttachment = item => {
+      if (!item) return;
+      const urlKey = item.url || "";
+      const pathKey = String(item.path || "").toLowerCase();
+      const nameKey = String(item.name || "").toLowerCase();
+      if (urlKey && seenUrls.has(urlKey)) return;
+      if (pathKey && seenPaths.has(pathKey)) return;
+      if (!urlKey && !pathKey && nameKey && seenNames.has(nameKey)) return;
+      if (urlKey && seenNames.has(nameKey) && structured.some(a => String(a.name || "").toLowerCase() === nameKey && a.url === urlKey)) return;
+      if (urlKey) seenUrls.add(urlKey);
+      if (pathKey) seenPaths.add(pathKey);
+      if (nameKey) seenNames.add(nameKey);
+      merged.push(item);
+    };
+
+    let text = String(m?.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (RAW_RELAY_HEADER_LINE_RE.test(text)) {
+      const strippedHead = text.replace(RAW_RELAY_HEADER_LINE_RE, "").replace(/^\n+/, "");
+      if (strippedHead.trim() || structured.length > 0) text = strippedHead;
+    }
+
+    const lines = text.split("\n");
+    const keptLines = [];
+    let i = 0;
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (/^(?:\[附件\]|【附件】)$/.test(trimmed)) {
+        let j = i + 1;
+        const parsedBlock = [];
+        while (j < lines.length) {
+          const ln = lines[j].trim();
+          if (!ln) { j++; continue; }
+          const bm = /^[-*•]\s+(.+?)\s*(?:·\s*本机路径[:：]\s*(.+?))?(?:\s*·\s*预览[:：]\s*(\/api\/exoskeleton\/project-room\/upload\/[^\s]+))?\s*$/.exec(ln);
+          if (bm && (bm[2] || bm[3])) {
+            parsedBlock.push(buildExtractedAttachment({ name: bm[1], path: bm[2] || "", url: bm[3] || "" }));
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (parsedBlock.length > 0) {
+          for (const att of parsedBlock) pushAttachment(att);
+          i = j;
+          continue;
+        }
+      }
+      if (/^(?:【附件清单】|\[附件清单\])$/.test(trimmed)) {
+        let j = i + 1;
+        const parsedList = [];
+        while (j < lines.length) {
+          const ln = lines[j].trim();
+          if (!ln) { j++; continue; }
+          const lm = /^(?:\d+[.)]\s*|[-*•]\s*)(?:["“]([^"”]+)["”]|([^→\->]+?))\s*(?:→|->)\s*(.+)$/.exec(ln);
+          if (lm) {
+            const itemName = (lm[1] || lm[2] || "").trim();
+            const rhs = (lm[3] || "").trim();
+            const urlHit = /(\/api\/exoskeleton\/project-room\/upload\/[^\s]+)/.exec(rhs);
+            const pathVal = rhs.replace(/\s*·\s*预览[:：]\s*\/api\/exoskeleton\/project-room\/upload\/[^\s]+/, "").trim();
+            parsedList.push(buildExtractedAttachment({
+              name: itemName,
+              path: urlHit && pathVal === urlHit[1] ? "" : pathVal,
+              url: urlHit ? urlHit[1] : "",
+            }));
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (parsedList.length > 0) {
+          for (const att of parsedList) pushAttachment(att);
+          i = j;
+          continue;
+        }
+      }
+      const singleM = /^\[附件[:：]([^\]]+)\](?:\s*·\s*本机路径[:：]\s*([^\n·]+?))?(?:\s*·\s*预览[:：]\s*(\/api\/exoskeleton\/project-room\/upload\/[^\s]+))?\s*$/.exec(trimmed);
+      if (singleM && (singleM[2] || singleM[3])) {
+        pushAttachment(buildExtractedAttachment({ name: singleM[1], path: singleM[2] || "", url: singleM[3] || "" }));
+        i++;
+        continue;
+      }
+      keptLines.push(lines[i]);
+      i++;
+    }
+    const cleanedText = keptLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    return { text: cleanedText, attachments: merged };
+  }
+
   function messageRenderSig(m, latestTargetedId) {
     const isSelfAnon = isSelfAnonMessage(m);
-    const isMine = Boolean(m.self || m.fromId === "owner" || isSelfAnon);
+    const isPublicAnon = !isSelfAnon && Boolean(m && (m.anonymous === true || /^anon-\d{4}$/.test(String(m.fromId || ""))));
+    const isHumanRaw = !isSelfAnon && !isPublicAnon && (/^human(?::|$)/i.test(String(m.fromId || "").trim()) || /^human(?::|$)/i.test(String(m.from || "").trim()));
+    const isMine = Boolean(m.self || m.fromId === "owner" || isHumanRaw || isSelfAnon);
     const from = isSelfAnon
       ? (cleanExposedUuid(m.anonymousAlias || m.from || "") || humanSenderName(m.from, m.fromId))
-      : (isMine ? "机主" : humanSenderName(m.from, m.fromId));
+      : (isMine ? "我" : humanSenderName(m.from, m.fromId));
     const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
     const senderMuted = Boolean(!isMine && !isSelfAnon && senderMember && resolveLiveMember(senderMember)?.muted);
     const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
@@ -145,7 +264,7 @@
       ? people.map(t => {
           const p = (room?.participants || []).find(x => x.id === t.id);
           return p
-            ? [p.id, p.active, p.busy, p.runState, p.phase, p.liveState, p.statusText, p.activityText, p.toolName, p.typicalReplySec]
+            ? [p.id, p.active, p.busy, p.canSend, p.runState, p.phase, p.liveState, p.statusText, p.activityText, p.toolName, p.typicalReplySec]
             : [t.id];
         })
       : [];
@@ -167,7 +286,7 @@
         ? [activeThread.rootMessageId, activeThread.messageIds.has(m.id), typeof threadPickMode !== "undefined" && threadPickMode]
         : null,
       m.nextWork || null, activeWorkHit,
-      people.map(t => [t.id, humanSenderName(t.name, t.id), t.status, t.deliveryState, t.readConfirmed, t.at, t.ackSummary, t.reply, t.error]),
+      people.map(t => [t.id, humanSenderName(t.name, t.id), t.status, t.deliveryState, t.readConfirmed, t.liveThinking, t.at, t.ackSummary, t.reply, t.error]),
       m.id === latestTargetedId, liveParts, bgSig,
     ]);
   }
@@ -183,12 +302,13 @@
     const isSelfAnon = isSelfAnonMessage(m);
     const isPublicCloak = isPublicCloakMessage(m);
     const isAnyAnon = isSelfAnon || isPublicCloak;
-    const isMine = Boolean(m.self || m.fromId === "owner" || isSelfAnon);
+    const isHumanRaw = !isAnyAnon && (/^human(?::|$)/i.test(String(m.fromId || "").trim()) || /^human(?::|$)/i.test(String(m.from || "").trim()));
+    const isMine = Boolean(m.self || m.fromId === "owner" || isHumanRaw || isSelfAnon);
     const row = make("article", null, "msg" + (isMine ? " mine" : "") + (isSelfAnon ? " is-self-anon" : "") + (m.needsHuman ? " needs-human" : ""));
     row.dataset.msgId = m.id || "";
     const from = isAnyAnon
       ? (cleanExposedUuid(m.anonymousAlias || m.from || "") || humanSenderName(m.from, m.fromId))
-      : (isMine ? "机主" : humanSenderName(m.from, m.fromId));
+      : (isMine ? "我" : humanSenderName(m.from, m.fromId));
     const senderMember = (!isMine && !isAnyAnon) ? findMemberById(m.fromId, "", from) : null;
     const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
     const senderHost = senderMember?.hostId || "";
@@ -204,10 +324,10 @@
     }
     avBtn.disabled = isMine || isAnyAnon || !senderLive;
     avBtn.title = isSelfAnon
-      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏机主身份）")
+      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏身份）")
       : (isPublicCloak
-        ? ("公共匿名席发言（群内成员、机主及外部盲审共用）")
-        : (isMine ? "机主本人" : ("查看 " + authorLabel + " 原会话上下文 · 右键头像快捷操作" + (senderMuted ? "（已静音）" : ""))));
+        ? ("临时匿名席发言（群内成员与外部复查共用）")
+        : (isMine ? "我" : ("查看 " + authorLabel + " 单聊详情 · 右键头像快捷操作" + (senderMuted ? "（已静音）" : ""))));
     if (!isMine && !isAnyAnon && senderLive) {
       avBtn.oncontextmenu = e => openAvatarContextMenu(e, senderLive, { source: "feed", messageId: m.id });
     }
@@ -219,22 +339,24 @@
     }, "msg-author");
     nameBtn.disabled = isMine || isAnyAnon || !senderMember;
     nameBtn.title = isSelfAnon
-      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏机主身份）")
+      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏身份）")
       : (isPublicCloak
-        ? ("公共匿名席发言（全员共用匿名马甲）")
-        : (isMine ? "机主本人" : (authorLabel + (senderHost ? (" · " + senderInfo.label) : ""))));
+        ? ("临时匿名席发言（全员共用匿名代号）")
+        : (isMine ? "我" : (authorLabel + (senderHost ? (" · " + senderInfo.label) : ""))));
     header.append(nameBtn);
     if (isSelfAnon) {
       header.append(make("span", "你（已对 AI 匿名）", "self-anon-tag"));
     } else if (isPublicCloak) {
-      header.append(make("span", "公共匿名席", "self-anon-tag"));
+      header.append(make("span", "临时匿名席", "self-anon-tag"));
     } else if (!isMine && senderHost && from.toLowerCase() !== senderInfo.short.toLowerCase()) {
       header.append(make("span", senderInfo.short, "host-pill " + senderInfo.cls));
     }
     if (m.needsHuman) header.append(make("span", "待你指示", "badge warn"));
     else if (m.milestone) header.append(make("span", "里程碑", "badge ok"));
-    const msgAttachments = Array.isArray(m.attachments) ? m.attachments : [];
-    const isAttachmentOnlyPlaceholder = msgAttachments.length > 0 && /^\[发送了\s*\d+\s*个附件：[^\]]*\]$/.test(String(m.text || "").trim());
+    const sanitizedMsg = sanitizeRoomMessageDisplay(m);
+    const displayBodyText = sanitizedMsg.text;
+    const msgAttachments = sanitizedMsg.attachments;
+    const isAttachmentOnlyPlaceholder = msgAttachments.length > 0 && (!displayBodyText || /^\[发送了\s*\d+\s*个附件：[^\]]*\]$/.test(displayBodyText));
     const msgVersionId = m.refVersionId || m.record?.version || "";
     const hasZeroMembers = (room?.participants?.length || 0) === 0;
 
@@ -246,7 +368,7 @@
       headActions.append(button("@Ta", () => insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true), "link small"));
     }
     headActions.append(button("回复", () => startReplyTo(m), "link small"));
-    if (m.id && (visibleText(m.text) || msgAttachments.length) && typeof window.openThoughtTopic === "function") {
+    if (m.id && (visibleText(displayBodyText) || msgAttachments.length) && typeof window.openThoughtTopic === "function") {
       const roomId = ws;
       const thoughtAttachments = msgAttachments
         .map((a, attIdx) => buildThoughtAttachmentPayload(a, { messageId: m.id, index: attIdx }))
@@ -254,7 +376,7 @@
       const ask = button(hasZeroMembers ? "一起想想（免拉群）" : "一起想想", () => {
         if (ws !== roomId) return;
         openThoughtWithPayload({
-          question: isAttachmentOnlyPlaceholder ? "" : (m.text || ""),
+          question: isAttachmentOnlyPlaceholder ? "" : displayBodyText,
           messageId: m.id,
           versionId: msgVersionId ? String(msgVersionId) : "",
           attachments: thoughtAttachments,
@@ -271,8 +393,9 @@
     if (m.replyTo) {
       const linked = messages.find(x => x.id === m.replyTo);
       const qBox = make("div", null, "quote-box");
-      const linkedImg = Array.isArray(linked?.attachments)
-        ? linked.attachments.find(a => a && a.kind === "image" && isSafeUploadUrl(a.url))
+      const linkedSanitized = linked ? sanitizeRoomMessageDisplay(linked) : null;
+      const linkedImg = linkedSanitized
+        ? linkedSanitized.attachments.find(a => a && a.kind === "image" && isSafeUploadUrl(a.url))
         : null;
       if (linkedImg) {
         const thumb = make("img", null, "quote-thumb");
@@ -282,7 +405,7 @@
         qBox.append(thumb);
       }
       const linkedAuthor = linked ? humanSenderName(linked.from, linked.fromId) : "";
-      const linkedRawText = linked ? String(linked.text || "") : "";
+      const linkedRawText = linkedSanitized ? linkedSanitized.text : "";
       const linkedSnippet = linkedRawText.length > 96 ? linkedRawText.slice(0, 96) + "…" : linkedRawText;
       qBox.append(make("span", linked ? ("回复 " + linkedAuthor + (linkedSnippet ? " · " + linkedSnippet : "")) :
         "回复较早消息", "quote-text"));
@@ -291,9 +414,10 @@
       }
       card.append(qBox);
     }
-    if (m.title && m.title !== m.text) card.append(make("div", m.title, "title"));
+    const cleanMsgTitle = m.title && !RAW_RELAY_HEADER_LINE_RE.test(String(m.title).trim()) ? m.title : "";
+    if (cleanMsgTitle && cleanMsgTitle !== m.text && cleanMsgTitle !== displayBodyText) card.append(make("div", cleanMsgTitle, "title"));
     if (!isAttachmentOnlyPlaceholder) {
-      const rawText = String(m.text || "");
+      const rawText = displayBodyText;
       const original = renderRichMessageBody(rawText, "body");
       if (shouldCollapseLongBody(rawText)) {
         const previewEl = renderRichMessageBody(extractConclusionPreview(rawText), "body rt-preview");
@@ -438,7 +562,7 @@
             : "原句引用";
           head.append(
             make("strong", kindTxt + (anc.corrected ? " · 作者已更正" : "")),
-            button("查受影响结论", () => void openAnchorAffectedDialog(anc.anchorId), "link small"),
+            button("查看关联结论", () => void openAnchorAffectedDialog(anc.anchorId), "link small"),
           );
           abox.append(head);
           if (anc.quote || anc.caption) {
@@ -532,7 +656,22 @@
         if (listBox.bottom > box.bottom)
           feed.scrollTop += Math.min(listBox.bottom - box.bottom + 6, listBox.top - box.top - 6);
       };
-      details.append(make("small", "消息送入原会话上下文或打开本群时自动标为已读；已读后允许不回复，不自动催办。"));
+      const targetableIds = new Set(targetable().map(p => p.id));
+      const unreadTargets = unreadList.filter(t => t && targetableIds.has(t.id));
+      const receiptNoteRow = make("div", null, "flex spread");
+      receiptNoteRow.append(make("small", "消息送达对方对话或对方打开本群时自动标为已读；已读后允许不回复，不自动催办。"));
+      if (unreadTargets.length > 0 && m.id) {
+        const nudgeBtn = button(
+          "提醒未读（" + unreadTargets.length + " 人）",
+          () => nudgeUnreadRecipients(m),
+          "mini-btn side-action-btn",
+        );
+        nudgeBtn.dataset.nudgeUnreadMsg = m.id;
+        nudgeBtn.setAttribute("data-nudge-unread-msg", m.id);
+        nudgeBtn.title = "在输入框预选这 " + unreadTargets.length + " 位未读成员并引用原消息（需你确认后再发）";
+        receiptNoteRow.append(nudgeBtn);
+      }
+      details.append(receiptNoteRow);
       for (const t of people) {
         const item = make("div", null, "receipt-item" + (t.readConfirmed === true ? "" : " is-pending"));
         const head = make("div", null, "flex spread");
@@ -540,11 +679,11 @@
         head.append(make("strong", targetLabel + " · " + receiptLabel(t)), make("small", clock(t.at)));
         item.append(head);
         const bodyText = [t.status && "当前状态：" + t.status,
-          t.ackSummary && "签收说明：" + t.ackSummary, t.reply && "回复摘录：" + t.reply, t.error && "原因：" + t.error].filter(Boolean).join("\n");
+          t.ackSummary && "已读说明：" + t.ackSummary, t.reply && "回复摘录：" + t.reply, t.error && "原因：" + t.error].filter(Boolean).join("\n");
         if (bodyText) item.append(make("div", bodyText, "receipt-body"));
         const foot = make("div", null, "flex");
         const memberObj = findMemberById(t.id, "", targetLabel);
-        if (memberObj) foot.append(button("查看原会话", () => void openDirectView(memberObj, { messageId: m.id }), "link small"));
+        if (memberObj) foot.append(button("查看单聊", () => void openDirectView(memberObj, { messageId: m.id }), "link small"));
         if (m.kind === "join" && !t.readConfirmed) {
           const cand = room?.candidates?.find(p => p.id === t.id);
           if (cand && t.status === "发送失败" && t.retryAllowed !== false) {
@@ -563,29 +702,29 @@
     if (m.id && m.kind !== "system") {
       if (activeThread && threadPickMode) {
         if (activeThread.messageIds.has(m.id)) {
-          quietActions.append(make("span", "已在本线", "badge ok"));
+          quietActions.append(make("span", "已在当前话题", "badge ok"));
         } else {
-          quietActions.append(button("+ 放进本线", () => void includeMessageInActiveThread(m.id), "thread-pick-btn"));
+          quietActions.append(button("+ 归入话题", () => void includeMessageInActiveThread(m.id), "thread-pick-btn"));
         }
       } else if (activeThread && m.id !== activeThread.rootMessageId) {
-        quietActions.append(button("移出本线", () => void excludeMessageFromActiveThread(m.id), "link small"));
+        quietActions.append(button("移出话题", () => void excludeMessageFromActiveThread(m.id), "link small"));
       } else if (!activeThread) {
         const thBtn = button(
           m.threadSummary?.messageCount > 1 ? ("接着聊 (" + m.threadSummary.messageCount + ")") : "接着聊",
           () => void openThreadView(m.id),
           "link small",
         );
-        thBtn.title = "仅看这条消息相关的轻量线索（不建新群、零唤醒）";
+        thBtn.title = "仅看这条消息相关的话题（不建新群、不打扰 AI）";
         quietActions.append(thBtn);
       }
-      const markBtn = button("标注", () => openClaimNoteDialog(m), "link small");
-      markBtn.title = "对本条原句记证据、提异议或更正（原句保持不变）";
+      const markBtn = button("批注", () => openClaimNoteDialog(m), "link small");
+      markBtn.title = "对本条原句补充证据、提出异议或更正（原句保持不变）";
       quietActions.append(markBtn);
     }
     quietActions.append(button("复制", async () => {
       const here = ws;
       try {
-        await navigator.clipboard.writeText(m.text || "");
+        await navigator.clipboard.writeText(displayBodyText || m.text || "");
         if (here === ws) notify("已复制本条原文。");
       } catch {
         if (here === ws) notify("浏览器未能写入剪贴板，可展开原文后选择文字复制。");
@@ -594,12 +733,21 @@
     footer.append(footerMain, quietActions);
     card.append(footer);
 
-    // Honest live status strip below targeted messages:
-    // - Never fabricate ETA/countdown when waiting_host or !isWorking.
+    // Honest live status strip below targeted group/join messages only:
+    // - Never render thinking/wait banners for non-group single-target letters or system notices.
+    // - Never fabricate ETA/countdown when waiting_host, idle, or stale (>15 min without active workDeclaration).
     // - Offer gentle inline "允许后台接收" when Codex is in waiting_host and background receive is not yet enabled.
+    const isGroupTargetedMsg = m.kind === "group" || m.kind === "join";
     const msgAtMs = Date.parse(m.at || "") || 0;
-    const isRecentMsg = msgAtMs > 0 && (Date.now() - msgAtMs) <= 2 * 60 * 60 * 1000;
-    const showLiveStrip = people.length > 0 && (m.id === latestTargetedId || isRecentMsg);
+    const elapsedMs = msgAtMs > 0 ? Math.max(0, Date.now() - msgAtMs) : 0;
+    const LIVE_STRIP_MAX_AGE_MS = 15 * 60 * 1000;
+    const LIVE_IDLE_MAX_AGE_MS = 10 * 60 * 1000;
+    const isWithinLiveWindow = msgAtMs > 0 && elapsedMs <= LIVE_STRIP_MAX_AGE_MS;
+    const hasActiveWorkTarget = people.some(t => {
+      const lp = (room?.participants || []).find(p => p.id === t?.id);
+      return Boolean(lp?.workDeclaration);
+    });
+    const showLiveStrip = isGroupTargetedMsg && people.length > 0 && (isWithinLiveWindow || hasActiveWorkTarget);
     if (showLiveStrip) {
       const pendingPeople = people.filter(t => t && t.status !== "已回复" && t.status !== "已完成" && !/失败/.test(t.status || ""));
       const visiblePending = [];
@@ -608,13 +756,23 @@
         const isWaitingHost = t.status === "等待原会话接入" || t.deliveryState === "waiting_host";
         const isUnconfirmed = t.status === "未确认" || t.deliveryState === "unconfirmed";
         const isQueued = t.status === "已排队" || isWaitingHost || isUnconfirmed;
-        const isWorking = Boolean(liveP?.busy);
+        const hasWorkDecl = Boolean(liveP?.workDeclaration);
+        const confirmedIdle = Boolean(
+          liveP
+          && /^(?:RUN_STATE_IDLE|idle|done|completed|stopped|offline)$/i.test(String(liveP.runState || ""))
+          && !hasWorkDecl
+          && liveP.busy !== true,
+        );
+        const isWorking = Boolean(liveP?.busy && !confirmedIdle);
         const isWaitingOwner = liveP?.liveState === "waiting";
+        if (!hasWorkDecl && elapsedMs > LIVE_STRIP_MAX_AGE_MS) continue;
+        if (!isWorking && !isWaitingOwner && !hasWorkDecl && elapsedMs > LIVE_IDLE_MAX_AGE_MS) continue;
+        if (t.liveThinking === false && !isWorking && !isWaitingOwner && !isWaitingHost && !isUnconfirmed) continue;
         if (m.id !== latestTargetedId && !isWorking && !isWaitingOwner && !isQueued) continue;
-        visiblePending.push({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner });
+        visiblePending.push({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner, confirmedIdle, hasWorkDecl });
       }
       if (visiblePending.length > 0) {
-        const buildLiveStatusRow = ({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner }) => {
+        const buildLiveStatusRow = ({ t, liveP, isWaitingHost, isUnconfirmed, isQueued, isWorking, isWaitingOwner, confirmedIdle, hasWorkDecl }) => {
           const rowCls = (isWaitingOwner || isWaitingHost)
             ? "live-reply-item is-waiting"
             : (isWorking ? "live-reply-item is-working" : "live-reply-item is-idle");
@@ -638,16 +796,15 @@
             const act = rawAct;
             const selfDescriptive = /^(?:正在|后台|模型|\[)/.test(act);
             whatText = isUnconfirmed
-              ? ("正在忙（" + act + "），交接待确认")
+              ? ("正在忙（" + act + "），已发送待确认")
               : isQueued
                 ? ("正在忙（" + act + "），你的消息已排队")
                 : (selfDescriptive ? act : ("正在干活：" + act));
           } else if (isUnconfirmed) {
-            whatText = "交接待确认（已发出未收回包，不重复投递）";
+            whatText = "已发送，等待对方确认（不会重复发）";
           } else if (isQueued) {
             whatText = "已排队，等待对方接手";
           } else if (t.readConfirmed) {
-            const confirmedIdle = liveP?.runState === "RUN_STATE_IDLE";
             whatText = confirmedIdle
               ? "已读 · 当前待命中（如需继续可再 @Ta）"
               : "已读 · 等待对方响应或状态回传";
@@ -665,12 +822,14 @@
             } else if (codexBgState.enabled && !codexBgState.running) {
               item.append(make("span", "已开启后台接收，下次重开 Codex 自动生效", "bg-receive-note"));
             }
-          } else if (isWorking && !isWaitingHost && msgAtMs > 0) {
+          } else if (isWorking && !isWaitingHost && msgAtMs > 0 && (elapsedMs <= LIVE_STRIP_MAX_AGE_MS || hasWorkDecl)) {
             const elapsedSec = Math.max(0, Math.floor((Date.now() - msgAtMs) / 1000));
             const etaEl = make("span", formatEtaHint(liveP, elapsedSec, isQueued), "live-reply-eta");
-            etaEl.dataset.liveSince = String(msgAtMs);
-            if (liveP?.typicalReplySec) etaEl.dataset.typicalSec = String(liveP.typicalReplySec);
-            if (isQueued) etaEl.dataset.liveQueued = "1";
+            if (elapsedSec <= 15 * 60) {
+              etaEl.dataset.liveSince = String(msgAtMs);
+              if (liveP?.typicalReplySec) etaEl.dataset.typicalSec = String(liveP.typicalReplySec);
+              if (isQueued) etaEl.dataset.liveQueued = "1";
+            }
             item.append(etaEl);
           } else if (!isWaitingHost && liveP?.lastActiveAt) {
             const idleSec = Math.max(0, Math.floor((Date.now() - (Date.parse(liveP.lastActiveAt) || Date.now())) / 1000));
@@ -739,13 +898,13 @@
       const bullets = Array.isArray(data.bullets) ? data.bullets : [];
       bar.replaceChildren();
       const head = make("div", null, "flex spread");
-      head.append(make("strong", "本群三句速览（点击条目直达原话）"), button("收起", () => { bar.hidden = true; }, "link small"));
+      head.append(make("strong", "消息速览（点击条目直达原话）"), button("收起", () => { bar.hidden = true; }, "link small"));
       bar.append(head);
       if (!bullets.length) {
         bar.append(make("small", "当前还没有新的关键决定、阻塞或成果可提炼。"));
         return;
       }
-      const kindMap = { decision: "拍板", blocker: "阻塞", deliverable: "成果", update: "进展" };
+      const kindMap = { decision: "已确认", blocker: "阻塞", deliverable: "成果", update: "进展" };
       for (const b of bullets) {
         const item = button("", () => jumpToRoomMessage(b.targetMessageId), "catchup-item");
         item.append(make("span", kindMap[b.kind] || "进展", "badge " + (b.kind === "blocker" ? "warn" : "ok")), make("span", b.text || ""));
@@ -869,8 +1028,10 @@
     $("summary").textContent = pillParts.join(" · ");
     $("summary").title = "本群共 " + totalCnt + " 位成员（" + activeCnt + " 位活跃" +
       (mutedCnt > 0 ? "，" + mutedCnt + " 位已静音" : "") + "），点击管理成员";
-    $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    lastSyncAt = Date.now();
+    $("clock").textContent = room?._fromCache
+      ? "正在同步最新消息…"
+      : ("更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+    if (!room?._fromCache) lastSyncAt = Date.now();
     renderThreadFilterBar();
     renderActiveWorkBar();
     showGroups();
@@ -878,8 +1039,20 @@
     scheduleLiveClockTick();
   }
 
+  function scheduleRoomSyncAutoRetry(targetWs, expectedEra) {
+    clearRoomSyncRetryTimer();
+    if (!targetWs || typeof setTimeout !== "function") return;
+    roomSyncRetryTimer = setTimeout(() => {
+      roomSyncRetryTimer = null;
+      if (!sameWs(ws, targetWs) || era !== expectedEra || busy || pending) return;
+      void read(false, "", true, false, false, { staleRevalidate: true, isAutoRetry: true });
+    }, 3000);
+  }
+
   async function read(older = false, message = "", quiet = false, refreshProjects = false, forceBottom = false, opts = {}) {
     const postSendSync = Boolean(opts?.postSendSync);
+    const staleRevalidate = Boolean(opts?.staleRevalidate);
+    const isAutoRetry = Boolean(opts?.isAutoRetry);
     if (!ws || busy) return;
     if ($("thoughtPanel")?.open) {
       // Deep links should not mark a hidden room's messages as read.
@@ -892,12 +1065,18 @@
       try { readAbortController?.abort(); } catch { /* ignore */ }
       readAbortController = null;
     }
+    clearRoomSyncRetryTimer();
     const seq = ++era;
     const ac = typeof AbortController === "function" ? new AbortController() : null;
     readAbortController = ac;
     const reqSignal = ac ? ac.signal : null;
+    const hasVisibleCachedRoom = Boolean(room && messages.length > 0);
+    const isRevalidatingCache = Boolean(!older && (staleRevalidate || room?._fromCache === true) && hasVisibleCachedRoom);
     pending = true;
-    pendingBlocking = !(quiet && room);
+    pendingBlocking = !((quiet || isRevalidatingCache) && room);
+    if (isRevalidatingCache) {
+      setRoomSyncStrip("syncing", "正在同步最新消息…");
+    }
     if (!quiet) notify(message);
     const feed = $("feed");
     composer();
@@ -917,10 +1096,12 @@
       if (seq !== era || reqSignal?.aborted) return;
       if (!sameWs(data.workspaceDir, ws) || !Array.isArray(data.messages)) throw Error("无法核对当前群聊。");
       clearConnectionErrorNotice();
+      clearRoomSyncRetryTimer();
+      setRoomSyncStrip("idle");
       // A receipt can change after the open message has rolled off the latest page.
       // On room events refresh just that visible original, never poll the backlog.
       let receiptChanged = false;
-      if (!older && !forceBottom && refreshProjects && messages.length) {
+      if (!older && !forceBottom && refreshProjects && messages.length && room?._fromCache !== true) {
         const pinnedId = captureReadAnchor(feed)?.msgId;
         const pinned = pinnedId && !data.messages.some(m => m.id === pinnedId)
           ? messages.find(m => m.id === pinnedId) : null;
@@ -945,6 +1126,7 @@
       const hasTextSelection = Boolean(typeof getSelection === "function" && String(getSelection()?.toString() || "").trim());
       const atBottomNow = isFeedAtBottom(feed, FEED_BOTTOM_THRESHOLD);
       const canAutoFollow = autoFollowBottom && atBottomNow && !hasOpenDetails && !hasTextSelection;
+      const wasCachedRoom = Boolean(room && room._fromCache === true);
       let addedTailCount = 0;
       if (older) {
         if (data.directoryWarning || data.directoryComplete === false)
@@ -956,9 +1138,9 @@
         cursor = data.nextCursor;
       } else {
         const latestSig = JSON.stringify(data);
-        if (quiet && !receiptChanged && lastRoomSnapshotSig === latestSig) { lastSyncAt = Date.now(); return; }
+        if (quiet && !wasCachedRoom && !receiptChanged && lastRoomSnapshotSig === latestSig) { lastSyncAt = Date.now(); return; }
         lastRoomSnapshotSig = latestSig;
-        const sameActiveRoom = Boolean(room && sameWs(room.workspaceDir, data.workspaceDir) && messages.length > 0);
+        const sameActiveRoom = Boolean(!wasCachedRoom && room && sameWs(room.workspaceDir, data.workspaceDir) && messages.length > 0);
         room = data;
         refreshSelectedRecipientRefs();
         if (sameActiveRoom && data.messages.length > 0) {
@@ -999,8 +1181,14 @@
         } else {
           messages = data.messages;
           cursor = data.nextCursor;
+          if (wasCachedRoom && hadPrevMessages) {
+            addedTailCount = data.messages.filter(m => m?.id && !prevMsgIds.has(m.id) && !isProcessNoiseMessage(m)).length;
+          }
         }
         contextCache.delete(ws);
+      }
+      if (!activeThread && ws && room && !room._fromCache) {
+        saveRoomSnapshotCache(ws, room, messages, cursor);
       }
       if (activeThread && ws && !older) {
         try {
@@ -1017,12 +1205,12 @@
                 error: "",
               };
             } else {
-              activeThread = { ...activeThread, error: refreshedThread?.error || "线索刷新失败" };
+              activeThread = { ...activeThread, error: refreshedThread?.error || "话题刷新失败" };
             }
           }
         } catch (threadErr) {
           if (seq === era && !reqSignal?.aborted && threadErr?.name !== "AbortError") {
-            activeThread = { ...activeThread, error: humanizeNetworkError(threadErr, "线索刷新失败") };
+            activeThread = { ...activeThread, error: humanizeNetworkError(threadErr, "话题刷新失败") };
           }
         }
       }
@@ -1065,6 +1253,15 @@
         }, 2500);
         return;
       }
+      if (room && messages.length > 0) {
+        // Keep all displayed cached/loaded messages intact! Never blank the feed on transient sync failure.
+        setRoomSyncStrip("stale_error", "同步暂未完成，当前展示本机已缓存记录", () => {
+          void read(false, "", false, false, false, { staleRevalidate: true });
+        });
+        if (!isAutoRetry) scheduleRoomSyncAutoRetry(ws, seq);
+        return;
+      }
+      setRoomSyncStrip("idle");
       if (e?.isConnectionLost || isTransientNetworkError(e)) {
         showConnectionLostNotice();
       } else {
@@ -1074,7 +1271,9 @@
           isConnectionError: true,
         });
       }
-      if (!room) $("empty").textContent = "尚未取得本群消息，请点击上方「重新连接」。";
+      if (!room || !messages.length) {
+        renderEmptyLoadError(e, () => read(false, "", false, false));
+      }
     } finally {
       if (readAbortController === ac) readAbortController = null;
       if (seq === era) { pending = false; pendingBlocking = false; composer(); flushDeferredLiveSync(); }
@@ -1085,7 +1284,9 @@
     if (busy) return;
     try { readAbortController?.abort(); } catch { /* ignore */ }
     readAbortController = null;
+    clearRoomSyncRetryTimer();
     ++era; pending = false; pendingBlocking = false;
+    const prevWs = ws;
     if (ws) { syncCurrentDraftSnapshot(false); syncDomOpenStatesToMemory(); }
     const matchedGroup = groups.find(g => sameWs(g.workspaceDir, id));
     ws = matchedGroup ? matchedGroup.workspaceDir : "";
@@ -1094,6 +1295,9 @@
     tempExcludedIds.clear();
     activeThread = null;
     threadPickMode = false;
+    threadReturnAnchor = null;
+    threadReturnScrollTop = 0;
+    threadReturnAutoFollow = true;
     closeAllPopovers();
     manualTargets = Array.isArray(saved?.manualTargets) ? saved.manualTargets.slice() : [];
     boundMentions = Array.isArray(saved?.boundMentions) ? saved.boundMentions.slice() : [];
@@ -1116,21 +1320,38 @@
     if ($("mode")) $("mode").value = saved?.mode || defaultSendMode;
     autoGrowTextarea();
     bindRemoteDraftForCurrentRoom();
-    room = null; messages = []; cursor = null; lastRoomSnapshotSig = ""; loadedOlderPrefix = false; autoFollowBottom = true; lastFeedScrollTop = 0; clearNewMessagesPill(); notify("");
+    const cachedSnap = ws ? readRoomSnapshotCache(ws) : null;
+    const hasCachedMessages = Boolean(cachedSnap && Array.isArray(cachedSnap.messages) && cachedSnap.messages.length > 0);
+    const keepingSameHydratedRoom = Boolean(hasCachedMessages && prevWs && sameWs(prevWs, ws) && room && room._fromCache && messages.length > 0);
+    lastRoomSnapshotSig = ""; loadedOlderPrefix = false; autoFollowBottom = true; lastFeedScrollTop = 0; clearNewMessagesPill(); notify("");
     if ($("dialog").open) $("dialog").close();
-    $("list").replaceChildren();
     if ($("catchupBar")) { $("catchupBar").hidden = true; $("catchupBar").replaceChildren(); }
     if ($("workStatusBar")) { $("workStatusBar").hidden = true; $("workStatusBar").replaceChildren(); }
-    $("clock").textContent = "";
-    $("summary").textContent = "";
-    $("empty").textContent = ws ? "正在读取群聊…" : "请先从左侧列表选择「全部活跃大群」或任一项目群。";
-    $("title").textContent = ws ? groupTitle(groups.find(p => sameWs(p.workspaceDir, ws))) : "选择群聊";
-    $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "群聊与原会话双视图");
+    $("viewBadge").textContent = ws === "@all" ? "全员群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "");
+    $("viewBadge").hidden = true;
     if (ws) url.searchParams.set("workspaceDir", ws);
     else url.searchParams.delete("workspaceDir");
     url.hash = location.hash || "";
     history.replaceState(history.state, "", url);
     syncTopLinks();
+    if (hasCachedMessages) {
+      room = buildHydratedRoomFromCache(cachedSnap, matchedGroup);
+      messages = cachedSnap.messages.slice();
+      cursor = cachedSnap.nextCursor || null;
+      render();
+      composer();
+      if (!keepingSameHydratedRoom) scrollFeedToBottom($("feed"));
+      setRoomSyncStrip("syncing", "正在同步最新消息…");
+      void read(false, "", false, false, false, { staleRevalidate: true });
+      return;
+    }
+    room = null; messages = []; cursor = null;
+    $("list").replaceChildren();
+    setRoomSyncStrip("idle");
+    $("clock").textContent = "";
+    $("summary").textContent = "";
+    $("empty").textContent = ws ? "正在读取群聊…" : "请先从左侧列表选择「全员群」或任一项目群。";
+    $("title").textContent = ws ? groupTitle(matchedGroup) : "选择群聊";
     showGroups(); composer();
     if (ws) void read();
   }
@@ -1211,10 +1432,10 @@
     const info = hostInfo(p.hostId);
     const seq = modal(
       retry ? "确认重新拉入本群" : "确认拉人进群",
-      (retry ? "上次投递失败，原记录会保留，本次将另发一封邀请。\n" : "") +
+      (retry ? "上次发送失败，原记录会保留，本次将另发一次邀请。\n" : "") +
       "将邀请 " + label(p) + "（" + info.short + " · " + (p.active ? "活跃" : "闲置") + "）加入「" + groupTitle(room) + "」。\n" +
-      "将通过既有入群接口同步下方本群上下文到该原会话，可能消耗对应软件订阅额度；入群与对方签收分开记录。",
-      "确认拉入并同步上下文",
+      "会把下面选中的聊天记录同步给这个对话，可能消耗对应软件订阅额度；入群与对方已读会分开记录。",
+      "确认拉入并同步记录",
       () => write({ action: "join", participantId: p.id, ...pinned }),
       { isInvite: true, showContext: true }
     );
@@ -1227,9 +1448,9 @@
     const selection = new Set(recipients(targets).filter(p => p.recipientRef === selectedRefs?.[p.id]).map(p => p.id));
     let stateFilter = "all";
     const seq = modal(
-      invite ? "拉人进群（含不活跃/闲置会话）" : "选择 @ 点名对象",
-      invite ? "选择任意活跃或闲置的原会话加入本群。拉入后系统会自动同步本群上下文摘要，无需人工重复解释。" :
-        "点名只会向选中的原会话投递。若只想在群内留记录不打扰，请选择「仅写入讨论」。",
+      invite ? "拉人进群（含闲置会话）" : "选择 @ 点名对象",
+      invite ? "选择任意活跃或闲置的对话加入本群。拉入后系统会自动同步本群聊天摘要，无需重复解释。" :
+        "点名只会发给选中的对话。若只想在群里留备忘不打扰 AI，请选择「仅发备忘（不叫 AI）」。",
       invite ? "" : "确定点名",
       () => {
         const chosen = pool.filter(p => selection.has(p.id));
@@ -1385,19 +1606,32 @@
         notifyParentDraftDirty();
       }
       feedback = result.partial ? (action.action === "join" && message.targets?.[0]?.retryAllowed ?
-        "邀请未送达，已保留原记录。恢复后可重新邀请。" : "部分投递未确认，请逐人查看收件详情。") : action.action === "join" ?
-        "已记录拉人并同步本群上下文，对方是否已读签收请查看回执。" : "已发布到「" + groupTitle(room) + "」。";
+        "邀请未送达，已保留原记录。恢复后可重新邀请。" : "部分发送未确认，请逐人查看详情。") : action.action === "join" ?
+        "已记录拉人并同步本群聊天记录，对方是否已读请查看状态。" : "已发布到「" + groupTitle(room) + "」。";
       if (result.error) feedback += " " + result.error;
       if (!messages.some(x => x.id === message.id)) messages.push(message);
+      if (action.action === "send" && activeThread && !threadPickMode && activeThread.rootMessageId) {
+        const linkedId = message.replyTo || action.replyTo || "";
+        if (linkedId && (linkedId === activeThread.rootMessageId || activeThread.messageIds.has(linkedId))) {
+          activeThread.messageIds.add(message.id);
+          if (!Array.isArray(activeThread.messages)) activeThread.messages = [];
+          if (!activeThread.messages.some(x => x?.id === message.id)) {
+            activeThread.messages.push(message);
+          }
+        }
+      }
       autoFollowBottom = true;
       clearNewMessagesPill();
+      if (!activeThread && ws && room) {
+        saveRoomSnapshotCache(ws, room, messages, cursor);
+      }
       render(); scrollFeedToBottom($("feed"));
       notify(feedback);
     } catch (e) {
       if (e.reason === "roster_changed" || e.reason === "directory_incomplete") {
         attempts.delete(key);
-        feedback = e.reason === "directory_incomplete" ? "未取得完整名单，未投递。草稿已保留。" : e.message + " 草稿已保留。";
-      } else feedback = "操作尚未确认。" + humanizeNetworkError(e, "请先刷新核对。") + " 请先刷新核对，原样重试会保留请求号。";
+        feedback = e.reason === "directory_incomplete" ? "未取得完整名单，未发送。草稿已保留。" : e.message + " 草稿已保留。";
+      } else feedback = "操作尚未确认。" + humanizeNetworkError(e, "请先刷新核对。") + " 请先刷新核对，重试不会重复发送。";
     } finally {
       busy = false; composer(); showGroups();
       if (succeeded) {
@@ -1409,3 +1643,58 @@
       flushPendingHotReload();
     }
   }
+
+  // Instant 0ms local-first boot hydration before initialize() network roundtrips complete.
+  (function hydrateCachedBootView() {
+    try {
+      const cachedGroups = readRoomGroupsCache();
+      if (cachedGroups && cachedGroups.projects.length > 0) {
+        if (Array.isArray(cachedGroups.directory) && cachedGroups.directory.length > 0) {
+          overviewDirectory = cachedGroups.directory.slice();
+        }
+        groups = roomList({ projects: cachedGroups.projects });
+        showGroups();
+      }
+      const firstParams = url.searchParams.getAll("workspaceDir");
+      if (firstParams.length > 1) return;
+      let bootTarget = "";
+      if (firstParams.length === 1) {
+        const wanted = firstParams[0];
+        const matched = groups.find(g => sameWs(g.workspaceDir, wanted));
+        bootTarget = matched ? matched.workspaceDir : wanted;
+      } else if (groups.length > 0) {
+        bootTarget = groups.some(g => g.workspaceDir === "@all") ? "@all" : (groups[0]?.workspaceDir || "");
+      }
+      if (!bootTarget) return;
+      const matchedGroup = groups.find(g => sameWs(g.workspaceDir, bootTarget)) || null;
+      const snap = readRoomSnapshotCache(bootTarget);
+      if (snap && Array.isArray(snap.messages) && snap.messages.length > 0) {
+        ws = matchedGroup ? matchedGroup.workspaceDir : snap.workspaceDir;
+        bootHydratedWs = ws;
+        const saved = readRoomDraft(ws);
+        targets = saved?.targets || [];
+        manualTargets = Array.isArray(saved?.manualTargets) ? saved.manualTargets.slice() : [];
+        boundMentions = Array.isArray(saved?.boundMentions) ? saved.boundMentions.slice() : [];
+        selectedRefs = saved?.selectedRefs;
+        reply = saved?.reply || null;
+        replySilent = Boolean(saved?.replySilent);
+        defaultSendMode = saved?.defaultSendMode === "silent" ? "silent" : "all";
+        anonymousMode = Boolean(saved?.anonymousMode);
+        if (!pendingAttachmentsByRoom.has(normWsKey(ws)) && Array.isArray(saved?.attachments) && saved.attachments.length) {
+          setRoomAttachments(ws, saved.attachments);
+        }
+        if ($("text")) $("text").value = saved?.text || "";
+        if ($("mode")) $("mode").value = saved?.mode || defaultSendMode;
+        autoGrowTextarea();
+        room = buildHydratedRoomFromCache(snap, matchedGroup);
+        messages = snap.messages.slice();
+        cursor = snap.nextCursor || null;
+        render();
+        composer();
+        scrollFeedToBottom($("feed"));
+        setRoomSyncStrip("syncing", "正在同步最新消息…");
+      } else if (matchedGroup && $("title")) {
+        $("title").textContent = groupTitle(matchedGroup);
+      }
+    } catch { /* fail-open to normal initialize() */ }
+  })();

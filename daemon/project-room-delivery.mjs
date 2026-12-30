@@ -5,6 +5,79 @@ import { anonymousAliasOf, cleanLegacyParticipantName, hash, isAnonymousMessage,
 export const digest = text => createHash("sha256").update(text).digest("hex");
 export const proof = (ws,physical,id,recipient,key,sha) => hash([ws,physical,id,recipient,key,sha]);
 
+export const LIVE_PENDING_FRESH_MS = 2 * 60 * 1000;
+export const LIVE_THINKING_STALE_MS = 10 * 60 * 1000;
+export const LIVE_THINKING_MAX_AGE_MS = 15 * 60 * 1000;
+
+const IDLE_RUN_STATE_RE = /^(?:RUN_STATE_IDLE|idle|done|completed|stopped|offline)$/i;
+const RUNNING_RUN_STATE_RE = /^(?:RUN_STATE_RUNNING|running|inProgress)$/i;
+
+export function isRecipientActivelyRunning(participant) {
+  if (!participant || typeof participant !== "object") return false;
+  const rs = String(participant.runState || "").trim();
+  const confirmedIdle = IDLE_RUN_STATE_RE.test(rs);
+  if (confirmedIdle && !participant.workDeclaration && participant.busy !== true) return false;
+  return Boolean(
+    participant.busy === true
+    || RUNNING_RUN_STATE_RE.test(rs)
+    || participant.liveState === "working"
+    || participant.workDeclaration,
+  );
+}
+
+export function reconcileRoomReceiptForLiveState(
+  receipt,
+  { messageAt = "", messageKind = "group", participant = null, nowMs = Date.now() } = {},
+) {
+  if (!receipt || typeof receipt !== "object") return receipt;
+  const status = String(receipt.status || "");
+  if (status === "已回复" || status === "已完成" || /失败/.test(status)) {
+    return receipt.liveThinking === false ? receipt : { ...receipt, liveThinking: false };
+  }
+  const msgAtMs = Date.parse(messageAt || "") || 0;
+  const elapsedMs = msgAtMs > 0 ? Math.max(0, nowMs - msgAtMs) : Infinity;
+  const isGroupLike = messageKind === "group" || messageKind === "join";
+  const rs = String(participant?.runState || "").trim();
+  const confirmedIdle = Boolean(
+    participant
+    && IDLE_RUN_STATE_RE.test(rs)
+    && !participant.workDeclaration
+    && participant.busy !== true,
+  );
+  const activelyRunning = isRecipientActivelyRunning(participant);
+  const hasActiveWorkDecl = Boolean(participant?.workDeclaration);
+  const isFresh = elapsedMs < LIVE_PENDING_FRESH_MS;
+  const isStaleNoRun = !activelyRunning && elapsedMs > LIVE_THINKING_STALE_MS;
+  const isTooOldForThinking = !hasActiveWorkDecl && elapsedMs > LIVE_THINKING_MAX_AGE_MS;
+
+  if (!isGroupLike) {
+    const nextStatus = status === "处理中" && (confirmedIdle || isStaleNoRun || isTooOldForThinking || !activelyRunning)
+      ? (receipt.readConfirmed === true ? "已读" : "已送达")
+      : status;
+    return {
+      ...receipt,
+      ...(nextStatus !== status ? { status: nextStatus } : {}),
+      liveThinking: false,
+    };
+  }
+
+  let nextStatus = status;
+  if (status === "处理中" && (confirmedIdle || isStaleNoRun || isTooOldForThinking)) {
+    nextStatus = receipt.readConfirmed === true ? "已读" : "已送达";
+  }
+
+  const liveThinking = Boolean(
+    (activelyRunning && !isTooOldForThinking)
+    || (isFresh && !confirmedIdle && receipt.readConfirmed !== true && status !== "等待原会话接入" && status !== "未确认"),
+  );
+
+  return {
+    ...receipt,
+    ...(nextStatus !== status ? { status: nextStatus } : {}),
+    liveThinking,
+  };
+}
+
 // A late transport failure must never undo an earlier read or reply.
 // Returning to the invitation picker requires an explicit failure. Timeouts
 // keep the original reservation, allowing that recipient to sign later.

@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, isAbsolute, resolve, relative } from "node:path";
 
 export const root = "/api/workbench-v2";
+export const memoryRoute = "/api/exoskeleton/mcp";
+export const memoryReads = Object.freeze(["catalog", "sources", "tree", "search", "read"]);
 export const digest = value => createHash("sha256").update(value).digest("hex");
 export const same = (a, b) => typeof a === "string" && isAbsolute(a) && typeof b === "string" && isAbsolute(b) && relative(a, b) === "";
 export const query = ws => "?workspaceDir=" + encodeURIComponent(ws);
@@ -50,8 +52,10 @@ export async function connect(options) {
   const api = async (path, body, attempt = 0) => {
     const request = new URL(path, url.origin);
     check(request.origin === url.origin, "中枢目标不一致");
-    let res, data;
+    let res, data, memoryUnavailable;
     const health = path === "/health" && !body;
+    const memoryRead = path === memoryRoute && body?.method === "tools/call" &&
+      body.params?.name === "exo_memory" && memoryReads.includes(body.params.arguments?.op);
     // Both catalog lookups run in parallel but the native hosts can take
     // 20–25 s. A preset may consult them before persisting a create/invite.
     const models = path === "/api/exoskeleton/thought" && (body?.action === "models" ||
@@ -62,7 +66,8 @@ export async function connect(options) {
         redirect: "error", signal,
         ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
       });
-      if (health && !res.ok) {
+      memoryUnavailable = memoryRead && [404, 405, 501].includes(res.status);
+      if ((health && !res.ok) || memoryUnavailable) {
         // A proxy or an unready holder can return HTML. Preserve the HTTP status
         // without forwarding a page or error text from an unverified listener.
         await res.body?.cancel?.().catch(() => {});
@@ -72,9 +77,13 @@ export async function connect(options) {
       if (health && !attempt && transportTimedOut(error,signal)) return api(path,undefined,1);
       throw transportError(error,{health,signal,action:body?.action,args:body?.args || body,
         tool:path.endsWith("/sessions/send") ? "exo_send" : undefined,
-        opening:path.endsWith("/sessions/open"),read:!body || path.endsWith("/open-status")});
+        opening:path.endsWith("/sessions/open"),read:!body || memoryRead || path.endsWith("/open-status")});
     }
     if (health && (!res.ok || data?.ok !== true || data.data?.isError)) throw healthFailure("not_ready", res.status);
+    if (memoryUnavailable) throw Error("中枢缺少资料查询入口，请更新外骨骼中枢。");
+    if (memoryRead && !res.ok) {
+      throw Error(data?.error?.message || data?.error || "中枢未确认资料查询，HTTP " + res.status);
+    }
     if (path === "/api/exoskeleton/organ/call" && body?.organId === "project-team" &&
         body?.action === "artifact_write" && data?.ok === false && data?.data?.artifact?.ok === false &&
         same(body.workspaceDir,data.workspaceDir) && data.action === body.action && data.organId === body.organId) {

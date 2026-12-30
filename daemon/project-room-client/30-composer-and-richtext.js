@@ -21,11 +21,24 @@
     }
   }
 
+  const DEFAULT_COMPOSER_PLACEHOLDER = "发消息，打 @ 选人，支持贴图/拖文件";
+  const THREAD_COMPOSER_PLACEHOLDER = "在当前话题内发言，打 @ 选人…";
+
   function composer() {
     syncAddressingState();
     refreshSelectedRecipientRefs();
     $("composer").hidden = !room;
     $("text").disabled = busy;
+    const textBox = $("text");
+    if (textBox) {
+      const wantPlaceholder = (activeThread && !threadPickMode)
+        ? THREAD_COMPOSER_PLACEHOLDER
+        : DEFAULT_COMPOSER_PLACEHOLDER;
+      if (textBox.placeholder !== wantPlaceholder) {
+        textBox.placeholder = wantPlaceholder;
+        textBox.setAttribute?.("placeholder", wantPlaceholder);
+      }
+    }
     const curAtts = getRoomAttachments(ws);
     const curUploading = getRoomUploadingCount(ws);
     const blockedByPending = pending && pendingBlocking;
@@ -111,11 +124,11 @@
       $("quickMuteExcludeBtn").classList.toggle("is-active", badgeTotal > 0);
       $("quickMuteExcludeBtn").textContent = excludedCount > 0
         ? ("排除 " + excludedCount)
-        : (mutedCount > 0 ? ("静音 " + mutedCount) : "静音/排除");
+        : (mutedCount > 0 ? ("静音 " + mutedCount) : "暂不提醒");
       if (!showQuick && $("excludePopup")?.classList?.contains?.("from-header")) closeExcludePopup();
     }
     if ($("audience")) {
-      $("audience").textContent = !mode ? "" : mode === "silent" ? "仅人聊/留备忘，不叫醒 AI" :
+      $("audience").textContent = !mode ? "" : mode === "silent" ? "仅发备忘（不叫 AI）" :
         mode === "all" ? (n ? ("全群 " + n + " 人" +
           (excludedCount > 0 ? ("（本次排除 " + excludedCount + " 人" + (mutedCount > 0 ? "，静音 " + mutedCount + " 人" : "") + "）") :
             (mutedCount > 0 ? "（跳过 " + mutedCount + " 静音）" : ""))) : "暂无成员") :
@@ -146,7 +159,7 @@
       } else if (textLen > 4500) {
         $("count").textContent = textLen + " / 6000";
       } else if (mode === "silent") {
-        $("count").textContent = "仅人聊/留备忘，不叫醒 AI";
+        $("count").textContent = "仅发备忘（不叫 AI）";
       } else if (mode === "all" && n > 0) {
         if (excludedCount > 0) {
           $("count").textContent = "通知其余 " + willNotifyCount + " 人（本次排除 " + excludedCount + " 人" +
@@ -229,7 +242,9 @@
 
   function findLatestTargetedId() {
     for (let idx = messages.length - 1; idx >= 0; idx--) {
-      if (Array.isArray(messages[idx]?.targets) && messages[idx].targets.length > 0) return messages[idx].id;
+      const m = messages[idx];
+      if (!m || (m.kind !== "group" && m.kind !== "join")) continue;
+      if (Array.isArray(m.targets) && m.targets.length > 0) return m.id;
     }
     return "";
   }

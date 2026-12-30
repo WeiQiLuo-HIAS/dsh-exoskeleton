@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createThoughtService } from "./thought-service.mjs";
+import { createThoughtRuntime, invokeThought } from "./thought-routes.mjs";
 import { topicStore } from "./thought-store.mjs";
+import { thoughtViewHtml } from "./thought-view.mjs";
+import { Script } from "node:vm";
 const {test}=process.env.VITEST?await import("vitest"):await import("node:test");
 
 const source={hostId:"codex",sessionId:"creator-private"};
@@ -227,3 +230,156 @@ test("无新增楼层时，早前已读游标仍能在公开后拿到待核项�
   assert.equal(after.pendingVerifications[0].summary,"现场还缺路由回执");
   assert.equal(sent.length,0);
 }));
+
+test("P1-3: 群聊发起的专题讨论暴露 returnAvailable/returnTargetKind='room'，可将结论静默发回原群且防重复回传",()=>fixture(async(_open,exoHome)=>{
+  const groupCalls=[];
+  let failMissingReplyOnce=false;
+  const group={
+    async run(payload){
+      groupCalls.push(payload);
+      if(payload.action==="send"){
+        if(failMissingReplyOnce&&payload.replyTo){
+          failMissingReplyOnce=false;
+          return {ok:false,error:"请回复本群已有消息。"};
+        }
+        return {ok:true,message:{id:"room-ret-"+groupCalls.length,text:payload.text,replyTo:payload.replyTo}};
+      }
+      return {ok:true,participants:[]};
+    },
+  };
+  const openRuntime=()=>createThoughtRuntime({exoHome,hosts:new Map(),group});
+  let rt=openRuntime();
+  try{
+    const created=await ok(invokeThought(rt,{
+      action:"create",
+      question:"群聊方案怎么定？",
+      title:"方案讨论",
+      origin:{clientKind:"room",roomId:"group-demo",messageId:"room-orig-1"},
+      requestId:"room-create-1",
+    }));
+    assert.equal(created.topic.returnAvailable,true);
+    assert.equal(created.topic.returnTargetKind,"room");
+
+    const {topicId}=created;
+    const concluded=await ok(invokeThought(rt,{
+      action:"conclude",
+      topicId,
+      summary:"采用方案 B，先补齐测试再发版。",
+      unresolvedItems:["确认回滚脚本"],
+      readUpToSeq:1,
+      requestId:"room-conclude-1",
+    }));
+    assert.equal(concluded.topic.returnAvailable,true);
+    assert.equal(concluded.topic.returnTargetKind,"room");
+
+    // Non-owner cannot return room-originated topic back to room
+    const denied=await invokeThought(rt,{action:"return",topicId,requestId:"room-return-denied"},first);
+    assert.equal(denied.ok,false);
+
+    // Owner returns conclusion back to origin room silently (no broadcast, no targets)
+    const returned=await ok(invokeThought(rt,{action:"return",topicId,requestId:"room-return-1"}));
+    assert.equal(returned.delivery,"sent");
+    assert.equal(groupCalls.length,1);
+    assert.equal(groupCalls[0].action,"send");
+    assert.equal(groupCalls[0].workspaceDir,"group-demo");
+    assert.equal(groupCalls[0].replyTo,"room-orig-1");
+    assert.equal(groupCalls[0].broadcast,undefined);
+    assert.equal(groupCalls[0].targets,undefined);
+    assert.match(groupCalls[0].text,/一起想想结论.*采用方案 B.*确认回滚脚本/s);
+
+    // Reopen runtime: same requestId replays idempotently, new requestId rejects as already_returned
+    rt.close();
+    rt=openRuntime();
+    const replayed=await ok(invokeThought(rt,{action:"return",topicId,requestId:"room-return-1"}));
+    assert.equal(replayed.replay,true);
+    assert.equal(replayed.delivery,"sent");
+    assert.equal(groupCalls.length,1);
+    const dup=await invokeThought(rt,{action:"return",topicId,requestId:"room-return-dup"});
+    assert.equal(dup.errorCode,"already_returned");
+    assert.equal(groupCalls.length,1);
+
+    // Fallback when origin.messageId no longer exists in room: cleanly retries without replyTo
+    failMissingReplyOnce=true;
+    const created2=await ok(invokeThought(rt,{
+      action:"create",
+      question:"第二轮讨论",
+      origin:{clientKind:"room",roomId:"group-demo",messageId:"room-pruned-msg"},
+      requestId:"room-create-2",
+    }));
+    await ok(invokeThought(rt,{
+      action:"conclude",
+      topicId:created2.topicId,
+      summary:"精简方案已拍板。",
+      readUpToSeq:1,
+      requestId:"room-conclude-2",
+    }));
+    const ret2=await ok(invokeThought(rt,{action:"return",topicId:created2.topicId,requestId:"room-return-2"}));
+    assert.equal(ret2.delivery,"sent");
+    assert.equal(groupCalls.length,3);
+    assert.equal(groupCalls[1].replyTo,"room-pruned-msg");
+    assert.equal(groupCalls[2].replyTo,undefined);
+    assert.equal(groupCalls[2].workspaceDir,"group-demo");
+  }finally{
+    rt.close();
+  }
+}));
+
+test("P1-3: thought-view 在 returnTargetKind='room' 时显示「将结论发回原群」并在回传后更新状态",async()=>{
+  class El {
+    constructor(tag){this.tag=tag;this.children=[];this.value="";this.checked=false;this.hidden=false;this.open=false;this.text="";this.attributes={};this.scrollHeight=400;}
+    get textContent(){return this.text+this.children.map(c=>c.textContent).join("");}
+    set textContent(t){this.children=[];this.text=t;}
+    get childElementCount(){return this.children.length;}
+    get firstChild(){return this.children[0];}
+    setAttribute(k,v){this.attributes[k]=v;}
+    append(...nodes){for(const n of nodes){n.remove();n.parent=this;this.children.push(n);}}
+    after(item){this.parent?.append(item);}
+    remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}
+    replaceChildren(...nodes){this.textContent="";this.append(...nodes);}
+    querySelector(tag){return this.children.find(c=>c.tag===tag);}
+    closest(){return null;}
+    click(){if(!this.disabled)this.onclick?.();}
+    focus(){this.focused=true;}
+    scrollIntoView(){}
+    showModal(){this.open=true;}
+    close(){this.open=false;this.onclose?.();}
+  }
+  const html=thoughtViewHtml();
+  const nodes=new Map();
+  for(const m of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"/g)) nodes.set(m[2],new El(m[1]));
+  const $=id=>nodes.get(id), calls=[], listeners={};
+  const win={addEventListener:(n,cb)=>{listeners[n]=cb;},dispatchEvent:ev=>listeners[ev.type]?.(ev)};
+  const location={href:"http://localhost/rooms?workspaceDir=group-demo",hash:""};
+  let delivery="";
+  const script=html.match(/<script data-thought-client>([\s\S]*?)<\/script>/)[1];
+  new Script(script).runInNewContext({
+    document:{getElementById:$,createElement:t=>new El(t),body:new El("body")},
+    location,history:{replaceState(){}},window:win,URL,URLSearchParams,AbortSignal,Event,
+    crypto:{randomUUID:()=>"00000000-0000-4000-8000-000000000001"},
+    Option:class extends El{constructor(l,v){super("option");this.textContent=l;this.value=v;}},
+    async fetch(_path,opts){
+      const q=JSON.parse(opts.body);
+      calls.push(q);
+      if(q.action==="return") delivery="sent";
+      return {ok:true,json:async()=>({ok:true,topic:{
+        id:"room-topic-1",title:"方案讨论",state:"concluded",question:"群聊方案怎么定？",
+        canManage:true,returnAvailable:true,returnTargetKind:"room",
+        origin:{clientKind:"room",roomId:"group-demo",messageId:"room-orig-1"},
+        delivery:delivery||undefined,
+        posts:[{seq:1,kind:"question",text:"群聊方案怎么定？"}],
+        seats:[],
+        conclusion:{summary:"采用方案 B",seq:2,readUpToSeq:1,stale:false},
+      }})};
+    },
+  });
+  win.openThoughtTopic("room-topic-1");
+  await new Promise(r=>setImmediate(r));
+  const btn=$("thResult").querySelector("button");
+  assert.ok(btn,"should render return-to-room button");
+  assert.equal(btn.textContent,"将结论发回原群");
+  btn.click();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(calls.at(-1).action,"return");
+  assert.equal($("thResult").querySelector("button"),undefined);
+  assert.match($("thResult").textContent,/已发回原群/);
+});

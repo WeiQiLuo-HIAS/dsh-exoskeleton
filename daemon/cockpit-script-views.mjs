@@ -178,7 +178,7 @@ export function renderReviewCompareCardHtml(cmp, opts) {
       ? ("模型：" + String(item.distinctModels[0]))
       : "单模型复查";
     var sameNotice = String(item.honestyNotice || "").trim()
-      || "本次复核仅来自同一模型复查，尚未满足异构模型独立核查要求，请确认收口或归档。";
+      || "本次复核仅来自同一模型复查，尚未满足多模型独立核查要求，请确认完成或归档。";
     if (cfg.compact === true) {
       return '<article class="wb-decision-mini" data-compare-id="' + esc(cid) + '" data-compare-kind="same_model">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px"><span class="pill-chip amber">同模型复查</span><span class="pill-chip">' + esc(modelLabel) + '</span></div>' +
@@ -201,7 +201,7 @@ export function renderReviewCompareCardHtml(cmp, opts) {
       '</div>' +
       '<div class="decision-actions">' +
         '<button type="button" class="btn-mini" data-open-compare="' + esc(cid) + '">查看详情</button>' +
-        '<button type="button" class="btn-mini primary" data-decide-conflict="' + esc(cid) + '" data-choice="accept_partial"' + busyAttr + '>' + (busy ? '提交中…' : '确认收口') + '</button>' +
+        '<button type="button" class="btn-mini primary" data-decide-conflict="' + esc(cid) + '" data-choice="accept_partial"' + busyAttr + '>' + (busy ? '提交中…' : '确认完成') + '</button>' +
         '<button type="button" class="btn-mini" data-decide-conflict="' + esc(cid) + '" data-choice="dismiss"' + busyAttr + '>归档移除</button>' +
       '</div>' +
     '</article>';
@@ -214,9 +214,9 @@ export function renderReviewCompareCardHtml(cmp, opts) {
   var completedCount = typeof item.completedCount === "number"
     ? item.completedCount
     : returnedSummaries.length;
-  var statusChip = totalCount > 0 ? ("已返回 " + completedCount + "/" + totalCount) : "待收口";
+  var statusChip = totalCount > 0 ? ("已返回 " + completedCount + "/" + totalCount) : "待结束";
   var incompleteNotice = String(item.honestyNotice || "").trim()
-    || "本次多方复核尚未收齐有效独立回复，请确认仅按已有结果收口或归档移除。";
+    || "本次多方复核尚未收齐有效独立回复，请确认直接结束或归档移除。";
 
   if (cfg.compact === true) {
     return '<article class="wb-decision-mini" data-compare-id="' + esc(cid) + '" data-compare-kind="incomplete">' +
@@ -242,7 +242,7 @@ export function renderReviewCompareCardHtml(cmp, opts) {
     '</div>' +
     '<div class="decision-actions">' +
       '<button type="button" class="btn-mini" data-open-compare="' + esc(cid) + '">查看详情</button>' +
-      '<button type="button" class="btn-mini primary" data-decide-conflict="' + esc(cid) + '" data-choice="accept_partial"' + busyAttr + '>' + (busy ? '提交中…' : '仅按已有结果收口') + '</button>' +
+      '<button type="button" class="btn-mini primary" data-decide-conflict="' + esc(cid) + '" data-choice="accept_partial"' + busyAttr + '>' + (busy ? '提交中…' : '直接结束') + '</button>' +
       '<button type="button" class="btn-mini" data-decide-conflict="' + esc(cid) + '" data-choice="dismiss"' + busyAttr + '>归档移除</button>' +
     '</div>' +
   '</article>';
@@ -974,7 +974,7 @@ function buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, m
           ? '<label class="field-label" style="font-size:11.5px">指定模型<select class="exo-select" data-live-model-select="' + slotId + '" style="height:28px;font-size:12px">' + modelOpts + '</select></label>'
           : '') +
         '<button type="button" class="live-more-row" data-live-toggle-handoff="' + slotId + '">' +
-          '<span>' + (entry.relayMode === "handoff" ? '切回普通对话模式' : '递交接便笺（非侵入）') + '</span>' +
+          '<span>' + (entry.relayMode === "handoff" ? '切回普通对话模式' : '留个便笺（不打断对方）') + '</span>' +
           '<span class="pill-chip">' + (entry.relayMode === "handoff" ? '已开启' : '切换') + '</span>' +
         '</button>' +
         '<button type="button" class="live-more-row" data-live-new-session="' + escapeHtml(entry.hostId) + '" data-live-slot="' + slotId + '">' +
@@ -1019,7 +1019,7 @@ function buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, m
       '<button type="button" class="icon-btn" data-live-refresh="' + slotId + '" title="立即同步最新对话">' +
         '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>' +
       '</button>' +
-      '<button type="button" class="icon-btn' + (moreOpen ? ' active' : '') + '" data-live-more-btn="' + slotId + '" aria-expanded="' + (moreOpen ? 'true' : 'false') + '" title="指定模型、递交接便笺与更多操作">' +
+      '<button type="button" class="icon-btn' + (moreOpen ? ' active' : '') + '" data-live-more-btn="' + slotId + '" aria-expanded="' + (moreOpen ? 'true' : 'false') + '" title="指定模型、留个便笺与更多操作">' +
         '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>' +
       '</button>' +
       moreMenuHtml +
@@ -1260,7 +1260,7 @@ function extractSessionLastPreview(s) {
 
 /* ===== 4-Group Collapsible All-Features Catalog Renderer ===== */
 var DAILY_CATALOG_GROUPS = [
-  { id: "daily_chat", title: "日常对话与协作", sub: "群聊、多脑对比、网页 AI 与任务进展", cats: ["collab"] },
+  { id: "daily_chat", title: "日常对话与协作", sub: "AI 群聊、专题讨论、网页 AI 与任务进展", cats: ["collab"] },
   { id: "plan_preview", title: "方案、预览与防改乱", sub: "项目方案、效果预览、历史版本与一键恢复", cats: ["files"] },
   { id: "memory_tools", title: "个人记忆与润色工具", sub: "跨软件偏好、去 AI 味、循环微调与预算笔记", cats: ["memory"] },
   { id: "mobile_ext", title: "手机互联与扩展工具", sub: "ShellMind 手机、远程中转、本机软件与扩展画板", cats: ["mobile", "ext"] }
@@ -1270,7 +1270,7 @@ var DAILY_CATALOG_GROUPS = [
 function formatWorkflowStatusMeta(status) {
   var s = String(status || "").trim().toLowerCase();
   if (s === "waiting_human" || s === "waiting_gate" || s === "needs_human") {
-    return { cls: "amber", cardCls: "is-waiting", label: "等你拍板", pulse: false };
+    return { cls: "amber", cardCls: "is-waiting", label: "等你确认", pulse: false };
   }
   if (s === "running" || s === "active" || s === "in_progress") {
     return { cls: "ok", cardCls: "is-running", label: "运行中", pulse: true };
@@ -1533,8 +1533,15 @@ function escapeRegExpLiteral(str) {
 }
 
 function renderWorkflowGateQuestionHtml(questionText, wsDir, previewVer, previewLabel) {
-  var src = String(questionText || "");
+  var src = String(questionText || "")
+    .replace(/\\r\\n|\\n/g, "\n")
+    .replace(/\\t/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/^workflow:[a-z0-9_.-]+\s*(?:[:：]\s*)?/i, "");
   if (!src) return "";
+  var escapeWithBr = function (chunk) {
+    return escapeHtml(chunk).replace(/\n/g, "<br />");
+  };
   var ws = String(wsDir || "").trim();
   var ver = String(previewVer || "").trim();
   var pLabel = String(previewLabel || "").trim();
@@ -1573,7 +1580,7 @@ function renderWorkflowGateQuestionHtml(questionText, wsDir, previewVer, preview
   }
   addPreviewHits(/(?:^|[^A-Za-z0-9_./\\-])(\x60?)(r\d+-[a-z0-9]{4,}(?:-[a-z0-9]{3,})+)\1(?=$|[^A-Za-z0-9_./\\-])/gi);
 
-  if (tokens.length === 0) return escapeHtml(src);
+  if (tokens.length === 0) return escapeWithBr(src);
 
   tokens.sort(function (a, b) {
     if (a.start !== b.start) return a.start - b.start;
@@ -1585,7 +1592,7 @@ function renderWorkflowGateQuestionHtml(questionText, wsDir, previewVer, preview
   for (var ti = 0; ti < tokens.length; ti += 1) {
     var tok = tokens[ti];
     if (tok.start < cursor) continue;
-    if (tok.start > cursor) out.push(escapeHtml(src.slice(cursor, tok.start)));
+    if (tok.start > cursor) out.push(escapeWithBr(src.slice(cursor, tok.start)));
     if (tok.kind === "file") {
       var fShort = getWorkflowFileShortName(tok.relPath);
       out.push(
@@ -1597,7 +1604,7 @@ function renderWorkflowGateQuestionHtml(questionText, wsDir, previewVer, preview
     } else {
       var vLabel = (ver && tok.versionId === ver && pLabel) ? pLabel : ("预览 " + tok.versionId);
       out.push(
-        '<button type="button" class="wf-inline-chip wf-inline-preview" data-wf-split-preview-ws="' + escapeHtml(ws) + '" data-wf-split-preview-ver="' + escapeHtml(tok.versionId) + '" data-wf-split-preview-label="' + escapeHtml(vLabel) + '" title="点击在右侧侧面预览（版本：' + escapeHtml(tok.versionId) + '）">' +
+        '<button type="button" class="wf-inline-chip wf-inline-preview" data-wf-split-preview-ws="' + escapeHtml(ws) + '" data-wf-split-preview-ver="' + escapeHtml(tok.versionId) + '" data-wf-split-preview-label="' + escapeHtml(vLabel) + '" title="点击在右侧边看边确认（版本：' + escapeHtml(tok.versionId) + '）">' +
           '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>' +
           '<span>' + escapeHtml(tok.versionId) + '</span>' +
         '</button>'
@@ -1605,7 +1612,7 @@ function renderWorkflowGateQuestionHtml(questionText, wsDir, previewVer, preview
     }
     cursor = tok.end;
   }
-  if (cursor < src.length) out.push(escapeHtml(src.slice(cursor)));
+  if (cursor < src.length) out.push(escapeWithBr(src.slice(cursor)));
   return out.join("");
 }
 
@@ -1668,9 +1675,9 @@ function renderWorkflowRunCardHtml(run, defById, curWs) {
   if (run.previewVersionId || splitPreviewVer || wsDir) {
     var prevSub = run.previewLabel ? ('<span class="wf-preview-sub">' + escapeHtml(run.previewLabel) + '</span>') : '';
     actionChips.push(
-      '<button type="button" class="btn-mini primary wf-split-preview-btn" data-wf-split-preview-ws="' + escapeHtml(wsDir) + '" data-wf-split-preview-ver="' + escapeHtml(splitPreviewVer) + '" data-wf-split-preview-label="' + escapeHtml(splitPreviewLabel) + '" title="在右侧分屏打开本轮预览画廊，左侧留在原地拍板">' +
+      '<button type="button" class="btn-mini primary wf-split-preview-btn" data-wf-split-preview-ws="' + escapeHtml(wsDir) + '" data-wf-split-preview-ver="' + escapeHtml(splitPreviewVer) + '" data-wf-split-preview-label="' + escapeHtml(splitPreviewLabel) + '" title="在右侧分屏打开本轮预览画廊，左侧留在原地确认">' +
         '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>' +
-        '<span>侧面预览（对照拍板）</span>' +
+        '<span>边看边确认</span>' +
         prevSub +
       '</button>'
     );
@@ -1744,26 +1751,26 @@ function renderWorkflowRunCardHtml(run, defById, curWs) {
         '<div class="wf-gate-head">' +
           '<div class="wf-gate-head-left">' +
             '<span class="status-dot amber"></span>' +
-            '<span class="wf-gate-kicker">等你拍板</span>' +
+            '<span class="wf-gate-kicker">等你确认</span>' +
             (gate.round != null ? '<span class="pill-chip amber">第 ' + escapeHtml(String(gate.round)) + ' 轮确认</span>' : '') +
             (gate.artifactVersion
-              ? '<button type="button" class="pill-chip wf-gate-preview-pill" data-wf-split-preview-ws="' + escapeHtml(wsDir) + '" data-wf-split-preview-ver="' + escapeHtml(String(gate.artifactVersion)) + '" data-wf-split-preview-label="' + escapeHtml(splitPreviewLabel) + '" title="点击在右侧侧面预览本轮图集（版本：' + escapeHtml(String(gate.artifactVersion)) + '）">已附本轮预览</button>'
+              ? '<button type="button" class="pill-chip wf-gate-preview-pill" data-wf-split-preview-ws="' + escapeHtml(wsDir) + '" data-wf-split-preview-ver="' + escapeHtml(String(gate.artifactVersion)) + '" data-wf-split-preview-label="' + escapeHtml(splitPreviewLabel) + '" title="点击在右侧边看边确认本轮图集（版本：' + escapeHtml(String(gate.artifactVersion)) + '）">已附本轮预览</button>'
               : '') +
           '</div>' +
           (gate.askedAt ? '<span class="exo-num wf-muted-time">' + escapeHtml(formatTime(gate.askedAt)) + '</span>' : '') +
         '</div>' +
         '<div class="wf-gate-question">' + renderWorkflowGateQuestionHtml(gate.question || "请核对本轮产物并决定下一步方向。", wsDir, gatePreviewVer, splitPreviewLabel) + '</div>' +
         '<div class="wf-gate-input-row">' +
-          '<input type="text" class="exo-input wf-gate-input" data-wf-feedback-input="' + escapeHtml(runId) + '" data-wf-ws="' + escapeHtml(wsDir) + '" value="' + escapeHtml(savedFeedback) + '" placeholder="输入你的修改或退回意见，回车或点右侧按钮直接退回重跑…" autocomplete="off"' + (gateBusy ? ' disabled' : '') + ' />' +
-          '<button type="button" class="btn-mini primary wf-gate-custom-btn" data-wf-gate-custom-submit="' + escapeHtml(runId) + '" data-wf-ws="' + escapeHtml(wsDir) + '"' + (anyBusy ? ' disabled' : '') + '>' + (gateBusy ? '提交中…' : '按意见退回重跑') + '</button>' +
+          '<input type="text" class="exo-input wf-gate-input" data-wf-feedback-input="' + escapeHtml(runId) + '" data-wf-ws="' + escapeHtml(wsDir) + '" value="' + escapeHtml(savedFeedback) + '" placeholder="输入你的修改意见，回车或点右侧按钮直接按意见重做…" autocomplete="off"' + (gateBusy ? ' disabled' : '') + ' />' +
+          '<button type="button" class="btn-mini primary wf-gate-custom-btn" data-wf-gate-custom-submit="' + escapeHtml(runId) + '" data-wf-ws="' + escapeHtml(wsDir) + '"' + (anyBusy ? ' disabled' : '') + '>' + (gateBusy ? '提交中…' : '按意见重做') + '</button>' +
         '</div>' +
         '<div class="wf-gate-actions">' + gateBtnsHtml + '</div>' +
         (state.workflowGateConfirm && state.workflowGateConfirm[runId]
           ? (function (cf) {
               var isVer = cf.kind === "versionChanged";
               var msg = isVer
-                ? "目标文件在等待拍板期间有新改动，为防误判已暂停提交。核对最新文件后，点右侧按当前新版继续提交。"
-                : "本轮之前已有拍板记录，确认改用刚才的新意见覆盖吗？";
+                ? "目标文件在等待确认期间有新改动，为防误判已暂停提交。核对最新文件后，点右侧按当前新版继续提交。"
+                : "本轮之前已有确认记录，确认改用刚才的新意见覆盖吗？";
               var okLabel = isVer ? "确认新版并继续提交" : "覆盖原决定并提交";
               return '<div class="wf-gate-confirm-bar" data-wf-gate-confirm-bar="' + escapeHtml(runId) + '">' +
                 '<div class="wf-gate-confirm-copy">' + escapeHtml(msg) + '</div>' +
@@ -2157,7 +2164,7 @@ function renderWorkflowSectionHtml() {
 
   var statChips = [];
   if (defCount > 0) statChips.push('<span class="pill-chip">' + defCount + ' 个模板</span>');
-  if (waitingCount > 0) statChips.push('<span class="pill-chip amber">' + waitingCount + ' 项待你拍板</span>');
+  if (waitingCount > 0) statChips.push('<span class="pill-chip amber">' + waitingCount + ' 项待你确认</span>');
   if (runningCount > 0) statChips.push('<span class="pill-chip ok">' + runningCount + ' 项运行中</span>');
   if (statChips.length === 0 && wf.loaded) {
     statChips.push('<span class="pill-chip">暂无已保存工作流</span>');
@@ -2194,15 +2201,15 @@ function renderWorkflowSectionHtml() {
   var runsBlockHtml = "";
   if (!wf.loaded && wf.loading) {
     runsBlockHtml =
-      '<section class="wf-section" aria-label="运行与拍板">' +
+      '<section class="wf-section" aria-label="运行与确认">' +
         '<div class="wf-empty-card">正在读取已保存的工作流与运行记录…</div>' +
       '</section>';
   } else if (visibleRuns.length > 0) {
     runsBlockHtml =
-      '<section class="wf-section" aria-label="运行与拍板">' +
+      '<section class="wf-section" aria-label="运行与确认">' +
         '<div class="wf-sub-head">' +
           '<div class="wf-sub-title-row">' +
-            '<span class="wf-sub-title">运行与拍板</span>' +
+            '<span class="wf-sub-title">运行与确认</span>' +
             '<span class="pill-chip">' + visibleRuns.length + ' 条记录</span>' +
           '</div>' +
           (scope === "all" && curWs ? '<span class="wf-sub-hint">当前项目排在最前</span>' : '') +
@@ -2213,10 +2220,10 @@ function renderWorkflowSectionHtml() {
       '</section>';
   } else if (scope === "current" && allRuns.length > 0) {
     runsBlockHtml =
-      '<section class="wf-section" aria-label="运行与拍板">' +
+      '<section class="wf-section" aria-label="运行与确认">' +
         '<div class="wf-sub-head">' +
           '<div class="wf-sub-title-row">' +
-            '<span class="wf-sub-title">运行与拍板</span>' +
+            '<span class="wf-sub-title">运行与确认</span>' +
             '<span class="pill-chip">当前项目 0 条</span>' +
           '</div>' +
           '<button type="button" class="btn-mini" data-wf-scope="all">查看全部项目的 ' + allRuns.length + ' 条运行</button>' +
@@ -2242,7 +2249,7 @@ function renderWorkflowSectionHtml() {
     defsBodyHtml =
       '<div class="wf-empty-card">' +
         '<div class="wf-empty-title">还没有保存的工作流</div>' +
-        '<div class="wf-empty-desc">在任意对话里让 AI 帮你把需要反复迭代、阶段确认或保留快照的流程保存为工作流，之后就能在这里一键发起新一轮并原地拍板。</div>' +
+        '<div class="wf-empty-desc">在任意对话里让 AI 帮你把需要反复迭代、阶段确认或保留备份的流程保存为工作流，之后就能在这里一键发起新一轮并原地确认。</div>' +
       '</div>';
   }
 

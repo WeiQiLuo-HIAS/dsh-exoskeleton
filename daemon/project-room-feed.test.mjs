@@ -1,6 +1,14 @@
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 import assert from "node:assert/strict";
-import { keyOf, makeFeed, makePeople, validRoomAddress } from "./project-room-feed.mjs";
+import {
+  indexProject,
+  isSystemApprovalSyncEvent,
+  isWorkflowWakeupLetter,
+  keyOf,
+  makeFeed,
+  makePeople,
+  validRoomAddress,
+} from "./project-room-feed.mjs";
 
 const sid = "08434d0b-9c00-46f2-bbfc-4749a4b07945";
 const other = "2b4871a3-b77f-464b-b67b-fcca294a10d4";
@@ -70,4 +78,160 @@ test("only the actual target replying counts as read, even with delayed transpor
   assert.equal(target([reply, queue]).status, "已回复");
   assert.equal(target([reply, queue]).reply, "已复验");
   assert.equal(target([{ message: { ...reply.message, fromId: "owner" } }, queue]).readConfirmed, false);
+});
+
+test("filters mobile/desktop approval sync receipts and workflow wakeup letters while preserving real collaboration", () => {
+  const ws = "/tmp/nmr-engine";
+  const peerSid = other;
+  const events = [
+    {
+      id: "ev-mobile-approval",
+      kind: "sync",
+      actor: "human:mobile",
+      topic: "mobile-approval",
+      to: "broadcast",
+      recordedAt: "2026-12-30T12:40:00.000Z",
+      summary: "手机审批 Q-mya2l67u-16t4: 审核通过，放行纯净 Bruker 交付并归档正面案例",
+      data: { detail: "审核通过" },
+    },
+    {
+      id: "ev-desktop-approval",
+      kind: "sync",
+      actor: "human:cockpit",
+      topic: "remote.approval",
+      to: "broadcast",
+      recordedAt: "2026-12-30T12:41:00.000Z",
+      summary: "桌面审批 Q-abc123：继续执行",
+      data: {},
+    },
+    {
+      id: "ev-question-resolved",
+      kind: "sync",
+      actor: "human",
+      topic: "question.resolved",
+      to: "broadcast",
+      recordedAt: "2026-12-30T12:42:00.000Z",
+      summary: "问题已确认",
+      data: { questionId: "Q-999" },
+    },
+    {
+      id: "ev-workflow-topic",
+      kind: "sync",
+      actor: "human",
+      topic: "workflow:nmr-curation-loop",
+      to: "broadcast",
+      recordedAt: "2026-12-30T12:43:00.000Z",
+      summary: "workflow:nmr-curation-loop: 已确认通过",
+      data: {},
+    },
+    {
+      id: "ev-real-team",
+      kind: "sync",
+      actor: "antigravity",
+      recordedAt: "2026-12-30T12:44:00.000Z",
+      data: {
+        protocol: "exo.project-team.v1",
+        participantSessionId: sid,
+        team: { action: "discuss", note: "真正的多智能体协作记录" },
+      },
+    },
+    {
+      id: "ev-real-dialogue",
+      kind: "sync",
+      actor: "codex",
+      topic: "dialogue.chat",
+      to: "broadcast",
+      recordedAt: "2026-12-30T12:45:00.000Z",
+      summary: "正常角色对话内容",
+      data: {},
+    },
+  ];
+  const letters = [
+    {
+      deliveryId: "wf-letter-1",
+      fromHost: "exoskeleton-workflow",
+      targetHostId: "antigravity",
+      targetSessionId: sid,
+      workspaceDir: ws,
+      idempotencyKey: "wf-wakeup-run1-r1-abc",
+      createdAt: "2026-12-30T11:17:00.000Z",
+      message: "【工作流人工拍板通知】审核通过放行（approve_finish）\n工作流：核磁精修",
+    },
+    {
+      deliveryId: "wf-letter-2",
+      fromHost: "antigravity",
+      fromSessionId: peerSid,
+      targetHostId: "antigravity",
+      targetSessionId: sid,
+      workspaceDir: ws,
+      createdAt: "2026-12-30T11:18:00.000Z",
+      message: "【工作流人类拍板通知】请继续执行下一步",
+    },
+    {
+      deliveryId: "wf-letter-3",
+      fromHost: "antigravity",
+      fromSessionId: peerSid,
+      targetHostId: "antigravity",
+      targetSessionId: sid,
+      workspaceDir: ws,
+      createdAt: "2026-12-30T11:19:00.000Z",
+      message: "【工作流确认通知】已完成门禁校验",
+    },
+    {
+      deliveryId: "wf-letter-meta",
+      fromHost: "antigravity",
+      fromSessionId: peerSid,
+      targetHostId: "antigravity",
+      targetSessionId: sid,
+      workspaceDir: ws,
+      metadata: { workflowWakeup: true },
+      createdAt: "2026-12-30T11:20:00.000Z",
+      message: "工作流唤醒元数据测试",
+    },
+    {
+      deliveryId: "real-letter-1",
+      fromHost: "codex",
+      fromSessionId: peerSid,
+      targetHostId: "antigravity",
+      targetSessionId: sid,
+      workspaceDir: ws,
+      createdAt: "2026-12-30T12:46:00.000Z",
+      title: "跨会话协作",
+      message: "这是一条正常用户/协作跨会话信件",
+    },
+  ];
+
+  assert.equal(isSystemApprovalSyncEvent(events[0]), true);
+  assert.equal(isSystemApprovalSyncEvent(events[5]), false);
+  assert.equal(isWorkflowWakeupLetter(letters[0]), true);
+  assert.equal(isWorkflowWakeupLetter(letters[1]), true);
+  assert.equal(isWorkflowWakeupLetter(letters[2]), true);
+  assert.equal(isWorkflowWakeupLetter(letters[3]), true);
+  assert.equal(isWorkflowWakeupLetter(letters[4]), false);
+
+  const people = makePeople();
+  indexProject(ws, [], [letters[0]], people);
+  assert.equal(people.map.size, 0, "workflow wakeup letter must not fabricate project room membership");
+
+  const feed = makeFeed({
+    workspaceDir: ws,
+    events,
+    letters,
+    people,
+    roomEvents: [posted],
+  });
+  const ids = feed.map(m => m.id);
+  assert.equal(ids.includes("ev-mobile-approval"), false);
+  assert.equal(ids.includes("ev-desktop-approval"), false);
+  assert.equal(ids.includes("ev-question-resolved"), false);
+  assert.equal(ids.includes("ev-workflow-topic"), false);
+  assert.equal(ids.includes("wf-letter-1"), false);
+  assert.equal(ids.includes("wf-letter-2"), false);
+  assert.equal(ids.includes("wf-letter-3"), false);
+  assert.equal(ids.includes("wf-letter-meta"), false);
+
+  assert.equal(ids.includes("m1"), true);
+  assert.equal(ids.includes("ev-real-team"), true);
+  assert.equal(ids.includes("ev-real-dialogue"), true);
+  assert.equal(ids.includes("real-letter-1"), true);
 });

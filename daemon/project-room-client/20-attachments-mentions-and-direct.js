@@ -1,8 +1,18 @@
   async function openThreadView(rootMessageId, { keepPickMode = false, silent = false } = {}) {
     if (!rootMessageId || !ws || !room) return;
+    const enteringThread = !activeThread;
+    const feedEl = enteringThread ? $("feed") : null;
+    const savedAnchor = feedEl ? captureReadAnchor(feedEl) : null;
+    const savedScrollTop = feedEl ? (Number(feedEl.scrollTop) || 0) : 0;
+    const savedAutoFollow = autoFollowBottom;
     try {
       const res = await request({ action: "thread_view", workspaceDir: ws, rootMessageId });
-      if (!res?.ok) throw Error(res?.error || "无法打开线索视图");
+      if (!res?.ok) throw Error(res?.error || "无法打开话题");
+      if (enteringThread && !activeThread) {
+        threadReturnAnchor = savedAnchor;
+        threadReturnScrollTop = savedScrollTop;
+        threadReturnAutoFollow = savedAutoFollow;
+      }
       activeThread = {
         rootMessageId: res.rootMessageId,
         threadId: res.threadId,
@@ -14,15 +24,16 @@
       };
       if (!keepPickMode) threadPickMode = false;
       render();
-      if (!silent) notify("已切换到轻量线索视图（共 " + activeThread.messageIds.size + " 条，零唤醒）。");
+      composer();
+      if (!silent) notify("已切换到仅看该话题（共 " + activeThread.messageIds.size + " 条，不打扰 AI）。");
     } catch (e) {
-      const errMsg = humanizeNetworkError(e, "无法打开线索视图");
+      const errMsg = humanizeNetworkError(e, "无法打开话题");
       if (activeThread && activeThread.rootMessageId === rootMessageId) {
         activeThread = { ...activeThread, error: errMsg };
         renderThreadFilterBar();
       }
       if (!silent) {
-        notify("打开线索视图失败：" + errMsg, {
+        notify("打开话题失败：" + errMsg, {
           actionLabel: "重试",
           onAction: () => openThreadView(rootMessageId, { keepPickMode }),
         });
@@ -32,9 +43,28 @@
 
   function exitThreadView() {
     if (!activeThread && !threadPickMode) return;
+    const savedAnchor = threadReturnAnchor;
+    const savedTop = threadReturnScrollTop;
+    const savedAutoFollow = threadReturnAutoFollow;
+    threadReturnAnchor = null;
+    threadReturnScrollTop = 0;
+    threadReturnAutoFollow = true;
     activeThread = null;
     threadPickMode = false;
     render();
+    composer();
+    const feedEl = $("feed");
+    if (feedEl) {
+      if (savedAnchor && restoreReadAnchor(feedEl, savedAnchor)) {
+        autoFollowBottom = isFeedAtBottom(feedEl, FEED_BOTTOM_THRESHOLD);
+      } else if (savedAutoFollow) {
+        autoFollowBottom = true;
+        scrollFeedToBottom(feedEl);
+      } else {
+        autoFollowBottom = false;
+        adjustFeedScrollTop(feedEl, savedTop);
+      }
+    }
   }
 
   async function includeMessageInActiveThread(messageId) {
@@ -48,9 +78,9 @@
         messageId,
       });
       await openThreadView(activeThread.rootMessageId, { keepPickMode: true, silent: true });
-      notify("已把该消息放进当前线索（零重发、零唤醒）。");
+      notify("已把这条消息归入当前话题（不重发、不打扰 AI）。");
     } catch (e) {
-      notify("收入线索失败：" + e.message);
+      notify("归入话题失败：" + e.message);
     } finally {
       busy = false; composer();
     }
@@ -67,9 +97,9 @@
         messageId,
       });
       await openThreadView(activeThread.rootMessageId, { keepPickMode: threadPickMode, silent: true });
-      notify("已从当前线索移出该消息（原消息保留在群聊中）。");
+      notify("已从当前话题移出这条消息（原消息仍在群聊中）。");
     } catch (e) {
-      notify("移出线索失败：" + e.message);
+      notify("移出话题失败：" + e.message);
     } finally {
       busy = false; composer();
     }
@@ -90,8 +120,8 @@
     const preview = activeThread.title || String(rootMsg?.text || "").replace(/\s+/g, " ").trim().slice(0, 42);
     meta.append(
       make("strong", threadPickMode
-        ? ("挑选旁路消息放进本线 · 已含 " + activeThread.messageIds.size + " 条")
-        : ("仅看本线 · 共 " + activeThread.messageIds.size + " 条")),
+        ? ("把相关消息归到这一条 · 已含 " + activeThread.messageIds.size + " 条")
+        : ("仅看该话题 · 共 " + activeThread.messageIds.size + " 条")),
       ...(preview ? [make("span", "「" + preview + "」", "thread-filter-title")] : []),
       ...(activeThread.error ? [make("span", "更新失败：" + activeThread.error, "badge warn")] : []),
     );
@@ -100,9 +130,10 @@
       acts.append(button("重试", () => void openThreadView(activeThread.rootMessageId, { keepPickMode: threadPickMode }), "compact-btn"));
     }
     acts.append(
-      button(threadPickMode ? "完成挑选，只看本线" : "把旁边消息也放进来", () => {
+      button(threadPickMode ? "完成选择，仅看该话题" : "把相关消息归到这一条", () => {
         threadPickMode = !threadPickMode;
         render();
+        composer();
       }, "compact-btn" + (threadPickMode ? " primary" : "")),
       button("返回全群", () => exitThreadView(), "compact-btn"),
     );
@@ -989,11 +1020,17 @@
     return rm > 0 ? (h + "小时" + rm + "分") : (h + "小时");
   }
 
+  const LIVE_WAIT_MAX_SEC = 15 * 60;
+
   function formatEtaHint(member, elapsedSec, isQueued) {
-    const base = "已等 " + formatDurationCn(elapsedSec);
+    const safeSec = Math.max(0, Math.floor(Number(elapsedSec) || 0));
+    if (safeSec > LIVE_WAIT_MAX_SEC) {
+      return "等待已超过 15 分钟，可核对对方当前状态或重新 @Ta";
+    }
+    const base = "已等 " + formatDurationCn(safeSec);
     const typ = Number(member?.typicalReplySec);
     if (Number.isFinite(typ) && typ > 0) {
-      const rem = typ - elapsedSec;
+      const rem = typ - safeSec;
       if (rem > 8) return base + " · 按近期记录约 " + formatDurationCn(rem) + " 后回";
       return base + " · 近期通常约 " + formatDurationCn(typ) + " 内回";
     }
@@ -1030,6 +1067,20 @@
       if (el.dataset?.liveKind === "work") {
         const etaMin = Number(el.dataset?.workEtaMin || 0);
         el.textContent = formatWorkClock(elapsedSec, etaMin > 0 ? etaMin : NaN, el.dataset?.workEtaText || "");
+        continue;
+      }
+      if (elapsedSec > LIVE_WAIT_MAX_SEC) {
+        if (el.dataset) delete el.dataset.liveSince;
+        const rowEl = el.parentNode;
+        const stripEl = rowEl?.parentNode;
+        if (rowEl && typeof rowEl.remove === "function") {
+          rowEl.remove();
+          if (stripEl && stripEl.childNodes?.length === 0 && typeof stripEl.remove === "function") {
+            stripEl.remove();
+          }
+        } else {
+          el.textContent = "";
+        }
         continue;
       }
       const typ = Number(el.dataset?.typicalSec || 0);
@@ -1232,7 +1283,7 @@
     const dir = convOverride?.workspaceDir || live.workspaceDir || "";
     const text = [info.short, convOverride?.title || live.name, sid ? ("sessionId=" + sid) : "", dir ? ("dir=" + dir) : ""].filter(Boolean).join(" | ");
     const ok = await copyPlainText(text);
-    notify(ok ? ("已复制 " + shortMemberName(live) + " 的原会话定位信息。") : "浏览器未允许写入剪贴板，请手动选中复制。");
+    notify(ok ? ("已复制 " + shortMemberName(live) + " 的会话位置信息。") : "浏览器未允许写入剪贴板，请手动选中复制。");
   }
 
   function confirmKickMember(member) {
@@ -1296,7 +1347,7 @@
       }
     }
     if (source !== "direct") {
-      addItem("查看原会话定位", () => {
+      addItem("查看单聊详情", () => {
         if ($("dialog")?.open) $("dialog").close();
         void openDirectView(live, messageId ? { messageId } : {});
       });
@@ -1375,7 +1426,8 @@
     $("chatView").hidden = true;
     $("directView").hidden = false;
     const info = hostInfo(live.hostId);
-    $("viewBadge").textContent = "单聊原会话 · " + info.short;
+    $("viewBadge").textContent = "单聊 · " + info.short;
+    $("viewBadge").hidden = false;
     syncDirectHeader();
     showGroups();
     renderDirectView();
@@ -1399,7 +1451,7 @@
       renderDirectView();
     } catch (e) {
       if (seq !== directSeq || directTarget?.id !== live.id) return;
-      directState = { loading: false, result: null, error: e.message || "暂时无法核对原会话定位。", lookupWs, unmuteNotice: directState?.unmuteNotice || null };
+      directState = { loading: false, result: null, error: e.message || "暂时无法查看会话详情。", lookupWs, unmuteNotice: directState?.unmuteNotice || null };
       renderDirectView();
     }
   }
@@ -1445,7 +1497,7 @@
 
     if (m.hostId === "mobile") {
       const card = make("div", null, "direct-card");
-      card.append(make("strong", "手机（ShellMind）单聊与汇报直达"));
+      card.append(make("strong", "手机（ShellMind）单聊与汇报"));
       const grid = make("div", null, "direct-grid");
       const kv = (k, v) => { const d = make("div", null, "kv"); d.append(make("small", k), make("strong", v || "未知")); return d; };
       grid.append(
@@ -1484,20 +1536,20 @@
 
     const card = make("div", null, "direct-card");
     const conv = directState?.result?.conversation;
-    card.append(make("strong", "原会话身份与上下文定位（只读核验）"));
+    card.append(make("strong", "成员会话详情（只读查看）"));
     if (directState?.loading) {
-      card.append(make("div", "正在向本机中枢核对该成员原会话的唯一归属与工作区…", "direct-info"));
+      card.append(make("div", "正在向本机服务查询该成员的会话状态与所在目录…", "direct-info"));
     } else if (directState?.error) {
       card.append(make("div", directState.error, "direct-notice"));
     } else if (directState?.idleCandidate) {
-      card.append(make("div", "该会话当前处于闲置未入群状态。你可以直接拉它进入当前群，加入时会自动同步本群上下文摘要。", "direct-info"));
+      card.append(make("div", "该会话当前处于闲置未入群状态。你可以直接拉它进入当前群，加入时会自动同步本群聊天摘要。", "direct-info"));
     } else if (directState?.historicalOnly) {
-      card.append(make("div", "该记录来自历史群消息，当前未在活跃会话目录中定位到可直连的原会话。下方仅保留本群活动与回执记录。", "direct-notice"));
+      card.append(make("div", "该记录来自历史群消息，当前未在活跃会话列表中找到对应对话。下方仅保留本群活动与已读记录。", "direct-notice"));
     } else if (directState?.result?.notice) {
       card.append(make("div", directState.result.notice, "direct-notice"));
     }
     if (directState?.result?.otherWorkspace) {
-      card.append(make("div", "跨目录参与提示：该原会话当前启动在另一工作区目录，不会擅自切换本群工作区。", "direct-notice"));
+      card.append(make("div", "跨目录提示：这个对话当前打开在另一项目目录，不会擅自切换本群目录。", "direct-notice"));
     }
 
     const grid = make("div", null, "direct-grid");
@@ -1587,13 +1639,13 @@
     }
     if (resolvedDir && groups.some(g => sameWs(g.workspaceDir, resolvedDir))) {
       if (isEmbedded && window.parent && window.parent !== window) {
-        actions.append(button("在主工作台打开该项目", () => {
+        actions.append(button("在首页打开该项目", () => {
           try {
             window.parent.postMessage({ type: "exo:switchWorkspace", workspaceDir: resolvedDir }, url.origin || "*");
           } catch { /* ignore */ }
         }));
       } else {
-        const homeLink = make("a", "前往该工作区主工作台", "nav-link");
+        const homeLink = make("a", "前往该项目首页", "nav-link");
         homeLink.href = "/?" + new URLSearchParams({ workspaceDir: resolvedDir });
         actions.append(homeLink);
       }
@@ -1606,7 +1658,7 @@
     if (inCurrent) {
       card.append(make("div", "快捷操作：点顶部头像可一键切换免打扰，右键头像可 @Ta、发补读提醒、复制会话定位或移出群聊。", "direct-hint-note"));
     }
-    card.append(make("small", "说明：查看成员单聊上下文属于纯只读核对，不会向该原会话发信，也不会替对方标记已读。"));
+    card.append(make("small", "说明：这里仅用于只读查看，不会给对方发消息，也不会替对方标记已读。"));
     body.append(card);
 
     // Recent room interactions & read receipts for this member

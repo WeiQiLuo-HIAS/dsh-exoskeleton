@@ -9,7 +9,7 @@ function renderCreateSpaceModal() {
         { id: "research_dev", name: "研发协作", summary: "方案、预览、历史版本与多 AI 群聊协同。" },
         { id: "cyber_pet", name: "趣味陪伴", summary: "安静群聊配自动巡航、风格笔记与预算提醒。" },
         { id: "geek_maker", name: "硬件与扩展", summary: "主区扩展画板、实时状态与循环微调。" },
-        { id: "academic_write", name: "论文科研写作", summary: "文稿预览、结构方案配离线去 AI 味教具与历史版本。" },
+        { id: "academic_write", name: "论文科研写作", summary: "文稿预览、结构方案配写作指南与历史版本。" },
         { id: "blank", name: "空白项目", summary: "极简起步，随时在全部功能中按需开启所需模块。" }
       ];
   var chosen = state.createSpaceTemplateId || "research_dev";
@@ -28,38 +28,51 @@ function renderCreateSpaceModal() {
 
 /* ===== Modal 6: All Features Drawer (Deduplicated, Zero Watchdog, Restrained Accent) ===== */
 var CATALOG_CATEGORY_CANON = {
-  collab_decision: { id: "collab", label: "多 AI 协作与确认" },
-  collab: { id: "collab", label: "多 AI 协作与确认" },
-  files_preview: { id: "files", label: "文件安全与预览" },
-  files: { id: "files", label: "文件安全与预览" },
+  collab_decision: { id: "collab", label: "任务与多 AI 协作" },
+  collab: { id: "collab", label: "任务与多 AI 协作" },
+  memory_workflow: { id: "memory", label: "知识、记忆与工作流" },
+  memory: { id: "memory", label: "知识、记忆与工作流" },
+  files_preview: { id: "files", label: "预览与历史版本" },
+  files: { id: "files", label: "预览与历史版本" },
   mobile_remote: { id: "mobile", label: "手机与远程连接" },
   mobile: { id: "mobile", label: "手机与远程连接" },
-  memory_workflow: { id: "memory", label: "记忆、偏好与循环流程" },
-  memory: { id: "memory", label: "记忆、偏好与循环流程" },
-  extensions_eco: { id: "ext", label: "扩展功能与本机软件" },
-  ext: { id: "ext", label: "扩展功能与本机软件" }
+  extensions_eco: { id: "ext", label: "开放接口与本机扩展" },
+  ext: { id: "ext", label: "开放接口与本机扩展" }
 };
 
 var BUILTIN_ALL_FEATURES = [
-  { id: "feat-rooms", category: "collab", categoryLabel: "多 AI 协作与确认", title: "多 AI 群聊", summary: "与本机多个 AI 在同一群聊推进项目。", actionHint: { kind: "open_view", target: "chat", label: "打开" } },
-  { id: "feat-compare", category: "collab", categoryLabel: "多 AI 协作与确认", title: "方案对比与确认", summary: "并排看各家方案与效果，由你最终拍定。", actionHint: { kind: "assemble_widget", target: "decisions", label: "添加到右侧" } },
-  { id: "feat-collab", category: "collab", categoryLabel: "多 AI 协作与确认", title: "任务进度", summary: "查看各助手实时进展与交接记录。", actionHint: { kind: "assemble_widget", target: "progress", label: "添加到右侧" } },
-  { id: "feat-new-space", category: "collab", categoryLabel: "多 AI 协作与确认", title: "新建项目空间", summary: "为不同任务建独立空间，布局互不串台。", actionHint: { kind: "open_panel", target: "create_space", label: "新建" } },
-  { id: "feat-web-ai", category: "collab", categoryLabel: "多 AI 协作与确认", title: "连接网页版 AI", summary: "直接复用浏览器已登录的网页版 AI。", actionHint: { kind: "open_panel", target: "web_ai_bridge", label: "打开" } },
-  { id: "feat-handoff-pack", category: "collab", categoryLabel: "多 AI 协作与确认", title: "复制项目摘要", summary: "一键生成清晰进展摘要，粘贴给外部 AI。", actionHint: { kind: "trigger_action", target: "handoff_pack", label: "复制摘要" } },
-  { id: "feat-plan", category: "files", categoryLabel: "文件安全与预览", title: "项目方案与待定草稿", summary: "按章节看方案、写批注并管好待定草稿。", actionHint: { kind: "open_view", target: "blueprint", label: "打开" } },
-  { id: "feat-preview", category: "files", categoryLabel: "文件安全与预览", title: "效果预览画板", summary: "查看网页原型与图表，支持切版本和全屏。", actionHint: { kind: "open_view", target: "preview", label: "打开" } },
-  { id: "feat-history", category: "files", categoryLabel: "文件安全与预览", title: "历史版本与一键恢复", summary: "普通文件夹也能随时备份并恢复上一步。", actionHint: { kind: "open_view", target: "snapshots", label: "打开" } },
-  { id: "feat-preview-widget", category: "files", categoryLabel: "文件安全与预览", title: "右侧预览卡片", summary: "在右侧面板快速直达最新预览版本。", actionHint: { kind: "assemble_widget", target: "preview_card", label: "添加到右侧" } },
-  { id: "feat-mobile-pair", category: "mobile", categoryLabel: "手机与远程连接", title: "手机互联（ShellMind）", summary: "局域网、数据线或远程中转连手机随时看。", actionHint: { kind: "open_panel", target: "mobile_pair", label: "打开" } },
-  { id: "feat-remote-relay", category: "mobile", categoryLabel: "手机与远程连接", title: "远程中转与连接检测", summary: "按需配远程中转，出门也能连回家里电脑。", actionHint: { kind: "open_panel", target: "remote_relay", label: "打开" } },
-  { id: "feat-telemetry", category: "mobile", categoryLabel: "手机与远程连接", title: "实时状态与延迟检测", summary: "查看本机延迟、连接状态与手机在线情况。", actionHint: { kind: "assemble_widget", target: "telemetry", label: "添加到右侧" } },
-  { id: "feat-memory", category: "memory", categoryLabel: "记忆、偏好与循环流程", title: "记忆与偏好", summary: "纯文本存个人习惯与长期偏好，跨 AI 共用。", actionHint: { kind: "open_view", target: "memory", label: "打开" } },
-  { id: "feat-kits", category: "memory", categoryLabel: "记忆、偏好与循环流程", title: "论文去 AI 味", summary: "离线自查套话与翻译腔，把论文讲稿改得更自然。", actionHint: { kind: "assemble_widget", target: "academic_kit", label: "添加到右侧" } },
-  { id: "feat-workflow", category: "memory", categoryLabel: "记忆、偏好与循环流程", title: "循环微调流程", summary: "每轮修改自动留档，调歪随时退回上一轮。", actionHint: { kind: "assemble_widget", target: "workflow_loop", label: "添加到右侧" } },
-  { id: "feat-budget", category: "memory", categoryLabel: "记忆、偏好与循环流程", title: "预算与风格约定", summary: "设每日预算提醒、不额外花钱和风格笔记。", actionHint: { kind: "assemble_widget", target: "budget_guard", label: "添加到右侧" } },
-  { id: "feat-local-apps", category: "ext", categoryLabel: "扩展功能与本机软件", title: "本机软件清点", summary: "查看电脑已装的 AI 软件、项目与扩展。", actionHint: { kind: "open_view", target: "local_apps", label: "打开" } },
-  { id: "feat-ext-card", category: "ext", categoryLabel: "扩展功能与本机软件", title: "已装扩展（如 ChemSmith）", summary: "原样承载已装扩展画板与工具，一键打开。", actionHint: { kind: "assemble_widget", target: "extension_quick", label: "添加到右侧" } }
+  // 1. 任务与多 AI 协作
+  { id: "feat-plan", category: "collab", categoryLabel: "任务与多 AI 协作", title: "任务面板", summary: "管理工单看板、方案大纲、章节批注与待定草稿。", keywords: ["任务", "看板", "工单", "验收", "方案", "大纲", "草稿", "蓝图"], actionHint: { kind: "open_view", target: "blueprint", label: "打开" } },
+  { id: "feat-rooms", category: "collab", categoryLabel: "任务与多 AI 协作", title: "AI 群聊", summary: "与本机多个 AI 在同一群聊推进项目。", keywords: ["群聊", "对话", "协作", "会话"], actionHint: { kind: "open_view", target: "chat", label: "打开" } },
+  { id: "feat-team-swarm", category: "collab", categoryLabel: "任务与多 AI 协作", title: "团队协作", summary: "拉同事与各自电脑的 AI 进多人加密群一起分工验收。", keywords: ["同门", "同事", "拉群", "多人", "加密群", "团队", "swarm"], actionHint: { kind: "open_view", target: "swarm", label: "打开" } },
+  { id: "feat-web-ai", category: "collab", categoryLabel: "任务与多 AI 协作", title: "网页版 AI", summary: "直接复用浏览器已登录的 ChatGPT、Claude、DeepSeek、Kimi。", keywords: ["网页", "浏览器", "chatgpt", "claude", "deepseek", "kimi", "gemini"], actionHint: { kind: "open_panel", target: "web_ai_bridge", label: "打开" } },
+  { id: "feat-compare", category: "collab", categoryLabel: "任务与多 AI 协作", title: "方案对比与确认", summary: "并排看各家方案与效果，有分歧由你最终拍定。", keywords: ["对比", "分歧", "复核", "确认"], actionHint: { kind: "assemble_widget", target: "decisions", label: "添加到右侧" } },
+  { id: "feat-new-space", category: "collab", categoryLabel: "任务与多 AI 协作", title: "新建项目空间", summary: "为不同任务建独立空间，布局互不串台。", keywords: ["新建", "项目", "空间", "话题"], actionHint: { kind: "open_panel", target: "create_space", label: "新建" } },
+  { id: "feat-handoff-pack", category: "collab", categoryLabel: "任务与多 AI 协作", title: "复制项目交接摘要", summary: "一键生成干净进展摘要，粘贴给任意外部 AI 接力。", keywords: ["摘要", "交接", "复制", "接力"], actionHint: { kind: "trigger_action", target: "handoff_pack", label: "复制摘要" } },
+
+  // 2. 知识、记忆与工作流
+  { id: "feat-memory", category: "memory", categoryLabel: "知识、记忆与工作流", title: "知识与记忆", summary: "管理长期偏好、外部只读知识库与情景/角色卡，跨 AI 共用。", keywords: ["知识库", "记忆", "偏好", "技能", "只读", "角色卡", "情景卡", "剧本"], actionHint: { kind: "open_view", target: "memory", label: "打开" } },
+  { id: "feat-discover-kb", category: "memory", categoryLabel: "知识、记忆与工作流", title: "扫描外部只读知识库", summary: "自动扫描本机知识库与技能目录，只读接入不改原稿。", keywords: ["扫描", "知识库", "技能", "原稿", "只读", "skills"], actionHint: { kind: "trigger_action", target: "discover_kb", label: "立即扫描" } },
+  { id: "feat-playbooks", category: "memory", categoryLabel: "知识、记忆与工作流", title: "情景卡与角色卡", summary: "把常用场景步骤与角色设定存成卡片，随取随用。", keywords: ["情景", "角色", "剧本", "模板", "playbook", "新建"], actionHint: { kind: "open_panel", target: "playbooks_new", label: "新建" } },
+  { id: "feat-workflows-stage", category: "memory", categoryLabel: "知识、记忆与工作流", title: "工作流与微调分支", summary: "查看循环微调轮次、分支试验、人工确认节点与一键回滚。", keywords: ["工作流", "循环", "微调", "分支", "回滚", "workflow"], actionHint: { kind: "open_view", target: "collab", label: "打开" } },
+  { id: "feat-kits-deai", category: "memory", categoryLabel: "知识、记忆与工作流", title: "离线去 AI 味", summary: "免联网自查论文与讲稿套话翻译腔，附带实战写作指南。", keywords: ["去ai味", "论文", "润色", "指南", "教程", "答辩", "套话"], actionHint: { kind: "open_panel", target: "kits", label: "打开" } },
+  { id: "feat-budget", category: "memory", categoryLabel: "知识、记忆与工作流", title: "预算与风格约定", summary: "设每日预算上限、禁止额外扣费与项目风格笔记。", keywords: ["预算", "扣费", "风格", "约定"], actionHint: { kind: "assemble_widget", target: "budget_guard", label: "添加到右侧" } },
+
+  // 3. 预览与历史版本
+  { id: "feat-preview", category: "files", categoryLabel: "预览与历史版本", title: "效果预览画板", summary: "查看网页原型、图表与文档，支持切版本和全屏。", keywords: ["预览", "画板", "原型", "图表", "pdf"], actionHint: { kind: "open_view", target: "preview", label: "打开" } },
+  { id: "feat-history", category: "files", categoryLabel: "预览与历史版本", title: "历史版本与扩展", summary: "普通文件夹随时备份恢复上一步，并管理已装扩展面板。", keywords: ["历史", "版本", "备份", "恢复", "撤销", "扩展", "插件"], actionHint: { kind: "open_view", target: "vault", label: "打开" } },
+  { id: "feat-preview-widget", category: "files", categoryLabel: "预览与历史版本", title: "右侧预览卡片", summary: "在右侧信息栏快速直达最新预览版本。", keywords: ["右侧", "预览", "卡片"], actionHint: { kind: "assemble_widget", target: "preview_card", label: "添加到右侧" } },
+
+  // 4. 手机与远程连接
+  { id: "feat-mobile-pair", category: "mobile", categoryLabel: "手机与远程连接", title: "连接手机与远程中转", summary: "局域网、数据线或加密远程中转连 ShellMind 随时看进展。", keywords: ["手机", "配对", "扫码", "云转发", "远程", "中转", "shellmind", "数据线", "更新"], actionHint: { kind: "open_panel", target: "mobile_pair", label: "打开" } },
+  { id: "feat-remote-relay", category: "mobile", categoryLabel: "手机与远程连接", title: "远程中转与公网检测", summary: "按需配置个人服务器加密中转，出门用 4G/5G 连回家。", keywords: ["远程", "中转", "公网", "frp", "云转发", "探测"], actionHint: { kind: "open_panel", target: "remote_relay", label: "打开" } },
+  { id: "feat-telemetry", category: "mobile", categoryLabel: "手机与远程连接", title: "本机服务与延迟诊断", summary: "查看本机服务延迟、连接状态与手机在线情况。", keywords: ["诊断", "延迟", "状态", "心跳", "体检"], actionHint: { kind: "assemble_widget", target: "telemetry", label: "添加到右侧" } },
+
+  // 5. 开放接口与本机扩展
+  { id: "feat-api-observer", category: "ext", categoryLabel: "开放接口与本机扩展", title: "API 观察员", summary: "填入 OpenAI 或兼容接口密钥，用独立额度拉起观察员进群。", keywords: ["api", "观察员", "openai", "gpt", "模型", "密钥", "独立额度"], actionHint: { kind: "open_panel", target: "api_observer", label: "配置" } },
+  { id: "feat-open-api", category: "ext", categoryLabel: "开放接口与本机扩展", title: "Open-API 开放接口", summary: "查看本机开放能力清单与命令行组合零件，不锁死界面。", keywords: ["open-api", "openapi", "开放接口", "接口", "清单", "脚本", "cli"], actionHint: { kind: "open_panel", target: "open_api", label: "查看" } },
+  { id: "feat-local-apps", category: "ext", categoryLabel: "开放接口与本机扩展", title: "本机软件清点", summary: "检测并一键接入电脑已装的 AI 软件、项目与扩展。", keywords: ["本机软件", "扫描", "接入", "codex", "claude", "cursor"], actionHint: { kind: "open_view", target: "local_apps", label: "打开" } },
+  { id: "feat-ext-card", category: "ext", categoryLabel: "开放接口与本机扩展", title: "已装扩展快捷卡", summary: "把本机已装扩展页面加入右侧信息栏，一键打开。", keywords: ["扩展", "插件", "小部件", "画板"], actionHint: { kind: "assemble_widget", target: "extension_quick", label: "添加到右侧" } }
 ];
 
 function isBannedWatchdogCatalogItem(item) {
@@ -71,12 +84,26 @@ function isBannedWatchdogCatalogItem(item) {
   return false;
 }
 
+function normalizeCatalogTarget(kind, target) {
+  var k = String(kind || "").trim();
+  var t = String(target || "").trim();
+  if (k === "open_view") {
+    if (t === "team-swarm" || t === "team_swarm") return "swarm";
+    if (t === "extensions") return "vault";
+  }
+  return t;
+}
+
 function normalizeCatalogItem(rawItem) {
   var rawCat = String(rawItem.category || "collab").trim().toLowerCase();
-  var canon = CATALOG_CATEGORY_CANON[rawCat] || { id: rawCat || "ext", label: sanitizePlainCopy(rawItem.categoryLabel || "扩展功能与本机软件") };
+  var canon = CATALOG_CATEGORY_CANON[rawCat] || { id: rawCat || "ext", label: sanitizePlainCopy(rawItem.categoryLabel || "开放接口与本机扩展") };
+  var hint = rawItem.actionHint && typeof rawItem.actionHint === "object"
+    ? Object.assign({}, rawItem.actionHint, { target: normalizeCatalogTarget(rawItem.actionHint.kind, rawItem.actionHint.target) })
+    : rawItem.actionHint;
   return Object.assign({}, rawItem, {
     category: canon.id,
-    categoryLabel: canon.label
+    categoryLabel: canon.label,
+    actionHint: hint
   });
 }
 
@@ -95,9 +122,9 @@ function renderCatalogModal() {
   if (strip) {
     var hiddenMap = getCurrentSpaceHiddenViews();
     var allViewChoices = [
-      { id: "blueprint", label: "方案" },
-      { id: "preview", label: "预览" },
-      { id: "memory", label: "记忆与偏好" },
+      { id: "blueprint", label: "任务面板" },
+      { id: "preview", label: "效果预览" },
+      { id: "memory", label: "知识与记忆" },
       { id: "snapshots", label: "历史版本" }
     ];
     strip.innerHTML =
@@ -125,9 +152,12 @@ function renderCatalogModal() {
   var intentKeyOf = function (it) {
     var h = it && it.actionHint;
     if (!h || !h.kind || !h.target) return "";
-    var tgt = h.target === "extensions" ? "snapshots" : h.target;
-    if (tgt === "snapshots" && (h.kind === "open_view" || h.kind === "assemble_widget")) {
-      return "semantic:snapshots";
+    var tgt = normalizeCatalogTarget(h.kind, h.target);
+    if (h.kind === "open_view" && (tgt === "snapshots" || tgt === "vault")) {
+      return "open_view:vault";
+    }
+    if (h.kind === "open_view" && (tgt === "chat" || tgt === "rooms")) {
+      return "open_view:rooms";
     }
     return h.kind + ":" + tgt;
   };
@@ -144,19 +174,20 @@ function renderCatalogModal() {
   for (var bi = 0; bi < BUILTIN_ALL_FEATURES.length; bi += 1) {
     var bIt = BUILTIN_ALL_FEATURES[bi];
     if (!bIt || isBannedWatchdogCatalogItem(bIt) || seenIds[bIt.id]) continue;
-    var ikB = intentKeyOf(bIt);
+    var normB = normalizeCatalogItem(bIt);
+    var ikB = intentKeyOf(normB);
     if (ikB && seenIntent[ikB]) continue;
-    seenIds[bIt.id] = true;
+    seenIds[normB.id] = true;
     if (ikB) seenIntent[ikB] = true;
-    items.push(normalizeCatalogItem(bIt));
+    items.push(normB);
   }
 
-  var catOrder = ["collab", "files", "mobile", "memory", "ext"];
+  var catOrder = ["collab", "memory", "files", "mobile", "ext"];
   var catMap = {};
   var categories = [];
   for (var ci = 0; ci < items.length; ci += 1) {
     var cKey = items[ci].category || "ext";
-    var cLbl = items[ci].categoryLabel || "扩展功能与本机软件";
+    var cLbl = items[ci].categoryLabel || "开放接口与本机扩展";
     if (!catMap[cKey]) {
       catMap[cKey] = { id: cKey, label: cLbl, count: 0 };
       categories.push(catMap[cKey]);
@@ -175,6 +206,7 @@ function renderCatalogModal() {
     state.catalogActiveCategory = "all";
   }
   var q = ($("catalogSearchInput") ? $("catalogSearchInput").value : "").trim().toLowerCase();
+  var qNoSpace = q.replace(/\s+/g, "");
 
   if (catTabs) {
     var tabBtns = ['<button type="button" class="filter-chip soft-chip' + (activeCat === "all" ? ' active' : '') + '" data-catalog-cat="all">全部 (' + items.length + ')</button>'];
@@ -193,8 +225,10 @@ function renderCatalogModal() {
     if (!it) return false;
     if (activeCat !== "all" && it.category !== activeCat) return false;
     if (q) {
-      var hay = sanitizePlainCopy([it.title, it.summary, it.example, it.whenToUse, it.humanWhenToUse, it.categoryLabel, it.id].join(" ")).toLowerCase();
-      if (hay.indexOf(q) < 0) return false;
+      var kwStr = Array.isArray(it.keywords) ? it.keywords.join(" ") : "";
+      var hay = sanitizePlainCopy([it.title, it.summary, it.example, it.whenToUse, it.humanWhenToUse, it.categoryLabel, kwStr, it.id].join(" ")).toLowerCase();
+      var hayNoSpace = hay.replace(/\s+/g, "");
+      if (hay.indexOf(q) < 0 && (!qNoSpace || hayNoSpace.indexOf(qNoSpace) < 0)) return false;
     }
     return true;
   });
@@ -207,7 +241,7 @@ function renderCatalogModal() {
   grid.innerHTML = filtered.map(function (it) {
     var hint = it.actionHint || {};
     var kind = hint.kind || "";
-    var target = hint.target || "";
+    var target = normalizeCatalogTarget(kind, hint.target || "");
     var isWidgetCap = kind === "assemble_widget" && target;
     var isInstalledWidget = isWidgetCap && Boolean(activeWidgetSet[target]);
     var srcTag = it.source === "detected_ecosystem"
@@ -216,6 +250,7 @@ function renderCatalogModal() {
         ? '<span class="pill-chip teal">扩展</span>'
         : (it.source === "web_ai" ? '<span class="pill-chip webai">网页 AI</span>' : ''));
 
+    var btnLabel = hint.label ? sanitizePlainCopy(String(hint.label)) : "打开";
     var actionBtnHtml = "";
     if (isWidgetCap) {
       actionBtnHtml = '<button type="button" class="btn-mini' + (isInstalledWidget ? ' is-added' : '') + '" data-catalog-toggle-widget="' + escapeHtml(target) + '">' + (isInstalledWidget ? '移除' : '添加到右侧') + '</button>';
@@ -229,6 +264,12 @@ function renderCatalogModal() {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">打开</button>';
     } else if (kind === "open_web_ai_session") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">打开</button>';
+    } else if (kind === "open_panel" && target === "kits") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="kitsModal">打开</button>';
+    } else if (kind === "open_panel" && (target === "api_observer" || target === "open_api")) {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-settings="' + escapeHtml(target) + '">' + escapeHtml(btnLabel) + '</button>';
+    } else if (kind === "open_panel" && target === "playbooks_new") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-action="playbooks_new">' + escapeHtml(btnLabel) + '</button>';
     } else if (kind === "call_organ") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="rooms">打开</button>';
     } else if (kind === "open_panel" && target === "create_space") {
@@ -239,6 +280,8 @@ function renderCatalogModal() {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="' + escapeHtml(target) + '">打开</button>';
     } else if (kind === "trigger_action" && target === "handoff_pack") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-copy-handoff-pack="">复制</button>';
+    } else if (kind === "trigger_action" && target === "discover_kb") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-action="discover_kb">立即扫描</button>';
     } else if (kind === "trigger_action" && target === "artifact_guard") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="blueprint">查看</button>';
     } else {
@@ -246,7 +289,7 @@ function renderCatalogModal() {
     }
 
     var shortSummary = sanitizePlainCopy(it.summary || "");
-    if (shortSummary.length > 38) shortSummary = shortSummary.slice(0, 37) + "…";
+    if (shortSummary.length > 42) shortSummary = shortSummary.slice(0, 41) + "…";
     var hoverTip = sanitizePlainCopy(it.humanWhenToUse || it.summary || "");
 
     return '<article class="catalog-item-card' + (isInstalledWidget ? ' is-active' : '') + '" title="' + escapeHtml(hoverTip) + '">' +
@@ -291,8 +334,8 @@ function renderWebAiModal() {
     || "本机可见浏览器";
   var cdpReady = Boolean(st.cdp && (st.cdp.connected || st.cdp.reachable));
   var cdpState = cdpReady
-    ? ("已连上 " + browserName + "（端口 " + (st.cdp.port || 19222) + "，共 " + (st.cdp.targetCount || 0) + " 个标签页；各网页登录态长期保存在本机配置里，登一次即可记住）")
-    : ("检测到 " + browserName + "（点「一键连接」将打开可见窗口，登一次账号后长期记住；若平时浏览器开了 9222 端口也会直接接管）");
+    ? ("已连上 " + browserName + "（共 " + (st.cdp.targetCount || 0) + " 个标签页，各网页登录状态会长期保存在本机）")
+    : ("检测到 " + browserName + "，点「一键连接」将打开浏览器窗口，登录一次账号后即可长期记住。");
   if (statusEl) statusEl.textContent = cdpState;
 
   var providers = Array.isArray(st.providers) && st.providers.length > 0

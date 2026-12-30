@@ -217,12 +217,115 @@ test("离线仍能握手和列能力，不将主机能力清单冒充联机成�
   const env=testHostEnv(cwd,{EXOSKELETON_RUNTIME_FILE:join(cwd,"absent.json")});
   const client=await openClient({cwd,env});
   try{
-    assert.equal(client.tools.length,9);
-    assert.ok(client.tools.some(t=>t.name==="exo_assist"));
-    assert.ok(client.tools.some(t=>t.name==="open_exoskeleton"));
+    const names = new Set(client.tools.map(t => t.name));
+    assert.equal(names.size, client.tools.length, "工具名不能重复");
+    for (const name of ["exo_state","exo_organ","exo_assist","exo_send","exo_open",
+      "exo_open_status","exo_receipt","exo_inbox","open_exoskeleton"])
+      assert.ok(names.has(name), "缺少原工具 " + name);
+    const memory = client.tools.find(t => t.name === "exo_memory");
+    assert.ok(memory, "缺少 exo_memory");
+    assert.equal(memory.annotations.readOnlyHint, true);
+    assert.deepEqual(memory.inputSchema.properties.op.enum, ["catalog","sources","tree","search","read"]);
+    assert.match(client.init.instructions, /exo_memory/);
     assert.ok(client.tools.every(t=>t.inputSchema.additionalProperties===false));
     await assert.rejects(client.invoke("exo_state",{view:"discover"}),/离线/);
+    await assert.rejects(client.invoke("exo_memory",{op:"catalog"}),/离线/);
     assert.deepEqual(await client.rpc("ping"),{});
     await assert.rejects(client.invoke("not_a_tool"),/未知工具/);
   } finally { await client.close(); }
 }));
+
+test("本地资料从目录、检索到原文只走同一中枢 MCP，不注册项目或代填身份", () => fixture(async cwd => {
+  const runtime = join(cwd, "runtime.json"), seen = [];
+  const scope = {sourceId:"notes", origin:"external_source"};
+  const path = "external/notes/示例/结构.md";
+  const hit = {...scope, path, lineStart:3, lineEnd:4};
+  const answers = [
+    {sources:[scope], mounts:[]}, {...scope, files:[{virtualPath:path}]}, {...scope, cortex:[{path}]},
+    {...scope, hits:[hit]}, {...hit, content:"第一行\n第二行"},
+  ];
+  let origin;
+  const http = createServer(async (req,res) => {
+    res.setHeader("content-type","application/json");
+    if (req.url === "/health") return res.end(JSON.stringify({ok:true,pid:process.pid,origin,projectTeam:1}));
+    let text = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text || "{}");
+    seen.push({method:req.method, url:req.url, body});
+    const op = body.params?.arguments?.op;
+    res.end(JSON.stringify({jsonrpc:"2.0",id:body.id,result:{structuredContent:{
+      ok:true, op, backend:"cortex", data:answers[seen.length - 1],
+    }}}));
+  });
+  const {listenIsolatedHttp} = await import("../../daemon/isolated-http.mjs");
+  await listenIsolatedHttp(http);
+  try {
+    origin = "http://127.0.0.1:" + http.address().port;
+    await writeFile(runtime,JSON.stringify({origin,pid:process.pid}));
+    const client = await openClient({cwd,env:testHostEnv(cwd,{EXOSKELETON_RUNTIME_FILE:runtime})});
+    try {
+      const ask = async args => {
+        const index = seen.length;
+        const result = await client.invoke("exo_memory",args);
+        const {method,url,body} = seen[index];
+        assert.equal(method,"POST");
+        assert.equal(url,"/api/exoskeleton/mcp");
+        assert.deepEqual(body,{jsonrpc:"2.0",id:body.id,method:"tools/call",params:{name:"exo_memory",arguments:args}});
+        assert.deepEqual(result,answers[index]);
+        return result;
+      };
+      const {sources} = await ask({op:"catalog"});
+      const {sourceId} = sources[0];
+      const {files} = await ask({op:"sources",sourceId});
+      await ask({op:"tree",sourceId});
+      const {hits} = await ask({op:"search",sourceId,query:"结构",topK:2,workspaceDir:cwd});
+      assert.equal(hits[0].path, files[0].virtualPath);
+      await ask({op:"read",...hits[0],maxChars:100});
+    } finally { await client.close(); }
+    assert.equal(seen.length,answers.length);
+  } finally {
+    http.closeAllConnections();
+    await new Promise(resolve=>http.close(resolve));
+  }
+}));
+
+test("资料查询只接受只读参数，拒绝夹带写入、越界路径和无效行号", async () => {
+  let calls = 0;
+  await assert.rejects(call("exo_memory",{op:"call",tool:"exo_memory",args:{op:"catalog"}},async () => { calls++; }),
+    /直接传给 exo_memory.*"op":"catalog"/);
+  for (const args of [{op:"save"}, {op:"propose"}, {op:"sync"}, {op:"mark_stale"},
+    {op:"sources",action:"add"}, {op:"catalog",args:{op:"save"}}, {op:"tree",content:"写入"},
+    {op:"tree",sourceId:"a",mountId:"b"}, {op:"tree",sourceId:"a",origin:"vault_mount"},
+    {op:"sources",mountId:"b"}, {op:"search"}, {op:"search",query:"词",topK:0},
+    {op:"read"}, {op:"read",path:"../其他.md"}, {op:"read",path:"C:\\文档.md"},
+    {op:"read",path:"文档.md",lineStart:0}, {op:"read",path:"文档.md",lineStart:2,lineEnd:1}])
+    await assert.rejects(call("exo_memory",args,async () => { calls++; }));
+  assert.equal(calls,0);
+});
+
+test("指定资料来源时验证空命中，拒绝旧核忽略编号、错库或伪成功，不自动回退", async () => {
+  const source = {sourceId:"a",origin:"external_source"}, mount = {mountId:"b",origin:"vault_mount"};
+  const query = {op:"search",query:"示例",sourceId:"a"};
+  const ok = (data,backend="cortex") => ({structuredContent:{ok:true, op:"search", backend, data}});
+  let count = 0;
+  const api = (result,patch={}) => async (_,body) => {
+    count++;
+    return {jsonrpc:"2.0",id:body.id,result,...patch};
+  };
+  for (const data of [{hits:[]}, {...mount,hits:[]}, {...source,sourceId:"x",hits:[]},
+    {...source,origin:"vault_mount",hits:[]}])
+    await assert.rejects(call("exo_memory",query,api(ok(data))),/指定资料来源.*更新中枢/);
+  assert.equal(count,4);
+  const empty = {...source,hits:[]}, oldLibrary = {...mount,hits:[]};
+  assert.deepEqual(await call("exo_memory",query,api(ok(empty))),empty);
+  assert.deepEqual(await call("exo_memory",{op:"search",query:"示例",mountId:"b"},
+    api(ok(oldLibrary,"wb_vault"))),oldLibrary);
+  await assert.rejects(call("exo_memory",query,api(ok(empty),{id:"other"})),/本次资料查询/);
+  await assert.rejects(call("exo_memory",query,api({}, {error:{message:"资料已停用"}})),/资料已停用/);
+  await assert.rejects(call("exo_memory",query,api({isError:true,content:[{type:"text",text:"来源不存在"}]})),/来源不存在/);
+  await assert.rejects(call("exo_memory",{op:"catalog"},api({isError:true,
+    content:[{type:"text",text:"未知的 exo_memory 操作：catalog"}]})),/更新外骨骼中枢/);
+  await assert.rejects(call("exo_memory",query,api({content:[{type:"text",text:"[]"}]})),/更新外骨骼中枢/);
+  await assert.rejects(call("exo_memory",query,api(ok({...empty,ok:false,error:"不可读"}))),/不可读/);
+});

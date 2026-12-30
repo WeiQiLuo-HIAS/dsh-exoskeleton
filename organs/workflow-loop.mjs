@@ -17,7 +17,7 @@ export const WORKFLOW_LOOP_META = Object.freeze({
   id: "workflow-loop", name: "循环工作流",
   summary: "热插拔通用循环工作流器官：纯文本流程定义、模板派生同步、轮次防爆与急停保护、目标文件自动快照与字节级一键回滚、跨端人类验收门禁与正面结论归档。",
   kind: "organ", enabled: true, status: "ready", provides: ["organ:workflow-loop"],
-  actions: ["help", "define", "branch", "fork", "sync_base", "list", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "rollback", "conclude", "stop_all"],
+  actions: ["help", "define", "branch", "fork", "sync_base", "list", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "auto_supersede_gate", "rollback", "conclude", "stop_all"],
 });
 const VALID_WORKFLOW_ACTIONS = new Set(WORKFLOW_LOOP_META.actions);
 const WORKFLOW_LOOP_HELP = Object.freeze({
@@ -37,6 +37,7 @@ const WORKFLOW_LOOP_HELP = Object.freeze({
     run_round: "推进下一轮迭代（改前自动拍快照、可选借用外部工具、计算指标差分与停滞检测）。",
     request_human_gate: "向人类发起阶段验收门禁，等待审批决定。",
     submit_human_feedback: "提交人类验收反馈（approve_finish / continue / rollback）。",
+    auto_supersede_gate: "检测到原会话已直接回复后自动解除 waiting_human 等待态并转回运行。",
     rollback: "将目标文件按字节级精确回滚到指定历史轮次快照。",
     conclude: "在人类 approve_finish 后将正面结论写入长期记忆并收口。",
     stop_all: "立即中止所有运行中的循环工作流。",
@@ -86,6 +87,7 @@ export function createWorkflowLoopOrgan(opts = {}) {
   const summarizeRun = (r) => ({
     runId: r.runId, workflowId: r.workflowId, workspaceDir: r.workspaceDir, title: r.title, status: r.status,
     currentRound: r.currentRound, maxRounds: r.maxRounds, bestRound: pickBestRound(r), hasPendingGate: Boolean(r.pendingGate), updatedAt: r.updatedAt,
+    ...(r.lastGateSupersededNote ? { lastGateSupersededAt: r.lastGateSupersededAt, lastGateSupersededNote: r.lastGateSupersededNote } : {}),
   });
   const saveRun = (run) => { mkdirSync(runsDir, { recursive: true }); run.updatedAt = new Date(nowFn()).toISOString(); atomicWriteJson(runPathOf(run.runId), run); };
   const loadRunChecked = (rawId, ws) => {
@@ -102,14 +104,12 @@ export function createWorkflowLoopOrgan(opts = {}) {
   const busy = new Set();
   let stopEpoch = 0;
   async function invoke(actionRaw, args = {}) {
-    const action = cleanStr(actionRaw, 48).toLowerCase();
-    const runId = cleanStr(args.runId, 96);
+    const action = cleanStr(actionRaw, 48).toLowerCase(), runId = cleanStr(args.runId, 96);
     const key = process.platform === "win32" ? runId.toLowerCase() : runId;
-    const write = key && ["start", "run_round", "rollback", "request_human_gate", "submit_human_feedback", "conclude"].includes(action);
+    const write = key && ["start", "run_round", "rollback", "request_human_gate", "submit_human_feedback", "auto_supersede_gate", "conclude"].includes(action);
     if (write && busy.has(key)) return { ok: false, blocked: true, reason: "run_busy", error: "同一工作流正在处理中，请先查询 status，勿重复执行。" };
     if (write) busy.add(key);
-    try { return await handleAction(action, args); }
-    finally { if (write) busy.delete(key); }
+    try { return await handleAction(action, args); } finally { if (write) busy.delete(key); }
   }
 
   async function handleAction(actionRaw, args = {}) {
@@ -148,6 +148,28 @@ export function createWorkflowLoopOrgan(opts = {}) {
       }
       emitEvent("workflow.stopped_all", { haltedCount: haltedRunIds.length, haltedRunIds, reason: cleanStr(args.reason, 160), at: nowIso });
       return { ok: true, stoppedAll: true, haltedCount: haltedRunIds.length, haltedRunIds, at: nowIso };
+    }
+    if (action === "auto_supersede_gate") {
+      const run = loadRunChecked(args.runId, args.workspaceDir);
+      if (!run || run.status !== "waiting_human") return { ok: true, skipped: true, runId: cleanStr(args.runId, 96), status: run?.status || "missing" };
+      const prevGate = run.pendingGate && typeof run.pendingGate === "object" ? run.pendingGate : null;
+      const questionId = cleanStr(prevGate?.questionId, 100), reason = cleanStr(args.reason, 80) || "user_replied_in_session";
+      const note = cleanStr(args.note, 260) || "已在对应会话直接回复，自动解除等待";
+      const parsedAt = typeof args.userReplyAt === "number" ? args.userReplyAt : Date.parse(String(args.userReplyAt || ""));
+      const atIso = new Date(Number.isFinite(parsedAt) && parsedAt > 0 ? parsedAt : now).toISOString();
+      const hostId = cleanStr(args.hostId || run.ownerSession?.hostId, 64).toLowerCase(), sessionId = cleanStr(args.sessionId || run.ownerSession?.sessionId, 140);
+      if (questionId && resolveHumanGate && args.skipKernelResolve !== true) {
+        try { await resolveHumanGate({ workspaceDir: run.workspaceDir, questionId, answer: note, actor: "auto_supersede", override: true }); } catch {}
+      }
+      const fb = { decision: "superseded_by_session", choice: "", note, reason, at: atIso, autoSuperseded: true, ...(hostId ? { hostId } : {}), ...(sessionId ? { sessionId } : {}) };
+      const latest = (run.rounds || []).at(-1); if (latest) latest.humanFeedback = fb;
+      (Array.isArray(run.gateHistory) ? run.gateHistory : (run.gateHistory = [])).push({ questionId, round: prevGate?.round ?? run.currentRound, decision: "superseded_by_session", feedback: note, actor: "auto_supersede", reason, autoSuperseded: true, at: atIso });
+      run.pendingGate = null; run.status = "running"; run.lastGateSupersededAt = atIso; run.lastGateSupersededReason = reason;
+      run.lastGateSupersededNote = cleanStr(args.displayNote, 160) || "已在原会话继续对话，自动解除等待";
+      if (!run.ownerSession && sessionId) run.ownerSession = { hostId: hostId || "antigravity", sessionId, updatedAt: nowIso };
+      saveRun(run);
+      emitEvent("workflow.gate_superseded", { runId: run.runId, workflowId: run.workflowId, workspaceDir: run.workspaceDir, round: prevGate?.round ?? run.currentRound, questionId, previousStatus: "waiting_human", status: run.status, reason, note, hostId, sessionId, at: atIso });
+      return { ok: true, superseded: true, runId: run.runId, workflowId: run.workflowId, workspaceDir: run.workspaceDir, questionId, previousStatus: "waiting_human", status: run.status, run };
     }
 
     const gate = checkAllowed({ readOnly: false });
@@ -256,7 +278,7 @@ export function createWorkflowLoopOrgan(opts = {}) {
       const recentFps = (run.rounds || []).slice(-(run.stagnationLimit - 1)).map((r) => r.fingerprint);
       const stagnated = recentFps.length >= run.stagnationLimit - 1 && recentFps.every((x) => x === fp);
       const roundRec = { round: nextRound, summary, metrics: mergedMetrics, deltaFromPrev, borrowResults, snapshotTag: postSnapshot.tag, fingerprint: fp, stagnated, createdAt: nowIso };
-      delete run.lastFailure;
+      delete run.lastFailure; delete run.lastGateSupersededNote; delete run.lastGateSupersededAt; delete run.lastGateSupersededReason;
       run.currentRound = nextRound; run.status = "running"; run.rounds.push(roundRec); saveRun(run);
       emitEvent("workflow.round_completed", { runId: run.runId, workflowId: run.workflowId, round: nextRound, metrics: mergedMetrics, stagnated, at: nowIso });
       const question = (args.requestHumanGate === true || args.waitHuman === true) ? await openGateForRun(run, args, nowIso) : null;

@@ -31,12 +31,27 @@ export function renderCockpitBaseStyles() {
     font-family: inherit;
     color: inherit;
   }
+  a,
+  [role="button"],
+  [role="menuitem"],
+  [role="treeitem"],
+  [role="tab"] {
+    transition-property: background-color, border-color, color, box-shadow, opacity, transform;
+    transition-duration: var(--exo-dur-fast);
+    transition-timing-function: var(--exo-ease-out);
+  }
+  input,
+  textarea,
+  select {
+    transition-property: border-color, background-color, color, box-shadow, opacity;
+    transition-duration: var(--exo-dur-fast);
+    transition-timing-function: var(--exo-ease-out);
+  }
   button {
     background: none;
     border: none;
     padding: 0;
     cursor: pointer;
-    outline: none;
     transition:
       transform var(--exo-dur-fast) var(--exo-ease-out),
       background-color var(--exo-dur-fast) var(--exo-ease-out),
@@ -48,7 +63,46 @@ export function renderCockpitBaseStyles() {
   button:active:not(:disabled) { transform: scale(0.975); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   button:disabled:active { transform: none; }
-  input, textarea, select { outline: none; }
+  button:focus:not(:focus-visible),
+  a:focus:not(:focus-visible),
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible),
+  select:focus:not(:focus-visible),
+  summary:focus:not(:focus-visible),
+  [tabindex]:focus:not(:focus-visible),
+  [role="button"]:focus:not(:focus-visible),
+  [role="tab"]:focus:not(:focus-visible),
+  [role="menuitem"]:focus:not(:focus-visible),
+  [role="treeitem"]:focus:not(:focus-visible) {
+    outline: none;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="menuitem"]:focus-visible,
+  [role="treeitem"]:focus-visible {
+    outline: 2px solid var(--exo-brand-accent);
+    outline-offset: 1px;
+  }
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex],
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="treeitem"] {
+    scroll-margin-top: 56px;
+  }
 
   svg.ic {
     width: 16px;
@@ -94,6 +148,8 @@ export function renderCockpitBaseStyles() {
     font-size: 12.5px;
   }
   .btn-mini {
+    min-width: 24px;
+    min-height: 26px;
     height: 27px;
     padding: 0 10px;
     font-size: 12px;
@@ -148,6 +204,8 @@ export function renderCockpitBaseStyles() {
   .icon-btn {
     width: 30px;
     height: 30px;
+    min-width: 24px;
+    min-height: 24px;
     border-radius: var(--exo-radius-sm);
     display: inline-flex;
     align-items: center;
@@ -156,8 +214,16 @@ export function renderCockpitBaseStyles() {
     position: relative;
     flex-shrink: 0;
   }
+  .icon-btn-compact {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: 6px;
+  }
   .icon-btn:hover:not(:disabled) { background: var(--exo-bg-subtle); color: var(--exo-ink-primary); }
-  .icon-btn.active { background: var(--exo-bg-surface-active); color: var(--exo-ink-primary); }
+  .icon-btn.active,
+  .icon-btn.is-active { background: var(--exo-bg-surface-active); color: var(--exo-ink-primary); }
 
   /* Pure CSS Status Dots & Badges (Zero Emoji) */
   .status-dot {
@@ -188,6 +254,12 @@ export function renderCockpitBaseStyles() {
     background: var(--exo-bg-subtle);
     color: var(--exo-ink-secondary);
     font-variant-numeric: tabular-nums;
+  }
+  button.pill-chip,
+  .pill-chip[role="button"] {
+    min-width: 24px;
+    min-height: 24px;
+    height: 24px;
   }
   .pill-chip.ok { background: var(--exo-ok-soft); color: var(--exo-ok); }
   .pill-chip.amber { background: var(--exo-amber-soft); color: var(--exo-amber); }
@@ -317,7 +389,7 @@ export function renderCockpitBaseStyles() {
      2. APP SHELL, ADAPTIVE TOPBAR & 420px SENTINEL SEGMENT BAR
      ========================================================================== */
   .cockpit-shell {
-    width: 100vw;
+    width: 100%;
     height: 100vh;
     display: flex;
     flex-direction: column;
@@ -518,33 +590,68 @@ export function renderCockpitBaseStyles() {
     border-top: 1px solid var(--exo-border-hairline);
   }
 
-  /* Compact Search Trigger (Zero Icon/KBD Overlap) */
+  /* Visible Pseudo-Search Command Trigger (Zero Icon/KBD Overlap, Adaptive Width) */
   .cmdk-trigger {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 9px;
+    justify-content: space-between;
+    gap: 7px;
+    width: 232px;
+    min-width: 156px;
+    max-width: 244px;
+    height: 29px;
+    min-height: 28px;
+    padding: 0 6px 0 10px;
     border-radius: var(--exo-radius-sm);
     background: var(--exo-bg-surface);
-    border: 1px solid var(--exo-border-hairline);
+    border: 1px solid var(--exo-border-subtle);
+    box-shadow: var(--exo-shadow-xs);
     font-size: 12px;
-    color: var(--exo-ink-secondary);
+    color: var(--exo-ink-tertiary);
     white-space: nowrap;
-    flex-shrink: 0;
+    flex: 0 1 232px;
+    overflow: hidden;
   }
   .cmdk-trigger:hover {
     border-color: var(--exo-border-strong);
+    background: var(--exo-bg-surface-hover);
     color: var(--exo-ink-primary);
+  }
+  .cmdk-trigger-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+  .cmdk-trigger .cmdk-label,
+  .cmdk-trigger .cmdk-placeholder {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--exo-ink-tertiary);
+    font-weight: 450;
+  }
+  .cmdk-trigger:hover .cmdk-label,
+  .cmdk-trigger:hover .cmdk-placeholder {
+    color: var(--exo-ink-secondary);
   }
   .kbd-cap {
     font-family: var(--exo-font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 10.5px;
+    font-weight: 550;
     line-height: 1.2;
     color: var(--exo-ink-tertiary);
-    padding: 1px 5px;
-    border-radius: 4px;
+    padding: 2px 5px;
+    border-radius: 5px;
     background: var(--exo-bg-subtle);
+    border: 1px solid var(--exo-border-hairline);
+    box-shadow: inset 0 -1px 0 var(--exo-border-hairline);
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -828,7 +935,8 @@ export function renderCockpitBaseStyles() {
     border-color: var(--exo-amber);
   }
   .ui-update-pill-footer {
-    height: 20px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
     font-size: 11px;
   }
@@ -1058,6 +1166,7 @@ export function renderCockpitBaseStyles() {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    text-wrap: balance;
   }
   .section-sub {
     font-size: 12.5px;

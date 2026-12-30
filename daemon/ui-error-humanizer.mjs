@@ -17,7 +17,7 @@ export function humanizeUiError(rawMsg, fallback = "") {
     return "目标文件在等待确认期间有新改动，请核对最新内容后再点确认继续。";
   }
   if (/请显式传\s*override\s*[:=]\s*true|\boverride\s*[:=]\s*true\b/i.test(msg)) {
-    return "该项之前已有确认记录，如需更改请点确认覆盖后再提交。";
+    return "这项之前已经确认过，如需修改请点覆盖确认。";
   }
   if (/confirmed\s*[:=]\s*true/i.test(msg)) {
     return "此操作需要你的手动确认，请在界面上点选确认按钮。";
@@ -31,7 +31,7 @@ export function humanizeUiError(rawMsg, fallback = "") {
 
   // 2. Network / HTTP / OS / JS runtime exceptions -> calm plain Chinese
   if (/(?:Failed to fetch|Load failed|NetworkError|fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|AbortError|ERR_NETWORK|signal timed out)/i.test(msg)) {
-    return "与本地服务连接暂时波动，请稍后重试。";
+    return "与本机服务连接暂时波动，请稍后重试。";
   }
   if (/^Method\s+[A-Z]+\s+not\s+allowed\b/i.test(msg)) {
     return "当前操作暂不可用，请刷新页面后重试。";

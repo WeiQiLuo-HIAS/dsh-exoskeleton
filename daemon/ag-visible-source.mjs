@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { agVisibleMessage, hasTruncatedVisibleField } from "./ag-visible-message.mjs";
 import { historyAvailability } from "./history-availability.mjs";
-import { createSessionMediaRegistry } from "./mobile-session-media.mjs";
+import { createSessionMediaRegistry, extractAssistantFileAttachments } from "./mobile-session-media.mjs";
 import { isPathWithin, sameWorkspace } from "../core/shared-text-ws.mjs";
 
 const productOrder = ["antigravity", "antigravity-ide", "antigravity-cli"];
@@ -1230,6 +1230,7 @@ async function readPage(
   transcriptPath = "",
   compactStat = null,
   indexCaches = null,
+  assistantMedia = null,
 ) {
   if (!Number.isSafeInteger(size) || size < 0 || (through !== undefined &&
       (!Number.isSafeInteger(through) || through < 0 || through > size))) return stale();
@@ -1291,6 +1292,25 @@ async function readPage(
     const cleanRows = ordered
       .filter((entry) => !entry._placeholder && entry.text)
       .map(({ _lookupKey, _placeholder, ...rest }) => rest);
+    if (assistantMedia && cleanRows.length > 0) {
+      const cachedRoots = typeof assistantMedia._resolveAllowedRootsSync === "function"
+        ? assistantMedia._resolveAllowedRootsSync()
+        : null;
+      for (const entry of cleanRows) {
+        if (entry.role !== "assistant" || !entry.text) continue;
+        const existing = Array.isArray(entry.attachments) ? entry.attachments : [];
+        const discovered = extractAssistantFileAttachments({
+          text: entry.text,
+          sessionId: sid,
+          sessionMedia: assistantMedia,
+          existingAttachments: existing,
+          _cachedRoots: cachedRoots,
+        });
+        if (discovered.length > 0) {
+          entry.attachments = [...existing, ...discovered];
+        }
+      }
+    }
     return {
       ok: true,
       rows: cleanRows,
@@ -1460,6 +1480,9 @@ export function createAgVisibleSource({
     geminiRoot: enabled ? root : "",
   });
   const registerAtt = typeof registerMedia === "function" ? registerMedia : mediaRegistry.register;
+  const assistantMedia = typeof registerMedia === "function"
+    ? { ...mediaRegistry, register: registerMedia }
+    : mediaRegistry;
   const entries = new Map();
   const fullIndexCache = new Map();
   const compactLineCache = new Map();
@@ -1591,6 +1614,7 @@ export function createAgVisibleSource({
             located.path,
             stat,
             indexCaches,
+            assistantMedia,
           );
           // Release file handle promptly before post-read verification so Windows
           // writers never encounter handle contention during atomic rename/truncate.

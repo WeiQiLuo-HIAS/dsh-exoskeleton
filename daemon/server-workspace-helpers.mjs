@@ -11,6 +11,7 @@ import {
   resolveMainWorkspace,
 } from "../loader/workspace-pool.js";
 import { mobileWorkspaceState } from "./mobile-workspace-read.mjs";
+import { readTicketDetail } from "./ticket-detail.mjs";
 import { executeEnhancedWbPlan } from "./plan-shortcuts.mjs";
 import {
   filterHumanVisibleWorkspaces,
@@ -26,6 +27,7 @@ import {
   createStandaloneHostBridge,
   headerValue,
   isSameFsPath,
+  sendJson,
 } from "./server-helpers.mjs";
 
 const PREVIEW_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
@@ -1438,6 +1440,33 @@ export function createWorkspaceHelpers(ctx) {
       extraRoutes: () => {
         const baseRoutes = typeof baseHandlers.extraRoutes === "function" ? baseHandlers.extraRoutes() : [];
         return baseRoutes.map((route) => {
+          if (route?.suffix === "/ticket") return {
+            ...route,
+            handler: async (call) => {
+              const { req, res, url } = call;
+              const sp = url.searchParams;
+              // The kernel still owns the flat workspaceDir/sessionId response
+              // used by project-team and cursors. Never fall back after a miss.
+              if (!sp.has("workspace")) return route.handler(call);
+              if (req.method !== "GET") {
+                res.setHeader("allow", "GET");
+                return sendJson(res, 405, { ok: false, error: "工单详情仅支持 GET。" });
+              }
+              if (sp.getAll("workspace").length !== 1 || sp.getAll("ticketId").length !== 1 ||
+                  sp.getAll("workspaceDir").length > 1 || sp.has("sessionId")) {
+                return sendJson(res, 400, { ok: false, error: "请指定一个项目目录 workspace 和一个工单号 ticketId。" });
+              }
+              const result = await readTicketDetail({
+                pool: {
+                  listWorkspaces: () => getPool().listWorkspaces(),
+                  resolveEntry: ctx.resolveMountedEntry ?? (hint => getPool().resolveEntry(hint)),
+                },
+                workspace: sp.get("workspace"), workspaceDir: sp.get("workspaceDir") ?? undefined,
+                ticketId: sp.get("ticketId"),
+              });
+              sendJson(res, result.status ?? 200, result);
+            },
+          };
           if (!route || route.suffix !== "/preview" || typeof route.handler !== "function") return route;
           return {
             ...route,

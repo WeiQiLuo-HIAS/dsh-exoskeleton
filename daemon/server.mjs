@@ -46,22 +46,23 @@ import { mountCapabilityRegistryRoutes } from "./capability-registry.mjs";
 import { createCodexMobile } from "./codex-mobile.mjs";
 import { createCodexReconnectWatcher, mountCodexBackgroundReceiveRoutes } from "./codex-reconnect-watcher.mjs";
 import { mountCortexRoutes } from "./cortex-routes.mjs";
+import { createDecisionLiveState, findSupersededWorkflowRuns, isHumanSessionReplySource } from "./decision-live-state.mjs";
 import { createE2eeStreamServer } from "./e2ee-stream.mjs";
 import { createE2eeStreamHandlers } from "./e2ee-stream-handlers.mjs";
 import { mountExtensionSlotRoutes } from "./extension-slots.mjs";
 import { createFirstUpgrade } from "./first-upgrade.mjs";
 import { mountFrpTunnelRoutes } from "./frp-tunnel.mjs";
 import { mountHandoffInboxRoutes } from "./handoff-inbox.mjs";
-import { mountHandoffPackRoutes } from "./handoff-pack.mjs";
+import { filterOverviewPendingDecisions, mountHandoffPackRoutes } from "./handoff-pack.mjs";
 import { mountHarnessAssetCardRoutes } from "./harness-asset-card.mjs";
 import { describeDshHistory, mountHistoryAvailability } from "./history-availability.mjs";
 import { createImBridgeHub, mountImBridgeRoutes } from "./im-bridge-adapter.mjs";
 import { createRelayTransportRegistry } from "./relay-transport-adapter.mjs";
 import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
 import { mountMobileDelegateRoute } from "./mobile-delegate.mjs";
-import { mountMobileFileShareRoutes } from "./mobile-file-share.mjs";
+import { mountMobileFileShareRoutes, resolveApprovedRoots } from "./mobile-file-share.mjs";
 import { isLiveHostDiscoveryBlocked, mountMobileHostRoutes } from "./mobile-host-routes.mjs";
-import { createSessionMediaRegistry } from "./mobile-session-media.mjs";
+import { createSessionMediaRegistry, enrichAssistantMessagesWithAttachments } from "./mobile-session-media.mjs";
 import { mountMobileRelayRoutes } from "./mobile-relay.mjs";
 import { createMobileUpdate } from "./mobile-update.mjs";
 import { mobileWorkspaceState } from "./mobile-workspace-read.mjs";
@@ -195,6 +196,87 @@ export async function startExoskeletonDaemon(options = {}) {
         ? resolve(options.distDir.trim())
         : join(PKG_ROOT, "dist");
 
+    const knownWorkspacesPath = join(exoHome, "known-workspaces.json");
+    const MAX_KNOWN_WORKSPACES = 30;
+    const defaultPlaceholderWs = resolve(join(exoHome, "default-workspace"));
+    const isValidKnownWorkspaceCandidate = (rawDir, { requireWorkbench = false } = {}) => {
+      if (typeof rawDir !== "string" || !rawDir.trim()) return "";
+      const abs = resolve(rawDir.trim());
+      if (isInternalExcludedWorkspaceDir(abs) || isSameFsPath(abs, defaultPlaceholderWs)) return "";
+      try {
+        if (!existsSync(abs) || !statSync(abs).isDirectory()) return "";
+        if (requireWorkbench && !existsSync(join(abs, ".workbench"))) return "";
+      } catch {
+        return "";
+      }
+      return abs;
+    };
+
+    const loadKnownWorkspaces = ({ includePriorRuntime = false } = {}) => {
+      const seen = new Set();
+      const out = [];
+      const pushDir = (d, opts) => {
+        const abs = isValidKnownWorkspaceCandidate(d, opts);
+        if (!abs) return;
+        const key = normalizeWorkspaceKey(abs);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(abs);
+      };
+      if (existsSync(knownWorkspacesPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(knownWorkspacesPath, "utf8"));
+          const list = Array.isArray(parsed?.workspaces) ? parsed.workspaces : [];
+          for (const item of list) {
+            pushDir(typeof item === "string" ? item : item?.workspaceDir);
+            if (out.length >= MAX_KNOWN_WORKSPACES) break;
+          }
+        } catch { /* ignore malformed known-workspaces.json */ }
+      }
+      if (includePriorRuntime && runtimeFilePath && existsSync(runtimeFilePath)) {
+        try {
+          const rt = JSON.parse(readFileSync(runtimeFilePath, "utf8"));
+          if (typeof rt?.activeWorkspaceDir === "string") {
+            pushDir(rt.activeWorkspaceDir, { requireWorkbench: true });
+          }
+          if (Array.isArray(rt?.workspaces)) {
+            for (const item of rt.workspaces) {
+              pushDir(typeof item === "string" ? item : item?.workspaceDir, { requireWorkbench: true });
+              if (out.length >= MAX_KNOWN_WORKSPACES) break;
+            }
+          }
+        } catch { /* ignore malformed runtime.json */ }
+      }
+      return out.slice(0, MAX_KNOWN_WORKSPACES);
+    };
+
+    const startupKnownWorkspaces = loadKnownWorkspaces({ includePriorRuntime: options.isolated !== true });
+    const knownWorkspacesList = startupKnownWorkspaces.slice();
+    const knownWorkspaceKeys = new Set(knownWorkspacesList.map((d) => normalizeWorkspaceKey(d)));
+    const persistKnownWorkspaces = () => {
+      try {
+        atomicWriteJson(knownWorkspacesPath, {
+          schemaVersion: 1,
+          updatedAt: new Date().toISOString(),
+          workspaces: knownWorkspacesList.slice(0, MAX_KNOWN_WORKSPACES),
+        });
+      } catch { /* best-effort workspace persistence */ }
+    };
+    const rememberKnownWorkspace = (rawDir, { requireWorkbench = false } = {}) => {
+      const abs = isValidKnownWorkspaceCandidate(rawDir, { requireWorkbench });
+      if (!abs) return false;
+      const key = normalizeWorkspaceKey(abs);
+      if (knownWorkspaceKeys.has(key)) return false;
+      knownWorkspaceKeys.add(key);
+      knownWorkspacesList.unshift(abs);
+      while (knownWorkspacesList.length > MAX_KNOWN_WORKSPACES) {
+        const dropped = knownWorkspacesList.pop();
+        if (dropped) knownWorkspaceKeys.delete(normalizeWorkspaceKey(dropped));
+      }
+      persistKnownWorkspaces();
+      return true;
+    };
+
     const userCfg = readUserConfig(configPath);
     const rawInitialWorkspaceDir = resolve(
       (typeof options.workspaceDir === "string" && options.workspaceDir.trim()) ||
@@ -207,6 +289,7 @@ export async function startExoskeletonDaemon(options = {}) {
       exoHome,
       runtimeFilePath,
       userCfgWorkspaceDir: userCfg.workspaceDir,
+      candidateDirs: startupKnownWorkspaces,
     });
     let initialWorkspaceDir = safeInitial.workspaceDir;
     const initialPlaceholderOnly = safeInitial.placeholderOnly;
@@ -240,12 +323,107 @@ export async function startExoskeletonDaemon(options = {}) {
     let workflowLoopOrgan = null;
     let closed = false;
 
+    const decisionLiveState = createDecisionLiveState(
+      options.decisionLiveStateOpts && typeof options.decisionLiveStateOpts === "object"
+        ? options.decisionLiveStateOpts
+        : {},
+    );
+    const workflowOwnerByQuestionId = new Map();
+    let workflowOwnersLastRefreshMs = 0;
+    let workflowOwnersInFlight = null;
+    let liveSessionsCache = { fetchedAtMs: 0, sessions: [] };
+    let liveSessionsInFlight = null;
+    let lastWorkflowReconcileMs = 0;
+    let workflowReconcileInFlight = null;
+    let captureBaselineForDecisionCard = null;
+    let handleUserSessionReplyEvent = null;
+    let reconcileLiveWorkflowGates = null;
+
+    const resolveCardOwnerFromCache = (ctx) => {
+      const qid = ctx?.questionId || "";
+      if (!qid) return null;
+      return workflowOwnerByQuestionId.get(qid) || null;
+    };
+
+    const refreshWorkflowOwners = async (force = false) => {
+      if (!workflowLoopOrgan) return;
+      const nowMs = Date.now();
+      if (!force && nowMs - workflowOwnersLastRefreshMs < 2000) return;
+      if (workflowOwnersInFlight) return workflowOwnersInFlight;
+      workflowOwnersInFlight = (async () => {
+        try {
+          const runsRes = await workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true });
+          const runs = Array.isArray(runsRes?.runs) ? runsRes.runs : [];
+          for (const run of runs) {
+            const qid = typeof run?.pendingGate?.questionId === "string" ? run.pendingGate.questionId.trim() : "";
+            if (!qid) continue;
+            const ownerHostId = typeof run?.ownerSession?.hostId === "string" ? run.ownerSession.hostId.trim().toLowerCase() : "";
+            const ownerSessionId = typeof run?.ownerSession?.sessionId === "string" ? run.ownerSession.sessionId.trim() : "";
+            const meta = {
+              questionId: qid,
+              id: `q:${qid}`,
+              runId: String(run.runId || ""),
+              workflowId: String(run.workflowId || ""),
+              workspaceDir: String(run.workspaceDir || ""),
+              ...(ownerHostId ? { ownerHostId } : {}),
+              ...(ownerSessionId ? { ownerSessionId } : {}),
+              ...(run.pendingGate?.openedAt ? { createdAt: run.pendingGate.openedAt } : {}),
+            };
+            if (ownerSessionId) {
+              workflowOwnerByQuestionId.set(qid, meta);
+            }
+            decisionLiveState.rememberCardMeta(meta);
+          }
+          workflowOwnersLastRefreshMs = Date.now();
+        } catch { /* best-effort workflow owner lookup */ }
+      })().finally(() => {
+        workflowOwnersInFlight = null;
+      });
+      return workflowOwnersInFlight;
+    };
+
     const reloadHub = { controller: null };
     const resolveApiBase = () => apiBase || null;
 
     function emitDaemonEvent(eventName, payload) {
       if (eventName === "shell.updated" || eventName === "session.message_injected" || eventName === "session.delivery_acked") {
         try { group?.invalidateCatalogCache?.(); } catch { /* ignore */ }
+      }
+      if (
+        eventName === "question.opened"
+        || eventName === "remote.approval"
+        || eventName === "workflow.human_gate_opened"
+        || eventName === "review.compared"
+        || eventName === "memory.proposal_pending"
+      ) {
+        try {
+          if (payload && typeof payload === "object") {
+            const meta = decisionLiveState.rememberCardMeta(payload);
+            if (eventName === "workflow.human_gate_opened") {
+              void refreshWorkflowOwners(true).then(() => {
+                if (meta && typeof captureBaselineForDecisionCard === "function") {
+                  void captureBaselineForDecisionCard(meta);
+                }
+              });
+            } else if (meta && typeof captureBaselineForDecisionCard === "function") {
+              void captureBaselineForDecisionCard(meta);
+            }
+          }
+        } catch { /* isolate decision live-state tracking */ }
+      } else if (
+        eventName === "question.resolved"
+        || eventName === "review.resolved"
+        || eventName === "memory.proposal_decided"
+        || eventName === "cortex.proposal_decided"
+        || eventName === "workflow.gate_superseded"
+      ) {
+        try {
+          if (payload && typeof payload === "object") {
+            decisionLiveState.forgetCard(payload);
+            const qid = typeof payload.questionId === "string" ? payload.questionId.trim() : "";
+            if (qid) workflowOwnerByQuestionId.delete(qid);
+          }
+        } catch { /* ignore */ }
       }
       for (const listener of daemonEventListeners) {
         try { listener(eventName, payload, ""); } catch { /* isolate listener failure */ }
@@ -351,6 +529,7 @@ export async function startExoskeletonDaemon(options = {}) {
       initialPlaceholderOnly,
       configPath,
       getPool: () => pool,
+      resolveMountedEntry: hint => origResolveEntry(hint),
       getSurface: () => surface,
       getHotOrgans: () => hotOrgans,
       getWorkflowLoopOrgan: () => workflowLoopOrgan,
@@ -383,6 +562,40 @@ export async function startExoskeletonDaemon(options = {}) {
           webServerHandlers: isPrimary ? webServerHandlers : {},
         }),
     });
+    const observeWorkspaceEntry = (entry, { explicit = false } = {}) => {
+      const wsDir = entry?.workspaceDir;
+      if (!wsDir) return entry;
+      if (explicit) {
+        rememberKnownWorkspace(wsDir, { requireWorkbench: false });
+      } else {
+        rememberKnownWorkspace(wsDir, { requireWorkbench: true });
+      }
+      if (entry?.startPromise && typeof entry.startPromise.then === "function") {
+        void entry.startPromise.then(() => {
+          rememberKnownWorkspace(wsDir, { requireWorkbench: true });
+        }).catch(() => {});
+      }
+      return entry;
+    };
+    const origEnsureWorkspace = pool.ensureWorkspace.bind(pool);
+    const origSetActiveWorkspaceDir = pool.setActiveWorkspaceDir.bind(pool);
+    const origResolveEntry = pool.resolveEntry.bind(pool);
+    const origResolveEntryForUrl = pool.resolveEntryForUrl.bind(pool);
+    const origBindSessionWorkspace = pool.bindSessionWorkspace.bind(pool);
+    pool.ensureWorkspace = (rawDir, opts) => observeWorkspaceEntry(origEnsureWorkspace(rawDir, opts));
+    pool.setActiveWorkspaceDir = (rawDir) => {
+      const next = origSetActiveWorkspaceDir(rawDir);
+      rememberKnownWorkspace(next, { requireWorkbench: false });
+      return next;
+    };
+    pool.resolveEntry = (hint) => observeWorkspaceEntry(origResolveEntry(hint));
+    pool.resolveEntryForUrl = (url) => observeWorkspaceEntry(origResolveEntryForUrl(url));
+    pool.bindSessionWorkspace = (sid, rawDir) => {
+      origBindSessionWorkspace(sid, rawDir);
+      if (typeof rawDir === "string" && rawDir.trim()) {
+        rememberKnownWorkspace(rawDir, { requireWorkbench: true });
+      }
+    };
 
     const uiSourceDir = typeof options.uiSourceDir === "string" && options.uiSourceDir.trim()
       ? resolve(options.uiSourceDir.trim())
@@ -553,9 +766,33 @@ export async function startExoskeletonDaemon(options = {}) {
           return false;
         }
       : undefined;
+    const getDeliverableRoots = () => {
+      const rawWorkspaces = pool?.listWorkspaces?.();
+      const workspaceDirs = Array.isArray(rawWorkspaces)
+        ? rawWorkspaces
+            .map((w) => (typeof w === "string" ? w : w?.workspaceDir))
+            .filter((d) => typeof d === "string" && d.trim() && !isInternalExcludedWorkspaceDir(d))
+        : [initialWorkspaceDir].filter(Boolean);
+      const brainExtraRoots = agGeminiRoot
+        ? [
+            { dir: join(agGeminiRoot, "antigravity", "brain"), label: "反重力产物" },
+            { dir: join(agGeminiRoot, "antigravity-ide", "brain"), label: "反重力产物" },
+            { dir: join(agGeminiRoot, "antigravity-cli", "brain"), label: "反重力产物" },
+          ]
+        : [];
+      if (isIsolated) {
+        return [...workspaceDirs, ...brainExtraRoots.map((r) => r.dir)];
+      }
+      const approved = resolveApprovedRoots({
+        workspaceDirs,
+        extraRoots: brainExtraRoots,
+      });
+      return approved.map((r) => r.dir);
+    };
     const sessionMedia = createSessionMediaRegistry({
       exoHome,
       geminiRoot: agGeminiRoot || "",
+      getDeliverableRoots,
     });
     const visibleAg = createAgVisibleSource({
       exoHome,
@@ -852,7 +1089,10 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => handoffInbox.dispose());
 
     // 5. Auto-sense kernel events & boot primary workspace kernel before mounting dependent services.
-    const offSurfaceSense = pool.subscribeAllEvents((eventName, payload) => {
+    const offSurfaceSense = pool.subscribeAllEvents((eventName, payload, eventWsDir) => {
+      if (eventWsDir) {
+        rememberKnownWorkspace(eventWsDir, { requireWorkbench: true });
+      }
       if (!eventName || eventName === "surface.updated") return;
       if (eventName === "mobile.updated" || eventName === "mobile.pair_request") {
         surface.recordAutoPulse({
@@ -870,6 +1110,14 @@ export async function startExoskeletonDaemon(options = {}) {
           reason: "成品预览更新",
         });
       } else if (eventName === "question.opened" || eventName === "remote.approval") {
+        try {
+          if (payload && typeof payload === "object") {
+            const meta = decisionLiveState.rememberCardMeta(payload);
+            if (meta && typeof captureBaselineForDecisionCard === "function") {
+              void captureBaselineForDecisionCard(meta);
+            }
+          }
+        } catch { /* ignore */ }
         surface.recordAutoPulse({
           autoModule: "fleet",
           actionSummary: typeof payload?.topic === "string" && payload.topic.trim() ? `待拍板：${payload.topic.trim()}` : "有协作事项等待你确认",
@@ -879,6 +1127,10 @@ export async function startExoskeletonDaemon(options = {}) {
         });
       } else if (eventName === "question.resolved") {
         if (payload?.questionId) {
+          try {
+            decisionLiveState.forgetCard(payload);
+            workflowOwnerByQuestionId.delete(String(payload.questionId));
+          } catch { /* ignore */ }
           mobileHost?.recordResolvedApproval?.({
             questionId: String(payload.questionId),
             ...(payload.workspaceDir ? { workspaceDir: payload.workspaceDir } : {}),
@@ -914,6 +1166,23 @@ export async function startExoskeletonDaemon(options = {}) {
     if (!bootResult?.ok && !pool.primary.loader.getKernel()) {
       await pool.stopAll().catch(() => {});
       throw new Error(bootResult?.error || "Failed to boot Exoskeleton workbench kernel");
+    }
+    if (!initialPlaceholderOnly) {
+      rememberKnownWorkspace(pool.primary.workspaceDir, { requireWorkbench: true });
+    }
+    if (startupKnownWorkspaces.length > 0) {
+      const restorePromises = [];
+      for (const savedWsDir of startupKnownWorkspaces) {
+        if (isSameFsPath(savedWsDir, pool.primary.workspaceDir)) continue;
+        if (!isValidKnownWorkspaceCandidate(savedWsDir, { requireWorkbench: true })) continue;
+        try {
+          const restoredEntry = origEnsureWorkspace(savedWsDir);
+          if (restoredEntry?.startPromise) restorePromises.push(restoredEntry.startPromise);
+        } catch { /* single broken workspace must never block daemon startup */ }
+      }
+      if (restorePromises.length > 0) {
+        await Promise.allSettled(restorePromises);
+      }
     }
 
     // 7. Mount remote tunnel, mobile relay, codexMobile & sessionRelay BEFORE rooms/watchers/swarm
@@ -978,6 +1247,18 @@ export async function startExoskeletonDaemon(options = {}) {
       evaluatePolicy: (o) => (policyRules ? policyRules.checkAction(o) : { ok: true, allowed: false, reason: "policy_not_ready", message: "策略模块尚未就绪" }),
       emitEvent: (ev, payload) => {
         emitDaemonEvent(ev, payload);
+        if (ev === "session.message_sent" && payload && typeof payload === "object") {
+          if (isHumanSessionReplySource(payload.fromHost, payload) && typeof handleUserSessionReplyEvent === "function") {
+            const atParsed = Date.parse(String(payload.deliveredAt || payload.createdAt || ""));
+            void handleUserSessionReplyEvent({
+              hostId: payload.targetHostId || payload.hostId || "",
+              sessionId: payload.targetSessionId || payload.sessionId || "",
+              workspaceDir: payload.workspaceDir || "",
+              atMs: Number.isFinite(atParsed) && atParsed > 0 ? atParsed : Date.now(),
+              source: payload.fromHost || "session_message_sent",
+            });
+          }
+        }
         if (ev === "session.message_sent" || ev === "session.message_injected") {
           surface.recordAutoPulse({
             actionSummary: `跨软件消息${ev === "session.message_injected" ? "已注入" : "已提交至"} ${payload?.targetHostId || "目标宿主"}${payload?.targetSessionId ? ` (${payload.targetSessionId.slice(0, 12)})` : ""}`,
@@ -1345,10 +1626,13 @@ export async function startExoskeletonDaemon(options = {}) {
                 if (!obsHist || obsHist.ok !== true) {
                   return { status: obsHist?.status || 404, payload: obsHist || { ok: false, error: "读取 API 观察员会话历史失败", messages: [] } };
                 }
-                const msgs = Array.isArray(obsHist.messages) ? obsHist.messages : [];
+                const msgs = enrichAssistantMessagesWithAttachments(
+                  Array.isArray(obsHist.messages) ? obsHist.messages : [],
+                  { sessionId, sessionMedia },
+                );
                 const lastMsg = [...msgs].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
                 if (lastMsg) rememberSessionPreview("api-observer", sessionId, lastMsg.text, "desktop_history");
-                return { status: 200, payload: obsHist };
+                return { status: 200, payload: msgs !== obsHist.messages ? { ...obsHist, messages: msgs } : obsHist };
               }
               if (hostId === "codex") {
                 if (!codexMobile || typeof codexMobile.historyCodexMobile !== "function") {
@@ -1367,6 +1651,7 @@ export async function startExoskeletonDaemon(options = {}) {
                 if (!cursor && msgs.length > limit) {
                   msgs = msgs.slice(-limit);
                 }
+                msgs = enrichAssistantMessagesWithAttachments(msgs, { sessionId, sessionMedia });
                 const lastMsg = [...msgs].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
                 if (lastMsg) rememberSessionPreview("codex", sessionId, lastMsg.text, "desktop_history");
                 return { status: 200, payload: { ...codexHist, messages: msgs } };
@@ -1378,7 +1663,7 @@ export async function startExoskeletonDaemon(options = {}) {
                 ? [...baseDirs, workspaceDir]
                 : baseDirs;
 
-              const history = await sessionHistory(
+              let history = await sessionHistory(
                 {
                   hostId,
                   sessionId,
@@ -1392,6 +1677,8 @@ export async function startExoskeletonDaemon(options = {}) {
                 },
               );
               if (history?.ok && Array.isArray(history.messages) && history.messages.length > 0) {
+                const enriched = enrichAssistantMessagesWithAttachments(history.messages, { sessionId, sessionMedia });
+                if (enriched !== history.messages) history = { ...history, messages: enriched };
                 const lastMsg = [...history.messages].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
                 if (lastMsg) rememberSessionPreview(hostId, sessionId, lastMsg.text, "desktop_history");
               }
@@ -1498,8 +1785,18 @@ export async function startExoskeletonDaemon(options = {}) {
           const result = await sessionRelay.sendToSession(relayPayload);
           if (result?.ok) {
             const targetSid = result.targetSessionId || sessionId;
+            const targetWs = result.workspaceDir || workspaceDir;
             const previewSource = (typeof result.reply === "string" && result.reply.trim()) ? result.reply : message;
             if (targetSid) rememberSessionPreview(hostId, targetSid, previewSource, "desktop_send");
+            if (typeof handleUserSessionReplyEvent === "function") {
+              await handleUserSessionReplyEvent({
+                hostId,
+                sessionId: targetSid,
+                workspaceDir: targetWs,
+                atMs: Date.now(),
+                source: "desktop_sessions_send",
+              }).catch(() => {});
+            }
           }
           sendJson(res, result?.ok ? 200 : (result?.status || 400), result);
         },
@@ -1551,8 +1848,10 @@ export async function startExoskeletonDaemon(options = {}) {
             res.setHeader("cache-control", "private, max-age=300");
             res.setHeader("content-security-policy", "default-src 'none'; sandbox");
             if (wantDownload) {
-              const safeName = String(result.name || "attachment").replace(/["\\\r\n\x00-\x1f]/g, "_");
-              res.setHeader("content-disposition", `attachment; filename="${safeName}"`);
+              const rawName = String(result.name || "attachment");
+              const asciiFallback = rawName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_").trim() || "attachment";
+              const encodedUtf8 = encodeURIComponent(rawName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+              res.setHeader("content-disposition", `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`);
             }
             res.end(buf);
           } catch {
@@ -2182,75 +2481,77 @@ export async function startExoskeletonDaemon(options = {}) {
       return 2;
     };
 
+    const handleWorkflowsList = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+        return;
+      }
+      if (!workflowLoopOrgan) {
+        sendJson(res, 503, { ok: false, error: "循环工作流模块尚未就绪" });
+        return;
+      }
+      const sp = new URL(req.url || `${API_PREFIX}/workflows`, "http://127.0.0.1").searchParams;
+      const rawQueryWs = sp.get("workspaceDir")?.trim() || "";
+      const rawActiveWs = pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir || "";
+      const activeFallbackWs = rawActiveWs && !isInternalExcludedWorkspaceDir(rawActiveWs) ? rawActiveWs : "";
+      const queryWorkspaceDir = rawQueryWs || activeFallbackWs;
+
+      if (typeof reconcileLiveWorkflowGates === "function") {
+        await reconcileLiveWorkflowGates({ force: false, fast: false }).catch(() => {});
+      }
+
+      const [defsRes, runsRes] = await Promise.all([
+        workflowLoopOrgan.invoke("list_definitions", {}),
+        workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true }),
+      ]);
+      const definitions = Array.isArray(defsRes?.definitions) ? defsRes.definitions : [];
+      const rawRuns = Array.isArray(runsRes?.runs) ? runsRes.runs : [];
+      const previewCache = new Map();
+
+      const runs = rawRuns.map((run) => {
+        const wsDir = typeof run?.workspaceDir === "string" ? run.workspaceDir : "";
+        const inCurrentWorkspace = Boolean(queryWorkspaceDir && wsDir && sameWorkspace(wsDir, queryWorkspaceDir));
+        const workspaceName = wsDir ? basename(wsDir) : "";
+        const { previewVersionId, previewLabel } = pickWorkflowPreviewMatch(run, previewCache);
+        const bestRound = pickBestRound(run);
+        return {
+          ...run,
+          inCurrentWorkspace,
+          workspaceName,
+          previewVersionId,
+          previewLabel,
+          bestRound,
+        };
+      });
+
+      runs.sort((a, b) => {
+        const statusDiff = workflowRunStatusRank(a.status) - workflowRunStatusRank(b.status);
+        if (statusDiff !== 0) return statusDiff;
+        const wsDiff = (b.inCurrentWorkspace ? 1 : 0) - (a.inCurrentWorkspace ? 1 : 0);
+        if (wsDiff !== 0) return wsDiff;
+        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
+
+      const activeRunCount = runs.filter((r) => r.status === "running" || r.status === "waiting_human").length;
+      const waitingHumanCount = runs.filter((r) => r.status === "waiting_human").length;
+      sendJson(res, 200, {
+        ok: true,
+        workspaceDir: queryWorkspaceDir,
+        definitionCount: definitions.length,
+        runCount: runs.length,
+        activeRunCount,
+        waitingHumanCount,
+        definitions,
+        runs,
+      });
+    };
+
     daemonDisposers.push(
-      webServer.register({
-        kind: "exact",
-        path: `${API_PREFIX}/workflows`,
-        auth: "anonymous",
-        handler: async (req, res) => {
-          const gate = checkLocalDaemonAccess(req);
-          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
-          if ((req.method || "GET").toUpperCase() !== "GET") {
-            res.setHeader("allow", "GET");
-            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
-            return;
-          }
-          if (!workflowLoopOrgan) {
-            sendJson(res, 503, { ok: false, error: "循环工作流模块尚未就绪" });
-            return;
-          }
-          const sp = new URL(req.url || `${API_PREFIX}/workflows`, "http://127.0.0.1").searchParams;
-          const rawQueryWs = sp.get("workspaceDir")?.trim() || "";
-          const rawActiveWs = pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir || "";
-          const activeFallbackWs = rawActiveWs && !isInternalExcludedWorkspaceDir(rawActiveWs) ? rawActiveWs : "";
-          const queryWorkspaceDir = rawQueryWs || activeFallbackWs;
-
-          const [defsRes, runsRes] = await Promise.all([
-            workflowLoopOrgan.invoke("list_definitions", {}),
-            workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true }),
-          ]);
-          const definitions = Array.isArray(defsRes?.definitions) ? defsRes.definitions : [];
-          const rawRuns = Array.isArray(runsRes?.runs) ? runsRes.runs : [];
-          const previewCache = new Map();
-
-          const runs = rawRuns.map((run) => {
-            const wsDir = typeof run?.workspaceDir === "string" ? run.workspaceDir : "";
-            const inCurrentWorkspace = Boolean(queryWorkspaceDir && wsDir && sameWorkspace(wsDir, queryWorkspaceDir));
-            const workspaceName = wsDir ? basename(wsDir) : "";
-            const { previewVersionId, previewLabel } = pickWorkflowPreviewMatch(run, previewCache);
-            const bestRound = pickBestRound(run);
-            return {
-              ...run,
-              inCurrentWorkspace,
-              workspaceName,
-              previewVersionId,
-              previewLabel,
-              bestRound,
-            };
-          });
-
-          runs.sort((a, b) => {
-            const statusDiff = workflowRunStatusRank(a.status) - workflowRunStatusRank(b.status);
-            if (statusDiff !== 0) return statusDiff;
-            const wsDiff = (b.inCurrentWorkspace ? 1 : 0) - (a.inCurrentWorkspace ? 1 : 0);
-            if (wsDiff !== 0) return wsDiff;
-            return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
-          });
-
-          const activeRunCount = runs.filter((r) => r.status === "running" || r.status === "waiting_human").length;
-          const waitingHumanCount = runs.filter((r) => r.status === "waiting_human").length;
-          sendJson(res, 200, {
-            ok: true,
-            workspaceDir: queryWorkspaceDir,
-            definitionCount: definitions.length,
-            runCount: runs.length,
-            activeRunCount,
-            waitingHumanCount,
-            definitions,
-            runs,
-          });
-        },
-      }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/workflows`, auth: "anonymous", handler: handleWorkflowsList }),
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/workflows", auth: "anonymous", handler: handleWorkflowsList }),
     );
 
     daemonDisposers.push(
@@ -2526,11 +2827,396 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => builtinKits.dispose());
 
     // 9. Project resume, spaces, capability registry, handoff pack, USB & mobile file share
+    const listSessionsForLiveCheck = async ({ force = false } = {}) => {
+      if (typeof options.liveDecisionListSessions === "function") {
+        try {
+          return await options.liveDecisionListSessions();
+        } catch {
+          return [];
+        }
+      }
+      if (!sessionRelay || typeof sessionRelay.listAllSessions !== "function") return [];
+      const nowMs = Date.now();
+      if (!force && nowMs - liveSessionsCache.fetchedAtMs < 1500 && liveSessionsCache.sessions) {
+        return liveSessionsCache.sessions;
+      }
+      if (liveSessionsInFlight) return liveSessionsInFlight;
+      liveSessionsInFlight = Promise.resolve()
+        .then(() => sessionRelay.listAllSessions({}))
+        .then((res) => {
+          liveSessionsCache = { fetchedAtMs: Date.now(), sessions: res };
+          return res;
+        })
+        .catch(() => liveSessionsCache.sessions || [])
+        .finally(() => { liveSessionsInFlight = null; });
+      return liveSessionsInFlight;
+    };
+
+    const readSessionHistoryForLiveCheck = async ({ hostId, sessionId, workspaceDir = "", limit = 24 }) => {
+      if (typeof options.liveDecisionReadHistory === "function") {
+        return options.liveDecisionReadHistory({ hostId, sessionId, workspaceDir, limit });
+      }
+      const h = String(hostId || "").trim().toLowerCase();
+      const sid = String(sessionId || "").trim();
+      if (!h || !sid) return { ok: false, messages: [] };
+      try {
+        if (h === "api-observer") {
+          const obsHist = apiObserver?.getHistory?.({ sessionId: sid, limit });
+          return obsHist?.ok ? obsHist : { ok: false, messages: [] };
+        }
+        if (h === "codex") {
+          if (!codexMobile || typeof codexMobile.historyCodexMobile !== "function") {
+            return { ok: false, messages: [] };
+          }
+          const codexHist = await codexMobile.historyCodexMobile({
+            deviceId: "desktop:live-check",
+            sessionId: sid,
+            ...(workspaceDir ? { workspaceDir } : {}),
+          });
+          if (!codexHist?.ok) return { ok: false, messages: [] };
+          const msgs = enhanceVisibleMessages(Array.isArray(codexHist.messages) ? codexHist.messages : []);
+          return { ok: true, messages: msgs.length > limit ? msgs.slice(-limit) : msgs };
+        }
+        if (h === "antigravity" || h === "dsh") {
+          const baseDirs = pool.listWorkspaces().filter((d) => !isInternalExcludedWorkspaceDir(d));
+          const extraDirs = workspaceDir && isAbsolute(workspaceDir) && !isInternalExcludedWorkspaceDir(workspaceDir)
+            && !baseDirs.some((d) => isSameFsPath(d, workspaceDir))
+            ? [...baseDirs, workspaceDir]
+            : baseDirs;
+          const hist = await sessionHistory(
+            { hostId: h, sessionId: sid, workspaceDir, limit },
+            { dirs: extraDirs, ...(h === "antigravity" ? { allowStandaloneAntigravity: true } : {}) },
+          );
+          return hist?.ok ? hist : { ok: false, messages: [] };
+        }
+      } catch { /* best-effort history read */ }
+      return { ok: false, messages: [] };
+    };
+
+    const collectCurrentPendingBlockingCards = () => {
+      const cards = [];
+      const seen = new Set();
+      const pushCard = (card) => {
+        if (!card?.id || seen.has(card.id)) return;
+        seen.add(card.id);
+        cards.push(card);
+      };
+      const rows = mobileWorkspaceRows("overview") || [];
+      for (const row of rows) {
+        const wsDir = typeof row?.workspaceDir === "string" ? row.workspaceDir : "";
+        const qs = Array.isArray(row?.state?.questions) ? row.state.questions : [];
+        for (const q of qs) {
+          if (!q || typeof q !== "object") continue;
+          const qid = String(q.questionId || q.id || q.eventId || "").trim();
+          if (!qid) continue;
+          const owner = workflowOwnerByQuestionId.get(qid) || null;
+          const createdAt = q.createdAt || q.recordedAt || q.at || owner?.createdAt || "";
+          const parsedSince = Date.parse(String(createdAt));
+          pushCard({
+            id: `q:${qid}`,
+            questionId: qid,
+            category: "blocking_decision",
+            subkind: "question",
+            workspaceDir: q.workspaceDir || wsDir || owner?.workspaceDir || "",
+            topic: q.topic || "",
+            question: q.question || q.summary || "",
+            ...(q.ownerHostId || owner?.ownerHostId ? { ownerHostId: q.ownerHostId || owner.ownerHostId } : {}),
+            ...(q.ownerSessionId || owner?.ownerSessionId ? { ownerSessionId: q.ownerSessionId || owner.ownerSessionId } : {}),
+            ...(q.runId || owner?.runId ? { runId: q.runId || owner.runId } : {}),
+            ...(q.workflowId || owner?.workflowId ? { workflowId: q.workflowId || owner.workflowId } : {}),
+            ...(createdAt ? { createdAt } : {}),
+            ...(Number.isFinite(parsedSince) && parsedSince > 0 ? { sinceMs: parsedSince } : {}),
+          });
+        }
+        const compares = reviewAndGuard?.listCompares?.(wsDir)?.items || [];
+        for (const rc of compares) {
+          if (!rc || rc.resolution || rc.needsHumanDecision === false) continue;
+          const cid = String(rc.compareId || rc.id || "").trim();
+          if (!cid) continue;
+          const createdAt = rc.createdAt || rc.at || "";
+          const parsedSince = Date.parse(String(createdAt));
+          pushCard({
+            id: `rc:${cid}`,
+            compareId: cid,
+            category: "blocking_decision",
+            subkind: "review_conflict",
+            workspaceDir: rc.workspaceDir || wsDir,
+            topic: rc.topic || "",
+            ...(rc.ownerHostId ? { ownerHostId: rc.ownerHostId } : {}),
+            ...(rc.ownerSessionId ? { ownerSessionId: rc.ownerSessionId } : {}),
+            ...(createdAt ? { createdAt } : {}),
+            ...(Number.isFinite(parsedSince) && parsedSince > 0 ? { sinceMs: parsedSince } : {}),
+          });
+        }
+      }
+      const proposals = cortex?.listPendingProposals?.() || [];
+      for (const mp of proposals) {
+        if (!mp || (mp.status !== "pending" && mp.status !== "pending_approval")) continue;
+        const pid = String(mp.proposalId || mp.id || "").trim();
+        if (!pid) continue;
+        const createdAt = mp.createdAt || mp.at || "";
+        const parsedSince = Date.parse(String(createdAt));
+        pushCard({
+          id: `mp:${pid}`,
+          proposalId: pid,
+          category: "blocking_decision",
+          subkind: "memory_proposal",
+          workspaceDir: mp.workspaceDir || "",
+          title: mp.path || mp.title || "",
+          ...(createdAt ? { createdAt } : {}),
+          ...(Number.isFinite(parsedSince) && parsedSince > 0 ? { sinceMs: parsedSince } : {}),
+        });
+      }
+      return cards;
+    };
+
+    const broadcastSupersededDecisions = (records, fallback = {}) => {
+      const list = Array.isArray(records) ? records.filter(Boolean) : [];
+      if (list.length === 0) return;
+      const ids = [];
+      const cardIds = [];
+      const questionIds = [];
+      const compareIds = [];
+      const proposalIds = [];
+      const pushUnique = (arr, v) => {
+        if (v && !arr.includes(v)) arr.push(v);
+      };
+      for (const rec of list) {
+        pushUnique(cardIds, rec.cardId);
+        pushUnique(ids, rec.cardId);
+        if (rec.questionId) {
+          pushUnique(questionIds, rec.questionId);
+          pushUnique(ids, `q:${rec.questionId}`);
+          pushUnique(ids, rec.questionId);
+        }
+        if (rec.compareId) {
+          pushUnique(compareIds, rec.compareId);
+          pushUnique(ids, `rc:${rec.compareId}`);
+          pushUnique(ids, rec.compareId);
+        }
+        if (rec.proposalId) {
+          pushUnique(proposalIds, rec.proposalId);
+          pushUnique(ids, `mp:${rec.proposalId}`);
+          pushUnique(ids, rec.proposalId);
+        }
+      }
+      if (cardIds.length === 0) return;
+      const first = list[0];
+      emitDaemonEvent("decision.superseded", {
+        ids,
+        cardIds,
+        questionIds,
+        ...(compareIds.length > 0 ? { compareIds } : {}),
+        ...(proposalIds.length > 0 ? { proposalIds } : {}),
+        workspaceDir: fallback.workspaceDir || first.workspaceDir || "",
+        hostId: fallback.hostId || first.hostId || "",
+        sessionId: fallback.sessionId || first.sessionId || "",
+        reason: fallback.reason || first.reason || "user_replied_in_session",
+        source: fallback.source || first.source || "",
+        at: fallback.at || first.at || new Date().toISOString(),
+      });
+    };
+
+    captureBaselineForDecisionCard = async (card) => {
+      if (closed || !card) return null;
+      try {
+        await refreshWorkflowOwners(false);
+        const sessions = await listSessionsForLiveCheck({ force: false });
+        return await decisionLiveState.captureBaselineForCard(card, {
+          sessions,
+          readSessionHistory: readSessionHistoryForLiveCheck,
+          resolveCardOwner: resolveCardOwnerFromCache,
+        });
+      } catch {
+        return null;
+      }
+    };
+
+    reconcileLiveWorkflowGates = async ({
+      force = false,
+      fast = false,
+      replyEvent = null,
+      suppressDecisionBroadcast = false,
+    } = {}) => {
+      if (closed || !workflowLoopOrgan) return { supersededRuns: [], decisionRecords: [] };
+      const applyHits = async (hits) => {
+        const supersededRuns = [];
+        const decisionRecords = [];
+        for (const hit of hits) {
+          let res;
+          try {
+            res = await workflowLoopOrgan.invoke("auto_supersede_gate", {
+              runId: hit.runId,
+              workspaceDir: hit.workspaceDir,
+              reason: hit.reason,
+              note: hit.note,
+              userReplyAt: hit.userReplyAt,
+              hostId: hit.hostId,
+              sessionId: hit.sessionId,
+            });
+          } catch {
+            continue;
+          }
+          if (!res?.ok || !res?.superseded) continue;
+          supersededRuns.push({ ...hit, ...res });
+          const qid = typeof res.questionId === "string" ? res.questionId.trim() : "";
+          if (qid) {
+            workflowOwnerByQuestionId.delete(qid);
+            const rec = decisionLiveState.markQuestionSuperseded({
+              questionId: qid,
+              hostId: hit.hostId,
+              sessionId: hit.sessionId,
+              workspaceDir: res.workspaceDir || hit.workspaceDir,
+              reason: hit.reason || "user_replied_in_session",
+              source: hit.source || "workflow_auto_supersede",
+              atMs: hit.userReplyAtMs || Date.now(),
+            });
+            if (rec) decisionRecords.push(rec);
+          }
+          emitDaemonEvent("workflow.updated", {
+            action: "auto_supersede_gate",
+            runId: res.runId || hit.runId,
+            workflowId: res.workflowId || hit.workflowId || "",
+            workspaceDir: res.workspaceDir || hit.workspaceDir || "",
+            ...(qid ? { questionId: qid } : {}),
+            reason: hit.reason || "user_replied_in_session",
+            at: new Date().toISOString(),
+          });
+        }
+        if (!suppressDecisionBroadcast && decisionRecords.length > 0) {
+          broadcastSupersededDecisions(decisionRecords, {
+            reason: "user_replied_in_session",
+            source: "workflow_live_reconcile",
+          });
+        }
+        return { supersededRuns, decisionRecords };
+      };
+
+      // Instant in-memory path on direct human reply (never throttled)
+      if (replyEvent && typeof replyEvent === "object") {
+        try {
+          const runsRes = await workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true });
+          const waitingRuns = (Array.isArray(runsRes?.runs) ? runsRes.runs : []).filter(
+            (r) => r && r.status === "waiting_human",
+          );
+          if (waitingRuns.length === 0) return { supersededRuns: [], decisionRecords: [] };
+          const cachedSessions = liveSessionsCache.sessions || [];
+          const checkRes = await findSupersededWorkflowRuns({
+            runs: waitingRuns,
+            sessions: cachedSessions,
+            state: decisionLiveState,
+            skipHistory: true,
+          });
+          if (checkRes.supersededRuns.length === 0) return { supersededRuns: [], decisionRecords: [] };
+          return await applyHits(checkRes.supersededRuns);
+        } catch {
+          return { supersededRuns: [], decisionRecords: [] };
+        }
+      }
+
+      // Throttled live-reconcile path (max once per 2.5s by default, coalesced single-flight)
+      const throttleMs = Number.isFinite(Number(options.decisionLiveStateOpts?.workflowReconcileIntervalMs))
+        ? Math.max(0, Number(options.decisionLiveStateOpts.workflowReconcileIntervalMs))
+        : 2500;
+      const nowMs = Date.now();
+      if (!force && throttleMs > 0 && nowMs - lastWorkflowReconcileMs < throttleMs && !workflowReconcileInFlight) {
+        return { supersededRuns: [], decisionRecords: [] };
+      }
+      if (workflowReconcileInFlight) return workflowReconcileInFlight;
+
+      workflowReconcileInFlight = (async () => {
+        try {
+          const runsRes = await workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true });
+          const waitingRuns = (Array.isArray(runsRes?.runs) ? runsRes.runs : []).filter(
+            (r) => r && r.status === "waiting_human",
+          );
+          lastWorkflowReconcileMs = Date.now();
+          if (waitingRuns.length === 0) return { supersededRuns: [], decisionRecords: [] };
+          const sessions = fast
+            ? (liveSessionsCache.sessions || [])
+            : await listSessionsForLiveCheck({ force });
+          const checkRes = await findSupersededWorkflowRuns({
+            runs: waitingRuns,
+            sessions,
+            readSessionHistory: readSessionHistoryForLiveCheck,
+            state: decisionLiveState,
+            skipHistory: fast,
+          });
+          if (checkRes.supersededRuns.length === 0) return { supersededRuns: [], decisionRecords: [] };
+          return await applyHits(checkRes.supersededRuns);
+        } catch {
+          return { supersededRuns: [], decisionRecords: [] };
+        }
+      })().finally(() => {
+        workflowReconcileInFlight = null;
+      });
+      return workflowReconcileInFlight;
+    };
+
+    handleUserSessionReplyEvent = async ({ hostId = "", sessionId = "", workspaceDir = "", atMs = Date.now(), source = "session_send" } = {}) => {
+      if (closed) return null;
+      await refreshWorkflowOwners(false);
+      const pendingCards = collectCurrentPendingBlockingCards();
+      const res = decisionLiveState.recordUserSessionReply({
+        hostId,
+        sessionId,
+        workspaceDir,
+        atMs,
+        source,
+        pendingCards,
+        resolveCardOwner: resolveCardOwnerFromCache,
+      });
+      const wfReconcile = await reconcileLiveWorkflowGates({
+        replyEvent: { hostId, sessionId, workspaceDir, atMs, source },
+        suppressDecisionBroadcast: true,
+      });
+      const mergedIds = [...res.ids];
+      const mergedCardIds = [...res.cardIds];
+      const mergedQuestionIds = [...res.questionIds];
+      const pushUnique = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
+      for (const rec of wfReconcile.decisionRecords || []) {
+        pushUnique(mergedCardIds, rec.cardId);
+        pushUnique(mergedIds, rec.cardId);
+        if (rec.questionId) {
+          pushUnique(mergedQuestionIds, rec.questionId);
+          pushUnique(mergedIds, `q:${rec.questionId}`);
+          pushUnique(mergedIds, rec.questionId);
+        }
+      }
+      if (mergedCardIds.length > 0) {
+        emitDaemonEvent("decision.superseded", {
+          ids: mergedIds,
+          cardIds: mergedCardIds,
+          questionIds: mergedQuestionIds,
+          ...(res.compareIds.length > 0 ? { compareIds: res.compareIds } : {}),
+          ...(res.proposalIds.length > 0 ? { proposalIds: res.proposalIds } : {}),
+          workspaceDir: res.workspaceDir,
+          hostId: res.hostId,
+          sessionId: res.sessionId,
+          reason: res.reason,
+          source: res.source,
+          at: res.at,
+        });
+      }
+      return {
+        ...res,
+        ids: mergedIds,
+        cardIds: mergedCardIds,
+        questionIds: mergedQuestionIds,
+        supersededWorkflowRunIds: (wfReconcile.supersededRuns || []).map((x) => x.runId),
+      };
+    };
+
     const projectResume = mountProjectResumeRoutes(webServer, {
       exoHome,
       checkAccess: checkLocalDaemonAccess,
       resolveWorkspace: resolveWorkspaceEntry,
       getAllStateSnapshots: () => mobileWorkspaceRows("overview"),
+      listOverviewWorkspaces: () => pool.listWorkspaces(),
+      getOverviewEvents: workspaceDir => {
+        const timeline = origResolveEntry({ workspaceDir }).loader.getKernel()?.getChassis?.()?.timeline;
+        return timeline?.readView?.() ?? timeline?.readAll?.();
+      },
       getUnreadHandoffs: (wsDir) => handoffInbox.getUnreadForWorkspace(wsDir),
       getReviewCompares: (wsDir) => reviewAndGuard.listCompares(wsDir)?.items || [],
       getPolicies: () => policyRules.getPolicies(),
@@ -2540,7 +3226,165 @@ export async function startExoskeletonDaemon(options = {}) {
       readJsonBody,
       sendJson,
     });
+    const enrichPendingOverviewItem = (item, kind) => {
+      if (!item || typeof item !== "object") return item;
+      if (kind === "question") {
+        const qid = typeof item.questionId === "string" ? item.questionId.trim() : "";
+        const owner = qid ? workflowOwnerByQuestionId.get(qid) : null;
+        if (owner) {
+          return {
+            ...item,
+            ...(owner.ownerHostId && !item.ownerHostId ? { ownerHostId: owner.ownerHostId } : {}),
+            ...(owner.ownerSessionId && !item.ownerSessionId ? { ownerSessionId: owner.ownerSessionId } : {}),
+            ...(owner.runId && !item.runId ? { runId: owner.runId } : {}),
+            ...(owner.workflowId && !item.workflowId ? { workflowId: owner.workflowId } : {}),
+            ...(owner.createdAt && !item.createdAt ? { createdAt: owner.createdAt } : {}),
+          };
+        }
+      }
+      return item;
+    };
+    const rawBuildWorkspacesOverview = projectResume.buildWorkspacesOverview;
+    projectResume.buildWorkspacesOverview = (snapshotRows) =>
+      filterOverviewPendingDecisions(
+        rawBuildWorkspacesOverview(snapshotRows),
+        (item) => decisionLiveState.isCardSuperseded(item, { resolveCardOwner: resolveCardOwnerFromCache }),
+        enrichPendingOverviewItem,
+      );
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: "/api/exoskeleton/workspaces/overview",
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("allow", "GET");
+            sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+            return;
+          }
+          await reconcileLiveWorkflowGates({ force: false, fast: false }).catch(() => {});
+          await refreshWorkflowOwners(false);
+          sendJson(res, 200, projectResume.buildWorkspacesOverview());
+        },
+      }),
+    );
     daemonDisposers.push(() => projectResume.dispose());
+
+    const handleDecisionsLiveCheck = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "POST") {
+        res.setHeader("allow", "POST");
+        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const wfRec = await reconcileLiveWorkflowGates({
+        force: body?.force === true,
+        fast: body?.fast === true,
+        suppressDecisionBroadcast: true,
+      }).catch(() => ({ supersededRuns: [], decisionRecords: [] }));
+      await refreshWorkflowOwners(false);
+      const rawCards = Array.isArray(body?.cards) ? body.cards : collectCurrentPendingBlockingCards();
+      const hasBlocking = rawCards.some((c) => c && typeof c === "object" && (!c.category || c.category === "blocking_decision"));
+      const sessions = hasBlocking ? await listSessionsForLiveCheck({ force: body?.force === true }) : [];
+      const checkRes = await decisionLiveState.checkLiveBlockingCards({
+        cards: rawCards,
+        sessions,
+        readSessionHistory: readSessionHistoryForLiveCheck,
+        resolveCardOwner: resolveCardOwnerFromCache,
+        skipHistory: body?.fast === true,
+      });
+      const mergedBroadcast = [...checkRes.newlySuperseded];
+      const seenCardIds = new Set(mergedBroadcast.map((r) => r.cardId));
+      for (const rec of wfRec.decisionRecords || []) {
+        if (rec?.cardId && !seenCardIds.has(rec.cardId)) {
+          seenCardIds.add(rec.cardId);
+          mergedBroadcast.push(rec);
+        }
+      }
+      if (mergedBroadcast.length > 0) {
+        broadcastSupersededDecisions(mergedBroadcast, {
+          reason: "user_replied_in_session",
+          source: "live_session_check",
+        });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        supersededIds: checkRes.supersededIds,
+        activeIds: checkRes.activeIds,
+        superseded: checkRes.newlySuperseded,
+        ...((wfRec.supersededRuns || []).length > 0
+          ? { supersededWorkflowRunIds: wfRec.supersededRuns.map((r) => r.runId) }
+          : {}),
+        checkedAt: checkRes.checkedAt,
+      });
+    };
+
+    const handleDecisionsLiveList = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+        return;
+      }
+      const sp = new URL(req.url || `${API_PREFIX}/decisions/live`, "http://127.0.0.1").searchParams;
+      const fast = sp.get("fast") === "1" || sp.get("fast") === "true";
+      const wfRec = await reconcileLiveWorkflowGates({
+        force: false,
+        fast,
+        suppressDecisionBroadcast: true,
+      }).catch(() => ({ supersededRuns: [], decisionRecords: [] }));
+      await refreshWorkflowOwners(false);
+      const pendingCards = collectCurrentPendingBlockingCards();
+      const sessions = !fast && pendingCards.length > 0 ? await listSessionsForLiveCheck({ force: false }) : [];
+      const checkRes = await decisionLiveState.checkLiveBlockingCards({
+        cards: pendingCards,
+        sessions,
+        readSessionHistory: readSessionHistoryForLiveCheck,
+        resolveCardOwner: resolveCardOwnerFromCache,
+        skipHistory: fast,
+      });
+      const mergedBroadcast = [...checkRes.newlySuperseded];
+      const seenCardIds = new Set(mergedBroadcast.map((r) => r.cardId));
+      for (const rec of wfRec.decisionRecords || []) {
+        if (rec?.cardId && !seenCardIds.has(rec.cardId)) {
+          seenCardIds.add(rec.cardId);
+          mergedBroadcast.push(rec);
+        }
+      }
+      if (mergedBroadcast.length > 0) {
+        broadcastSupersededDecisions(mergedBroadcast, {
+          reason: "user_replied_in_session",
+          source: "live_session_check",
+        });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        count: checkRes.activeCards.length,
+        items: checkRes.activeCards,
+        activeIds: checkRes.activeIds,
+        supersededIds: checkRes.supersededIds,
+        ...((wfRec.supersededRuns || []).length > 0
+          ? { supersededWorkflowRunIds: wfRec.supersededRuns.map((r) => r.runId) }
+          : {}),
+        checkedAt: checkRes.checkedAt,
+      });
+    };
+
+    daemonDisposers.push(
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/decisions/live-check`, auth: "anonymous", handler: handleDecisionsLiveCheck }),
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/decisions/live-check", auth: "anonymous", handler: handleDecisionsLiveCheck }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/decisions/live`, auth: "anonymous", handler: handleDecisionsLiveList }),
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/decisions/live", auth: "anonymous", handler: handleDecisionsLiveList }),
+    );
 
     const spaceRecipes = mountSpaceRecipeRoutes(webServer, {
       exoHome,
@@ -2585,6 +3429,7 @@ export async function startExoskeletonDaemon(options = {}) {
       },
       getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       getReviewCompares: (wsDir) => reviewAndGuard.listCompares(wsDir)?.items || [],
+      isItemSuperseded: (item) => decisionLiveState.isCardSuperseded(item, { resolveCardOwner: resolveCardOwnerFromCache }),
       emitEvent: emitDaemonEvent,
       readJsonBody,
       sendJson,
@@ -2631,6 +3476,7 @@ export async function startExoskeletonDaemon(options = {}) {
       safety,
       usbIgnite,
       mobileFileShare,
+      sessionMedia,
       resolveWorkspaceEntry,
       getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       buildWorkspacesPayload,
@@ -3018,6 +3864,10 @@ export async function startExoskeletonDaemon(options = {}) {
           secrets: "API observer keys are stored strictly in <exoHome>/api-profiles/<id>/secret.json (0600) and isolated codex-home/auth.json; never returned over HTTP.",
         },
         endpoints: [
+          { category: "workspaces", method: "GET", path: `${API_PREFIX}/ticket`, summary: "按 workspace（已挂载的项目绝对目录）和 ticketId 只读工单原文、交付及验收。命令行可用 exo ticket T-0001 --workspace <绝对目录>" },
+          { category: "workspaces", method: "GET", path: "/api/exoskeleton/workspaces/overview", summary: "查看各项目进行中、待验收、受阻和方向已更新的工单统计。缺少依据时返回 null 与原因。" },
+          { category: "memory", method: "GET", path: "/api/exoskeleton/memory/playbooks", summary: "查看本机情景卡与角色卡，传列表中的 path 读取正文和版本。" },
+          { category: "memory", method: "POST", path: "/api/exoskeleton/memory/playbooks", summary: "用 action 选择 create、update 或 delete。创建时 kind 传 playbook（情景卡）或 role（角色卡），另传 title、summary、appliesTo（字符串数组）、body。修改或删除带上原 path 和 version。" },
           { category: "discovery", method: "GET", path: "/api/exoskeleton/open-api", aliases: [`${API_PREFIX}/open-api`], summary: "本机外骨骼开放原语自描述目录（HTTP 端点、CLI、MCP 与组合示例）" },
           { category: "discovery", method: "GET", path: `${API_PREFIX}/health`, summary: "守护进程健康检查、版本与端口状态" },
           { category: "discovery", method: "GET", path: "/api/exoskeleton/manifest", aliases: [`${API_PREFIX}/manifest`], summary: "Agent 运行态全景清单与能力摘要" },
@@ -3036,9 +3886,11 @@ export async function startExoskeletonDaemon(options = {}) {
           { category: "project-room", method: "POST", path: "/api/exoskeleton/project-room", summary: "项目群 / 总群 / 自建群统一操作入口（projects/history/context/send/join/ack/status 等）" },
           { category: "project-room", method: "GET", path: "/api/exoskeleton/events", aliases: [`${API_PREFIX}/events`], summary: "本机实时 SSE 事件流（room.updated / sessions.updated / workflow.updated 等）" },
           { category: "organs", method: "POST", path: "/api/exoskeleton/organ/call", summary: "调用热插拔协作器官（project-team / workflow-loop / war-room / adaptive-swarm 等）" },
-          { category: "workflows", method: "GET", path: `${API_PREFIX}/workflows`, summary: "列出循环工作流定义与运行态实例" },
+          { category: "workflows", method: "GET", path: `${API_PREFIX}/workflows`, aliases: ["/api/exoskeleton/workflows"], summary: "列出循环工作流定义与运行态实例" },
           { category: "workflows", method: "POST", path: `${API_PREFIX}/workflows/action`, summary: "启动、拍板、回退或收口循环工作流" },
-          { category: "memory", method: "GET", path: "/api/exoskeleton/cortex/search", summary: "检索本机纯文本 Exocortex 记忆" },
+          { category: "memory", method: "POST", path: "/api/exoskeleton/memory/search", summary: "用 query 搜索知识与记忆，结果见 hits 中的 path 和 snippet。可传 sourceId 限定只读来源，或传 includeTape 为 false 跳过活动记录。" },
+          { category: "memory", method: "GET", path: "/api/exoskeleton/memory/tree", summary: "查看知识目录，可传 query 筛选或 sourceId 限定来源。" },
+          { category: "memory", method: "POST", path: "/api/exoskeleton/memory/read", summary: "传搜索结果中的 path 读取原文，可用 lineStart 和 lineEnd 指定行号。" },
           { category: "borrow", method: "POST", path: "/api/exoskeleton/borrow", summary: "跨软件工具互借总线" },
           { category: "transports", method: "GET", path: "/api/exoskeleton/transports", summary: "公网中继传输驱动状态查询" },
           { category: "web-ai", method: "GET", path: "/api/exoskeleton/web-ai/status", summary: "可见浏览器 CDP 网页 AI 桥接状态" },
@@ -3048,6 +3900,7 @@ export async function startExoskeletonDaemon(options = {}) {
           { category: "mcp", method: "POST", path: "/api/exoskeleton/mcp", summary: "本机 MCP over HTTP 标准入口" },
         ],
         cliTools: [
+          cliEntry("bin/exo.mjs", "本机工单详情与知识库查询", "node bin/exo.mjs ticket --help"),
           cliEntry("scripts/exo-api-observer.mjs", "开放式独立 API 观察员管理与对话 CLI（纯 JSON 输出）", "node scripts/exo-api-observer.mjs --help"),
           cliEntry("scripts/exo-room.mjs", "项目群 / 自建群读帖、发信、点名与精确依据 CLI", "node scripts/exo-room.mjs help"),
           cliEntry("scripts/exo-team.mjs", "项目协作对齐、认领工单、验收与收件箱 CLI", "node scripts/exo-team.mjs help"),
@@ -3397,6 +4250,7 @@ export async function startExoskeletonDaemon(options = {}) {
       relayTransports,
       mobileRelay,
       handoffPack,
+      decisionLiveState,
       mobileHost,
       companionAnnotations,
       aiDiscovery,

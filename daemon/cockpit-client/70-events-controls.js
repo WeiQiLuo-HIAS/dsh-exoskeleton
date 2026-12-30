@@ -54,8 +54,8 @@ function applyAutoLaunchUiState(enabled, appliedToSystem) {
   var desc = $("autoLaunchSettingDesc");
   if (desc) {
     desc.textContent = appliedToSystem === false
-      ? "重启电脑自动保持桌面核心与手机 5G 连通（安装版自动生效）"
-      : "重启电脑自动保持桌面核心与手机 5G 连通";
+      ? "重启电脑后自动运行本机服务并保持手机连通（安装版自动生效）"
+      : "重启电脑后自动运行本机服务并保持手机连通";
   }
 }
 
@@ -151,6 +151,108 @@ function connectLocalAiFromApps(aiId, customDir) {
   });
 }
 
+/* ===== OS-Aware Shortcuts, Right Inspector Toggle & Focus-Safe Keyboard Helpers ===== */
+var INSPECTOR_COLLAPSED_KEY = "exo_inspector_collapsed_v1";
+
+function isMacPlatform() {
+  try {
+    var p = (navigator && navigator.userAgentData && navigator.userAgentData.platform)
+      || (navigator && navigator.platform)
+      || (navigator && navigator.userAgent)
+      || "";
+    return /mac|iphone|ipad|ipod/i.test(String(p));
+  } catch (e) {
+    return false;
+  }
+}
+
+function getPrimaryModShortcutLabel() {
+  return isMacPlatform() ? "\u2318K" : "Ctrl+K";
+}
+
+function syncPlatformShortcutHints() {
+  var modLabel = getPrimaryModShortcutLabel();
+  if (typeof window !== "undefined") {
+    window.__EXO_CMDK_SHORTCUT__ = modLabel;
+    if (typeof window.__EXO_SYNC_OS_KEYCAPS__ === "function") {
+      try { window.__EXO_SYNC_OS_KEYCAPS__(); } catch (e) {}
+    }
+  }
+  var keycapEl = $("cmdkKeycap") || (document.querySelector ? document.querySelector("#cmdkBtn .kbd-cap") : null);
+  if (keycapEl) keycapEl.textContent = modLabel;
+  var cmdkBtn = $("cmdkBtn");
+  if (cmdkBtn) cmdkBtn.setAttribute("title", "搜索功能、项目或记忆 (" + modLabel + ")");
+  var bottomHint = $("bottomCmdkHint");
+  if (bottomHint) {
+    bottomHint.textContent = modLabel + " 搜索";
+  } else {
+    var bar = $("bottomBar");
+    var spans = bar && bar.querySelectorAll ? bar.querySelectorAll(".bottom-right span") : [];
+    for (var i = 0; i < spans.length; i += 1) {
+      if (spans[i] && /K\s*搜索/.test(String(spans[i].textContent || ""))) {
+        spans[i].textContent = modLabel + " 搜索";
+        break;
+      }
+    }
+  }
+}
+
+function syncInspectorToggleUi() {
+  var isNarrow = isNarrowDrawerViewport() || isEmbeddedHost();
+  var isHidden = isNarrow ? !Boolean(state.workbenchDrawerOpen) : Boolean(state.workbenchCollapsed);
+  if (typeof syncInspectorToggleButton === "function") {
+    syncInspectorToggleButton(isHidden);
+  }
+  var btn = $("topbarInspectorToggleBtn");
+  if (btn) {
+    btn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+    btn.classList.toggle("is-active", !isHidden);
+  }
+  var pane = $("sideWorkbenchPane");
+  if (pane) {
+    if (isHidden) {
+      try { pane.inert = true; } catch (e) {}
+      pane.setAttribute("inert", "");
+      pane.setAttribute("aria-hidden", "true");
+    } else {
+      try { pane.inert = false; } catch (e) {}
+      pane.removeAttribute("inert");
+      pane.removeAttribute("aria-hidden");
+    }
+  }
+}
+
+function toggleRightInspectorPane(forceOpen) {
+  var isNarrow = isNarrowDrawerViewport() || isEmbeddedHost();
+  if (isNarrow) {
+    state.workbenchDrawerOpen = typeof forceOpen === "boolean" ? forceOpen : !Boolean(state.workbenchDrawerOpen);
+    syncLayoutCssVars();
+    if (typeof positionHostStatusPopover === "function") positionHostStatusPopover();
+    renderSideWorkbench();
+    renderSpaceTabsBar();
+    syncInspectorToggleUi();
+  } else {
+    state.workbenchCollapsed = typeof forceOpen === "boolean" ? !forceOpen : !Boolean(state.workbenchCollapsed);
+    if (typeof writePref === "function") {
+      writePref(INSPECTOR_COLLAPSED_KEY, state.workbenchCollapsed ? "1" : "0");
+    }
+    syncLayoutCssVars();
+    renderSideWorkbench();
+    renderSpaceTabsBar();
+    persistCurrentSpaceLayout(true);
+    syncInspectorToggleUi();
+  }
+}
+
+function isEditableKeyboardTarget(el) {
+  if (!el) return false;
+  var tag = el.tagName ? String(el.tagName).toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable) return true;
+  if (typeof el.closest === "function" && el.closest('[contenteditable="true"]')) return true;
+  return false;
+}
+
 /* ===== Direct UI Control Event Bindings ===== */
 function bindDirectControlEvents() {
   if ($("sidebarToggleBtn")) $("sidebarToggleBtn").addEventListener("click", function () { setSidebarOpen(!state.sidebarOpen); });
@@ -215,7 +317,7 @@ function bindDirectControlEvents() {
         showToast(finalOn
           ? (res.appliedToSystem === false
             ? "已保存开机自动启动设置，安装版重启电脑后自动生效"
-            : "已开启开机自动启动，重启电脑后自动保持核心与手机 5G 连通")
+            : "已开启开机自动启动，重启电脑后自动运行本机服务并保持手机连通")
           : "已关闭开机自动启动");
       } else {
         showToast((res && res.error) || "更新开机自动启动设置失败");
@@ -243,19 +345,22 @@ function bindDirectControlEvents() {
   if ($("openCatalogBtn")) $("openCatalogBtn").addEventListener("click", function () { openModal("catalogModal"); });
   if ($("openCreateSpaceBtn")) $("openCreateSpaceBtn").addEventListener("click", function () { openModal("createSpaceModal"); });
   if ($("workbenchAddBtn")) $("workbenchAddBtn").addEventListener("click", function () { openModal("catalogModal"); });
+  if ($("topbarInspectorToggleBtn")) {
+    $("topbarInspectorToggleBtn").addEventListener("click", function () {
+      if (typeof window !== "undefined" && window.__exoIaNavLayoutBound) {
+        setTimeout(function () {
+          if (!isNarrowDrawerViewport() && !isEmbeddedHost() && typeof writePref === "function") {
+            writePref(INSPECTOR_COLLAPSED_KEY, state.workbenchCollapsed ? "1" : "0");
+          }
+          syncInspectorToggleUi();
+        }, 0);
+        return;
+      }
+      toggleRightInspectorPane();
+    });
+  }
   if ($("workbenchCollapseBtn")) $("workbenchCollapseBtn").addEventListener("click", function () {
-    if (isNarrowDrawerViewport()) {
-      state.workbenchDrawerOpen = false;
-      syncLayoutCssVars();
-      renderSideWorkbench();
-      renderSpaceTabsBar();
-    } else {
-      state.workbenchCollapsed = true;
-      syncLayoutCssVars();
-      renderSideWorkbench();
-      renderSpaceTabsBar();
-      persistCurrentSpaceLayout(true);
-    }
+    toggleRightInspectorPane(false);
   });
   if ($("workbenchScrim")) $("workbenchScrim").addEventListener("click", function () {
     state.workbenchDrawerOpen = false;
@@ -263,6 +368,7 @@ function bindDirectControlEvents() {
     positionHostStatusPopover();
     renderSideWorkbench();
     renderSpaceTabsBar();
+    syncInspectorToggleUi();
   });
   if ($("submitCreateSpaceBtn")) $("submitCreateSpaceBtn").addEventListener("click", createNewSpace);
   if ($("createSpaceNameInput")) $("createSpaceNameInput").addEventListener("keydown", function (ev) {
@@ -270,7 +376,15 @@ function bindDirectControlEvents() {
   });
   if ($("catalogSearchInput")) $("catalogSearchInput").addEventListener("input", renderCatalogModal);
   if ($("catalogOpenWebAiBtn")) $("catalogOpenWebAiBtn").addEventListener("click", function () { closeModal("catalogModal"); openModal("webAiModal"); });
-  if ($("catalogOpenVaultExtBtn")) $("catalogOpenVaultExtBtn").addEventListener("click", function () { closeModal("catalogModal"); setActiveView("vault"); });
+  if ($("catalogOpenVaultExtBtn")) $("catalogOpenVaultExtBtn").addEventListener("click", function () {
+    closeModal("catalogModal");
+    setActiveView("vault");
+    var extSec = $("vaultExtensionsSection");
+    if (extSec) {
+      extSec.open = true;
+      try { extSec.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {}
+    }
+  });
   if ($("refreshWebAiStatusBtn")) $("refreshWebAiStatusBtn").addEventListener("click", function () { refreshWebAiStatus().then(function () { showToast("已刷新浏览器网页 AI 状态"); }); });
   if ($("connectCustomWebAiBtn")) $("connectCustomWebAiBtn").addEventListener("click", function () {
     var cid = $("webAiCustomIdInput") ? $("webAiCustomIdInput").value.trim() : "";
@@ -344,14 +458,21 @@ function bindDirectControlEvents() {
   // Memory toolbar controls
   if ($("memSearch")) {
     $("memSearch").addEventListener("input", function (ev) {
-      if (!String(ev.target.value || "").trim() && $("memAssistStatus")) {
-        $("memAssistStatus").classList.add("hidden");
-        $("memAssistStatus").textContent = "";
+      if (!String(ev.target.value || "").trim()) {
+        state.smartSearchHits = null;
+        if ($("memAssistStatus")) {
+          $("memAssistStatus").classList.add("hidden");
+          $("memAssistStatus").textContent = "";
+        }
       }
       renderMemoryStage();
     });
     $("memSearch").addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter") { ev.preventDefault(); runMemorySearch(ev.target.value); }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        state.smartSearchHits = null;
+        runMemorySearch(ev.target.value);
+      }
     });
   }
   document.addEventListener("change", function (ev) {
@@ -444,10 +565,13 @@ function bindDirectControlEvents() {
       state.blindReviewBusy = false;
       if (btn) btn.disabled = false;
       if (res.ok && res.data && res.data.ok !== false) {
+        state.smartSearchHits = null;
+        state.blindReview = Object.assign({}, state.blindReview, { enabled: nextOn }, res.data);
         refreshBlindReview();
-        showToast(nextOn ? "已开启屏蔽旧思路" : "已关闭屏蔽旧思路");
+        refreshMemoryCards();
+        showToast(nextOn ? "已开启独立复查模式（只返回核心偏好，屏蔽项目历史经验）" : "已关闭独立复查模式");
       } else {
-        showToast((res.data && res.data.error) || res.error || "切换屏蔽旧思路失败");
+        showToast((res.data && res.data.error) || res.error || "切换独立复查模式失败");
       }
     });
   });
@@ -464,30 +588,48 @@ function bindDirectControlEvents() {
     }).then(function (res) {
       state.memAssistBusy = false;
       if (btn) btn.disabled = false;
-      if (!st) return;
-      st.classList.remove("hidden");
       if (!res.ok || !res.data || res.data.ok === false) {
         var errMsg = (res.data && res.data.error) || res.error || "近义词记忆检索失败，请稍后重试。";
-        st.textContent = "检索失败：" + errMsg;
+        if (st) { st.classList.remove("hidden"); st.textContent = "检索失败：" + errMsg; }
         showToast(errMsg);
         return;
       }
       var d = res.data;
-      if (d.summary) {
-        st.textContent = d.summary;
-        return;
-      }
-      var hits = Array.isArray(d.results) ? d.results : (Array.isArray(d.matches) ? d.matches : (Array.isArray(d.items) ? d.items : []));
+      var hits = Array.isArray(d.hits)
+        ? d.hits
+        : (Array.isArray(d.results) ? d.results : (Array.isArray(d.matches) ? d.matches : (Array.isArray(d.items) ? d.items : [])));
       var cnt = typeof d.count === "number" ? d.count : hits.length;
-      var kw = Array.isArray(d.expandedKeywords) && d.expandedKeywords.length > 0
-        ? ("扩展词：" + d.expandedKeywords.slice(0, 6).join(" / ") + " · ")
-        : "";
-      var top = hits.slice(0, 3).map(function (h) {
-        return String((h && (h.title || h.text || h.summary || h.snippet)) || "").replace(/\s+/g, " ").slice(0, 40);
-      }).filter(Boolean);
-      st.textContent = cnt > 0
-        ? (kw + "命中 " + cnt + " 条：" + (top.length ? top.join("；") : "可在下方记忆卡片查看"))
-        : (kw + "未命中匹配记忆。");
+      var usedModel = Boolean(d.usedModel === true || d.mode === "fast_model");
+      var badgeLabel = (d.expandedBy === "local_synonyms" || !usedModel) ? "本地近义词扩展" : "快模型扩词";
+      var expandedKeywords = Array.isArray(d.expandedKeywords) ? d.expandedKeywords : [];
+      state.smartSearchHits = {
+        query: q,
+        hits: hits,
+        count: cnt,
+        expandedKeywords: expandedKeywords,
+        mode: String(d.mode || ""),
+        expandedBy: String(d.expandedBy || ""),
+        usedModel: usedModel,
+        badgeLabel: badgeLabel,
+        summary: typeof d.summary === "string" ? d.summary : ""
+      };
+      if (st) {
+        st.classList.remove("hidden");
+        if (d.summary) {
+          st.textContent = d.summary;
+        } else {
+          var kw = expandedKeywords.length > 0
+            ? ("扩展词：" + expandedKeywords.slice(0, 6).join(" / ") + " · ")
+            : "";
+          var top = hits.slice(0, 3).map(function (h) {
+            return String((h && (h.title || h.headingPath || h.text || h.summary || h.snippet || h.path)) || "").replace(/\s+/g, " ").slice(0, 40);
+          }).filter(Boolean);
+          st.textContent = cnt > 0
+            ? ("[" + badgeLabel + "] " + kw + "命中 " + cnt + " 条：" + (top.length ? top.join("；") : "已在下方展示匹配记忆"))
+            : ("[" + badgeLabel + "] " + kw + "未命中匹配记忆。");
+        }
+      }
+      renderMemoryStage();
     });
   });
   if ($("compileMemoryBtn")) $("compileMemoryBtn").addEventListener("click", function () {
@@ -926,7 +1068,7 @@ function bindDirectControlEvents() {
     }).then(function (res) {
       state.frpAutoDeploying = false;
       if (passEl) passEl.value = "";
-      if (btn) { btn.disabled = false; btn.textContent = "一键自动部署加密中转"; }
+      if (btn) { btn.disabled = false; btn.textContent = "一键配置远程连接"; }
       if (res.ok && res.data && res.data.ok !== false) {
         var d = res.data;
         if ($("frpServerAddrInput")) $("frpServerAddrInput").value = d.serverAddr || d.host || host;
@@ -967,7 +1109,7 @@ function bindDirectControlEvents() {
     var kit = getActiveKit();
     if (!kit) return;
     closeModal("kitsModal");
-    dispatchPromptToActiveHost("请结合内置教具「" + kit.title + "」协助我完成当前任务。");
+    dispatchPromptToActiveHost("请结合使用指南「" + kit.title + "」协助我完成当前任务。");
   });
   if ($("kitsInstallWfBtn")) $("kitsInstallWfBtn").addEventListener("click", function () {
     var kit = getActiveKit();
@@ -998,13 +1140,28 @@ function bindDirectControlEvents() {
   if ($("cmdkInput")) {
     $("cmdkInput").addEventListener("input", function (ev) { state.cmdkIndex = 0; renderCmdkList(ev.target.value); });
     $("cmdkInput").addEventListener("keydown", function (ev) {
-      if (ev.key === "ArrowDown") { ev.preventDefault(); state.cmdkIndex = Math.min(state.cmdkItems.length - 1, state.cmdkIndex + 1); renderCmdkList(ev.target.value); }
-      else if (ev.key === "ArrowUp") { ev.preventDefault(); state.cmdkIndex = Math.max(0, state.cmdkIndex - 1); renderCmdkList(ev.target.value); }
-      else if (ev.key === "Enter" && state.cmdkItems[state.cmdkIndex]) {
+      var listLen = Array.isArray(state.cmdkItems) ? state.cmdkItems.length : 0;
+      if (ev.key === "ArrowDown") {
         ev.preventDefault();
-        var item = state.cmdkItems[state.cmdkIndex];
-        closeModal("cmdkModal");
-        item.run();
+        if (listLen > 0) {
+          state.cmdkIndex = state.cmdkIndex + 1 >= listLen ? 0 : (state.cmdkIndex + 1);
+          renderCmdkList(ev.target.value);
+        }
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (listLen > 0) {
+          state.cmdkIndex = state.cmdkIndex - 1 < 0 ? (listLen - 1) : (state.cmdkIndex - 1);
+          renderCmdkList(ev.target.value);
+        }
+      } else if (ev.key === "Enter" && !ev.isComposing && listLen > 0 && state.cmdkItems[state.cmdkIndex]) {
+        ev.preventDefault();
+        if (typeof runCmdkItemAt === "function") {
+          runCmdkItemAt(state.cmdkIndex);
+        } else {
+          var item = state.cmdkItems[state.cmdkIndex];
+          closeModal("cmdkModal", { skipFocusRestore: true });
+          item.run();
+        }
       }
     });
   }
@@ -1018,21 +1175,35 @@ function bindDirectControlEvents() {
 
 /* ===== Keyboard Shortcuts, Extension PostMessage Bridge & Host Theme Sync ===== */
 function bindKeyboardAndBridgeEvents() {
-  // Global Keyboard Shortcuts (Cmd/Ctrl+K, Esc)
+  // Global Keyboard Shortcuts (Ctrl/Cmd+K, Ctrl+Shift+B / Alt+], Esc focus return, G-chord navigation)
+  var gChordUntil = 0;
   document.addEventListener("keydown", function (ev) {
-    if ((ev.metaKey || ev.ctrlKey) && String(ev.key || "").toLowerCase() === "k") {
+    if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && String(ev.key || "").toLowerCase() === "k") {
       ev.preventDefault();
       var m = $("cmdkModal");
       if (m && m.classList.contains("open")) closeModal("cmdkModal");
       else openModal("cmdkModal");
       return;
     }
+    if (!ev.isComposing && (
+      ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && String(ev.key || "").toLowerCase() === "b") ||
+      (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "]" || ev.code === "BracketRight"))
+    )) {
+      ev.preventDefault();
+      toggleRightInspectorPane();
+      return;
+    }
     if (ev.key === "Escape") {
+      gChordUntil = 0;
       if ($("attachmentPreviewModal") && $("attachmentPreviewModal").classList.contains("open")) { closeModal("attachmentPreviewModal"); return; }
       if ($("photoModal") && $("photoModal").classList.contains("open")) { closeModal("photoModal"); return; }
       var openModals = document.querySelectorAll(".modal-backdrop.open");
       if (openModals.length > 0) {
-        for (var i = 0; i < openModals.length; i += 1) openModals[i].classList.remove("open");
+        for (var i = openModals.length - 1; i >= 0; i -= 1) {
+          var mid = openModals[i] && openModals[i].id;
+          if (mid) closeModal(mid);
+          else if (openModals[i] && openModals[i].classList) openModals[i].classList.remove("open");
+        }
         if (typeof flushPendingAutoReload === "function") flushPendingAutoReload();
         return;
       }
@@ -1046,13 +1217,49 @@ function bindKeyboardAndBridgeEvents() {
         syncLayoutCssVars();
         renderSideWorkbench();
         renderSpaceTabsBar();
+        syncInspectorToggleUi();
         return;
       }
       if (state.sidebarOpen && isSidebarDrawerMode()) {
         setSidebarOpen(false);
         return;
       }
-      if (state.peekMode) closeSidePeek();
+      if (state.peekMode) {
+        closeSidePeek();
+        return;
+      }
+    }
+
+    // Lightweight non-editable G-chord navigation (G H / G T / G W / G R / G S / G M / G P / G V)
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && !ev.isComposing && !isEditableKeyboardTarget(ev.target)) {
+      if (document.querySelector && document.querySelector(".modal-backdrop.open")) {
+        gChordUntil = 0;
+        return;
+      }
+      var kLow = String(ev.key || "").toLowerCase();
+      var nowMs = Date.now();
+      if (gChordUntil > nowMs) {
+        gChordUntil = 0;
+        var chordMap = {
+          h: "home",
+          t: "blueprint",
+          w: "collab",
+          r: "rooms",
+          s: "swarm",
+          m: "memory",
+          p: "preview",
+          v: "vault"
+        };
+        if (chordMap[kLow]) {
+          ev.preventDefault();
+          if (kLow === "t" && typeof openBlueprintSubView === "function") openBlueprintSubView("tickets");
+          else switchView(chordMap[kLow]);
+        }
+        return;
+      }
+      if (kLow === "g") {
+        gChordUntil = nowMs + 850;
+      }
     }
   });
 

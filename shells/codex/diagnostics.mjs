@@ -66,5 +66,5 @@ export function toolTimeout(method,params) {
         {lookup:{tool,action:"status",projectKey:a.projectKey,requestId:a.requestId}}:{})}});
   }
   return transportError({name:"TimeoutError"}, {tool,action:a.action,args:a.args || a,opening:tool==="exo_open",
-    read:method!=="tools/call" || ["exo_state","exo_receipt","exo_inbox","exo_open_status"].includes(tool)});
+    read:method!=="tools/call" || ["exo_state","exo_memory","exo_receipt","exo_inbox","exo_open_status"].includes(tool)});
 }

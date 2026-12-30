@@ -114,6 +114,6 @@ header{padding:12px 0}header .light{display:none}}
 <div id="tabs" aria-label="按状态筛选"></div><div id="items"></div>
 <select id="choose" aria-label="选择工单"></select><button id="more" hidden>加载更多</button></aside>
 <div id="focus" aria-live="polite"></div></div></main>
-<footer>只读进度页 · 以项目中最近一次回读为准。签收与独立验收分别记录。</footer>
+<footer>只读进度页 · 数据以最近一次同步为准。已读状态与独立验收结果分开记录。</footer>
 <script>(${teamPage.toString()})(${initArg});</script></body></html>`;
 }

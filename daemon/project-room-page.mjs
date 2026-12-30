@@ -35,13 +35,13 @@ ${renderProjectRoomStyles()}
   <div class="flex">
     <span class="emblem">群</span>
     <h1>项目群聊</h1>
-    <span class="mode-tag" id="viewBadge">群聊与原会话双视图</span>
+    <span class="mode-tag" id="viewBadge" hidden></span>
   </div>
   <nav class="flex" aria-label="顶部导航">
     <button id="themeToggle" type="button" title="切换浅色或深色界面">深色</button>
     <button id="openReport" type="button" aria-haspopup="dialog" aria-controls="reportPanel">手机汇报</button>
     <a id="team" class="nav-link" href="/team">协作进度</a>
-    <a id="home" class="nav-link" href="/">返回主工作台</a>
+    <a id="home" class="nav-link" href="/">返回首页</a>
   </nav>
 </header>
 <main>
@@ -53,8 +53,8 @@ ${renderProjectRoomStyles()}
       <input type="search" id="filter" aria-label="搜索群聊或成员" placeholder="搜索群聊、项目或成员">
     </div>
     <div class="side-scroll" id="sideScroll">
-      <section class="side-section" data-section="all-room" aria-label="全部活跃大群">
-        <div class="side-head"><h3>全部活跃大群</h3><span id="allCount">跨厂聚合</span></div>
+      <section class="side-section" data-section="all-room" aria-label="全员群">
+        <div class="side-head"><h3>全员群</h3><span id="allCount"></span></div>
         <div id="channelAll" class="room-list"></div>
       </section>
       <section class="side-section" data-section="custom-groups" aria-label="自建群聊">
@@ -71,12 +71,12 @@ ${renderProjectRoomStyles()}
         <div class="side-head"><h3>项目群聊</h3><span id="projectCount">0 个</span></div>
         <div id="channels" class="room-list"></div>
       </section>
-      <section class="side-section" data-section="direct-members" aria-label="成员原会话单聊直达">
-        <div class="side-head"><h3>成员原会话单聊直达</h3><span id="memberCount">0 位</span></div>
+      <section class="side-section" data-section="direct-members" aria-label="单独找成员">
+        <div class="side-head"><h3>单独找成员</h3><span id="memberCount">0 位</span></div>
         <div id="directRoster" class="room-list"></div>
       </section>
     </div>
-    <div class="side-foot">总群只显示总群发言，各项目群记录独立留存。点成员可直达原会话单聊上下文。</div>
+    <div class="side-foot">全员群只显示全员群发言，各项目群记录各自保存。点成员可查看单聊详情。</div>
   </aside>
   <section class="stage">
     <div id="chatView" class="chat">
@@ -88,14 +88,14 @@ ${renderProjectRoomStyles()}
         </div>
         <div class="heading-actions">
           <button id="roomUiUpdateBtn" type="button" class="compact-btn ui-update-btn" hidden title="界面已有新版，点击平滑刷新">界面已有新版 · 点击刷新</button>
-          <button id="quickMuteExcludeBtn" type="button" class="compact-btn quick-mute-btn" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="excludePopup" title="快捷排除某人或切换成员静音">静音/排除</button>
-          <button id="inviteApiObserverBtn" type="button" class="api-obs-room-btn compact-btn" hidden title="用独立 API 额度拉起本地代码观察员加入当前群聊">+ API 观察员</button>
+          <button id="quickMuteExcludeBtn" type="button" class="compact-btn quick-mute-btn" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="excludePopup" title="临时跳过某人或设置免打扰">暂不提醒</button>
+          <button id="inviteApiObserverBtn" type="button" class="api-obs-room-btn compact-btn" hidden title="用独立 API 额度添加一位代码助手加入当前群聊">+ API 助手</button>
           <button id="invite" type="button" class="invite-btn compact-btn" disabled>拉人进群</button>
           <div class="menu-wrap">
             <button id="roomMenuBtn" type="button" class="compact-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="roomMenu"><span class="narrow-hide">群设置 </span>⋯</button>
             <div id="roomMenu" class="popover-menu header-menu" role="menu" hidden>
               <button id="members" type="button" class="menu-item" role="menuitem" disabled>成员列表</button>
-              <button id="catchupBtn" type="button" class="menu-item" role="menuitem" disabled title="按需提炼最多 3 句关键进展，点击直达原话">三句速览</button>
+              <button id="catchupBtn" type="button" class="menu-item" role="menuitem" disabled title="按需提炼最多 3 句关键进展，点击直达原话">消息速览</button>
               ${thoughtViewHtml()}
               <button id="topCreateGroupBtn" type="button" class="menu-item" role="menuitem">+ 新建群聊</button>
               <button id="renameGroupBtn" type="button" class="menu-item" role="menuitem" hidden>改名</button>
@@ -107,10 +107,10 @@ ${renderProjectRoomStyles()}
           </div>
         </div>
       </div>
-      <div id="catchupBar" class="catchup-bar" hidden aria-label="群聊三句速览"></div>
-      <div id="workStatusBar" class="work-status-bar" hidden aria-live="polite" aria-label="成员中长程任务进度声明"></div>
+      <div id="catchupBar" class="catchup-bar" hidden aria-label="群聊消息速览"></div>
+      <div id="workStatusBar" class="work-status-bar" hidden aria-live="polite" aria-label="成员任务进度"></div>
       <div id="notice" role="status" aria-live="polite"></div>
-      <div id="threadFilterBar" class="thread-filter-bar" hidden aria-label="当前轻量线索过滤栏"></div>
+      <div id="threadFilterBar" class="thread-filter-bar" hidden aria-label="话题筛选栏"></div>
       <div class="feed-wrap">
         <div id="feed" role="region" aria-label="群聊记录" tabindex="0">
           <button id="earlier" type="button" hidden>查看更早消息</button>
@@ -157,15 +157,15 @@ ${renderProjectRoomStyles()}
           <div id="excludePopup" class="exclude-popup" role="dialog" aria-label="本次全群发临时排除成员" hidden></div>
           <div class="send-split">
             <button id="send" class="primary send-main" type="submit">通知全群 AI</button>
-            <button id="sendSplitBtn" class="primary send-chevron" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="sendModeMenu" title="切换发送模式（通知全群 AI / 不叫醒 AI / 匿名发言）">▾</button>
+            <button id="sendSplitBtn" class="primary send-chevron" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="sendModeMenu" title="切换发送模式（通知全群 AI / 仅发备忘 / 匿名发言）">▾</button>
             <div id="sendModeMenu" class="popover-menu send-mode-menu" role="menu" hidden>
               <button id="modeOptAll" type="button" class="send-mode-item" role="menuitemradio" aria-checked="true">
                 <strong>通知全群 AI</strong>
                 <small>群里所有活跃 AI 都会收到并回复</small>
               </button>
               <button id="modeOptSilent" type="button" class="send-mode-item" role="menuitemradio" aria-checked="false">
-                <strong>不叫醒 AI（人聊 / 留备忘）</strong>
-                <small>只发给人看或记在群里，不唤醒任何 AI，不耗额度</small>
+                <strong>仅发备忘（不叫 AI）</strong>
+                <small>只记在群里或给人看，不打扰任何 AI，不耗额度</small>
               </button>
               <div class="send-mode-sep" role="separator"></div>
               <button id="modeOptAnonymous" type="button" class="send-mode-item send-mode-toggle" role="menuitemcheckbox" aria-checked="false">
@@ -173,20 +173,20 @@ ${renderProjectRoomStyles()}
                   <strong>匿名发言（向 AI 隐藏机主身份）</strong>
                   <span id="modeOptAnonymousState" class="send-mode-pill">已关闭</span>
                 </span>
-                <small>以普通群友代号参与讨论，可与全群 / 点名 / 不叫醒自由组合</small>
+                <small>以普通群友代号参与讨论，可与全群 / 点名 / 仅发备忘自由组合</small>
               </button>
             </div>
           </div>
         </div>
       </form>
     </div>
-    <div id="directView" class="direct" hidden aria-label="成员原会话单聊视图">
+    <div id="directView" class="direct" hidden aria-label="成员单聊视图">
       <div class="heading flex spread">
         <div class="flex grow">
           <button id="backToRoom" type="button">返回群聊</button>
           <button id="directAvatar" type="button" class="m-avatar direct-avatar-btn" title="点击切换免打扰 · 右键打开更多操作"></button>
           <div class="grow">
-            <h2 id="directTitle">成员原会话</h2>
+            <h2 id="directTitle">成员单聊</h2>
             <small id="directSub"></small>
           </div>
         </div>
@@ -237,10 +237,10 @@ ${renderProjectRoomStyles()}
 </dialog>
 <dialog id="apiObserverDialog" aria-labelledby="apiObsDlgHeading">
   <div class="flex spread">
-    <h2 id="apiObsDlgHeading">拉入 API 观察员</h2>
+    <h2 id="apiObsDlgHeading">添加 API 助手</h2>
     <button id="apiObsDlgClose" type="button">关闭</button>
   </div>
-  <p class="small">填入 OpenAI 或兼容接口密钥后，会用独立隔离配置拉起本机 Codex 观察员，自带完整项目读代码能力，只扣 API 额度。</p>
+  <p class="small">填入 OpenAI 或兼容接口密钥后，会用独立配置启动本机 Codex 助手，可读取项目代码，只扣 API 额度。</p>
   <div id="apiObsDlgStatus" class="api-obs-dlg-status" hidden></div>
   <datalist id="apiObsDlgWsList"></datalist>
   <div id="apiObsDlgPickSection" hidden>
@@ -249,7 +249,7 @@ ${renderProjectRoomStyles()}
       <select id="apiObsDlgProfile"></select>
     </div>
     <div class="dialog-field">
-      <label for="apiObsDlgWs">观察员要读取的项目目录</label>
+      <label for="apiObsDlgWs">助手要读取的项目目录</label>
       <input id="apiObsDlgWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
     </div>
     <div class="dialog-field">
@@ -261,7 +261,7 @@ ${renderProjectRoomStyles()}
     <div class="api-obs-dlg-grid">
       <div class="dialog-field">
         <label for="apiObsDlgNewName">配置名称</label>
-        <input id="apiObsDlgNewName" type="text" value="GPT API 观察员" placeholder="GPT API 观察员">
+        <input id="apiObsDlgNewName" type="text" value="GPT API 助手" placeholder="GPT API 助手">
       </div>
       <div class="dialog-field">
         <label for="apiObsDlgNewKey">API 密钥</label>
@@ -276,13 +276,13 @@ ${renderProjectRoomStyles()}
         <input id="apiObsDlgNewModel" type="text" value="gpt-5.4-mini" placeholder="gpt-5.4-mini">
       </div>
       <div class="dialog-field api-obs-dlg-full">
-        <label for="apiObsDlgNewWs">观察员要读取的项目目录</label>
+        <label for="apiObsDlgNewWs">助手要读取的项目目录</label>
         <input id="apiObsDlgNewWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
       </div>
       <div class="dialog-field api-obs-dlg-full">
         <label for="apiObsDlgNewSandbox">权限模式</label>
         <select id="apiObsDlgNewSandbox">
-          <option value="read-only">只读看代码（推荐观察员）</option>
+          <option value="read-only">只读看代码（推荐）</option>
           <option value="workspace-write">可协助改文件</option>
         </select>
       </div>
@@ -301,7 +301,7 @@ ${renderProjectRoomStyles()}
 </dialog>
 ${reportMarkup}
 <script src="/api/exoskeleton/drafts/client.js"></script>
-<script>${renderUiErrorHumanizerClientSnippet()}(function projectRoomClient() {
+<script>(function projectRoomClient() {
   "use strict";
-${clientScript}})();(${mobileReportClient.toString()})();</script></body></html>`;
+${renderUiErrorHumanizerClientSnippet()}${clientScript}})();(${mobileReportClient.toString()})();</script></body></html>`;
 }

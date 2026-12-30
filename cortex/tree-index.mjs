@@ -11,6 +11,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chunkMarkdownDocument } from "./chunker.mjs";
 import { atomicWriteJson, listFilesRecursive } from "./fs-utils.mjs";
+import { playbookHeader } from "./playbooks.mjs";
+import { loadSources, scanExternalSourceFiles } from "./sources.mjs";
 import { extractQueryTerms } from "./tokenizer.mjs";
 
 function firstMeaningfulLine(lines, skipHeading = true) {
@@ -23,6 +25,51 @@ function firstMeaningfulLine(lines, skipHeading = true) {
   }
   const fallback = String(lines[0] || "").replace(/^#{1,6}\s+/, "").trim();
   return fallback.length > 140 ? `${fallback.slice(0, 140)}…` : fallback;
+}
+
+function localTreeEntry(relPath, raw, parsed = chunkMarkdownDocument(relPath, raw)) {
+  const totalLines = raw.replace(/\r\n/g, "\n").split("\n").length;
+  const sections = parsed.sections.map((sec) => ({
+    title: sec.title,
+    level: sec.level,
+    headingPath: sec.headingPath,
+    lineStart: sec.lineStart,
+    lineEnd: sec.lineEnd,
+    locator: `${relPath}#L${sec.lineStart}-${sec.lineEnd}`,
+    summary: firstMeaningfulLine(sec.lines.map((l) => l.text), true),
+  }));
+  const playbook = /^cortex\/playbooks\/([^/]+\.md)$/i.exec(relPath);
+  return {
+    path: relPath,
+    ...(playbook ? playbookHeader(playbook[1], raw).fields : {}),
+    bucket: parsed.bucket,
+    status: parsed.status,
+    domain: parsed.domain,
+    envFingerprint: parsed.envFingerprint,
+    updatedAt: String(parsed.meta?.updatedAt || parsed.meta?.archivedAt || ""),
+    supersededBy: String(parsed.meta?.supersededBy || ""),
+    tags: Array.isArray(parsed.meta?.tags) ? parsed.meta.tags.map(String) : [],
+    lineCount: totalLines,
+    sections,
+  };
+}
+
+export function updateTreeDocument(cacheDir, tree, relPath, raw, parsed) {
+  const docs = tree.cortex.slice();
+  const index = docs.findIndex((d) => d.path === relPath);
+  if (index !== -1) docs.splice(index, 1);
+  if (raw !== null) {
+    const next = localTreeEntry(relPath, raw, parsed);
+    const pos = index !== -1 ? index : docs.findIndex((d) => d.external || d.path.localeCompare(relPath) > 0);
+    docs.splice(pos < 0 ? docs.length : pos, 0, next);
+  }
+  const archiveDocCount = docs.filter((d) => d.status === "archived").length;
+  const updated = {
+    ...tree, generatedAt: new Date().toISOString(), cortex: docs,
+    stats: { ...tree.stats, archiveDocCount, cortexDocCount: docs.length - archiveDocCount },
+  };
+  atomicWriteJson(join(cacheDir, "tree-index.json"), updated);
+  return updated;
 }
 
 /** Build the complete structural + temporal directory tree from ground-truth files. */
@@ -42,29 +89,51 @@ export function buildTreeIndex({ homeDir, cortexDir, tapeDir, cacheDir }) {
     } catch {
       continue;
     }
-    const parsed = chunkMarkdownDocument(relPath, raw);
-    const totalLines = raw.replace(/\r\n/g, "\n").split("\n").length;
-    const sections = parsed.sections.map((sec) => ({
-      title: sec.title,
-      level: sec.level,
-      headingPath: sec.headingPath,
-      lineStart: sec.lineStart,
-      lineEnd: sec.lineEnd,
-      locator: `${relPath}#L${sec.lineStart}-${sec.lineEnd}`,
-      summary: firstMeaningfulLine(sec.lines.map((l) => l.text), true),
-    }));
-    documents.push({
-      path: relPath,
-      bucket: parsed.bucket,
-      status: parsed.status,
-      domain: parsed.domain,
-      envFingerprint: parsed.envFingerprint,
-      updatedAt: String(parsed.meta?.updatedAt || parsed.meta?.archivedAt || ""),
-      supersededBy: String(parsed.meta?.supersededBy || ""),
-      tags: Array.isArray(parsed.meta?.tags) ? parsed.meta.tags.map(String) : [],
-      lineCount: totalLines,
-      sections,
-    });
+    documents.push(localTreeEntry(relPath, raw));
+  }
+
+  // Also include enabled external read-only knowledge sources in Track-2 tree
+  const enabledSources = loadSources(homeDir).filter((s) => s.enabled !== false);
+  for (const src of enabledSources) {
+    const scan = scanExternalSourceFiles(src.path);
+    for (const f of scan.files) {
+      const relPath = `external/${src.id}/${f.relPath}`;
+      let raw = "";
+      try {
+        raw = readFileSync(f.absPath, "utf8");
+      } catch {
+        continue;
+      }
+      const parsed = chunkMarkdownDocument(relPath, raw, { status: "active" });
+      const totalLines = raw.replace(/\r\n/g, "\n").split("\n").length;
+      const sections = parsed.sections.map((sec) => ({
+        title: sec.title,
+        level: sec.level,
+        headingPath: sec.headingPath,
+        lineStart: sec.lineStart,
+        lineEnd: sec.lineEnd,
+        locator: `${relPath}#L${sec.lineStart}-${sec.lineEnd}`,
+        summary: firstMeaningfulLine(sec.lines.map((l) => l.text), true),
+      }));
+      documents.push({
+        path: relPath,
+        bucket: "cortex",
+        status: "active",
+        domain: parsed.meta?.domain ? String(parsed.meta.domain) : src.id,
+        envFingerprint: parsed.envFingerprint,
+        updatedAt: String(parsed.meta?.updatedAt || (f.mtimeMs ? new Date(f.mtimeMs).toISOString() : "")),
+        supersededBy: "",
+        tags: Array.isArray(parsed.meta?.tags) ? parsed.meta.tags.map(String) : [],
+        lineCount: totalLines,
+        external: true,
+        readOnly: true,
+        sourceId: src.id,
+        sourceLabel: src.label,
+        sourceKind: src.kind,
+        originPath: f.absPath,
+        sections,
+      });
+    }
   }
 
   // Build temporal tape anchor tree: YYYY-MM -> domain -> sessionId
@@ -174,6 +243,7 @@ export function buildTreeIndex({ homeDir, cortexDir, tapeDir, cacheDir }) {
     generatedAt: new Date().toISOString(),
     stats: {
       cortexDocCount: documents.filter((d) => d.status !== "archived").length,
+      externalDocCount: documents.filter((d) => d.external === true).length,
       archiveDocCount: documents.filter((d) => d.status === "archived").length,
       tapeMonthCount: tapeMonths.length,
       tapeEventCount: totalTapeEvents,
@@ -233,8 +303,10 @@ export function queryTreeIndex(tree, opts = {}) {
   }
   const terms = [...termSet];
   const filterDomain = typeof opts.domain === "string" && opts.domain.trim() ? opts.domain.trim().toLowerCase() : "";
+  const filterSourceId = typeof opts.sourceId === "string" ? opts.sourceId.trim() : "";
+  const sourcePrefix = filterSourceId ? `external/${filterSourceId}/` : "";
   const includeArchive = opts.includeArchive === true;
-  const includeTape = opts.includeTape !== false;
+  const includeTape = filterSourceId ? false : opts.includeTape !== false;
   const topK = Math.max(1, Math.min(80, Number(opts.topK) || 30));
 
   const hits = [];
@@ -242,8 +314,9 @@ export function queryTreeIndex(tree, opts = {}) {
   for (const doc of tree.cortex || []) {
     if (doc.status === "archived" && !includeArchive) continue;
     if (filterDomain && doc.domain.toLowerCase() !== filterDomain) continue;
-    const pathLower = doc.path.toLowerCase();
-    const tagsLower = (doc.tags || []).join(" ").toLowerCase();
+    if (sourcePrefix && !String(doc.path || "").startsWith(sourcePrefix)) continue;
+    const pathLower = `${doc.path} ${doc.sourceLabel || ""}`.toLowerCase();
+    const tagsLower = [...(doc.tags || []), doc.title, doc.summary, ...(doc.appliesTo || [])].join(" ").toLowerCase();
     const docPathBonus = scoreTextOverlap(pathLower, terms, 1.5) + scoreTextOverlap(tagsLower, terms, 1.6);
 
     for (const sec of doc.sections || []) {
@@ -264,6 +337,7 @@ export function queryTreeIndex(tree, opts = {}) {
         envFingerprint: doc.envFingerprint || "",
         snippet: sec.summary || sec.title,
         score,
+        ...(doc.external ? { external: true, readOnly: true, sourceId: doc.sourceId, sourceLabel: doc.sourceLabel } : {}),
       });
     }
   }

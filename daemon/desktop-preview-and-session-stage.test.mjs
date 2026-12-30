@@ -76,14 +76,14 @@ function cleanupLater(t, fn) {
 
 test("isInternalExcludedWorkspaceDir blocks plugin/sidecar/brain dirs while preserving real projects & scratch repos", () => {
   const excludedSamples = [
-    "C:\\Users\\hp\\.gemini\\config\\plugins\\exoskeleton-shell",
-    "C:\\Users\\hp\\.gemini\\config\\plugins\\exoskeleton-shell\\sidecars\\workbench-ui",
-    "C:\\Users\\hp\\.gemini\\config\\plugins\\other-plugin\\dist",
+    "C:\\Users\\alice\\.gemini\\config\\plugins\\exoskeleton-shell",
+    "C:\\Users\\alice\\.gemini\\config\\plugins\\exoskeleton-shell\\sidecars\\workbench-ui",
+    "C:\\Users\\alice\\.gemini\\config\\plugins\\other-plugin\\dist",
     "C:\\work\\dsh-workbench-v2\\shells\\antigravity\\sidecars\\workbench-ui",
     "C:\\work\\dsh-workbench-v2\\shells\\antigravity",
-    "C:\\Users\\hp\\.gemini\\antigravity\\brain\\dad5c970-fc4e-46cd-827d-cc23975e0290\\scratch",
-    "C:\\Users\\hp\\.gemini\\antigravity\\brain\\dad5c970-fc4e-46cd-827d-cc23975e0290",
-    "C:\\Users\\hp\\.exoskeleton\\worktrees\\T-001",
+    "C:\\Users\\alice\\.gemini\\antigravity\\brain\\dad5c970-fc4e-46cd-827d-cc23975e0290\\scratch",
+    "C:\\Users\\alice\\.gemini\\antigravity\\brain\\dad5c970-fc4e-46cd-827d-cc23975e0290",
+    "C:\\Users\\alice\\.exoskeleton\\worktrees\\T-001",
     "/home/user/.gemini/config/plugins/workbench-ui",
     "/repo/shells/antigravity/sidecars/project-inbox",
   ];
@@ -92,8 +92,8 @@ test("isInternalExcludedWorkspaceDir blocks plugin/sidecar/brain dirs while pres
   }
 
   const allowedSamples = [
-    "C:\\Users\\hp\\.gemini\\antigravity\\scratch\\dsh-workbench-v2",
-    "C:\\Users\\hp\\.gemini\\antigravity\\scratch\\nmr-engine",
+    "C:\\Users\\alice\\.gemini\\antigravity\\scratch\\dsh-workbench-v2",
+    "C:\\Users\\alice\\.gemini\\antigravity\\scratch\\nmr-engine",
     "D:\\projects\\ChemSmith",
     "/home/dev/work/my-app",
   ];
@@ -779,6 +779,27 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     buildSplitPreviewUrl: buildSplitPreviewUrl,
     extractWorkflowReferencedFiles: extractWorkflowReferencedFiles,
     renderWorkflowGateQuestionHtml: renderWorkflowGateQuestionHtml,
+    parseHumanQuestionDisplay: parseHumanQuestionDisplay,
+    renderHomeStage: renderHomeStage,
+    renderGlobalBadges: renderGlobalBadges,
+    renderLocalAppsStage: renderLocalAppsStage,
+    renderDetectedEcosystemsBannerHtml: renderDetectedEcosystemsBannerHtml,
+    renderSettingsPolicyBox: renderSettingsPolicyBox,
+    delegateTopicOrTextToProject: delegateTopicOrTextToProject,
+    renderTicketBoard: renderTicketBoard,
+    reviewTicketFromUi: reviewTicketFromUi,
+    renderMemoryStage: renderMemoryStage,
+    normalizeMemoryCards: normalizeMemoryCards,
+    formatMemoryScopeLabel: formatMemoryScopeLabel,
+    savePreferenceScope: savePreferenceScope,
+    bindPreferenceScopeEvents: bindPreferenceScopeEvents,
+    renderVaultStage: renderVaultStage,
+    renderConnectHub: renderConnectHub,
+    bindDirectControlEvents: bindDirectControlEvents,
+    bindDelegatedClickEvents: bindDelegatedClickEvents,
+    setActiveView: setActiveView,
+    refreshBlindReview: refreshBlindReview,
+    refreshMemoryCards: refreshMemoryCards,
     setFetchJson: function (fn) { fetchJson = fn; }
   };
 })();`;
@@ -2060,7 +2081,7 @@ test("desktop workflow view renders generic runs, step rails, inline human gates
   const html = renderStandaloneHtml({ version: "0.7.0", apiPrefix: "/api/workbench-v2" });
   assert.ok(html.includes('id="navCollabItem"'));
   assert.ok(html.includes('<span class="nav-item-label">工作流</span>'));
-  assert.ok(html.includes('title="查看已保存的工作流、运行轮次、拍板节点与多 AI 协同动态"'));
+  assert.ok(html.includes('title="查看已保存的工作流、运行轮次、确认节点与多 AI 进展"'));
   assert.ok(html.includes('<option value="collab">工作流</option>'));
 
   // 2. Sandbox mount with DOM stubs for collabContent, navCollabBadge, spaceTabsBar & live input
@@ -2226,24 +2247,24 @@ test("desktop workflow view renders generic runs, step rails, inline human gates
   api.state.activeView = "home";
   const progressCardHtml = api.renderSingleWorkbenchWidget("progress", { workspaceDir: wsA }, {}, false);
   assert.ok(progressCardHtml.includes(">打开工作流</button>"));
-  assert.ok(progressCardHtml.includes("待你拍板 1"));
+  assert.ok(progressCardHtml.includes("待你确认 1"));
   api.state.activeView = "collab";
 
   // Collab stage renders current workspace run first, step rail gate highlight, generic metrics, preview button, inline gate options & preserved collab section
   const rendered = collabBox.innerHTML;
   assert.ok(rendered.includes("工作流"));
   assert.ok(rendered.includes("1 个模板"));
-  assert.ok(rendered.includes("1 项待你拍板"));
+  assert.ok(rendered.includes("1 项待你确认"));
   assert.ok(rendered.indexOf("run-audio-1") < rendered.indexOf("run-other-done"), "current workspace run must sort first");
   assert.ok(rendered.includes("当前项目"));
   assert.ok(rendered.includes("wf-step-node is-waiting-step"));
   assert.ok(rendered.includes("LUFS") && rendered.includes("-14.35"));
-  assert.ok(rendered.includes("侧面预览（对照拍板）") && rendered.includes("全屏看画廊") && rendered.includes("第 1 轮频谱 4 联图"));
+  assert.ok(rendered.includes("边看边确认") && rendered.includes("全屏看画廊") && rendered.includes("第 1 轮频谱 4 联图"));
   assert.ok(rendered.includes('data-wf-decision="approve_finish"'));
   assert.ok(rendered.includes('data-wf-decision="continue"'));
   assert.ok(rendered.includes('data-wf-decision="rollback"'));
   assert.ok(rendered.includes("归档结论到记忆"), "completed run without concludedAt shows archive button");
-  assert.ok(rendered.includes("多 AI 协同动态") && rendered.includes("Codex 复核"), "legacy collab dynamics preserved below");
+  assert.ok(rendered.includes("多 AI 进展") && rendered.includes("Codex 复核"), "legacy collab dynamics preserved below");
 
   // Expand start form and confirm both "登记新一轮" and "唤起新会话直接开跑" render cleanly
   api.state.workflowStartOpenId = "audio-master-loop";
@@ -2413,7 +2434,7 @@ test("workflow side-by-side split preview, inline file/preview chips, quick-open
   };
   api.renderCollabStage();
   const cardHtml = collabBox.innerHTML;
-  assert.ok(cardHtml.includes("侧面预览（对照拍板）"));
+  assert.ok(cardHtml.includes("边看边确认"));
   assert.ok(cardHtml.includes("全屏看画廊"));
   assert.ok(cardHtml.includes('data-wf-split-preview-ver="r1-my9o5b85-9fb91a"'));
   assert.ok(cardHtml.includes('class="pill-chip wf-gate-preview-pill"'));
@@ -2880,8 +2901,8 @@ test("workflow gate custom rerun button submits pure owner feedback without AI o
   api.renderCollabStage();
   assert.ok(collabBox.innerHTML.includes('class="wf-gate-input-row"'));
   assert.ok(collabBox.innerHTML.includes('data-wf-gate-custom-submit="run-gate-custom"'));
-  assert.ok(collabBox.innerHTML.includes(">按意见退回重跑</button>"));
-  assert.ok(collabBox.innerHTML.includes("输入你的修改或退回意见，回车或点右侧按钮直接退回重跑…"));
+  assert.ok(collabBox.innerHTML.includes(">按意见重做</button>"));
+  assert.ok(collabBox.innerHTML.includes("输入你的修改意见，回车或点右侧按钮直接按意见重做…"));
   assert.equal((collabBox.innerHTML.match(/打开 keep\.json/g) || []).length, 1);
 
   // 3) Empty custom submit warns & focuses without posting
@@ -3669,7 +3690,7 @@ test("settings page renders API Observer & Open-API cards, follows exact HTTP co
 
   const combinedSettingsHtml = settingsPolicyBox.innerHTML + settingsApiObserverBox.innerHTML + settingsOpenApiBox.innerHTML;
   assert.ok(combinedSettingsHtml.includes("API 观察员（用独立 API 额度进群看代码）"));
-  assert.ok(combinedSettingsHtml.includes("本机 Codex 引擎已就绪"));
+  assert.ok(combinedSettingsHtml.includes("本机 Codex 已就绪"));
   assert.ok(combinedSettingsHtml.includes("sk-••••7766"));
   assert.ok(combinedSettingsHtml.includes("只读看代码"));
   assert.ok(combinedSettingsHtml.includes("一键启动并入群"));
@@ -3729,18 +3750,18 @@ test("renderProjectRoom includes api-observer host identity, styling and one-cli
   const { renderProjectRoom } = await import("./project-room-page.mjs");
   const html = renderProjectRoom();
   assert.ok(html.includes('const HOST_ORDER = ["antigravity", "codex", "api-observer", "dsh", "mobile"]'));
-  assert.ok(html.includes('"api-observer": { label: "API 观察员", short: "API观察员", abbr: "观", cls: "host-api" }'));
+  assert.match(html, /"api-observer": \{ label: "API (?:观察员|助手)", short: "API(?:观察员|助手)", abbr: "[观助]", cls: "host-api" \}/);
   assert.ok(html.includes(".m-avatar.host-api"));
   assert.ok(html.includes(".avatar-btn.host-api"));
   assert.ok(html.includes(".host-pill.host-api"));
   assert.ok(html.includes('id="inviteApiObserverBtn"'));
-  assert.ok(html.includes("+ API 观察员"));
+  assert.match(html, /\+ API (?:观察员|助手)/);
   assert.ok(html.includes('id="apiObserverDialog"'));
-  assert.ok(html.includes("拉入 API 观察员"));
+  assert.match(html, /(?:拉入 API 观察员|添加 API 助手)/);
   assert.ok(html.includes("/api/workbench-v2/api-observers"));
   assert.ok(html.includes("/api/workbench-v2/api-observers/profiles"));
   assert.ok(html.includes("/api/workbench-v2/api-observers/launch"));
-  assert.ok(html.includes("API 观察员已入群，直接 @ 它即可看代码并回复"));
+  assert.match(html, /API (?:观察员|助手)已入群，直接 @ 它即可看代码并回复/);
 
   // Check static visible copy inside apiObserverDialog contains zero forbidden raw variable names
   const dlgMatch = html.match(/<dialog id="apiObserverDialog"[\s\S]*?<\/dialog>/);
@@ -4136,4 +4157,967 @@ test("workflow gate & rollback surface clear wakeup toast and render run.lastWak
     toasts.at(-1),
     "已回退到第 0 轮快照（暂未自动匹配到关联会话，请切到对应对话窗口提醒继续）",
   );
+});
+
+test("plain-language & UX cleanup: strips workflow prefix/escaped newlines, deduplicates local apps, gates ecosystem promo to matching project, and folds settings developer tools cleanly", () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+  const pendingCard = { innerHTML: "", classList: makeClassList() };
+  const localAppsContent = { innerHTML: "" };
+  const settingsPolicyBox = { innerHTML: "" };
+
+  const api = bootCockpitScriptSandbox({
+    pendingDecisionsCard: pendingCard,
+    localAppsContent,
+    settingsPolicyBox,
+  });
+
+  // 1. P0 Home pending confirmation card strips raw `workflow:<id>:` prefix and unescapes literal `\n`
+  api.state.selectedWorkspaceDir = "C:\\projects\\dsh-workbench-v2";
+  api.state.workspaceStatus = "ready";
+  api.state.workflowOverview = {
+    definitions: [{ id: "nmr-curation-loop", title: "NMR 谱图精修" }],
+    runs: [],
+  };
+  api.state.workspacesOverview = {
+    projects: [],
+    needHumanByProject: [
+      {
+        workspaceDir: "C:\\projects\\nmr-engine",
+        projectName: "nmr-engine",
+        questions: [
+          {
+            questionId: "q-nmr-1",
+            topic: "workflow:nmr-curation-loop",
+            question: "workflow:nmr-curation-loop: 样品 3p35 核对：\\n- 已移除假峰\\n- 请确认保留峰积分",
+          },
+        ],
+        reviewConflicts: [],
+      },
+    ],
+  };
+  api.renderHomeStage();
+  assert.ok(pendingCard.innerHTML.includes("NMR 谱图精修"));
+  assert.ok(pendingCard.innerHTML.includes("样品 3p35 核对：<br />- 已移除假峰<br />- 请确认保留峰积分"));
+  assert.equal(pendingCard.innerHTML.includes("workflow:nmr-curation-loop"), false);
+  assert.equal(pendingCard.innerHTML.includes("\\n- "), false);
+
+  // 2. Local Apps merges AI discovery & installed harnesses into ONE unified grid with consistent naming
+  api.state.localAiAutoScannedOnce = true;
+  api.state.localAiScanResult = {
+    detected: [
+      { id: "antigravity", name: "Antigravity", detected: true, installed: true, live: true },
+      { id: "codex", name: "Codex", detected: true, installed: true, live: true },
+    ],
+  };
+  api.state.localAssets = {
+    harnesses: [
+      { id: "antigravity", displayName: "反重力", overallStatus: "verified_live", dimensions: { installAndLiveness: { facts: { running: true, installed: true } } } },
+      { id: "dsh", displayName: "DSH", dimensions: { installAndLiveness: { facts: { installed: true, running: false } } } },
+    ],
+    projectsAndPlugins: { projects: [], installedPlugins: [], driftedPlugins: [] },
+  };
+  api.renderLocalAppsStage();
+  assert.equal((localAppsContent.innerHTML.match(/<strong[^>]*>反重力<\/strong>/g) || []).length, 1, "antigravity card should appear exactly once as 反重力");
+  assert.equal(localAppsContent.innerHTML.includes("已连接与已安装的 AI 软件"), false);
+  assert.equal(localAppsContent.innerHTML.includes("不虚报在线绿灯"), false);
+  assert.ok(localAppsContent.innerHTML.includes("查看和管理本机已安装的 AI 软件与连接状态。"));
+
+  // 3. ChemSmith ecosystem banner only renders when current workspace matches ChemSmith
+  api.state.detectedEcosystems = [
+    { id: "chemsmith", pluginId: "chemsmith", name: "ChemSmith", mounted: false, description: "化学画板" },
+  ];
+  api.state.selectedWorkspaceDir = "C:\\projects\\dsh-workbench-v2";
+  assert.equal(api.renderDetectedEcosystemsBannerHtml(), "");
+  api.state.selectedWorkspaceDir = "C:\\projects\\chemsmith";
+  const chemBanner = api.renderDetectedEcosystemsBannerHtml();
+  assert.ok(chemBanner.includes("已检测到本项目专属画板 · 打开画板"));
+  assert.equal(chemBanner.includes("不重造轮子"), false);
+
+  // 4. Settings folds developer tools cleanly when no API observer profile exists, keeping open-api visible in summary
+  api.state.policies = { resourceBounds: { noExtraCost: true }, quietWindow: { enabled: false, heldCount: 0 }, scheduleRules: [] };
+  api.state.apiObservers = { loaded: true, loading: false, codexAvailable: true, profiles: [], sessions: [], formOpen: true, draft: {} };
+  api.renderSettingsPolicyBox();
+  assert.ok(settingsPolicyBox.innerHTML.includes('id="settingsAdvancedFold"'));
+  assert.equal(settingsPolicyBox.innerHTML.includes('id="settingsAdvancedFold" open'), false, "advanced developer fold starts collapsed when no profiles exist");
+  assert.ok(settingsPolicyBox.innerHTML.includes("API 观察员"));
+  assert.ok(settingsPolicyBox.innerHTML.includes("/api/exoskeleton/open-api"));
+  assert.ok(settingsPolicyBox.innerHTML.includes("禁止额外扣费"));
+  assert.equal(settingsPolicyBox.innerHTML.includes("不额外花钱边界"), false);
+});
+
+// ============================================================================
+// Worker C1: 5 P0 Continuity Fixes (Tasks, Filter/Review, Memory, Workflow, Extensions)
+// ============================================================================
+
+test("P0-2 Fix 1: delegateTopicOrTextToProject creates a real held wb_ticket in active workspace and only falls back to createSpaceModal when no workspace is active", async () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  let scrolledTicketCard = false;
+  const ticketBoardCard = { scrollIntoView() { scrolledTicketCard = true; } };
+  const createSpaceModal = { classList: makeClassList(), querySelector: () => null };
+  const createSpaceNameInput = { value: "", focus() {} };
+  const createSpacePersonaInput = { value: "" };
+  const toasts = [];
+  const toastEl = {
+    _text: "",
+    classList: makeClassList(),
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); toasts.push(this._text); },
+  };
+
+  const api = bootCockpitScriptSandbox({
+    ticketBoardCard,
+    createSpaceModal,
+    createSpaceNameInput,
+    createSpacePersonaInput,
+    toast: toastEl,
+  });
+
+  const calls = [];
+  api.setFetchJson(async (url, opts) => {
+    const body = opts?.body ? JSON.parse(String(opts.body)) : null;
+    calls.push({ url: String(url), method: opts?.method || "GET", body });
+    if (String(url).endsWith("/tool")) {
+      return { ok: true, status: 200, data: { ok: true, data: { ticketId: "T-0007", held: true } } };
+    }
+    return { ok: true, status: 200, data: { ok: true, workspaces: [], projects: [] } };
+  });
+
+  // Case A: active project directory exists -> calls wb_ticket(quick, hold:true), switches to blueprint, scrolls & toasts
+  api.state.selectedWorkspaceDir = "C:\\projects\\real-app";
+  api.state.activeView = "home";
+  await api.delegateTopicOrTextToProject("优化导出性能", "把导出耗时降到 500ms 以内");
+
+  const toolCall = calls.find((c) => c.url === "/api/workbench-v2/tool");
+  assert.ok(toolCall, "should POST /api/workbench-v2/tool");
+  assert.equal(toolCall.body.name, "wb_ticket");
+  assert.equal(toolCall.body.workspaceDir, "C:\\projects\\real-app");
+  assert.deepEqual(toolCall.body.args, {
+    action: "quick",
+    title: "优化导出性能",
+    goal: "把导出耗时降到 500ms 以内",
+    hold: true,
+  });
+  assert.equal(api.state.activeView, "blueprint");
+  assert.equal(api.state.highlightedTicketId, "T-0007");
+  assert.equal(scrolledTicketCard, true);
+  assert.equal(toasts.at(-1), "已转为当前项目的待确认任务");
+  assert.equal(createSpaceModal.classList.contains("open"), false, "must NOT open createSpaceModal when workspace is active");
+  assert.ok(calls.some((c) => c.url.includes("/state")), "should refresh workbench state after creating ticket");
+
+  // Case B: NO active project directory -> gracefully falls back to createSpaceModal
+  calls.length = 0;
+  api.state.selectedWorkspaceDir = "";
+  api.state.wbState = null;
+  await api.delegateTopicOrTextToProject("无目录自由点子", "先建个空间放进去");
+  assert.equal(calls.some((c) => c.url === "/api/workbench-v2/tool"), false);
+  assert.equal(createSpaceModal.classList.contains("open"), true);
+  assert.equal(createSpaceNameInput.value, "无目录自由点子");
+  assert.equal(createSpacePersonaInput.value, "先建个空间放进去");
+});
+
+test("P0-3 Fix 2: right-panel progress chips jump & filter tickets, board filter bar works, and inReview pass/fail calls wb_review", async () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  const docListeners = new Map();
+  const addDocListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  };
+  const emitDoc = (type, ev) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+
+  let scrolledTicketCard = false;
+  const ticketBoardCard = { scrollIntoView() { scrolledTicketCard = true; } };
+  const viewBlueprint = { scrollTop: 320, scrollIntoView() {} };
+  const tkFilterBar = { innerHTML: "", classList: makeClassList() };
+  const ticketBoardBox = { innerHTML: "" };
+  const tkCountBadge = { textContent: "" };
+  const tkSummaryRow = { innerHTML: "" };
+  const toasts = [];
+  const toastEl = {
+    _text: "",
+    classList: makeClassList(),
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); toasts.push(this._text); },
+  };
+
+  const api = bootCockpitScriptSandbox(
+    { ticketBoardCard, viewBlueprint, tkFilterBar, ticketBoardBox, tkCountBadge, tkSummaryRow, toast: toastEl },
+    { addEventListener: addDocListener },
+  );
+
+  api.state.selectedWorkspaceDir = "C:\\projects\\app-qa";
+  api.state.workspaceStatus = "ready";
+  api.state.wbState = {
+    workspaceDir: "C:\\projects\\app-qa",
+    blueprint: { nodes: [{ id: "n1", title: "总览" }, { id: "n2", title: "交互" }] },
+    tickets: {
+      columns: {
+        backlog: [{ ticketId: "T-0001", title: "待办任务", held: true }],
+        inProgress: [{ ticketId: "T-0002", title: "开发进行中" }],
+        inReview: [{ ticketId: "T-0003", title: "等待验收项", deliveryVersion: "v2" }],
+        done: [{ ticketId: "T-0004", title: "已完成项" }],
+      },
+    },
+  };
+
+  // 1. Right-panel progress widget renders clickable <button class="pill-chip pill-chip-btn"> chips
+  const widgetHtml = api.renderSingleWorkbenchWidget("progress", { spaceId: "sp-1", workspaceDir: "C:\\projects\\app-qa" }, {}, false);
+  assert.ok(widgetHtml.includes('<button type="button" class="pill-chip pill-chip-btn ok" data-jump-tickets-filter="inProgress"'));
+  assert.ok(widgetHtml.includes("进行中 1</button>"));
+  assert.ok(widgetHtml.includes('<button type="button" class="pill-chip pill-chip-btn amber" data-jump-tickets-filter="inReview"'));
+  assert.ok(widgetHtml.includes("待验收 1</button>"));
+  assert.ok(widgetHtml.includes('<button type="button" class="pill-chip pill-chip-btn" data-jump-blueprint-top="1"'));
+  assert.ok(widgetHtml.includes("方案 2 节</button>"));
+  assert.equal(widgetHtml.includes("工作流态势"), false, "progress widget must not say 工作流态势");
+
+  // 2. Bind delegated events and click chips -> jump & filter works
+  const toolPosts = [];
+  let refreshedState = 0;
+  let refreshedOverview = 0;
+  api.setFetchJson(async (url, opts) => {
+    const u = String(url);
+    if (u.endsWith("/tool")) {
+      const b = JSON.parse(String(opts?.body || "{}"));
+      toolPosts.push(b);
+      return { ok: true, status: 200, data: { ok: true, data: { verdict: b.args?.verdict || "ok" } } };
+    }
+    if (u.includes("/state")) refreshedState += 1;
+    if (u.includes("/workspaces/overview")) refreshedOverview += 1;
+    return { ok: true, status: 200, data: { ok: true, workspaceDir: "C:\\projects\\app-qa", workspaces: [], projects: [] } };
+  });
+
+  api.bindDelegatedClickEvents();
+
+  const makeTarget = (attrName, attrVal) => ({
+    closest: (sel) => (sel === `[${attrName}]` ? { getAttribute: (k) => (k === attrName ? attrVal : null) } : null),
+  });
+
+  emitDoc("click", { target: makeTarget("data-jump-tickets-filter", "inReview") });
+  assert.equal(api.state.activeView, "blueprint");
+  assert.equal(api.state.ticketFilter, "inReview");
+  assert.equal(scrolledTicketCard, true);
+  assert.ok(tkFilterBar.innerHTML.includes("全部 4"));
+  assert.ok(tkFilterBar.innerHTML.includes("待办 1"));
+  assert.ok(tkFilterBar.innerHTML.includes("进行中 1"));
+  assert.ok(tkFilterBar.innerHTML.includes("待验收 1"));
+  assert.ok(tkFilterBar.innerHTML.includes("已完成 1"));
+  assert.ok(ticketBoardBox.innerHTML.includes("T-0003"));
+  assert.equal(ticketBoardBox.innerHTML.includes("T-0002"), false, "inReview filter hides inProgress tickets");
+  assert.ok(ticketBoardBox.innerHTML.includes('data-review-ticket-pass="T-0003"'));
+  assert.ok(ticketBoardBox.innerHTML.includes('data-review-ticket-fail="T-0003"'));
+
+  // Clicking 方案 N 节 jumps to blueprint top
+  emitDoc("click", { target: makeTarget("data-jump-blueprint-top", "1") });
+  assert.equal(api.state.activeView, "blueprint");
+  assert.equal(viewBlueprint.scrollTop, 0);
+
+  // 3. Clicking 「验收通过」 invokes wb_review(verdict="pass", role="qa"), shows toast & refreshes state/overview
+  emitDoc("click", { target: makeTarget("data-review-ticket-pass", "T-0003") });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(toolPosts.length, 1);
+  assert.equal(toolPosts[0].name, "wb_review");
+  assert.equal(toolPosts[0].role, "qa");
+  assert.equal(toolPosts[0].args.ticketId, "T-0003");
+  assert.equal(toolPosts[0].args.verdict, "pass");
+  assert.equal(toolPosts[0].args.testedVersion, "v2");
+  assert.ok(String(toolPosts[0].args.blueprintCheck || "").length >= 10);
+  assert.equal(toasts.at(-1), "已验收通过");
+  assert.ok(refreshedState > 0 && refreshedOverview > 0);
+
+  // 4. Clicking 「退回返工」 invokes wb_review(verdict="fail", role="qa") + rework move, shows toast
+  toolPosts.length = 0;
+  emitDoc("click", { target: makeTarget("data-review-ticket-fail", "T-0003") });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(toolPosts[0].name, "wb_review");
+  assert.equal(toolPosts[0].role, "qa");
+  assert.equal(toolPosts[0].args.verdict, "fail");
+  assert.equal(toolPosts[1].name, "wb_ticket");
+  assert.equal(toolPosts[1].args.action, "rework");
+  assert.equal(toolPosts[1].args.ticketId, "T-0003");
+  assert.equal(toasts.at(-1), "已退回返工");
+});
+
+test("P0-2 & P0-3 real daemon E2E: wb_ticket(quick, hold:true) + wb_review(pass/fail) payloads succeed on real kernel", async (t) => {
+  const root = makeTempDir("exo-c1-ticket-review-");
+  cleanupLater(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const exoHome = join(root, "exo-home");
+  const wsDir = join(root, "proj-alpha");
+  mkdirSync(exoHome, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const daemon = await startExoskeletonDaemon({
+    homeDir: exoHome,
+    workspaceDir: wsDir,
+    port: 0,
+    isolated: true,
+    legacyEndpointPath: false,
+  });
+  cleanupLater(t, () => daemon.close());
+
+  // 1. Create a held quick ticket using exact Fix 1 payload
+  const createRes = await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_ticket",
+      workspaceDir: wsDir,
+      actor: "human",
+      args: { action: "quick", title: "修复导出按钮", goal: "导出按钮点击后生成 CSV", hold: true },
+    }),
+  });
+  const createJson = await createRes.json();
+  assert.equal(createRes.status, 200);
+  assert.equal(createJson.ok, true);
+  const tid = createJson.data.ticketId;
+  assert.ok(tid, "real kernel should create a ticketId");
+  assert.equal(createJson.data.held, true);
+
+  // Move ticket into in-review via start + submit
+  await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "wb_ticket", workspaceDir: wsDir, actor: "worker.dev", role: "worker", args: { action: "start", ticketId: tid } }),
+  });
+  await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "wb_submit", workspaceDir: wsDir, actor: "worker.dev", role: "worker", args: { ticketId: tid, usageGuide: "点击导出按钮验证生成 CSV" } }),
+  });
+
+  // 2. Review pass using exact Fix 2 payload
+  const passRes = await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_review",
+      workspaceDir: wsDir,
+      actor: "human:cockpit",
+      role: "qa",
+      args: {
+        ticketId: tid,
+        verdict: "pass",
+        report: "用户在桌面工作台任务看板核对交付结果并确认验收通过。",
+        blueprintCheck: "已在桌面工作台核对交付成果与蓝图章节目标一致，确认验收通过。",
+        actor: "human:cockpit",
+        testedVersion: "v1",
+      },
+    }),
+  });
+  const passJson = await passRes.json();
+  assert.equal(passRes.status, 200);
+  assert.equal(passJson.ok, true);
+
+  const stateRes = await fetch(`${daemon.apiBase}/state?workspaceDir=${encodeURIComponent(wsDir)}`);
+  const stateJson = await stateRes.json();
+  assert.equal(stateJson.tickets.columns.inReview.length, 0, "inReview count must drop to 0 after pass");
+  assert.equal(stateJson.tickets.columns.done.some((x) => x.ticketId === tid), true, "ticket moved to done");
+
+  // 3. Create a second ticket, submit it, then fail + rework -> inReview drops to 0 and ticket returns to inProgress
+  const createRes2 = await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_ticket",
+      workspaceDir: wsDir,
+      actor: "human",
+      args: { action: "quick", title: "导出表头乱码", goal: "UTF-8 BOM 处理", hold: false },
+    }),
+  });
+  const tid2 = (await createRes2.json()).data.ticketId;
+  await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "wb_ticket", workspaceDir: wsDir, actor: "worker.dev", role: "worker", args: { action: "start", ticketId: tid2 } }),
+  });
+  await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "wb_submit", workspaceDir: wsDir, actor: "worker.dev", role: "worker", args: { ticketId: tid2, usageGuide: "已加 BOM" } }),
+  });
+  const failRes = await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_review",
+      workspaceDir: wsDir,
+      actor: "human:cockpit",
+      role: "qa",
+      args: {
+        ticketId: tid2,
+        verdict: "fail",
+        report: "Excel 打开中文表头仍乱码，退回返工。",
+        blueprintCheck: "交付成果仍需修改完善，已退回继续返工。",
+        actor: "human:cockpit",
+        testedVersion: "v1",
+      },
+    }),
+  });
+  assert.equal(failRes.status, 200);
+  const reworkRes = await fetch(`${daemon.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_ticket",
+      workspaceDir: wsDir,
+      actor: "human:cockpit",
+      args: { action: "rework", ticketId: tid2, reason: "Excel 打开中文表头仍乱码，退回返工。" },
+    }),
+  });
+  assert.equal(reworkRes.status, 200);
+  const stateJson2 = await (await fetch(`${daemon.apiBase}/state?workspaceDir=${encodeURIComponent(wsDir)}`)).json();
+  assert.equal(stateJson2.tickets.columns.inReview.length, 0, "inReview count must drop to 0 after fail + rework");
+  const reworkedItem = stateJson2.tickets.columns.inProgress.find((x) => x.ticketId === tid2);
+  assert.ok(reworkedItem, "reworked ticket returns to inProgress");
+  assert.equal(reworkedItem.reworkCount, 1);
+});
+
+test("P0-5 Fix 3: smartSearch reads d.hits with honest 本地近义词扩展 badge and blindReview toggle immediately refreshes memory cards", async () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+  const makeBtn = () => {
+    const handlers = {};
+    const attrs = {};
+    return {
+      disabled: false,
+      textContent: "",
+      title: "",
+      classList: makeClassList(),
+      addEventListener(type, fn) { handlers[type] = fn; },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] || null; },
+      click() { if (handlers.click) handlers.click({ target: this }); },
+    };
+  };
+
+  const memSearch = {
+    value: "写作风格",
+    _handlers: {},
+    addEventListener(type, fn) { this._handlers[type] = fn; },
+  };
+  const smartSearchBtn = makeBtn();
+  const blindReviewBtn = makeBtn();
+  const memAssistStatus = { textContent: "", classList: makeClassList() };
+  const memSmartSearchResults = { innerHTML: "", classList: makeClassList() };
+  const memCompartments = { innerHTML: "" };
+  const memTotalBadge = { textContent: "" };
+  const toastEl = { textContent: "", classList: makeClassList(), addEventListener() {} };
+
+  const api = bootCockpitScriptSandbox({
+    memSearch,
+    smartSearchBtn,
+    blindReviewBtn,
+    memAssistStatus,
+    memSmartSearchResults,
+    memCompartments,
+    memTotalBadge,
+    toast: toastEl,
+  });
+
+  let blindOn = false;
+  let cardsFetchCount = 0;
+  api.setFetchJson(async (url, opts) => {
+    const u = String(url);
+    if (u === "/api/exoskeleton/memory/smart-search") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          mode: "local_fallback",
+          expandedBy: "local_synonyms",
+          usedModel: false,
+          expandedKeywords: ["中文表达", "去AI味"],
+          count: 1,
+          hits: [
+            {
+              locator: "cortex/canon/style.md:1-6",
+              path: "cortex/canon/style.md",
+              headingPath: "平实中文沟通",
+              snippet: "汇报结论直奔事实，去掉大词套话。",
+              domain: "canon",
+              lineStart: 1,
+              lineEnd: 6,
+            },
+          ],
+        },
+      };
+    }
+    if (u === "/api/exoskeleton/memory/blind-review") {
+      if (opts?.method === "POST") blindOn = Boolean(JSON.parse(String(opts.body)).enabled);
+      return { ok: true, status: 200, data: { ok: true, enabled: blindOn, whitelist: [] } };
+    }
+    if (u.startsWith("/api/exoskeleton/memory/cards")) {
+      cardsFetchCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          cards: blindOn
+            ? [{ id: "cortex/canon/style.md", path: "cortex/canon/style.md", title: "核心风格", text: "直奔事实", category: "canon", protected: true }]
+            : [
+                { id: "cortex/canon/style.md", path: "cortex/canon/style.md", title: "核心风格", text: "直奔事实", category: "canon", protected: true },
+                { id: "cortex/domains/proj.md", path: "cortex/domains/proj.md", title: "项目经验", text: "旧项目排查记录", category: "domain", protected: false },
+              ],
+          pendingProposals: [],
+        },
+      };
+    }
+    if (u.startsWith("/api/exoskeleton/memory/preferences")) {
+      return { ok: true, status: 200, data: { ok: true, preferences: [] } };
+    }
+    if (u.startsWith("/api/exoskeleton/memory/sync")) {
+      return { ok: true, status: 200, data: { ok: true, configured: false } };
+    }
+    return { ok: true, status: 200, data: { ok: true } };
+  });
+
+  api.state.activeView = "memory";
+  api.state.memories = [
+    { id: "cortex/canon/style.md", title: "核心风格", text: "直奔事实", category: "habit", label: "核心偏好", protected: true, source: "cortex/canon/style.md", stale: false },
+  ];
+  api.bindDirectControlEvents();
+
+  // 1. Clicking 「联想搜索」 reads d.hits, shows honest 本地近义词扩展 badge & renders clickable match card
+  smartSearchBtn.click();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(api.state.smartSearchHits && api.state.smartSearchHits.hits.length === 1);
+  assert.equal(memSmartSearchResults.classList.contains("hidden"), false);
+  assert.ok(memSmartSearchResults.innerHTML.includes("本地近义词扩展"));
+  assert.ok(memSmartSearchResults.innerHTML.includes("平实中文沟通"));
+  assert.ok(memSmartSearchResults.innerHTML.includes("汇报结论直奔事实"));
+  assert.ok(memSmartSearchResults.innerHTML.includes('data-open-mem-peek="cortex/canon/style.md"'));
+  assert.ok(memAssistStatus.textContent.includes("本地近义词扩展"));
+
+  // 2. Clicking 「独立复查模式」 immediately calls refreshMemoryCards() and updates visible page
+  const beforeCardsCount = cardsFetchCount;
+  blindReviewBtn.click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.ok(cardsFetchCount > beforeCardsCount, "toggling blindReviewBtn must immediately refresh memory cards");
+  assert.equal(blindReviewBtn.title, "开启后搜索记忆时只返回核心偏好，屏蔽项目历史经验");
+  assert.equal(api.state.smartSearchHits, null, "toggling blindReview clears stale smart search hits");
+  assert.ok(memCompartments.innerHTML.includes("开启后搜索记忆时只返回核心偏好，屏蔽项目历史经验"));
+  assert.equal(memCompartments.innerHTML.includes("旧项目排查记录"), false, "project history is hidden when blind review is on");
+});
+
+test("P0-6 Fix 4: Home workflow cards jump directly to collab for other workspaces and offer 查看本轮预览与详情 on current workspace", () => {
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  const pendingDecisionsCard = { innerHTML: "", classList: makeClassList() };
+  const api = bootCockpitScriptSandbox({ pendingDecisionsCard });
+
+  api.state.selectedWorkspaceDir = "C:\\projects\\ws-cur";
+  api.state.workspaceStatus = "ready";
+  api.state.workflowOverview = {
+    definitions: [
+      { id: "nmr-loop", title: "NMR 谱图精修" },
+      { id: "chem-loop", title: "化学画图复核" },
+    ],
+    runs: [],
+  };
+  api.state.wbState = {
+    workspaceDir: "C:\\projects\\ws-cur",
+    questions: [
+      {
+        questionId: "q-cur-wf",
+        topic: "workflow:chem-loop",
+        runId: "run-chem-1",
+        question: "请确认第 2 轮构象预览",
+        options: ["同意继续", "退回调整"],
+      },
+    ],
+  };
+  api.state.workspacesOverview = {
+    projects: [],
+    needHumanByProject: [
+      {
+        workspaceDir: "C:\\projects\\ws-other-wf",
+        projectName: "nmr-engine",
+        questions: [
+          {
+            questionId: "q-other-wf",
+            topic: "workflow:nmr-loop",
+            runId: "run-nmr-9",
+            question: "请确认 3p35 保留峰",
+          },
+        ],
+        reviewConflicts: [],
+      },
+      {
+        workspaceDir: "C:\\projects\\ws-other-plain",
+        projectName: "plain-app",
+        questions: [
+          {
+            questionId: "q-other-plain",
+            topic: "数据库选型",
+            question: "用 SQLite 还是 Postgres？",
+          },
+        ],
+        reviewConflicts: [],
+      },
+    ],
+  };
+
+  api.renderHomeStage();
+  const html = pendingDecisionsCard.innerHTML;
+
+  // Current workspace workflow question shows secondary jump button to collab
+  assert.ok(html.includes('<button type="button" class="btn-mini" data-jump-view="collab">查看本轮预览与详情</button>'));
+  // Other workspace workflow question opens directly into collab view with workspaceDir
+  assert.ok(
+    html.includes('data-switch-workspace-view="collab" data-workspace-dir="C:\\projects\\ws-other-wf">打开</button>'),
+    "workflow escalation card must jump directly to collab",
+  );
+  // Non-workflow other workspace question still uses normal workspace switch
+  assert.ok(
+    html.includes('data-switch-workspace="C:\\projects\\ws-other-plain">打开</button>'),
+    "non-workflow card keeps plain workspace switch",
+  );
+});
+
+test("P0-7 Fix 5: Vault extension management shows local installed plugins alongside mounted extensions and unifies collab naming to 工作流", () => {
+  const extCountBadge = { textContent: "" };
+  const extInstalledList = { innerHTML: "" };
+  const vaultLocalPluginsSection = { innerHTML: "" };
+  const connectHubBox = { innerHTML: "" };
+
+  const api = bootCockpitScriptSandbox({
+    extCountBadge,
+    extInstalledList,
+    vaultLocalPluginsSection,
+    connectHubBox,
+  });
+
+  api.state.extensions = [];
+  api.state.localAssets = {
+    projectsAndPlugins: {
+      installedPlugins: [
+        { id: "chemsmith", displayName: "ChemSmith", version: "1.4.2", host: "antigravity" },
+        { id: "exoskeleton-shell", displayName: "外骨骼薄壳", version: "0.9.0", host: "dsh", versionDrift: { hasDrift: true, installedVersion: "0.9.0", sourceVersion: "0.9.2" } },
+      ],
+      driftedPlugins: [],
+    },
+  };
+
+  api.renderVaultStage();
+  assert.equal(extCountBadge.textContent, "已接入 0 · 本机已装 2", "badge must not vanish installed plugins into 0 个已接入");
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("本机已装插件与工具"));
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("ChemSmith"));
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("反重力"));
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("外骨骼薄壳"));
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("有新版源码"));
+  assert.ok(vaultLocalPluginsSection.innerHTML.includes("DSH"));
+
+  // Unified collab route naming in Connect Hub & standalone UI
+  api.state.topicTasks = [{ topicId: "t1", goal: "测试任务" }];
+  api.renderConnectHub();
+  assert.ok(connectHubBox.innerHTML.includes('data-jump-view="collab">工作流</button>'));
+  assert.equal(connectHubBox.innerHTML.includes('data-jump-view="collab">任务进度</button>'), false);
+
+  const standaloneHtml = renderStandaloneHtml();
+  assert.ok(standaloneHtml.includes('id="tkFilterBar"'));
+  assert.ok(standaloneHtml.includes('id="memSmartSearchResults"'));
+  assert.ok(standaloneHtml.includes('id="vaultLocalPluginsSection"'));
+  assert.ok(standaloneHtml.includes('title="开启后搜索记忆时只返回核心偏好，屏蔽项目历史经验"'));
+});
+
+// ============================================================================
+// 8. Worker IA Regression: Persistent Known Workspaces, Task Board Findability,
+//    Honest Domain Labels & Inline Preference Scope Editing
+// ============================================================================
+
+test("Worker IA-1: daemon persists real known workspaces in known-workspaces.json and restores ChemSmith across restarts", async (t) => {
+  const root = makeTempDir("exo-ia-known-ws-");
+  cleanupLater(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+
+  const exoHome = join(root, "exo-home");
+  const mainWs = join(root, "dsh-workbench-v2");
+  const chemWs = join(root, "ChemSmith");
+  const excludedPluginWs = join(root, ".gemini", "config", "plugins", "exoskeleton-shell");
+  mkdirSync(exoHome, { recursive: true });
+  mkdirSync(join(mainWs, ".workbench"), { recursive: true });
+  mkdirSync(join(chemWs, ".workbench"), { recursive: true });
+  mkdirSync(excludedPluginWs, { recursive: true });
+
+  // First boot: mount ChemSmith via wb_ticket tool so it has real tickets & gets remembered
+  const d1 = await startExoskeletonDaemon({
+    homeDir: exoHome,
+    workspaceDir: mainWs,
+    port: 0,
+    isolated: true,
+    legacyEndpointPath: false,
+  });
+  let d1Closed = false;
+  cleanupLater(t, () => (d1Closed ? undefined : d1.close()));
+
+  const createTkRes = await fetch(`${d1.apiBase}/tool`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "wb_ticket",
+      workspaceDir: chemWs,
+      role: "coordinator",
+      actor: "coordinator",
+      args: {
+        action: "quick",
+        title: "修复糖环椅式构象渲染",
+        goal: "验证 ChemSmith 持久工单重启不丢失",
+      },
+    }),
+  });
+  assert.equal(createTkRes.status, 200);
+
+  const knownFile = join(exoHome, "known-workspaces.json");
+  const knownJson = JSON.parse(readFileSync(knownFile, "utf8"));
+  assert.equal(knownJson.schemaVersion, 1);
+  assert.ok(
+    knownJson.workspaces.some((p) => p.toLowerCase() === chemWs.toLowerCase()),
+    "ChemSmith must be persisted into known-workspaces.json",
+  );
+  assert.equal(
+    knownJson.workspaces.some((p) => p.toLowerCase().includes("plugins")),
+    false,
+    "excluded plugin paths must never be written to known-workspaces.json",
+  );
+
+  // Inject an excluded dir & a non-existent dir into known-workspaces.json to confirm boot filters them out
+  writeFileSync(
+    knownFile,
+    JSON.stringify({
+      schemaVersion: 1,
+      workspaces: [chemWs, mainWs, excludedPluginWs, join(root, "deleted-project")],
+    }, null, 2),
+    "utf8",
+  );
+
+  await d1.close();
+  d1Closed = true;
+
+  // Second boot on the SAME exoHome with only mainWs passed -> ChemSmith MUST be auto-restored!
+  const d2 = await startExoskeletonDaemon({
+    homeDir: exoHome,
+    workspaceDir: mainWs,
+    port: 0,
+    isolated: true,
+    legacyEndpointPath: false,
+  });
+  cleanupLater(t, () => d2.close());
+
+  const wsRes = await fetch(`${d2.apiBase}/workspaces`);
+  const wsData = await wsRes.json();
+  assert.equal(wsData.ok, true);
+  const chemRow = wsData.workspaces.find((w) => w.workspaceDir.toLowerCase() === chemWs.toLowerCase());
+  assert.ok(chemRow, "ChemSmith must survive daemon restart in /workspaces");
+  assert.ok(chemRow.ticketCount >= 1, "restored ChemSmith kernel must expose its persisted tickets");
+  assert.equal(
+    wsData.workspaces.some((w) => w.workspaceDir.toLowerCase().includes("plugins") || w.workspaceDir.includes("deleted-project")),
+    false,
+  );
+
+  const ovRes = await fetch(`${d2.origin}/api/exoskeleton/workspaces/overview`);
+  const ovData = await ovRes.json();
+  assert.ok(
+    ovData.projects.some((p) => p.workspaceDir.toLowerCase() === chemWs.toLowerCase()),
+    "ChemSmith must also appear in Home /workspaces/overview immediately after restart",
+  );
+});
+
+test("Worker IA-2 & IA-3: 1-click Task Board nav/cards/badges, honest 领域知识 labels, and inline preference scope editor", async () => {
+  const makeClassList = (init = []) => {
+    const set = new Set(init);
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+    };
+  };
+
+  const navTasksBadge = { textContent: "0", classList: makeClassList(["hidden"]) };
+  const spaceTabsBar = { innerHTML: "" };
+  const workspacesOverviewBox = { innerHTML: "", classList: makeClassList() };
+  const memCompartments = { innerHTML: "" };
+
+  const api = bootCockpitScriptSandbox({
+    navTasksBadge,
+    spaceTabsBar,
+    workspacesOverviewBox,
+    memCompartments,
+  });
+
+  // 1. Standalone HTML exposes primary sidebar 「任务面板」 entry + 「任务与方案」 blueprint header
+  const standaloneHtml = renderStandaloneHtml();
+  assert.ok(standaloneHtml.includes('id="navTasksItem" data-view="blueprint"'));
+  assert.ok(standaloneHtml.includes('<span class="nav-item-label">任务面板</span>'));
+  assert.ok(standaloneHtml.includes('id="navTasksBadge"'));
+  assert.ok(standaloneHtml.includes('id="viewBlueprint" data-stage-view="blueprint" aria-label="任务与方案"'));
+  assert.ok(standaloneHtml.includes("<span>任务与方案</span>"));
+
+  // 2. Active ticket counts populate sidebar badge, space tab pill, right workbench button & Home project cards
+  api.state.selectedWorkspaceDir = "C:\\work\\ChemSmith";
+  api.state.workspaceStatus = "ready";
+  api.state.wbState = {
+    workspaceDir: "C:\\work\\ChemSmith",
+    blueprint: { nodes: [{ id: "n1", title: "架构" }] },
+    tickets: {
+      columns: {
+        inProgress: [{ ticketId: "T-1" }, { ticketId: "T-2" }, { ticketId: "T-3" }, { ticketId: "T-4" }, { ticketId: "T-5" }],
+        inReview: [{ ticketId: "T-6" }, { ticketId: "T-7" }, { ticketId: "T-8" }, { ticketId: "T-9" }],
+        done: [{ ticketId: "T-0" }],
+        backlog: [],
+      },
+    },
+  };
+  api.state.workspacesOverview = {
+    projects: [
+      { workspaceDir: "C:\\work\\ChemSmith", projectName: "ChemSmith", inProgressCount: 5, inReviewCount: 4, verifiedCount: 1, pendingCount: 0, openDraftsCount: 0 },
+      { workspaceDir: "C:\\work\\nmr-engine", projectName: "nmr-engine", inProgressCount: 3, inReviewCount: 0, verifiedCount: 2, pendingCount: 0, openDraftsCount: 0 },
+    ],
+    needHumanByProject: [],
+  };
+  api.state.spaces = [
+    { spaceId: "sp-chem", displayName: "ChemSmith", workspaceDir: "C:\\work\\ChemSmith", templateId: "research_dev", recipe: { views: ["blueprint", "preview", "memory", "snapshots"], widgets: ["progress"] } },
+  ];
+  api.state.activeSpaceId = "sp-chem";
+
+  api.renderGlobalBadges();
+  assert.equal(navTasksBadge.textContent, "9");
+  assert.equal(navTasksBadge.classList.contains("hidden"), false);
+
+  api.renderSpaceTabsBar();
+  assert.ok(spaceTabsBar.innerHTML.includes("任务与方案"));
+  assert.ok(spaceTabsBar.innerHTML.includes('<span class="space-tab-count exo-num">9</span>'));
+
+  const progressWidgetHtml = api.renderSingleWorkbenchWidget("progress", api.state.spaces[0], api.state.spaces[0].recipe, true);
+  assert.ok(progressWidgetHtml.includes('data-jump-view="blueprint">打开任务面板</button>'));
+  assert.equal(progressWidgetHtml.includes(">打开方案</button>"), false);
+
+  api.renderHomeStage();
+  assert.ok(workspacesOverviewBox.innerHTML.includes('data-jump-view="blueprint">任务面板 (待验收 4)</button>'));
+  assert.ok(
+    workspacesOverviewBox.innerHTML.includes('data-switch-workspace-view="blueprint" data-workspace-dir="C:\\work\\nmr-engine">任务面板 (进行中 3)</button>'),
+  );
+
+  // 3. Domain docs show 「领域知识」 (never 「单次临时事实」) and preferences offer inline 「改适用范围」 editor
+  api.state.memories = api.normalizeMemoryCards([
+    { id: "cortex/domains/nmr-rules.md", path: "cortex/domains/nmr-rules.md", title: "NMR 精修标准", text: "必须核对异头碳积分", category: "domain" },
+    { id: "tape/ephemeral/run-1.json", path: "tape/ephemeral/run-1.json", title: "本次临时参数", text: "仅限今天测试", category: "ephemeral" },
+  ], "cortex");
+  assert.equal(api.state.memories[0].label, "领域知识");
+  assert.equal(api.state.memories[1].label, "临时记录");
+
+  api.state.preferences = [
+    { id: "pref-si-fig", title: "化学制图规范", rules: ["ChemDraw 统一 ACS 1996 风格"], appliesTo: ["核磁", "SI制图"], active: true },
+  ];
+  api.state.editingPrefScopeId = "pref-si-fig";
+  api.state.editingPrefScopeDraft = "核磁，SI制图";
+  api.state.activeView = "memory";
+  api.renderMemoryStage();
+
+  assert.ok(memCompartments.innerHTML.includes("<span>领域知识</span>"));
+  assert.ok(memCompartments.innerHTML.includes("各领域沉淀的规范、方法与项目知识，可随时查看或标过时。"));
+  assert.equal(memCompartments.innerHTML.includes("单次临时事实"), false);
+  assert.ok(memCompartments.innerHTML.includes("适用：核磁 · SI制图"));
+  assert.ok(memCompartments.innerHTML.includes('data-edit-pref-scope="pref-si-fig"'));
+  assert.ok(memCompartments.innerHTML.includes('data-pref-scope-chip="核磁与谱图"'));
+  assert.ok(memCompartments.innerHTML.includes('data-pref-scope-chip="PPT与组会制图"'));
+  assert.ok(memCompartments.innerHTML.includes('data-save-pref-scope="pref-si-fig"'));
+
+  // Saving scope calls POST /api/exoskeleton/memory/preferences with action: "update_scope"
+  const postedBodies = [];
+  api.setFetchJson(async (url, opts) => {
+    if (url === "/api/exoskeleton/memory/preferences" && opts?.method === "POST") {
+      const parsed = JSON.parse(opts.body);
+      postedBodies.push(parsed);
+      return {
+        ok: true,
+        status: 200,
+        data: { ok: true, preference: { ...api.state.preferences[0], appliesTo: parsed.appliesTo } },
+      };
+    }
+    if (url.startsWith("/api/exoskeleton/memory/preferences")) {
+      return { ok: true, status: 200, data: { ok: true, preferences: api.state.preferences } };
+    }
+    if (url.startsWith("/api/exoskeleton/memory/cards")) {
+      return { ok: true, status: 200, data: { ok: true, cards: [], pendingProposals: [] } };
+    }
+    return { ok: true, status: 200, data: { ok: true } };
+  });
+
+  await api.savePreferenceScope("pref-si-fig", "核磁与谱图，PPT与组会制图");
+  assert.equal(postedBodies.length, 1);
+  assert.deepEqual(postedBodies[0], {
+    action: "update_scope",
+    id: "pref-si-fig",
+    appliesTo: ["核磁与谱图", "PPT与组会制图"],
+  });
+  assert.equal(api.state.editingPrefScopeId, "");
 });

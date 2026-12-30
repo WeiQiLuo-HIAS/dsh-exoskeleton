@@ -1019,4 +1019,76 @@ describe("HTTP routes end-to-end (daemon/cortex-routes.mjs)", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("supports direct updatePreferenceScope via store API and POST /api/exoskeleton/memory/preferences (action: update_scope)", async () => {
+    const homeDir = makeTempDir("exo-pref-scope-");
+    const ctx = trackCortex({ homeDir });
+    const webServer = createHttpWebServerAdapter();
+    const disposeRoutes = mountCortexRoutes(webServer, { cortex: ctx });
+    const server = http.createServer((req, res) => { void webServer.dispatch(req, res); });
+    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const saved = ctx.savePreference({
+        id: "pref-nmr-style",
+        title: "核磁谱图排版规范",
+        rules: ["保留溶剂峰标注，统一白底高分辨率导出"],
+        appliesTo: ["*"],
+      });
+      expect(saved.ok).toBe(true);
+      expect(saved.preference.appliesTo).toEqual(["*"]);
+
+      // 1. Update scope to specific domains via HTTP action: "update_scope" (comma-separated string)
+      const scopedRes = await fetch(`${base}/api/exoskeleton/memory/preferences`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "update_scope",
+          id: "pref-nmr-style",
+          appliesTo: "核磁与谱图，SI制图 / 核磁与谱图",
+        }),
+      });
+      expect(scopedRes.status).toBe(200);
+      const scopedBody = (await scopedRes.json()) as { ok: boolean; preference: { appliesTo: string[]; title: string } };
+      expect(scopedBody.ok).toBe(true);
+      expect(scopedBody.preference.appliesTo).toEqual(["核磁与谱图", "SI制图"]);
+
+      // Recall honors narrowed scope cleanly without recreating/revoking the preference
+      const nmrRecall = ctx.recallRecipe({ project: "核磁与谱图" });
+      expect(nmrRecall.inheritedPreferences.some((p: any) => p.id === "pref-nmr-style")).toBe(true);
+      const unrelatedRecall = ctx.recallRecipe({ project: "外骨骼与手机开发" });
+      expect(unrelatedRecall.inheritedPreferences.some((p: any) => p.id === "pref-nmr-style")).toBe(false);
+
+      // 2. Empty or global input resets back to ["*"] and preserves optional title update
+      const resetRes = await fetch(`${base}/api/exoskeleton/memory/preferences`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "update_scope",
+          id: "pref-nmr-style",
+          appliesTo: [],
+          title: "通用科研制图规范",
+        }),
+      });
+      expect(resetRes.status).toBe(200);
+      const resetBody = (await resetRes.json()) as { ok: boolean; preference: { appliesTo: string[]; title: string } };
+      expect(resetBody.ok).toBe(true);
+      expect(resetBody.preference.appliesTo).toEqual(["*"]);
+      expect(resetBody.preference.title).toBe("通用科研制图规范");
+
+      // 3. Unknown preference id returns 400
+      const missRes = await fetch(`${base}/api/exoskeleton/memory/preferences`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "update_scope", id: "pref-does-not-exist", appliesTo: ["论文写作"] }),
+      });
+      expect(missRes.status).toBe(400);
+    } finally {
+      disposeRoutes();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative } from "node:path";
 import { isReviewComparePending } from "./review-dispatch.mjs";
+import { routeMemorySources } from "./memory-sources-bridge.mjs";
 
 const MCP_PATH = "/api/exoskeleton/mcp";
 const SERVER_NAME = "exoskeleton-core-mcp";
@@ -24,13 +25,18 @@ const CORE_TOOL_PRIORITY = Object.freeze(["wb_plan", "wb_ticket", "wb_sync", "wb
 export const MCP_HTTP_TOOLS = Object.freeze([
   {
     name: "exo_memory",
-    description: "读写本机三轨无向量记忆与偏好分层：search(检索/支持盲审)、probe(隔离只读历史钻取)、read(按行精读)、tree(目录树)、propose(演进/提案)、save(快捷保存文档或追加事件记录)、mark_stale(标过时归档)、save_preference/list_preferences/revoke_preference(长期偏好)、save_ephemeral(单次事实隔离记录)、recall_recipe(按「照上次的来」安全召回偏好并列出必须重核的单次事实)、sync(换机同步)、hygiene(4阶上下文减脂)、handoff(生成洁净切窗包)。",
+    description: "用 catalog 查看已接入的只读外部知识源和旧资料库，sources 只列外部源。指定 sourceId 列文件、search 检索或 tree 看目录。用 read 传回命中的 path 或带行号的 locator 精读原件。旧库用 mountId。另支持盲审检索、probe(隔离只读历史钻取)、propose(演进/提案)、save(保存本机文档或追加事件)、mark_stale(归档)、save_preference/list_preferences/revoke_preference(长期偏好)、save_ephemeral(单次事实)、recall_recipe(召回偏好并提示重核)、sync(换机同步)、hygiene(上下文减脂)、handoff(生成切窗包)。",
     inputSchema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: ["search", "probe", "read", "tree", "propose", "save", "mark_stale", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff"] },
+        op: { type: "string", enum: ["catalog", "sources", "search", "probe", "read", "tree", "propose", "save", "mark_stale", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff"] },
+        sourceId: { type: "string", description: "只读外部源编号。catalog 或 sources 列文件，tree 和 search 限定此源，read 可配合相对路径。" },
+        mountId: { type: "string", description: "旧资料库编号。请勿和 sourceId 混用。" },
+        origin: { type: "string", enum: ["external_source", "vault_mount"] },
+        workspaceDir: { type: "string", description: "旧资料库所在项目的绝对目录。" },
         query: { type: "string" }, queries: { type: "array", items: { type: "string" } },
-        path: { type: "string" }, lineStart: { type: "number" }, lineEnd: { type: "number" }, maxChars: { type: "number" },
+        path: { type: "string", description: "read 可传 files[].virtualPath、命中的路径或行定位符，例如 external/guide/intro.md#L3-8。" },
+        lineStart: { type: "number" }, lineEnd: { type: "number" }, maxChars: { type: "number" },
         since: { type: "string" }, until: { type: "string" }, project: { type: "string" }, maxHits: { type: "number" },
         blindReview: { type: "boolean" }, whitelist: { type: "array", items: { type: "string" } },
         content: { type: "string" }, topic: { type: "string" }, summary: { type: "string" }, actor: { type: "string" },
@@ -520,19 +526,23 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
     }
     const wsCtx = extractWsCtx(args);
     if (name === "exo_memory") {
+      const routed = await routeMemorySources(op, args, { cortex, invokeKernelTool, wsCtx, okTool, errTool });
+      if (routed) return routed;
       if (!cortex) return errTool("本地记忆引擎未就绪");
-      if (op === "tree") { const d = cortex.getTree(args); return okTool(JSON.stringify(d, null, 2), { ok: true, op, backend: "cortex", data: d }); }
-      if (op === "search") { const d = cortex.search(args); return okTool(JSON.stringify(d, null, 2), { ok: true, op, backend: "cortex", data: d }); }
       if (op === "probe") { const d = cortex.probeHistory(args); return okTool(d.summary || JSON.stringify(d, null, 2), { ok: true, op, backend: "cortex", data: d }); }
-      if (op === "read") { const d = cortex.readRange({ path: args.path || "cortex/00_INDEX.md", lineStart: args.lineStart, lineEnd: args.lineEnd, maxChars: args.maxChars }); return okTool(d.content || "", { ok: true, op, backend: "cortex", data: d }); }
-      if (op === "propose") { const d = cortex.propose(args); return okTool(d.message || `已更新 ${d.path || args.path}`, { ok: !d.blocked, op, backend: "cortex", data: d }); }
+      if (op === "propose") {
+        const d = cortex.propose(args);
+        if (d.blocked || d.ok === false) return errTool(d.error || "提案未提交", { op, backend: "cortex", data: d });
+        return okTool(d.message || `已更新 ${d.path || args.path}`, { ok: true, op, backend: "cortex", data: d });
+      }
       if (op === "save") {
         const cleanPath = typeof args.path === "string" ? args.path.trim() : "";
         if (cleanPath) {
           const content = typeof args.content === "string" ? args.content : String(args.summary || "");
           if (!content.trim()) return errTool("exo_memory(save) 保存文档时需要提供非空的 content");
           const d = cortex.propose({ ...args, path: cleanPath, content, mode: "upsert" });
-          return okTool(`已保存文档：${d.path || cleanPath}`, { ok: !d.blocked, op, backend: "cortex", data: d });
+          if (d.blocked || d.ok === false) return errTool(d.error || "文档未保存", { op, backend: "cortex", data: d });
+          return okTool(d.message || `已保存文档：${d.path || cleanPath}`, { ok: true, op, backend: "cortex", data: d });
         }
         const topic = typeof args.topic === "string" ? args.topic.trim() : "";
         const summary = typeof args.summary === "string" ? args.summary.trim() : String(args.content || "").trim();
@@ -540,7 +550,11 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         const d = cortex.appendTape({ source: args.actor || "mcp_http", domain: args.domain || "general", sessionId: topic, text: `${topic}：${summary}` });
         return okTool(`已追加记忆事件记录：${topic}`, { ok: true, op, backend: "cortex", data: d });
       }
-      if (op === "mark_stale") { const d = cortex.markStale({ ...args, actor: args.actor || "human", confirmed: args.confirmed === true }); return okTool(d.ok ? `已归档 ${args.path}` : (d.error || "操作受阻"), { ok: d.ok !== false, op, backend: "cortex", data: d }); }
+      if (op === "mark_stale") {
+        const d = cortex.markStale({ ...args, actor: args.actor || "human", confirmed: args.confirmed === true });
+        if (d.blocked || d.ok === false) return errTool(d.error || "操作受阻", { op, backend: "cortex", data: d });
+        return okTool(`已归档 ${args.path}`, { ok: true, op, backend: "cortex", data: d });
+      }
       if (op === "save_preference") {
         const d = cortex.savePreference(args);
         if (!d?.ok) return errTool(d?.error || "保存长期偏好失败", d);

@@ -253,6 +253,18 @@ details.tech-detail>summary:hover{background:var(--pale);color:var(--main);borde
 article.msg.needs-human{border-left:3.5px solid var(--warn);padding-left:12px;background:var(--warm);border-radius:0 10px 10px 0;margin:6px 0}
 article.msg.flash-highlight{background:var(--pale);border-radius:10px;padding-inline:10px;transition:background .6s ease}
 .feed-wrap{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+.room-sync-strip{display:flex;align-items:center;justify-content:center;gap:8px;padding:4px 14px;font-size:12px;line-height:1.4;flex-shrink:0;border-bottom:1px solid var(--line);background:var(--soft);color:var(--muted)}
+.room-sync-strip.is-syncing{background:var(--pale);color:var(--main);border-bottom-color:var(--line)}
+.room-sync-strip.is-warn{background:var(--warm);color:var(--warn);border-bottom-color:var(--line-strong)}
+.room-sync-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0;background:var(--main)}
+.room-sync-dot.is-syncing{background:var(--main);animation:livePulse 1.6s ease-in-out infinite}
+.room-sync-dot.is-warn{background:var(--warn)}
+.room-sync-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.room-sync-retry{padding:1px 9px;font-size:11.5px;border-radius:999px;background:var(--paper);color:var(--main);border:1px solid var(--line-strong);font-weight:600;white-space:nowrap;flex-shrink:0}
+.room-sync-retry:hover:not(:disabled){background:var(--main);color:var(--btn);border-color:var(--main)}
+.empty-error-box{display:grid;gap:10px;justify-items:center;max-width:420px;margin:0 auto}
+.empty-error-title{color:var(--muted);font-size:13.5px;line-height:1.6}
+.empty-error-btn{padding:5px 14px;font-size:13px;border-radius:9px}
 #feed{overflow-y:auto;overflow-x:hidden;overflow-anchor:none;flex:1 1 auto;min-height:0;padding:14px 20px 18px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
 .new-msg-pill{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;border-radius:999px;background:var(--main);color:var(--btn);border:0;padding:6px 15px;font-size:12.5px;font-weight:600;box-shadow:var(--exo-shadow-md,var(--shadow));white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
 .new-msg-pill:hover:not(:disabled){opacity:.94;background:var(--main);color:var(--btn);border-color:transparent}

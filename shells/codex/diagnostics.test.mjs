@@ -152,6 +152,27 @@ test("read timeouts keep prior writes undecided, and session send/open each has 
   });
 });
 
+test("资料查询经 MCP POST 超时仍属只读，旧中枢缺少入口时提示更新", async () => {
+  const args = {op:"search",query:"笔记"};
+  const verify = error => {
+    assert.equal(error.structuredContent.stage,"read");
+    assert.equal(error.structuredContent.writeOutcome,"none");
+    assert.equal(error.structuredContent.reason,"timeout");
+    assert.match(error.message,/只读/);
+    return true;
+  };
+  verify(toolTimeout("tools/call",{name:"exo_memory",arguments:args}));
+  await offline(path => {
+    if (path === "/health") return response(healthy);
+    throw timeout();
+  },async seen => {
+    await assert.rejects(call("exo_memory",args),verify);
+    assert.deepEqual(seen,[["GET","/health",undefined],["POST","/api/exoskeleton/mcp",undefined]]);
+  });
+  await offline(path => path === "/health" ? response(healthy) : {ok:false,status:404},
+    async () => assert.rejects(call("exo_memory",{op:"catalog"}),/更新外骨骼中枢/));
+});
+
 test("client diagnostics agree for the six legacy blueprint actions and project-team writes", () => {
   const result = (action,requestId="r1",organId="wb_plan") => toolTimeout("tools/call",
     {name:"exo_organ",arguments:{action,organId,args:{requestId}}}).structuredContent;

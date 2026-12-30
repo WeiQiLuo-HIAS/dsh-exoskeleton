@@ -330,7 +330,9 @@ export function classifyPushCandidate(rawEvent) {
     const isApproval = eventName === "remote.approval" || eventName === "approval.requested" || payload.kind === "approval";
     const projectName = deriveProjectName(payload);
     const workspaceDir = clean(payload.workspaceDir, 400);
-    const topic = clean(redactSensitiveText(payload.topic || payload.toolName || (isApproval ? "敏感操作确认" : "待拍板决策")).text, 80);
+    const rawTopic = clean(redactSensitiveText(payload.topic || payload.toolName || (isApproval ? "敏感操作确认" : "待确认事项")).text, 80);
+    const isWorkflowSlugTopic = /^workflow:/i.test(rawTopic);
+    const topic = isWorkflowSlugTopic ? "工作流确认" : rawTopic;
     const questionText = clean(redactSensitiveText(payload.question || payload.reason || payload.summary || topic).text, 140);
     const waitingImpact = clean(redactSensitiveText(payload.waitingImpact || "").text, 120);
     const rawOptions = Array.isArray(payload.options)
@@ -343,13 +345,18 @@ export function classifyPushCandidate(rawEvent) {
       ? Math.max(0, Math.floor(Number(payload.waitingSeconds)))
       : (Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : 0);
     const statusLine = waitingSec >= 60
-      ? `停等 ${formatDurationZh(waitingSec)} · ${options.length >= 2 ? `需${options.length === 2 ? "二选一" : "拍板"}` : "待确认"}`
-      : `算力等待中 · ${options.length >= 2 ? `需${options.length === 2 ? "二选一" : "拍板"}` : "待确认"}`;
+      ? `已等待 ${formatDurationZh(waitingSec)} · 待确认`
+      : "等待你确认";
     const summaryLines = normalizeSummaryLines(
       payload.summaryLines,
-      [questionText, waitingImpact || (topic && topic !== questionText ? `事项：${topic}` : "算力正停等你的决定，点选后立刻续跑")],
+      [questionText, waitingImpact || (!isWorkflowSlugTopic && topic && topic !== questionText ? `事项：${topic}` : "点击下方选项后自动继续执行")],
       2,
     );
+    const rawBatchLabel = clean(payload.batchLabel || topic, 40);
+    const ownerHostId = clean(payload.ownerHostId || payload.originHostId || payload.ownerSession?.hostId || payload.hostId, 64).toLowerCase();
+    const ownerSessionId = clean(payload.ownerSessionId || payload.originSessionId || payload.ownerSession?.sessionId || payload.sessionId, 120);
+    const runId = clean(payload.runId, 100);
+    const workflowId = clean(payload.workflowId, 100);
     return {
       shouldPush: true,
       category: "blocking_decision",
@@ -363,7 +370,11 @@ export function classifyPushCandidate(rawEvent) {
         blockingCompute: true,
         projectName,
         workspaceDir,
-        batchLabel: clean(payload.batchLabel || topic, 40),
+        ...(ownerHostId ? { ownerHostId } : {}),
+        ...(ownerSessionId ? { ownerSessionId } : {}),
+        ...(runId ? { runId } : {}),
+        ...(workflowId ? { workflowId } : {}),
+        batchLabel: /^workflow:/i.test(rawBatchLabel) ? "工作流确认" : rawBatchLabel,
         statusLine,
         title: topic,
         summaryLines,
@@ -384,6 +395,8 @@ export function classifyPushCandidate(rawEvent) {
     const compareId = clean(payload.compareId || payload.reviewId || payload.id, 100) || `rc-${Date.now().toString(36)}`;
     const projectName = deriveProjectName(payload);
     const workspaceDir = clean(payload.workspaceDir, 400);
+    const ownerHostId = clean(payload.ownerHostId || payload.originHostId || payload.ownerSession?.hostId || payload.hostId, 64).toLowerCase();
+    const ownerSessionId = clean(payload.ownerSessionId || payload.originSessionId || payload.ownerSession?.sessionId || payload.sessionId, 120);
     const topic = clean(redactSensitiveText(payload.topic || "双模型方案分歧").text, 80);
     const firstConflict = conflicts[0] && typeof conflicts[0] === "object" ? conflicts[0] : null;
     const conflictDesc = firstConflict
@@ -401,6 +414,7 @@ export function classifyPushCandidate(rawEvent) {
       ? payload.options.map((x) => clean(String(x ?? ""), 48)).filter(Boolean).slice(0, 4)
       : ["选方案 A", "选方案 B"];
     const createdAt = clean(payload.createdAt || payload.at, 60) || new Date().toISOString();
+    const createdMs = Date.parse(createdAt);
     return {
       shouldPush: true,
       category: "blocking_decision",
@@ -414,12 +428,15 @@ export function classifyPushCandidate(rawEvent) {
         blockingCompute: true,
         projectName,
         workspaceDir,
-        batchLabel: "双模型分歧",
-        statusLine: conflicts.length > 0 ? `停等定案 · ${conflicts.length} 处分歧` : "停等定案 · 需二选一",
+        ...(ownerHostId ? { ownerHostId } : {}),
+        ...(ownerSessionId ? { ownerSessionId } : {}),
+        batchLabel: "方案分歧",
+        statusLine: conflicts.length > 0 ? `有 ${conflicts.length} 处分歧 · 待选择` : "方案有分歧 · 待选择",
         title: topic,
         summaryLines,
         options: rawOptions,
         createdAt,
+        ...(Number.isFinite(createdMs) ? { sinceMs: createdMs } : {}),
       },
     };
   }
@@ -435,9 +452,12 @@ export function classifyPushCandidate(rawEvent) {
       return { shouldPush: false, category: "ignored", blockingCompute: false, reason: "missing_proposal_id" };
     }
     const projectName = deriveProjectName(payload);
+    const ownerHostId = clean(payload.ownerHostId || payload.originHostId || payload.ownerSession?.hostId || payload.hostId, 64).toLowerCase();
+    const ownerSessionId = clean(payload.ownerSessionId || payload.originSessionId || payload.ownerSession?.sessionId || payload.sessionId, 120);
     const docPath = clean(payload.path || payload.title || "长期记忆", 80);
     const reasonText = clean(redactSensitiveText(payload.reason || payload.summary || "需你确认是否写入核心记忆").text, 120);
     const createdAt = clean(payload.createdAt || payload.at, 60) || new Date().toISOString();
+    const createdMs = Date.parse(createdAt);
     return {
       shouldPush: true,
       category: "blocking_decision",
@@ -451,12 +471,15 @@ export function classifyPushCandidate(rawEvent) {
         blockingCompute: true,
         projectName,
         workspaceDir: clean(payload.workspaceDir, 400),
+        ...(ownerHostId ? { ownerHostId } : {}),
+        ...(ownerSessionId ? { ownerSessionId } : {}),
         batchLabel: "记忆确认",
         statusLine: "待你确认 · 长期规则",
         title: docPath,
         summaryLines: normalizeSummaryLines(payload.summaryLines, [`拟更新：${docPath}`, reasonText], 2),
         options: ["同意写入", "忽略"],
         createdAt,
+        ...(Number.isFinite(createdMs) ? { sinceMs: createdMs } : {}),
       },
     };
   }
@@ -549,7 +572,138 @@ export function isResolutionEvent(rawEvent) {
     if (cid) ids.push(`rc:${cid}`, cid);
     return { resolved: ids.length > 0, ids, kind: eventName };
   }
+  if (eventName === "decision.superseded") {
+    const pushUnique = (val) => {
+      const s = clean(val, 140);
+      if (s && !ids.includes(s)) ids.push(s);
+    };
+    const pushArray = (arr, prefix = "") => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        const s = clean(item, 140);
+        if (!s) continue;
+        if (prefix && !s.startsWith(prefix)) pushUnique(`${prefix}${s}`);
+        pushUnique(s);
+        if (s.startsWith("q:") || s.startsWith("rc:") || s.startsWith("mp:")) {
+          pushUnique(s.slice(s.indexOf(":") + 1));
+        }
+      }
+    };
+    pushArray(payload?.ids);
+    pushArray(payload?.cardIds);
+    pushArray(payload?.questionIds, "q:");
+    pushArray(payload?.compareIds, "rc:");
+    pushArray(payload?.proposalIds, "mp:");
+    const singleCard = clean(payload?.cardId || payload?.id, 140);
+    if (singleCard) {
+      pushUnique(singleCard);
+      if (singleCard.startsWith("q:") || singleCard.startsWith("rc:") || singleCard.startsWith("mp:")) {
+        pushUnique(singleCard.slice(singleCard.indexOf(":") + 1));
+      }
+    }
+    const singleQid = clean(payload?.questionId || payload?.approvalId, 120);
+    if (singleQid) {
+      pushUnique(`q:${singleQid}`);
+      pushUnique(singleQid);
+    }
+    return { resolved: ids.length > 0, ids, kind: eventName };
+  }
   return { resolved: false, ids: [], kind: "" };
+}
+
+/**
+ * Filter out superseded pending items (questions, review conflicts, or handoff items)
+ * using a live-state predicate so dismissed items never resurrect on snapshot backfill.
+ */
+export function filterSupersededPendingItems(items, isSupersededFn) {
+  const list = Array.isArray(items) ? items : [];
+  if (typeof isSupersededFn !== "function" || list.length === 0) return list;
+  return list.filter((item) => {
+    if (!item || typeof item !== "object") return false;
+    try {
+      return !isSupersededFn(item);
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
+ * Filter superseded pending decisions out of `/api/exoskeleton/workspaces/overview`
+ * while preserving group shape and recalculating live counts.
+ */
+export function filterOverviewPendingDecisions(overview, isSupersededFn, enrichItemFn = null) {
+  if (!overview || typeof overview !== "object") return overview;
+  const checkSuperseded = typeof isSupersededFn === "function" ? isSupersededFn : null;
+  const enrichItem = typeof enrichItemFn === "function" ? enrichItemFn : null;
+  if (!checkSuperseded && !enrichItem) return overview;
+
+  const rawGroups = Array.isArray(overview.needHumanByProject) ? overview.needHumanByProject : [];
+  const pendingCountByWs = new Map();
+  const nextGroups = [];
+
+  for (const g of rawGroups) {
+    if (!g || typeof g !== "object") continue;
+    const rawQs = Array.isArray(g.questions) ? g.questions : [];
+    const enrichedQs = rawQs.map((q) => {
+      const base = q && typeof q === "object"
+        ? { ...q, workspaceDir: q.workspaceDir || g.workspaceDir || "", projectName: q.projectName || g.projectName || "" }
+        : q;
+      return enrichItem ? (enrichItem(base, "question") || base) : base;
+    });
+    const activeQs = checkSuperseded
+      ? filterSupersededPendingItems(enrichedQs, (q) => checkSuperseded({ ...q, category: "blocking_decision", subkind: "question" }))
+      : enrichedQs;
+
+    const rawConflicts = Array.isArray(g.reviewConflicts) ? g.reviewConflicts : [];
+    const enrichedConflicts = rawConflicts.map((rc) => {
+      const base = rc && typeof rc === "object"
+        ? { ...rc, workspaceDir: rc.workspaceDir || g.workspaceDir || "", projectName: rc.projectName || g.projectName || "" }
+        : rc;
+      return enrichItem ? (enrichItem(base, "review_conflict") || base) : base;
+    });
+    const activeConflicts = checkSuperseded
+      ? filterSupersededPendingItems(enrichedConflicts, (rc) => checkSuperseded({ ...rc, category: "blocking_decision", subkind: "review_conflict" }))
+      : enrichedConflicts;
+
+    const wsKey = normKey(g.workspaceDir);
+    if (wsKey) pendingCountByWs.set(wsKey, activeQs.length);
+
+    if (activeQs.length > 0 || activeConflicts.length > 0) {
+      nextGroups.push({
+        ...g,
+        questions: activeQs,
+        reviewConflicts: activeConflicts,
+      });
+    }
+  }
+
+  const rawProposals = Array.isArray(overview.pendingMemoryProposals) ? overview.pendingMemoryProposals : [];
+  const activeProposals = checkSuperseded
+    ? filterSupersededPendingItems(rawProposals, (mp) => checkSuperseded({ ...mp, category: "blocking_decision", subkind: "memory_proposal" }))
+    : rawProposals;
+
+  const nextProjects = Array.isArray(overview.projects)
+    ? overview.projects.map((p) => {
+        if (!p || typeof p !== "object") return p;
+        const wsKey = normKey(p.workspaceDir);
+        if (!wsKey || !pendingCountByWs.has(wsKey)) return p;
+        return { ...p, pendingCount: pendingCountByWs.get(wsKey) };
+      })
+    : overview.projects;
+
+  const nextNeedHumanCount = nextGroups.reduce(
+    (acc, g) => acc + g.questions.filter((q) => !q?.snoozed).length + g.reviewConflicts.length,
+    0,
+  ) + activeProposals.length;
+
+  return {
+    ...overview,
+    needHumanCount: nextNeedHumanCount,
+    projects: nextProjects,
+    needHumanByProject: nextGroups,
+    pendingMemoryProposals: activeProposals,
+  };
 }
 
 async function defaultGitRunnerAsync(args, cwd) {
@@ -1128,6 +1282,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
   const getStateSnapshot = typeof opts.getStateSnapshot === "function" ? opts.getStateSnapshot : null;
   const getActiveWorkspaceDir = typeof opts.getActiveWorkspaceDir === "function" ? opts.getActiveWorkspaceDir : () => process.cwd();
   const getReviewCompares = typeof opts.getReviewCompares === "function" ? opts.getReviewCompares : () => [];
+  const isItemSuperseded = typeof opts.isItemSuperseded === "function" ? opts.isItemSuperseded : null;
   const emitEvent = typeof opts.emitEvent === "function" ? opts.emitEvent : () => {};
   const gitRunner = typeof opts.gitRunner === "function" ? opts.gitRunner : undefined;
   const nowFn = typeof opts.nowFn === "function" ? opts.nowFn : () => Date.now();
@@ -1299,6 +1454,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     const items = readyItems
       .filter((item) => {
         if (!includeAcked && item.acked === true) return false;
+        if (!includeAcked && isItemSuperseded && isItemSuperseded(item)) return false;
         if (filterWs && (!item.workspaceDir || normKey(item.workspaceDir) !== filterWs)) return false;
         if (filterTopicId && item.topicId !== filterTopicId) return false;
         if (filterSpaceId && item.spaceId !== filterSpaceId) return false;

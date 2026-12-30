@@ -295,6 +295,67 @@ function applySpaceLayoutForKey(spaceKey) {
   syncLayoutCssVars();
 }
 
+function applyPaneInertState(el, isHidden, fallbackFocusId) {
+  if (!el) return;
+  var hidden = Boolean(isHidden);
+  if (hidden) {
+    try {
+      var activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (activeEl && typeof el.contains === "function" && el.contains(activeEl)) {
+        var fb = fallbackFocusId ? $(fallbackFocusId) : null;
+        if (fb && typeof fb.focus === "function") fb.focus();
+        else if (typeof activeEl.blur === "function") activeEl.blur();
+      }
+    } catch (e) {}
+    try { el.inert = true; } catch (e) {}
+    if (typeof el.setAttribute === "function") {
+      el.setAttribute("inert", "");
+      el.setAttribute("aria-hidden", "true");
+    }
+  } else {
+    try { el.inert = false; } catch (e) {}
+    if (typeof el.removeAttribute === "function") {
+      el.removeAttribute("inert");
+      el.removeAttribute("aria-hidden");
+    }
+  }
+}
+
+function syncInspectorToggleButton(rightHidden) {
+  var btn = $("topbarInspectorToggleBtn");
+  if (!btn) return;
+  var expanded = !Boolean(rightHidden);
+  if (typeof btn.setAttribute === "function") {
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+  if (btn.classList && typeof btn.classList.toggle === "function") {
+    btn.classList.toggle("is-active", expanded);
+    btn.classList.toggle("active", expanded);
+  }
+  btn.title = expanded ? "收起右侧信息栏（进入专注态）" : "展开右侧信息栏";
+}
+
+function setBlueprintSubtab(tabName) {
+  var validTabs = { tickets: 1, outline: 1, drafts: 1 };
+  var next = validTabs[tabName] ? tabName : "tickets";
+  if (state) state.bpSubtab = next;
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+  var tabBtns = document.querySelectorAll("#bpSubTabsBar [data-bp-subtab]");
+  for (var i = 0; i < tabBtns.length; i += 1) {
+    var isAct = tabBtns[i].getAttribute("data-bp-subtab") === next;
+    if (tabBtns[i].classList) tabBtns[i].classList.toggle("is-active", isAct);
+    if (typeof tabBtns[i].setAttribute === "function") tabBtns[i].setAttribute("aria-selected", isAct ? "true" : "false");
+  }
+  var panels = document.querySelectorAll("#viewBlueprint [data-bp-panel]");
+  for (var j = 0; j < panels.length; j += 1) {
+    var pAct = panels[j].getAttribute("data-bp-panel") === next;
+    if (panels[j].classList) {
+      panels[j].classList.toggle("is-active", pAct);
+      panels[j].classList.toggle("hidden", !pAct);
+    }
+  }
+}
+
 function syncLayoutCssVars() {
   var root = document.documentElement;
   if (root) {
@@ -304,7 +365,11 @@ function syncLayoutCssVars() {
   var isNarrow = isNarrowDrawerViewport();
   var isDrawerSidebar = isSidebarDrawerMode();
   var sb = $("sidebar");
-  if (sb) sb.classList.toggle("is-rail", Boolean(state.sidebarRail) && !isDrawerSidebar);
+  if (sb) {
+    sb.classList.toggle("is-rail", Boolean(state.sidebarRail) && !isDrawerSidebar);
+    // Keep 52px icon-rail interactive (inert=false); only isolate focus when sidebar is completely hidden
+    applyPaneInertState(sb, !Boolean(state.sidebarOpen), "sidebarToggleBtn");
+  }
   var leftRes = $("leftPaneResizer");
   if (leftRes) {
     leftRes.classList.toggle("is-hidden", isDrawerSidebar);
@@ -314,6 +379,9 @@ function syncLayoutCssVars() {
       : "左右拖动调整侧栏宽度；双击切换 52px 图标轨";
   }
   var pane = $("sideWorkbenchPane");
+  var rightHidden = (isNarrow || isEmbeddedHost())
+    ? !Boolean(state.workbenchDrawerOpen)
+    : Boolean(state.workbenchCollapsed);
   if (pane) {
     if (isNarrow || isEmbeddedHost()) {
       pane.classList.remove("collapsed");
@@ -322,7 +390,9 @@ function syncLayoutCssVars() {
       pane.classList.remove("is-drawer-open");
       pane.classList.toggle("collapsed", Boolean(state.workbenchCollapsed));
     }
+    applyPaneInertState(pane, rightHidden, "topbarInspectorToggleBtn");
   }
+  syncInspectorToggleButton(rightHidden);
   var wbScrim = $("workbenchScrim");
   if (wbScrim) wbScrim.classList.toggle("open", Boolean(state.workbenchDrawerOpen) && (isNarrow || isEmbeddedHost()));
   var rightRes = $("rightPaneResizer");
@@ -657,9 +727,38 @@ function setActiveView(viewId, opts) {
   for (var j = 0; j < navs.length; j += 1) {
     var isAct = navs[j].getAttribute("data-view") === next;
     navs[j].classList.toggle("is-active", isAct);
+    if (typeof navs[j].setAttribute === "function" && typeof navs[j].removeAttribute === "function") {
+      if (isAct) navs[j].setAttribute("aria-current", "page");
+      else navs[j].removeAttribute("aria-current");
+    }
     if (isAct && advDetails && advDetails.contains(navs[j])) activeNavInAdvanced = true;
   }
+  var explicitNavPairs = [
+    ["navMemoryItem", "memory"],
+    ["navVaultItem", "vault"],
+    ["navTasksItem", "blueprint"],
+    ["navCollabItem", "collab"],
+    ["navSwarmItem", "swarm"]
+  ];
+  for (var en = 0; en < explicitNavPairs.length; en += 1) {
+    var navEl = $(explicitNavPairs[en][0]);
+    if (!navEl) continue;
+    var navAct = next === explicitNavPairs[en][1];
+    if (navEl.classList && typeof navEl.classList.toggle === "function") navEl.classList.toggle("is-active", navAct);
+    if (typeof navEl.setAttribute === "function" && typeof navEl.removeAttribute === "function") {
+      if (navAct) navEl.setAttribute("aria-current", "page");
+      else navEl.removeAttribute("aria-current");
+    }
+  }
   if (activeNavInAdvanced && advDetails) advDetails.open = true;
+  if (next === "memory" || next === "swarm") {
+    var narrowSelSync = function () {
+      var sel = $("narrowViewSelect");
+      if (sel && state.activeView === next && sel.value !== next) sel.value = next;
+    };
+    narrowSelSync();
+    if (typeof Promise === "function") Promise.resolve().then(narrowSelSync);
+  }
   var stabs = document.querySelectorAll("[data-sentinel-tab]");
   var sentMap = next === "rooms" ? "rooms" : (next === "blueprint" ? "blueprint" : (next === "preview" ? "preview" : (next === "home" ? "home" : "connect")));
   for (var k = 0; k < stabs.length; k += 1) {
@@ -686,14 +785,23 @@ function setActiveView(viewId, opts) {
   if (next === "vault") {
     renderVaultStage();
     if (!state.builtinCapabilities || state.builtinCapabilities.length === 0) refreshCrossHarnessExtras();
+    if (!state.localAssets && typeof refreshLocalAssets === "function") refreshLocalAssets(false);
   }
   if (next === "local_apps") {
     renderLocalAppsStage();
     if (!state.localAssets) refreshLocalAssets(false);
   }
   if (next === "connect") renderConnectHub();
-  if (next === "blueprint") renderBlueprintStage();
-  if (next === "memory") renderMemoryStage();
+  if (next === "blueprint") {
+    if (opts && opts.subtab) setBlueprintSubtab(opts.subtab);
+    else setBlueprintSubtab(state.bpSubtab || "tickets");
+    renderBlueprintStage();
+    if (typeof renderGlobalBadges === "function") renderGlobalBadges();
+  }
+  if (next === "memory") {
+    renderMemoryStage();
+    if (typeof renderGlobalBadges === "function") renderGlobalBadges();
+  }
   if (next === "home") renderHomeStage();
   if (next === "ext_stage") renderExtensionStage();
   if (next === "compare_stage") renderCompareStage();
@@ -743,8 +851,19 @@ function savePeekDraftFor(hostId, sessionId, draftObj) {
 }
 
 function openSidePeek(mode, opts) {
-  var nextHost = (opts && opts.hostId) || state.peekHostId || "auto";
-  var nextSess = (opts && opts.sessionId) || state.selectedSessionId || "__new__";
+  var peekEl = $("sidePeek");
+  var explicitTrigger = (opts && typeof opts === "object" && opts.triggerEl) ? opts.triggerEl : null;
+  if (explicitTrigger) {
+    state.peekReturnFocusEl = explicitTrigger;
+  } else if (typeof document !== "undefined" && document.activeElement) {
+    var curActive = document.activeElement;
+    var insidePeek = Boolean(peekEl && typeof peekEl.contains === "function" && peekEl.contains(curActive));
+    if (!insidePeek) state.peekReturnFocusEl = curActive;
+  }
+
+  var objOpts = (opts && typeof opts === "object") ? opts : {};
+  var nextHost = objOpts.hostId || state.peekHostId || "auto";
+  var nextSess = objOpts.sessionId || state.selectedSessionId || "__new__";
   if (mode === "session") {
     if (opts && (nextHost !== state.peekHostId || nextSess !== state.selectedSessionId)) {
       state.selectedModelId = "";
@@ -753,6 +872,12 @@ function openSidePeek(mode, opts) {
     state.selectedSessionId = nextSess;
     state.peekDraft = loadPeekDraftFor(nextHost, nextSess);
   }
+  if (mode === "ticket") {
+    var tkObj = (opts && typeof opts === "object") ? opts : (typeof opts === "string" ? { ticketId: opts } : {});
+    var tkId = String(tkObj.ticketId || tkObj.id || (tkObj.ticket && (tkObj.ticket.ticketId || tkObj.ticket.id)) || "").trim();
+    state.peekTicketId = tkId;
+    state.peekTicketPayload = tkObj.ticket || tkObj || null;
+  }
   if (mode && isSidebarDrawerMode() && state.sidebarOpen) setSidebarOpen(false);
   if (state.workbenchDrawerOpen) state.workbenchDrawerOpen = false;
   if (mode && !isNarrowDrawerViewport() && !isEmbeddedHost() && !state.workbenchCollapsed && state.workbenchCollapsedBeforePeek === null) {
@@ -760,20 +885,28 @@ function openSidePeek(mode, opts) {
     state.workbenchCollapsed = true;
   }
   state.peekMode = mode || "";
-  if (opts && opts.hostId) state.peekHostId = opts.hostId;
-  if (opts && opts.sessionId) state.selectedSessionId = opts.sessionId;
-  if (opts && opts.memoryId) state.peekMemoryId = opts.memoryId;
+  if (objOpts.hostId) state.peekHostId = objOpts.hostId;
+  if (objOpts.sessionId) state.selectedSessionId = objOpts.sessionId;
+  if (objOpts.memoryId) state.peekMemoryId = objOpts.memoryId;
+  if (peekEl) applyPaneInertState(peekEl, !Boolean(state.peekMode), "");
   syncLayoutCssVars();
   renderSideWorkbench();
   renderSpaceTabsBar();
   renderSidePeek();
+  if (state.peekMode === "ticket" && typeof renderTicketSidePeek === "function") {
+    renderTicketSidePeek(state.peekTicketPayload, state.peekTicketId);
+  }
   if (isNarrowDrawerViewport() && $("drawerScrim")) {
     $("drawerScrim").classList.toggle("open", Boolean(state.peekMode));
   }
 }
 
 function closeSidePeek() {
+  var retEl = state.peekReturnFocusEl || null;
+  state.peekReturnFocusEl = null;
   state.peekMode = "";
+  state.peekTicketId = "";
+  state.peekTicketPayload = null;
   if (state.workbenchCollapsedBeforePeek !== null) {
     var prev = state.workbenchCollapsedBeforePeek;
     state.workbenchCollapsedBeforePeek = null;
@@ -781,12 +914,20 @@ function closeSidePeek() {
       state.workbenchCollapsed = Boolean(prev);
     }
   }
+  var peekEl = $("sidePeek");
+  if (peekEl) applyPaneInertState(peekEl, true, "");
   syncLayoutCssVars();
   renderSideWorkbench();
   renderSpaceTabsBar();
   renderSidePeek();
   if ($("drawerScrim")) {
     $("drawerScrim").classList.toggle("open", state.sidebarOpen && isSidebarDrawerMode());
+  }
+  if (retEl && typeof retEl.focus === "function") {
+    var connected = typeof retEl.isConnected === "boolean" ? retEl.isConnected : true;
+    if (connected) {
+      try { retEl.focus(); } catch (e) {}
+    }
   }
 }
 
@@ -1098,7 +1239,7 @@ function renderPreviewSwitcher() {
   var items = [];
   items.push(
     '<button type="button" class="view-menu-item' + (sel.mode === "builtin" ? ' is-active' : '') + '" data-switch-ext-view="__builtin__">' +
-      '<div class="view-menu-title"><span>内置预览</span><span class="pill-chip">基础雏形</span></div>' +
+      '<div class="view-menu-title"><span>内置预览</span><span class="pill-chip">默认</span></div>' +
       '<div class="view-menu-desc">单文件、网页原型与图集基础预览，支持随时接入更强的自定义视图替换。</div>' +
     '</button>'
   );
@@ -1122,7 +1263,7 @@ function renderPreviewSwitcher() {
       '<div class="view-menu-desc">可接入自定义 3D 文件预览或任意本机画板页面。</div>' +
     '</button>' +
     '<button type="button" class="view-menu-item" data-jump-view="vault">' +
-      '<div class="view-menu-title"><span>管理历史版本与扩展</span></div>' +
+      '<div class="view-menu-title"><span>管理历史版本</span></div>' +
     '</button>'
   );
   menu.innerHTML = items.join("");
@@ -1363,3 +1504,53 @@ function refreshExtensionWidgetRpc(ext) {
     renderExtensionWidgets();
   });
 }
+
+/* ===== Topbar Right-Inspector Toggle & Blueprint Segmented Subtabs Bindings ===== */
+function bindIaNavLayoutEvents() {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  if (typeof window !== "undefined" && window.__exoIaNavLayoutBound) return;
+  if (typeof window !== "undefined") window.__exoIaNavLayoutBound = true;
+
+  if (typeof window !== "undefined" && typeof window.__EXO_SYNC_OS_KEYCAPS__ === "function") {
+    try { window.__EXO_SYNC_OS_KEYCAPS__(); } catch (e) {}
+  }
+
+  document.addEventListener("click", function (ev) {
+    var t = ev && ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+
+    if (t.closest("#topbarInspectorToggleBtn")) {
+      if (isNarrowDrawerViewport() || isEmbeddedHost()) {
+        state.workbenchDrawerOpen = !state.workbenchDrawerOpen;
+        syncLayoutCssVars();
+        renderSideWorkbench();
+        renderSpaceTabsBar();
+      } else {
+        state.workbenchCollapsed = !state.workbenchCollapsed;
+        syncLayoutCssVars();
+        renderSideWorkbench();
+        renderSpaceTabsBar();
+        persistCurrentSpaceLayout(true);
+      }
+      return;
+    }
+
+    var bpSubBtn = t.closest("[data-bp-subtab]");
+    if (bpSubBtn) {
+      setBlueprintSubtab(bpSubBtn.getAttribute("data-bp-subtab") || "tickets");
+      return;
+    }
+
+    if (t.closest("[data-jump-blueprint-top]")) {
+      setBlueprintSubtab("outline");
+      return;
+    }
+
+    if (t.closest("[data-jump-tickets-filter]")) {
+      setBlueprintSubtab("tickets");
+      return;
+    }
+  });
+}
+
+bindIaNavLayoutEvents();

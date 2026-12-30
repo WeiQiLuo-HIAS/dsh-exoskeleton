@@ -14,6 +14,7 @@ import { duringCatalogRead, duringRead } from "./mobile-workspace-read.mjs";
 import { readMobileTurn, sendMobileTurn, supportsMobileTurns } from "./mobile-turn-route.mjs";
 import { validateStreamSelection, explicitHostReply, selectionNote } from "./host-execution.mjs";
 import { isAuthorizedPreviewWorkspace } from "./mobile-file-share.mjs";
+import { enrichAssistantMessagesWithAttachments } from "./mobile-session-media.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
@@ -122,6 +123,7 @@ export function createE2eeStreamHandlers(deps = {}) {
     invokeKernelToolForWorkspace,
     usbIgnite = null,
     mobileFileShare = null,
+    sessionMedia = null,
     isWorkspaceAllowed = null,
     realtimeCoalesceMs = DEFAULT_REALTIME_COALESCE_MS,
   } = deps;
@@ -252,6 +254,13 @@ export function createE2eeStreamHandlers(deps = {}) {
           recordFreshRunState(last);
         }
       }
+    }
+
+    if (sessionMedia && Array.isArray(messages) && messages.length > 0) {
+      messages = enrichAssistantMessagesWithAttachments(messages, {
+        sessionId: picked?.id || sessionId || "",
+        sessionMedia,
+      });
     }
 
     const workspaceSummary = cleanStr(overview?.summaryLine, 240)

@@ -1696,15 +1696,15 @@ const TOOL_DEFINITIONS = [
     name: "exo_memory",
     title: "我的记忆与本地资料库",
     description:
-      "直连本机无向量三轨记忆与偏好分层引擎：支持盲审与多扩词混合搜索(search)、只读历史钻取(probe)、按行精读(read)、目录树(tree)、增量演进/提案(propose)、标过时归档(mark_stale)、长期偏好可查可撤回(save_preference/list_preferences/revoke_preference)、单次任务事实隔离(save_ephemeral)与「照上次的来」安全复现(recall_recipe)、上下文减脂/切窗(hygiene/handoff)及换机同步(sync)，并兼容旧 catalog/save。",
+      "直连本机无向量三轨记忆与统一知识源引擎：支持盲审与多扩词混合搜索(search)、只读历史钻取(probe)、按行精读(read，支持外骨骼记忆与 external/* 只读外部知识源)、目录树(tree)、增量演进/提案(propose)、标过时归档(mark_stale)、只读外部知识源统一管理(sources/discover_sources/mount_source/toggle_source/remove_source)、长期偏好可查可撤回(save_preference/list_preferences/revoke_preference)、单次任务事实隔离(save_ephemeral)与「照上次的来」安全复现(recall_recipe)、上下文减脂/切窗(hygiene/handoff)及换机同步(sync)，并兼容旧 catalog/save。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["search", "probe", "read", "tree", "propose", "mark_stale", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff", "catalog", "save"],
+          enum: ["search", "probe", "read", "tree", "propose", "mark_stale", "sources", "discover_sources", "mount_source", "toggle_source", "remove_source", "save_preference", "list_preferences", "revoke_preference", "save_ephemeral", "recall_recipe", "sync", "hygiene", "handoff", "catalog", "save"],
           description:
-            "操作类型：search（三轨搜索返线索卡，支持 blindReview）| probe（隔离只读历史钻取并返回精确 sourceRef）| read（强制行号区间精读）| tree（浏览结构与时间目录树）| propose（增量演进正面认知或提交 canon 提案）| mark_stale（显式标过时移入 archive）| save_preference/list_preferences/revoke_preference（长期偏好可查可改可撤回）| save_ephemeral（单次任务事实隔离存储）| recall_recipe（按「照上次的来」安全继承偏好并列出必重核单次事实）| sync（配置/查看/推送/换机恢复记忆同步）| hygiene（4阶上下文减脂）| handoff（生成洁净切窗包）| catalog/save（兼容旧资料库操作）。",
+            "操作类型：search（三轨搜索返线索卡，覆盖外骨骼记忆与已接入外部知识源）| probe（隔离只读历史钻取）| read（强制行号区间精读，支持 external/<sourceId>/...）| tree（浏览结构与时间目录树）| propose（增量演进正面认知或提交 canon 提案）| mark_stale（显式标过时移入 archive）| sources（列出已接入的本机只读知识源与自有记忆汇总）| discover_sources（全机扫描本地知识库、AI 技能与规则目录）| mount_source（以只读方式接入外部文件夹）| toggle_source（启用或停用已接入知识源）| remove_source（移出搜索索引，不删原文件）| save_preference/list_preferences/revoke_preference（长期偏好管理）| save_ephemeral（单次任务事实隔离）| recall_recipe（安全复现偏好）| sync（换机同步）| hygiene/handoff（上下文减脂与切窗）| catalog/save（兼容旧资料库操作）。",
         },
         since: { type: "string", description: "可选：历史钻取起始时间（ISO 或 YYYY-MM-DD，op=probe 时使用）。" },
         until: { type: "string", description: "可选：历史钻取结束时间（ISO 或 YYYY-MM-DD，op=probe 时使用）。" },
@@ -1778,6 +1778,24 @@ const TOOL_DEFINITIONS = [
         topK: { type: "number", description: "最多返回条数（op=search 时可选，默认 10）。" },
         maxChars: { type: "number", description: "精读字符上限（op=read 时可选，默认 8000）。" },
         sourceGroup: { type: "string", description: "按旧知识源 ID 过滤（降级 wb_vault 时使用）。" },
+        sourceId: { type: "string", description: "外部知识源 ID（op=toggle_source / remove_source / read 时使用，也兼容 id）。" },
+        origin: {
+          type: "string",
+          enum: ["external_source", "vault_mount"],
+          description: "可选：显式指定来源命名空间（external_source 只读外部知识源 | vault_mount 旧资料库），避免同名 ID 混淆。",
+        },
+        label: { type: "string", description: "外部知识源显示名称（op=mount_source 时可选）。" },
+        kind: {
+          type: "string",
+          enum: ["kb_dir", "skills_dir", "rules_dir", "custom"],
+          description: "外部知识源分类（op=mount_source 时可选：kb_dir | skills_dir | rules_dir | custom）。",
+        },
+        enabled: { type: "boolean", description: "是否启用外部知识源（op=toggle_source / mount_source 时使用）。" },
+        extraSearchRoots: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选：附加扫描根目录列表（op=discover_sources 时使用）。",
+        },
         workspaceDir: { type: "string", description: "可选：指定工作区目录。" },
       },
       required: ["op"],
@@ -2212,7 +2230,7 @@ async function handleOpenExoskeleton(args = {}) {
 async function fallbackCortexRest(op, args) {
   if (op === "tree") {
     const qs = new URLSearchParams();
-    for (const k of ["domain", "query", "includeArchive", "includeTape", "topK", "blindReview"]) {
+    for (const k of ["domain", "sourceId", "query", "includeArchive", "includeTape", "topK", "blindReview"]) {
       if (args[k] !== undefined && args[k] !== "") qs.set(k, String(args[k]));
     }
     const data = await daemonFetch(`/api/exoskeleton/memory/tree${qs.toString() ? `?${qs}` : ""}`, { method: "GET", timeoutMs: 8000 });
@@ -2243,31 +2261,274 @@ async function fallbackCortexRest(op, args) {
   return null;
 }
 
+async function runLocalCortexSourcesFallback(op, args) {
+  const locator = findDaemonLocator();
+  if (!locator.serverScript) return null;
+  const repoRoot = resolve(dirname(locator.serverScript), "..");
+  const cortexEntry = join(repoRoot, "cortex", "index.mjs");
+  if (!existsSync(cortexEntry)) return null;
+  const mod = await import(pathToFileURL(cortexEntry).href);
+  if (typeof mod?.createExocortex !== "function") return null;
+  const localCortex = mod.createExocortex({ homeDir: resolveExoHome() });
+  try {
+    if (op === "sources") return localCortex.listSources();
+    if (op === "discover_sources") {
+      return localCortex.discoverSources({
+        ...(typeof args.userHome === "string" && args.userHome.trim() ? { userHome: args.userHome.trim() } : {}),
+        ...(Array.isArray(args.extraSearchRoots) ? { extraSearchRoots: args.extraSearchRoots } : {}),
+      });
+    }
+    if (op === "mount_source") {
+      if (Array.isArray(args.items) && args.items.length > 0) {
+        return localCortex.mountDiscoveredSources(args.items);
+      }
+      return localCortex.addSource({
+        path: args.path,
+        label: args.label,
+        kind: args.kind,
+        enabled: args.enabled !== false,
+        id: args.sourceId || args.id,
+      });
+    }
+    if (op === "toggle_source") {
+      const targetId = String(args.sourceId || args.id || "").trim();
+      return localCortex.toggleSource(targetId, args.enabled);
+    }
+    if (op === "remove_source") {
+      const targetId = String(args.sourceId || args.id || "").trim();
+      return localCortex.removeSource(targetId);
+    }
+    return null;
+  } finally {
+    try { localCortex.close(); } catch { /* ignore */ }
+  }
+}
+
+async function handleExoMemorySourcesOp(op, args) {
+  const targetId = String(args.sourceId || args.id || "").trim();
+  if ((op === "toggle_source" || op === "remove_source") && !targetId) {
+    return errorResult(`exo_memory(${op}) 需要提供有效的 sourceId 或 id`);
+  }
+  if (op === "mount_source" && !Array.isArray(args.items) && !(typeof args.path === "string" && args.path.trim())) {
+    return errorResult("exo_memory(mount_source) 需要提供本地文件夹 path（或批量 items 列表）");
+  }
+
+  let data = null;
+  let backend = "cortex_rest";
+  try {
+    if (op === "sources") {
+      data = await daemonFetch("/api/exoskeleton/memory/sources", { method: "GET", timeoutMs: 8000 });
+    } else if (op === "discover_sources") {
+      data = await daemonFetch("/api/exoskeleton/memory/sources/discover", {
+        method: "POST",
+        timeoutMs: 15000,
+        body: {
+          ...(typeof args.userHome === "string" && args.userHome.trim() ? { userHome: args.userHome.trim() } : {}),
+          ...(Array.isArray(args.extraSearchRoots) ? { extraSearchRoots: args.extraSearchRoots } : {}),
+        },
+      });
+    } else if (op === "mount_source") {
+      const body = Array.isArray(args.items) && args.items.length > 0
+        ? { action: "mount_batch", items: args.items }
+        : {
+            action: "add",
+            path: String(args.path || "").trim(),
+            ...(typeof args.label === "string" && args.label.trim() ? { label: args.label.trim() } : {}),
+            ...(typeof args.kind === "string" && args.kind.trim() ? { kind: args.kind.trim() } : {}),
+            enabled: args.enabled !== false,
+            ...(targetId ? { id: targetId } : {}),
+          };
+      data = await daemonFetch("/api/exoskeleton/memory/sources", { method: "POST", timeoutMs: 15000, body });
+    } else if (op === "toggle_source") {
+      data = await daemonFetch("/api/exoskeleton/memory/sources", {
+        method: "POST",
+        timeoutMs: 12000,
+        body: { action: "toggle", id: targetId, ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}) },
+      });
+    } else if (op === "remove_source") {
+      data = await daemonFetch("/api/exoskeleton/memory/sources", {
+        method: "POST",
+        timeoutMs: 12000,
+        body: { action: "remove", id: targetId },
+      });
+    }
+  } catch (err) {
+    if (!isNotFoundError(err)) throw err;
+    data = await runLocalCortexSourcesFallback(op, args);
+    backend = "cortex_local_fallback";
+    if (!data) throw err;
+  }
+
+  let headline = "";
+  if (op === "sources") {
+    const t = data?.totals || {};
+    const sourcesList = Array.isArray(data?.sources) ? data.sources : [];
+    const mountsList = Array.isArray(data?.mounts) ? data.mounts : sourcesList;
+    headline = `统一知识库：外骨骼记忆 ${t.cortexFiles ?? 0} 份 · 已接入外部知识源 ${t.mountedCount ?? sourcesList.length} 个（启用 ${t.enabledMountedCount ?? 0} 个，共 ${t.mountedDocCount ?? 0} 份文档）。`;
+    return okResult(`${headline}\n${clipText(JSON.stringify(data, null, 2), 14000)}`, {
+      ok: true,
+      op,
+      backend,
+      count: Number(data?.count ?? mountsList.length),
+      mounts: mountsList,
+      sources: sourcesList,
+      totals: t,
+      cortexSummary: data?.cortexSummary || null,
+      data,
+    });
+  } else if (op === "discover_sources") {
+    const t = data?.totals || {};
+    headline = `本机知识扫描完成：外骨骼记忆 ${t.cortexFiles ?? 0} 份 · 已接入 ${t.mountedCount ?? 0} 个 · 新发现候选知识源 ${t.candidateCount ?? 0} 个（共 ${t.candidateDocCount ?? 0} 份文档）。`;
+  } else if (op === "mount_source") {
+    headline = Array.isArray(args.items)
+      ? `已批量接入 ${data?.addedCount ?? 0} 个外部知识源（跳过 ${data?.skippedCount ?? 0} 个）。`
+      : `已以只读方式接入知识源：${data?.source?.label || args.path}（${data?.source?.fileCount ?? 0} 份文档）。`;
+  } else if (op === "toggle_source") {
+    headline = `知识源「${data?.source?.label || targetId}」已${data?.source?.enabled ? "启用并纳入搜索" : "停用并移出搜索索引"}。`;
+  } else if (op === "remove_source") {
+    headline = `已将知识源「${data?.removed?.label || targetId}」移出搜索索引（未删除原文件）。`;
+  }
+  return okResult(`${headline}\n${clipText(JSON.stringify(data, null, 2), 14000)}`, { ok: true, op, backend, data });
+}
+
+const EXTERNAL_SOURCE_READONLY_MSG = "该文档来自只读外部知识源，不能直接改写；请去原文件夹修改，或在「外骨骼记忆」里另存一条补充说明。";
+
+async function fetchExternalSourcesListSafe(args = {}) {
+  try {
+    return await daemonFetch("/api/exoskeleton/memory/sources", { method: "GET", timeoutMs: 8000 });
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return await runLocalCortexSourcesFallback("sources", args).catch(() => null);
+    }
+    return null;
+  }
+}
+
 async function handleExoMemory(args = {}) {
   const op = String(args.op || "tree").trim().toLowerCase();
+  if (op === "sources" || op === "discover_sources" || op === "mount_source" || op === "toggle_source" || op === "remove_source") {
+    return await handleExoMemorySourcesOp(op, args);
+  }
   const wsDir = typeof args.workspaceDir === "string" ? args.workspaceDir : undefined;
   const rawMountId = typeof args.mountId === "string" ? args.mountId.trim() : "";
-  const isExternalVaultMount = Boolean(rawMountId && rawMountId !== "builtin.memory" && rawMountId !== "cortex");
+  const rawSourceId = typeof args.sourceId === "string" ? args.sourceId.trim() : "";
+  const rawOrigin = typeof args.origin === "string" ? args.origin.trim().toLowerCase() : "";
+  const normInputPath = typeof args.path === "string" ? args.path.trim().replace(/\\/g, "/").replace(/^\/+/, "") : "";
+  const isExternalVirtualPath = normInputPath === "external" || normInputPath.startsWith("external/");
+  const explicitlyTargetsExternal = isExternalVirtualPath || rawOrigin === "external_source" || (Boolean(rawSourceId) && rawOrigin !== "vault_mount");
+  const isExternalVaultMount = Boolean(
+    rawMountId &&
+    rawMountId !== "builtin.memory" &&
+    rawMountId !== "cortex" &&
+    !explicitlyTargetsExternal,
+  );
+
+  // Hard read-only fence: never route external read-only sources into any write/save/archive path
+  if ((op === "save" || op === "propose" || op === "mark_stale") && explicitlyTargetsExternal) {
+    return errorResult(EXTERNAL_SOURCE_READONLY_MSG, {
+      ok: false,
+      blocked: true,
+      readOnly: true,
+      origin: "external_source",
+      reason: "external_readonly",
+    });
+  }
 
   if (op === "catalog") {
-    const data = await invokeDaemonTool("wb_vault", { action: "catalog", ...(rawMountId ? { mountId: rawMountId } : {}) }, { workspaceDir: wsDir });
-    return okResult(`资料库共 ${data?.count ?? 0} 项。\n${clipText(JSON.stringify(data, null, 2), 12000)}`, { ok: true, op, backend: "wb_vault", data });
+    const [vaultData, sourcesData] = await Promise.all([
+      invokeDaemonTool("wb_vault", { action: "catalog", ...(rawMountId ? { mountId: rawMountId } : {}) }, { workspaceDir: wsDir }).catch(() => null),
+      fetchExternalSourcesListSafe(args),
+    ]);
+    const vaultMounts = Array.isArray(vaultData?.mounts)
+      ? vaultData.mounts.map((m) => ({
+          ...m,
+          origin: "vault_mount",
+        }))
+      : [];
+    const vaultIdSet = new Set(vaultMounts.map((m) => String(m?.id || "").trim()).filter(Boolean));
+    const normalizeExtEntry = (item) => {
+      const sid = String(item?.sourceId || item?.id || "").trim();
+      const collision = Boolean(sid && vaultIdSet.has(sid));
+      return {
+        ...item,
+        id: sid,
+        sourceId: sid,
+        origin: "external_source",
+        external: true,
+        readOnly: true,
+        virtualPrefix: item?.virtualPrefix || (sid ? `external/${sid}/` : ""),
+        ...(collision ? { idCollisionWithVault: true } : {}),
+      };
+    };
+    const extSources = Array.isArray(sourcesData?.sources)
+      ? sourcesData.sources.map(normalizeExtEntry)
+      : [];
+    const extMounts = Array.isArray(sourcesData?.mounts)
+      ? sourcesData.mounts.map(normalizeExtEntry)
+      : extSources;
+    // Keep both origins intact without swallowing colliding IDs across namespaces
+    const mergedMounts = [...vaultMounts, ...extMounts];
+    const totals = sourcesData?.totals || {
+      cortexFiles: sourcesData?.cortexSummary?.activeFiles ?? 0,
+      mountedCount: extSources.length,
+      enabledMountedCount: extSources.filter((s) => s.enabled !== false).length,
+      mountedDocCount: extSources.filter((s) => s.enabled !== false).reduce((acc, s) => acc + Number(s.fileCount || 0), 0),
+    };
+    const cortexSummary = sourcesData?.cortexSummary || null;
+    const mergedPayload = {
+      ok: true,
+      count: mergedMounts.length,
+      mounts: mergedMounts,
+      sources: extSources,
+      totals,
+      cortexSummary,
+      ...(vaultData ? { vault: vaultData } : {}),
+    };
+    const summaryText = `统一资料目录共 ${mergedMounts.length} 项（旧资料库 ${vaultMounts.length} 项，只读外部知识源 ${extSources.length} 个，外骨骼记忆 ${totals.cortexFiles ?? 0} 份）。`;
+    return okResult(`${summaryText}\n${clipText(JSON.stringify(mergedPayload, null, 2), 14000)}`, {
+      ok: true,
+      op,
+      backend: "unified",
+      ...mergedPayload,
+      data: mergedPayload,
+    });
   }
   if (op === "search") {
     const query = typeof args.query === "string" ? args.query.trim() : "";
     const queries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string" && q.trim()).map((q) => q.trim()) : [];
     if (!query && queries.length === 0) return errorResult("exo_memory(search) 需要提供非空的 query 或 queries 检索词");
-    if (args.sourceGroup || isExternalVaultMount) {
+    if ((args.sourceGroup || isExternalVaultMount) && !explicitlyTargetsExternal) {
       const q = query || queries[0];
       const data = await invokeDaemonTool("wb_vault", { action: "search", query: q, ...(typeof args.topK === "number" ? { topK: args.topK } : {}), ...(args.sourceGroup ? { sourceGroup: String(args.sourceGroup).trim() } : {}) }, { workspaceDir: wsDir });
       return okResult(`检索「${q}」命中 ${data?.count ?? 0} 条结果：\n${clipText(JSON.stringify(data, null, 2), 14000)}`, { ok: true, op, backend: "wb_vault", data });
     }
+  }
+  if (op === "read" && explicitlyTargetsExternal) {
+    const extReadPath = isExternalVirtualPath
+      ? normInputPath
+      : (rawSourceId && normInputPath ? `external/${rawSourceId}/${normInputPath}` : normInputPath);
+    if (!extReadPath || !extReadPath.startsWith("external/")) {
+      return errorResult("读取只读外部知识源文档时，请提供完整路径 external/<sourceId>/<relPath>");
+    }
+    const readArgs = { ...args, path: extReadPath };
+    return await fallbackCortexRest("read", readArgs);
   }
   if (op === "read" && isExternalVaultMount) {
     const data = await invokeDaemonTool("wb_vault", { action: "read", mountId: rawMountId, ...(args.path ? { path: String(args.path).trim() } : {}), ...(typeof args.maxChars === "number" ? { maxChars: args.maxChars } : {}) }, { workspaceDir: wsDir });
     return okResult(clipText(typeof data?.content === "string" ? data.content : JSON.stringify(data, null, 2), 24000), { ok: true, op, backend: "wb_vault", data });
   }
   if (op === "save" && isExternalVaultMount && typeof args.path === "string" && args.path.trim()) {
+    // Disambiguation guard: block writes if mountId collides with a read-only external source unless caller explicitly pins origin="vault_mount"
+    if (rawOrigin !== "vault_mount") {
+      const sourcesData = await fetchExternalSourcesListSafe(args);
+      const extList = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
+      if (extList.some((s) => String(s?.id || s?.sourceId || "") === rawMountId)) {
+        return errorResult(
+          `${EXTERNAL_SOURCE_READONLY_MSG}（检测到 ID「${rawMountId}」对应只读外部知识源；如确需写入同名旧资料库，请显式传入 origin="vault_mount"。）`,
+          { ok: false, blocked: true, readOnly: true, origin: "external_source", reason: "external_source_id_collision" },
+        );
+      }
+    }
     const content = typeof args.content === "string" ? args.content : String(args.summary || "");
     if (!content.trim()) return errorResult("exo_memory(save) 保存文档时需要提供非空的 content");
     const data = await invokeDaemonTool("wb_vault", { action: "save_doc", mountId: rawMountId, path: args.path.trim(), content }, { workspaceDir: wsDir });

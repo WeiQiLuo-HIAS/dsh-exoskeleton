@@ -686,7 +686,7 @@ test("6. 前端交互：全群发临时排除浮层与发完即清、取消免�
   assert.ok(menuTexts.some(t => t.includes("@Ta 点名说话")));
   assert.ok(menuTexts.some(t => t.includes("设为免打扰")));
   assert.ok(menuTexts.some(t => t.includes("发一条补读提醒（2 条）")));
-  assert.ok(menuTexts.some(t => t.includes("查看原会话定位")));
+  assert.ok(menuTexts.some(t => t.includes("查看单聊详情")));
   assert.ok(menuTexts.some(t => t.includes("移出群聊")));
 
   // 从右键菜单点击「@Ta 点名说话」自动带入输入框

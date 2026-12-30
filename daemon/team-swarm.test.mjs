@@ -309,16 +309,18 @@ async function run() {
     assert.ok(!pageHtml.includes("onclick="), "/swarm page must be strictly CSP-safe with zero inline handlers");
     assert.ok(pageHtml.includes("depPassword"), "/swarm page must include optional SSH password input");
     assert.ok(pageHtml.includes("copyOfflineScriptBtn"), "/swarm page must include offline script copy button");
-    assert.ok(pageHtml.includes("提交号（选填）"), "/swarm PR form commit input must use concise placeholder");
+    assert.ok(pageHtml.includes("版本编号（选填）"), "/swarm PR form commit input must use concise placeholder");
     assert.ok(pageHtml.includes("meNameHint"), "/swarm page must include machine hostname hint");
     assert.ok(pageHtml.includes("点顶部「发给队友 AI」把口令转给队友，再点「绑定本机 AI」"), "/swarm empty room hint must be updated");
     assert.ok(pageHtml.includes('href="/rooms"'), "/swarm page must provide seamless return link to /rooms");
     assert.ok(pageHtml.includes("interruptActiveBtn"), "/swarm page must separate interrupt_active from stop_relay");
-    assert.ok(pageHtml.includes("已送达待读") && pageHtml.includes("目标已签收") && pageHtml.includes("唤醒失败待补发"), "/swarm page must distinguish 5-state delivery evidence badges");
+    assert.ok(pageHtml.includes("已送达待读") && pageHtml.includes("对方已读") && pageHtml.includes("唤醒失败待补发"), "/swarm page must distinguish 5-state delivery evidence badges");
     assert.ok(pageHtml.includes("baAllowExternalAll"), "/swarm bind dialog must expose opt-in external @all wake switch");
-    const swarmScript = pageHtml.match(/<script>([\s\S]*)<\/script>/);
-    assert.ok(swarmScript, "/swarm page must embed client script");
-    assert.doesNotThrow(() => new vm.Script(swarmScript[1]), "/swarm client script must compile cleanly");
+    const swarmScripts = [...pageHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    assert.ok(swarmScripts.length >= 1, "/swarm page must embed client script");
+    for (const s of swarmScripts) {
+      assert.doesNotThrow(() => new vm.Script(s), "/swarm client script must compile cleanly");
+    }
 
     // Verify action: "list" skips heavy host session scan unless includeSessions: true
     const fastList = await fetch(`${daemon.origin}/api/exoskeleton/team-swarm`, {

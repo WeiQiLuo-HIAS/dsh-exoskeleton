@@ -73,7 +73,42 @@ export function createThoughtRuntime({exoHome,thoughtTrial=false,safety,policy,r
       if(gate?.allowed===false)return gate;
       return policy?.checkAction({project:t.workspaceDir?basename(t.workspaceDir):"",provider:seat?.host||"",model:seat?.model||""});
     },
-    deliver:deliver||(relay?async({topic,seat,action,requestId,postRef})=>{
+    deliver:deliver||((relay||group)?async({topic,seat,action,requestId,postRef,notifyAll})=>{
+      if(action==="return"&&!seat&&!(topic.origin?.hostId&&topic.origin?.sessionId)&&topic.origin?.roomId){
+        if(!group)return {ok:false};
+        const titlePart=topic.title?`「${topic.title}」`:"";
+        const header=postRef?`【一起想想结论 · ${postRef}】${titlePart}`:`【一起想想结论】${titlePart}`;
+        const unresolved=Array.isArray(topic.conclusion?.unresolvedItems)&&topic.conclusion.unresolvedItems.length
+          ?"\n\n待核事项：\n"+topic.conclusion.unresolvedItems.map(item=>"- "+item).join("\n")
+          :"";
+        const rawText=`${header}\n${topic.conclusion.summary}${unresolved}`;
+        const text=rawText.length>5950?rawText.slice(0,5949)+"…":rawText;
+        let broadcastFields={};
+        if(notifyAll===true){
+          const rosterRes=await group.run({action:"history",workspaceDir:topic.origin.roomId,participantsOnly:true}).catch(()=>null);
+          const ids=Array.isArray(rosterRes?.participants)?rosterRes.participants.map(p=>p?.id).filter(Boolean):[];
+          if(ids.length)broadcastFields={broadcast:true,targets:ids};
+        }
+        const sendPayload={
+          action:"send",
+          workspaceDir:topic.origin.roomId,
+          requestId:"thought-return-"+hash([topic.id,topic.conclusion.seq,requestId]),
+          text,
+          ...(topic.origin.messageId?{replyTo:topic.origin.messageId}:{}),
+          ...broadcastFields,
+        };
+        let res=await group.run(sendPayload);
+        if(!res?.ok&&sendPayload.replyTo&&/已有消息/.test(String(res?.error||""))){
+          const {replyTo:_ignored,...withoutReply}=sendPayload;
+          res=await group.run({
+            ...withoutReply,
+            requestId:"thought-return-plain-"+hash([topic.id,topic.conclusion.seq,requestId]),
+          });
+        }
+        if(!res?.ok||!res?.message?.id)return {ok:false};
+        return {ok:true,messageId:res.message.id,readConfirmed:false,deliveryPending:false};
+      }
+      if(!relay)return {ok:false};
       const host=seat?.host||topic.origin.hostId, sid=seat?.sessionId||topic.origin.sessionId;
       const note=invitationMessage(postRef,action==="return"?topic.conclusion.summary:undefined);
       const result=await relay.sendToSession({targetHostId:host,targetSessionId:sid,

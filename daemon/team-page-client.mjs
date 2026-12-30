@@ -88,7 +88,7 @@ export function teamPage(defaultWorkspaceDir) {
     return panel;
   }
   function attach(v, label) {
-    if (!v?.versionId || v.integrity !== "matched") return sub("无可核对的冻结版本。");
+    if (!v?.versionId || v.integrity !== "matched") return sub("暂无可对比版本。");
     const u = new URL("/api/workbench-v2/preview", location.origin);
     u.searchParams.set("workspaceDir", ws);
     u.searchParams.set("versionId", v.versionId);
@@ -123,7 +123,7 @@ export function teamPage(defaultWorkspaceDir) {
     const t = data.ticket, h = data.handover;
     const pane = get("focus");
     if (!t || !h) {
-      pane.replaceChildren(el("section", "top", make("h2", "", "还没有已登记的工单"), sub("可先从机主方向和项目蓝图了解当前目标。")),
+      pane.replaceChildren(el("section", "top", make("h2", "", "还没有已登记的工单"), sub("可先从项目方向和项目方案了解当前目标。")),
         directions(data));
       return;
     }
@@ -139,33 +139,33 @@ export function teamPage(defaultWorkspaceDir) {
     const conclusion = cap(["独立验收结论", m.deliveryVersion].filter(Boolean).join(" · "), state?.label || review);
     if (state?.label && l) conclusion.append(sub(review));
     const integrity = ({ matched: "与交付一致", unavailable: "原件不可读", changed: "内容已变化",
-      unbound: "无原始校验", "not-submitted": "尚未交卷" })[t.integrity] || "尚未核对";
+      unbound: "未附校验记录", "not-submitted": "尚未交卷" })[t.integrity] || "尚未核对";
     top.append(el("div", "facts", conclusion, cap("交付原件", integrity),
       cap("目前认领", h.owners?.map(name).join("、") || "暂无有效认领")));
     if (h.blocker) top.append(line(h.blocker, "alert"));
     top.append(el("div", "next", line("下一步", "label"), line(h.next)));
     const summary = data.node?.summary;
-    top.append(summary?.length > 120 ? detail("蓝图说明", summary) :
-      line(summary ? "蓝图说明 · " + summary : "这项工作还没有关联蓝图说明。", "note"));
+    top.append(summary?.length > 120 ? detail("方案说明", summary) :
+      line(summary ? "方案说明 · " + summary : "这项工作还没有关联方案说明。", "note"));
     const receipt = el("section", "box", make("h3", "", "验收邀请"));
     if (!h.deliveries?.length) receipt.append(sub("未找到与当前版本绑定的邀请，其他往来不作推断。"));
     for (const d of h.deliveries || []) {
       const timeout = d.wake === "unknown" && d.wakeReason === "host_timeout";
-      const what = d.readConfirmed ? "已签收" : timeout ? "提示等待超时，待核对签收" : d.wake === "accepted" ? "已请求后台提示，待签收" :
-        d.deliveryStatus === "injected_via_hook" ? "已送达对方窗口，等待签收" : "已排队，待签收";
+      const what = d.readConfirmed ? "已确认收到" : timeout ? "提示等待超时，待核对已读" : d.wake === "accepted" ? "已发出提醒，等待已读" :
+        d.deliveryStatus === "injected_via_hook" ? "已送达对方窗口，等待已读" : "已排队，等待已读";
       const times = [d.deliveryId, fmt(d.createdAt) && "发出 " + fmt(d.createdAt)];
       if (fmt(d.wakeStartedAt)) times.push("提示开始 " + fmt(d.wakeStartedAt));
       if (timeout) times.push("提示等待超时，结果未知 " + fmt(d.wakeFinishedAt));
       else if (fmt(d.wakeFinishedAt)) times.push("提示结束 " + fmt(d.wakeFinishedAt));
       if (d.readConfirmed) {
         const lag = Date.parse(d.ackedAt) - Date.parse(d.wakeFinishedAt);
-        times.push("原会话签收 " + fmt(d.ackedAt) + (timeout && lag >= 1000 ? "（超时后约 " + Math.round(lag / 1000) + " 秒）" : ""));
-        if (fmt(d.ackUpdatedAt) && d.ackUpdatedAt !== d.ackedAt) times.push("签收更新 " + fmt(d.ackUpdatedAt));
+        times.push("已确认收到 " + fmt(d.ackedAt) + (timeout && lag >= 1000 ? "（超时后约 " + Math.round(lag / 1000) + " 秒）" : ""));
+        if (fmt(d.ackUpdatedAt) && d.ackUpdatedAt !== d.ackedAt) times.push("已读更新 " + fmt(d.ackUpdatedAt));
       }
       receipt.append(item(name(d.targetHostId) + " · " + what, times.filter(Boolean).join(" · ")));
     }
-    if (h.deliveries?.length) receipt.append(sub("签收仅确认已读，独立验收结论请看上方工单。"));
-    const reports = el("section", "box", make("h3", "", "对端实测"));
+    if (h.deliveries?.length) receipt.append(sub("已确认收到仅代表已读，独立验收结论请看上方工单。"));
+    const reports = el("section", "box", make("h3", "", "对方实测结果"));
     if (!h.findings?.length) reports.append(sub("没有单独的初步报告。正式结论见实测原件。"));
     for (const f of h.findings || []) {
       const record = item(stage(f.stage) + " · " + name(f.actor), f.summary + " · " + fmt(f.at));
@@ -175,17 +175,34 @@ export function teamPage(defaultWorkspaceDir) {
     if (h.previousFindings?.length) reports.append(detail("上版记录", h.previousFindings.map(f =>
       [f.testedVersion, name(f.actor), stage(f.stage), f.summary].join(" · ")).join("\n")));
     const docs = el("section", "card", el("div", "row", make("h3", "", "核对原件"),
-      attach(t.deliveryPreview || data.preview, t.deliveryPreview ? "本版沙盘 ↗" : "章节预览 ↗")));
+      attach(t.deliveryPreview || data.preview, t.deliveryPreview ? "查看本版预览 ↗" : "章节预览 ↗")));
     if (m.deliveryVersion) docs.append(item([m.deliveryVersion, name(m.deliveredBy), fmt(m.deliveredAt)].filter(Boolean).join(" · "),
-      t.directionCurrent ? "方向和蓝图与交付时一致" : "没有确认交付依据仍然有效"));
+      t.directionCurrent ? "方向和方案与交付时一致" : "没有确认交付依据仍然有效"));
     if (t.requiredScope?.length) docs.append(detail("本单必验项", t.requiredScope.join("\n")));
     if (t.reviewMd) docs.append(detail("实测报告", t.reviewMd));
     if (t.usageGuideMd) docs.append(detail("使用说明", t.usageGuideMd.replace(/<!-- exo-[\s\S]*?-->/g, "").trim()));
-    if (m.deliverables?.length) docs.append(detail("交付清单 · " + m.deliverables.length + " 份文件",
-      m.deliverables.join("\n") + "\n\n" + (t.submittedSha256 || "")));
+    if (m.deliverables?.length) {
+      const delivBlock = detail("交付清单 · " + m.deliverables.length + " 份文件", m.deliverables.join("\n"));
+      if (t.submittedSha256) {
+        const hashFold = detail("文件校验指纹", t.submittedSha256);
+        hashFold.title = "用于核对文件一致性的 SHA-256 校验值";
+        delivBlock.append(hashFold);
+      }
+      docs.append(delivBlock);
+    } else if (t.submittedSha256) {
+      const hashFold = detail("文件校验指纹", t.submittedSha256);
+      hashFold.title = "用于核对文件一致性的 SHA-256 校验值";
+      docs.append(hashFold);
+    }
     if (t.ticketMd) docs.append(detail("工单原文", t.ticketMd));
-    if (t.deliveryHistory?.length) docs.append(detail("历次交付", t.deliveryHistory.map(d =>
-      [d.deliveryVersion, name(d.deliveredBy), fmt(d.deliveredAt), d.id, d.sha256].join(" · ")).join("\n\n")));
+    if (t.deliveryHistory?.length) {
+      const histBlock = detail("历次交付", t.deliveryHistory.map(d =>
+        [d.deliveryVersion, name(d.deliveredBy), fmt(d.deliveredAt)].filter(Boolean).join(" · ")).join("\n\n"));
+      const histHashes = t.deliveryHistory.filter(d => d.id || d.sha256).map(d =>
+        [d.deliveryVersion, d.id, d.sha256].filter(Boolean).join(" · ")).join("\n");
+      if (histHashes) histBlock.append(detail("历次校验记录", histHashes));
+      docs.append(histBlock);
+    }
     pane.replaceChildren(top, el("div", "evidence", receipt, reports), docs, directions(data));
   }
 
@@ -232,7 +249,7 @@ export function teamPage(defaultWorkspaceDir) {
         }
       }
       render(d);
-      get("stamp").textContent = "回读于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      get("stamp").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     } catch (e) {
       if (seq !== epoch) return;
       get("focus").replaceChildren(); get("stamp").textContent = "";

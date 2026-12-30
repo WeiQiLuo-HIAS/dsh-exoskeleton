@@ -50,6 +50,69 @@ const LEGACY_HOST_TAG_RE = /^(Codex|反重力|DSH|ShellMind)\s*(?:活跃)?对话
 const TRAILING_HEX_SEGMENT_RE = /\s*[·•]\s*(?:[a-f0-9]{6,}[…\.]{1,3}[a-f0-9]{2,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[a-z0-9_.:@-]{4,}…[a-z0-9_.:@-]{2,})$/i;
 const SYSTEM_KICK_TEXT_RE = /^已将\s+(.+?)\s+移出群聊$/;
 const SYSTEM_JOIN_TEXT_RE = /^邀请\s+.+?\s+加入本群，并交接当前上下文。$/;
+const SYSTEM_APPROVAL_TOPICS = new Set([
+  "mobile-approval",
+  "mobile.approval",
+  "desktop-approval",
+  "desktop.approval",
+  "remote-approval",
+  "remote.approval",
+  "approval",
+  "approval.requested",
+  "approval.resolved",
+  "question.opened",
+  "question.resolved",
+  "question.snoozed",
+  "workflow-approval",
+  "workflow.approval",
+  "workflow-gate",
+  "workflow.gate",
+]);
+const SYSTEM_APPROVAL_SUMMARY_RE = /^(?:手机审批|桌面审批|工作台审批|远程审批|人工审批|自动审批|工作流审批|工作流确认|工作流拍板)(?:[\s:：]|$)/;
+const WORKFLOW_TOPIC_PREFIX_RE = /^workflow:[a-z0-9_.-]+(?:\s*[:：]|$)/i;
+const WORKFLOW_WAKEUP_HOSTS = new Set(["exoskeleton-workflow", "workflow", "workflow-loop"]);
+const WORKFLOW_WAKEUP_KEY_RE = /^(?:wf|workflow)[-_]wakeup[-_]/i;
+const WORKFLOW_WAKEUP_TEXT_RE = /^【工作流(?:人类|人工)?(?:拍板|确认|审批|唤醒)通知[】\s:：]?/;
+const WORKFLOW_WAKEUP_TITLE_RE = /^(?:【)?工作流(?:人类|人工)?(?:拍板|确认|审批|唤醒)通知/;
+const WORKFLOW_WAKEUP_KIND_RE = /^workflow[_-]?(?:wakeup|gate|approval|confirm)$/i;
+
+export function isSystemApprovalSyncEvent(e) {
+  if (!e || typeof e !== "object" || e.kind !== "sync") return false;
+  const d = e.data && typeof e.data === "object" ? e.data : {};
+  if (d.protocol) return false;
+  const topic = String(e.topic || "").trim().toLowerCase();
+  if (topic && (SYSTEM_APPROVAL_TOPICS.has(topic) || topic.startsWith("workflow:"))) return true;
+  const evKind = String(d.kind || d.eventName || d.type || "").trim().toLowerCase();
+  if (evKind && (SYSTEM_APPROVAL_TOPICS.has(evKind) || evKind === "remote_approval" || evKind === "mobile_approval" || evKind === "desktop_approval")) {
+    return true;
+  }
+  if (d.approvalId || d.questionId || d.resolvedVia === "pending_approval" || d.resolvedVia === "ticket_question") {
+    return true;
+  }
+  const summary = String(e.summary || "").trim();
+  if (summary && (SYSTEM_APPROVAL_SUMMARY_RE.test(summary) || WORKFLOW_TOPIC_PREFIX_RE.test(summary))) {
+    return true;
+  }
+  return false;
+}
+
+export function isWorkflowWakeupLetter(d) {
+  if (!d || typeof d !== "object") return false;
+  const fromHost = String(d.fromHost || "").trim().toLowerCase();
+  if (fromHost && WORKFLOW_WAKEUP_HOSTS.has(fromHost)) return true;
+  if (typeof d.idempotencyKey === "string" && WORKFLOW_WAKEUP_KEY_RE.test(d.idempotencyKey.trim())) return true;
+  const meta = d.metadata && typeof d.metadata === "object" ? d.metadata : {};
+  if (d.workflowWakeup === true || d.workflowGate === true || meta.workflowWakeup === true || meta.workflowGate === true) {
+    return true;
+  }
+  const kind = String(d.kind || meta.kind || "").trim();
+  if (kind && WORKFLOW_WAKEUP_KIND_RE.test(kind)) return true;
+  const msg = String(d.message || "").trimStart();
+  if (msg && WORKFLOW_WAKEUP_TEXT_RE.test(msg)) return true;
+  const title = String(d.title || "").trim();
+  if (title && WORKFLOW_WAKEUP_TITLE_RE.test(title)) return true;
+  return false;
+}
 
 export function isMachinePlaceholderLabel(raw) {
   const s = clean(raw);
@@ -229,7 +292,7 @@ export function indexProject(dir,events,letters,people) {
     if (sid) people.add(e.actor,sid,dir,e.recordedAt);
   }
   for (const d of letters) {
-    if (d.fromHost === "project-room" || !inProject(dir,d)) continue;
+    if (d.fromHost === "project-room" || !inProject(dir,d) || isWorkflowWakeupLetter(d)) continue;
     people.add(d.fromHost,d.fromSessionId,dir,d.createdAt);
     people.add(d.targetHostId,d.targetSessionId,dir,d.ackedAt || d.pulledAt);
   }
@@ -318,6 +381,7 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayN
     } else if (entry) {
       kind=entry.type;title=entry.title;body=entry.body;ticketId=e.topic;
     } else if (e.kind==="sync" && !d.protocol && (e.to || e.topic==="dialogue.chat")) {
+      if (isSystemApprovalSyncEvent(e)) continue;
       kind="sync"; title=e.topic==="dialogue.chat"?"角色对话":"项目同步";body=e.summary;to=e.to;ticketId=d.ticketId;
     } else continue;
     const broadcast=!to || ["@all","broadcast","all"].includes(to);
@@ -326,7 +390,7 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayN
   }
   const letterById = new Map(letters.map(d=>[d.deliveryId,d]));
   for (const d of letters) {
-    if (!d.message || d.fromHost==="project-room" || d.fromHost==="room") continue;
+    if (!d.message || d.fromHost==="project-room" || d.fromHost==="room" || isWorkflowWakeupLetter(d)) continue;
     const a=d.targetHostId,b=d.targetSessionId;
     push({id:d.deliveryId,at:d.createdAt,from:label(d.fromHost,d.fromSessionId),fromId:keyOf(d.fromHost,d.fromSessionId),
       kind:d.replyTo?"reply":"letter",title:redactRoomPaths(d.title)||"跨端投递",text:redactRoomPaths(d.message),ticketId:d.ticketLink?.ticketId,

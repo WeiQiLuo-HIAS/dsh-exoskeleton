@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -36,12 +36,14 @@ class MiniNode {
   id = "";
   type = "";
   value = "";
+  placeholder = "";
   href = "";
   title = "";
   hidden = false;
   disabled = false;
   checked = false;
   open = false;
+  focused = false;
   selectionStart = 0;
   selectionEnd = 0;
   scrollTop = 0;
@@ -150,6 +152,7 @@ class MiniNode {
     if (name === "class") this._className = String(val);
     if (name === "href") this.href = String(val);
     if (name === "value") this.value = String(val);
+    if (name === "placeholder") this.placeholder = String(val);
     if (name.startsWith("data-")) {
       const camel = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
       this.dataset[camel] = String(val);
@@ -199,7 +202,9 @@ class MiniNode {
     this.onclose?.();
   }
 
-  focus(): void {}
+  focus(): void {
+    this.focused = true;
+  }
   scrollIntoView(): void {}
   getBoundingClientRect() {
     const h = Number.parseFloat(this.style.height || "") || 44;
@@ -282,7 +287,14 @@ class MiniNode {
 function createDomSandbox(
   fetchImpl: (url: string, init?: any) => Promise<any>,
   href = "http://127.0.0.1:18956/rooms",
-  opts: { eventSourceCtor?: any; parentSameOrigin?: boolean; enableAbortController?: boolean; onReload?: () => void } = {},
+  opts: {
+    eventSourceCtor?: any;
+    parentSameOrigin?: boolean;
+    enableAbortController?: boolean;
+    onReload?: () => void;
+    initialStorage?: Record<string, string>;
+    localStorageOverride?: any;
+  } = {},
 ) {
   const byId = new Map<string, MiniNode>();
   const register = (id: string, tag = "div", init?: (n: MiniNode) => void) => {
@@ -307,7 +319,7 @@ function createDomSandbox(
   for (const [id, tag] of [
     ["viewBadge", "span"], ["themeToggle", "button"], ["openReport", "button"], ["team", "a"], ["home", "a"],
     ["sidebar", "aside"], ["switch", "select"], ["toggleSidebar", "button"], ["filter", "input"],
-    ["sideScroll", "div"], ["allCount", "span"], ["channelAll", "div"], ["projectCount", "span"],
+    ["sideScroll", "div"], ["allCount", "span"], ["channelAll", "div"], ["customCount", "span"], ["customChannels", "div"], ["projectCount", "span"],
     ["channels", "div"], ["memberCount", "span"], ["directRoster", "div"],
     ["chatView", "div"], ["title", "h2"], ["summary", "span"], ["clock", "small"],
     ["roomMenuBtn", "button"], ["roomMenu", "div"], ["catchupBtn", "button"], ["catchupBar", "div"],
@@ -315,7 +327,7 @@ function createDomSandbox(
     ["embeddedReportBtn", "button"], ["embeddedRosterBtn", "button"], ["embeddedScrim", "div"],
     ["roomUiUpdateBtn", "button"],
     ["members", "button"], ["invite", "button"], ["refresh", "button"],
-    ["notice", "div"], ["feed", "div"], ["earlier", "button"], ["list", "div"], ["empty", "div"],
+    ["notice", "div"], ["threadFilterBar", "div"], ["feed", "div"], ["earlier", "button"], ["list", "div"], ["empty", "div"],
     ["composer", "form"], ["composerResizer", "div"], ["mentionPopup", "div"],
     ["reply", "div"], ["quote", "small"], ["replyModeToggle", "button"], ["cancelReply", "button"],
     ["directoryNotice", "div"], ["directoryText", "span"], ["retryDirectory", "button"],
@@ -386,12 +398,14 @@ function createDomSandbox(
     }
   }
 
-  const storageMap = new Map<string, string>();
-  const localStorageMock = {
-    getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
-    setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
-    removeItem: (k: string) => { storageMap.delete(k); },
-  };
+  const storageMap = new Map<string, string>(Object.entries(opts.initialStorage || {}));
+  const localStorageMock = opts.localStorageOverride !== undefined
+    ? opts.localStorageOverride
+    : {
+        getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+        setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+        removeItem: (k: string) => { storageMap.delete(k); },
+      };
 
   const copied: string[] = [];
   const winListeners = new Map<string, Array<(ev: any) => void>>();
@@ -502,11 +516,13 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
 
     // Left sidebar three distinct sections
     expect(html).toContain('data-section="all-room"');
-    expect(html).toContain("全部活跃大群");
+    expect(html).toContain("全员群");
+    expect(html).not.toContain("跨厂聚合");
+    expect(html).not.toContain("群聊与原会话双视图");
     expect(html).toContain('data-section="project-rooms"');
     expect(html).toContain("项目群聊");
     expect(html).toContain('data-section="direct-members"');
-    expect(html).toContain("成员原会话单聊直达");
+    expect(html).toContain("单独找成员");
 
     // Host groups for direct view
     expect(html).toContain("Antigravity（反重力）");
@@ -520,7 +536,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(html).toContain('id="backToRoom"');
     expect(html).toContain('id="home"');
     expect(html).toContain('href="/"');
-    expect(html).toContain("返回主工作台");
+    expect(html).toContain("返回首页");
     expect(html).toContain('id="team"');
     expect(html).toContain('href="/team"');
     expect(html).toContain("协作进度");
@@ -542,7 +558,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(html).toContain('id="attachBtn"');
     expect(html).toContain('id="sendSplitBtn"');
     expect(html).toContain("通知全群 AI");
-    expect(html).toContain("不叫醒 AI（人聊 / 留备忘）");
+    expect(html).toContain("仅发备忘（不叫 AI）");
     expect(html).toContain('placeholder="发消息，打 @ 选人，支持贴图/拖文件"');
     expect(html).not.toContain('id="mentionBar"');
 
@@ -702,7 +718,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     await dom.flush();
 
     // 1. Left sidebar three sections rendered with counts & software groups
-    expect(dom.byId.get("channelAll")!.textContent).toContain("全部活跃大群");
+    expect(dom.byId.get("channelAll")!.textContent).toContain("全员群");
     expect(dom.byId.get("channels")!.textContent).toContain("dsh-workbench-v2");
     expect(dom.byId.get("channels")!.textContent).toContain("ChemSmith");
     expect(dom.byId.get("channels")!.textContent).toContain("3 人");
@@ -748,7 +764,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(inviteButtons[0].textContent).toBe("拉入本群");
     inviteButtons[0].click();
     await dom.flush();
-    expect(dom.byId.get("confirm")!.textContent).toBe("确认拉入并同步上下文");
+    expect(dom.byId.get("confirm")!.textContent).toBe("确认拉入并同步记录");
     dom.byId.get("confirm")!.click();
     await dom.flush();
     expect(calls.some((c) => c.body.action === "join" && c.body.participantId === idleCodexId)).toBe(true);
@@ -762,7 +778,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(dom.byId.get("directView")!.hidden).toBe(false);
     expect(calls.some((c) => c.body.action === "conversation" && c.body.participantId === codexId)).toBe(true);
     expect(dom.byId.get("directBody")!.textContent).toContain("22222222-2222-4222-8222-222222222222");
-    expect(dom.byId.get("directBody")!.textContent).toContain("不会向该原会话发信");
+    expect(dom.byId.get("directBody")!.textContent).toContain("不会给对方发消息");
 
     dom.byId.get("backToRoom")!.click();
     expect(dom.byId.get("chatView")!.hidden).toBe(false);
@@ -898,8 +914,8 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
       expect(csp).toContain("base-uri 'none'");
       expect(csp).toContain("frame-ancestors 'self'");
       const body = await res.text();
-      expect(body).toContain("全部活跃大群");
-      expect(body).toContain("成员原会话单聊直达");
+      expect(body).toContain("全员群");
+      expect(body).toContain("单独找成员");
       expect(body).toContain("加入即自动同步本群上下文摘要");
 
       const overviewRes = await fetch(`${daemon.origin}/api/exoskeleton/project-room`, {
@@ -999,7 +1015,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(codexGroup).toBeTruthy();
     codexGroup!.querySelectorAll("button")[0].click();
     await dom.flush();
-    const switchBtn = dom.byId.get("directBody")!.querySelectorAll("button").find((b) => b.textContent === "在主工作台打开该项目");
+    const switchBtn = dom.byId.get("directBody")!.querySelectorAll("button").find((b) => b.textContent === "在首页打开该项目");
     expect(switchBtn).toBeTruthy();
     switchBtn!.click();
     expect(dom.parentMessages).toEqual([
@@ -1093,7 +1109,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     dom.byId.get("replyModeToggle")!.click();
     expect(dom.byId.get("quote")!.textContent).toContain("仅留群内，不提醒");
     expect(dom.byId.get("send")!.textContent).toBe("仅留群不叫醒");
-    expect(dom.byId.get("count")!.textContent).toBe("仅人聊/留备忘，不叫醒 AI");
+    expect(dom.byId.get("count")!.textContent).toBe("仅发备忘（不叫 AI）");
     textEl.value = "记录一下供全员查阅";
     textEl.oninput?.();
     dom.byId.get("composer")!.requestSubmit();
@@ -1204,7 +1220,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     dom.byId.get("modeOptSilent")!.click();
     expect(dom.byId.get("sendModeMenu")!.hidden).toBe(true);
     expect(dom.byId.get("send")!.textContent).toBe("仅留群不叫醒");
-    expect(dom.byId.get("count")!.textContent).toBe("仅人聊/留备忘，不叫醒 AI");
+    expect(dom.byId.get("count")!.textContent).toBe("仅发备忘（不叫 AI）");
 
     // 5. Regression (owner P0 live bug): clicking @ button must NOT flash-close after blur timer, bubbling, or refresh
     const pickBtn = dom.byId.get("pick")!;
@@ -1846,8 +1862,8 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(authorOf(3)).toContain("甲端服务");
     expect(authorOf(4)).toContain("乙端服务");
     expect(authorOf(3)).not.toBe(authorOf(4));
-    // Owner keeps original label
-    expect(authorOf(5)).toBe("机主");
+    // Owner keeps plain label
+    expect(authorOf(5)).toBe("我");
   });
 
   it("D4: reuses parent SSE when same-origin embedded, cancels stale reads via AbortController, auto-renews recipientRefs, flushes on reportPanel close, shows >4 live overflow, and auto-reloads seamlessly on ui.updated", async () => {
@@ -2229,5 +2245,1005 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(longPreview.querySelector(".rt-frac")).toBeTruthy();
     expect(longPreview.textContent).not.toContain("$$");
     expect(longPreview.textContent).not.toContain("<span");
+  });
+
+  it("D2 bubble & sidebar hygiene: maps raw senders, strips relay headers and machine attachment blocks, and renders clickable image previews", async () => {
+    const ws = "C:\\work\\BubbleClean";
+    const imgUrl = "/api/exoskeleton/project-room/upload/sha-0123456789abcdef01234567.png";
+    const rawBody =
+      "来自 human:desktop 的跨会话消息\n" +
+      "帮忙看一下这张实验结果图\n\n" +
+      "[附件]\n" +
+      "- nmr_result.png · 本机路径：C:\\Users\\alice\\.exoskeleton\\uploads\\sha-0123456789abcdef01234567.png · 预览：" + imgUrl + "\n\n" +
+      "【附件清单】\n" +
+      '1. "nmr_result.png" → C:\\Users\\alice\\.exoskeleton\\uploads\\sha-0123456789abcdef01234567.png';
+    const dom = createDomSandbox(async (reqUrl, init) => {
+      const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+      if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+      if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (body.action === "projects") {
+        return ok({
+          ok: true,
+          projects: [
+            {
+              workspaceDir: "@all",
+              title: "全部活跃会话",
+              memberCount: 2,
+              lastFrom: "shellmind:shellmind-9ae2e437cd489f412345",
+              lastPreview: "来自 human:desktop 的跨会话消息：请看结果",
+            },
+            {
+              workspaceDir: ws,
+              title: "BubbleClean",
+              active: true,
+              memberCount: 2,
+              lastFrom: "human:desktop",
+              lastPreview: "shellmind:shellmind-9ae2e437cd489f412345 已回传图片",
+            },
+          ],
+          directory: [],
+        });
+      }
+      if (body.action === "history") {
+        return ok({
+          ok: true,
+          workspaceDir: ws,
+          title: "BubbleClean",
+          participants: [],
+          candidates: [],
+          messages: [
+            {
+              id: "m-raw-human",
+              at: "2026-12-30T10:00:00.000Z",
+              from: "human:desktop",
+              fromId: "human:desktop",
+              title: "来自 human:desktop 的跨会话消息",
+              kind: "group",
+              text: rawBody,
+              targets: [],
+            },
+            {
+              id: "m-raw-phone",
+              at: "2026-12-30T10:01:00.000Z",
+              from: "shellmind:shellmind-9ae2e437cd489f412345",
+              fromId: "shellmind:shellmind-9ae2e437cd489f412345",
+              kind: "group",
+              text: "来自 antigravity 的跨会话消息\n手机端已收到",
+              targets: [],
+            },
+          ],
+        });
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }, `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(ws)}`);
+    await dom.flush();
+
+    // Sidebar previews never leak raw device IDs or human:desktop
+    const sidebarText = dom.byId.get("channelAll")!.textContent + " " + dom.byId.get("channels")!.textContent;
+    expect(sidebarText).not.toContain("shellmind:shellmind-");
+    expect(sidebarText).not.toContain("human:desktop");
+    expect(sidebarText).toContain("手机 ShellMind");
+
+    // Bubbles clean sender names, strip relay headers and raw [附件]/【附件清单】 text, and render real <img>
+    const articles = dom.byId.get("list")!.querySelectorAll("article");
+    expect(articles.length).toBe(2);
+    expect(articles[0].querySelector(".msg-author")!.textContent).toBe("我");
+    expect(articles[0].textContent).toContain("帮忙看一下这张实验结果图");
+    expect(articles[0].textContent).not.toContain("human:desktop");
+    expect(articles[0].textContent).not.toContain("来自 human:desktop 的跨会话消息");
+    expect(articles[0].textContent).not.toContain("[附件]");
+    expect(articles[0].textContent).not.toContain("【附件清单】");
+    expect(articles[0].textContent).not.toContain("本机路径：");
+    const imgs = articles[0].querySelectorAll("img");
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].src).toBe(imgUrl);
+
+    expect(articles[1].querySelector(".msg-author")!.textContent).toBe("手机 ShellMind");
+    expect(articles[1].textContent).toContain("手机端已收到");
+    expect(articles[1].textContent).not.toContain("shellmind:shellmind-");
+    expect(articles[1].textContent).not.toContain("来自 antigravity 的跨会话消息");
+  });
+
+  it("P0-4: in-thread view auto-attaches replyTo so sent message stays visible, updates placeholder, and restores exact scroll anchor on exit", async () => {
+    const ws = "group-thread-cont";
+    const codexId = keyOf("codex", "44444444-4444-4444-8444-444444444444");
+    const refCodex = createHash("sha256").update(codexId).digest("hex").slice(0, 32);
+    const baseMessages: any[] = [
+      { id: "m-root", at: "2026-12-30T10:00:00.000Z", from: "机主", fromId: "owner", self: true, kind: "group", text: "话题主贴：确认导出格式", targets: [] },
+      { id: "m-other-1", at: "2026-12-30T10:01:00.000Z", from: "Codex", fromId: codexId, kind: "group", text: "无关插话一", targets: [] },
+      { id: "m-child", at: "2026-12-30T10:02:00.000Z", from: "Codex", fromId: codexId, kind: "group", replyTo: "m-root", text: "话题内第一条回复", targets: [] },
+      { id: "m-other-2", at: "2026-12-30T10:03:00.000Z", from: "Codex", fromId: codexId, kind: "group", text: "无关插话二", targets: [] },
+    ];
+    const sentPayloads: any[] = [];
+    const dom = createDomSandbox(async (reqUrl, init) => {
+      const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+      if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+      if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (body.action === "projects") {
+        return ok({ ok: true, projects: [{ workspaceDir: ws, title: "话题连续性群", isCustomGroup: true, active: true }], directory: [] });
+      }
+      if (body.action === "history") {
+        return ok({
+          ok: true,
+          workspaceDir: ws,
+          title: "话题连续性群",
+          isCustomGroup: true,
+          recipientRefsSupported: true,
+          participants: [
+            { id: codexId, hostId: "codex", name: "Codex · 架构", active: true, canSend: true, recipientRef: refCodex },
+          ],
+          candidates: [],
+          messages: baseMessages.slice(),
+        });
+      }
+      if (body.action === "thread_view") {
+        const threadMsgs = baseMessages.filter((m) => m.id === body.rootMessageId || m.replyTo === body.rootMessageId);
+        return ok({
+          ok: true,
+          workspaceDir: ws,
+          rootMessageId: body.rootMessageId,
+          threadId: "th-1",
+          title: "话题主贴：确认导出格式",
+          messageIds: threadMsgs.map((m) => m.id),
+          origins: {},
+          messages: threadMsgs,
+        });
+      }
+      if (body.action === "send") {
+        sentPayloads.push(body);
+        const created = {
+          id: "m-in-thread-" + sentPayloads.length,
+          at: "2026-12-30T10:04:00.000Z",
+          from: "机主",
+          fromId: "owner",
+          self: true,
+          kind: "group",
+          text: body.text,
+          ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+          targets: [],
+        };
+        baseMessages.push(created);
+        return ok({ ok: true, partial: false, message: created });
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }, `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(ws)}`);
+    await dom.flush();
+
+    // Simulate user scrolled to m-other-1 at scrollTop=320, with m-other-1 positioned 18px below feed top.
+    const feed = dom.byId.get("feed")!;
+    const list = dom.byId.get("list")!;
+    feed.clientHeight = 300;
+    feed.scrollHeight = 1200;
+    feed.scrollTop = 320;
+    feed.getBoundingClientRect = () => ({ top: 100, bottom: 400, height: 300 });
+    const rowYByMsgId: Record<string, number> = {
+      "m-root": 100,
+      "m-other-1": 338,
+      "m-child": 560,
+      "m-other-2": 760,
+    };
+    const attachRowRects = () => {
+      for (const node of list.children) {
+        const y = rowYByMsgId[node.dataset.msgId] ?? 900;
+        node.getBoundingClientRect = () => {
+          const top = 100 + (y - feed.scrollTop);
+          return { top, bottom: top + 120, height: 120 };
+        };
+      }
+    };
+    attachRowRects();
+
+    // Enter thread view on m-root via 「接着聊」
+    const rootArticle = list.children.find((n) => n.dataset.msgId === "m-root")!;
+    const threadBtn = rootArticle.querySelectorAll("button").find((b) => b.textContent.startsWith("接着聊"))!;
+    expect(threadBtn).toBeTruthy();
+    threadBtn.click();
+    await dom.flush();
+
+    expect(dom.byId.get("threadFilterBar")!.hidden).toBe(false);
+    expect(list.children.map((n) => n.dataset.msgId)).toEqual(["m-root", "m-child"]);
+    expect(dom.byId.get("text")!.placeholder).toBe("在当前话题内发言，打 @ 选人…");
+
+    // Send a message directly while in thread view without manually clicking 「回复」
+    dom.byId.get("text")!.value = "同意，按 CDXML + PNG 双格式导出";
+    dom.byId.get("text")!.oninput?.();
+    dom.byId.get("composer")!.requestSubmit();
+    await dom.flush();
+
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0].replyTo).toBe("m-root");
+    // Newly sent message stays visible in thread view (never vanishes!)
+    expect(list.children.map((n) => n.dataset.msgId)).toContain("m-in-thread-1");
+    expect(list.textContent).toContain("同意，按 CDXML + PNG 双格式导出");
+
+    // Exit thread view and verify exact scroll restore against original anchor (m-other-1)
+    // Scroll feed somewhere else during thread view, then re-attach rects right after exit's render
+    feed.scrollTop = 900;
+    const origInsertBefore = list.insertBefore.bind(list);
+    list.insertBefore = (node: any, before: any) => {
+      origInsertBefore(node, before);
+      const y = rowYByMsgId[node.dataset.msgId] ?? 960;
+      node.getBoundingClientRect = () => {
+        const top = 100 + (y - feed.scrollTop);
+        return { top, bottom: top + 120, height: 120 };
+      };
+    };
+    const exitBtn = dom.byId.get("threadFilterBar")!.querySelectorAll("button").find((b) => b.textContent === "返回全群")!;
+    expect(exitBtn).toBeTruthy();
+    exitBtn.click();
+    await dom.flush();
+
+    expect(dom.byId.get("threadFilterBar")!.hidden).toBe(true);
+    expect(dom.byId.get("text")!.placeholder).toBe("发消息，打 @ 选人，支持贴图/拖文件");
+    expect(list.children.map((n) => n.dataset.msgId)).toEqual(["m-root", "m-other-1", "m-child", "m-other-2", "m-in-thread-1"]);
+    // Exact scroll anchor restored back to 320 (where m-other-1 is 18px below feed top)
+    expect(feed.scrollTop).toBe(320);
+  });
+
+  it("P1-1: receipt details render 提醒未读（N 人） button and pre-fill reply + ONLY unread recipients without auto-sending", async () => {
+    const ws = "group-nudge-unread";
+    const agId = keyOf("antigravity", "55555555-5555-4555-8555-555555555555");
+    const codexId = keyOf("codex", "66666666-6666-4666-8666-666666666666");
+    const dshId = keyOf("dsh", "dsh-nudge-01");
+    const refFor = (seed: string) => createHash("sha256").update(seed).digest("hex").slice(0, 32);
+    const sentPayloads: any[] = [];
+
+    const dom = createDomSandbox(async (reqUrl, init) => {
+      const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+      if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+      if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (body.action === "projects") {
+        return ok({ ok: true, projects: [{ workspaceDir: ws, title: "未读提醒测试群", isCustomGroup: true, active: true }], directory: [] });
+      }
+      if (body.action === "history") {
+        return ok({
+          ok: true,
+          workspaceDir: ws,
+          title: "未读提醒测试群",
+          isCustomGroup: true,
+          recipientRefsSupported: true,
+          participants: [
+            { id: agId, hostId: "antigravity", name: "反重力 · 主控", active: true, canSend: true, recipientRef: refFor(agId) },
+            { id: codexId, hostId: "codex", name: "Codex · 复核", active: true, canSend: true, recipientRef: refFor(codexId) },
+            { id: dshId, hostId: "dsh", name: "DSH · 终端", active: true, canSend: true, recipientRef: refFor(dshId) },
+          ],
+          candidates: [],
+          messages: [
+            {
+              id: "m-owner-broadcast",
+              at: "2026-12-30T10:10:00.000Z",
+              from: "机主",
+              fromId: "owner",
+              self: true,
+              kind: "group",
+              text: "请确认本轮发版清单",
+              broadcast: true,
+              targets: [
+                { id: agId, name: "反重力 · 主控", status: "已回复", readConfirmed: true },
+                { id: codexId, name: "Codex · 复核", status: "已排队", readConfirmed: false },
+                { id: dshId, name: "DSH · 终端", status: "等待原会话接入", readConfirmed: false },
+              ],
+            },
+            {
+              id: "m-peer-post",
+              at: "2026-12-30T10:12:00.000Z",
+              from: "反重力 · 主控",
+              fromId: agId,
+              kind: "group",
+              text: "已整理好接口对照表，请两位确认",
+              targets: [
+                { id: codexId, name: "Codex · 复核", status: "已排队", readConfirmed: false },
+                { id: dshId, name: "DSH · 终端", status: "已读", readConfirmed: true },
+              ],
+            },
+          ],
+        });
+      }
+      if (body.action === "send") {
+        sentPayloads.push(body);
+        return ok({
+          ok: true,
+          partial: false,
+          message: {
+            id: "m-nudge-sent-" + sentPayloads.length,
+            at: "2026-12-30T10:15:00.000Z",
+            from: "机主",
+            fromId: "owner",
+            self: true,
+            kind: "group",
+            text: body.text,
+            replyTo: body.replyTo,
+            targets: [],
+          },
+        });
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }, `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(ws)}`);
+    await dom.flush();
+
+    const list = dom.byId.get("list")!;
+    const msg1 = list.children.find((n) => n.dataset.msgId === "m-owner-broadcast")!;
+    const nudgeBtn1 = msg1.querySelectorAll("button").find((b) => b.dataset.nudgeUnreadMsg === "m-owner-broadcast")!;
+    expect(nudgeBtn1).toBeTruthy();
+    expect(nudgeBtn1.classList.contains("mini-btn")).toBe(true);
+    expect(nudgeBtn1.textContent).toBe("提醒未读（2 人）");
+
+    // Clicking 「提醒未读」 pre-fills composer and focuses input — NEVER auto-sends!
+    const textEl = dom.byId.get("text")!;
+    textEl.focused = false;
+    nudgeBtn1.click();
+    await dom.flush();
+
+    expect(sentPayloads.length).toBe(0);
+    expect(dom.byId.get("reply")!.hidden).toBe(false);
+    expect(textEl.value).toBe("提醒看一下这条消息");
+    expect(textEl.focused).toBe(true);
+    expect(dom.byId.get("mode")!.value).toBe("target");
+    expect(dom.byId.get("activeMentionsBar")!.hidden).toBe(false);
+    expect(dom.byId.get("activeMentionsBar")!.textContent).toContain("Codex · 复核");
+    expect(dom.byId.get("activeMentionsBar")!.textContent).toContain("DSH · 终端");
+    expect(dom.byId.get("activeMentionsBar")!.textContent).not.toContain("反重力 · 主控");
+
+    // When user reviews and presses Enter/Submit, ONLY the 2 unread recipients are targeted with replyTo=m-owner-broadcast
+    dom.byId.get("composer")!.requestSubmit();
+    await dom.flush();
+    expect(sentPayloads.length).toBe(1);
+    expect(sentPayloads[0].replyTo).toBe("m-owner-broadcast");
+    expect(sentPayloads[0].broadcast).toBeUndefined();
+    expect(sentPayloads[0].targets).toEqual([codexId, dshId]);
+    expect(sentPayloads[0].text).toBe("提醒看一下这条消息");
+
+    // Second scenario: peer-authored message with existing custom draft must keep custom draft and NOT include read author (agId)
+    const msg2 = list.children.find((n) => n.dataset.msgId === "m-peer-post")!;
+    const nudgeBtn2 = msg2.querySelectorAll("button").find((b) => b.dataset.nudgeUnreadMsg === "m-peer-post")!;
+    expect(nudgeBtn2).toBeTruthy();
+    expect(nudgeBtn2.textContent).toBe("提醒未读（1 人）");
+
+    textEl.value = "请重点核对附件";
+    textEl.oninput?.();
+    nudgeBtn2.click();
+    await dom.flush();
+
+    expect(sentPayloads.length).toBe(1);
+    expect(textEl.value).toBe("请重点核对附件");
+    expect(dom.byId.get("mode")!.value).toBe("target");
+
+    dom.byId.get("composer")!.requestSubmit();
+    await dom.flush();
+    expect(sentPayloads.length).toBe(2);
+    expect(sentPayloads[1].replyTo).toBe("m-peer-post");
+    expect(sentPayloads[1].targets).toEqual([codexId]);
+    expect(sentPayloads[1].text).toBe("请重点核对附件");
+  });
+
+  it("hides implicit 1-person empty rooms in both /rooms and cockpit sidebar, and never renders stuck '正在深度思考 · 已等 1小时27分' banners", async () => {
+    const wsActive2 = "C:\\work\\multi-agent-proj";
+    const wsImplicit1 = "C:\\work\\nmr-engine";
+    const wsImplicitFlag = "C:\\work\\single-empty-proj";
+    const wsSingleWithChat = "C:\\work\\solo-with-chat";
+    const customId = "group-real1234";
+    const agId = keyOf("antigravity", "11111111-1111-4111-8111-111111111111");
+    const cxId = keyOf("codex", "22222222-2222-4222-8222-222222222222");
+    const staleAt = new Date(Date.now() - 87 * 60 * 1000).toISOString();
+    const freshAt = new Date(Date.now() - 25 * 1000).toISOString();
+
+    // 1. /rooms sidebar filters out implicit 1-person empty workspace rooms, and feed never shows stuck thinking banner for stale/letter/idle items
+    const dom = createDomSandbox(async (reqUrl, init) => {
+      const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+      if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+      if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+      const body = init?.body ? JSON.parse(init.body) : {};
+      if (body.action === "projects") {
+        return ok({
+          ok: true,
+          projects: [
+            { workspaceDir: "@all", title: "全部活跃会话", memberCount: 2, activeCount: 2, realGroupMessageCount: 0 },
+            { workspaceDir: customId, title: "课题自建群", isCustomGroup: true, kind: "custom", memberCount: 1, realGroupMessageCount: 0 },
+            { workspaceDir: wsActive2, title: "多智能体项目", active: true, memberCount: 2, activeCount: 2, realGroupMessageCount: 0 },
+            { workspaceDir: wsSingleWithChat, title: "单人有群聊", memberCount: 1, activeCount: 1, realGroupMessageCount: 2 },
+            { workspaceDir: wsImplicit1, title: "nmr-engine", memberCount: 1, activeCount: 1, realGroupMessageCount: 0, pendingInvitationsCount: 0 },
+            { workspaceDir: wsImplicitFlag, title: "空单人项目", memberCount: 1, activeCount: 1, implicitSingleRoom: true },
+          ],
+          directory: [],
+        });
+      }
+      if (body.action === "history") {
+        return ok({
+          ok: true,
+          workspaceDir: body.workspaceDir,
+          title: "多智能体项目",
+          participants: [
+            {
+              id: agId,
+              hostId: "antigravity",
+              name: "反重力 · Resume DSH",
+              active: true,
+              busy: true,
+              runState: "RUN_STATE_RUNNING",
+              statusText: "正在深度思考",
+              activityText: "正在深度思考",
+              canSend: true,
+            },
+            {
+              id: cxId,
+              hostId: "codex",
+              name: "Codex · 复核",
+              active: true,
+              busy: false,
+              runState: "RUN_STATE_IDLE",
+              statusText: "待命中",
+              activityText: "在线空闲",
+              canSend: true,
+            },
+          ],
+          candidates: [],
+          messages: [
+            {
+              id: "m-stale-letter",
+              at: staleAt,
+              kind: "letter",
+              from: "反重力",
+              fromId: agId,
+              text: "87 分钟前的单点跨会话信",
+              targets: [{ id: agId, name: "反重力 · Resume DSH", status: "已读", readConfirmed: true, liveThinking: false }],
+            },
+            {
+              id: "m-stale-group",
+              at: staleAt,
+              kind: "group",
+              from: "机主",
+              fromId: "owner",
+              self: true,
+              text: "87 分钟前的旧群消息",
+              targets: [{ id: agId, name: "反重力 · Resume DSH", status: "已读", readConfirmed: true, liveThinking: false }],
+            },
+            {
+              id: "m-fresh-group",
+              at: freshAt,
+              kind: "group",
+              from: "机主",
+              fromId: "owner",
+              self: true,
+              text: "刚刚发出的实时群消息",
+              targets: [
+                { id: agId, name: "反重力 · Resume DSH", status: "已读", readConfirmed: true, liveThinking: true },
+                { id: cxId, name: "Codex · 复核", status: "已读", readConfirmed: true, liveThinking: false },
+              ],
+            },
+          ],
+        });
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }, `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(wsActive2)}`);
+    await dom.flush();
+
+    const channelsText = dom.byId.get("channels")!.textContent;
+    const customText = dom.byId.get("customChannels")!.textContent;
+    const switchText = dom.byId.get("switch")!.textContent;
+    expect(channelsText).toContain("多智能体项目");
+    expect(channelsText).toContain("单人有群聊");
+    expect(channelsText).not.toContain("nmr-engine");
+    expect(channelsText).not.toContain("空单人项目");
+    expect(customText).toContain("课题自建群");
+    expect(switchText).toContain("课题自建群");
+    expect(switchText).not.toContain("nmr-engine");
+    expect(switchText).not.toContain("空单人项目");
+
+    const listEl = dom.byId.get("list")!;
+    const staleLetterEl = listEl.children.find((n) => n.dataset.msgId === "m-stale-letter")!;
+    const staleGroupEl = listEl.children.find((n) => n.dataset.msgId === "m-stale-group")!;
+    const freshGroupEl = listEl.children.find((n) => n.dataset.msgId === "m-fresh-group")!;
+
+    expect(staleLetterEl.querySelector(".live-reply-strip")).toBeNull();
+    expect(staleLetterEl.textContent).not.toContain("正在深度思考");
+    expect(staleLetterEl.textContent).not.toContain("处理完会自动回复");
+
+    expect(staleGroupEl.querySelector(".live-reply-strip")).toBeNull();
+    expect(staleGroupEl.textContent).not.toContain("已等 1小时");
+    expect(staleGroupEl.textContent).not.toContain("处理完会自动回复");
+
+    // Fresh running target shows honest live strip; idle target with liveThinking=false does NOT show stuck thinking bar
+    const freshStrip = freshGroupEl.querySelector(".live-reply-strip")!;
+    expect(freshStrip).toBeTruthy();
+    expect(freshStrip.textContent).toContain("反重力 · Resume DSH");
+    expect(freshStrip.textContent).toContain("正在深度思考");
+    expect(freshStrip.textContent).not.toContain("Codex · 复核");
+
+    // 2. Cockpit left sidebar renderSidebarSpaces() excludes implicit 1-person empty workspace rooms while preserving @all, custom groups, topic spaces & normal projects
+    const sidebarViewCode = readFileSync(join(process.cwd(), "daemon", "cockpit-client", "40-view-workbench-and-stages.js"), "utf8");
+    const boxDom = { innerHTML: "" };
+    const sidebarRunner = new Function(
+      "state",
+      "$",
+      "escapeHtml",
+      "sanitizePlainCopy",
+      "cleanHumanWorkspaceName",
+      "getTargetWorkspaceDir",
+      "sameWorkspace",
+      "workspaceBaseName",
+      `${sidebarViewCode}
+      renderSidebarSpaces();
+      return $("sidebarSpacesBox").innerHTML;`,
+    );
+    const sidebarHtml = sidebarRunner(
+      {
+        activeSpaceId: "@all",
+        spaces: [
+          { spaceId: "sp-real", displayName: "外骨骼", workspaceDir: "C:/demo/exo", templateId: "research_dev" },
+          { spaceId: "sp-nmr", displayName: "nmr-engine", workspaceDir: "C:/demo/nmr-engine", templateId: "research_dev", memberCount: 1, realGroupMessageCount: 0 },
+          { spaceId: "sp-flag", displayName: "单人空工作区", workspaceDir: "C:/demo/solo", templateId: "research_dev", implicitSingleRoom: true },
+          { spaceId: "sp-topic", displayName: "日常话题", isTopicSpace: true, templateId: "cyber_pet", memberCount: 1, realGroupMessageCount: 0 },
+        ],
+        customRoomGroups: [
+          { workspaceDir: "group-keep9999", title: "实验复核群", isCustomGroup: true, kind: "custom", memberCount: 1, realGroupMessageCount: 0 },
+        ],
+      },
+      (id: string) => (id === "sidebarSpacesBox" ? boxDom : null),
+      (s: string) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+      (s: string) => String(s ?? ""),
+      (n: string) => String(n ?? ""),
+      () => "",
+      (a: string, b: string) => a === b,
+      (p: string) => p,
+    );
+    expect(sidebarHtml).toContain("全员群");
+    expect(sidebarHtml).toContain("实验复核群");
+    expect(sidebarHtml).toContain("外骨骼");
+    expect(sidebarHtml).toContain("日常话题");
+    expect(sidebarHtml).not.toContain("nmr-engine");
+    expect(sidebarHtml).not.toContain("单人空工作区");
+  });
+
+  it("P1-local-first: renders cached sidebar + room messages in 0ms before network returns, shows non-blocking sync hint, and seamlessly updates on response", async () => {
+    const wsA = "group-swr-fast-a";
+    const origin = "http://127.0.0.1:18956";
+    let resolveProjects!: (v: any) => void;
+    let resolveHistory!: (v: any) => void;
+
+    const cachedGroupsPayload = JSON.stringify({
+      version: 1,
+      origin,
+      cachedAt: Date.now() - 5000,
+      projects: [
+        { workspaceDir: "@all", title: "全部活跃会话", memberCount: 2, activeCount: 1, lastPreview: "全员缓存摘要" },
+        { workspaceDir: wsA, title: "本地秒开群", isCustomGroup: true, kind: "custom", memberCount: 1, activeCount: 1, lastPreview: "旧缓存消息一" },
+      ],
+      directory: [],
+    });
+    const cachedFeedPayload = JSON.stringify({
+      version: 1,
+      origin,
+      rooms: {
+        [wsA]: {
+          workspaceDir: wsA,
+          title: "本地秒开群",
+          isCustomGroup: true,
+          kind: "custom",
+          participants: [{ id: "p-1", hostId: "codex", name: "Codex · 复核", active: true, canSend: true }],
+          candidates: [],
+          pendingInvitations: [],
+          messages: [
+            { id: "m-cached-1", at: "2026-12-30T10:00:00.000Z", kind: "group", from: "Codex · 复核", fromId: "p-1", text: "旧缓存消息一：0ms 先展示", targets: [] },
+          ],
+          nextCursor: null,
+          cachedAt: Date.now() - 5000,
+        },
+      },
+    });
+
+    const dom = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") {
+          return await new Promise((resolve) => {
+            resolveProjects = () => resolve(ok({
+              ok: true,
+              projects: [
+                { workspaceDir: "@all", title: "全部活跃会话", memberCount: 2, activeCount: 1 },
+                { workspaceDir: wsA, title: "本地秒开群", isCustomGroup: true, kind: "custom", memberCount: 1, activeCount: 1 },
+              ],
+              directory: [],
+            }));
+          });
+        }
+        if (body.action === "history") {
+          return await new Promise((resolve) => {
+            resolveHistory = () => resolve(ok({
+              ok: true,
+              workspaceDir: wsA,
+              title: "本地秒开群",
+              isCustomGroup: true,
+              participants: [{ id: "p-1", hostId: "codex", name: "Codex · 复核", active: true, canSend: true }],
+              candidates: [],
+              messages: [
+                { id: "m-cached-1", at: "2026-12-30T10:00:00.000Z", kind: "group", from: "Codex · 复核", fromId: "p-1", text: "旧缓存消息一：0ms 先展示", targets: [] },
+                { id: "m-fresh-2", at: "2026-12-30T10:05:00.000Z", kind: "group", from: "Codex · 复核", fromId: "p-1", text: "服务端最新同步消息二", targets: [] },
+              ],
+            }));
+          });
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `${origin}/rooms?workspaceDir=${encodeURIComponent(wsA)}`,
+      {
+        enableAbortController: true,
+        initialStorage: {
+          exo_room_groups_cache_v1: cachedGroupsPayload,
+          exo_room_feed_cache_v1: cachedFeedPayload,
+        },
+      },
+    );
+
+    // BEFORE either projects or history returns (0ms synchronous check!):
+    // 1. Sidebar rooms are already rendered
+    expect(dom.byId.get("channelAll")!.textContent).toContain("全员群");
+    expect(dom.byId.get("customChannels")!.textContent).toContain("本地秒开群");
+    // 2. Cached message is already rendered in #list; #empty is NOT stuck on 正在读取群聊…
+    expect(dom.byId.get("list")!.textContent).toContain("旧缓存消息一：0ms 先展示");
+    expect(dom.byId.get("empty")!.textContent).not.toContain("正在读取群聊");
+    expect(dom.byId.get("title")!.textContent).toBe("本地秒开群");
+    // 3. Subtle non-blocking sync hint is shown
+    const syncStrip = dom.byId.get("feed")!.querySelector(".room-sync-strip")!;
+    expect(syncStrip).toBeTruthy();
+    expect(syncStrip.hidden).toBe(false);
+    expect(syncStrip.textContent).toContain("正在同步最新消息");
+
+    // Resolve projects -> change(wsA) keeps cached DOM intact without blanking while history is still pending
+    const cachedArticleNode = dom.byId.get("list")!.children[0];
+    resolveProjects(null);
+    await dom.flush();
+    expect(dom.byId.get("list")!.textContent).toContain("旧缓存消息一：0ms 先展示");
+    expect(dom.byId.get("list")!.children[0]).toBe(cachedArticleNode);
+    expect(dom.byId.get("empty")!.textContent).not.toContain("正在读取群聊");
+    expect(syncStrip.hidden).toBe(false);
+
+    // Resolve history -> seamlessly appends new message, clears sync hint, and updates localStorage cache
+    resolveHistory(null);
+    await dom.flush();
+    expect(dom.byId.get("list")!.textContent).toContain("旧缓存消息一：0ms 先展示");
+    expect(dom.byId.get("list")!.textContent).toContain("服务端最新同步消息二");
+    expect(dom.byId.get("list")!.children[0]).toBe(cachedArticleNode);
+    expect(syncStrip.hidden).toBe(true);
+
+    const savedFeed = JSON.parse(dom.storageMap.get("exo_room_feed_cache_v1")!);
+    expect(savedFeed.origin).toBe(origin);
+    expect(savedFeed.rooms[wsA].messages.map((m: any) => m.id)).toEqual(["m-cached-1", "m-fresh-2"]);
+  });
+
+  it("P1-local-first: preserves cached messages on sync error/timeout with retry action, and shows clear reload button instead of stuck loading when uncached", async () => {
+    const wsA = "group-err-keep-a";
+    const wsB = "group-err-keep-b";
+    const wsUncached = "group-err-empty-c";
+    let failWsA = false;
+    let failUncached = true;
+
+    const dom = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") {
+          return ok({
+            ok: true,
+            projects: [
+              { workspaceDir: wsA, title: "甲缓存群", isCustomGroup: true, active: true },
+              { workspaceDir: wsB, title: "乙缓存群", isCustomGroup: true, active: false },
+              { workspaceDir: wsUncached, title: "丙冷启动群", isCustomGroup: true, active: false },
+            ],
+            directory: [],
+          });
+        }
+        if (body.action === "history") {
+          if (body.workspaceDir === wsA) {
+            if (failWsA) {
+              const te: any = new Error("Request timed out");
+              te.name = "TimeoutError";
+              throw te;
+            }
+            return ok({
+              ok: true,
+              workspaceDir: wsA,
+              title: "甲缓存群",
+              isCustomGroup: true,
+              participants: [],
+              candidates: [],
+              messages: [
+                { id: "m-a1", at: "2026-12-30T10:00:00.000Z", kind: "group", from: "机主", fromId: "owner", self: true, text: "甲群本地已缓存记录", targets: [] },
+              ],
+            });
+          }
+          if (body.workspaceDir === wsB) {
+            return ok({
+              ok: true,
+              workspaceDir: wsB,
+              title: "乙缓存群",
+              isCustomGroup: true,
+              participants: [],
+              candidates: [],
+              messages: [
+                { id: "m-b1", at: "2026-12-30T10:01:00.000Z", kind: "group", from: "机主", fromId: "owner", self: true, text: "乙群消息", targets: [] },
+              ],
+            });
+          }
+          if (body.workspaceDir === wsUncached) {
+            if (failUncached) {
+              const te: any = new Error("Request timed out");
+              te.name = "TimeoutError";
+              throw te;
+            }
+            return ok({
+              ok: true,
+              workspaceDir: wsUncached,
+              title: "丙冷启动群",
+              isCustomGroup: true,
+              participants: [],
+              candidates: [],
+              messages: [
+                { id: "m-c1", at: "2026-12-30T10:02:00.000Z", kind: "group", from: "机主", fromId: "owner", self: true, text: "丙群重试后加载成功", targets: [] },
+              ],
+            });
+          }
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(wsA)}`,
+      { enableAbortController: true },
+    );
+    await dom.flush();
+    expect(dom.byId.get("list")!.textContent).toContain("甲群本地已缓存记录");
+
+    // Switch to wsB, then enable failure for wsA and switch back to wsA
+    const sw = dom.byId.get("switch")!;
+    sw.value = wsB;
+    sw.onchange?.({ target: sw });
+    await dom.flush();
+    expect(dom.byId.get("list")!.textContent).toContain("乙群消息");
+
+    failWsA = true;
+    sw.value = wsA;
+    sw.onchange?.({ target: sw });
+    await dom.flush();
+
+    // Even after history timeout, cached messages for wsA MUST remain intact (never blanked!)
+    expect(dom.byId.get("list")!.textContent).toContain("甲群本地已缓存记录");
+    expect(dom.byId.get("empty")!.textContent).toBe("");
+    const syncStrip = dom.byId.get("feed")!.querySelector(".room-sync-strip")!;
+    expect(syncStrip.hidden).toBe(false);
+    expect(syncStrip.textContent).toContain("同步暂未完成，当前展示本机已缓存记录");
+    const retryBtn = syncStrip.querySelector(".room-sync-retry")!;
+    expect(retryBtn).toBeTruthy();
+
+    // Clicking retry after recovery hides the warning strip cleanly
+    failWsA = false;
+    retryBtn.click();
+    await dom.flush();
+    expect(syncStrip.hidden).toBe(true);
+    expect(dom.byId.get("list")!.textContent).toContain("甲群本地已缓存记录");
+
+    // Switching to an uncached room whose first load times out must NOT stay stuck on 正在读取群聊…
+    sw.value = wsUncached;
+    sw.onchange?.({ target: sw });
+    await dom.flush();
+    const emptyText = dom.byId.get("empty")!.textContent;
+    expect(emptyText).not.toContain("正在读取群聊");
+    expect(emptyText).toContain("超时");
+    const reloadBtn = dom.byId.get("empty")!.querySelectorAll("button").find((b) => b.textContent === "重新加载")!;
+    expect(reloadBtn).toBeTruthy();
+
+    // Clicking 重新加载 recovers and displays messages
+    failUncached = false;
+    reloadBtn.click();
+    await dom.flush();
+    expect(dom.byId.get("list")!.textContent).toContain("丙群重试后加载成功");
+    expect(dom.byId.get("empty")!.textContent).toBe("");
+  });
+
+  it("P1-local-first: enforces 12-room / 60-msg cache caps, isolates by origin, and degrades gracefully on QuotaExceededError", async () => {
+    const ws = "group-cap-test";
+    const originA = "http://127.0.0.1:18956";
+    const originB = "http://127.0.0.1:19999";
+    const seventyMessages = Array.from({ length: 70 }, (_, i) => ({
+      id: `m-cap-${i + 1}`,
+      at: `2026-12-30T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+      kind: "group",
+      from: "机主",
+      fromId: "owner",
+      self: true,
+      text: `消息序号 ${i + 1}`,
+      targets: [],
+    }));
+
+    // 1. Origin isolation: cache written for originB must be ignored by originA
+    const foreignCache = JSON.stringify({
+      version: 1,
+      origin: originB,
+      rooms: {
+        [ws]: {
+          workspaceDir: ws,
+          title: "异源缓存",
+          participants: [],
+          messages: [{ id: "m-foreign", at: "2026-12-30T09:00:00.000Z", kind: "group", from: "他", fromId: "x", text: "绝不可跨源泄露", targets: [] }],
+          cachedAt: Date.now(),
+        },
+      },
+    });
+    // Pre-seed 13 rooms for originA to verify LRU cap of 12 rooms
+    const preSeedRooms: Record<string, any> = {};
+    for (let i = 1; i <= 13; i++) {
+      preSeedRooms[`group-old-${i}`] = {
+        workspaceDir: `group-old-${i}`,
+        title: `旧群 ${i}`,
+        participants: [],
+        messages: [{ id: `old-${i}`, at: "2026-12-30T08:00:00.000Z", kind: "group", from: "我", fromId: "owner", text: `旧群消息 ${i}`, targets: [] }],
+        cachedAt: 1000 + i,
+      };
+    }
+
+    const domForeign = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") return ok({ ok: true, projects: [{ workspaceDir: ws, title: "容量群", isCustomGroup: true, active: true }], directory: [] });
+        if (body.action === "history") return new Promise(() => {}); // stays pending
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `${originA}/rooms?workspaceDir=${encodeURIComponent(ws)}`,
+      { initialStorage: { exo_room_feed_cache_v1: foreignCache } },
+    );
+    expect(domForeign.byId.get("list")!.textContent).not.toContain("绝不可跨源泄露");
+
+    // 2. Cap to 60 messages and 12 rooms on save
+    const domCap = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") return ok({ ok: true, projects: [{ workspaceDir: ws, title: "容量群", isCustomGroup: true, active: true }], directory: [] });
+        if (body.action === "history") {
+          return ok({ ok: true, workspaceDir: ws, title: "容量群", isCustomGroup: true, participants: [], candidates: [], messages: seventyMessages });
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `${originA}/rooms?workspaceDir=${encodeURIComponent(ws)}`,
+      {
+        initialStorage: {
+          exo_room_feed_cache_v1: JSON.stringify({ version: 1, origin: originA, rooms: preSeedRooms }),
+        },
+      },
+    );
+    await domCap.flush();
+    const persisted = JSON.parse(domCap.storageMap.get("exo_room_feed_cache_v1")!);
+    expect(Object.keys(persisted.rooms).length).toBeLessThanOrEqual(12);
+    expect(persisted.rooms[ws].messages.length).toBe(60);
+    expect(persisted.rooms[ws].messages[0].id).toBe("m-cap-11");
+    expect(persisted.rooms[ws].messages[59].id).toBe("m-cap-70");
+
+    // 3. QuotaExceededError on localStorage.setItem must never break rendering or in-memory switching
+    const quotaStorage = {
+      getItem: () => null,
+      setItem: () => {
+        const err: any = new Error("QuotaExceededError");
+        err.name = "QuotaExceededError";
+        throw err;
+      },
+      removeItem: () => {},
+    };
+    const domQuota = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") return ok({ ok: true, projects: [{ workspaceDir: ws, title: "配额容错群", isCustomGroup: true, active: true }], directory: [] });
+        if (body.action === "history") {
+          return ok({
+            ok: true,
+            workspaceDir: ws,
+            title: "配额容错群",
+            isCustomGroup: true,
+            participants: [],
+            candidates: [],
+            messages: [{ id: "m-q1", at: "2026-12-30T10:00:00.000Z", kind: "group", from: "机主", fromId: "owner", self: true, text: "配额爆满也能正常渲染", targets: [] }],
+          });
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `${originA}/rooms?workspaceDir=${encodeURIComponent(ws)}`,
+      { localStorageOverride: quotaStorage },
+    );
+    await domQuota.flush();
+    expect(domQuota.byId.get("list")!.textContent).toContain("配额爆满也能正常渲染");
+  });
+
+  it("P1-backend: caches host discovery across consecutive read-only projects/history within short TTL, soft-times-out slow hosts, and bypasses cache on writes", async () => {
+    const home = makeTemp("exo-room-read-cache-");
+    const ws = join(home, "proj-fast");
+    mkdirSync(ws, { recursive: true });
+    const agSid = randomUUID();
+    const agId = keyOf("antigravity", agSid);
+    const nowIso = new Date().toISOString();
+    let agProbeCalls = 0;
+    let dshSlowMs = 0;
+    const timelineRecords: any[] = [];
+
+    const room = createProjectRoom({
+      exoHome: home,
+      hostQueryTimeoutMs: 2500,
+      readHostTimeoutMs: 140,
+      catalogFreshTtlMs: 2500,
+      workspaces: () => ({ workspaces: [{ workspaceDir: ws, name: "快读项目", isActive: true }] }),
+      resolveProject: async () => ({
+        ok: true,
+        workspaceDir: ws,
+        kernel: {
+          getState: () => ({ workspaceDir: ws, blueprint: { nodes: [] } }),
+          getChassis: () => ({
+            timeline: {
+              readAll: () => timelineRecords.slice(),
+              append: (e: any) => timelineRecords.push({ ...e, id: randomUUID(), recordedAt: new Date().toISOString() }),
+            },
+          }),
+        },
+      }),
+      getRelay: () => ({
+        listAllSessions: async ({ hostId }: { hostId: string }) => {
+          if (hostId === "antigravity") {
+            agProbeCalls++;
+            return { ok: true, sessions: [{ id: agSid, hostId: "antigravity", workspaceDir: ws, updatedAt: nowIso }] };
+          }
+          if (hostId === "dsh" && dshSlowMs > 0) {
+            await new Promise((r) => setTimeout(r, dshSlowMs));
+            return { ok: true, sessions: [] };
+          }
+          return { ok: true, sessions: [] };
+        },
+        roomLetters: () => [],
+        getFullDelivery: () => ({}),
+        ackDelivery: () => ({ ok: true }),
+      }),
+      getCodex: () => ({ entryAvailable: false }),
+      allowed: () => true,
+      scriptPath: join(home, "exo-room.mjs"),
+    });
+
+    // 1. Consecutive read-only projects + history reuse short TTL cache (1 probe total!)
+    const ov1 = await room.run({ action: "projects", summary: "overview" });
+    expect(ov1.ok).toBe(true);
+    expect(agProbeCalls).toBe(1);
+    const h1 = await room.run({ action: "history", workspaceDir: ws });
+    expect(h1.ok).toBe(true);
+    expect(agProbeCalls).toBe(1);
+
+    // 2. Write action (create_group) bypasses read cache and triggers fresh host discovery
+    const cg = await room.run({ action: "create_group", title: "测试自建群", memberIds: [agId], requestId: "cg-bypass-1" });
+    expect(cg.ok).toBe(true);
+    expect(agProbeCalls).toBe(2);
+    const gid = cg.workspaceDir;
+
+    // 3. Cold/invalidated read with a hanging host (800ms) soft-times-out at readHostTimeoutMs (140ms) instead of 2500ms
+    dshSlowMs = 800;
+    const t0 = Date.now();
+    const hSlow = await room.run({ action: "history", workspaceDir: gid });
+    const elapsedMs = Date.now() - t0;
+    expect(hSlow.ok).toBe(true);
+    expect(elapsedMs).toBeLessThan(650);
+    expect(hSlow.missingHosts).toEqual(["dsh"]);
+
+    // Follow-up read while DSH is still hanging in-flight completes fast without stacking another full soft timeout
+    const t1 = Date.now();
+    const hSlow2 = await room.run({ action: "history", workspaceDir: gid });
+    const elapsedMs2 = Date.now() - t1;
+    expect(hSlow2.ok).toBe(true);
+    expect(elapsedMs2).toBeLessThan(300);
   });
 });

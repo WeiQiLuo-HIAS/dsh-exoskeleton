@@ -143,13 +143,13 @@ html[data-desktop-app="1"] .foot{background:var(--glass-sub)}
 <body>
 <div class="shell" id="peekShell">
   <header class="head">
-    <div class="brand" id="peekBrand" title="正在核对本机核心状态"><span class="dot" id="peekStatusDot" data-status="checking"></span><span>桌面外骨骼</span><span class="brand-state" id="peekStatusText" data-status="checking">连接中</span></div>
+    <div class="brand" id="peekBrand" title="正在检查本机服务状态"><span class="dot" id="peekStatusDot" data-status="checking"></span><span>桌面外骨骼</span><span class="brand-state" id="peekStatusText" data-status="checking">连接中</span></div>
     <div class="head-acts">
       <button type="button" class="btn-top" id="openMainBtn">打开完整窗口</button>
       <button type="button" class="btn-top btn-stop" id="stopBtn">停下</button>
     </div>
   </header>
-  <main class="feed" id="feed"><div class="empty" id="emptyHint">说说想办的事。可拖入文本、图片、PDF 或流程配置文件。添加图片或 PDF 后，请指定接收会话。</div></main>
+  <main class="feed" id="feed"><div class="empty" id="emptyHint">说说想办的事。可拖入文本、图片、PDF 或工作流。添加图片或 PDF 后，请指定接收会话。</div></main>
   <footer class="foot">
     <div id="attachmentSummary" hidden aria-live="polite"></div>
     <div class="chips" id="attBar" style="display:none" aria-label="已添加的附件"></div>
@@ -183,7 +183,7 @@ html[data-desktop-app="1"] .foot{background:var(--glass-sub)}
     var st=next&&next.status?String(next.status):"checking";
     liveState={online:Boolean(next&&next.online),halted:Boolean(next&&next.halted),budgetTripped:Boolean(next&&next.budgetTripped),status:st};
     var label=st==="online"?"在线":(st==="stopped"?(liveState.halted?"已停下":"预算暂停"):(st==="offline"?"离线":"连接中"));
-    var tip=st==="online"?"本机核心在线运行中":(st==="stopped"?(liveState.halted?"已触发全局急停，非只读执行已暂停":"已触发预算保护暂停"):(st==="offline"?"本机外骨骼核心暂未连通":"正在核对本机核心状态"));
+    var tip=st==="online"?"本机服务在线运行中":(st==="stopped"?(liveState.halted?"已急停，所有改动与自动执行已暂停":"已触发预算保护暂停"):(st==="offline"?"本机服务暂未连通":"正在检查本机服务状态"));
     if(statusDot)statusDot.setAttribute("data-status",st);
     if(statusText){statusText.setAttribute("data-status",st);statusText.textContent=label;}
     if(brandEl)brandEl.title=tip;
@@ -389,7 +389,7 @@ html[data-desktop-app="1"] .wrap{background:var(--glass);backdrop-filter:blur(20
           }
         }).catch(function(){
           submitting=false;
-          qBody.textContent="提交时未能连上本地中枢，请稍后重试。";
+          qBody.textContent="提交时未能连上本机服务，请稍后重试。";
           Array.from(qActs.querySelectorAll("button")).forEach(function(x){x.disabled=false;});
         });
       });

@@ -10,15 +10,18 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 function parseArgs(argv) {
-  const pos = [], flags = {};
+  const pos = [], flags = Object.create(null);
   for (let i = 0; i < argv.length; i += 1) {
     const t = argv[i];
     if (t === "-h" || t === "--help") { flags.help = true; continue; }
     if (t === "--json" || t === "--dry-run" || t === "--idempotent" || t === "--read-only" || t === "--send-once") { flags[t.slice(2)] = true; continue; }
     if (t.startsWith("--")) {
       const eq = t.indexOf("=");
-      if (eq >= 0) flags[t.slice(2, eq)] = t.slice(eq + 1);
-      else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) flags[t.slice(2)] = argv[++i];
+      const key = t.slice(2, eq < 0 ? undefined : eq);
+      if (["memory", "ticket"].includes(pos[0]) && Object.hasOwn(flags, key)) { flags[key] = null; continue; }
+      if (eq >= 0) flags[key] = t.slice(eq + 1);
+      else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) flags[key] = argv[++i];
+      else if (["memory", "ticket"].includes(pos[0])) flags[key] = null;
       else if (pos[0] === "usb" || ["--project", "--ticket", "--device-port"].includes(t)) throw new Error(t + " 缺少参数。");
       continue;
     }
@@ -68,7 +71,7 @@ async function discoverDaemon(flags) {
   if (!origin) throw new Error("runtime.json 缺少有效的本机中枢地址。");
   const health = await requestJson(`${origin}/health`, { timeoutMs: 1200 });
   if (!health?.ok) throw new Error("本机外骨骼中枢探活未通过。");
-  return { origin, apiBase: `${origin}/api/workbench-v2`, health };
+  return { origin, apiBase: `${origin}/api/workbench-v2`, health, runtimeFile: file };
 }
 
 function printHelp() {
@@ -77,8 +80,12 @@ function printHelp() {
     "  exo usb [--seconds 900] [--device-port 8955] [--read-only]  临时连接已配对的 USB 手机，Ctrl+C 断开。只读模式只查连接和助手列表",
     "  exo usb --project <绝对目录> --ticket T-0001 [--device-port 8955] [--send-once]  手机跟进原会话，默认只读。允许发一封会请求插入原会话并触发反重力订阅。",
     "  exo status                      查看本机外骨骼中枢与在线宿主状态",
-    "  exo memory search <关键词>      在本地三轨记忆中检索线索卡",
-    "  exo memory tree                 查看本地记忆目录树",
+    "  exo ticket T-0001 --workspace <项目绝对目录>  查看工单原文、交付和验收结果",
+    "  exo host restart codex          预检 Windows Codex 重启条件，默认只查。加 --help 看一次重启与原会话回验",
+    "  exo host status codex --request-id <原号>  回查已交接的任务，不重启",
+    "  exo memory catalog | sources    查看资料库和只读知识源，加 --source <编号> 看文件",
+    "  exo memory search <关键词>      用 --source <编号> 限定资料库，加 --topK 1 只看首条",
+    "  exo memory tree | read <路径>   看目录或读原文，运行 exo memory --help 查看按行读取用法",
     "  exo bus directory               查看整机可借能力与生态指引",
     "  exo bus borrow <能力> [选项]    向在线宿主或工具薄桥借力（--host/--task/--action/--args/--dry-run/--idempotent）",
     "  exo pair                        生成并显示 6 位连接码与 exo://pair 配对链接",
@@ -86,7 +93,19 @@ function printHelp() {
 }
 
 async function main() {
+  if (process.argv[2] === "host") {
+    const { runHostCli } = await import("../daemon/host-restart/cli.mjs");
+    return runHostCli(process.argv.slice(3));
+  }
   const { pos, flags } = parseArgs(process.argv.slice(2));
+  if (pos[0] === "ticket") {
+    const { runTicketCli } = await import("./ticket.mjs");
+    return runTicketCli(pos.slice(1), flags, { discoverDaemon, requestJson });
+  }
+  if (pos[0] === "memory") {
+    const { runMemoryCli } = await import("./memory.mjs");
+    return runMemoryCli(pos.slice(1), flags, { discoverDaemon, requestJson });
+  }
   if (flags.help || pos.length === 0) { printHelp(); return; }
   const out = (obj, txt) => console.log(flags.json ? JSON.stringify(obj, null, 2) : txt);
   const { origin, apiBase, health } = await discoverDaemon(flags);
@@ -118,19 +137,6 @@ async function main() {
       `外骨骼中枢在线 · 版本 ${health.version || ""} · 端口 ${health.port} · PID ${health.pid}`,
       `独立网页：${origin}/`, `已接入宿主：${shells}`, `待确认事项：${Array.isArray(mob.questions) ? mob.questions.length : 0} 项`,
     ].join("\n"));
-    return;
-  }
-  if (cmd === "memory" && sub === "search") {
-    const query = rest.join(" ").trim();
-    if (!query) throw new Error("请提供检索关键词：exo memory search <关键词>");
-    const res = await requestJson(`${origin}/api/exoskeleton/memory/search`, { method: "POST", body: { query, topK: Number(flags.topK) || 8 } });
-    const lines = res.abstained ? [`检索「${query}」无可靠命中。`] : [`检索「${query}」命中 ${res.count} 条：`, ...(res.hits || []).map((h, i) => `${i + 1}. [${h.path}:${h.lineStart}-${h.lineEnd}] ${h.title || ""} — ${String(h.snippet || "").slice(0, 90)}`)];
-    out(res, lines.join("\n"));
-    return;
-  }
-  if (cmd === "memory" && sub === "tree") {
-    const res = await requestJson(`${origin}/api/exoskeleton/memory/tree`);
-    out(res, `现行记忆文档 ${res.stats?.cortexDocCount ?? 0} 篇，事件记录 ${res.stats?.tapeEventCount ?? 0} 条。`);
     return;
   }
   if (cmd === "bus" && sub === "directory") {

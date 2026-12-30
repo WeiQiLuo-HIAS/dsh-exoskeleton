@@ -12,7 +12,7 @@ import { extractQueryTerms } from "./tokenizer.mjs";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const VALID_CATEGORIES = new Set(["style", "tool", "cost", "workflow", "layout", "general"]);
-const GLOBAL_SCOPE_TOKENS = new Set(["*", "all", "global", "全局"]);
+const GLOBAL_SCOPE_TOKENS = new Set(["*", "all", "global", "全局", "全部项目"]);
 const DEFAULT_REVERIFY_HINTS = Object.freeze([
   "核对本次任务的具体目标路径、版本号与最新实况",
   "核对本次任务的一次性参数、范围边界与最新外部约束",
@@ -41,6 +41,38 @@ const readJsonSafe = (p) => {
   const parsed = readJsonSafeRaw(p, null);
   return parsed && typeof parsed === "object" ? parsed : null;
 };
+
+function normalizeAppliesTo(raw) {
+  let parts = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string") {
+        parts.push(...item.split(/[,，、/\n]+/));
+      }
+    }
+  } else if (typeof raw === "string") {
+    parts = raw.split(/[,，、/\n]+/);
+  }
+  const seen = new Set();
+  const specific = [];
+  let hasGlobal = false;
+  for (const part of parts) {
+    const cleaned = clean(part, 80);
+    if (!cleaned) continue;
+    const low = cleaned.toLowerCase();
+    if (GLOBAL_SCOPE_TOKENS.has(low)) {
+      hasGlobal = true;
+      continue;
+    }
+    if (seen.has(low)) continue;
+    seen.add(low);
+    specific.push(cleaned);
+    if (specific.length >= 24) break;
+  }
+  if (specific.length > 0) return specific;
+  if (hasGlobal || specific.length === 0) return ["*"];
+  return ["*"];
+}
 
 function isGlobalScope(list) {
   if (!Array.isArray(list) || list.length === 0) return true;
@@ -289,6 +321,27 @@ export function createPreferenceStore(exoHome) {
     return { ok: true, id, paused: input.paused };
   }
 
+  function updatePreferenceScope(input = {}) {
+    const id = clean(input.id || input.preferenceId, 64);
+    if (!id || !SAFE_ID_RE.test(id)) {
+      return { ok: false, reason: "invalid_id", error: "请提供有效的偏好 id" };
+    }
+    const filePath = join(prefDir, `${id}.json`);
+    const cur = readJsonSafe(filePath);
+    if (!cur || cur.active === false) {
+      return { ok: false, reason: "not_found", error: `未找到有效的长期偏好：${id}` };
+    }
+    const appliesTo = normalizeAppliesTo(input.appliesTo);
+    const nextTitle = clean(input.title, 140);
+    cur.appliesTo = appliesTo;
+    if (nextTitle) cur.title = nextTitle;
+    cur.updatedAt = new Date().toISOString();
+    atomicWriteJson(filePath, cur);
+    ensureGitRepo(cortexDir);
+    const git = tryGitAutoCommit(cortexDir, `preference(scope): ${id}`, [`preferences/${id}.json`]);
+    return { ok: true, id, appliesTo, preference: cur, git };
+  }
+
   function revokePreference(input = {}) {
     const id = clean(input.id || input.preferenceId, 64);
     if (!id || !SAFE_ID_RE.test(id)) return { ok: false, reason: "invalid_id", error: "请提供有效的偏好 id" };
@@ -399,6 +452,7 @@ export function createPreferenceStore(exoHome) {
 
   return {
     savePreference,
+    updatePreferenceScope,
     revokePreference,
     setPreferencePaused,
     listPreferences: (opts = {}) => {

@@ -769,3 +769,347 @@ test("POST /workflows/action supports branch/sync_base and automatically wakes o
   const storedOrphan = JSON.parse(readFileSync(join(exoHome, "tape", "workflows", `${orphanRunId}.json`), "utf8"));
   assert.equal(storedOrphan.lastWakeup.reason, "no_target_session");
 });
+
+test("workflow-loop auto_supersede_gate is idempotent, persists running state, resolves gate, blocks conclude bypass, and allows next round", async (t) => {
+  const root = makeTempDir("exo-wf-auto-supersede-unit-");
+  const exoHome = join(root, "exo");
+  const wsDir = join(root, "ws");
+  mkdirSync(exoHome, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(wsDir, "out.txt"), "v0\n", "utf8");
+
+  cleanupLater(t, async () => {
+    await flushGitQueue(join(exoHome, "cortex")).catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 6 });
+  });
+
+  const emitted = [];
+  const resolvedGates = [];
+  const organ = createWorkflowLoopOrgan({
+    exoHome,
+    getWorkspaceDir: () => wsDir,
+    emitEvent: (ev, payload) => emitted.push({ ev, payload }),
+    openHumanGate: async ({ runId }) => ({ questionId: `Q-GATE-${runId.slice(-4)}` }),
+    resolveHumanGate: async (args) => {
+      resolvedGates.push(args);
+      return { ok: true, resolved: true };
+    },
+  });
+
+  // Missing run is idempotently skipped (never throws)
+  const miss = await organ.invoke("auto_supersede_gate", { runId: "wf-does-not-exist" });
+  assert.equal(miss.ok, true);
+  assert.equal(miss.skipped, true);
+  assert.equal(miss.status, "missing");
+
+  await organ.invoke("define", {
+    id: "supersede-unit-wf",
+    title: "自动解除等待单测",
+    targetFiles: ["out.txt"],
+    steps: [
+      { id: "work", kind: "analyze", title: "处理" },
+      { id: "gate", kind: "human_gate", title: "确认" },
+    ],
+  });
+
+  const started = await organ.invoke("start", {
+    workflowId: "supersede-unit-wf",
+    __callerHostId: "antigravity",
+    __callerSessionId: "sess-unit-1",
+  });
+  const runId = started.run.runId;
+
+  // Running (non-waiting) run is idempotently skipped
+  const skipRunning = await organ.invoke("auto_supersede_gate", { runId });
+  assert.equal(skipRunning.ok, true);
+  assert.equal(skipRunning.skipped, true);
+  assert.equal(skipRunning.status, "running");
+
+  // Round 1 -> waiting_human
+  writeFileSync(join(wsDir, "out.txt"), "v1\n", "utf8");
+  const r1 = await organ.invoke("run_round", {
+    runId,
+    skipBorrow: true,
+    summary: "第 1 轮待确认",
+    requestHumanGate: true,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.status, "waiting_human");
+  const qid = r1.pendingGate.questionId;
+  assert.ok(qid);
+
+  const replyAtIso = "2026-12-30T12:34:56.000Z";
+  const sup = await organ.invoke("auto_supersede_gate", {
+    runId,
+    reason: "user_replied_in_session",
+    note: "机主已在原会话直接回复",
+    userReplyAt: replyAtIso,
+    hostId: "antigravity",
+    sessionId: "sess-unit-1",
+  });
+  assert.equal(sup.ok, true);
+  assert.equal(sup.superseded, true);
+  assert.equal(sup.previousStatus, "waiting_human");
+  assert.equal(sup.status, "running");
+  assert.equal(sup.questionId, qid);
+  assert.equal(sup.run.pendingGate, null);
+  assert.equal(sup.run.lastGateSupersededAt, replyAtIso);
+  assert.equal(sup.run.lastGateSupersededNote, "已在原会话继续对话，自动解除等待");
+  assert.equal(sup.run.rounds.at(-1).humanFeedback.decision, "superseded_by_session");
+  assert.equal(sup.run.rounds.at(-1).humanFeedback.autoSuperseded, true);
+  assert.equal(resolvedGates.length, 1);
+  assert.equal(resolvedGates[0].questionId, qid);
+  assert.ok(emitted.some((e) => e.ev === "workflow.gate_superseded" && e.payload.runId === runId && e.payload.questionId === qid));
+
+  // Second call is idempotent
+  const supAgain = await organ.invoke("auto_supersede_gate", { runId });
+  assert.equal(supAgain.ok, true);
+  assert.equal(supAgain.skipped, true);
+  assert.equal(supAgain.status, "running");
+
+  // Reloading from disk via a fresh organ preserves running state & cleared gate
+  const reloadedOrgan = createWorkflowLoopOrgan({ exoHome, getWorkspaceDir: () => wsDir });
+  const reloadedStatus = await reloadedOrgan.invoke("status", { runId });
+  assert.equal(reloadedStatus.ok, true);
+  assert.equal(reloadedStatus.run.status, "running");
+  assert.equal(reloadedStatus.run.pendingGate, null);
+  assert.equal(reloadedStatus.run.lastGateSupersededNote, "已在原会话继续对话，自动解除等待");
+
+  // Auto-superseded gate must NEVER bypass `conclude` human approval guard
+  const badConclude = await reloadedOrgan.invoke("conclude", { runId });
+  assert.equal(badConclude.ok, false);
+  assert.equal(badConclude.blocked, true);
+  assert.equal(badConclude.reason, "approval_required");
+
+  // Next round runs normally and clears the stale superseded banner
+  writeFileSync(join(wsDir, "out.txt"), "v2\n", "utf8");
+  const r2 = await reloadedOrgan.invoke("run_round", { runId, skipBorrow: true, summary: "第 2 轮继续" });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.round, 2);
+  const afterR2 = await reloadedOrgan.invoke("status", { runId });
+  assert.equal(afterR2.run.lastGateSupersededNote, undefined);
+});
+
+test("server.mjs real-time workflow auto-supersede: sessions/send clears bound waiting_human immediately & GET /workflows reconciles pre-existing NMR Round 2 without touching unrelated runs", async (t) => {
+  const root = makeTempDir("exo-wf-auto-supersede-e2e-");
+  let daemon = null;
+  let sseReq = null;
+  const sseEvents = [];
+
+  cleanupLater(t, async () => {
+    try { sseReq?.destroy(); } catch { /* ignore */ }
+    try { if (daemon) await daemon.close(); } catch { /* ignore */ }
+    await flushGitQueue(join(root, "exo-home", "cortex")).catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 6 });
+  });
+
+  const exoHome = join(root, "exo-home");
+  const nmrWs = join(root, "projects", "nmr-engine");
+  const chemWs = join(root, "projects", "chemsmith");
+  mkdirSync(exoHome, { recursive: true });
+  mkdirSync(nmrWs, { recursive: true });
+  mkdirSync(chemWs, { recursive: true });
+  writeFileSync(join(nmrWs, "keep.json"), '{"peaks":[1.2, 3.35]}\n', "utf8");
+  writeFileSync(join(chemWs, "canvas.json"), '{"ok":true}\n', "utf8");
+
+  const gateOpenedMs = Date.now() - 60_000;
+  const userReplyAfterGateMs = Date.now() - 20_000;
+  const liveSessions = [
+    {
+      hostId: "antigravity",
+      sessionId: "nmr-native-sess-1",
+      title: "Resume DSH NMR Project Development",
+      workspaceDir: "",
+      updatedAtMs: userReplyAfterGateMs,
+      runState: "RUN_STATE_IDLE",
+    },
+    {
+      hostId: "antigravity",
+      sessionId: "chem-still-waiting-sess",
+      title: "ChemSmith Canvas Polish",
+      workspaceDir: chemWs,
+      updatedAtMs: gateOpenedMs + 500, // within 1500ms -> still genuinely waiting!
+      runState: "RUN_STATE_IDLE",
+    },
+  ];
+
+  const historyBySession = {
+    "nmr-native-sess-1": [
+      { id: "u1", role: "user", text: "请处理这组核磁谱图", at: new Date(gateOpenedMs - 10_000).toISOString() },
+      { id: "a1", role: "assistant", text: "已发起第 2 轮确认，请核对。", at: new Date(gateOpenedMs).toISOString() },
+      { id: "u2", role: "user", text: "3.35 已经干净了，直接打包导出 Bruker 目录吧", at: new Date(userReplyAfterGateMs).toISOString() },
+      { id: "a2", role: "assistant", text: "好的，这就打包导出。", at: new Date(userReplyAfterGateMs + 3000).toISOString() },
+    ],
+    "chem-still-waiting-sess": [
+      { id: "cu1", role: "user", text: "帮我优化分子式布局", at: new Date(gateOpenedMs - 5_000).toISOString() },
+      { id: "ca1", role: "assistant", text: "已生成新版反应式，等你确认。", at: new Date(gateOpenedMs + 400).toISOString() },
+    ],
+  };
+
+  daemon = await startExoskeletonDaemon({
+    homeDir: exoHome,
+    workspaceDir: nmrWs,
+    port: 0,
+    isolated: true,
+    legacyEndpointPath: false,
+    decisionLiveStateOpts: { replySafetyMarginMs: 0, workflowReconcileIntervalMs: 0 },
+    liveDecisionListSessions: async () => liveSessions.slice(),
+    liveDecisionReadHistory: async ({ sessionId }) => (
+      historyBySession[sessionId]
+        ? { ok: true, messages: historyBySession[sessionId].slice() }
+        : { ok: false, messages: [] }
+    ),
+  });
+  await daemon.pool.primary?.startPromise;
+
+  // Connect to SSE stream
+  const http = await import("node:http");
+  await new Promise((resolveConnect) => {
+    let buf = "";
+    let curEv = "";
+    let curData = [];
+    sseReq = http.default.get(`${daemon.origin}/api/workbench-v2/events`, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        buf += chunk;
+        let idx = buf.indexOf("\n");
+        while (idx >= 0) {
+          const line = buf.slice(0, idx).replace(/\r$/, "");
+          buf = buf.slice(idx + 1);
+          if (line === "") {
+            if (curEv || curData.length) {
+              const raw = curData.join("\n").trim();
+              let parsed = raw;
+              try { parsed = JSON.parse(raw); } catch { /* ignore */ }
+              sseEvents.push({ event: curEv || "message", payload: parsed });
+            }
+            curEv = "";
+            curData = [];
+          } else if (line.startsWith("event:")) curEv = line.slice(6).trim();
+          else if (line.startsWith("data:")) curData.push(line.slice(5).trim());
+          idx = buf.indexOf("\n");
+        }
+      });
+      resolveConnect();
+    });
+  });
+
+  // Define workflows
+  await daemon.workflowLoop.invoke("define", {
+    definition: {
+      id: "nmr-curation-loop",
+      title: "AI 主导核磁原生 MestReNova 精修与结构核对闭环",
+      domain: "nmr",
+      maxRounds: 5,
+      targetFiles: ["keep.json"],
+      steps: [{ id: "curate", kind: "analyze", title: "精修" }, { id: "gate", kind: "human_gate", title: "人工确认" }],
+    },
+  });
+  await daemon.workflowLoop.invoke("define", {
+    definition: {
+      id: "chem-layout-loop",
+      title: "ChemSmith 反应式精修",
+      domain: "chemistry",
+      maxRounds: 5,
+      targetFiles: ["canvas.json"],
+      steps: [{ id: "layout", kind: "analyze", title: "排版" }, { id: "gate", kind: "human_gate", title: "人工确认" }],
+    },
+  });
+
+  // Run 1: Pre-existing NMR Round 2 (no ownerSession, older openedAt) — already replied in native Antigravity session
+  const nmrStart = await daemon.workflowLoop.invoke("start", { workflowId: "nmr-curation-loop", workspaceDir: nmrWs });
+  const nmrRunId = nmrStart.run.runId;
+  writeFileSync(join(nmrWs, "keep.json"), '{"peaks":[1.2, 3.35, 5.1]}\n', "utf8");
+  await daemon.workflowLoop.invoke("run_round", { runId: nmrRunId, skipBorrow: true, summary: "第 1 轮" });
+  writeFileSync(join(nmrWs, "keep.json"), '{"peaks":[1.2, 5.1]}\n', "utf8");
+  await daemon.workflowLoop.invoke("run_round", { runId: nmrRunId, skipBorrow: true, summary: "第 2 轮去鬼影", requestHumanGate: true });
+  // Backdate pendingGate.openedAt on disk to simulate pre-existing Round 2 gate opened before user replied
+  const nmrRunPath = join(exoHome, "tape", "workflows", `${nmrRunId}.json`);
+  const nmrDisk = JSON.parse(readFileSync(nmrRunPath, "utf8"));
+  nmrDisk.pendingGate.openedAt = new Date(gateOpenedMs).toISOString();
+  nmrDisk.updatedAt = new Date(gateOpenedMs).toISOString();
+  writeFileSync(nmrRunPath, JSON.stringify(nmrDisk, null, 2), "utf8");
+
+  // Run 2: Bound session run that will be superseded via direct POST /sessions/send
+  const boundStart = await daemon.workflowLoop.invoke("start", {
+    workflowId: "chem-layout-loop",
+    workspaceDir: chemWs,
+    __callerHostId: "antigravity",
+    __callerSessionId: "chem-direct-send-sess",
+  });
+  const boundRunId = boundStart.run.runId;
+  writeFileSync(join(chemWs, "canvas.json"), '{"ok":true,"v":2}\n', "utf8");
+  await daemon.workflowLoop.invoke("run_round", {
+    runId: boundRunId,
+    skipBorrow: true,
+    summary: "第 1 轮布局完成",
+    requestHumanGate: true,
+  });
+
+  // Run 3: Sibling session in same chemWs that is STILL genuinely waiting -> must NEVER be falsely superseded!
+  const stayStart = await daemon.workflowLoop.invoke("start", {
+    workflowId: "chem-layout-loop",
+    workspaceDir: chemWs,
+    __callerHostId: "antigravity",
+    __callerSessionId: "chem-still-waiting-sess",
+  });
+  const stayRunId = stayStart.run.runId;
+  writeFileSync(join(chemWs, "canvas.json"), '{"ok":true,"v":3}\n', "utf8");
+  await daemon.workflowLoop.invoke("run_round", {
+    runId: stayRunId,
+    skipBorrow: true,
+    summary: "另一会话仍在等待确认",
+    requestHumanGate: true,
+  });
+  const stayRunPath = join(exoHome, "tape", "workflows", `${stayRunId}.json`);
+  const stayDisk = JSON.parse(readFileSync(stayRunPath, "utf8"));
+  stayDisk.pendingGate.openedAt = new Date(gateOpenedMs).toISOString();
+  stayDisk.updatedAt = new Date(gateOpenedMs).toISOString();
+  writeFileSync(stayRunPath, JSON.stringify(stayDisk, null, 2), "utf8");
+
+  // 1) User directly replies to Run 2's bound session via POST /api/workbench-v2/sessions/send
+  const sendRes = await postJson(`${daemon.apiBase}/sessions/send`, {
+    hostId: "antigravity",
+    sessionId: "chem-direct-send-sess",
+    workspaceDir: chemWs,
+    message: "直接把箭头拉长一点就行，不用等我点按钮",
+  });
+  assert.equal(sendRes.status, 200);
+  assert.equal(sendRes.data.ok, true);
+
+  // Verify Run 2 was immediately superseded on disk while sibling Run 3 stays waiting_human
+  const boundDiskAfterSend = JSON.parse(readFileSync(join(exoHome, "tape", "workflows", `${boundRunId}.json`), "utf8"));
+  assert.equal(boundDiskAfterSend.status, "running");
+  assert.equal(boundDiskAfterSend.pendingGate, null);
+  assert.equal(boundDiskAfterSend.lastGateSupersededNote, "已在原会话继续对话，自动解除等待");
+
+  // 2) GET /api/exoskeleton/workflows reconciles pre-existing NMR Round 2 (Run 1) via native history
+  const wfListRes = await fetch(`${daemon.origin}/api/exoskeleton/workflows`);
+  assert.equal(wfListRes.status, 200);
+  const wfList = await wfListRes.json();
+  assert.equal(wfList.ok, true);
+  assert.equal(wfList.waitingHumanCount, 1, "only the genuinely waiting sibling run should remain waiting_human");
+
+  const nmrView = wfList.runs.find((r) => r.runId === nmrRunId);
+  const boundView = wfList.runs.find((r) => r.runId === boundRunId);
+  const stayView = wfList.runs.find((r) => r.runId === stayRunId);
+  assert.equal(nmrView.status, "running", "pre-existing NMR Round 2 must auto-supersede on native reply");
+  assert.equal(nmrView.pendingGate, null);
+  assert.equal(boundView.status, "running");
+  assert.equal(stayView.status, "waiting_human", "genuinely waiting sibling session must NOT be falsely superseded");
+
+  // 3) Overview reflects cleared NMR question & zero resurrection
+  const ovRes = await (await fetch(`${daemon.origin}/api/exoskeleton/workspaces/overview`)).json();
+  assert.equal(ovRes.ok, true);
+  const nmrPending = (ovRes.needHumanByProject || []).find((p) => String(p.workspaceDir || "").toLowerCase() === nmrWs.toLowerCase());
+  assert.equal(nmrPending, undefined, "NMR workspace should have 0 pending human items after auto-supersede");
+
+  // 4) SSE emitted workflow.gate_superseded & decision.superseded events
+  for (let i = 0; i < 40 && sseEvents.filter((e) => e.event === "workflow.gate_superseded").length < 2; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const gateSupEvents = sseEvents.filter((e) => e.event === "workflow.gate_superseded");
+  assert.ok(gateSupEvents.some((e) => e.payload.runId === boundRunId));
+  assert.ok(gateSupEvents.some((e) => e.payload.runId === nmrRunId));
+  assert.ok(sseEvents.some((e) => e.event === "decision.superseded"));
+});

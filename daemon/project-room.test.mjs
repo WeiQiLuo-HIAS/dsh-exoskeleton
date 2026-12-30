@@ -555,3 +555,112 @@ for(const observer of ["antigravity","codex","mcp-http"]) example(observer+" 无
   assert.equal((await observe("history",{workspaceDir:"@all"})).status,403);
   assert.equal((await observe("history",{sentRequestId:"x"})).status,403);
 });
+
+example("隐式 1 人空项目群默认从 projects 总览隐藏，审批同步与工作流唤醒不污染群流，陈旧处理中回执按实时运行态自动收口",async c=>{
+  // Workspace b has only 1 active session, 0 real group messages, plus approval sync + workflow wakeup letter noise
+  c.events.set(c.b, [
+    {
+      id: randomUUID(),
+      actor: "human:mobile",
+      kind: "sync",
+      topic: "mobile-approval",
+      to: "broadcast",
+      recordedAt: now(),
+      summary: "手机审批 Q-mya2l67u-16t4: 审核通过，放行纯净 Bruker 交付并归档正面案例",
+      data: { detail: "审核通过" },
+    },
+  ]);
+  c.catalog = [
+    { hostId: ag, id: c.sid, title: "Resume DSH", workspaceDir: c.b, updatedAt: now(), runState: "RUN_STATE_IDLE" },
+  ];
+  await c.relay.sendToSession({
+    targetHostId: ag,
+    targetSessionId: c.sid,
+    workspaceDir: c.b,
+    fromHost: "exoskeleton-workflow",
+    idempotencyKey: "wf-wakeup-nmr-r1",
+    mode: "existing",
+    wake: "queue",
+    message: "【工作流人工拍板通知】审核通过放行（approve_finish）",
+  });
+
+  // Create a custom group with 0 messages to confirm custom groups are ALWAYS preserved
+  const custom = await c.run("create_group", { title: "保留的自建空群", memberIds: [c.guest], requestId: "cg-keep-1" });
+  assert.equal(custom.ok, true);
+
+  // Default overview hides implicit 1-person empty workspace b, while keeping @all, custom groups, and 2-member workspace a
+  const ov = await c.run("projects", { summary: "overview" });
+  assert.equal(ov.ok, true);
+  assert.ok(ov.projects.some(p => p.workspaceDir === "@all"));
+  assert.ok(ov.projects.some(p => p.workspaceDir === custom.workspaceDir));
+  assert.ok(ov.projects.some(p => p.workspaceDir === c.a), "workspace a has 2 members and must stay visible");
+  assert.equal(ov.projects.some(p => p.workspaceDir === c.b), false, "1-person empty workspace b must be hidden by default");
+  assert.ok(ov.directory.some(p => p.id === c.guest), "directory still exposes the 1-on-1 session");
+
+  // Explicit includeImplicitSingle: true reveals workspace b with accurate metadata
+  const ovAll = await c.run("projects", { summary: "overview", includeImplicitSingle: true });
+  const rowB = ovAll.projects.find(p => p.workspaceDir === c.b);
+  assert.ok(rowB);
+  assert.equal(rowB.memberCount, 1);
+  assert.equal(rowB.realGroupMessageCount, 0);
+  assert.equal(rowB.implicitSingleRoom, true);
+
+  // Workspace b feed contains NEITHER the mobile approval sync NOR the workflow wakeup letter
+  const histB = await c.run("history", { workspaceDir: c.b });
+  assert.equal(histB.messages.length, 0);
+
+  // Once a real group message is sent to workspace b, it becomes visible in default overview
+  const realSent = await c.send({ workspaceDir: c.b, targets: [c.guest], text: "正式拉起一条群讨论" });
+  assert.equal(realSent.ok, true);
+  const ovAfterSend = await c.run("projects", { summary: "overview" });
+  const visibleB = ovAfterSend.projects.find(p => p.workspaceDir === c.b);
+  assert.ok(visibleB);
+  assert.equal(visibleB.realGroupMessageCount, 1);
+  assert.equal(visibleB.implicitSingleRoom, false);
+
+  // Stale "处理中" receipt from 87 minutes ago reconciles to "已读" + liveThinking=false when recipient is IDLE or stale
+  const staleAt = new Date(Date.now() - 87 * 60 * 1000).toISOString();
+  const staleMsgId = "room-stale-thinking-1";
+  c.events.get(c.b).push({
+    id: randomUUID(),
+    actor: "human",
+    kind: "sync",
+    topic: "project-room",
+    recordedAt: staleAt,
+    summary: "旧消息",
+    data: {
+      protocol: "exo.project-room.v1",
+      message: {
+        id: staleMsgId,
+        at: staleAt,
+        from: "机主",
+        fromId: "owner",
+        self: true,
+        kind: "group",
+        title: "群消息",
+        text: "87分钟前的消息",
+        broadcast: false,
+        targets: [{ id: c.guest, name: "反重力 · Resume DSH", status: "处理中", readConfirmed: true, at: staleAt }],
+      },
+    },
+  });
+  c.restart();
+  const histIdle = await c.run("history", { workspaceDir: c.b });
+  const staleSlotIdle = histIdle.messages.find(m => m.id === staleMsgId)?.targets?.[0];
+  assert.equal(staleSlotIdle?.status, "已读");
+  assert.equal(staleSlotIdle?.liveThinking, false);
+
+  // Even if recipient happens to be RUN_STATE_RUNNING now (on another task), an 87-min-old message without workDeclaration stays liveThinking=false
+  c.catalog = [
+    { hostId: ag, id: c.sid, title: "Resume DSH", workspaceDir: c.b, updatedAt: now(), runState: "RUN_STATE_RUNNING" },
+  ];
+  c.restart();
+  const histRunning = await c.run("history", { workspaceDir: c.b });
+  const staleSlotRunning = histRunning.messages.find(m => m.id === staleMsgId)?.targets?.[0];
+  assert.equal(staleSlotRunning?.status, "已读");
+  assert.equal(staleSlotRunning?.liveThinking, false);
+
+  // Fresh message (< 2 min) with RUN_STATE_RUNNING recipient genuinely reports liveThinking=true
+  const freshSlotRunning = histRunning.messages.find(m => m.id === realSent.message.id)?.targets?.[0];
+  assert.equal(freshSlotRunning?.liveThinking, true);
+});

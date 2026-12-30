@@ -3,11 +3,12 @@
  * (`cortex/store-views.mjs`).
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "./chunker.mjs";
 import {
   atomicWriteFile, ensureGitRepo, estimateTokens, listFilesRecursive, normalizeRelativePath, resolveWithin, sha256, tryGitAutoCommit,
 } from "./fs-utils.mjs";
+import { loadSources, scanExternalSourceFiles } from "./sources.mjs";
 
 export function firstSummaryLine(markdown) {
   const { body } = parseFrontmatter(markdown);
@@ -221,6 +222,10 @@ export function buildCardsSnapshot({ cortexDir, blobsDir, spine, pendingProposal
   const stats = spine.getStats();
   const blobCount = listFilesRecursive(blobsDir).length;
   const worldMapRaw = existsSync(join(cortexDir, "00_INDEX.md")) ? readFileSync(join(cortexDir, "00_INDEX.md"), "utf8") : "";
+  const homeDir = dirname(resolve(cortexDir));
+  const mountedSources = loadSources(homeDir);
+  const enabledSources = mountedSources.filter((s) => s.enabled !== false);
+  const externalDocCount = enabledSources.reduce((acc, s) => acc + scanExternalSourceFiles(s.path).files.length, 0);
 
   return {
     ok: true,
@@ -230,6 +235,11 @@ export function buildCardsSnapshot({ cortexDir, blobsDir, spine, pendingProposal
     playbooks,
     archive,
     pendingProposals,
+    externalSourcesSummary: {
+      mountedCount: mountedSources.length,
+      enabledCount: enabledSources.length,
+      docCount: externalDocCount,
+    },
     stats: {
       ...stats,
       docCount: canon.length + domains.length + playbooks.length,
@@ -237,6 +247,8 @@ export function buildCardsSnapshot({ cortexDir, blobsDir, spine, pendingProposal
       blobCount,
       pendingProposalCount: pendingProposals.length,
       worldMapTokens: estimateTokens(worldMapRaw),
+      externalSourceCount: enabledSources.length,
+      externalDocCount,
     },
   };
 }
