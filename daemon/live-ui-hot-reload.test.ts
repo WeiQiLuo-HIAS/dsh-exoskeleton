@@ -46,11 +46,18 @@ function copyUiAndRegistryTree(targetRoot: string) {
   const filesToCopy = [
     "standalone-ui.mjs",
     "cockpit-styles.mjs",
+    "cockpit-styles-base.mjs",
+    "cockpit-styles-views.mjs",
+    "cockpit-styles-live.mjs",
     "cockpit-styles-tokens.mjs",
     "cockpit-script.mjs",
     "cockpit-script-views.mjs",
+    "ui-error-humanizer.mjs",
     "host-execution.mjs",
     "project-room-page.mjs",
+    "project-room-styles.mjs",
+    "thought-view.mjs",
+    "thought-view-materials.mjs",
     "mobile-report-panel.mjs",
     "team-page.mjs",
     "team-page-client.mjs",
@@ -65,6 +72,7 @@ function copyUiAndRegistryTree(targetRoot: string) {
     cpSync(join(DAEMON_DIR, name), join(tmpDaemon, name));
   }
   cpSync(join(DAEMON_DIR, "cockpit-client"), join(tmpDaemon, "cockpit-client"), { recursive: true });
+  cpSync(join(DAEMON_DIR, "project-room-client"), join(tmpDaemon, "project-room-client"), { recursive: true });
   return tmpDaemon;
 }
 
@@ -174,7 +182,17 @@ describe("Zero-restart UI & capability catalog hot reload (live-hot-loader)", ()
     const unitLoader = createHotModuleLoader({
       baseDir: unitTmp,
       entryRel: "standalone-ui.mjs",
-      depFiles: ["standalone-ui.mjs", "cockpit-styles-tokens.mjs", "cockpit-styles.mjs", "cockpit-script.mjs", "cockpit-script-views.mjs"],
+      depFiles: [
+        "standalone-ui.mjs",
+        "cockpit-styles-tokens.mjs",
+        "cockpit-styles.mjs",
+        "cockpit-styles-base.mjs",
+        "cockpit-styles-views.mjs",
+        "cockpit-styles-live.mjs",
+        "cockpit-script.mjs",
+        "cockpit-script-views.mjs",
+        "ui-error-humanizer.mjs",
+      ],
       fallback: () => "UNIT_FALLBACK",
       enabled: true,
       loadInitialFromBaseDir: true,

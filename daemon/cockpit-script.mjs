@@ -26,14 +26,7 @@ const COCKPIT_PRE_VIEW_CLIENT_FILES = Object.freeze([
   "cockpit-client/00-state-helpers.js",
 ]);
 
-const DEAD_INLINE_VIEW_CLIENT_FILES = new Set([
-  "cockpit-client/25-dual-speed-room.js",
-  "cockpit-client/26-right-drawer-inspector.js",
-]);
-
-const ACTIVE_VIEW_CLIENT_FILES = Object.freeze(
-  COCKPIT_VIEW_CLIENT_FILES.filter((rel) => !DEAD_INLINE_VIEW_CLIENT_FILES.has(rel)),
-);
+const ACTIVE_VIEW_CLIENT_FILES = Object.freeze([...COCKPIT_VIEW_CLIENT_FILES]);
 
 const COCKPIT_POST_VIEW_CLIENT_FILES = Object.freeze([
   "cockpit-client/50-layout-and-preview.js",

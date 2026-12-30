@@ -12,20 +12,27 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COCKPIT_CLIENT_FILES, renderCockpitScript } from "./cockpit-script.mjs";
 import { renderCockpitStyles } from "./cockpit-styles.mjs";
+import { PROJECT_ROOM_CLIENT_FILES } from "./project-room-page.mjs";
 
 const UI_SOURCE_DIR = dirname(fileURLToPath(import.meta.url));
 export const UI_SOURCE_FILES = Object.freeze([
   "standalone-ui.mjs",
   "cockpit-styles-tokens.mjs",
   "cockpit-styles.mjs",
+  "cockpit-styles-base.mjs",
+  "cockpit-styles-views.mjs",
+  "cockpit-styles-live.mjs",
   "cockpit-script.mjs",
   "cockpit-script-views.mjs",
+  "ui-error-humanizer.mjs",
   "project-room-page.mjs",
+  "project-room-styles.mjs",
   "team-swarm-page.mjs",
   "peek-ui.mjs",
   "mobile-report-panel.mjs",
   "team-page.mjs",
   ...COCKPIT_CLIENT_FILES,
+  ...PROJECT_ROOM_CLIENT_FILES,
 ]);
 
 let cachedUiBuildId = "";

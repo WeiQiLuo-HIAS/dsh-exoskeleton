@@ -119,6 +119,7 @@ function disableCodexPluginSections(rawText) {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 const ALLOWED_CONNECT_IDS = new Set(["antigravity", "dsh", "codex", "cursor", "claude-desktop", "claude-code", "gemini-cli"]);
+const API_PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/i;
 const LOOPBACK_CB_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
 const isShellDispatchable = (shell) => Boolean(shell && shell.connected !== false && (shell.callable === true || (typeof shell.callbackUrl === "string" && LOOPBACK_CB_RE.test(shell.callbackUrl.trim()))));
 const PROVIDER_PRESETS = {
@@ -245,6 +246,7 @@ export function createDesktopAiManager(opts = {}) {
 
   const backupsIndexPath = join(exoHome, "desktop-ai-backups.json");
   const brainConfigPath = join(exoHome, "desktop-brain.json");
+  const apiProfilesDir = join(exoHome, "api-profiles");
   const repoRootPointerPath = join(exoHome, "repo-root.txt");
   const bridgeScriptPath = join(pkgRoot, "scripts", "mcp-bridge.mjs");
   const codexSourceDir = join(pkgRoot, "shells", "codex");
@@ -484,19 +486,73 @@ export function createDesktopAiManager(opts = {}) {
     return { ok: true, id, name: target.name, installed: false, live, connected: false, needsRestart: false, restoredFromBackup, message: `已安全断开 ${target.name}，原有配置已恢复。` };
   }
 
-  const readBrainState = (raw = readJsonObjSafe(brainConfigPath)) => {
-    if (!raw?.apiKey?.trim?.()) return { configured: false, provider: "", providerName: "", baseUrl: "", model: "", maskedKey: "" };
-    return { configured: true, provider: String(raw.provider || ""), providerName: String(raw.providerName || ""), baseUrl: String(raw.baseUrl || ""), model: String(raw.model || ""), maskedKey: maskApiKey(raw.apiKey) };
+  function readSharedApiObserverConfig() {
+    const profilesObj = readJsonObjSafe(join(apiProfilesDir, "profiles.json"));
+    const rawList = Array.isArray(profilesObj?.profiles) ? profilesObj.profiles : [];
+    if (rawList.length === 0) return null;
+    const candidates = rawList
+      .filter((p) => p && typeof p === "object" && typeof p.id === "string" && API_PROFILE_ID_RE.test(p.id) && p.hasApiKey !== false)
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    for (const p of candidates) {
+      const secretObj = readJsonObjSafe(join(apiProfilesDir, p.id, "secret.json"));
+      const apiKey = typeof secretObj?.apiKey === "string" ? secretObj.apiKey.trim() : "";
+      if (!apiKey) continue;
+      let meta;
+      try {
+        const profileBaseUrl = typeof p.baseUrl === "string" && p.baseUrl.trim() ? p.baseUrl.trim() : PROVIDER_PRESETS.openai.baseUrl;
+        meta = detectDirectProvider({
+          apiKey,
+          baseUrl: profileBaseUrl,
+          model: typeof p.model === "string" ? p.model : "",
+        });
+      } catch {
+        continue;
+      }
+      return {
+        ...meta,
+        apiKey,
+        sharedFromApiObserver: true,
+        sharedProfileId: p.id,
+        sharedFromName: cleanStr(p.name, 120) || p.id,
+      };
+    }
+    return null;
+  }
+
+  function resolveEffectiveBrainConfig() {
+    const own = readJsonObjSafe(brainConfigPath);
+    if (own?.apiKey?.trim?.()) {
+      return { ...own, sharedFromApiObserver: false };
+    }
+    return readSharedApiObserverConfig();
+  }
+
+  const readBrainState = (raw = undefined) => {
+    const cfg = raw !== undefined ? raw : resolveEffectiveBrainConfig();
+    if (!cfg?.apiKey?.trim?.()) return { configured: false, provider: "", providerName: "", baseUrl: "", model: "", maskedKey: "" };
+    return {
+      configured: true,
+      provider: String(cfg.provider || ""),
+      providerName: String(cfg.providerName || ""),
+      baseUrl: String(cfg.baseUrl || ""),
+      model: String(cfg.model || ""),
+      maskedKey: maskApiKey(cfg.apiKey),
+      ...(cfg.sharedFromApiObserver ? {
+        sharedFromApiObserver: true,
+        sharedFromName: String(cfg.sharedFromName || cfg.sharedProfileId || ""),
+        sharedProfileId: String(cfg.sharedProfileId || ""),
+      } : {}),
+    };
   };
 
-  return { exoHome, pkgRoot, runtimeFilePath, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, recordRepoRoot };
+  return { exoHome, pkgRoot, runtimeFilePath, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, resolveEffectiveBrainConfig, recordRepoRoot };
 }
 
 export function mountAiDiscoveryRoutes(webServer, opts = {}) {
   if (!webServer || typeof webServer.register !== "function") throw new TypeError("mountAiDiscoveryRoutes requires WebServer.register()");
   const getOrigin = typeof opts.getOrigin === "function" ? opts.getOrigin : () => (typeof webServer.getOrigin === "function" ? webServer.getOrigin() : "");
   const manager = createDesktopAiManager({ ...opts, getOrigin });
-  const { exoHome, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, recordRepoRoot } = manager;
+  const { exoHome, brainConfigPath, discoverAis, connectAi, disconnectAi, getDirectBrainState: readBrainState, resolveEffectiveBrainConfig, recordRepoRoot } = manager;
   const checkAccess = typeof opts.checkAccess === "function" ? opts.checkAccess : () => ({ ok: true, status: 200, error: "" });
   const readJsonBody = typeof opts.readJsonBody === "function" ? opts.readJsonBody : readJsonDefault;
   const readDirectBody = typeof opts.readDirectBody === "function"
@@ -554,7 +610,11 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
       const body = await readJsonBody(req);
       if (cleanStr(body.action, 24).toLowerCase() === "clear") {
         if (existsSync(brainConfigPath)) rmSync(brainConfigPath, { force: true });
-        sendJson(res, 200, { ok: true, ...readBrainState(), message: "已清空接入密码。" });
+        const nextState = readBrainState();
+        const message = nextState.sharedFromApiObserver
+          ? `已清空单独配置的接入密码，当前继续复用 API 观察员「${nextState.sharedFromName || nextState.sharedProfileId}」的共享密钥。`
+          : "已清空接入密码。";
+        sendJson(res, 200, { ok: true, ...nextState, message });
         return;
       }
       const apiKey = cleanStr(body.apiKey, 400);
@@ -566,7 +626,7 @@ export function mountAiDiscoveryRoutes(webServer, opts = {}) {
     reg("/api/exoskeleton/desktop/direct-chat", ["POST"], async (req, res) => {
       // Compare the selection with the exact config used by fetch, after the whole upload.
       const body = await readDirectBody(req);
-      const cfg = readJsonObjSafe(brainConfigPath);
+      const cfg = resolveEffectiveBrainConfig();
       if (!cfg?.apiKey) { sendJson(res, 400, { ok: false, reason: "not_configured", error: "还没有配置接入密码，请先连上本机 AI 软件或粘贴接入密码。" }); return; }
       const target = opts.directSelection?.(readBrainState(cfg));
       if (body?.directTarget !== undefined && (!target || body.directTarget !== target)) {

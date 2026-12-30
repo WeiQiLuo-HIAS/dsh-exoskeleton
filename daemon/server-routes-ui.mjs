@@ -21,7 +21,7 @@ import {
   matchesRoomImageMagic,
   storeRoomAttachmentBuffer,
 } from "./project-room.mjs";
-import { renderProjectRoom } from "./project-room-page.mjs";
+import { PROJECT_ROOM_CLIENT_FILES, renderProjectRoom } from "./project-room-page.mjs";
 import { renderStandaloneHtml, UI_SOURCE_FILES } from "./standalone-ui.mjs";
 import { renderTeamPage } from "./team-page.mjs";
 import { renderTeamSwarmPage } from "./team-swarm-page.mjs";
@@ -79,8 +79,12 @@ function createUiRenderers(baseDir, hotReloadEnabled) {
       "standalone-ui.mjs",
       "cockpit-styles-tokens.mjs",
       "cockpit-styles.mjs",
+      "cockpit-styles-base.mjs",
+      "cockpit-styles-views.mjs",
+      "cockpit-styles-live.mjs",
       "cockpit-script.mjs",
       "cockpit-script-views.mjs",
+      "ui-error-humanizer.mjs",
     ],
     clientScriptFiles: COCKPIT_CLIENT_FILES,
     fallback: renderStandaloneHtml,
@@ -91,7 +95,15 @@ function createUiRenderers(baseDir, hotReloadEnabled) {
   const hotProjectRoomRenderer = createHotModuleLoader({
     baseDir: resolvedBase,
     entryRel: "project-room-page.mjs",
-    depFiles: ["project-room-page.mjs", "mobile-report-panel.mjs", "cockpit-styles-tokens.mjs"],
+    depFiles: [
+      "project-room-page.mjs",
+      "project-room-styles.mjs",
+      "ui-error-humanizer.mjs",
+      "thought-view.mjs",
+      "mobile-report-panel.mjs",
+      "cockpit-styles-tokens.mjs",
+      ...PROJECT_ROOM_CLIENT_FILES,
+    ],
     fallback: renderProjectRoom,
     enabled: loaderEnabled,
     loadInitialFromBaseDir: externalSourceDir,
@@ -109,7 +121,7 @@ function createUiRenderers(baseDir, hotReloadEnabled) {
   const hotTeamSwarmRenderer = createHotModuleLoader({
     baseDir: resolvedBase,
     entryRel: "team-swarm-page.mjs",
-    depFiles: ["team-swarm-page.mjs", "cockpit-styles-tokens.mjs"],
+    depFiles: ["team-swarm-page.mjs", "ui-error-humanizer.mjs", "cockpit-styles-tokens.mjs"],
     fallback: renderTeamSwarmPage,
     enabled: loaderEnabled,
     loadInitialFromBaseDir: externalSourceDir,
@@ -141,7 +153,15 @@ function createUiRenderers(baseDir, hotReloadEnabled) {
 const defaultProjectRoomRenderer = createHotModuleLoader({
   baseDir: DAEMON_DIR,
   entryRel: "project-room-page.mjs",
-  depFiles: ["project-room-page.mjs", "mobile-report-panel.mjs", "cockpit-styles-tokens.mjs"],
+  depFiles: [
+    "project-room-page.mjs",
+    "project-room-styles.mjs",
+    "ui-error-humanizer.mjs",
+    "thought-view.mjs",
+    "mobile-report-panel.mjs",
+    "cockpit-styles-tokens.mjs",
+    ...PROJECT_ROOM_CLIENT_FILES,
+  ],
   fallback: renderProjectRoom,
   extract: (mod) => (typeof mod?.renderProjectRoom === "function" ? mod.renderProjectRoom : null),
 });
@@ -273,7 +293,15 @@ export function mountCoreUiRoutes(webServer, ctx) {
       for (const f of files) {
         if (!f || f === "cockpit-styles-tokens.mjs") {
           targets.add("all");
-        } else if (f === "project-room-page.mjs" || f === "mobile-report-panel.mjs") {
+        } else if (
+          f === "project-room-page.mjs"
+          || f === "project-room-styles.mjs"
+          || f === "mobile-report-panel.mjs"
+          || f === "thought-view.mjs"
+          || f === "thought-view-materials.mjs"
+          || f.startsWith("project-room-client/")
+          || PROJECT_ROOM_CLIENT_FILES.some((rel) => rel.endsWith("/" + f))
+        ) {
           targets.add("rooms");
         } else if (f === "team-swarm-page.mjs") {
           targets.add("swarm");

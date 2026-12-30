@@ -16,7 +16,7 @@ export const WORKFLOW_LOOP_META = Object.freeze({
   id: "workflow-loop", name: "循环工作流",
   summary: "热插拔通用循环工作流器官：纯文本流程定义、轮次防爆与急停保护、目标文件自动快照与字节级一键回滚、跨端人类验收门禁与正面结论归档。",
   kind: "organ", enabled: true, status: "ready", provides: ["organ:workflow-loop"],
-  actions: ["help", "define", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "rollback", "conclude", "stop_all"],
+  actions: ["help", "define", "list", "list_definitions", "list_runs", "status", "start", "run_round", "request_human_gate", "submit_human_feedback", "rollback", "conclude", "stop_all"],
 });
 const VALID_WORKFLOW_ACTIONS = new Set(WORKFLOW_LOOP_META.actions);
 const WORKFLOW_LOOP_HELP = Object.freeze({
@@ -25,6 +25,7 @@ const WORKFLOW_LOOP_HELP = Object.freeze({
   descriptions: {
     help: "查看全部可用动作与最小调用示例。",
     define: "保存或更新一个循环工作流定义（需 definition 对象或 id/title/steps）。",
+    list: "兼容别名：列出本机已保存的全部循环工作流定义与运行概览。",
     list_definitions: "列出本机已保存的全部循环工作流定义。",
     list_runs: "列出当前工作区（或全部）的循环运行记录。",
     status: "查询工作流总览或指定 runId 的运行进展与最佳轮次。",
@@ -56,6 +57,15 @@ export function createWorkflowLoopOrgan(opts = {}) {
   let lastStoppedAt = "";
   const defPathOf = (id) => join(defsDir, `${id}.json`), runPathOf = (runId) => join(runsDir, `${runId}.json`), snapDirOf = (runId, tag) => join(runsDir, `${runId}.snapshots`, tag);
   const listJsonFiles = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJsonSafe(join(dir, f))).filter(Boolean) : []);
+  const stripGitPromise = (g) => {
+    if (!g || typeof g !== "object" || Array.isArray(g)) return g;
+    const { promise: _ignored, ...safe } = g;
+    return safe;
+  };
+  const summarizeRun = (r) => ({
+    runId: r.runId, workflowId: r.workflowId, workspaceDir: r.workspaceDir, title: r.title, status: r.status,
+    currentRound: r.currentRound, maxRounds: r.maxRounds, bestRound: pickBestRound(r), hasPendingGate: Boolean(r.pendingGate), updatedAt: r.updatedAt,
+  });
   const saveRun = (run) => { mkdirSync(runsDir, { recursive: true }); run.updatedAt = new Date(nowFn()).toISOString(); atomicWriteJson(runPathOf(run.runId), run); };
   const loadRunChecked = (rawId, ws) => {
     const id = cleanStr(rawId, 96);
@@ -95,6 +105,18 @@ export function createWorkflowLoopOrgan(opts = {}) {
         error: `循环工作流不支持动作：${action || "(空)"}。可用动作：${WORKFLOW_LOOP_META.actions.join(" | ")}（可调 action="help" 查看示例）`,
       };
     }
+    if (action === "list") {
+      const defs = listJsonFiles(defsDir).sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
+      const wf = cleanStr(args.workflowId, 64), st = cleanStr(args.status, 32).toLowerCase(), ws = cleanStr(args.workspaceDir, 400);
+      const runs = listJsonFiles(runsDir)
+        .filter((r) => (!wf || r.workflowId === wf) && (!st || r.status === st) && (!ws || args.allWorkspaces === true || sameWsPath(r.workspaceDir, ws)))
+        .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      return {
+        ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitionCount: defs.length, runCount: runs.length,
+        activeRunCount: runs.filter((r) => r.status === "running" || r.status === "waiting_human").length,
+        definitions: defs, runs: runs.slice(0, 20).map(summarizeRun),
+      };
+    }
     if (action === "list_definitions") {
       const defs = listJsonFiles(defsDir).sort((a, b) => String(a.id || "").localeCompare(String(b.id || "")));
       return { ok: true, organId: WORKFLOW_LOOP_META.id, count: defs.length, definitions: defs };
@@ -120,7 +142,7 @@ export function createWorkflowLoopOrgan(opts = {}) {
         ok: true, organId: WORKFLOW_LOOP_META.id, definitionCount: defs.length, runCount: runs.length,
         activeRunCount: runs.filter((r) => r.status === "running" || r.status === "waiting_human").length, lastStoppedAt,
         definitions: defs.map((d) => ({ id: d.id, title: d.title, domain: d.domain, maxRounds: d.maxRounds })),
-        runs: runs.slice(0, 20).map((r) => ({ runId: r.runId, workflowId: r.workflowId, workspaceDir: r.workspaceDir, title: r.title, status: r.status, currentRound: r.currentRound, maxRounds: r.maxRounds, bestRound: pickBestRound(r), hasPendingGate: Boolean(r.pendingGate), updatedAt: r.updatedAt })),
+        runs: runs.slice(0, 20).map(summarizeRun),
       };
     }
     if (action === "stop_all") {
@@ -145,7 +167,7 @@ export function createWorkflowLoopOrgan(opts = {}) {
       catch (err) { return { ok: false, blocked: /traversal|escapes|Absolute|符号链接/i.test(String(err?.message)), reason: "invalid_definition", error: err instanceof Error ? err.message : String(err) }; }
       mkdirSync(defsDir, { recursive: true }); atomicWriteJson(defPathOf(def.id), def);
       ensureGitRepo(cortexDir);
-      const git = tryGitAutoCommit(cortexDir, `workflow(define): ${def.id}`, [`workflows/${def.id}.json`]);
+      const git = stripGitPromise(tryGitAutoCommit(cortexDir, `workflow(define): ${def.id}`, [`workflows/${def.id}.json`]));
       emitEvent("workflow.defined", { workflowId: def.id, title: def.title, domain: def.domain, at: nowIso });
       return { ok: true, definition: def, filePath: `cortex/workflows/${def.id}.json`, git };
     }
@@ -275,9 +297,12 @@ export function createWorkflowLoopOrgan(opts = {}) {
       if (!memoryResult || memoryResult.blocked || memoryResult.ok === false) {
         return { ok: false, reason: "memory_not_saved", error: memoryResult?.error || memoryResult?.message || "结论未写入，请核对记录。" };
       }
-      run.status = "completed"; run.concludedAt = nowIso; run.pendingGate = null; run.memoryPath = memoryResult?.path || `cortex/${targetPath}`;
+      const safeMemoryResult = memoryResult && typeof memoryResult === "object" && !Array.isArray(memoryResult) && "git" in memoryResult
+        ? { ...memoryResult, git: stripGitPromise(memoryResult.git) }
+        : memoryResult;
+      run.status = "completed"; run.concludedAt = nowIso; run.pendingGate = null; run.memoryPath = safeMemoryResult?.path || `cortex/${targetPath}`;
       saveRun(run); emitEvent("workflow.concluded", { runId: run.runId, workflowId: run.workflowId, workspaceDir: run.workspaceDir, memoryPath: run.memoryPath, at: nowIso });
-      return { ok: true, runId: run.runId, workspaceDir: run.workspaceDir, status: run.status, memoryPath: run.memoryPath, memoryResult };
+      return { ok: true, runId: run.runId, workspaceDir: run.workspaceDir, status: run.status, memoryPath: run.memoryPath, memoryResult: safeMemoryResult };
     }
     return { ok: false, reason: "unknown_action", error: `循环工作流不支持动作：${action}` };
   }

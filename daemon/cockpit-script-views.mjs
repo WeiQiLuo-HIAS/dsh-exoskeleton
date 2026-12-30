@@ -13,8 +13,6 @@ const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
 export const COCKPIT_VIEW_CLIENT_FILES = Object.freeze([
   "cockpit-client/10-hosts-and-sessions.js",
   "cockpit-client/20-view-overview-blueprint.js",
-  "cockpit-client/25-dual-speed-room.js",
-  "cockpit-client/26-right-drawer-inspector.js",
   "cockpit-client/30-view-memory-vault-apps.js",
   "cockpit-client/40-view-workbench-and-stages.js",
   "cockpit-client/45-view-modals.js",

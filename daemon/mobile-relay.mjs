@@ -5,19 +5,58 @@
  * Pure Node ESM, zero external dependencies, strictly <= 320 LOC.
  */
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createReportEvents } from "./mobile-report-events.mjs";
 import { createReportDesk, registerReportDesk } from "./mobile-report-desk.mjs";
-import { headerValue } from "./e2ee-codec.mjs";
+import { atomicWriteJson, headerValue } from "./e2ee-codec.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 
 const MAX_WAIT_MS = 25_000, DEFAULT_WAIT_MS = 20_000, DEFAULT_CMD_TIMEOUT_MS = 15_000, MAX_CMD_TIMEOUT_MS = 60_000, MIN_CMD_TIMEOUT_MS = 500;
 const ONLINE_TTL_MS = 90_000, MAX_PENDING_PER_DEVICE = 32, MAX_HISTORY = 80, MAX_DEVICES = 32;
 const SAFE_ID_RE = /^[a-zA-Z0-9._:@-]{1,80}$/, SAFE_CMD_TYPE_RE = /^[a-zA-Z0-9._-]{1,48}$/;
 const FINAL_RECEIPT_STATES = new Set(["completed", "failed", "blocked", "late_completed", "late_failed", "unknown_interrupted"]);
+const EMULATOR_HINT_RE = /(?:^|[\s._:/-])(?:sdk_gphone\w*|sdk_phone\w*|emulator(?:-\d+)?|generic_x86(?:_64)?|goldfish|ranchu|vbox86p?|genymotion|bluestacks)|android\s+sdk\s+built\s+for/i;
 
 const cleanStr = (v, max = 160) => cleanStrShared(v, max);
 const clampInt = (v, min, max, fb) => { const n = Number(v); return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fb; };
 const hasRemoteProxyHdr = (req) => Boolean(headerValue(req, "x-forwarded-for") || headerValue(req, "x-real-ip") || headerValue(req, "cf-connecting-ip") || headerValue(req, "forwarded") || headerValue(req, "x-exo-via"));
+
+export function isEmulatorDevice(deviceName = "", deviceId = "") {
+  const combined = `${String(deviceName || "")} ${String(deviceId || "")}`.trim();
+  if (!combined) return false;
+  return EMULATOR_HINT_RE.test(combined);
+}
+
+function deviceSortTier(dev) {
+  const online = Boolean(dev?.online);
+  const emu = Boolean(dev?.isEmulator);
+  if (online && !emu) return 3;
+  if (online && emu) return 2;
+  if (!online && !emu) return 1;
+  return 0;
+}
+
+function parseIsoMs(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function compareMobileDevices(a, b) {
+  const tierDiff = deviceSortTier(b) - deviceSortTier(a);
+  if (tierDiff !== 0) return tierDiff;
+  const prefDiff = Number(Boolean(b?.preferred)) - Number(Boolean(a?.preferred));
+  if (prefDiff !== 0) return prefDiff;
+  const streamDiff = Number(Boolean(b?.streaming)) - Number(Boolean(a?.streaming));
+  if (streamDiff !== 0) return streamDiff;
+  const pollDiff = Number(Boolean(b?.polling)) - Number(Boolean(a?.polling));
+  if (pollDiff !== 0) return pollDiff;
+  const msDiff = parseIsoMs(b?.lastSeenAt) - parseIsoMs(a?.lastSeenAt);
+  if (msDiff !== 0) return msDiff;
+  return String(b?.lastSeenAt || "").localeCompare(String(a?.lastSeenAt || ""));
+}
 
 export function mountMobileRelayRoutes(webServer, opts = {}) {
   if (!webServer || typeof webServer.register !== "function") throw new TypeError("mountMobileRelayRoutes requires WebServer.register()");
@@ -28,10 +67,65 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
   const getE2eeStream = typeof opts.getE2eeStream === "function" ? opts.getE2eeStream : () => null;
   const nowFn = typeof opts.nowFn === "function" ? opts.nowFn : () => Date.now();
   const maxQueuePerDevice = clampInt(opts.maxQueuePerDevice, 1, 256, MAX_PENDING_PER_DEVICE);
+  const exoHome = typeof opts.exoHome === "string" && opts.exoHome.trim() ? opts.exoHome.trim() : "";
+  const devicesStorePath = exoHome ? join(exoHome, "mobile-devices.json") : "";
   const { readJsonBody, sendJson } = opts;
 
   let disposed = false;
   const devices = new Map(), pullWaiters = new Map(), commandsById = new Map(), resultWaiters = new Map(), completedHistory = [];
+
+  function persistDevices() {
+    if (!devicesStorePath) return;
+    try {
+      const payload = {
+        version: 1,
+        updatedAt: new Date(nowFn()).toISOString(),
+        devices: [...devices.values()].map((d) => ({
+          deviceId: d.deviceId,
+          deviceName: d.deviceName || d.deviceId,
+          appVersion: d.appVersion || "",
+          transport: d.transport || "remote_e2ee",
+          isEmulator: Boolean(d.isEmulator),
+          lastSeenAt: d.lastSeenAt || "",
+          preferred: Boolean(d.preferred),
+        })),
+      };
+      atomicWriteJson(devicesStorePath, payload);
+    } catch { /* non-fatal persistence */ }
+  }
+
+  function loadPersistedDevices() {
+    if (!devicesStorePath || !existsSync(devicesStorePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(devicesStorePath, "utf8"));
+      const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.devices) ? parsed.devices : []);
+      let seenPreferred = false;
+      for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const id = cleanStr(row.deviceId, 80);
+        if (!id || !SAFE_ID_RE.test(id)) continue;
+        const name = cleanStr(row.deviceName, 80) || id;
+        const lastSeenAt = cleanStr(row.lastSeenAt, 60);
+        const preferred = row.preferred === true && !seenPreferred;
+        if (preferred) seenPreferred = true;
+        devices.set(id, {
+          deviceId: id,
+          deviceName: name,
+          appVersion: cleanStr(row.appVersion, 32),
+          transport: cleanStr(row.transport, 32) || "remote_e2ee",
+          isEmulator: row.isEmulator === true || isEmulatorDevice(name, id),
+          lastSeenMs: parseIsoMs(lastSeenAt),
+          lastSeenAt,
+          preferred,
+          queue: [],
+          _persistedAt: lastSeenAt,
+        });
+        if (devices.size >= MAX_DEVICES) break;
+      }
+    } catch { /* ignore corrupted ledger */ }
+  }
+  loadPersistedDevices();
+
   const getLiveStreamDevices = () => {
     const st = getE2eeStream?.()?.getStatus?.();
     return Array.isArray(st?.devices) ? st.devices.filter((d) => d && d.connected === true) : [];
@@ -41,21 +135,125 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
   function ensureDevice(deviceId, meta = {}) {
     const id = cleanStr(deviceId, 80), now = nowFn(), touched = meta.touch !== false;
     let rec = devices.get(id);
+    let dirty = false;
+    const incomingName = cleanStr(meta.deviceName, 80);
+    const incomingVer = cleanStr(meta.appVersion, 32);
+    const incomingTransport = cleanStr(meta.transport, 32);
     if (!rec) {
       if (devices.size >= MAX_DEVICES) {
-        const victim = [...devices.values()].filter((d) => !pullWaiters.has(d.deviceId) && d.queue.length === 0).sort((a, b) => a.lastSeenMs - b.lastSeenMs)[0];
+        const victim = [...devices.values()].filter((d) => !pullWaiters.has(d.deviceId) && d.queue.length === 0)
+          .sort((a, b) => Number(a.preferred) - Number(b.preferred) || Number(b.isEmulator) - Number(a.isEmulator) || a.lastSeenMs - b.lastSeenMs)[0];
         if (victim) devices.delete(victim.deviceId);
         else { const oldestKey = devices.keys().next().value; if (oldestKey) devices.delete(oldestKey); }
       }
-      rec = { deviceId: id, deviceName: cleanStr(meta.deviceName, 80) || id, appVersion: cleanStr(meta.appVersion, 32), transport: cleanStr(meta.transport, 32) || "remote_e2ee", lastSeenMs: touched ? now : 0, lastSeenAt: touched ? new Date(now).toISOString() : "", queue: [] };
+      const name = incomingName || id;
+      const lastSeenAt = touched ? new Date(now).toISOString() : "";
+      rec = {
+        deviceId: id,
+        deviceName: name,
+        appVersion: incomingVer,
+        transport: incomingTransport || "remote_e2ee",
+        isEmulator: meta.isEmulator === true || isEmulatorDevice(name, id),
+        lastSeenMs: touched ? now : 0,
+        lastSeenAt,
+        preferred: meta.preferred === true,
+        queue: [],
+        _persistedAt: lastSeenAt,
+      };
       devices.set(id, rec);
-    } else if (touched) {
-      rec.lastSeenMs = now; rec.lastSeenAt = new Date(now).toISOString();
-      if (meta.deviceName) rec.deviceName = cleanStr(meta.deviceName, 80);
-      if (meta.appVersion) rec.appVersion = cleanStr(meta.appVersion, 32);
-      if (meta.transport) rec.transport = cleanStr(meta.transport, 32);
+      dirty = true;
+    } else {
+      if (incomingName && incomingName !== rec.deviceName && (incomingName !== id || rec.deviceName === id)) {
+        rec.deviceName = incomingName;
+        dirty = true;
+      }
+      if (incomingVer && incomingVer !== rec.appVersion) {
+        rec.appVersion = incomingVer;
+        dirty = true;
+      }
+      if (incomingTransport && incomingTransport !== rec.transport) {
+        rec.transport = incomingTransport;
+        dirty = true;
+      }
+      const nextEmu = meta.isEmulator === true || isEmulatorDevice(rec.deviceName, rec.deviceId);
+      if (nextEmu !== rec.isEmulator) {
+        rec.isEmulator = nextEmu;
+        dirty = true;
+      }
+      if (touched) {
+        const nextIso = new Date(now).toISOString();
+        rec.lastSeenMs = now;
+        rec.lastSeenAt = nextIso;
+        if (rec._persistedAt !== nextIso) {
+          rec._persistedAt = nextIso;
+          dirty = true;
+        }
+      }
     }
+    if (dirty) persistDevices();
     return rec;
+  }
+
+  function touchDevice(deviceId, meta = {}) {
+    const id = cleanStr(deviceId, 80);
+    if (!id || !SAFE_ID_RE.test(id)) return null;
+    const rec = ensureDevice(id, { ...meta, touch: true });
+    return {
+      deviceId: rec.deviceId,
+      deviceName: rec.deviceName,
+      ...(rec.appVersion ? { appVersion: rec.appVersion } : {}),
+      transport: rec.transport,
+      isEmulator: Boolean(rec.isEmulator),
+      preferred: Boolean(rec.preferred),
+      lastSeenAt: rec.lastSeenAt,
+    };
+  }
+
+  function collectDeviceSnapshots(now = nowFn()) {
+    const list = [];
+    const streamById = new Map(getLiveStreamDevices().map((d) => [d.deviceId, d]));
+    for (const dev of devices.values()) {
+      const sDev = streamById.get(dev.deviceId);
+      streamById.delete(dev.deviceId);
+      const polling = pullWaiters.has(dev.deviceId);
+      const streaming = Boolean(sDev);
+      const online = streaming || isDeviceOnline(dev, now);
+      const streamSeenMs = parseIsoMs(sDev?.lastSeenAt);
+      const latestSeenAt = streamSeenMs > dev.lastSeenMs ? (sDev?.lastSeenAt || dev.lastSeenAt) : (dev.lastSeenAt || sDev?.lastSeenAt || "");
+      const appVersion = cleanStr(sDev?.appVersion || dev.appVersion, 32);
+      const isEmulator = Boolean(dev.isEmulator || isEmulatorDevice(dev.deviceName, dev.deviceId));
+      list.push({
+        deviceId: dev.deviceId,
+        deviceName: dev.deviceName || dev.deviceId,
+        ...(appVersion ? { appVersion } : {}),
+        transport: streaming ? "e2ee_stream" : (dev.transport || "remote_e2ee"),
+        isEmulator,
+        online,
+        polling,
+        streaming,
+        preferred: Boolean(dev.preferred),
+        lastSeenAt: latestSeenAt,
+        pendingCommands: dev.queue.length,
+      });
+    }
+    for (const sDev of streamById.values()) {
+      const name = cleanStr(sDev.deviceName, 80) || sDev.deviceId;
+      list.push({
+        deviceId: sDev.deviceId,
+        deviceName: name,
+        ...(sDev.appVersion ? { appVersion: cleanStr(sDev.appVersion, 32) } : {}),
+        transport: "e2ee_stream",
+        isEmulator: isEmulatorDevice(name, sDev.deviceId),
+        online: true,
+        polling: false,
+        streaming: true,
+        preferred: false,
+        lastSeenAt: sDev.lastSeenAt || "",
+        pendingCommands: 0,
+      });
+    }
+    list.sort(compareMobileDevices);
+    return list;
   }
 
   function settleResultWaiter(commandId, receipt) { const w = resultWaiters.get(commandId); if (!w) return; resultWaiters.delete(commandId); clearTimeout(w.timer); w.resolve(receipt); }
@@ -106,10 +304,7 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
   function resolveTargetDeviceId(rawDeviceId) {
     const clean = cleanStr(rawDeviceId, 80);
     if (clean && clean.toLowerCase() !== "auto") { if (!SAFE_ID_RE.test(clean)) throw new Error("deviceId 格式无效"); return clean; }
-    const streamOnline = getLiveStreamDevices().sort((a, b) => String(b.lastSeenAt || "").localeCompare(String(a.lastSeenAt || "")));
-    if (streamOnline.length > 0) return streamOnline[0].deviceId;
-    const now = nowFn();
-    const active = [...devices.values()].filter((d) => isDeviceOnline(d, now)).sort((a, b) => Number(pullWaiters.has(b.deviceId)) - Number(pullWaiters.has(a.deviceId)) || b.lastSeenMs - a.lastSeenMs);
+    const active = collectDeviceSnapshots(nowFn()).filter((d) => d.online);
     if (active.length > 0) return active[0].deviceId;
     throw new Error("当前没有通过公网中转在线的手机设备，请先指定 deviceId 或确认手机已连上");
   }
@@ -220,17 +415,9 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
 
   function getStatus() {
     pruneAllExpired();
-    const now = nowFn(), list = [], streamById = new Map(getLiveStreamDevices().map((d) => [d.deviceId, d]));
+    const now = nowFn();
+    const list = collectDeviceSnapshots(now);
     let pending = 0, dispatched = 0, acked = 0, completed = 0, lateCompleted = 0, failed = 0, expired = 0, blocked = 0, unknownInterrupted = 0;
-    for (const dev of devices.values()) {
-      const sDev = streamById.get(dev.deviceId); streamById.delete(dev.deviceId);
-      const polling = pullWaiters.has(dev.deviceId), streaming = Boolean(sDev), online = streaming || isDeviceOnline(dev, now);
-      list.push({ deviceId: dev.deviceId, deviceName: dev.deviceName, ...(dev.appVersion ? { appVersion: dev.appVersion } : {}), transport: streaming ? "e2ee_stream" : dev.transport, online, polling, streaming, lastSeenAt: sDev?.lastSeenAt || dev.lastSeenAt, pendingCommands: dev.queue.length });
-    }
-    for (const sDev of streamById.values()) {
-      list.push({ deviceId: sDev.deviceId, deviceName: sDev.deviceId, transport: "e2ee_stream", online: true, polling: false, streaming: true, lastSeenAt: sDev.lastSeenAt || "", pendingCommands: 0 });
-    }
-    list.sort((a, b) => Number(b.online) - Number(a.online) || String(b.lastSeenAt).localeCompare(String(a.lastSeenAt)));
     for (const cmd of commandsById.values()) {
       if (cmd.status === "queued") pending += 1;
       else if (cmd.status === "dispatched") dispatched += 1;
@@ -242,7 +429,104 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
       else if (cmd.status === "unknown_interrupted") { unknownInterrupted += 1; failed += 1; }
       else if (cmd.status === "failed" || cmd.status === "late_failed") failed += 1;
     }
-    return { ok: true, onlineCount: list.filter((d) => d.online).length, devices: list, counts: { pending, queued: pending, dispatched, acked, completed, lateCompleted, failed, expired, blocked, unknownInterrupted }, recentCompleted: completedHistory.slice(0, 20), serverTime: new Date(now).toISOString() };
+    const activeDevice = list.find((d) => d.online) || null;
+    const preferredDevice = list.find((d) => d.preferred) || null;
+    return {
+      ok: true,
+      onlineCount: list.filter((d) => d.online).length,
+      activeDevice,
+      preferredDeviceId: preferredDevice?.deviceId || "",
+      devices: list,
+      counts: { pending, queued: pending, dispatched, acked, completed, lateCompleted, failed, expired, blocked, unknownInterrupted },
+      recentCompleted: completedHistory.slice(0, 20),
+      serverTime: new Date(now).toISOString(),
+    };
+  }
+
+  function pruneEmulators() {
+    pruneAllExpired();
+    const now = nowFn();
+    const streamOnlineIds = new Set(getLiveStreamDevices().map((d) => d.deviceId));
+    const removedIds = [];
+    for (const [id, dev] of [...devices.entries()]) {
+      const online = streamOnlineIds.has(id) || isDeviceOnline(dev, now);
+      const emu = Boolean(dev.isEmulator || isEmulatorDevice(dev.deviceName, dev.deviceId));
+      if (!online && emu) {
+        devices.delete(id);
+        removedIds.push(id);
+      }
+    }
+    if (removedIds.length > 0) {
+      persistDevices();
+      emitEvent("mobile.relay.devices_pruned", { removedCount: removedIds.length, removedIds });
+    }
+    const st = getStatus();
+    return { ok: true, removedCount: removedIds.length, removedIds, devices: st.devices };
+  }
+
+  function removeDevice(rawDeviceId) {
+    const cleanId = cleanStr(rawDeviceId, 80);
+    if (!cleanId) return { ok: false, status: 400, error: "缺少 deviceId" };
+    const existed = devices.delete(cleanId);
+    const waiter = pullWaiters.get(cleanId);
+    if (waiter) {
+      pullWaiters.delete(cleanId);
+      try { waiter.resolve([], { removed: true }); } catch {}
+    }
+    if (existed) {
+      persistDevices();
+      emitEvent("mobile.relay.device_removed", { deviceId: cleanId });
+    }
+    const st = getStatus();
+    return { ok: true, status: 200, removed: existed, deviceId: cleanId, devices: st.devices };
+  }
+
+  function setPreferredDevice(rawDeviceId) {
+    const cleanId = cleanStr(rawDeviceId, 80);
+    if (!cleanId || !SAFE_ID_RE.test(cleanId)) return { ok: false, status: 400, error: "缺少合法的 deviceId" };
+    let target = devices.get(cleanId);
+    if (!target) {
+      const liveStream = getLiveStreamDevices().find((d) => d.deviceId === cleanId);
+      if (liveStream) {
+        target = ensureDevice(cleanId, {
+          deviceName: cleanStr(liveStream.deviceName, 80) || cleanId,
+          appVersion: cleanStr(liveStream.appVersion, 32),
+          transport: "e2ee_stream",
+          touch: true,
+        });
+      }
+    }
+    if (!target) return { ok: false, status: 404, error: `未找到指定的手机设备：${cleanId}` };
+    for (const dev of devices.values()) dev.preferred = dev.deviceId === cleanId;
+    persistDevices();
+    emitEvent("mobile.relay.device_selected", { deviceId: cleanId });
+    const st = getStatus();
+    return {
+      ok: true,
+      status: 200,
+      preferredDeviceId: cleanId,
+      device: st.devices.find((d) => d.deviceId === cleanId) || null,
+      devices: st.devices,
+    };
+  }
+
+  function touchFromMobileRequest(req) {
+    if (!req) return;
+    let deviceId = cleanStr(headerValue(req, "x-exo-device-id") || headerValue(req, "x-device-id"), 80);
+    let deviceName = cleanStr(headerValue(req, "x-exo-device-name"), 80);
+    let appVersion = cleanStr(headerValue(req, "x-exo-app-version"), 32);
+    try {
+      const u = new URL(req.url || "/", "http://127.0.0.1");
+      if (!deviceId) deviceId = cleanStr(u.searchParams.get("deviceId") || "", 80);
+      if (!deviceName) deviceName = cleanStr(u.searchParams.get("deviceName") || "", 80);
+      if (!appVersion) appVersion = cleanStr(u.searchParams.get("appVersion") || "", 32);
+    } catch {}
+    if (!deviceId || !SAFE_ID_RE.test(deviceId)) return;
+    touchDevice(deviceId, {
+      ...(deviceName ? { deviceName } : {}),
+      ...(appVersion ? { appVersion } : {}),
+      transport: req.exoAuthenticatedEnvelope === true ? "remote_e2ee" : "mobile_http",
+    });
   }
 
   const regMobilePost = (path, handlerFn) => webServer.register({
@@ -251,8 +535,22 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
       const g = checkMobileAccess(req); if (!g.ok) { sendJson(res, g.status, { ok: false, error: g.error }); return; }
       if ((req.method || "GET").toUpperCase() !== "POST") { res.setHeader?.("allow", "POST"); sendJson(res, 405, { ok: false, error: "仅支持 POST" }); return; }
       touchActivity();
+      touchFromMobileRequest(req);
       let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
       const out = handlerFn(body); sendJson(res, out.status, out.body);
+    },
+  });
+
+  const regLocalDevicePost = (path, handlerFn) => webServer.register({
+    kind: "exact", path, auth: "anonymous",
+    handler: async (req, res) => {
+      if (hasRemoteProxyHdr(req)) { sendJson(res, 403, { ok: false, error: "设备台账管理仅限本机电脑端调用" }); return; }
+      const g = checkLocalAccess(req); if (!g.ok) { sendJson(res, g.status, { ok: false, error: g.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "POST") { res.setHeader?.("allow", "POST"); sendJson(res, 405, { ok: false, error: "仅支持 POST" }); return; }
+      let body = {};
+      try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+      const out = handlerFn(body || {});
+      sendJson(res, out?.status || (out?.ok === false ? 400 : 200), out);
     },
   });
 
@@ -262,7 +560,15 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
     reports.wake(id, version, source);
     // A verified legacy pull may precede the authenticated stream. Surface its
     // version hint only after the same device pairs. Never infer report support.
-    if (source !== "disconnected") try { desk.remember(id, reports.currentVersion?.(id) || version); } catch {}
+    if (source !== "disconnected") {
+      try {
+        touchDevice(id, {
+          ...(version ? { appVersion: version } : {}),
+          transport: source === "stream" || source === "connected" ? "e2ee_stream" : "remote_e2ee",
+        });
+      } catch {}
+      try { desk.remember(id, reports.currentVersion?.(id) || version); } catch {}
+    }
   };
   const disposers = [
     registerReportDesk(webServer, { checkLocalAccess: opts.checkLocalAccess, sendJson, readJsonBody, run: desk.run }),
@@ -292,6 +598,9 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
         catch (e) { sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) }); }
       },
     }),
+    regLocalDevicePost("/api/exoskeleton/mobile/relay/devices/prune", () => pruneEmulators()),
+    regLocalDevicePost("/api/exoskeleton/mobile/relay/devices/remove", (body) => removeDevice(body.deviceId)),
+    regLocalDevicePost("/api/exoskeleton/mobile/relay/devices/select", (body) => setPreferredDevice(body.deviceId)),
     webServer.register({
       kind: "exact", path: "/api/exoskeleton/mobile/relay/pull", auth: "anonymous",
       handler: async (req, res) => {
@@ -330,6 +639,7 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
       handler: (req, res) => {
         const g = checkMobileAccess(req); if (!g.ok) { sendJson(res, g.status, { ok: false, error: g.error }); return; }
         if ((req.method || "GET").toUpperCase() !== "GET") { res.setHeader?.("allow", "GET"); sendJson(res, 405, { ok: false, error: "仅支持 GET" }); return; }
+        touchFromMobileRequest(req);
         sendJson(res, 200, getStatus());
       },
     }),
@@ -338,6 +648,7 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
       handler: (req, res) => {
         const g = checkMobileAccess(req); if (!g.ok) { sendJson(res, g.status, { ok: false, error: g.error }); return; }
         if ((req.method || "GET").toUpperCase() !== "GET") { res.setHeader?.("allow", "GET"); sendJson(res, 405, { ok: false, error: "仅支持 GET" }); return; }
+        touchFromMobileRequest(req);
         sendJson(res, 200, getStatus());
       },
     }),
@@ -345,6 +656,7 @@ export function mountMobileRelayRoutes(webServer, opts = {}) {
 
   return {
     dispatchCommandToMobile, acknowledgeCommand, submitCommandResult,
+    touchDevice, pruneEmulators, removeDevice, setPreferredDevice,
     reportConnected, reportOpened: reports.opened, reportDesk: desk.run,
     recordInstallation: desk.recordInstallation,
     getCommand: (id) => { pruneAllExpired(); const rec = commandsById.get(cleanStr(id, 80)); return rec ? snapshotCommand(rec) : null; },

@@ -31,6 +31,7 @@ import { createBootloader } from "../loader/bootloader.js";
 import { readUserConfig, removeRuntimeEndpoint, resolveWorkbenchHome } from "../loader/host-config.js";
 import { createWorkspacePool, isPluginInstallDir, normalizeWorkspaceKey } from "../loader/workspace-pool.js";
 import { sameWorkspace } from "../core/shared-text-ws.mjs";
+import { atomicWriteJson } from "./e2ee-codec.mjs";
 import { createExocortex } from "../cortex/store.mjs";
 import { pickBestRound } from "../organs/workflow-details.mjs";
 import { agVisibleMessage } from "./ag-visible-message.mjs";
@@ -924,7 +925,10 @@ export async function startExoskeletonDaemon(options = {}) {
       getPort: () => actualPort,
       ...(typeof options.getCompanionPort === "function" ? { getCompanionPort: options.getCompanionPort } : {}),
       getStateSnapshot: () => pool?.primary?.loader?.getKernel?.()?.getState?.() ?? null,
-      onE2eeVerified: (info) => frpTunnel?.recordPairedHostVerified?.(info),
+      onE2eeVerified: (info) => {
+        frpTunnel?.recordPairedHostVerified?.(info);
+        if (info?.deviceId) mobileRelay?.touchDevice?.(info.deviceId, { transport: info.via || "remote_e2ee" });
+      },
       discoveryPort: options.discoveryPort !== undefined ? options.discoveryPort : (isIsolated ? null : 8956),
       sleepGuardDriver: options.sleepGuardDriver ?? (isIsolated ? { start() {}, stop() {} } : undefined),
       ...(typeof options.findCloudflaredFn === "function" ? { findCloudflaredFn: options.findCloudflaredFn } : {}),
@@ -1718,6 +1722,10 @@ export async function startExoskeletonDaemon(options = {}) {
       getAllStateSnapshots: () => mobileWorkspaceRows("status"),
       getTaskGlass: () => surface.getState().taskGlass,
       getRemoteStatus: () => remoteTunnel.getRemoteStatus(),
+      getE2eeStreamStatus: () => e2eeStream?.getStatus?.() ?? null,
+      getMobileRelayStatus: () => mobileRelay?.getStatus?.() ?? null,
+      getFrpStatus: () => frpTunnel?.getStatus?.() ?? null,
+      touchMobileDevice: (deviceId, meta) => mobileRelay?.touchDevice?.(deviceId, meta),
       getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       invokeKernelTool: async (name, args, ctx) => {
         if (!ctx?.workspaceDir) return pool?.primary?.loader?.getKernel?.()?.handleTool?.(name, args, ctx);
@@ -2355,7 +2363,10 @@ export async function startExoskeletonDaemon(options = {}) {
       verifyBearerToken: (tok) => remoteTokenReader.verifyToken(tok),
       emitEvent: emitDaemonEvent,
       touchActivity: () => remoteTunnel.touchActivity(),
-      onE2eeVerified: (info) => frpTunnel?.recordPairedHostVerified?.(info),
+      onE2eeVerified: (info) => {
+        frpTunnel?.recordPairedHostVerified?.(info);
+        if (info?.deviceId) mobileRelay?.touchDevice?.(info.deviceId, { transport: "e2ee_stream" });
+      },
       onSessionAttach: streamHandlers.onSessionAttach,
       onSessionSend: streamHandlers.onSessionSend,
       onDecisionResolve: streamHandlers.onDecisionResolve,
@@ -2397,6 +2408,218 @@ export async function startExoskeletonDaemon(options = {}) {
           sendJson(res, 200, e2eeStream.getStatus());
         },
       }),
+    );
+
+    // External companion software human annotation real-time interrupt bus
+    const MAX_UNREAD_COMPANION_ANNOTATIONS = 64;
+    const MAX_READ_COMPANION_ANNOTATIONS = 64;
+    const companionAnnPath = exoHome ? join(exoHome, "companion-annotations.json") : "";
+    const cleanAnnStr = (v, max = 240) => {
+      if (typeof v !== "string") return "";
+      const s = v.replace(/\0/g, "").trim();
+      return s.length > max ? s.slice(0, max) : s;
+    };
+    let companionAnnotationItems = [];
+    if (companionAnnPath && existsSync(companionAnnPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(companionAnnPath, "utf8"));
+        const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.annotations) ? parsed.annotations : []);
+        for (const row of rows) {
+          if (!row || typeof row !== "object") continue;
+          const id = cleanAnnStr(row.id, 80);
+          const source = cleanAnnStr(row.source, 80);
+          const note = cleanAnnStr(row.note, 2000);
+          if (!id || !source || !note) continue;
+          companionAnnotationItems.push({
+            id,
+            source,
+            workspaceDir: cleanAnnStr(row.workspaceDir, 400),
+            sessionId: cleanAnnStr(row.sessionId, 160),
+            targetRef: cleanAnnStr(row.targetRef, 240),
+            note,
+            severity: row.severity === "note" ? "note" : "interrupt",
+            author: cleanAnnStr(row.author, 64) || "human",
+            read: row.read === true,
+            createdAt: cleanAnnStr(row.createdAt, 60) || new Date().toISOString(),
+            ackedAt: cleanAnnStr(row.ackedAt, 60),
+          });
+        }
+      } catch { companionAnnotationItems = []; }
+    }
+    const persistCompanionAnnotations = () => {
+      if (!companionAnnPath) return;
+      try {
+        atomicWriteJson(companionAnnPath, {
+          version: 1,
+          updatedAt: new Date().toISOString(),
+          annotations: companionAnnotationItems,
+        });
+      } catch { /* non-fatal persistence */ }
+    };
+    const trimCompanionAnnotations = () => {
+      const unread = companionAnnotationItems.filter((a) => !a.read);
+      const read = companionAnnotationItems.filter((a) => a.read);
+      const keptUnread = unread.length > MAX_UNREAD_COMPANION_ANNOTATIONS
+        ? unread.slice(unread.length - MAX_UNREAD_COMPANION_ANNOTATIONS)
+        : unread;
+      const keptRead = read.length > MAX_READ_COMPANION_ANNOTATIONS
+        ? read.slice(read.length - MAX_READ_COMPANION_ANNOTATIONS)
+        : read;
+      companionAnnotationItems = [...keptRead, ...keptUnread].sort((a, b) =>
+        String(a.createdAt || "").localeCompare(String(b.createdAt || "")),
+      );
+    };
+    const companionAnnotations = {
+      add(input = {}) {
+        const source = cleanAnnStr(input.source, 80);
+        const note = cleanAnnStr(input.note, 2000);
+        if (!source) return { ok: false, status: 400, error: "缺少伴生来源 source" };
+        if (!note) return { ok: false, status: 400, error: "缺少批注内容 note" };
+        const rawSeverity = input.severity !== undefined ? cleanAnnStr(String(input.severity), 24).toLowerCase() : "interrupt";
+        if (rawSeverity !== "interrupt" && rawSeverity !== "note") {
+          return { ok: false, status: 400, error: 'severity 仅支持 "interrupt" 或 "note"' };
+        }
+        const item = {
+          id: `ann_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+          source,
+          workspaceDir: cleanAnnStr(input.workspaceDir, 400),
+          sessionId: cleanAnnStr(input.sessionId, 160),
+          targetRef: cleanAnnStr(input.targetRef, 240),
+          note,
+          severity: rawSeverity,
+          author: cleanAnnStr(input.author, 64) || "human",
+          read: false,
+          createdAt: new Date().toISOString(),
+          ackedAt: "",
+        };
+        companionAnnotationItems.push(item);
+        trimCompanionAnnotations();
+        persistCompanionAnnotations();
+        emitDaemonEvent("companion.annotation", item);
+        if (item.severity === "interrupt") {
+          try {
+            surface?.recordAutoPulse?.({
+              actionSummary: `收到外部伴生画布批注（${item.source}）：${item.note.slice(0, 60)}`,
+              reason: "外部伴生软件人类批注",
+            });
+          } catch {}
+        }
+        const unreadCount = companionAnnotationItems.filter((a) => !a.read).length;
+        return { ok: true, status: 200, annotation: item, unreadCount };
+      },
+      list(filter = {}) {
+        const ws = cleanAnnStr(filter.workspaceDir, 400);
+        const includeGlobal = filter.includeGlobal === true || filter.includeGlobal === "1" || filter.includeGlobal === "true";
+        const unreadOnly = filter.unreadOnly === true || filter.unreadOnly === "1" || filter.unreadOnly === "true";
+        const srcFilter = cleanAnnStr(filter.source, 80).toLowerCase();
+        const sidFilter = cleanAnnStr(filter.sessionId, 160);
+        const matched = companionAnnotationItems.filter((item) => {
+          if (unreadOnly && item.read) return false;
+          if (ws) {
+            if (!item.workspaceDir) {
+              if (!includeGlobal) return false;
+            } else if (!sameWorkspace(item.workspaceDir, ws)) {
+              return false;
+            }
+          }
+          if (srcFilter && item.source.toLowerCase() !== srcFilter) return false;
+          if (sidFilter && item.sessionId !== sidFilter) return false;
+          return true;
+        }).slice().reverse();
+        return {
+          ok: true,
+          unreadCount: matched.filter((a) => !a.read).length,
+          totalUnreadCount: companionAnnotationItems.filter((a) => !a.read).length,
+          totalCount: matched.length,
+          annotations: matched,
+        };
+      },
+      ack(input = {}) {
+        const ackAll = input.all === true;
+        const ws = cleanAnnStr(input.workspaceDir, 400);
+        const rawIds = Array.isArray(input.ids) ? input.ids : (typeof input.id === "string" && input.id.trim() ? [input.id] : []);
+        const idSet = new Set(rawIds.map((x) => cleanAnnStr(String(x || ""), 80)).filter(Boolean));
+        if (!ackAll && idSet.size === 0) {
+          return { ok: false, status: 400, error: "请提供要已读的 ids 数组或传 all: true" };
+        }
+        const nowIso = new Date().toISOString();
+        const ackedIds = [];
+        for (const item of companionAnnotationItems) {
+          if (item.read) continue;
+          const hit = ackAll
+            ? (!ws || !item.workspaceDir || sameWorkspace(item.workspaceDir, ws))
+            : idSet.has(item.id);
+          if (hit) {
+            item.read = true;
+            item.ackedAt = nowIso;
+            ackedIds.push(item.id);
+          }
+        }
+        if (ackedIds.length > 0) {
+          trimCompanionAnnotations();
+          persistCompanionAnnotations();
+        }
+        const unreadCount = companionAnnotationItems.filter((a) => !a.read).length;
+        emitDaemonEvent("companion.annotations.acked", { ackedIds, unreadCount });
+        return { ok: true, status: 200, ackedCount: ackedIds.length, ackedIds, unreadCount };
+      },
+    };
+    const handlePostCompanionAnnotation = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "POST") {
+        res.setHeader("allow", "POST");
+        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const out = companionAnnotations.add(body || {});
+      sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    };
+    const handleGetCompanionAnnotations = (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+        return;
+      }
+      const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+      sendJson(res, 200, companionAnnotations.list({
+        workspaceDir: sp.get("workspaceDir") || "",
+        unreadOnly: sp.get("unreadOnly") || "",
+        includeGlobal: sp.get("includeGlobal") || "",
+        source: sp.get("source") || "",
+        sessionId: sp.get("sessionId") || "",
+      }));
+    };
+    const handleAckCompanionAnnotations = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "POST") {
+        res.setHeader("allow", "POST");
+        sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const out = companionAnnotations.ack(body || {});
+      sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    };
+    daemonDisposers.push(
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/companion/annotation", auth: "anonymous", handler: handlePostCompanionAnnotation }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/companion/annotation`, auth: "anonymous", handler: handlePostCompanionAnnotation }),
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/companion/annotations", auth: "anonymous", handler: handleGetCompanionAnnotations }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/companion/annotations`, auth: "anonymous", handler: handleGetCompanionAnnotations }),
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/companion/annotations/ack", auth: "anonymous", handler: handleAckCompanionAnnotations }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/companion/annotations/ack`, auth: "anonymous", handler: handleAckCompanionAnnotations }),
     );
 
     // Start background reconnect watcher & FRP tunnel only AFTER all core dependencies
@@ -2533,6 +2756,9 @@ export async function startExoskeletonDaemon(options = {}) {
           { category: "borrow", method: "POST", path: "/api/exoskeleton/borrow", summary: "跨软件工具互借总线" },
           { category: "transports", method: "GET", path: "/api/exoskeleton/transports", summary: "公网中继传输驱动状态查询" },
           { category: "web-ai", method: "GET", path: "/api/exoskeleton/web-ai/status", summary: "可见浏览器 CDP 网页 AI 桥接状态" },
+          { category: "companion", method: "POST", path: "/api/exoskeleton/companion/annotation", aliases: [`${API_PREFIX}/companion/annotation`], summary: "外部伴生软件写入人类实时批注并广播中断事件" },
+          { category: "companion", method: "GET", path: "/api/exoskeleton/companion/annotations", aliases: [`${API_PREFIX}/companion/annotations`], summary: "按目录与未读态查询外部伴生软件人类批注队列" },
+          { category: "companion", method: "POST", path: "/api/exoskeleton/companion/annotations/ack", aliases: [`${API_PREFIX}/companion/annotations/ack`], summary: "将外部伴生软件人类批注标记为已读" },
           { category: "mcp", method: "POST", path: "/api/exoskeleton/mcp", summary: "本机 MCP over HTTP 标准入口" },
         ],
         cliTools: [
@@ -2886,6 +3112,7 @@ export async function startExoskeletonDaemon(options = {}) {
       mobileRelay,
       handoffPack,
       mobileHost,
+      companionAnnotations,
       aiDiscovery,
       apiObserver,
       getCapabilities: getCapabilitiesPayload,

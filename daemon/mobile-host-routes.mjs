@@ -22,6 +22,7 @@ import { listPushedPreviews, registerSessionPreviewWorkspaces } from "./mobile-f
 import { cleanStr as cleanStrShared, sameWorkspace } from "../core/shared-text-ws.mjs";
 import { runEnvironmentProbe } from "./env-probe.mjs";
 import { buildUpdateAvailablePayload, pushVerifiedUpdateViaAdb } from "./mobile-update.mjs";
+import { compareMobileDevices, isEmulatorDevice } from "./mobile-relay.mjs";
 import { checkLocalDaemonAccess } from "./server-helpers.mjs";
 
 const APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
@@ -1355,6 +1356,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   const displayAntigravitySessions = duringRead(queryAntigravitySessions);
   const getTaskGlass = typeof opts.getTaskGlass === "function" ? opts.getTaskGlass : () => null;
   const getRemoteStatus = typeof opts.getRemoteStatus === "function" ? opts.getRemoteStatus : () => ({});
+  const getE2eeStreamStatus = typeof opts.getE2eeStreamStatus === "function" ? opts.getE2eeStreamStatus : () => null;
+  const getMobileRelayStatus = typeof opts.getMobileRelayStatus === "function" ? opts.getMobileRelayStatus : () => null;
+  const getFrpStatus = typeof opts.getFrpStatus === "function" ? opts.getFrpStatus : () => null;
+  const touchMobileDevice = typeof opts.touchMobileDevice === "function" ? opts.touchMobileDevice : null;
   const getWorkspaceDir = typeof opts.getWorkspaceDir === "function" ? opts.getWorkspaceDir : () => "";
   const invokeKernelTool = typeof opts.invokeKernelTool === "function" ? opts.invokeKernelTool : null;
   const resolveQuestionAcrossWorkspaces = typeof opts.resolveQuestionAcrossWorkspaces === "function" ? opts.resolveQuestionAcrossWorkspaces : null;
@@ -1388,7 +1393,54 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   const effectiveBrainDirs = resolveBrainDirs(explicitBrainDirs, allowDefaultBrainScan);
   const ambientRealLsAddr = normalizeLoopbackHostPort(process.env.ANTIGRAVITY_LS_ADDRESS)?.address || "";
   const ambientRealCsrf = typeof process.env.ANTIGRAVITY_CSRF_TOKEN === "string" ? process.env.ANTIGRAVITY_CSRF_TOKEN.trim() : "";
-  const { readJsonBody, sendJson } = opts;
+  const rawReadJsonBody = opts.readJsonBody;
+  const { sendJson } = opts;
+
+  function touchDeviceFromReq(req, body = null) {
+    if (!touchMobileDevice || !req) return;
+    const hdrs = req.headers && typeof req.headers === "object" ? req.headers : {};
+    let deviceId = cleanStr(hdrs["x-exo-device-id"] || hdrs["x-device-id"] || "", 80);
+    let deviceName = cleanStr(hdrs["x-exo-device-name"] || "", 80);
+    let appVersion = cleanStr(hdrs["x-exo-app-version"] || "", 32);
+    try {
+      const u = new URL(req.url || "/", "http://127.0.0.1");
+      if (!deviceId) deviceId = cleanStr(u.searchParams.get("deviceId") || "", 80);
+      if (!deviceName) deviceName = cleanStr(u.searchParams.get("deviceName") || "", 80);
+      if (!appVersion) appVersion = cleanStr(u.searchParams.get("appVersion") || "", 32);
+    } catch {}
+    const payload = (body && typeof body === "object" && !Array.isArray(body))
+      ? body
+      : ((req.body && typeof req.body === "object" && !Array.isArray(req.body)) ? req.body : null);
+    if (payload) {
+      if (!deviceId) deviceId = cleanStr(payload.deviceId || "", 80);
+      if (!deviceName) deviceName = cleanStr(payload.deviceName || "", 80);
+      if (!appVersion) appVersion = cleanStr(payload.appVersion || "", 32);
+    }
+    if (!deviceId || !EDGE_DEVICE_ID_RE.test(deviceId)) return;
+    const transport = req.exoAuthenticatedEnvelope === true
+      ? "remote_e2ee"
+      : (req.exoLanBearerVerified === true ? "lan_http" : "mobile_http");
+    try {
+      touchMobileDevice(deviceId, {
+        ...(deviceName ? { deviceName } : {}),
+        ...(appVersion ? { appVersion } : {}),
+        transport,
+      });
+    } catch {}
+  }
+
+  const readJsonBody = typeof rawReadJsonBody === "function"
+    ? async (req, ...rest) => {
+        const parsed = await rawReadJsonBody(req, ...rest);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const auth = String(req?.headers?.authorization || "").trim();
+          if (req?.exoAuthenticatedEnvelope === true || req?.exoLanBearerVerified === true || /^Bearer\s+\S+/i.test(auth)) {
+            touchDeviceFromReq(req, parsed);
+          }
+        }
+        return parsed;
+      }
+    : rawReadJsonBody;
   const stateChangeListeners = new Set();
   if (typeof opts.onSessionStateChange === "function") {
     stateChangeListeners.add(opts.onSessionStateChange);
@@ -2354,6 +2406,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
       if ((req.method || "GET").toUpperCase() !== method) { res.setHeader?.("allow", method); sendJson(res, 405, { ok: false, error: `仅支持 ${method}` }); return; }
       touchActivity();
+      touchDeviceFromReq(req);
       await fn(req, res);
     },
   });
@@ -2638,36 +2691,276 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     return p;
   };
 
-  const disposers = [
-    reg("/api/exoskeleton/mobile/status", "GET", async (req, res) => {
-      const forceRefresh = isRefreshRequested(req);
-      let questions = [];
-      let primary;
-      if (statusSnapshots) {
-        const rows = await statusSnapshots() || [];
-        primary = (rows.find(item=>item?.primary) || rows.find(item=>item && !Object.hasOwn(item,"primary")))?.state || null;
-        const seen = new Set();
-        for (const item of rows) {
-          for (const q of extractQuestions(item?.state, item?.workspaceDir, exoHome)) {
-            const key = JSON.stringify([q.workspaceDir || "",q.questionId]);
-            if (!seen.has(key)) { seen.add(key); questions.push(q); }
-          }
-        }
-      } else {
-        primary = primarySnapshot();
-        questions = extractQuestions(primary, "", exoHome);
+  let ingressProbeCache = { port: 0, at: 0, alive: false, latencyMs: 0 };
+
+  async function probeLocalIngressHealth(port, forceRefresh = false) {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return { alive: false, latencyMs: 0 };
+    const now = nowFn();
+    if (!forceRefresh && ingressProbeCache.port === port && now - ingressProbeCache.at < 10_000) {
+      return { alive: ingressProbeCache.alive, latencyMs: ingressProbeCache.latencyMs };
+    }
+    const t0 = Date.now();
+    const res = await new Promise((resolveProbe) => {
+      let settled = false;
+      const done = (alive) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveProbe({ alive, latencyMs: Math.max(0, Date.now() - t0) });
+      };
+      const req = http.request(
+        { hostname: "127.0.0.1", port, path: "/api/exoskeleton/v1/e2ee/ping", method: "GET", headers: { accept: "application/json" } },
+        (resp) => {
+          let raw = "";
+          resp.setEncoding("utf8");
+          resp.on("data", (chunk) => { if (raw.length < 2048) raw += chunk; });
+          resp.on("end", () => {
+            let parsed = null;
+            try { parsed = JSON.parse(raw); } catch {}
+            done(resp.statusCode === 200 && Boolean(parsed && parsed.ok === true));
+          });
+        },
+      );
+      const timer = setTimeout(() => { try { req.destroy(); } catch {} done(false); }, 350);
+      timer.unref?.();
+      req.on("error", () => done(false));
+      req.end();
+    });
+    ingressProbeCache = { port, at: nowFn(), alive: res.alive, latencyMs: res.latencyMs };
+    return res;
+  }
+
+  async function buildUnifiedMobileSnapshot({ primary, remote, forceRefresh = false }) {
+    const streamStatus = getE2eeStreamStatus() || null;
+    const relayStatus = getMobileRelayStatus() || null;
+    const frpStatus = getFrpStatus() || null;
+
+    const byId = new Map();
+    const upsertDevice = (raw, { fromLegacy = false } = {}) => {
+      if (!raw || typeof raw !== "object") return;
+      const deviceId = cleanStr(raw.deviceId || raw.id || "", 80);
+      if (!deviceId) return;
+      const incomingName = cleanStr(raw.deviceName || raw.name || "", 80);
+      const incomingLastSeen = cleanStr(raw.lastSeenAt || "", 60);
+      const incomingMs = incomingLastSeen ? (Date.parse(incomingLastSeen) || 0) : 0;
+      const incomingOnline = Boolean(raw.online || raw.connected || raw.streaming || raw.polling);
+      const existing = byId.get(deviceId);
+      if (!existing) {
+        const deviceName = incomingName || deviceId;
+        const isEmulator = raw.isEmulator === true || isEmulatorDevice(deviceName, deviceId);
+        byId.set(deviceId, {
+          deviceId,
+          deviceName,
+          ...(raw.appVersion ? { appVersion: cleanStr(raw.appVersion, 32) } : {}),
+          transport: cleanStr(raw.transport || (raw.connected ? "e2ee_stream" : (fromLegacy ? "legacy_lan" : "remote_e2ee")), 32),
+          isEmulator,
+          online: incomingOnline,
+          polling: Boolean(raw.polling),
+          streaming: Boolean(raw.streaming || raw.connected),
+          preferred: Boolean(raw.preferred),
+          lastSeenAt: incomingLastSeen,
+          pendingCommands: Number(raw.pendingCommands || 0),
+          ...(fromLegacy ? { legacy: true } : {}),
+        });
+        return;
       }
-      const remote = getCachedRemoteStatus(forceRefresh);
-      const mobileUpdateSummary = pairedPhone(req) ? await cachedMobileUpdateSummary(forceRefresh) : null;
-      sendJson(res, 200, {
-        ok: true, hostId: remote.hostId || "pc-local", hostName: remote.hostName || "Exoskeleton-PC",
-        version, uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 100) / 10),
-        hosts: await pairedHosts(req, primary, { forceRefresh }), taskGlass: getTaskGlass() || null, questions,
-        recentlyResolvedApprovals: listRecentlyResolved(),
-        ...(mobileUpdateSummary ? { mobileUpdate: mobileUpdateSummary } : {}),
-        remote: { lanUrls: remote.lanUrls || [], usbUrl: remote.usbUrl || "", remoteUrls: remote.remoteUrls || [], e2eeEnabled: true, keyId: remote.e2ee?.keyId || "", cloudflareRunning: Boolean(remote.cloudflare?.running) },
-      });
-    }),
+      if (fromLegacy) {
+        // Legacy LAN metadata may enrich a bare deviceId display name, but never overrides new-channel liveness or timestamps.
+        if (incomingName && incomingName !== deviceId && existing.deviceName === existing.deviceId) {
+          existing.deviceName = incomingName;
+          existing.isEmulator = Boolean(existing.isEmulator || isEmulatorDevice(existing.deviceName, existing.deviceId));
+        }
+        if (incomingOnline && !existing.online) {
+          existing.online = true;
+          existing.transport = "legacy_lan";
+        }
+        return;
+      }
+      if (incomingName && incomingName !== deviceId && (existing.deviceName === existing.deviceId || existing.legacy)) {
+        existing.deviceName = incomingName;
+      }
+      if (raw.appVersion && !existing.appVersion) existing.appVersion = cleanStr(raw.appVersion, 32);
+      if (raw.streaming || raw.connected) {
+        existing.streaming = true;
+        existing.online = true;
+        existing.transport = "e2ee_stream";
+      } else if (incomingOnline) {
+        existing.online = true;
+      }
+      if (raw.polling) existing.polling = true;
+      if (raw.preferred) existing.preferred = true;
+      const existingMs = existing.lastSeenAt ? (Date.parse(existing.lastSeenAt) || 0) : 0;
+      if (incomingMs > existingMs) existing.lastSeenAt = incomingLastSeen;
+      existing.isEmulator = Boolean(existing.isEmulator || raw.isEmulator === true || isEmulatorDevice(existing.deviceName, existing.deviceId));
+      delete existing.legacy;
+    };
+
+    if (Array.isArray(relayStatus?.devices)) {
+      for (const d of relayStatus.devices) upsertDevice(d, { fromLegacy: false });
+    }
+    if (Array.isArray(streamStatus?.devices)) {
+      for (const d of streamStatus.devices) {
+        upsertDevice({
+          deviceId: d.deviceId,
+          deviceName: d.deviceName || d.deviceId,
+          appVersion: d.appVersion,
+          transport: "e2ee_stream",
+          connected: d.connected === true,
+          online: d.connected === true,
+          streaming: d.connected === true,
+          lastSeenAt: d.lastSeenAt || "",
+        }, { fromLegacy: false });
+      }
+    }
+    const legacyMc = primary?.mobileCompanion && typeof primary.mobileCompanion === "object" ? primary.mobileCompanion : null;
+    if (legacyMc) {
+      if (Array.isArray(legacyMc.knownDevices)) {
+        for (const d of legacyMc.knownDevices) {
+          upsertDevice({
+            deviceId: d?.deviceId,
+            deviceName: d?.deviceName || d?.host || d?.deviceId,
+            online: Boolean(d?.online),
+            lastSeenAt: d?.lastSeenAt || "",
+            transport: "legacy_lan",
+          }, { fromLegacy: true });
+        }
+      }
+      const legDev = legacyMc.mobileDevice && typeof legacyMc.mobileDevice === "object" ? legacyMc.mobileDevice : null;
+      const legLink = legacyMc.companionLinkState && typeof legacyMc.companionLinkState === "object" ? legacyMc.companionLinkState : null;
+      const legId = cleanStr(legLink?.deviceId || legDev?.deviceId || "", 80);
+      if (legId) {
+        upsertDevice({
+          deviceId: legId,
+          deviceName: cleanStr(legLink?.deviceName || legDev?.deviceName || legId, 80),
+          online: legLink?.status === "connected" || Boolean(legDev?.online),
+          lastSeenAt: cleanStr(legDev?.lastSeenAt || "", 60),
+          transport: "legacy_lan",
+        }, { fromLegacy: true });
+      }
+    }
+
+    const devices = [...byId.values()].sort(compareMobileDevices);
+    const onlineDevices = devices.filter((d) => d.online);
+    const activeDevice = onlineDevices[0] || null;
+    const realDeviceOnlineCount = onlineDevices.filter((d) => !d.isEmulator).length;
+    const offlineEmulatorCount = devices.filter((d) => !d.online && d.isEmulator).length;
+
+    const frpRunning = Boolean(frpStatus?.frpc?.running);
+    const frpConfigured = Boolean(frpStatus?.configured?.configured || frpStatus?.config?.enabled);
+    const ingressListening = Boolean(frpStatus?.ingress?.listening);
+    const ingressPort = Number(frpStatus?.ingress?.port || 0);
+    const ingressProbe = ingressListening && ingressPort > 0
+      ? await probeLocalIngressHealth(ingressPort, forceRefresh)
+      : { alive: false, latencyMs: 0 };
+    const cfRunning = Boolean(remote?.cloudflare?.running);
+    const unifiedRelayUrl = cleanStr(remote?.unifiedRelayPublicUrl || "", 240);
+    const frpPublicUrl = cleanStr(frpStatus?.config?.publicBaseUrl || remote?.frpPublicUrl || "", 240);
+    const cfPublicUrl = cleanStr(remote?.cloudflare?.publicUrl || "", 240);
+    const customRemoteUrl = cleanStr(remote?.customRemoteUrl || "", 240);
+    const publicUrl = unifiedRelayUrl || frpPublicUrl || cfPublicUrl || customRemoteUrl || "";
+    const tunnelRunning = Boolean(unifiedRelayUrl || frpRunning || cfRunning);
+    const tunnelMode = unifiedRelayUrl
+      ? "unified-relay"
+      : (frpRunning ? (cleanStr(frpStatus?.frpc?.mode, 32) || "frp") : (cfRunning ? "cloudflare" : "none"));
+
+    const tunnel = {
+      running: tunnelRunning,
+      mode: tunnelMode,
+      publicUrl,
+      ingressListening,
+      ingressPort,
+      localIngressAlive: ingressProbe.alive,
+      ...(ingressProbe.alive ? { localIngressLatencyMs: ingressProbe.latencyMs } : {}),
+      frp: {
+        configured: frpConfigured,
+        running: frpRunning,
+        mode: cleanStr(frpStatus?.frpc?.mode || "none", 32),
+        publicBaseUrl: frpPublicUrl,
+        ingressListening,
+        ingressPort,
+        probeOk: Boolean(frpStatus?.probe?.ok || frpStatus?.lastReachable?.reachable),
+        lastError: cleanStr(frpStatus?.frpc?.error || frpStatus?.ingress?.error || "", 240),
+      },
+      cloudflare: {
+        installed: Boolean(remote?.cloudflare?.installed),
+        running: cfRunning,
+        publicUrl: cfPublicUrl,
+        error: cleanStr(remote?.cloudflare?.error || "", 240),
+      },
+      remoteUrls: Array.isArray(remote?.remoteUrls) ? remote.remoteUrls : [],
+    };
+
+    let diagnosis = "";
+    if (activeDevice && !activeDevice.isEmulator) {
+      if (activeDevice.streaming || activeDevice.transport === "e2ee_stream") {
+        diagnosis = `手机真机（${activeDevice.deviceName}）已通过 4G/加密长连接在线，可直接操控`;
+      } else if (activeDevice.transport === "legacy_lan") {
+        diagnosis = `手机真机（${activeDevice.deviceName}）已通过局域网在线，可直接操控`;
+      } else {
+        diagnosis = `手机真机（${activeDevice.deviceName}）已通过公网加密中转在线，可直接操控`;
+      }
+    } else if (activeDevice && activeDevice.isEmulator) {
+      diagnosis = `当前仅安卓模拟器（${activeDevice.deviceName}）在线，真机尚未连接`;
+    } else if (tunnel.running || (tunnel.ingressListening && tunnel.localIngressAlive)) {
+      diagnosis = `公网隧道运行正常${tunnel.publicUrl ? `（${tunnel.publicUrl}）` : ""}，但手机当前未连上加密长连接，请在手机打开 ShellMind 前台恢复连接`;
+    } else if (tunnel.frp.configured && !tunnel.frp.running) {
+      diagnosis = `公网隧道当前未运行${tunnel.frp.lastError ? `（${tunnel.frp.lastError}）` : ""}，且手机未连上，请检查电脑端隧道或改用同 Wi-Fi / USB 连接`;
+    } else {
+      diagnosis = "当前暂无在线手机设备，且未启用公网加密隧道；请在手机 ShellMind 输入配对码或扫码连接";
+    }
+
+    return {
+      online: onlineDevices.length > 0,
+      onlineCount: onlineDevices.length,
+      realDeviceOnlineCount,
+      offlineEmulatorCount,
+      transport: activeDevice ? activeDevice.transport : (tunnel.running ? tunnel.mode : "offline"),
+      activeDevice,
+      devices,
+      tunnel,
+      diagnosis,
+      e2eeStreamConnectedCount: Number(streamStatus?.connectedCount || 0),
+      relayOnlineCount: Number(relayStatus?.onlineCount || 0),
+    };
+  }
+
+  const handleMobileStatus = async (req, res) => {
+    const forceRefresh = isRefreshRequested(req);
+    let questions = [];
+    let primary;
+    if (statusSnapshots) {
+      const rows = await statusSnapshots() || [];
+      primary = (rows.find(item=>item?.primary) || rows.find(item=>item && !Object.hasOwn(item,"primary")))?.state || null;
+      const seen = new Set();
+      for (const item of rows) {
+        for (const q of extractQuestions(item?.state, item?.workspaceDir, exoHome)) {
+          const key = JSON.stringify([q.workspaceDir || "",q.questionId]);
+          if (!seen.has(key)) { seen.add(key); questions.push(q); }
+        }
+      }
+    } else {
+      primary = primarySnapshot();
+      questions = extractQuestions(primary, "", exoHome);
+    }
+    const remote = getCachedRemoteStatus(forceRefresh);
+    const [mobileUpdateSummary, unifiedMobile] = await Promise.all([
+      pairedPhone(req) ? cachedMobileUpdateSummary(forceRefresh) : Promise.resolve(null),
+      buildUnifiedMobileSnapshot({ primary, remote, forceRefresh }),
+    ]);
+    sendJson(res, 200, {
+      ok: true, hostId: remote.hostId || "pc-local", hostName: remote.hostName || "Exoskeleton-PC",
+      version, uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 100) / 10),
+      hosts: await pairedHosts(req, primary, { forceRefresh }), taskGlass: getTaskGlass() || null, questions,
+      recentlyResolvedApprovals: listRecentlyResolved(),
+      ...(mobileUpdateSummary ? { mobileUpdate: mobileUpdateSummary } : {}),
+      remote: { lanUrls: remote.lanUrls || [], usbUrl: remote.usbUrl || "", remoteUrls: remote.remoteUrls || [], e2eeEnabled: true, keyId: remote.e2ee?.keyId || "", cloudflareRunning: Boolean(remote.cloudflare?.running) },
+      unifiedMobile,
+    });
+  };
+
+  const disposers = [
+    reg("/api/exoskeleton/mobile/status", "GET", handleMobileStatus),
+    reg("/api/workbench-v2/mobile/status", "GET", handleMobileStatus),
     reg("/api/exoskeleton/mobile/hosts", "GET", async (req, res) => {
       const forceRefresh = isRefreshRequested(req);
       sendJson(res, 200, { ok: true, hosts: await pairedHosts(req, undefined, { forceRefresh }) });
@@ -3917,6 +4210,9 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   let wrappedWebDispatch = null;
   if (origWebDispatch) {
     wrappedWebDispatch = async (req, res) => {
+      if (req?.exoAuthenticatedEnvelope === true) {
+        touchDeviceFromReq(req, req.body);
+      }
       let pathname = "/";
       try { pathname = new URL(req?.url || "/", "http://127.0.0.1").pathname; } catch { pathname = "/"; }
       const auth = String(req?.headers?.authorization || "").trim();

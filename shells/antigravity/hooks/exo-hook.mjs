@@ -32,6 +32,36 @@ const GUARDRAIL_MAX_SCAN_FILES = 256;
 const GUARDRAIL_MAX_ITEM_CHARS = 72;
 const GUARDRAIL_MAX_TOTAL_CHARS = 550;
 const GUARDRAIL_STEP_INTERVAL = 80;
+const BELL_MIN_EFFECTIVE_CALLS = 8;
+const BELL_COOLDOWN_MS = 90 * 1000;
+const LONG_CONV_MIN_TOOL_CALLS = 35;
+const LONG_CONV_COOLDOWN_MS = 10 * 60 * 1000;
+const DISCIPLINE_MAX_SESSIONS = 64;
+const COMPANION_ANNOTATIONS_MAX_BYTES = 256 * 1024;
+const COMPANION_ANNOTATIONS_MAX_ITEMS = 3;
+const COMPANION_SEEN_MAX_IDS = 128;
+const PROGRESS_RESET_TOOLS = new Set([
+  "update_steps",
+  "update_focus",
+  "task_boundary",
+  "notify_user",
+]);
+const READ_ONLY_TOOLS = new Set([
+  "read_file",
+  "list_dir",
+  "find_by_name",
+  "grep_search",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "read_url_content",
+  "search_web",
+  "read_resource",
+  "list_resources",
+  "list_plugin_accounts",
+  "command_status",
+  "read_terminal",
+]);
 const INACTIVE_PREF_STATUSES = new Set([
   "revoked",
   "inactive",
@@ -1823,10 +1853,352 @@ function readOptionalBooleanField(payload, ...keys) {
 }
 
 function readOptionalToolName(payload) {
-  const raw = readOptionalStringField(payload, "toolName", "tool_name")
+  const raw = readOptionalStringField(payload, "toolName", "tool_name", "lastToolName", "last_tool_name")
     || (payload?.toolCall && typeof payload.toolCall === "object" && typeof payload.toolCall.name === "string" ? payload.toolCall.name.trim() : "")
     || (payload?.tool_call && typeof payload.tool_call === "object" && typeof payload.tool_call.name === "string" ? payload.tool_call.name.trim() : "");
   return raw ? raw.slice(0, 80) : "";
+}
+
+function resolveHookNowMs() {
+  const raw = process.env.EXOSKELETON_HOOK_NOW_MS;
+  if (raw !== undefined && raw !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  return Date.now();
+}
+
+function normalizeDisciplineToolName(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return "";
+  const colonIdx = trimmed.lastIndexOf(":");
+  return colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : trimmed;
+}
+
+function extractDisciplineToolNames(payload) {
+  const names = [];
+  const push = (raw) => {
+    const norm = normalizeDisciplineToolName(raw);
+    if (norm) names.push(norm);
+  };
+  for (const listKey of ["recentTools", "recent_tools", "toolNames", "tool_names"]) {
+    if (Array.isArray(payload?.[listKey])) {
+      for (const item of payload[listKey]) {
+        if (typeof item === "string") push(item);
+        else if (item && typeof item === "object" && typeof item.name === "string") push(item.name);
+      }
+    }
+  }
+  if (names.length === 0) {
+    const single = readOptionalToolName(payload);
+    if (single) push(single);
+  }
+  return names;
+}
+
+function normalizeCompareDir(rawDir) {
+  if (typeof rawDir !== "string" || !rawDir.trim()) return "";
+  try {
+    const abs = resolve(rawDir.trim()).replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" ? abs.toLowerCase() : abs;
+  } catch {
+    return "";
+  }
+}
+
+function readJsonStateMap(statePath) {
+  try {
+    if (existsSync(statePath)) {
+      const parsed = JSON.parse(readFileSync(statePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    }
+  } catch { /* fail-open */ }
+  return {};
+}
+
+function writeJsonStateMap(statePath, map, maxKeys = DISCIPLINE_MAX_SESSIONS) {
+  const keys = Object.keys(map);
+  if (keys.length > maxKeys) {
+    const oldest = keys
+      .map((k) => ({ k, at: typeof map[k]?.updatedAt === "number" && Number.isFinite(map[k].updatedAt) ? map[k].updatedAt : 0 }))
+      .sort((a, b) => a.at - b.at)
+      .slice(0, keys.length - maxKeys);
+    for (const { k } of oldest) delete map[k];
+  }
+  try {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const tmp = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(map)}\n`, "utf8");
+    try { renameSync(tmp, statePath); } catch {
+      writeFileSync(statePath, `${JSON.stringify(map)}\n`, "utf8");
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    }
+  } catch { /* non-fatal */ }
+}
+
+function evaluateDisciplineNotices({
+  exoHome,
+  eventName,
+  conversationId = "",
+  payload = {},
+  validTranscriptPath = "",
+  nowMs = resolveHookNowMs(),
+} = {}) {
+  if (!exoHome || !conversationId) return "";
+  const lastUserInput = readOptionalStringField(payload, "lastUserInput", "last_user_input");
+  if (lastUserInput.startsWith("/")) return "";
+
+  const statePath = join(exoHome, "cache", "hook-discipline-state.json");
+  const toolNames = extractDisciplineToolNames(payload);
+
+  // Keep PreToolUse zero-IO unless a progress-reset tool is explicitly invoked.
+  if (eventName === "PreToolUse") {
+    if (!toolNames.some((t) => PROGRESS_RESET_TOOLS.has(t))) return "";
+    const map = readJsonStateMap(statePath);
+    const prev = map[conversationId] && typeof map[conversationId] === "object" ? map[conversationId] : null;
+    map[conversationId] = {
+      effectiveToolCalls: 0,
+      callsSinceLongReminder: Number.isFinite(prev?.callsSinceLongReminder) ? Math.max(0, Math.floor(prev.callsSinceLongReminder)) : 0,
+      lastBellAt: Number.isFinite(prev?.lastBellAt) ? prev.lastBellAt : 0,
+      lastProgressResetAt: nowMs,
+      lastLongReminderAt: Number.isFinite(prev?.lastLongReminderAt) ? prev.lastLongReminderAt : 0,
+      lastInvocationNum: Number.isFinite(prev?.lastInvocationNum) ? prev.lastInvocationNum : -1,
+      lastStep: Number.isFinite(prev?.lastStep) ? prev.lastStep : -1,
+      lastCompactionMarker: typeof prev?.lastCompactionMarker === "string" ? prev.lastCompactionMarker : "",
+      compactionGraceActive: false,
+      updatedAt: nowMs,
+    };
+    writeJsonStateMap(statePath, map);
+    return "";
+  }
+
+  if (eventName === "SessionStart" || eventName === "Stop") {
+    if (!existsSync(statePath)) return "";
+    const map = readJsonStateMap(statePath);
+    const prev = map[conversationId] && typeof map[conversationId] === "object" ? map[conversationId] : null;
+    if (!prev) return "";
+    map[conversationId] = {
+      ...prev,
+      effectiveToolCalls: 0,
+      lastProgressResetAt: nowMs,
+      compactionGraceActive: false,
+      updatedAt: nowMs,
+    };
+    writeJsonStateMap(statePath, map);
+    return "";
+  }
+
+  const isPreInvocation = eventName === "PreInvocation";
+  const isPostEvent = eventName === "PostInvocation" || eventName === "PostToolUse";
+  if (!isPreInvocation && !isPostEvent) return "";
+
+  const explicitCompacted = Boolean(
+    payload?.compacted === true ||
+    payload?.justCompacted === true ||
+    payload?.just_compacted === true ||
+    payload?.resumedFromCompaction === true ||
+    payload?.resumed_from_compaction === true ||
+    payload?.stepReset === true ||
+    payload?.step_reset === true ||
+    payload?.resetSteps === true ||
+    payload?.reset_steps === true,
+  );
+  const invocationNum = readOptionalNumberField(payload, "invocationNum", "invocation_num");
+  const rawStep = readOptionalNumberField(payload, "step", "stepIdx", "step_idx", "stepIndex", "step_index");
+  const txInfo = validTranscriptPath ? inspectTranscriptCompactionAndStep(validTranscriptPath) : { latestStepIndex: null, compactionMarker: "" };
+  const effectiveStep = rawStep !== null ? Math.floor(rawStep) : (txInfo.latestStepIndex !== null ? txInfo.latestStepIndex + 1 : null);
+
+  const hasExistingStateFile = existsSync(statePath);
+  const map = hasExistingStateFile ? readJsonStateMap(statePath) : {};
+  const prev = map[conversationId] && typeof map[conversationId] === "object" ? map[conversationId] : null;
+
+  // Avoid creating discipline state on passive no-tool pings that carry no compaction or reset signals.
+  if (!prev && toolNames.length === 0 && !explicitCompacted && !txInfo.compactionMarker) {
+    return "";
+  }
+
+  const entry = {
+    effectiveToolCalls: Number.isFinite(prev?.effectiveToolCalls) ? Math.max(0, Math.floor(prev.effectiveToolCalls)) : 0,
+    callsSinceLongReminder: Number.isFinite(prev?.callsSinceLongReminder) ? Math.max(0, Math.floor(prev.callsSinceLongReminder)) : 0,
+    lastBellAt: Number.isFinite(prev?.lastBellAt) ? prev.lastBellAt : 0,
+    lastProgressResetAt: Number.isFinite(prev?.lastProgressResetAt) && prev.lastProgressResetAt > 0 ? prev.lastProgressResetAt : nowMs,
+    lastLongReminderAt: Number.isFinite(prev?.lastLongReminderAt) ? prev.lastLongReminderAt : 0,
+    lastInvocationNum: Number.isFinite(prev?.lastInvocationNum) ? prev.lastInvocationNum : -1,
+    lastStep: Number.isFinite(prev?.lastStep) ? prev.lastStep : -1,
+    lastCompactionMarker: typeof prev?.lastCompactionMarker === "string" ? prev.lastCompactionMarker : "",
+    compactionGraceActive: prev?.compactionGraceActive === true,
+    updatedAt: nowMs,
+  };
+
+  const hasNewCompaction = Boolean(txInfo.compactionMarker && txInfo.compactionMarker !== entry.lastCompactionMarker);
+  const invocationReset = invocationNum !== null && entry.lastInvocationNum > 1 && invocationNum <= 1;
+  const stepReset = effectiveStep !== null && entry.lastStep > 1 && effectiveStep < entry.lastStep;
+
+  if (explicitCompacted || hasNewCompaction || invocationReset || stepReset) {
+    entry.effectiveToolCalls = 0;
+    entry.lastProgressResetAt = nowMs;
+    entry.compactionGraceActive = true;
+    if (txInfo.compactionMarker) entry.lastCompactionMarker = txInfo.compactionMarker;
+  }
+
+  let hadProgressReset = false;
+  let isReadOnlyTurn = false;
+  let hasEffectiveToolCall = false;
+
+  if (toolNames.length > 0) {
+    if (toolNames.some((t) => PROGRESS_RESET_TOOLS.has(t))) {
+      hadProgressReset = true;
+      entry.effectiveToolCalls = 0;
+      entry.lastProgressResetAt = nowMs;
+      entry.compactionGraceActive = false;
+      entry.callsSinceLongReminder += toolNames.length;
+    } else if (toolNames.every((t) => READ_ONLY_TOOLS.has(t))) {
+      isReadOnlyTurn = true;
+      entry.callsSinceLongReminder += toolNames.length;
+      if (entry.compactionGraceActive || (invocationNum !== null && invocationNum <= 1)) {
+        entry.effectiveToolCalls = 0;
+      }
+    } else {
+      const effectiveCount = toolNames.filter((t) => !READ_ONLY_TOOLS.has(t) && !PROGRESS_RESET_TOOLS.has(t)).length;
+      if (effectiveCount > 0) {
+        hasEffectiveToolCall = true;
+        entry.effectiveToolCalls += effectiveCount;
+        entry.compactionGraceActive = false;
+      }
+      entry.callsSinceLongReminder += toolNames.length;
+    }
+  }
+
+  if (invocationNum !== null) entry.lastInvocationNum = Math.floor(invocationNum);
+  if (effectiveStep !== null) entry.lastStep = effectiveStep;
+
+  const notices = [];
+  if (isPreInvocation) {
+    const bellAnchorAt = Math.max(entry.lastBellAt, entry.lastProgressResetAt);
+    const bellCooldownElapsed = nowMs - bellAnchorAt >= BELL_COOLDOWN_MS;
+    if (
+      hasEffectiveToolCall &&
+      !hadProgressReset &&
+      !isReadOnlyTurn &&
+      !entry.compactionGraceActive &&
+      entry.effectiveToolCalls >= BELL_MIN_EFFECTIVE_CALLS &&
+      bellCooldownElapsed
+    ) {
+      notices.push(
+        "[进度纪律敲钟] 本轮已连续执行多步改动：请先确保已有阶段成果落盘保存，用 1~2 句大白话向用户汇报当前结果、下一步与大致耗时档位（轻活/常规/深度），并刷新中文进度状态。",
+      );
+      entry.lastBellAt = nowMs;
+      entry.effectiveToolCalls = 0;
+    }
+
+    const longCooldownElapsed = entry.lastLongReminderAt === 0 || (nowMs - entry.lastLongReminderAt >= LONG_CONV_COOLDOWN_MS);
+    if (entry.callsSinceLongReminder >= LONG_CONV_MIN_TOOL_CALLS && longCooldownElapsed) {
+      notices.push(
+        "[长对话防遗忘提醒] 本会话工具调用已累计较多：请继续保持进度透明、小步落盘与正面结果归档；如上下文已偏臃肿，可顺手提醒用户用 /compact 压缩或整理交接单开新对话。",
+      );
+      entry.lastLongReminderAt = nowMs;
+      entry.callsSinceLongReminder = 0;
+    }
+  }
+
+  map[conversationId] = entry;
+  writeJsonStateMap(statePath, map);
+  return notices.join("\n\n");
+}
+
+function buildCompanionAnnotationNotice({
+  exoHome,
+  conversationId = "",
+  workspaceDir = "",
+  nowMs = resolveHookNowMs(),
+} = {}) {
+  if (!exoHome) return "";
+  const annotationsPath = join(exoHome, "companion-annotations.json");
+  let st;
+  try {
+    st = lstatSync(annotationsPath);
+  } catch {
+    return "";
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size <= 2 || st.size > COMPANION_ANNOTATIONS_MAX_BYTES) {
+    return "";
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(annotationsPath, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return "";
+  }
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : (Array.isArray(parsed?.annotations) ? parsed.annotations : (Array.isArray(parsed?.items) ? parsed.items : []));
+  if (rawList.length === 0) return "";
+
+  const curWs = normalizeCompareDir(workspaceDir);
+  const candidates = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (item.acked === true) continue;
+    if (typeof item.ackedAt === "string" && item.ackedAt.trim()) continue;
+
+    const note = sanitizeUntrustedText(item.note ?? item.text ?? item.comment ?? item.message ?? "", 240);
+    if (!note) continue;
+
+    const rawAnnWs = typeof item.workspaceDir === "string"
+      ? item.workspaceDir
+      : (typeof item.workspace_dir === "string" ? item.workspace_dir : (typeof item.projectDir === "string" ? item.projectDir : ""));
+    const annWs = normalizeCompareDir(rawAnnWs);
+    let scopeRank = 0;
+    if (annWs) {
+      if (!curWs) continue;
+      if (curWs === annWs) scopeRank = 2;
+      else if (curWs.startsWith(`${annWs}/`) || annWs.startsWith(`${curWs}/`)) scopeRank = 1;
+      else continue;
+    }
+
+    const source = sanitizeUntrustedText(item.source ?? item.app ?? item.from ?? "外部画布", 48) || "外部画布";
+    const targetRef = sanitizeUntrustedText(item.targetRef ?? item.target ?? item.targetFile ?? item.filePath ?? item.itemRef ?? "", 120);
+    const rawId = typeof item.id === "string" && item.id.trim()
+      ? item.id.trim()
+      : (typeof item.annotationId === "string" && item.annotationId.trim() ? item.annotationId.trim() : "");
+    const id = rawId || createHash("sha256").update(`${source}|${targetRef}|${note}|${String(item.createdAt || "")}`).digest("hex").slice(0, 16);
+    const rawTime = item.updatedAt ?? item.createdAt ?? item.at;
+    const parsedTime = typeof rawTime === "string" ? Date.parse(rawTime) : (typeof rawTime === "number" ? rawTime : NaN);
+    const ts = Number.isFinite(parsedTime) ? parsedTime : 0;
+
+    candidates.push({ id, source, note, targetRef, scopeRank, ts });
+  }
+  if (candidates.length === 0) return "";
+
+  const statePath = join(exoHome, "cache", "hook-companion-annotations-state.json");
+  const sessionKey = conversationId || "no-session";
+  const stateMap = existsSync(statePath) ? readJsonStateMap(statePath) : {};
+  const prevSession = stateMap[sessionKey] && typeof stateMap[sessionKey] === "object" ? stateMap[sessionKey] : null;
+  const seenList = Array.isArray(prevSession?.seenIds) ? prevSession.seenIds.filter((x) => typeof x === "string" && x) : [];
+  const seenSet = new Set(seenList);
+
+  const unseen = candidates
+    .filter((c) => !seenSet.has(c.id))
+    .sort((a, b) => (b.scopeRank - a.scopeRank) || (b.ts - a.ts) || a.id.localeCompare(b.id))
+    .slice(0, COMPANION_ANNOTATIONS_MAX_ITEMS);
+  if (unseen.length === 0) return "";
+
+  for (const item of unseen) {
+    seenList.push(item.id);
+    seenSet.add(item.id);
+  }
+  const trimmedSeen = seenList.length > COMPANION_SEEN_MAX_IDS ? seenList.slice(-COMPANION_SEEN_MAX_IDS) : seenList;
+  stateMap[sessionKey] = { seenIds: trimmedSeen, updatedAt: nowMs };
+  writeJsonStateMap(statePath, stateMap);
+
+  return unseen
+    .map((item) => {
+      const targetPart = item.targetRef ? `（目标：${item.targetRef}）` : "";
+      return `[外部画布人类批注提醒] 收到来自 ${item.source} 的最新批注：「${item.note}」${targetPart}。请先停下手头同方向绘制/修改，优先确认并回应该批注。`;
+    })
+    .join("\n");
 }
 
 async function handleSessionStart(exoHome, runtimeFilePath, payload) {
@@ -1905,6 +2277,13 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
     workspaceDir: history.historyRef?.workspaceDir || history.telemetryCwd || "",
   });
   if (guardrailNotice) parts.push(guardrailNotice);
+  evaluateDisciplineNotices({
+    exoHome,
+    eventName: "SessionStart",
+    conversationId: trustedConvId,
+    payload,
+    validTranscriptPath: history.validTranscriptPath,
+  });
   if (parts.length === 0 && !relayBlock) return {};
   const hasRelay = !!relayBlock || parts.some((p) => p.includes("[外骨骼来信") || p.includes("[外骨骼跨会话直达") || p.includes("[外骨骼项目协作提示"));
   const totalBudget = hasRelay ? Math.max(MAX_WORLD_MAP_CHARS, 12000) : MAX_WORLD_MAP_CHARS;
@@ -2061,6 +2440,28 @@ async function reportPreToolUseSource(exoHome, runtimeFilePath, payload) {
 async function handlePreToolUse(exoHome, runtimeFilePath, payload) {
   try {
     await reportPreToolUseSource(exoHome, runtimeFilePath, payload);
+    const history = resolveHistoryTelemetry(payload, exoHome);
+    if (!history.isSubagent && !history.identityConflict) {
+      const convId = history.sessionId || history.rawPayloadConvId || (process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
+      evaluateDisciplineNotices({ exoHome, eventName: "PreToolUse", conversationId: convId, payload });
+    }
+  } catch { /* fail-open */ }
+  return {};
+}
+
+function handlePostLifecycleEvent(eventName, exoHome, payload) {
+  try {
+    const history = resolveHistoryTelemetry(payload, exoHome);
+    if (!history.isSubagent && !history.identityConflict) {
+      const convId = history.sessionId || history.rawPayloadConvId || (process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
+      evaluateDisciplineNotices({
+        exoHome,
+        eventName,
+        conversationId: convId,
+        payload,
+        validTranscriptPath: history.validTranscriptPath,
+      });
+    }
   } catch { /* fail-open */ }
   return {};
 }
@@ -2180,15 +2581,35 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       teamText = teamResult.text;
       fallbackProjectNotice = formatFallbackProjectInviteNotice(leakedProjectMessages, teamResult.coveredDeliveryIds);
     }
+    const effectiveWorkspaceDir =
+      history.historyRef?.workspaceDir ||
+      telemetryCwd ||
+      resolveConfirmedProjectDirs(exoHome, payload, trustedConvId)[0] ||
+      "";
+    const annotationMatchWs =
+      effectiveWorkspaceDir ||
+      readOptionalStringField(payload, "workspaceDir", "workspace_dir", "projectDir", "project_dir", "cwd");
+    const companionNotice = buildCompanionAnnotationNotice({
+      exoHome,
+      conversationId: trustedConvId,
+      workspaceDir: annotationMatchWs,
+    });
+    const disciplineNotice = evaluateDisciplineNotices({
+      exoHome,
+      eventName: "PreInvocation",
+      conversationId: trustedConvId,
+      payload,
+      validTranscriptPath: history.validTranscriptPath,
+    });
     const guardrailNotice = buildGuardrailRealignNotice({
       exoHome,
       eventName: "PreInvocation",
       conversationId: trustedConvId,
       payload,
       validTranscriptPath: history.validTranscriptPath,
-      workspaceDir: history.historyRef?.workspaceDir || telemetryCwd || "",
+      workspaceDir: effectiveWorkspaceDir,
     });
-    const combined = [relayBlock, teamText, fallbackProjectNotice, guardrailNotice, resourceNotice].filter(Boolean).join("\n\n");
+    const combined = [relayBlock, companionNotice, teamText, fallbackProjectNotice, disciplineNotice, guardrailNotice, resourceNotice].filter(Boolean).join("\n\n");
     if (combined) {
       return {
         injectSteps: [
@@ -2201,6 +2622,15 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
       };
     }
     return {};
+  }
+  if (eventName === "Stop" && !isolatedNonRoot) {
+    evaluateDisciplineNotices({
+      exoHome,
+      eventName: "Stop",
+      conversationId: trustedConvId,
+      payload,
+      validTranscriptPath: history.validTranscriptPath,
+    });
   }
   if (runtimeAlive && body) {
     await postTelemetry(runtime, body).catch(() => false);
@@ -2236,6 +2666,8 @@ async function main() {
     output = await handleSessionStart(exoHome, runtimeFilePath, payload);
   } else if (eventName === "PreToolUse") {
     output = await handlePreToolUse(exoHome, runtimeFilePath, payload);
+  } else if (eventName === "PostInvocation" || eventName === "PostToolUse") {
+    output = handlePostLifecycleEvent(eventName, exoHome, payload);
   } else if (eventName === "PreInvocation" || eventName === "Stop") {
     output = await handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath);
   }

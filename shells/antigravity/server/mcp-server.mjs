@@ -1093,7 +1093,310 @@ function summarizeTickets(state) {
   };
 }
 
-function summarizeMobile(state, mobilePass = null, remoteStatus = null) {
+const EMULATOR_HINT_RE = /(?:^|[\s._:/-])(?:sdk_gphone\w*|sdk_phone\w*|emulator(?:-\d+)?|generic_x86(?:_64)?|goldfish|ranchu|vbox86p?|genymotion|bluestacks)|android\s+sdk\s+built\s+for/i;
+const DIRECT_RELAY_CMD_TYPES = new Set([
+  "ping", "status", "ocr", "decision_push", "edge_task", "edge_tasks",
+  "background_task", "mobile_action", "update_available",
+]);
+
+function isEmulatorDeviceHint(deviceName = "", deviceId = "") {
+  const combined = `${String(deviceName || "")} ${String(deviceId || "")}`.trim();
+  return Boolean(combined) && EMULATOR_HINT_RE.test(combined);
+}
+
+function parseIsoTimeMs(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function mobileDeviceTier(dev) {
+  const online = Boolean(dev?.online);
+  const emu = Boolean(dev?.isEmulator);
+  if (online && !emu) return 3;
+  if (online && emu) return 2;
+  if (!online && !emu) return 1;
+  return 0;
+}
+
+function compareUnifiedDevices(a, b) {
+  const tierDiff = mobileDeviceTier(b) - mobileDeviceTier(a);
+  if (tierDiff !== 0) return tierDiff;
+  const prefDiff = Number(Boolean(b?.preferred)) - Number(Boolean(a?.preferred));
+  if (prefDiff !== 0) return prefDiff;
+  const streamDiff = Number(Boolean(b?.streaming)) - Number(Boolean(a?.streaming));
+  if (streamDiff !== 0) return streamDiff;
+  const pollDiff = Number(Boolean(b?.polling)) - Number(Boolean(a?.polling));
+  if (pollDiff !== 0) return pollDiff;
+  const msDiff = parseIsoTimeMs(b?.lastSeenAt) - parseIsoTimeMs(a?.lastSeenAt);
+  if (msDiff !== 0) return msDiff;
+  return String(b?.lastSeenAt || "").localeCompare(String(a?.lastSeenAt || ""));
+}
+
+function normalizeKnownDeviceRecord(raw, { fromLegacy = false } = {}) {
+  const deviceId = String(raw?.deviceId || raw?.id || "").trim();
+  if (!deviceId) return null;
+  const deviceName = String(raw?.deviceName || raw?.name || raw?.host || deviceId).trim() || deviceId;
+  const online = Boolean(raw?.online || raw?.connected || raw?.streaming || raw?.polling);
+  const streaming = Boolean(raw?.streaming || raw?.connected);
+  const polling = Boolean(raw?.polling);
+  const transport = String(raw?.transport || (streaming ? "e2ee_stream" : (fromLegacy ? "legacy_lan" : "remote_e2ee"))).trim();
+  const isEmulator = raw?.isEmulator === true || isEmulatorDeviceHint(deviceName, deviceId);
+  return {
+    deviceId,
+    deviceName,
+    ...(raw?.appVersion ? { appVersion: String(raw.appVersion).trim() } : {}),
+    isEmulator,
+    online,
+    transport,
+    lastSeenAt: String(raw?.lastSeenAt || "").trim(),
+    preferred: Boolean(raw?.preferred),
+    streaming,
+    polling,
+    pendingCommands: Number(raw?.pendingCommands || 0),
+    ...(fromLegacy ? { legacy: true } : {}),
+  };
+}
+
+function mergeUnifiedMobileDevices({ unifiedDevices = [], relayDevices = [], streamDevices = [], legacyDevices = [] } = {}) {
+  const byId = new Map();
+  const upsert = (raw, opts = {}) => {
+    const rec = normalizeKnownDeviceRecord(raw, opts);
+    if (!rec) return;
+    const prev = byId.get(rec.deviceId);
+    if (!prev) {
+      byId.set(rec.deviceId, rec);
+      return;
+    }
+    if (opts.fromLegacy) {
+      if (rec.deviceName !== rec.deviceId && prev.deviceName === prev.deviceId) {
+        prev.deviceName = rec.deviceName;
+        prev.isEmulator = Boolean(prev.isEmulator || isEmulatorDeviceHint(prev.deviceName, prev.deviceId));
+      }
+      if (rec.online && !prev.online) {
+        prev.online = true;
+        prev.transport = "legacy_lan";
+      }
+      return;
+    }
+    if (rec.deviceName !== rec.deviceId && (prev.deviceName === prev.deviceId || prev.legacy)) {
+      prev.deviceName = rec.deviceName;
+    }
+    if (rec.appVersion && !prev.appVersion) prev.appVersion = rec.appVersion;
+    if (rec.streaming) {
+      prev.streaming = true;
+      prev.online = true;
+      prev.transport = "e2ee_stream";
+    } else if (rec.online) {
+      prev.online = true;
+    }
+    if (rec.polling) prev.polling = true;
+    if (rec.preferred) prev.preferred = true;
+    if (parseIsoTimeMs(rec.lastSeenAt) > parseIsoTimeMs(prev.lastSeenAt)) {
+      prev.lastSeenAt = rec.lastSeenAt;
+    }
+    prev.isEmulator = Boolean(prev.isEmulator || rec.isEmulator || isEmulatorDeviceHint(prev.deviceName, prev.deviceId));
+    delete prev.legacy;
+  };
+
+  for (const d of unifiedDevices) upsert(d, { fromLegacy: d?.legacy === true });
+  for (const d of relayDevices) upsert(d, { fromLegacy: false });
+  for (const d of streamDevices) {
+    upsert({
+      deviceId: d?.deviceId,
+      deviceName: d?.deviceName || d?.deviceId,
+      appVersion: d?.appVersion,
+      connected: d?.connected === true,
+      online: d?.connected === true,
+      streaming: d?.connected === true,
+      transport: "e2ee_stream",
+      lastSeenAt: d?.lastSeenAt || "",
+    }, { fromLegacy: false });
+  }
+  for (const d of legacyDevices) upsert(d, { fromLegacy: true });
+  return [...byId.values()].sort(compareUnifiedDevices);
+}
+
+async function fetchUnifiedMobileView({ refresh = false, includeLegacyState = false } = {}) {
+  const statusPath = refresh ? "/api/exoskeleton/mobile/status?refresh=1" : "/api/exoskeleton/mobile/status";
+  const [mobileStatus, relayStatus, streamStatus, frpStatus, legacyState] = await Promise.all([
+    daemonFetch(statusPath, { method: "GET", timeoutMs: 5000 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/mobile/relay/status", { method: "GET", timeoutMs: 4000 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/e2ee/stream/status", { method: "GET", timeoutMs: 4000 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/remote/frp/config", { method: "GET", timeoutMs: 4000 }).catch(() => null),
+    includeLegacyState ? daemonFetch("/state", { method: "GET", timeoutMs: 3000 }).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const legacyMc = legacyState?.mobileCompanion && typeof legacyState.mobileCompanion === "object" ? legacyState.mobileCompanion : null;
+  const legacyDevices = [];
+  if (Array.isArray(legacyMc?.knownDevices)) legacyDevices.push(...legacyMc.knownDevices);
+  const legDev = legacyMc?.mobileDevice && typeof legacyMc.mobileDevice === "object" ? legacyMc.mobileDevice : null;
+  const legLink = legacyMc?.companionLinkState && typeof legacyMc.companionLinkState === "object" ? legacyMc.companionLinkState : null;
+  if (legLink?.deviceId || legDev?.deviceId) {
+    legacyDevices.push({
+      deviceId: legLink?.deviceId || legDev?.deviceId,
+      deviceName: legLink?.deviceName || legDev?.deviceName || legLink?.deviceId || legDev?.deviceId,
+      online: legLink?.status === "connected" || Boolean(legDev?.online),
+      lastSeenAt: legDev?.lastSeenAt || "",
+    });
+  }
+
+  const backendUnified = mobileStatus?.unifiedMobile && typeof mobileStatus.unifiedMobile === "object"
+    ? mobileStatus.unifiedMobile
+    : null;
+  const devices = mergeUnifiedMobileDevices({
+    unifiedDevices: Array.isArray(backendUnified?.devices) ? backendUnified.devices : [],
+    relayDevices: Array.isArray(relayStatus?.devices) ? relayStatus.devices : [],
+    streamDevices: Array.isArray(streamStatus?.devices) ? streamStatus.devices : [],
+    legacyDevices,
+  });
+  const onlineDevices = devices.filter((d) => d.online);
+  const activeDevice = onlineDevices[0] || null;
+  const realDeviceOnlineCount = onlineDevices.filter((d) => !d.isEmulator).length;
+  const offlineEmulatorCount = devices.filter((d) => !d.online && d.isEmulator).length;
+
+  const frpRunning = Boolean(frpStatus?.frpc?.running || backendUnified?.tunnel?.frp?.running);
+  const frpPublicUrl = String(frpStatus?.config?.publicBaseUrl || backendUnified?.tunnel?.frp?.publicBaseUrl || "").trim();
+  const tunnel = backendUnified?.tunnel || {
+    running: frpRunning || Boolean(mobileStatus?.remote?.cloudflareRunning),
+    mode: frpRunning ? (frpStatus?.frpc?.mode || "frp") : (mobileStatus?.remote?.cloudflareRunning ? "cloudflare" : "none"),
+    publicUrl: frpPublicUrl || (Array.isArray(mobileStatus?.remote?.remoteUrls) ? String(mobileStatus.remote.remoteUrls[0] || "") : ""),
+    ingressListening: Boolean(frpStatus?.ingress?.listening),
+    ingressPort: Number(frpStatus?.ingress?.port || 0),
+    localIngressAlive: Boolean(frpStatus?.ingress?.listening),
+    frp: {
+      configured: Boolean(frpStatus?.configured?.configured || frpStatus?.config?.enabled),
+      running: frpRunning,
+      mode: String(frpStatus?.frpc?.mode || "none"),
+      publicBaseUrl: frpPublicUrl,
+      ingressListening: Boolean(frpStatus?.ingress?.listening),
+      ingressPort: Number(frpStatus?.ingress?.port || 0),
+      probeOk: Boolean(frpStatus?.probe?.ok || frpStatus?.lastReachable?.reachable),
+      lastError: String(frpStatus?.frpc?.error || frpStatus?.ingress?.error || ""),
+    },
+    remoteUrls: Array.isArray(mobileStatus?.remote?.remoteUrls) ? mobileStatus.remote.remoteUrls : [],
+  };
+
+  let diagnosis = typeof backendUnified?.diagnosis === "string" && backendUnified.diagnosis.trim() ? backendUnified.diagnosis.trim() : "";
+  if (activeDevice && !activeDevice.isEmulator && (!diagnosis || /未连上|暂无在线/.test(diagnosis))) {
+    diagnosis = activeDevice.streaming || activeDevice.transport === "e2ee_stream"
+      ? `手机真机（${activeDevice.deviceName}）已通过 4G/加密长连接在线，可直接操控`
+      : `手机真机（${activeDevice.deviceName}）已通过统一通道在线，可直接操控`;
+  } else if (!diagnosis) {
+    if (activeDevice && activeDevice.isEmulator) {
+      diagnosis = `当前仅安卓模拟器（${activeDevice.deviceName}）在线，真机尚未连接`;
+    } else if (tunnel.running || tunnel.ingressListening) {
+      diagnosis = `公网隧道运行正常${tunnel.publicUrl ? `（${tunnel.publicUrl}）` : ""}，但手机当前未连上加密长连接，请在手机打开 ShellMind 前台恢复连接`;
+    } else {
+      diagnosis = "当前暂无在线手机设备，且未启用公网加密隧道；请在手机 ShellMind 输入配对码或扫码连接";
+    }
+  }
+
+  const legacyOnline = Boolean(
+    legacyMc && (legacyMc.companionLinkState?.status === "connected" || legacyMc.mobileDevice?.online === true),
+  );
+  const pendingPairRequests = Array.isArray(legacyMc?.pendingPairRequests) ? legacyMc.pendingPairRequests.slice(0, 8) : [];
+
+  return {
+    online: onlineDevices.length > 0,
+    onlineCount: onlineDevices.length,
+    realDeviceOnlineCount,
+    offlineEmulatorCount,
+    transport: activeDevice ? activeDevice.transport : (tunnel.running ? tunnel.mode : "offline"),
+    activeDevice,
+    devices,
+    tunnel,
+    diagnosis,
+    legacyOnline,
+    legacyMounted: Boolean(legacyMc || (Array.isArray(legacyState?.tools) && legacyState.tools.some((t) => t?.name === "wb_mobile"))),
+    legacyLanListening: Boolean(legacyMc?.lanListening),
+    legacyLanPort: Number(legacyMc?.lanPort || 0),
+    pendingPairRequests,
+    mobileStatus,
+    relayStatus,
+    streamStatus,
+    frpStatus,
+    legacyState,
+  };
+}
+
+function formatDeviceBriefLine(d) {
+  const kind = d.isEmulator ? "模拟器" : "真机";
+  const status = d.online ? "在线" : "离线";
+  const pref = d.preferred ? " [首选]" : "";
+  const seen = d.lastSeenAt ? ` · 最近活跃 ${d.lastSeenAt}` : "";
+  return `- ${d.deviceName} (${d.deviceId})｜${kind}｜${status}${pref}｜通道 ${d.transport || "unknown"}${seen}`;
+}
+
+function extractImagesFromMobilePayload(raw) {
+  const collected = [];
+  const seenB64 = new Set();
+  const pushImg = (b64, mimeType = "image/jpeg") => {
+    if (typeof b64 !== "string") return;
+    const clean = b64.trim();
+    if (!clean || seenB64.has(clean)) return;
+    seenB64.add(clean);
+    collected.push({ mimeType: mimeType || "image/jpeg", base64: clean });
+  };
+  const stripObj = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "images" && Array.isArray(v)) {
+        for (const img of v) {
+          if (img && typeof img.base64 === "string" && img.base64) pushImg(img.base64, img.mimeType || "image/jpeg");
+        }
+        continue;
+      }
+      if ((k === "screenshotJpegB64" || k === "imageJpegB64" || k === "jpegBase64" || k === "screenshotBase64" || k === "imageBase64") && typeof v === "string" && v.trim()) {
+        pushImg(v, "image/jpeg");
+        continue;
+      }
+      if (k === "_mcpImages") continue;
+      if (k === "result" && v && typeof v === "object" && !Array.isArray(v)) {
+        out[k] = stripObj(v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
+  const cleanData = stripObj(raw);
+  const extraBlocks = collected.slice(0, 3).map((img) => ({ type: "image", data: img.base64, mimeType: img.mimeType }));
+  if (extraBlocks.length > 0 && cleanData && typeof cleanData === "object" && !Array.isArray(cleanData)) {
+    cleanData.imageCount = collected.length;
+  }
+  return { cleanData, extraBlocks };
+}
+
+async function fetchPendingCompanionAnnotations(workspaceDir = "") {
+  try {
+    const qs = new URLSearchParams({ unreadOnly: "1" });
+    if (workspaceDir) {
+      qs.set("workspaceDir", workspaceDir);
+      qs.set("includeGlobal", "1");
+    }
+    const res = await daemonFetch(`/api/exoskeleton/companion/annotations?${qs.toString()}`, {
+      method: "GET",
+      timeoutMs: 2500,
+    });
+    return Array.isArray(res?.annotations) ? res.annotations : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatCompanionAnnotationBanner(annotations) {
+  if (!Array.isArray(annotations) || annotations.length === 0) return "";
+  const latest = annotations[0];
+  const src = String(latest?.source || "companion");
+  const ref = latest?.targetRef ? ` @ ${latest.targetRef}` : "";
+  const preview = String(latest?.note || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return `【外部伴生画布批注提醒】存在 ${annotations.length} 条未读人类批注（最新来自 ${src}${ref}：「${preview}」），请优先处理后再继续。`;
+}
+
+function summarizeMobile(state, mobilePass = null, remoteStatus = null, unifiedMobile = null) {
   const mc = state?.mobileCompanion;
   const rc = state?.remoteCommander;
   const precomputedPairCode = mobilePass?.precomputedPairCode || mc?.precomputedPairCode || "";
@@ -1115,13 +1418,19 @@ function summarizeMobile(state, mobilePass = null, remoteStatus = null) {
         },
       }
     : null;
+  const unifiedOnline = Boolean(unifiedMobile?.online);
+  const unifiedActive = unifiedMobile?.activeDevice || null;
+  const unifiedDevices = Array.isArray(unifiedMobile?.devices) ? unifiedMobile.devices : [];
+  const unifiedDiagnosis = typeof unifiedMobile?.diagnosis === "string" ? unifiedMobile.diagnosis : "";
   if (!mc || typeof mc !== "object") {
     return {
-      mounted: false,
-      status: "uninstalled",
-      statusLabel: "待启用手机连接",
-      deviceName: "",
-      online: false,
+      mounted: unifiedOnline || unifiedDevices.length > 0,
+      status: unifiedOnline ? "connected" : "uninstalled",
+      statusLabel: unifiedOnline ? "已连接在线" : "待启用手机连接",
+      deviceName: unifiedActive?.deviceName || "",
+      deviceId: unifiedActive?.deviceId || "",
+      online: unifiedOnline,
+      transport: unifiedMobile?.transport || "offline",
       lanListening: false,
       lanPort: 0,
       candidateUrls: [],
@@ -1129,20 +1438,24 @@ function summarizeMobile(state, mobilePass = null, remoteStatus = null) {
       lanUrl,
       remoteWebUrl,
       remote: remoteSummary,
-      knownDevices: [],
+      knownDevices: unifiedDevices,
       pendingPairRequests: [],
       hasActivePairingCode: Boolean(precomputedPairCode),
       pairingCodeExpiresAt: precomputedExpiresAt,
       precomputedPairCode,
       precomputedExpiresAt,
-      summary: "复制一码全包配对链接或输入 6 位连接码，即可局域网、热点与加密远程直连电脑外骨骼。",
+      summary: unifiedDiagnosis || "复制一码全包配对链接或输入 6 位连接码，即可局域网、热点与加密远程直连电脑外骨骼。",
+      diagnosis: unifiedDiagnosis,
+      tunnel: unifiedMobile?.tunnel || null,
       recentApps: [],
       savedRecipes: [],
     };
   }
   const link = mc.companionLinkState && typeof mc.companionLinkState === "object" ? mc.companionLinkState : {};
   const dev = mc.mobileDevice && typeof mc.mobileDevice === "object" ? mc.mobileDevice : {};
-  const status = String(link.status || (dev.online ? "connected" : "unpaired"));
+  const legacyOnline = link.status === "connected" || Boolean(dev.online);
+  const online = unifiedOnline || legacyOnline;
+  const status = online ? "connected" : String(link.status || "unpaired");
   const statusMap = {
     connected: "已连接在线",
     reconnecting: "重连中",
@@ -1154,13 +1467,19 @@ function summarizeMobile(state, mobilePass = null, remoteStatus = null) {
     typeof x === "string"
       ? x
       : (x && typeof x === "object" ? (x.displayName || x.name || x.title || x.appName || x.app || x.id || "") : "");
+  const knownDevices = unifiedDevices.length > 0
+    ? unifiedDevices
+    : (Array.isArray(mc.knownDevices)
+      ? mc.knownDevices.slice(0, 8).map((d) => normalizeKnownDeviceRecord(d, { fromLegacy: true })).filter(Boolean).sort(compareUnifiedDevices)
+      : []);
   return {
     mounted: true,
     status,
     statusLabel: statusMap[status] || status,
-    online: status === "connected" || Boolean(dev.online),
-    deviceName: link.deviceName || dev.deviceName || manifest.name || "",
-    deviceId: link.deviceId || dev.deviceId || "",
+    online,
+    transport: unifiedActive?.transport || (legacyOnline ? "legacy_lan" : (unifiedMobile?.transport || "offline")),
+    deviceName: unifiedActive?.deviceName || link.deviceName || dev.deviceName || manifest.name || "",
+    deviceId: unifiedActive?.deviceId || link.deviceId || dev.deviceId || "",
     lanListening: Boolean(mc.lanListening),
     lanPort: Number(mc.lanPort || 0),
     candidateUrls: Array.isArray(mc.candidateUrls) ? mc.candidateUrls.slice(0, 6) : [],
@@ -1168,21 +1487,15 @@ function summarizeMobile(state, mobilePass = null, remoteStatus = null) {
     lanUrl,
     remoteWebUrl,
     remote: remoteSummary,
-    knownDevices: Array.isArray(mc.knownDevices)
-      ? mc.knownDevices.slice(0, 8).map((d) => ({
-          deviceId: d?.deviceId || "",
-          deviceName: d?.deviceName || d?.host || d?.deviceId || "未命名手机",
-          paired: Boolean(d?.paired),
-          online: Boolean(d?.online),
-          lastSeenAt: d?.lastSeenAt || "",
-        }))
-      : [],
+    knownDevices,
     pendingPairRequests: Array.isArray(mc.pendingPairRequests) ? mc.pendingPairRequests.slice(0, 6) : [],
     hasActivePairingCode: Boolean(mc.hasActivePairingCode || precomputedPairCode),
     pairingCodeExpiresAt: mc.pairingCodeExpiresAt || precomputedExpiresAt,
     precomputedPairCode,
     precomputedExpiresAt,
-    summary: typeof mc.companionSummary === "string" ? mc.companionSummary : "",
+    summary: unifiedDiagnosis || (typeof mc.companionSummary === "string" ? mc.companionSummary : ""),
+    diagnosis: unifiedDiagnosis,
+    tunnel: unifiedMobile?.tunnel || null,
     recentApps: Array.isArray(manifest.recentApps) ? manifest.recentApps.map(formatEntry).filter(Boolean).slice(0, 10) : [],
     savedRecipes: Array.isArray(manifest.savedRecipes) ? manifest.savedRecipes.map(formatEntry).filter(Boolean).slice(0, 10) : [],
     remoteEnabled: Boolean(rc?.enabled),
@@ -1242,7 +1555,7 @@ async function buildUiSnapshot(opts = {}) {
     ? daemonFetch(`/state${wsParam}`, { method: "GET", timeoutMs: 4000 })
     : daemonFetch(`/state${wsParam}`, { method: "GET", timeoutMs: 4000 }).catch(() => ({}));
 
-  const [health, caps, state, parts, mobilePass, cortexCards, surfaceState, remoteStatus, mobileHostsRes, pairUriRes, memorySync, safetyStatus, blindReviewState] = await Promise.all([
+  const [health, caps, state, parts, mobilePass, cortexCards, surfaceState, remoteStatus, mobileHostsRes, mobileStatusRes, pairUriRes, memorySync, safetyStatus, blindReviewState] = await Promise.all([
     daemonFetch("/health", { method: "GET", timeoutMs: 2000 }).catch(() => ({ ok: true, pid: daemon.pid, version: daemon.version })),
     daemonFetch("/capabilities", { method: "GET", timeoutMs: 2500 }).catch(() => ({ ok: true, connectedShells: [], effectiveCapabilities: [] })),
     statePromise,
@@ -1252,6 +1565,7 @@ async function buildUiSnapshot(opts = {}) {
     daemonFetch(`/api/exoskeleton/surface/state${wsParam}`, { method: "GET", timeoutMs: 2500 }).catch(() => null),
     daemonFetch("/api/exoskeleton/remote/status", { method: "GET", timeoutMs: 2500 }).catch(() => null),
     daemonFetch("/api/exoskeleton/mobile/hosts", { method: "GET", timeoutMs: 2500 }).catch(() => null),
+    daemonFetch("/api/exoskeleton/mobile/status", { method: "GET", timeoutMs: 2500 }).catch(() => null),
     daemonFetch("/mobile/pair-uri", { method: "GET", timeoutMs: 2500 }).catch(() => null),
     daemonFetch("/api/exoskeleton/memory/sync", { method: "GET", timeoutMs: 2500 }).catch(() => null),
     daemonFetch("/api/exoskeleton/safety/status", { method: "GET", timeoutMs: 2500 }).catch(() => null),
@@ -1263,7 +1577,7 @@ async function buildUiSnapshot(opts = {}) {
   const enabledParts = partsList.filter((p) => p && p.enabled !== false && p.status !== "disabled");
   const connectedShells = Array.isArray(caps?.connectedShells) ? caps.connectedShells : [];
   const mobileHosts = Array.isArray(mobileHostsRes?.hosts) ? mobileHostsRes.hosts : [];
-  const mobileSummary = summarizeMobile(state, mobilePass, remoteStatus);
+  const mobileSummary = summarizeMobile(state, mobilePass, remoteStatus, mobileStatusRes?.unifiedMobile || null);
   const pairUri = typeof pairUriRes?.pairUri === "string" && pairUriRes.pairUri.startsWith("exo://pair")
     ? pairUriRes.pairUri
     : "";
@@ -1523,10 +1837,11 @@ const TOOL_DEFINITIONS = [
         registerPreview: { type: "boolean", description: "可选：把手机截图同步登记到预览。" },
         previewLabel: { type: "string", description: "可选：登记预览时的中文标签。" },
         timeoutMs: { type: "number", description: "可选：等待手机回传超时毫秒（默认 25000，上限 45000）。" },
+        deviceId: { type: "string", description: "可选：op=mobile 指定目标手机设备 ID，或 op=mobile_pair(remove/select) 指定要移除/设为首选的设备 ID。" },
         pairAction: {
           type: "string",
-          enum: ["code", "list", "approve", "reject", "ticket", "discover"],
-          description: "op=mobile_pair 时的子动作，默认 code（生成 6 位配对码）。",
+          enum: ["code", "list", "approve", "reject", "ticket", "discover", "prune_emulators", "remove", "select"],
+          description: "op=mobile_pair 时的子动作：code(生成 6 位配对码，默认) | list(列出全部已知设备明细与待审请求) | prune_emulators(一键清理离线僵尸模拟器) | remove(按 deviceId 移除设备) | select(按 deviceId 设首选真机) | discover(优先返回统一通道在线设备与真机) | approve/reject/ticket。",
         },
         requestId: { type:"string", description:"保存请求号，或手机配对审批的原请求号。" },
         expectedVersion: { type:"string",description:"原先核对的 currentVersionId。artifact_write 必填，artifact_check 可选。" },
@@ -1563,11 +1878,15 @@ const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["manifest", "assets", "status", "capabilities", "directory", "borrow", "sessions", "send_session", "session_status", "read_delivery", "ack_delivery", "handoff_pack", "handoff_ready", "mobile_relay", "frp_status", "overview", "snooze_question", "policies", "set_policy", "check_policy", "notify_policy", "quiet_digest", "sync", "timeline", "handoff", "handoff_status", "inbox", "ack_handoff"],
           description:
-            "操作：manifest(紧凑全知目录) | assets(本机资产，refresh=true重扫) | status/capabilities/directory(中枢状态、能力与可借地图) | borrow(跨宿主借力) | sessions(在线会话，full=true全量) | send_session/session_status/read_delivery/ack_delivery(跨会话发信、查态、读原文与签收) | handoff_pack/handoff_ready(脱敏交接包/完工卡) | mobile_relay/frp_status(公网手机/隧道) | overview(工作区快照) | snooze_question(待决暂收) | policies/set_policy/check_policy/notify_policy/quiet_digest(调度与边界策略) | sync/timeline(同步与时间线) | handoff/handoff_status/inbox/ack_handoff(交接便笺)。",
+            "操作：manifest(紧凑全知目录) | assets(本机资产，refresh=true重扫) | status/capabilities/directory(中枢状态、能力与可借地图) | borrow(跨宿主借力) | sessions(在线会话，支持 limit/query/keyword 模糊筛选与 full=true 全量) | send_session/session_status/read_delivery/ack_delivery(跨会话发信、查态、读原文与签收) | handoff_pack/handoff_ready(脱敏交接包/完工卡) | mobile_relay/frp_status(公网手机/隧道) | overview(工作区快照) | snooze_question(待决暂收) | policies/set_policy/check_policy/notify_policy/quiet_digest(调度与边界策略) | sync/timeline(同步与时间线) | handoff/handoff_status/inbox/ack_handoff(交接便笺)。",
         },
         capability: { type: "string", description: "borrow 借用能力 ID（如 host.delegate）。" },
         targetHostId: { type: "string", description: "borrow / send_session / sessions 目标宿主 ID。" },
         hostId: { type: "string", description: "sessions / session_status / read_delivery 宿主筛选。" },
+        limit: { type: "number", description: "sessions 返回条数上限（紧凑模式默认 20，最大 200；全量模式可选截断）。" },
+        query: { type: "string", description: "sessions 模糊筛选关键词（按标题、项目名、工作区路径、会话 ID 大小写不敏感匹配）。" },
+        keyword: { type: "string", description: "sessions query 的别名，大小写不敏感模糊过滤。" },
+        fromSessionId: { type: "string", description: "send_session 原发件会话 ID（默认自动附带当前 ANTIGRAVITY_CONVERSATION_ID，环境缺失时可显式传入以支持按投递编号定向回信）。" },
         mode: { type: "string", enum: ["existing", "new", "auto"], description: "send_session 模式：existing | new | auto。" },
         wake: { type: "string", enum: ["existing", "queue"], description: "发往反重力已有会话：queue 仅留信，existing 直接唤醒（需 UUID 与稳定 idempotencyKey）。" },
         model: { type: "string", description: "send_session(new) 可选模型。" },
@@ -2006,30 +2325,207 @@ async function handleExoExec(args = {}) {
   const sid = typeof args.sessionId === "string" && args.sessionId.trim() ? args.sessionId.trim() : undefined;
 
   if (op === "state") {
-    const snap = await buildUiSnapshot({ workspaceDir: wsDir, sessionId: sid, strictWorkspace: Boolean(wsDir || sid) });
+    const [snap, pendingCompanionAnnotations] = await Promise.all([
+      buildUiSnapshot({ workspaceDir: wsDir, sessionId: sid, strictWorkspace: Boolean(wsDir || sid) }),
+      fetchPendingCompanionAnnotations(wsDir || ""),
+    ]);
     const hitWs = snap.workspace.dir || wsDir || "";
+    const banner = formatCompanionAnnotationBanner(pendingCompanionAnnotations);
+    const lines = [
+      ...(banner ? [banner] : []),
+      `中枢在线（端口 ${snap.daemon.port}），工作区：${hitWs}（${snap.workspace.name}），手机：${snap.mobile.statusLabel}${snap.mobile.deviceName ? `（${snap.mobile.deviceName}）` : ""}，预览 ${snap.previews.count} 项，工单 ${snap.tickets.total} 个。`,
+    ];
     return okResult(
-      `中枢在线（端口 ${snap.daemon.port}），工作区：${hitWs}（${snap.workspace.name}），手机：${snap.mobile.statusLabel}，预览 ${snap.previews.count} 项，工单 ${snap.tickets.total} 个。`,
-      { ...snap, workspaceDir: hitWs },
+      lines.join("\n"),
+      {
+        ...snap,
+        workspaceDir: hitWs,
+        pendingCompanionAnnotations,
+        pendingCompanionAnnotationCount: pendingCompanionAnnotations.length,
+      },
     );
   }
 
   if (op === "mobile_status") {
-    const ready = await ensureMobileCompanionReady();
-    const mobile = summarizeMobile(ready.state);
+    const view = await fetchUnifiedMobileView({ refresh: true, includeLegacyState: true });
+    const tunnelDesc = view.tunnel?.running
+      ? `运行正常（模式：${view.tunnel.mode || "tunnel"}${view.tunnel.publicUrl ? `，地址：${view.tunnel.publicUrl}` : ""}${view.tunnel.ingressListening ? `，本机入口 127.0.0.1:${view.tunnel.ingressPort} ${view.tunnel.localIngressAlive ? "探活正常" : "监听中"}` : ""}）`
+      : (view.tunnel?.frp?.configured
+        ? `未运行（${view.tunnel.frp.lastError || "请检查隧道进程"}）`
+        : "未启用");
     const lines = [
-      `手机伴侣状态：${mobile.statusLabel}${mobile.deviceName ? `（${mobile.deviceName}）` : ""}`,
-      mobile.lanListening ? `无线伴侣局域网端口：${mobile.lanPort}` : "无线伴侣局域网端口尚未监听",
-      mobile.summary || "",
-    ].filter(Boolean);
-    return okResult(lines.join("\n"), { ok: true, op, mounted: ready.mounted, mobile });
+      `手机连接状态：${view.online ? "在线" : "离线"}（在线 ${view.onlineCount} 台，真机在线 ${view.realDeviceOnlineCount} 台）`,
+      `首选目标设备：${view.activeDevice ? `${view.activeDevice.deviceName} (${view.activeDevice.deviceId})｜${view.activeDevice.isEmulator ? "模拟器" : "真机"}｜通道 ${view.activeDevice.transport}` : "暂无在线设备"}`,
+      `公网加密隧道：${tunnelDesc}`,
+      `一体化诊断：${view.diagnosis}`,
+      view.devices.length > 0
+        ? `已知设备清单（共 ${view.devices.length} 台，真机优先）：\n${view.devices.map(formatDeviceBriefLine).join("\n")}`
+        : "已知设备清单：暂无已登记设备",
+    ];
+    const mobileCompat = {
+      mounted: view.online || view.devices.length > 0 || view.legacyMounted,
+      online: view.online,
+      status: view.online ? "connected" : "offline",
+      statusLabel: view.online ? "已连接在线" : "当前离线",
+      transport: view.transport,
+      deviceId: view.activeDevice?.deviceId || "",
+      deviceName: view.activeDevice?.deviceName || "",
+      isEmulator: Boolean(view.activeDevice?.isEmulator),
+      lanListening: view.legacyLanListening,
+      lanPort: view.legacyLanPort,
+      knownDevices: view.devices,
+      pendingPairRequests: view.pendingPairRequests,
+      tunnel: view.tunnel,
+      diagnosis: view.diagnosis,
+      summary: view.diagnosis,
+    };
+    return okResult(lines.join("\n"), {
+      ok: true,
+      op,
+      online: view.online,
+      onlineCount: view.onlineCount,
+      realDeviceOnlineCount: view.realDeviceOnlineCount,
+      offlineEmulatorCount: view.offlineEmulatorCount,
+      activeDevice: view.activeDevice,
+      tunnel: view.tunnel,
+      diagnosis: view.diagnosis,
+      devices: view.devices,
+      knownDevices: view.devices,
+      mounted: mobileCompat.mounted,
+      mobile: mobileCompat,
+      relay: view.relayStatus,
+      e2eeStream: view.streamStatus,
+      frp: view.frpStatus,
+    });
   }
 
   if (op === "mobile_pair") {
-    await ensureMobileCompanionReady();
     const pairAction = String(args.pairAction || "code").trim().toLowerCase();
 
+    if (pairAction === "prune_emulators") {
+      const data = await daemonFetch("/api/exoskeleton/mobile/relay/devices/prune", { method: "POST", body: {}, timeoutMs: 8000 });
+      const devices = Array.isArray(data?.devices) ? data.devices : [];
+      const removedCount = Number(data?.removedCount || 0);
+      const removedIds = Array.isArray(data?.removedIds) ? data.removedIds : [];
+      const text = removedCount > 0
+        ? `已清理 ${removedCount} 台离线僵尸模拟器（${removedIds.join("、")}）。剩余已知设备 ${devices.length} 台：\n${devices.map(formatDeviceBriefLine).join("\n") || "（空）"}`
+        : `当前没有需要清理的离线模拟器。已知设备共 ${devices.length} 台。`;
+      return okResult(text, {
+        ok: true,
+        op,
+        pairAction,
+        removedCount,
+        removedIds,
+        knownDevices: devices,
+        devices,
+        data: { ...data, knownDevices: devices },
+      });
+    }
+
+    if (pairAction === "remove") {
+      const targetDeviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+      if (!targetDeviceId) return errorResult("exo_exec(mobile_pair, remove) 需要提供 deviceId");
+      const data = await daemonFetch("/api/exoskeleton/mobile/relay/devices/remove", {
+        method: "POST",
+        body: { deviceId: targetDeviceId },
+        timeoutMs: 8000,
+      });
+      const devices = Array.isArray(data?.devices) ? data.devices : [];
+      return okResult(
+        data?.removed ? `已移除设备 ${targetDeviceId}，剩余已知设备 ${devices.length} 台。` : `未在设备台账中找到 ${targetDeviceId}。`,
+        { ok: true, op, pairAction, deviceId: targetDeviceId, removed: Boolean(data?.removed), knownDevices: devices, devices, data: { ...data, knownDevices: devices } },
+      );
+    }
+
+    if (pairAction === "select") {
+      const targetDeviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+      if (!targetDeviceId) return errorResult("exo_exec(mobile_pair, select) 需要提供 deviceId");
+      const data = await daemonFetch("/api/exoskeleton/mobile/relay/devices/select", {
+        method: "POST",
+        body: { deviceId: targetDeviceId },
+        timeoutMs: 8000,
+      });
+      const devices = Array.isArray(data?.devices) ? data.devices : [];
+      return okResult(
+        `已将 ${data?.device?.deviceName || targetDeviceId} (${targetDeviceId}) 设为默认首选手机目标。`,
+        { ok: true, op, pairAction, preferredDeviceId: targetDeviceId, device: data?.device || null, knownDevices: devices, devices, data: { ...data, knownDevices: devices } },
+      );
+    }
+
+    if (pairAction === "list") {
+      const view = await fetchUnifiedMobileView({ refresh: false, includeLegacyState: true });
+      const knownDevices = view.devices.map((d) => ({
+        deviceId: d.deviceId,
+        deviceName: d.deviceName,
+        isEmulator: Boolean(d.isEmulator),
+        online: Boolean(d.online),
+        transport: d.transport,
+        lastSeenAt: d.lastSeenAt || "",
+        preferred: Boolean(d.preferred),
+        ...(d.appVersion ? { appVersion: d.appVersion } : {}),
+      }));
+      const lines = [
+        `待审批配对请求 ${view.pendingPairRequests.length} 条，已知设备 ${knownDevices.length} 台（在线 ${view.onlineCount} 台，真机在线 ${view.realDeviceOnlineCount} 台）。`,
+        `一体化诊断：${view.diagnosis}`,
+        ...(knownDevices.length > 0 ? knownDevices.map(formatDeviceBriefLine) : ["- 暂无已知手机设备"]),
+      ];
+      return okResult(
+        lines.join("\n"),
+        {
+          ok: true,
+          op,
+          pairAction,
+          pendingPairRequests: view.pendingPairRequests,
+          knownDevices,
+          devices: knownDevices,
+          diagnosis: view.diagnosis,
+          data: { pendingPairRequests: view.pendingPairRequests, knownDevices },
+        },
+      );
+    }
+
+    if (pairAction === "discover") {
+      const [view, legacyDisc] = await Promise.all([
+        fetchUnifiedMobileView({ refresh: true, includeLegacyState: true }),
+        daemonFetch("/remote/mobile/discover", { method: "POST", body: {}, timeoutMs: 6000 }).catch(() => null),
+      ]);
+      const legacyFound = Array.isArray(legacyDisc?.devices) ? legacyDisc.devices : [];
+      const merged = mergeUnifiedMobileDevices({
+        unifiedDevices: view.devices,
+        legacyDevices: legacyFound,
+      });
+      const lines = [
+        `统一手机发现结果（共 ${merged.length} 台，优先在线真机）：`,
+        `一体化诊断：${view.diagnosis}`,
+        ...(merged.length > 0 ? merged.map(formatDeviceBriefLine) : ["- 暂未发现手机设备"]),
+      ];
+      return okResult(lines.join("\n"), {
+        ok: true,
+        op,
+        pairAction,
+        activeDevice: merged.find((d) => d.online) || null,
+        knownDevices: merged,
+        devices: merged,
+        diagnosis: view.diagnosis,
+        data: { knownDevices: merged, activeDevice: merged.find((d) => d.online) || null, legacyDiscover: legacyDisc },
+      });
+    }
+
     if (pairAction === "code") {
+      const pairBundle = await daemonFetch("/mobile/pair-uri", { method: "GET", timeoutMs: 6000 }).catch(() => null);
+      if (pairBundle?.pairCode || pairBundle?.pairUri) {
+        const code = String(pairBundle.pairCode || "");
+        const uri = String(pairBundle.pairUri || "");
+        return okResult(
+          [
+            code ? `6 位手机连接码：${code}` : "",
+            uri ? `一码全包配对链接：${uri}` : "",
+            "在手机 ShellMind 中粘贴配对链接或输入连接码即可接入本机外骨骼（支持 4G/Wi-Fi 加密直连）。",
+          ].filter(Boolean).join("\n"),
+          { ok: true, op, pairAction, data: pairBundle },
+        );
+      }
+      await ensureMobileCompanionReady();
       const data = await daemonFetch("/remote/mobile/pair/code/generate", { method: "POST", body: {}, timeoutMs: 8000 });
       const code = data?.code || data?.pairingCode || "";
       return okResult(
@@ -2040,15 +2536,7 @@ async function handleExoExec(args = {}) {
       );
     }
 
-    if (pairAction === "list") {
-      const state = await daemonFetch("/state", { method: "GET", timeoutMs: 4000 });
-      const mobile = summarizeMobile(state);
-      return okResult(
-        `待审批配对请求 ${mobile.pendingPairRequests.length} 条，已知设备 ${mobile.knownDevices.length} 台。`,
-        { ok: true, op, pairAction, pendingPairRequests: mobile.pendingPairRequests, knownDevices: mobile.knownDevices },
-      );
-    }
-
+    await ensureMobileCompanionReady();
     if (pairAction === "approve" || pairAction === "reject") {
       const requestId = typeof args.requestId === "string" ? args.requestId.trim() : "";
       if (!requestId) return errorResult(`exo_exec(mobile_pair, ${pairAction}) 需要提供 requestId`);
@@ -2068,19 +2556,10 @@ async function handleExoExec(args = {}) {
       return okResult(`已生成手机网页临时配对链接：${data?.url || ""}`, { ok: true, op, pairAction, data });
     }
 
-    if (pairAction === "discover") {
-      const data = await daemonFetch("/remote/mobile/discover", { method: "POST", body: {}, timeoutMs: 10000 });
-      return okResult(`局域网设备发现结果：\n${clipText(JSON.stringify(data, null, 2), 8000)}`, { ok: true, op, pairAction, data });
-    }
-
     return errorResult(`未知的 pairAction：${pairAction}`);
   }
 
   if (op === "mobile") {
-    const ready = await ensureMobileCompanionReady();
-    if (!ready.mounted) {
-      return errorResult("本机外骨骼中枢尚未成功挂载无线移动伴侣零件（mobile-companion），请检查中枢零件开关。");
-    }
     const mobileOp = typeof args.mobileOp === "string" && args.mobileOp.trim()
       ? args.mobileOp.trim()
       : (typeof args.action === "string" && args.action.trim() ? args.action.trim() : "bg_catalog");
@@ -2090,7 +2569,7 @@ async function handleExoExec(args = {}) {
       "goal", "app", "preferFallbackFlash", "packageName", "steps", "recipeId",
       "reason", "ticketId", "readOnly", "includeScreenshot", "registerPreview",
       "previewLabel", "timeoutMs", "allowQueueOffline", "query", "text", "url",
-      "maxPages", "stopKeywords",
+      "uri", "direction", "maxPages", "stopKeywords", "forceOcr", "imageBase64",
     ]) {
       if (args[key] !== undefined) passThrough[key] = args[key];
     }
@@ -2098,46 +2577,107 @@ async function handleExoExec(args = {}) {
       Object.assign(passThrough, args.extra);
     }
 
-    const data = await invokeDaemonTool(
-      "wb_mobile",
-      { op: mobileOp, ...passThrough },
-      { workspaceDir: wsDir, timeoutMs: Math.min(50000, Math.max(15000, Number(args.timeoutMs) || 35000)) },
+    const view = await fetchUnifiedMobileView({ refresh: false, includeLegacyState: true });
+    const requestedDeviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+    const relayOnlineDevices = view.devices.filter((d) => d.online && !d.legacy);
+    let targetRelayDevice = null;
+    if (requestedDeviceId && requestedDeviceId.toLowerCase() !== "auto") {
+      targetRelayDevice = relayOnlineDevices.find((d) => d.deviceId === requestedDeviceId)
+        || (args.allowQueueOffline === true ? { deviceId: requestedDeviceId, deviceName: requestedDeviceId, transport: "remote_e2ee" } : null);
+    } else {
+      targetRelayDevice = relayOnlineDevices[0] || null;
+    }
+
+    const effectiveTimeoutMs = Math.min(55000, Math.max(5000, Number(args.timeoutMs) || 35000));
+
+    // Primary unified path: dispatch via mobileRelay (full-duplex E2EE stream or encrypted long-poll)
+    if (targetRelayDevice) {
+      const lowerOp = mobileOp.toLowerCase();
+      const commandType = DIRECT_RELAY_CMD_TYPES.has(lowerOp) ? lowerOp : "background_task";
+      const payload = DIRECT_RELAY_CMD_TYPES.has(lowerOp)
+        ? { ...passThrough }
+        : { op: mobileOp, ...passThrough };
+
+      const relayRes = await daemonFetch("/api/exoskeleton/mobile/relay/dispatch", {
+        method: "POST",
+        timeoutMs: effectiveTimeoutMs + 5000,
+        body: {
+          deviceId: targetRelayDevice.deviceId,
+          commandType,
+          payload,
+          waitForResult: true,
+          timeoutMs: effectiveTimeoutMs,
+        },
+      });
+
+      const { cleanData, extraBlocks } = extractImagesFromMobilePayload(relayRes);
+      const failed = !cleanData || cleanData.ok === false || cleanData.timedOut === true || cleanData.blockedBySafetyGuard === true;
+      const summaryText = failed
+        ? `手机执行 ${mobileOp} 未成功（设备：${targetRelayDevice.deviceName}，通道：${cleanData?.transport || targetRelayDevice.transport}）：${cleanData?.error || cleanData?.status || JSON.stringify(cleanData)}`
+        : `手机执行 ${mobileOp} 完成（设备：${targetRelayDevice.deviceName}，通道：${cleanData?.transport || targetRelayDevice.transport}）：\n${clipText(JSON.stringify(cleanData, null, 2), 14000)}`;
+      if (failed) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: summaryText }, ...extraBlocks],
+          structuredContent: {
+            ok: false,
+            op,
+            mobileOp,
+            transport: cleanData?.transport || targetRelayDevice.transport || "mobile_relay",
+            deviceId: targetRelayDevice.deviceId,
+            deviceName: targetRelayDevice.deviceName,
+            data: cleanData,
+          },
+        };
+      }
+      return okResult(
+        summaryText,
+        {
+          ok: true,
+          op,
+          mobileOp,
+          transport: cleanData?.transport || targetRelayDevice.transport || "mobile_relay",
+          deviceId: targetRelayDevice.deviceId,
+          deviceName: targetRelayDevice.deviceName,
+          data: cleanData,
+        },
+        extraBlocks,
+      );
+    }
+
+    // Transparent fallback: only use legacy LAN wb_mobile when legacy LAN companion is actually online
+    if (view.legacyOnline && view.legacyMounted) {
+      const data = await invokeDaemonTool(
+        "wb_mobile",
+        { op: mobileOp, ...passThrough },
+        { workspaceDir: wsDir, timeoutMs: Math.min(50000, Math.max(15000, effectiveTimeoutMs)) },
+      );
+      const { cleanData, extraBlocks } = extractImagesFromMobilePayload(data);
+      const failed = cleanData && typeof cleanData === "object" && cleanData.ok === false;
+      const summaryText = failed
+        ? `手机执行 ${mobileOp} 未成功（旧局域网通道）：${cleanData.error || cleanData.message || JSON.stringify(cleanData)}`
+        : `手机执行 ${mobileOp} 完成（旧局域网通道）：\n${clipText(JSON.stringify(cleanData, null, 2), 14000)}`;
+      if (failed) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: summaryText }, ...extraBlocks],
+          structuredContent: { ok: false, op, mobileOp, transport: "legacy_lan", data: cleanData },
+        };
+      }
+      return okResult(summaryText, { ok: true, op, mobileOp, transport: "legacy_lan", data: cleanData }, extraBlocks);
+    }
+
+    return errorResult(
+      `当前无在线手机设备，无法执行 ${mobileOp}。诊断：${view.diagnosis}`,
+      {
+        op,
+        mobileOp,
+        online: false,
+        diagnosis: view.diagnosis,
+        tunnel: view.tunnel,
+        knownDevices: view.devices,
+      },
     );
-
-    const extraBlocks = [];
-    let cleanData = data;
-    if (data && typeof data === "object") {
-      const rawImages = [];
-      if (Array.isArray(data.images)) {
-        for (const img of data.images) {
-          if (img && typeof img.base64 === "string" && img.base64) {
-            rawImages.push({ mimeType: img.mimeType || "image/jpeg", base64: img.base64 });
-          }
-        }
-      } else if (typeof data.screenshotJpegB64 === "string" && data.screenshotJpegB64) {
-        rawImages.push({ mimeType: "image/jpeg", base64: data.screenshotJpegB64 });
-      }
-      if (rawImages.length > 0) {
-        const { images: _drop1, screenshotJpegB64: _drop2, _mcpImages: _drop3, ...rest } = data;
-        cleanData = { ...rest, imageCount: rawImages.length };
-        for (const img of rawImages.slice(0, 3)) {
-          extraBlocks.push({ type: "image", data: img.base64, mimeType: img.mimeType });
-        }
-      }
-    }
-
-    const failed = cleanData && typeof cleanData === "object" && cleanData.ok === false;
-    const summaryText = failed
-      ? `手机执行 ${mobileOp} 未成功：${cleanData.error || cleanData.message || JSON.stringify(cleanData)}`
-      : `手机执行 ${mobileOp} 完成：\n${clipText(JSON.stringify(cleanData, null, 2), 14000)}`;
-    if (failed) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: summaryText }, ...extraBlocks],
-        structuredContent: { ok: false, op, mobileOp, data: cleanData },
-      };
-    }
-    return okResult(summaryText, { ok: true, op, mobileOp, data: cleanData }, extraBlocks);
   }
 
   if (op === "preview") {
@@ -2204,12 +2744,129 @@ async function handleExoBus(args = {}) {
     return okResult(JSON.stringify(data), data);
   }
   if (op === "status") {
-    const snap = await buildUiSnapshot({ workspaceDir: wsDir });
+    const [snap, pendingCompanionAnnotations] = await Promise.all([
+      buildUiSnapshot({ workspaceDir: wsDir }),
+      fetchPendingCompanionAnnotations(wsDir || ""),
+    ]);
     const hostList = snap.shells.map((s) => s.hostName || s.hostId).join("、") || "无";
+    const banner = formatCompanionAnnotationBanner(pendingCompanionAnnotations);
+    const lines = [
+      ...(banner ? [banner] : []),
+      `外骨骼中枢在线（PID ${snap.daemon.pid}，端口 ${snap.daemon.port}，已运行 ${snap.daemon.uptimeSec}s）。`,
+      `已连接宿主：${hostList}`,
+      `独立网页地址：${snap.daemon.uiUrl}`,
+    ];
     return okResult(
-      `外骨骼中枢在线（PID ${snap.daemon.pid}，端口 ${snap.daemon.port}，已运行 ${snap.daemon.uptimeSec}s）。\n已连接宿主：${hostList}\n独立网页地址：${snap.daemon.uiUrl}`,
-      { ok: true, daemon: snap.daemon, workspace: snap.workspace, shells: snap.shells, effectiveCapabilities: snap.effectiveCapabilities },
+      lines.join("\n"),
+      {
+        ok: true,
+        daemon: snap.daemon,
+        workspace: snap.workspace,
+        shells: snap.shells,
+        effectiveCapabilities: snap.effectiveCapabilities,
+        pendingCompanionAnnotations,
+        pendingCompanionAnnotationCount: pendingCompanionAnnotations.length,
+      },
     );
+  }
+  if (op === "sessions") {
+    const qs = new URLSearchParams();
+    const filterHost = String(args.hostId || args.targetHostId || "").trim();
+    if (filterHost) qs.set("hostId", filterHost);
+    if (wsDir) qs.set("workspaceDir", wsDir);
+    const raw = await daemonFetch(`/api/exoskeleton/sessions${qs.toString() ? `?${qs.toString()}` : ""}`, {
+      method: "GET",
+      timeoutMs: 12000,
+    });
+    if (!raw || raw.ok === false) {
+      return errorResult(raw?.error || "查询会话列表失败", raw || {});
+    }
+    const rawSessions = Array.isArray(raw.sessions) ? raw.sessions : [];
+    const rawHosts = Array.isArray(raw.hosts) ? raw.hosts : [];
+    const rawQuery = typeof args.query === "string" && args.query.trim()
+      ? args.query.trim()
+      : (typeof args.keyword === "string" ? args.keyword.trim() : "");
+    const terms = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    const isFull = args.full === true;
+    const explicitLimit = typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
+      ? Math.min(200, Math.floor(args.limit))
+      : 0;
+    const effectiveLimit = isFull ? (explicitLimit || rawSessions.length) : (explicitLimit || 20);
+
+    const runStateRank = (runState) => {
+      const upper = String(runState || "").trim().toUpperCase();
+      if (upper === "RUN_STATE_RUNNING" || upper === "RUNNING" || upper === "WORKING" || upper === "BUSY") return 2;
+      if (upper === "RUN_STATE_WAITING" || upper === "WAITING" || upper === "ACTIVE") return 1;
+      return 0;
+    };
+    const trimStr = (v, max = 140) => {
+      const s = typeof v === "string" ? v.trim() : "";
+      return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+    };
+    const matchesTerms = (s) => {
+      if (terms.length === 0) return true;
+      const ws = String(s?.workspaceDir || s?.cwd || "");
+      const proj = String(s?.projectName || (ws ? basename(ws) : ""));
+      const hay = [
+        s?.title, proj, ws, s?.id, s?.sessionId, s?.hostId, s?.hostName, s?.lastMessagePreview,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    };
+
+    const sortedMatched = rawSessions
+      .filter(matchesTerms)
+      .slice()
+      .sort((a, b) => {
+        const rankDiff = runStateRank(b?.runState) - runStateRank(a?.runState);
+        if (rankDiff !== 0) return rankDiff;
+        const timeDiff = parseIsoTimeMs(b?.updatedAt || b?.updateTime) - parseIsoTimeMs(a?.updatedAt || a?.updateTime);
+        if (timeDiff !== 0) return timeDiff;
+        return String(b?.updatedAt || "").localeCompare(String(a?.updatedAt || ""));
+      });
+
+    const sliced = sortedMatched.slice(0, Math.max(0, effectiveLimit));
+    const sessionsOut = isFull
+      ? sliced
+      : sliced.map((s) => {
+          const ws = trimStr(s?.workspaceDir || s?.cwd, 180);
+          const proj = trimStr(s?.projectName || (ws ? basename(ws) : ""), 60);
+          const preview = trimStr(s?.lastMessagePreview, 80);
+          return {
+            hostId: trimStr(s?.hostId, 40),
+            id: trimStr(s?.id || s?.sessionId, 80),
+            title: trimStr(s?.title, 80),
+            ...(proj ? { projectName: proj } : {}),
+            runState: trimStr(s?.runState || "RUN_STATE_IDLE", 32),
+            workspaceDir: ws,
+            updatedAt: trimStr(s?.updatedAt || s?.updateTime, 48),
+            ...(preview ? { lastMessagePreview: preview } : {}),
+          };
+        });
+
+    const hostsOut = isFull
+      ? rawHosts
+      : rawHosts.map((h) => ({
+          hostId: trimStr(h?.hostId, 40),
+          hostName: trimStr(h?.hostName || h?.hostId, 60),
+          online: Boolean(h?.online),
+          callable: Boolean(h?.callable),
+          sessionCount: Number(h?.sessionCount ?? (Array.isArray(h?.sessions) ? h.sessions.length : 0)),
+        }));
+
+    const out = {
+      ok: true,
+      compact: !isFull,
+      hostCount: hostsOut.length,
+      sessionCount: sortedMatched.length,
+      totalSessionCount: rawSessions.length,
+      returnedSessions: sessionsOut.length,
+      ...(rawQuery ? { query: rawQuery } : {}),
+      limit: effectiveLimit,
+      truncated: sortedMatched.length > sessionsOut.length,
+      hosts: hostsOut,
+      sessions: sessionsOut,
+    };
+    return okResult(JSON.stringify(out, null, 2), out);
   }
   if (op === "borrow" && !String(args.capability || "").trim() && !String(args.targetHostId || "").trim()) {
     return errorResult("exo_bus(borrow) 至少需要提供 capability 或 targetHostId");
@@ -2241,20 +2898,33 @@ async function handleExoBus(args = {}) {
       : { ...data, actor:HOST_ID, ...(sid ? { sessionId:sid } : {}) }, 12000);
   }
   if (op === "ack_delivery" || op === "send_session") {
-    const sid = resolveTrustedSessionId();
+    const envSid = resolveTrustedSessionId();
     const ack = op === "ack_delivery";
     // For send_session, hostId and sessionId name the recipient. Only fromSessionId names the sender.
     const actors = ack ? [...PROJECT_TEAM_ACTOR_KEYS, "ackedBy"] : ["actor", "actorHost", "fromHost"];
     const sessions = ack ? [...PROJECT_TEAM_SESSION_KEYS, "conversationId"] : ["fromSessionId", "actorSessionId"];
-    const mismatch = callerMismatch(args, sid, actors, sessions);
-    if (mismatch) return mismatch;
-    if (ack && !sid) return errorResult(SESSION_HELP, { reason: "session_required" });
+    if (ack || envSid) {
+      const mismatch = callerMismatch(args, envSid, actors, sessions);
+      if (mismatch) return mismatch;
+    } else {
+      const actorMismatch = callerMismatch(args, envSid, actors, []);
+      if (actorMismatch) return actorMismatch;
+    }
+    if (ack && !envSid) return errorResult(SESSION_HELP, { reason: "session_required" });
+    const rawExplicitFrom = !ack && typeof args.fromSessionId === "string" ? args.fromSessionId.trim() : "";
+    if (!ack && !envSid && rawExplicitFrom && (rawExplicitFrom.length > 160 || /[\r\n\0]/.test(rawExplicitFrom))) {
+      return errorResult("fromSessionId 格式无效（长度超限或包含非法控制字符）", { reason: "invalid_from_session_id" });
+    }
+    const effectiveFromSid = envSid || rawExplicitFrom;
     const body = { ...args, op };
     for (const key of [...actors, ...sessions]) delete body[key];
-    if (ack) return callCoreMcp("exo_bus", { ...body, actor: HOST_ID, sessionId: sid }, 12000);
-    const result = await callCoreMcp("exo_bus", { ...body, fromHost: HOST_ID, ...(sid ? { fromSessionId: sid } : {}) },
-      Math.min(60000, Math.max(5000, reqTimeout + 5000)));
-    if (sid || result.isError || result.structuredContent?.replyHint) return result;
+    if (ack) return callCoreMcp("exo_bus", { ...body, actor: HOST_ID, sessionId: envSid }, 12000);
+    const result = await callCoreMcp(
+      "exo_bus",
+      { ...body, fromHost: HOST_ID, ...(effectiveFromSid ? { fromSessionId: effectiveFromSid } : {}) },
+      Math.min(60000, Math.max(5000, reqTimeout + 5000)),
+    );
+    if (effectiveFromSid || result.isError || result.structuredContent?.replyHint) return result;
     const replyHint = "未取得原发件会话地址，无法按投递编号定向回信。请核对原投递，不要重复发送。";
     return { ...result, content: [...result.content, { type: "text", text: replyHint }],
       structuredContent: { ...result.structuredContent, replyHint } };
