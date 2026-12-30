@@ -5,6 +5,7 @@ const hash=value=>digest(JSON.stringify(value));
 const id=(host,session)=>"p-"+hash([host,session]).slice(0,22);
 export const roomMessageId=x=>typeof x==="string"&&/^room-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(x);
 const valid=x=>typeof x==="string"&&/^p-[0-9a-f]{22}$/.test(x);
+const anon=x=>typeof x==="string"&&/^anon-\d{4}$/.test(x);
 const text=x=>typeof x==="string" && !!x.trim() && !x.includes("\0");
 const stamp=x=>typeof x==="string" && Number.isFinite(Date.parse(x)) && new Date(x).toISOString()===x;
 function sharedFields(row,ws) {
@@ -56,7 +57,7 @@ function collect(api,fromSelf) {
         !sharedRoomRow(e,api.ws) || !sharedRoomRow(d,api.ws))continue;
     const m=d.message;
     if(sharedRoomRow(m,api.ws) && roomMessageId(m.id) && text(m.text) &&
-        ["group","join"].includes(m.kind) && (m.fromId==="owner" || valid(m.fromId)) && Array.isArray(m.targets)){
+        ["group","join"].includes(m.kind) && (m.fromId==="owner" || valid(m.fromId) || anon(m.fromId)) && Array.isArray(m.targets)){
       if(m.kind==="group" && roomMessageId(m.replyTo) && valid(m.fromId))waiting.delete(bySlot(m.replyTo,m.fromId));
       const age=stamp(m.at)?now-Date.parse(m.at):NaN;
       if(!fromSelf || (m.fromId===me && e.actor===api.actor && age>=0 && age<15*60*1000)) {

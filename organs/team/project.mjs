@@ -1,20 +1,16 @@
-import { check, digest, only, organ, query, root, state, text } from "./common.mjs";
-import { inspectPreview, snapshot } from "./files.mjs";
+import { check, digest, only, organ, state, text } from "./common.mjs";
+import { snapshot } from "./files.mjs";
+import { preview } from "../../core/participant-review/delivery.mjs";
+export { checkAttachment, preview } from "../../core/participant-review/delivery.mjs";
+
+// The display list omits missing files. Their version IDs and approvals still exist.
+export const savedPreviews = (api, s) => organ(api, s, "wb_plan", { action: "preview", op: "list" });
 
 export const nodeRef = (s, node) => digest(JSON.stringify([s.workspaceDir, node])).slice(0, 24);
 export function findNode(s, id) {
   const node = s.blueprint.nodes.find(n => n.id === id);
   check(node, "本项目不存在该章节 " + id);
   return node;
-}
-export async function preview(api, s, id) {
-  const item = s.previews?.versions?.find(v => v.versionId === id);
-  if (!item) return { versionId: id, integrity: "not-found" };
-  const info = await inspectPreview(s.workspaceDir, item);
-  if (["matched", "unbound"].includes(info.integrity)) {
-    info.previewUrl = (api.origin || "") + root + "/preview" + query(s.workspaceDir) + "&versionId=" + encodeURIComponent(id);
-  }
-  return info;
 }
 
 async function checkPreview(api, s, id) {
@@ -35,7 +31,8 @@ async function changePreview(api, s, a) {
     }
     if (a.versionId !== undefined) {
       check(typeof a.versionId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(a.versionId), "预览版本号无效");
-      check(!s.previews.versions.some(v => v.versionId === a.versionId), "预览版本已存在，请使用新版本号");
+      const saved = await savedPreviews(api, s);
+      check(!saved.versions.some(v => v.versionId === a.versionId), "预览版本已存在，请使用新版本号");
     }
     const label = a.label === undefined ? "" : text(a.label, "label", 160);
     snap = await snapshot(ws, a.filePath, a.kind, a.attachment, a.items);
@@ -78,16 +75,6 @@ async function changePreview(api, s, a) {
 }
 
 const nodeKeys = ["id", "title", "summary", "form", "scenario", "capability", "dependsOn", "parentId", "previewVersionId"];
-
-export async function checkAttachment(api, s, info) {
-  if (!info.previewRef) return;
-  const v = await preview(api, s, info.previewRef.versionId);
-  info.deliveryPreview = v;
-  if (v.integrity !== "matched" || v.sha256 !== info.previewRef.sha256) {
-    info.integrity = "changed";
-    info.reason = "交付时附带的沙盘内容已变化或不可用";
-  }
-}
 
 async function revision(api, s, a) {
   only(a, ["node", "nodeRef", "whyChanged", "reason", "draftId", "closeDraftIds", ...nodeKeys, "nodeId", "content"]);

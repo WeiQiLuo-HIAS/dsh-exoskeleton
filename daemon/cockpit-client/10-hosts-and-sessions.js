@@ -131,6 +131,9 @@ function resolveRoleTheme(hostId, kind) {
   if (id === "web-ai" || id.indexOf("webai") >= 0 || id.indexOf("web_ai") >= 0) {
     return { cls: "role-webai", chip: "webai", abbr: "网", isOrgan: false };
   }
+  if (id === "api-observer" || id === "api_observer" || id.indexOf("api-observer") >= 0) {
+    return { cls: "role-api-observer", chip: "api-observer", abbr: "观", isOrgan: false };
+  }
   if (id.indexOf("codex") >= 0) {
     return { cls: "role-codex", chip: "codex", abbr: "C", isOrgan: false };
   }
@@ -157,6 +160,7 @@ function friendlyHostName(hostId, rawName) {
   if (id === "shellmind-mobile") return "ShellMind 手机";
   if (id === "shellmind" || id === "mobile") return "ShellMind";
   if (id === "claude-code" || id === "claude") return "Claude Code";
+  if (id === "api-observer" || id === "api_observer") return "API 观察员";
   if (id === "codex") return "Codex";
   return sanitizePlainCopy(String(rawName || hostId || "本地助手"));
 }
@@ -377,6 +381,16 @@ function getUnifiedHostsList() {
     var detDsh = findDetectedHost("dsh");
     if (detDsh && detDsh.detected) upsert("dsh", { label: "DSH", online: Boolean(detDsh.connected) });
   }
+  if (state.apiObservers && Array.isArray(state.apiObservers.sessions) && state.apiObservers.sessions.length > 0) {
+    if (!map["api-observer"] || !Array.isArray(map["api-observer"].sessions) || map["api-observer"].sessions.length === 0) {
+      upsert("api-observer", {
+        label: "API 观察员",
+        online: true,
+        sessions: state.apiObservers.sessions,
+        sessionCount: state.apiObservers.sessions.length
+      });
+    }
+  }
   if (state.webAiStatus) {
     var webSess = Array.isArray(state.webAiStatus.sessions) ? state.webAiStatus.sessions : [];
     var readyWeb = webSess.filter(function (ws) { return ws && ws.status === "ready"; });
@@ -399,7 +413,7 @@ function getUnifiedHostsList() {
     map["web-ai"].isWebAi = true;
   }
 
-  var hostRank = { antigravity: 0, codex: 1, dsh: 2, "claude-code": 3, "web-ai": 4, shellmind: 9, mobile: 9 };
+  var hostRank = { antigravity: 0, codex: 1, "api-observer": 2, dsh: 3, "claude-code": 4, "web-ai": 5, shellmind: 9, mobile: 9 };
   return order.map(function (k) { return map[k]; }).sort(function (a, b) {
     if (a.isMobile !== b.isMobile) return a.isMobile ? 1 : -1;
     if (a.isWebAi && !b.isWebAi && !b.isMobile && b.online && !a.online) return 1;
@@ -664,14 +678,17 @@ function renderSidebarSessions() {
       });
       var stateLabel = waitingItem ? "等你指示" : (busy ? "运行中" : (matchedLane && matchedLane.laneState === "active" ? "干活中" : "传话"));
       var stateStyle = waitingItem ? ' style="color:var(--exo-amber);font-weight:600"' : (busy ? ' style="color:var(--exo-brand-accent-ink);font-weight:600"' : '');
+      var liveStatusText = (s.statusText && String(s.statusText).trim() !== "待命中")
+        ? sanitizePlainCopy(String(s.statusText).trim())
+        : "";
       var detailText = waitingItem
         ? ("等你指示：" + String(waitingItem.summary || "需要拍板").slice(0, 26))
         : (matchedLane && matchedLane.step
           ? String(matchedLane.step).slice(0, 28)
-          : (busy ? (s.projectName ? ("正在「" + s.projectName + "」处理任务") : "正在运行处理任务") : ""));
+          : (busy ? (liveStatusText || (s.projectName ? ("正在「" + s.projectName + "」处理任务") : "正在运行处理任务")) : ""));
       var tip = waitingItem
         ? ("群里等你指示：" + String(waitingItem.summary || ""))
-        : (matchedLane && matchedLane.step ? ("当前步骤：" + matchedLane.step) : (busy ? "正在运行处理任务" : "点击查看或传话"));
+        : (matchedLane && matchedLane.step ? ("当前步骤：" + matchedLane.step) : (busy ? (liveStatusText || "正在运行处理任务") : "点击查看或传话"));
       var detailCls = waitingItem ? "session-sub-detail is-waiting" : (busy ? "session-sub-detail is-working" : "session-sub-detail");
       return '<button type="button" class="session-sub-item' + (detailText ? ' has-detail' : '') + '" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
         '<span class="session-sub-top">' +
@@ -747,6 +764,9 @@ function getMergedCollabLanes() {
       if (!isRunning) continue;
       coveredSessions[sid] = true;
       var sTitle = sanitizeSessionDisplayTitle(String(s.title || s.name || ""), h.hostId, s) || friendlyHostName(h.hostId, h.hostId);
+      var sStatusText = (s.statusText && String(s.statusText).trim() !== "待命中")
+        ? sanitizePlainCopy(String(s.statusText).trim())
+        : "";
       out.push({
         id: "live-" + sid,
         name: sTitle,
@@ -754,7 +774,7 @@ function getMergedCollabLanes() {
         targetSessionId: sid,
         kind: "session",
         laneState: "active",
-        step: s.projectName ? ("正在处理「" + s.projectName + "」") : "正在运行处理任务",
+        step: sStatusText || (s.projectName ? ("正在处理「" + s.projectName + "」") : "正在运行处理任务"),
         idleSeconds: 0,
         waitingOn: [],
         reworkRound: 0
@@ -789,7 +809,11 @@ function syncCollabNavVisibility() {
   item.classList.remove("hidden");
   if (badge) {
     var lanes = getMergedCollabLanes();
-    var activeCnt = lanes.filter(function (l) { return l.laneState !== "done"; }).length;
+    var activeTopics = (Array.isArray(state.topicTasks) ? state.topicTasks : [])
+      .filter(function (t) { return t && t.attentionState !== "done" && t.attentionState !== "idle"; }).length;
+    var activeThoughts = (Array.isArray(state.thoughtTopics) ? state.thoughtTopics : [])
+      .filter(function (t) { return t && t.status !== "concluded" && t.status !== "stopped" && t.status !== "done"; }).length;
+    var activeCnt = lanes.filter(function (l) { return l.laneState !== "done"; }).length + activeTopics + activeThoughts;
     badge.textContent = String(activeCnt);
     badge.classList.toggle("hidden", activeCnt === 0);
     var hasStalled = lanes.some(function (l) { return l.laneState === "stalled"; });

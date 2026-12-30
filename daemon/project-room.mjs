@@ -5,20 +5,24 @@ import { addressing } from "../organs/team/room-address.mjs";
 import { canObserveProject, customRoomScope } from "../organs/team/channels.mjs";
 import { actions as projectActions } from "../organs/team/coordination.mjs";
 import { sharedRoomRow } from "../organs/team/room-attention.mjs";
-import { basename, join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
-import { audienceChange, createRoomNotifier, digest, dispatchRoom, invitationOutcomes, proof, scheduleRoomDeliveries } from "./project-room-delivery.mjs";
+import { basename, extname, isAbsolute, join } from "node:path";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { audienceChange, catchupReminderBody, createRoomNotifier, digest, dispatchRoom, invitationOutcomes, proof, scheduleRoomDeliveries } from "./project-room-delivery.mjs";
 import { buildRoomContext } from "./project-room-context.mjs";
 import { roomConversation } from "./project-room-conversation.mjs";
 import { duringRead } from "./mobile-workspace-read.mjs";
 import { inProject } from "./project-room-records.mjs";
 import {
+  anonymousAliasOf,
+  anonymousIdOf,
   buildDisambiguatedNames,
   cleanLegacyParticipantName,
   formatReadableMemberName,
   hash,
   hostName,
   indexProject,
+  isAnonymousId,
+  isAnonymousMessage,
   isMachinePlaceholderLabel,
   keyOf,
   letterReceipt,
@@ -26,9 +30,12 @@ import {
   makePeople,
   person,
   protocol,
+  roomAnonymousIdentity,
   validRoomAddress,
 } from "./project-room-feed.mjs";
 import { bindVersionLockedReference } from "./room-thread-contract.mjs";
+import { createRoomThreadLinksStore } from "./room-thread-links.mjs";
+import { createClaimProvenanceStore, NOTE_TYPES, projectAnchorForViewer, toThoughtAttachmentRef } from "./claim-provenance.mjs";
 import { filterHumanVisibleWorkspaces, isNoiseProjectLabel, resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
 
 const all = "@all";
@@ -42,10 +49,32 @@ const idOk = s => typeof s==="string" && /^[\w.:-]{1,120}$/.test(s);
 const good = (s,limit) => typeof s==="string" && !!s.trim() && !s.includes("\0") && s.length<=limit;
 const now = () => new Date().toISOString();
 const HOST_QUERY_TIMEOUT_MS = 6500;
+const CATALOG_FRESH_TTL_MS = 3200;
+const CATALOG_STALE_TTL_MS = 30_000;
+const CATALOG_STALE_WAIT_MS = 450;
 const FAST_DELIVERY_WAIT_MS = 350;
 const WIN_RETRYABLE_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EEXIST"]);
 const EMPTY_FROZEN_LOG = Object.freeze([]);
 const REGISTRY_WRITE_QUEUES = new Map();
+const STALE_WAIT_SENTINEL = Symbol("catalog-stale-wait");
+
+function sanitizeClientRequestId(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed !== raw || trimmed.length > 120 || /[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  return idOk(trimmed) ? trimmed : "";
+}
+
+function maxRoomSeqFromRecords(records) {
+  let seq = 0;
+  for (const r of records || []) {
+    const m = r?.message;
+    if (!m || !m.id) continue;
+    const persisted = Number.isSafeInteger(m.seq) && m.seq > 0 ? m.seq : 0;
+    seq = persisted > seq ? persisted : seq + 1;
+  }
+  return seq;
+}
 
 const cap = (promise, ms=HOST_QUERY_TIMEOUT_MS) => new Promise(resolve => {
   const timer=setTimeout(()=>resolve(null),ms);
@@ -282,6 +311,7 @@ const createRoomRegistry = root => {
     return {
       kicked: raw?.kicked && typeof raw.kicked === "object" && !Array.isArray(raw.kicked) ? raw.kicked : {},
       muted: raw?.muted && typeof raw.muted === "object" && !Array.isArray(raw.muted) ? raw.muted : {},
+      watermarks: raw?.watermarks && typeof raw.watermarks === "object" && !Array.isArray(raw.watermarks) ? raw.watermarks : {},
     };
   };
   const ensureOverride = (reg, ws) => {
@@ -291,9 +321,10 @@ const createRoomRegistry = root => {
       reg.scopeOverrides[k] = reg.scopeOverrides[ws];
       delete reg.scopeOverrides[ws];
     }
-    const slot = reg.scopeOverrides[k] || (reg.scopeOverrides[k] = { kicked: {}, muted: {} });
+    const slot = reg.scopeOverrides[k] || (reg.scopeOverrides[k] = { kicked: {}, muted: {}, watermarks: {} });
     if (!slot.kicked || typeof slot.kicked !== "object" || Array.isArray(slot.kicked)) slot.kicked = {};
     if (!slot.muted || typeof slot.muted !== "object" || Array.isArray(slot.muted)) slot.muted = {};
+    if (!slot.watermarks || typeof slot.watermarks !== "object" || Array.isArray(slot.watermarks)) slot.watermarks = {};
     return slot;
   };
   return { file, bakFile, read, write, update, getOverride, ensureOverride };
@@ -336,22 +367,59 @@ function buildScopeNameMaps(scopeMembers, allPeople) {
 const joinText = name => "邀请 "+name+" 加入本群，并交接当前上下文。";
 const safeFallbackRoomName = label => {
   const cleaned = cleanLegacyParticipantName(label, { historicalFallback: true });
-  return /^(?:Codex|反重力|DSH|ShellMind)(?:（历史会话）|\s*\(\d+\))?$/i.test(cleaned) ? cleaned : "历史成员";
+  return /^(?:Codex|反重力|DSH|API 观察员|ShellMind)(?:（历史会话）|\s*\(\d+\))?$/i.test(cleaned) ? cleaned : "历史成员";
 };
-function sharedMessage(m, people, sharedNameMap = null) {
+function sharedMessage(m, people, sharedNameMap = null, ws = "", salt = "") {
   // Old kick notices interpolated the owner's private session title.
   if (m.kind==="system" && m.title==="成员变动") return {...m,text:"一位成员已被移出群聊。"};
   const room=m.kind==="group" || m.kind==="join";
   const name=(id,label)=>{
+    if (isAnonymousId(id)) return anonymousAliasOf({ anonymousId: id, anonymousAlias: label }, ws, salt);
     if (id==="owner") return "机主";
     if (id==="system") return "系统";
     if (sharedNameMap instanceof Map && sharedNameMap.has(id)) return sharedNameMap.get(id);
     if (people.map.has(id)) return roomPerson(people.map.get(id), sharedNameMap).name;
     return room ? safeFallbackRoomName(label) : cleanLegacyParticipantName(label, { historicalFallback: true });
   };
-  const targets=m.targets.map(t=>({...t,name:name(t.id,t.name)}));
-  return {...m,targets,from:m.fromId==="owner"?"机主":(m.fromId==="system"?"系统":name(m.fromId,m.from)),
-    ...(m.kind==="join"?{text:joinText(targets[0]?.name || "历史成员")}:{})};
+  const targets=(Array.isArray(m.targets)?m.targets:[]).map(t=>({...t,name:name(t.id,t.name)}));
+  const {
+    anonymous: _anonymous,
+    anonymousId: _anonymousId,
+    anonymousAlias: _anonymousAlias,
+    selfAnonymous: _selfAnonymous,
+    realFrom: _realFrom,
+    realFromId: _realFromId,
+    isOwner: _isOwner,
+    ownerAnonymous: _ownerAnonymous,
+    agentAnonymous: _agentAnonymous,
+    externalBlindSeat: _externalBlindSeat,
+    anonymousSeat: _anonymousSeat,
+    anonymousAudit: _anonymousAudit,
+    senderHostId: _senderHostId,
+    senderSessionId: _senderSessionId,
+    senderActor: _senderActor,
+    clientRequestId: _clientRequestId,
+    requestId: _requestId,
+    ...cleanMsg
+  } = m;
+  if (isAnonymousMessage(m)) {
+    const anonId = anonymousIdOf(m, ws, salt);
+    const anonAlias = anonymousAliasOf(m, ws, salt);
+    const rawTitle = typeof cleanMsg.title === "string" ? cleanMsg.title : "";
+    const safeTitle = (!rawTitle || /机主|全群|全员/.test(rawTitle))
+      ? (targets.length ? "点名" : "讨论")
+      : rawTitle;
+    return {
+      ...cleanMsg,
+      broadcast: false,
+      title: safeTitle,
+      targets,
+      from: anonAlias,
+      fromId: anonId,
+    };
+  }
+  return {...cleanMsg,targets,from:cleanMsg.fromId==="owner"?"机主":(cleanMsg.fromId==="system"?"系统":name(cleanMsg.fromId,cleanMsg.from)),
+    ...(cleanMsg.kind==="join"?{text:joinText(targets[0]?.name || "历史成员")}:{})};
 }
 // Return just the opaque routing revision to the paired / local owner.
 // A display name, active badge or clock tick does not change the target.
@@ -396,28 +464,337 @@ function validateRoomLink(input,messages,agent) {
     ...(anchor && {refMessageId:anchor}), ...(version && {refVersionId:version})}};
 }
 
-const fields = new Set(["requireAddressed","sentRequestId","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","targets","participantId","recipientRefs",
+const fields = new Set(["requireAddressed","sentRequestId","sinceSeq","forceRefresh","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","participantsOnly","targets","participantId","recipientRefs","excludeParticipantIds",
   "text","detail","index","limit","summary","broadcast","messageId","replyTo","cursor","title","memberIds","muted","reason","scope","task","etaMinutes","etaText","nextWork",
-  "attachments","autoReplyTarget","keepWorking","done","mentionTargets","waitForDeliveries"]);
+  "attachments","autoReplyTarget","keepWorking","done","mentionTargets","waitForDeliveries","anonymous","anonymousSeat",
+  "draftRevision","expectedRevision","draftClientId","draftText","draftMeta",
+  "rootMessageId","includeSubReplies","note","kind","summaryMessageId","anchorId","quote","charStart","charEnd","attachmentId","attachmentIndex","fileName","name","sha256","url","mime","size","region","caption","filePath","version","lineStart","lineEnd","excerpt","topicKey","isRequirement","requirementLabel","label","supersedesAnchorIds","artifacts","effectiveAt","type","sourceMessageId","attachmentRef","supersedesPrevious","consumerKind","consumerId","consumerLabel","sectionKey","citedAtNoteSeq","citedAt","effectiveContext","citationId","reviewedUpToSeq","reviewNote","asOf"]);
 
-function normalizeAttachments(raw) {
+export const ROOM_MAX_ATTACHMENTS = 8;
+export const ROOM_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+export const ROOM_UPLOAD_JSON_LIMIT_BYTES = 30 * 1024 * 1024;
+export const SAFE_UPLOAD_FILE_RE = /^[a-z0-9_-]{8,64}\.[a-z0-9]{1,8}$/i;
+export const ROOM_UPLOAD_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
+export const ROOM_UPLOAD_TEXT_EXTS = new Set([
+  ".md", ".markdown", ".txt", ".json", ".jsonl", ".csv", ".tsv", ".log",
+  ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
+  ".xml", ".cdxml", ".svg", ".html", ".htm", ".css", ".scss", ".less",
+  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+  ".py", ".sh", ".ps1", ".bat", ".cmd", ".sql",
+  ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".r",
+  ".tex", ".bib", ".mol", ".sdf", ".smi", ".smiles", ".xyz", ".cif",
+]);
+export const ROOM_UPLOAD_MIME_BY_EXT = Object.freeze({
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".pdf": "application/pdf",
+  ".md": "text/markdown; charset=utf-8",
+  ".markdown": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".jsonl": "application/x-ndjson; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".tsv": "text/tab-separated-values; charset=utf-8",
+  ".log": "text/plain; charset=utf-8",
+  ".yaml": "text/yaml; charset=utf-8",
+  ".yml": "text/yaml; charset=utf-8",
+  ".toml": "text/plain; charset=utf-8",
+  ".ini": "text/plain; charset=utf-8",
+  ".cfg": "text/plain; charset=utf-8",
+  ".conf": "text/plain; charset=utf-8",
+  ".env": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".cdxml": "application/xml; charset=utf-8",
+  ".svg": "text/plain; charset=utf-8",
+  ".html": "text/plain; charset=utf-8",
+  ".htm": "text/plain; charset=utf-8",
+  ".css": "text/plain; charset=utf-8",
+  ".scss": "text/plain; charset=utf-8",
+  ".less": "text/plain; charset=utf-8",
+  ".js": "text/plain; charset=utf-8",
+  ".mjs": "text/plain; charset=utf-8",
+  ".cjs": "text/plain; charset=utf-8",
+  ".ts": "text/plain; charset=utf-8",
+  ".tsx": "text/plain; charset=utf-8",
+  ".jsx": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+  ".sh": "text/plain; charset=utf-8",
+  ".ps1": "text/plain; charset=utf-8",
+  ".bat": "text/plain; charset=utf-8",
+  ".cmd": "text/plain; charset=utf-8",
+  ".sql": "text/plain; charset=utf-8",
+  ".c": "text/plain; charset=utf-8",
+  ".cc": "text/plain; charset=utf-8",
+  ".cpp": "text/plain; charset=utf-8",
+  ".h": "text/plain; charset=utf-8",
+  ".hpp": "text/plain; charset=utf-8",
+  ".cs": "text/plain; charset=utf-8",
+  ".go": "text/plain; charset=utf-8",
+  ".rs": "text/plain; charset=utf-8",
+  ".java": "text/plain; charset=utf-8",
+  ".kt": "text/plain; charset=utf-8",
+  ".rb": "text/plain; charset=utf-8",
+  ".php": "text/plain; charset=utf-8",
+  ".r": "text/plain; charset=utf-8",
+  ".tex": "text/plain; charset=utf-8",
+  ".bib": "text/plain; charset=utf-8",
+  ".mol": "text/plain; charset=utf-8",
+  ".sdf": "text/plain; charset=utf-8",
+  ".smi": "text/plain; charset=utf-8",
+  ".smiles": "text/plain; charset=utf-8",
+  ".xyz": "text/plain; charset=utf-8",
+  ".cif": "text/plain; charset=utf-8",
+  ".cdx": "application/octet-stream",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".odt": "application/vnd.oasis.opendocument.text",
+  ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+  ".odp": "application/vnd.oasis.opendocument.presentation",
+  ".rtf": "application/rtf",
+  ".zip": "application/zip",
+  ".7z": "application/x-7z-compressed",
+  ".tar": "application/x-tar",
+  ".gz": "application/gzip",
+  ".tgz": "application/gzip",
+  ".rar": "application/vnd.rar",
+  ".bin": "application/octet-stream",
+  ".dat": "application/octet-stream",
+});
+
+export function matchesRoomImageMagic(buf, ext) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
+  if (ext === ".png") {
+    return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+      && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  }
+  if (ext === ".jpg" || ext === ".jpeg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === ".gif") {
+    return buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a");
+  }
+  if (ext === ".webp") {
+    return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
+  }
+  if (ext === ".bmp") return buf[0] === 0x42 && buf[1] === 0x4d;
+  return false;
+}
+
+export function inferRoomUploadExt(rawName, rawMime = "") {
+  const ext = extname(String(rawName || "")).toLowerCase();
+  if (ext && Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, ext)) return ext;
+  const m = String(rawMime || "").trim().toLowerCase();
+  if (m.includes("png")) return ".png";
+  if (m.includes("jpeg") || m.includes("jpg")) return ".jpg";
+  if (m.includes("webp")) return ".webp";
+  if (m.includes("gif")) return ".gif";
+  if (m.includes("bmp")) return ".bmp";
+  if (m.includes("pdf")) return ".pdf";
+  if (m.includes("json")) return ".json";
+  if (m.includes("markdown")) return ".md";
+  if (m.includes("csv")) return ".csv";
+  if (m.includes("xml")) return ".xml";
+  if (m.includes("yaml")) return ".yaml";
+  if (m.includes("javascript")) return ".js";
+  if (m.includes("css")) return ".css";
+  if (m.includes("html")) return ".html";
+  if (m.includes("zip")) return ".zip";
+  if (m.startsWith("text/")) return ".txt";
+  return "";
+}
+
+const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const UNIX_DEVICE_PREFIX_RE = /^\/(?:dev|proc|sys)(?:\/|$)/i;
+
+export function isForbiddenLocalAttachmentPath(rawPath) {
+  if (typeof rawPath !== "string") return true;
+  const p = rawPath.trim();
+  if (!p || p.length > 500 || p.includes("\0")) return true;
+  if (/^\\\\/.test(p) || /^\/\/[^/]/.test(p)) return true;
+  if (UNIX_DEVICE_PREFIX_RE.test(p)) return true;
+  if (!isAbsolute(p)) return true;
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  for (const seg of parts) {
+    const base = seg.split(".")[0];
+    if (WIN_RESERVED_DEVICE_RE.test(base)) return true;
+  }
+  return false;
+}
+
+export function storeRoomAttachmentBuffer({ exoHome, buf, name = "", ext = "" }) {
+  if (!exoHome) return { ok: false, status: 500, error: "未配置附件存储目录。" };
+  if (!Buffer.isBuffer(buf) || !buf.length || buf.length > ROOM_UPLOAD_MAX_BYTES) {
+    return { ok: false, status: 413, error: "单文件大小须在 1 字节至 20MB 之间。" };
+  }
+  const safeExt = String(ext || "").toLowerCase();
+  if (!safeExt || !Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, safeExt)) {
+    return { ok: false, status: 415, error: "暂不支持该文件格式（支持常见图片、PDF、Markdown、文本、代码、CDXML、Office 文档及压缩包）。" };
+  }
+  const uploadDir = join(exoHome, "room-uploads");
+  const contentSha = createHash("sha256").update(buf).digest("hex");
+  const id = `att-${contentSha.slice(0, 16)}`;
+  const safeFile = `sha-${contentSha.slice(0, 24)}${safeExt}`;
+  const filePath = join(uploadDir, safeFile);
+  try {
+    mkdirSync(uploadDir, { recursive: true, mode: 0o700 });
+    if (!existsSync(filePath)) {
+      try {
+        writeFileSync(filePath, buf, { flag: "wx", mode: 0o600 });
+      } catch (e) {
+        if (e?.code !== "EEXIST") throw e;
+      }
+    }
+  } catch {
+    return { ok: false, status: 500, error: "保存附件失败，请检查本机磁盘权限。" };
+  }
+  const cleanName = typeof name === "string" ? name.replace(/[\x00-\x1f\\/]/g, "_").trim().slice(0, 160) : "";
+  const displayName = cleanName || (`附件${safeExt}`);
+  const isImageClaim = ROOM_UPLOAD_IMAGE_EXTS.has(safeExt);
+  const realImage = isImageClaim && matchesRoomImageMagic(buf, safeExt);
+  const kind = realImage ? "image" : "file";
+  const mime = realImage
+    ? ROOM_UPLOAD_MIME_BY_EXT[safeExt]
+    : (isImageClaim ? "application/octet-stream" : ROOM_UPLOAD_MIME_BY_EXT[safeExt]);
+  return {
+    ok: true,
+    attachment: {
+      id,
+      sha256: contentSha,
+      name: displayName,
+      kind,
+      mime,
+      size: buf.length,
+      path: filePath,
+      url: `/api/exoskeleton/project-room/upload/${safeFile}`,
+    },
+  };
+}
+
+function normalizeAttachments(raw, { exoHome = "" } = {}) {
   if (raw === undefined || raw === null) return { ok: true, value: [] };
-  if (!Array.isArray(raw) || raw.length > 6) return { ok: false, error: "单条消息最多附带 6 个附件。" };
+  if (!Array.isArray(raw) || raw.length > ROOM_MAX_ATTACHMENTS) {
+    return { ok: false, error: `单条消息最多附带 ${ROOM_MAX_ATTACHMENTS} 个附件。` };
+  }
+  const uploadDir = exoHome ? join(exoHome, "room-uploads") : "";
   const out = [];
-  for (const item of raw) {
+  for (const rawItem of raw) {
+    const item = typeof rawItem === "string" ? { path: rawItem } : rawItem;
     if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "附件格式无效。" };
     const id = typeof item.id === "string" ? item.id.trim().slice(0, 80) : "";
     const name = typeof item.name === "string" ? item.name.replace(/[\x00-\x1f]/g, "").trim().slice(0, 160) : "";
     const kind = item.kind === "image" ? "image" : "file";
-    const mime = typeof item.mime === "string" ? item.mime.replace(/[\x00-\x1f]/g, "").trim().slice(0, 80) : "";
+    const mime = typeof item.mime === "string" ? item.mime.replace(/[\x00-\x1f]/g, "").trim().slice(0, 120) : "";
     const size = Number.isFinite(Number(item.size)) && Number(item.size) >= 0 ? Math.floor(Number(item.size)) : 0;
-    const path = typeof item.path === "string" && !item.path.includes("\0") ? item.path.trim().slice(0, 500) : "";
-    const url = typeof item.url === "string" && item.url.startsWith("/api/exoskeleton/project-room/upload/") && !item.url.includes("..")
-      ? item.url.trim().slice(0, 260) : "";
+    const rawPath = typeof item.path === "string" ? item.path.trim() : "";
+    if (rawPath && (rawPath.includes("\0") || rawPath.length > 500)) {
+      return { ok: false, error: "附件路径格式无效。" };
+    }
+    const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+    const urlMatch = rawUrl.startsWith("/api/exoskeleton/project-room/upload/") && !rawUrl.includes("..")
+      ? rawUrl.slice("/api/exoskeleton/project-room/upload/".length)
+      : "";
+    const validUploadUrl = Boolean(urlMatch && SAFE_UPLOAD_FILE_RE.test(urlMatch) && Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, extname(urlMatch).toLowerCase()));
+    const url = validUploadUrl ? `/api/exoskeleton/project-room/upload/${urlMatch}` : "";
     const sha256 = typeof item.sha256 === "string" && /^[a-f0-9]{64}$/i.test(item.sha256.trim())
       ? item.sha256.trim().toLowerCase() : "";
-    if (!name && !path && !url) return { ok: false, error: "附件缺少名称或路径。" };
-    out.push({ id: id || ("att-" + randomBytes(4).toString("hex")), name: name || "附件", kind, mime, size, ...(sha256 ? { sha256 } : {}), ...(path ? { path } : {}), ...(url ? { url } : {}) });
+
+    if (!name && !rawPath && !url) return { ok: false, error: "附件缺少名称或路径。" };
+
+    // Case A: Already uploaded via room-uploads URL (fill in local readable path if present on disk).
+    if (url) {
+      if (rawPath && isForbiddenLocalAttachmentPath(rawPath)) {
+        return { ok: false, error: "附件路径不安全（禁止设备路径或网络共享路径）。" };
+      }
+      let resolvedPath = rawPath;
+      let resolvedSize = size;
+      let resolvedMime = mime;
+      let resolvedKind = kind;
+      if (uploadDir) {
+        const storedPath = join(uploadDir, urlMatch);
+        if (existsSync(storedPath)) {
+          resolvedPath = storedPath;
+          try {
+            const st = statSync(storedPath);
+            if (st.isFile() && !resolvedSize) resolvedSize = st.size;
+          } catch { /* ignore */ }
+          const ext = extname(urlMatch).toLowerCase();
+          if (!resolvedMime && Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, ext)) {
+            resolvedMime = ROOM_UPLOAD_MIME_BY_EXT[ext];
+          }
+          if (ROOM_UPLOAD_IMAGE_EXTS.has(ext) && resolvedKind !== "image") {
+            try {
+              const head = readFileSync(storedPath);
+              if (matchesRoomImageMagic(head, ext)) resolvedKind = "image";
+            } catch { /* ignore */ }
+          }
+        }
+      }
+      out.push({
+        id: id || ("att-" + randomBytes(4).toString("hex")),
+        name: name || urlMatch,
+        kind: resolvedKind,
+        mime: resolvedMime,
+        size: resolvedSize,
+        ...(sha256 ? { sha256 } : {}),
+        ...(resolvedPath ? { path: resolvedPath } : {}),
+        url,
+      });
+      continue;
+    }
+
+    // Case B: Local file path supplied directly (e.g. by an AI agent) -> validate and copy into room-uploads.
+    if (rawPath) {
+      if (isForbiddenLocalAttachmentPath(rawPath)) {
+        return { ok: false, error: "附件路径无效或受限（仅支持本机普通文件的绝对路径，禁止设备或网络共享路径）。" };
+      }
+      if (!uploadDir) return { ok: false, error: "当前群聊未配置附件存储目录。" };
+      let st = null;
+      try {
+        st = statSync(rawPath);
+      } catch {
+        return { ok: false, error: `附件文件不存在或无法读取：${basename(rawPath) || rawPath}` };
+      }
+      if (!st.isFile()) {
+        return { ok: false, error: "附件路径须指向普通文件，不能是目录或特殊设备。" };
+      }
+      if (st.size <= 0 || st.size > ROOM_UPLOAD_MAX_BYTES) {
+        return { ok: false, error: "单个附件大小须在 1 字节至 20MB 之间。" };
+      }
+      const ext = inferRoomUploadExt(rawPath, mime) || inferRoomUploadExt(name, mime);
+      if (!ext) {
+        return { ok: false, error: `暂不支持该附件格式：${extname(rawPath) || basename(rawPath)}` };
+      }
+      let buf;
+      try {
+        buf = readFileSync(rawPath);
+      } catch {
+        return { ok: false, error: `读取附件文件失败：${basename(rawPath)}` };
+      }
+      const stored = storeRoomAttachmentBuffer({
+        exoHome,
+        buf,
+        name: name || basename(rawPath) || `附件${ext}`,
+        ext,
+      });
+      if (!stored.ok) return { ok: false, error: stored.error };
+      out.push(stored.attachment);
+      continue;
+    }
+
+    out.push({
+      id: id || ("att-" + randomBytes(4).toString("hex")),
+      name: name || "附件",
+      kind,
+      mime,
+      size,
+      ...(sha256 ? { sha256 } : {}),
+    });
   }
   return { ok: true, value: out };
 }
@@ -560,7 +937,7 @@ function mergeParticipants(events,people,dir) {
   return {explicit,pending,pendingAt};
 }
 
-export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath,emitEvent,getComputeBrief,deliveryWaitMs=FAST_DELIVERY_WAIT_MS,hostQueryTimeoutMs=HOST_QUERY_TIMEOUT_MS,receiptThrottleMs=180}) {
+export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,getCodex,allowed,scriptPath,emitEvent,getComputeBrief,getResourceAnnouncements,deliveryWaitMs=FAST_DELIVERY_WAIT_MS,hostQueryTimeoutMs=HOST_QUERY_TIMEOUT_MS,receiptThrottleMs=180,catalogFreshTtlMs=CATALOG_FRESH_TTL_MS,catalogStaleTtlMs=CATALOG_STALE_TTL_MS,catalogStaleWaitMs=CATALOG_STALE_WAIT_MS}) {
   const fileLogCache=new Map();
   const globalTimeline=roomFileLog(exoHome,"all-room.jsonl",fileLogCache);
   const customTimelines=new Map();
@@ -573,11 +950,294 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     return tl;
   };
   const registryStore=createRoomRegistry(exoHome);
+  const threadLinksStore=createRoomThreadLinksStore({exoHome});
+  const provenanceStore=createClaimProvenanceStore({exoHome});
+  const createRoomDraftStore = () => {
+    const dir = join(exoHome, "tape");
+    const file = join(dir, "room-drafts.json");
+    const scopesMap = new Map();
+    const loadDisk = () => {
+      if (!existsSync(file)) return;
+      try {
+        const parsed = JSON.parse(readFileSync(file, "utf8"));
+        const src = parsed?.scopes && typeof parsed.scopes === "object" && !Array.isArray(parsed.scopes) ? parsed.scopes : {};
+        for (const [k, raw] of Object.entries(src)) {
+          if (!raw || typeof raw !== "object") continue;
+          const rev = Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : 0;
+          scopesMap.set(k, {
+            workspaceDir: typeof raw.workspaceDir === "string" ? raw.workspaceDir : k,
+            text: typeof raw.text === "string" ? raw.text : "",
+            ...(raw.meta && typeof raw.meta === "object" && !Array.isArray(raw.meta) ? { meta: raw.meta } : {}),
+            clientId: typeof raw.clientId === "string" ? raw.clientId.slice(0, 120) : "",
+            revision: rev,
+            updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Math.floor(Number(raw.updatedAt)) : 0,
+            cleared: raw.cleared === true,
+          });
+        }
+      } catch { /* ignore corrupt draft file */ }
+    };
+    const saveDisk = () => {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const scopesObj = {};
+      for (const [k, v] of scopesMap.entries()) scopesObj[k] = v;
+      const tmp = file + "." + process.pid + "." + randomBytes(6).toString("hex") + ".tmp";
+      writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: Date.now(), scopes: scopesObj }, null, 2), { mode: 0o600 });
+      try {
+        renameWithRetrySync(tmp, file, 8);
+      } catch (e) {
+        try { unlinkSync(tmp); } catch { /* ignore */ }
+        throw e;
+      }
+    };
+    const projectEntry = (entry) => (entry && !entry.cleared
+      ? {
+          workspaceDir: entry.workspaceDir,
+          text: entry.text,
+          ...(entry.meta !== undefined ? { meta: structuredClone(entry.meta) } : {}),
+          clientId: entry.clientId,
+          revision: entry.revision,
+          updatedAt: entry.updatedAt,
+        }
+      : null);
+    const parseRevOpt = (raw) => {
+      if (raw === undefined || raw === null) return { ok: true, value: null };
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) return { ok: false };
+      return { ok: true, value: raw };
+    };
+    loadDisk();
+    return {
+      get(targetWs) {
+        const key = scopeKey(targetWs);
+        const entry = scopesMap.get(key) || null;
+        return {
+          ok: true,
+          workspaceDir: targetWs,
+          revision: entry ? entry.revision : 0,
+          draft: projectEntry(entry),
+        };
+      },
+      clear(targetWs, { expectedRevision, draftRevision, clientId = "" } = {}) {
+        const expCheck = parseRevOpt(expectedRevision !== undefined ? expectedRevision : draftRevision);
+        if (!expCheck.ok) return err("草稿版本号 revision 必须为非负整数。", 400);
+        const key = scopeKey(targetWs);
+        const entry = scopesMap.get(key) || null;
+        const currentRev = entry ? entry.revision : 0;
+        const checkRev = expCheck.value;
+        if (checkRev !== null && currentRev > checkRev) {
+          return {
+            ok: true,
+            workspaceDir: targetWs,
+            cleared: false,
+            stale: true,
+            conflict: true,
+            revision: currentRev,
+            draft: projectEntry(entry),
+          };
+        }
+        if (!entry || entry.cleared) {
+          return {
+            ok: true,
+            workspaceDir: targetWs,
+            cleared: true,
+            alreadyEmpty: true,
+            revision: currentRev,
+            draft: null,
+          };
+        }
+        const nextRev = currentRev + 1;
+        const ts = Date.now();
+        const cleanCid = typeof clientId === "string" ? clientId.trim().slice(0, 120) : "";
+        scopesMap.set(key, {
+          workspaceDir: targetWs,
+          text: "",
+          clientId: cleanCid,
+          revision: nextRev,
+          updatedAt: ts,
+          cleared: true,
+        });
+        saveDisk();
+        if (typeof emitEvent === "function") {
+          try {
+            emitEvent("draft.updated", {
+              scopeKey: "room:" + key,
+              workspaceDir: targetWs,
+              text: "",
+              cleared: true,
+              updatedAt: ts,
+              clientId: cleanCid,
+              revision: nextRev,
+            });
+          } catch { /* ignore */ }
+        }
+        return {
+          ok: true,
+          workspaceDir: targetWs,
+          cleared: true,
+          revision: nextRev,
+          draft: null,
+        };
+      },
+      sync(targetWs, { text = "", meta, clientId = "", expectedRevision, draftRevision } = {}) {
+        const expCheck = parseRevOpt(expectedRevision);
+        const revCheck = parseRevOpt(draftRevision);
+        if (!expCheck.ok || !revCheck.ok) return err("草稿版本号 revision 必须为非负整数。", 400);
+        if (typeof text !== "string" || text.includes("\0") || Buffer.byteLength(text, "utf8") > 128 * 1024) {
+          return err("草稿正文无效或超出 128KB 限制。", 400);
+        }
+        let cleanMeta;
+        if (meta !== undefined && meta !== null) {
+          if (typeof meta !== "object" || Array.isArray(meta)) return err("草稿附带元数据必须为对象。", 400);
+          cleanMeta = structuredClone(meta);
+        }
+        const hasSubstantiveMeta = Boolean(cleanMeta && (
+          (Array.isArray(cleanMeta.attachments) && cleanMeta.attachments.length > 0) ||
+          (typeof cleanMeta.replyId === "string" && cleanMeta.replyId.trim())
+        ));
+        if (!text && !hasSubstantiveMeta) {
+          const clearedRes = this.clear(targetWs, { expectedRevision: expCheck.value ?? revCheck.value, clientId });
+          return clearedRes.ok ? { ...clearedRes, applied: clearedRes.cleared === true } : clearedRes;
+        }
+        const key = scopeKey(targetWs);
+        const entry = scopesMap.get(key) || null;
+        const currentRev = entry ? entry.revision : 0;
+        if (expCheck.value !== null && currentRev !== expCheck.value) {
+          return {
+            ok: true,
+            workspaceDir: targetWs,
+            applied: false,
+            stale: true,
+            conflict: true,
+            revision: currentRev,
+            draft: projectEntry(entry),
+          };
+        }
+        if (revCheck.value !== null && revCheck.value < currentRev) {
+          return {
+            ok: true,
+            workspaceDir: targetWs,
+            applied: false,
+            stale: true,
+            conflict: true,
+            revision: currentRev,
+            draft: projectEntry(entry),
+          };
+        }
+        const nextRev = currentRev + 1;
+        const ts = Date.now();
+        const cleanCid = typeof clientId === "string" ? clientId.trim().slice(0, 120) : "";
+        const nextEntry = {
+          workspaceDir: targetWs,
+          text,
+          ...(cleanMeta !== undefined ? { meta: cleanMeta } : {}),
+          clientId: cleanCid,
+          revision: nextRev,
+          updatedAt: ts,
+          cleared: false,
+        };
+        scopesMap.set(key, nextEntry);
+        saveDisk();
+        if (typeof emitEvent === "function") {
+          try {
+            emitEvent("draft.updated", {
+              scopeKey: "room:" + key,
+              workspaceDir: targetWs,
+              text,
+              cleared: false,
+              updatedAt: ts,
+              clientId: cleanCid,
+              revision: nextRev,
+              ...(cleanMeta !== undefined ? { meta: cleanMeta } : {}),
+            });
+          } catch { /* ignore */ }
+        }
+        return {
+          ok: true,
+          workspaceDir: targetWs,
+          applied: true,
+          revision: nextRev,
+          draft: projectEntry(nextEntry),
+        };
+      },
+    };
+  };
+  const roomDraftStore = createRoomDraftStore();
   const writing=new Set();
   const inFlightDeliveries=new Set();
-  const notifier=createRoomNotifier(emitEvent,{receiptThrottleMs});
-  const notifyRoom=(targetWs,reason)=>notifier.notify(targetWs,reason);
-  let catalogCache;
+  const catchupRemindCache=new Map();
+  const roomSeqFloor=new Map();
+  const latestNotifyMeta=new Map();
+  const rememberRoomSeq=(targetWs,seq)=>{
+    if (!Number.isSafeInteger(seq) || seq < 0) return 0;
+    const key=scopeKey(targetWs || all);
+    const prev=roomSeqFloor.get(key) || 0;
+    const next=Math.max(prev, seq);
+    roomSeqFloor.set(key, next);
+    return next;
+  };
+  const nextRoomSeq=(targetWs,timeline,knownFloor=0)=>{
+    const key=scopeKey(targetWs || all);
+    const prevFloor=Math.max(roomSeqFloor.get(key) || 0, Number.isSafeInteger(knownFloor) ? knownFloor : 0);
+    let recordMax=0;
+    if (timeline) {
+      try {
+        const { records } = roomProjection(view(timeline), targetWs || all);
+        recordMax=maxRoomSeqFromRecords(records);
+      } catch {}
+    }
+    const next=Math.max(prevFloor, recordMax) + 1;
+    roomSeqFloor.set(key, next);
+    return next;
+  };
+  const emitRoomUpdated=(eventName,payload)=>{
+    if (typeof emitEvent !== "function") return;
+    if (eventName !== "room.updated") {
+      emitEvent(eventName, payload);
+      return;
+    }
+    const wsDir=payload?.workspaceDir || all;
+    const key=scopeKey(wsDir);
+    const meta=latestNotifyMeta.get(key);
+    const merged={
+      ...payload,
+      roomId: meta?.roomId || wsDir,
+      ...(Number.isSafeInteger(meta?.roomSeq) ? { roomSeq: meta.roomSeq } : {}),
+      ...(meta?.messageId ? { messageId: meta.messageId } : {}),
+      ...(meta?.from ? { from: meta.from } : {}),
+      ...(meta?.at ? { at: meta.at } : {}),
+    };
+    emitEvent("room.updated", merged);
+  };
+  const notifier=createRoomNotifier(emitRoomUpdated,{receiptThrottleMs});
+  let catalogCache=null;
+  let lastGoodCatalog=null;
+  let lastCatalogHadWarning=false;
+  let catalogInvalidated=false;
+  let catalogEpoch=0;
+  let backgroundCatalogJob=null;
+  let backgroundCatalogEpoch=-1;
+  const invalidateCatalogCache = () => {
+    catalogCache = null;
+    catalogInvalidated = true;
+    catalogEpoch += 1;
+  };
+  const notifyRoom=(targetWs,reason,meta=null)=>{
+    invalidateCatalogCache();
+    const wsDir=targetWs || all;
+    const key=scopeKey(wsDir);
+    const prev=latestNotifyMeta.get(key) || {};
+    const floorSeq=roomSeqFloor.get(key);
+    const nextRoomSeqVal=Number.isSafeInteger(meta?.roomSeq)
+      ? Math.max(prev.roomSeq || 0, meta.roomSeq)
+      : (Number.isSafeInteger(floorSeq) ? Math.max(prev.roomSeq || 0, floorSeq) : prev.roomSeq);
+    latestNotifyMeta.set(key, {
+      roomId: wsDir,
+      ...(Number.isSafeInteger(nextRoomSeqVal) ? { roomSeq: nextRoomSeqVal } : {}),
+      ...(meta?.messageId ? { messageId: meta.messageId } : (prev.messageId ? { messageId: prev.messageId } : {})),
+      ...(meta?.from ? { from: meta.from } : {}),
+      at: meta?.at || now(),
+    });
+    notifier.notify(wsDir,reason);
+  };
   const visibleWorkspaces = () => filterHumanVisibleWorkspaces(
     workspaces()?.workspaces || [],
     { exoHome, getDir: w => w?.workspaceDir || "" },
@@ -644,57 +1304,146 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     // record cannot establish who received this specific message.
     return !!link.recipientProof || !records.some(r=>r!==link && r.receipt?.deliveryId===receipt.deliveryId);
   }
-  const serviceSessions=async (fresh,lookup=false) => {
-    if (!fresh && catalogCache && Date.now()<catalogCache.expires) return catalogCache.job;
-    const codex=getCodex();
+  const freshTtl = Number.isFinite(catalogFreshTtlMs) && catalogFreshTtlMs >= 0 ? catalogFreshTtlMs : CATALOG_FRESH_TTL_MS;
+  const staleTtl = Number.isFinite(catalogStaleTtlMs) && catalogStaleTtlMs >= 0 ? catalogStaleTtlMs : CATALOG_STALE_TTL_MS;
+  const defaultStaleWait = Number.isFinite(catalogStaleWaitMs) && catalogStaleWaitMs > 0 ? catalogStaleWaitMs : CATALOG_STALE_WAIT_MS;
+  const probeSessions = (lookup = false) => {
+    const codex = getCodex();
     // The absence of a local entry is known at construction. Never treat
     // failure to query an installed entry as an empty directory.
-    const noCodex=!codex || codex.entryAvailable===false;
+    const noCodex = !codex || codex.entryAvailable === false;
     const queryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
-    const job=Promise.all([
-      cap(Promise.resolve().then(()=>noCodex?{sessions:[]}:codex.listCodexMobile({})), queryTimeout),
-      ...["antigravity","dsh"].map(hostId=>cap(Promise.resolve().then(()=>
-        getRelay().listAllSessions({hostId,...(lookup?{roomLookup:true}:{})} )), queryTimeout)),
-    ]).then(groups=>{
-      const hosts=[],missing=[],missingHosts=[],hostWarnings={};
-      const hostLabels=["Codex","反重力","DSH"];
-      const hostIds=["codex","antigravity","dsh"];
-      for (const [i,r] of groups.entries()) {
-        const hostId=hostIds[i];
-        const label=hostLabels[i];
-        const incomplete=!r || r.ok===false || !Array.isArray(r.sessions) || r.directoryComplete===false ||
-            (Array.isArray(r.hosts) && r.hosts.some(h=>h?.warning || h?.directoryComplete===false));
-        if (incomplete) {
+    const epochAtStart = catalogEpoch;
+    const job = Promise.all([
+      cap(Promise.resolve().then(() => noCodex ? { sessions: [] } : codex.listCodexMobile({})), queryTimeout),
+      ...["antigravity", "dsh"].map(hostId => cap(Promise.resolve().then(() =>
+        getRelay().listAllSessions({ hostId, ...(lookup ? { roomLookup: true } : {}) })), queryTimeout)),
+      cap(Promise.resolve().then(() =>
+        getRelay().listAllSessions({ hostId: "api-observer", ...(lookup ? { roomLookup: true } : {}) })), queryTimeout),
+    ]).then(groups => {
+      const hosts = [], missing = [], missingHosts = [], hostWarnings = {};
+      const hostLabels = ["Codex", "反重力", "DSH", "API 观察员"];
+      const hostIds = ["codex", "antigravity", "dsh", "api-observer"];
+      for (const [i, r] of groups.entries()) {
+        const hostId = hostIds[i];
+        const label = hostLabels[i];
+        const optionalHost = hostId === "api-observer";
+        const incomplete = !r || r.ok === false || !Array.isArray(r.sessions) || r.directoryComplete === false ||
+            (Array.isArray(r.hosts) && r.hosts.some(h => h?.warning || h?.directoryComplete === false));
+        if (incomplete && !optionalHost) {
           missing.push(label);
           missingHosts.push(hostId);
-          hostWarnings[hostId]=!r
+          hostWarnings[hostId] = !r
             ? `${label} 查询超时，暂仅标记该宿主告警，不影响其他宿主正常群聊。`
             : `${label} 目录未读完，请刷新后再发全群或点名该宿主成员。`;
         }
-        if (r?.ok===false || !Array.isArray(r?.sessions)) continue;
+        if (r?.ok === false || !Array.isArray(r?.sessions)) continue;
         for (const x of r.sessions) {
-          if (!x || typeof x!=="object" || typeof (x.id||x.sessionId)!=="string" ||
-              (x.workspaceDir && typeof x.workspaceDir!=="string")) {
-            if (!missing.includes(label)) missing.push(label);
-            if (!missingHosts.includes(hostId)) missingHosts.push(hostId);
-            if (!hostWarnings[hostId]) hostWarnings[hostId]=`${label} 目录存在异常条目，请刷新后再核对。`;
+          if (optionalHost && x?.hostId !== "api-observer") continue;
+          if (!x || typeof x !== "object" || typeof (x.id || x.sessionId) !== "string" ||
+              (x.workspaceDir && typeof x.workspaceDir !== "string")) {
+            if (!optionalHost) {
+              if (!missing.includes(label)) missing.push(label);
+              if (!missingHosts.includes(hostId)) missingHosts.push(hostId);
+              if (!hostWarnings[hostId]) hostWarnings[hostId] = `${label} 目录存在异常条目，请刷新后再核对。`;
+            }
             continue;
           }
-          hosts.push({...x,...(lookup?{reportedHost:x.reportedHost??x.hostId}:{}),hostId});
+          hosts.push({ ...x, ...(lookup ? { reportedHost: x.reportedHost ?? x.hostId } : {}), hostId });
         }
       }
-      if (noCodex) hosts.noCodex=true;
+      if (noCodex) hosts.noCodex = true;
       if (missingHosts.length) {
-        hosts.missingHosts=missingHosts;
-        hosts.hostWarnings=hostWarnings;
+        hosts.missingHosts = missingHosts;
+        hosts.hostWarnings = hostWarnings;
       }
-      if (missing.length) hosts.directoryWarning=missing.join("、")+" 目录未读完，请刷新后再发全群，或点名已核对的成员。";
+      if (missing.length) hosts.directoryWarning = missing.join("、") + " 目录未读完，请刷新后再发全群，或点名已核对的成员。";
+      if (!lookup) {
+        if (hosts.directoryWarning) {
+          lastCatalogHadWarning = true;
+          if (catalogCache?.job === job) catalogCache = null;
+        } else {
+          const completedAt = Date.now();
+          lastGoodCatalog = { rows: hosts, fetchedAt: completedAt };
+          lastCatalogHadWarning = false;
+          if (epochAtStart === catalogEpoch) {
+            catalogInvalidated = false;
+            catalogCache = { job: Promise.resolve(hosts), expires: completedAt + freshTtl };
+          }
+        }
+      }
       return hosts;
+    }, errObj => {
+      if (!lookup && catalogCache?.job === job) catalogCache = null;
+      throw errObj;
     });
-    catalogCache=fresh?null:{job,expires:Date.now()+3200};
-    if (!fresh) job.then(rows=>{
-      if (rows.directoryWarning && catalogCache?.job===job) catalogCache=null;
-    },()=>{if (catalogCache?.job===job) catalogCache=null;});
+    return job;
+  };
+  const startBackgroundRefresh = () => {
+    if (backgroundCatalogJob && backgroundCatalogEpoch === catalogEpoch) return backgroundCatalogJob;
+    const epoch = catalogEpoch;
+    const job = probeSessions(false);
+    backgroundCatalogJob = job;
+    backgroundCatalogEpoch = epoch;
+    job.then(() => {
+      if (backgroundCatalogJob === job) backgroundCatalogJob = null;
+    }, () => {
+      if (backgroundCatalogJob === job) backgroundCatalogJob = null;
+    });
+    return job;
+  };
+  const raceWithStaleSnapshot = async (job, snapshotRows, waitMs) => {
+    const queryTimeout = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+    if (!(waitMs > 0) || queryTimeout <= waitMs) return job;
+    let timer;
+    const outcome = await Promise.race([
+      job,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(STALE_WAIT_SENTINEL), waitMs);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === STALE_WAIT_SENTINEL) {
+      return snapshotRows;
+    }
+    return outcome;
+  };
+  const serviceSessions = async (fresh, lookup = false, opts = {}) => {
+    const nowMs = Date.now();
+    const hasStaleSnapshot = Boolean(
+      !lookup &&
+      staleTtl > 0 &&
+      lastGoodCatalog &&
+      (nowMs - lastGoodCatalog.fetchedAt) < staleTtl,
+    );
+    if (lookup) {
+      return probeSessions(true);
+    }
+    if (fresh) {
+      if (opts?.allowStaleOnSlow === true && hasStaleSnapshot && !lastCatalogHadWarning) {
+        const job = probeSessions(false);
+        const waitMs = Number.isFinite(opts.staleWaitMs) && opts.staleWaitMs > 0 ? opts.staleWaitMs : defaultStaleWait;
+        return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs);
+      }
+      return probeSessions(false);
+    }
+    if (!catalogInvalidated && !lastCatalogHadWarning && catalogCache && nowMs < catalogCache.expires) {
+      return catalogCache.job;
+    }
+    if (hasStaleSnapshot && !catalogInvalidated && !lastCatalogHadWarning) {
+      // Stale-while-revalidate: serve recent valid snapshot immediately and refresh in background.
+      void startBackgroundRefresh().catch(() => {});
+      return lastGoodCatalog.rows;
+    }
+    const job = startBackgroundRefresh();
+    if (!catalogInvalidated && !lastCatalogHadWarning) {
+      catalogCache = { job, expires: nowMs + freshTtl };
+    }
+    if (hasStaleSnapshot && !lastCatalogHadWarning) {
+      const waitMs = Number.isFinite(opts?.staleWaitMs) && opts.staleWaitMs > 0 ? opts.staleWaitMs : defaultStaleWait;
+      return raceWithStaleSnapshot(job, lastGoodCatalog.rows, waitMs);
+    }
     return job;
   };
   const agentSessions=duringRead(()=>serviceSessions(true));
@@ -797,13 +1546,57 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (p && /^(RUN_STATE_RUNNING|running|active|inProgress)$/i.test(rawRunState)) p.busy=true;
       const rawActAt = s.updatedAt || s.lastActiveAt || s.updateTime || "";
       if (p && rawActAt && (!p.lastActiveAt || String(rawActAt) > p.lastActiveAt)) p.lastActiveAt = String(rawActAt);
+      if (p && typeof s.phase === "string" && s.phase.trim()) p.phase = s.phase.trim();
+      if (p && typeof s.statusText === "string" && s.statusText.trim()) p.statusText = s.statusText.trim();
+      if (p && typeof s.toolName === "string" && s.toolName.trim()) p.toolName = s.toolName.trim();
+      if (p && typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex)) p.stepIndex = Math.floor(s.stepIndex);
+      if (p && typeof s.phaseSince === "string" && s.phaseSince.trim()) p.phaseSince = s.phaseSince.trim();
+      if (p && typeof s.latestError === "string" && s.latestError.trim()) p.latestError = s.latestError.trim();
+      const liveStatusText = typeof s.statusText === "string" && s.statusText.trim() && s.statusText.trim() !== "待命中"
+        ? s.statusText.trim()
+        : "";
       const rawStep = typeof s.currentStep === "string" && s.currentStep.trim()
         ? s.currentStep.trim()
-        : (typeof s.statusText === "string" && s.statusText.trim()
-          ? s.statusText.trim()
+        : (liveStatusText
+          ? liveStatusText
           : (typeof s.summary === "string" && s.summary.trim() ? s.summary.trim() : ""));
-      if (p && rawStep) p.liveSummary = rawStep.replace(/\s+/g, " ").slice(0, 60);
-      if (p && s.hostId==="dsh") p.canSend=true;
+      if (p && rawStep) p.liveSummary = rawStep.replace(/\s+/g, " ").slice(0, 80);
+      if (p && (s.hostId==="dsh" || s.hostId==="api-observer")) p.canSend=true;
+    }
+    // Blend active subagent/heavy-task presence from resource-governor announcements by sessionId
+    const rawAnnouncements = typeof getResourceAnnouncements === "function" ? (getResourceAnnouncements() || []) : [];
+    if (Array.isArray(rawAnnouncements) && rawAnnouncements.length > 0) {
+      const annBySid = new Map();
+      for (const ann of rawAnnouncements) {
+        const annSid = typeof ann?.sessionId === "string" ? ann.sessionId.trim() : "";
+        if (!annSid) continue;
+        let list = annBySid.get(annSid);
+        if (!list) { list = []; annBySid.set(annSid, list); }
+        list.push(ann);
+      }
+      for (const p of people.map.values()) {
+        const matched = annBySid.get(p.sid);
+        if (!matched || matched.length === 0) continue;
+        const totalSubagents = matched.reduce((sum, a) => sum + Math.max(0, Number(a.subagents) || 0), 0);
+        const firstLabel = matched.find((a) => typeof a.label === "string" && a.label.trim())?.label?.trim() || "";
+        const annText = firstLabel
+          ? (`后台子助手运行中：${firstLabel}` + (totalSubagents > 1 ? `（${totalSubagents} 路）` : ""))
+          : (totalSubagents > 0 ? `后台任务/子助手运行中（${totalSubagents} 路）` : "后台任务/子助手运行中");
+        p.busy = true;
+        p.active = true;
+        if (!p.runState || p.runState === "RUN_STATE_IDLE" || p.runState === "RUN_STATE_UNKNOWN") {
+          p.runState = "RUN_STATE_RUNNING";
+        }
+        if (!p.phase || p.phase === "idle") {
+          p.phase = "background_task";
+        }
+        if (!p.statusText || p.statusText === "待命中") {
+          p.statusText = annText;
+        }
+        if (!p.liveSummary || p.liveSummary === "待命中") {
+          p.liveSummary = annText.slice(0, 80);
+        }
+      }
     }
     // A custom group's address book is not project membership. Restore the
     // routing hint without adding its old directory to any project's roster.
@@ -818,12 +1611,12 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
             if (!existing.nativeDir) existing.nativeDir = m.workspaceDir;
             if (!existing.projectName) existing.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
           }
-          if (existing.hostId === "antigravity" || existing.hostId === "dsh") existing.canSend = true;
+          if (existing.hostId === "antigravity" || existing.hostId === "dsh" || existing.hostId === "api-observer") existing.canSend = true;
           continue;
         }
         const rawStoredName = typeof m.name === "string" ? m.name.trim() : "";
         const storedClean = rawStoredName && !isMachinePlaceholderLabel(rawStoredName)
-          ? rawStoredName.replace(/^(?:Codex|反重力|DSH)\s*·\s*/i, "").trim()
+          ? rawStoredName.replace(/^(?:Codex|反重力|DSH|API 观察员)\s*·\s*/i, "").trim()
           : "";
         const cleanTitle = storedClean && !isMachinePlaceholderLabel(storedClean) ? storedClean : "";
         const p = people.add(m.hostId, m.sid, "", "", cleanTitle, false);
@@ -833,7 +1626,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
             p.nativeDir = m.workspaceDir;
             p.projectName = resolveHumanProjectName(m.workspaceDir, { exoHome });
           }
-          if (p.hostId === "antigravity" || p.hostId === "dsh") p.canSend = true;
+          if (p.hostId === "antigravity" || p.hostId === "dsh" || p.hostId === "api-observer") p.canSend = true;
         }
       }
     }
@@ -848,6 +1641,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       g.kicked=new Set();
       g.kickedAt=new Map();
       g.muted=new Set();
+      g.watermarks=new Map();
       g.customActive=new Set();
       if (g.isCustomGroup) {
         for (const m of g.customGroup?.members || []) {
@@ -859,6 +1653,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           }
           if (m.muted===true) g.muted.add(m.id);
         }
+        for (const [pid, wm] of Object.entries(g.customGroup?.watermarks || {})) {
+          if (wm && typeof wm === "object" && (typeof wm.messageId === "string" || typeof wm.at === "string")) {
+            g.watermarks.set(pid, { messageId: wm.messageId || "", at: wm.at || "" });
+          }
+        }
       } else {
         const ov=registryStore.getOverride(reg, ws);
         for (const [pid, meta] of Object.entries(ov.kicked || {})) {
@@ -867,6 +1666,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         }
         for (const [pid, flag] of Object.entries(ov.muted || {})) {
           if (flag===true) g.muted.add(pid);
+        }
+        for (const [pid, wm] of Object.entries(ov.watermarks || {})) {
+          if (wm && typeof wm === "object" && (typeof wm.messageId === "string" || typeof wm.at === "string")) {
+            g.watermarks.set(pid, { messageId: wm.messageId || "", at: wm.at || "" });
+          }
         }
       }
       for (const [pid] of [...g.pending.entries()]) {
@@ -967,6 +1771,90 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     });
   }
 
+  function watermarkIndexInFeed(feedList, wm) {
+    if (!wm || !Array.isArray(feedList) || !feedList.length) return -1;
+    if (wm.messageId) {
+      const idx = feedList.findIndex(m => m?.id === wm.messageId);
+      if (idx >= 0) return idx;
+    }
+    if (wm.at) {
+      let lastIdx = -1;
+      for (let i = 0; i < feedList.length; i += 1) {
+        if (String(feedList[i]?.at || "") <= wm.at) lastIdx = i;
+      }
+      return lastIdx;
+    }
+    return -1;
+  }
+
+  function getMissedSkippedMessages(g, participantId, safeFeed) {
+    if (!g || !participantId || !Array.isArray(safeFeed) || !safeFeed.length) {
+      return { count: 0, firstMessageId: "", items: [] };
+    }
+    const wm = g.watermarks?.get(participantId) || null;
+    const wmIdx = watermarkIndexInFeed(safeFeed, wm);
+    const items = [];
+    for (let i = wmIdx + 1; i < safeFeed.length; i += 1) {
+      const m = safeFeed[i];
+      if (!m || m.kind !== "group" || m.fromId === participantId) continue;
+      const skipped = (Array.isArray(m.skippedParticipantIds) && m.skippedParticipantIds.includes(participantId))
+        || (Array.isArray(m.skippedMutedIds) && m.skippedMutedIds.includes(participantId));
+      if (!skipped) continue;
+      items.push({
+        id: m.id,
+        at: m.at || "",
+        from: m.from || "成员",
+        fromId: m.fromId || "",
+        text: typeof m.text === "string" ? m.text : "",
+        hasAttachments: Array.isArray(m.attachments) && m.attachments.length > 0,
+      });
+    }
+    return {
+      count: items.length,
+      firstMessageId: items[0]?.id || "",
+      items,
+    };
+  }
+
+  function buildMissedDuringSkipHint(missed, extra = {}) {
+    if (!missed || !(missed.count > 0)) return null;
+    return {
+      count: missed.count,
+      firstMessageId: missed.firstMessageId,
+      hint: `你免打扰/被跳过期间，本群另有 ${missed.count} 条讨论未读（自 ${missed.firstMessageId} 起），接话前请先用 exo-room history 读取群记录补看。`,
+      ...extra,
+    };
+  }
+
+  async function advanceCatchupWatermark(targetWs, pid, targetMsg, feedList) {
+    if (!targetWs || !pid || !targetMsg?.id) return;
+    const nextIdx = Array.isArray(feedList) ? feedList.findIndex(m => m?.id === targetMsg.id) : -1;
+    await registryStore.update(freshReg => {
+      let currentWm = null;
+      let setter = null;
+      if (isCustomGroupId(targetWs)) {
+        const cg = freshReg.customGroups.find(x => x && x.id === targetWs && !x.dissolved);
+        if (!cg) return false;
+        if (!cg.watermarks || typeof cg.watermarks !== "object" || Array.isArray(cg.watermarks)) cg.watermarks = {};
+        currentWm = cg.watermarks[pid] || null;
+        setter = next => { cg.watermarks[pid] = next; };
+      } else {
+        const ov = registryStore.ensureOverride(freshReg, targetWs);
+        currentWm = ov.watermarks[pid] || null;
+        setter = next => { ov.watermarks[pid] = next; };
+      }
+      if (currentWm?.messageId === targetMsg.id) return false;
+      if (currentWm && Array.isArray(feedList) && nextIdx >= 0) {
+        const prevIdx = watermarkIndexInFeed(feedList, currentWm);
+        if (prevIdx >= nextIdx) return false;
+      } else if (currentWm?.at && targetMsg.at && String(targetMsg.at) < String(currentWm.at)) {
+        return false;
+      }
+      setter({ messageId: targetMsg.id, at: targetMsg.at || now(), updatedAt: now() });
+      return true;
+    });
+  }
+
   const receiver=duringRead(async()=>{
     const [base,rows]=await Promise.all([getRelay().receiver(),sharedRows()]);
     const {people}=index(rows,[]);
@@ -985,17 +1873,45 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const {action,actor,sessionId}=input;
     let ws=input.workspaceDir;
     const bySenderRequest=Object.hasOwn(input,"sentRequestId");
+    const bySinceSeq=Object.hasOwn(input,"sinceSeq") && input.sinceSeq !== undefined;
+    if (Object.hasOwn(input,"forceRefresh") && typeof input.forceRefresh !== "boolean")
+      return err("forceRefresh 须为布尔值。",400);
+    if (bySinceSeq) {
+      if (action!=="history" || !Number.isInteger(input.sinceSeq) || input.sinceSeq < 0)
+        return err("sinceSeq 须为 history 操作的非负整数。",400);
+      if (input.cursor!==undefined || input.messageId!==undefined || bySenderRequest || Object.hasOwn(input,"participantsOnly"))
+        return err("按 sinceSeq 增量读取时请勿与 cursor、messageId、sentRequestId 或 participantsOnly 并用。",400);
+    }
     if (bySenderRequest && (action!=="history" || !idOk(input.sentRequestId) ||
       input.messageId!==undefined || input.cursor!==undefined || input.requestId!==undefined))
       return err("查询已发记录请只给原发送编号。",400);
-    const linked=["threadId","refMessageId","refVersionId","placement"].some(k=>Object.hasOwn(input,k));
-    if (linked && action!=="send") return err("讨论和版本只能随群消息提交。",400);
+    const roster=Object.hasOwn(input,"participantsOnly");
+    const byThread=action==="history" && Object.hasOwn(input,"threadId");
+    if (roster && (action!=="history" || input.participantsOnly!==true || byThread || bySenderRequest ||
+        input.messageId!==undefined || input.cursor!==undefined))
+      return err("只查群成员时请勿同时查询消息。",400);
+    if (byThread && (!idOk(input.threadId) || bySenderRequest || input.messageId!==undefined || input.replyTo!==undefined))
+      return err("请按群和讨论串查询，不与单条消息或原请求号并用。",400);
+    const linked=(!byThread && Object.hasOwn(input,"threadId")) ||
+      ["refMessageId","refVersionId","placement"].some(k=>Object.hasOwn(input,k));
+    if (linked && action!=="send") return err("引用和版本只能随群消息提交。",400);
     if (Object.hasOwn(input,"refMessageId")) {
       if (!idOk(input.refMessageId) || input.replyTo!==undefined && input.replyTo!==input.refMessageId)
         return err("原话与回复对象不一致。",400);
       input={...input,replyTo:input.refMessageId};
     }
+    if (Object.hasOwn(input,"anonymousSeat")) {
+      if (typeof input.anonymousSeat!=="boolean") return err("anonymousSeat 须为布尔值。",400);
+      if (input.anonymousSeat===true && action!=="send") return err("公共匿名席仅可用于发送群消息。",400);
+      if (input.anonymousSeat===true && paired.deviceId) return err("外部盲审匿名席仅支持本机中枢直连调用。",403);
+    }
     const agent=actor!==undefined||sessionId!==undefined;
+    const externalAnonymousGuest = Boolean(
+      input.anonymousSeat === true
+      && action === "send"
+      && !paired.deviceId
+      && (!agent || !validRoomAddress(actor, sessionId)),
+    );
     const trustedReadOnlyObserver = Boolean(
       agent
       && paired?.trustedReadOnlyObserver === true
@@ -1004,10 +1920,14 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       && canObserveProject(actor)
       && (sessionId === undefined || sessionId === null || sessionId === ""),
     );
-    if (agent && !trustedReadOnlyObserver && (paired.deviceId || !validRoomAddress(actor,sessionId)))
+    if (agent && !trustedReadOnlyObserver && !externalAnonymousGuest && (paired.deviceId || !validRoomAddress(actor,sessionId)))
       return err("只接受原会话或已配对机主身份。",403);
-    const owner=!agent;
-    const me=trustedReadOnlyObserver ? "" : (agent?keyOf(actor,sessionId):"owner");
+    const owner=!agent && !externalAnonymousGuest;
+    const me=trustedReadOnlyObserver
+      ? ""
+      : (externalAnonymousGuest
+        ? ("guest:" + hash([String(actor || "blind-reviewer"), String(sessionId || "")]).slice(0, 16))
+        : (agent ? keyOf(actor, sessionId) : "owner"));
     let pins=null;
     if (input.recipientRefs!==undefined) {
       if (!owner || !["send","join"].includes(action)) return err("收件标记只用于机主确认的发送或邀请。",403);
@@ -1017,12 +1937,43 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (!pins.length || pins.length>100 || pins.some(([id,ref])=>!/^p-[a-f0-9]{22}$/.test(id) ||
         typeof ref!=="string" || !/^[a-f0-9]{32}$/.test(ref))) return changedTarget();
     }
+    if (Object.hasOwn(input,"anonymous")) {
+      if (typeof input.anonymous!=="boolean") return err("anonymous 须为布尔值。",400);
+      if (input.anonymous===true && action!=="send") return err("匿名开关只能随群消息发送使用。",400);
+    }
     if (action==="conversation" && !owner) return err("请由机主打开成员私聊。",403);
     if (action==="pending" && (!agent || trustedReadOnlyObserver || !me)) return err("待回复列表只限已加入的原会话查询。",403);
-    const groupMgmtActions=["create_group","kick","mute_member","rename_group","dissolve_group"];
+    const threadAndClaimReadActions=["thread_view","thread_list","claim_list","claim_affected","requirement_snapshot"];
+    const threadAndClaimWriteActions=["thread_include","thread_exclude","thread_mainline","claim_create","claim_note","claim_cite","claim_ack"];
+    const groupMgmtActions=["create_group","kick","mute_member","rename_group","dissolve_group","catchup_remind"];
+    const draftActions=["draft_get","draft_sync","draft_clear"];
     if (groupMgmtActions.includes(action) && !owner) return err("群管理操作仅限机主执行。",403);
-    if (!["projects","pending","history","context","conversation","join","send","ack","status",...groupMgmtActions].includes(action))
+    if (draftActions.includes(action) && !owner) return err("共享草稿仅限机主窗口同步。",403);
+    if (!["projects","pending","history","context","conversation","join","send","ack","status",...groupMgmtActions,...threadAndClaimReadActions,...threadAndClaimWriteActions,...draftActions].includes(action))
       return err("未知群操作",400);
+    if (draftActions.includes(action)) {
+      if (!good(ws, 512)) return err("共享草稿需要指定有效的群聊标识。", 400);
+      if (action === "draft_get") return roomDraftStore.get(ws);
+      if (action === "draft_sync") {
+        return roomDraftStore.sync(ws, {
+          text: input.draftText !== undefined ? input.draftText : (input.text ?? ""),
+          meta: input.draftMeta,
+          clientId: input.draftClientId,
+          expectedRevision: input.expectedRevision,
+          draftRevision: input.draftRevision,
+        });
+      }
+      return roomDraftStore.clear(ws, {
+        expectedRevision: input.expectedRevision,
+        draftRevision: input.draftRevision,
+        clientId: input.draftClientId,
+      });
+    }
+    if (Object.hasOwn(input, "draftRevision") && input.draftRevision !== undefined) {
+      if (!owner || action !== "send") return err("draftRevision 仅可随发送群消息提交。", 400);
+      if (typeof input.draftRevision !== "number" || !Number.isInteger(input.draftRevision) || input.draftRevision < 0)
+        return err("draftRevision 须为非负整数。", 400);
+    }
     if (action==="projects" && owner && input.summary!=="overview") {
       const reg=registryStore.read();
       const customItems=reg.customGroups
@@ -1030,7 +1981,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         .map(cg=>({workspaceDir:cg.id,title:cg.title||"自建群聊",active:false,isCustomGroup:true,kind:"custom",createdAt:cg.createdAt||""}));
       return {ok:true,projects:[{workspaceDir:all,title:"全部活跃会话",active:false},...customItems,...projects()]};
     }
-    const reading=["projects","pending","history","context"].includes(action);
+    const reading=["projects","pending","history","context",...threadAndClaimReadActions].includes(action);
+    const forceRefresh = input.forceRefresh === true;
     const customPre = customRoomScope(input);
     const explicitSingleScope = Boolean(ws && typeof ws === "string" && action !== "projects" && action !== "create_group");
     const singlePhysicalOnly = Boolean(
@@ -1038,27 +1990,66 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       !isVirtualWs(ws) &&
       agent &&
       !customPre &&
-      ["history", "context", "send", "ack", "status", "pending"].includes(action),
+      ["history", "context", "send", "ack", "status", "pending", ...threadAndClaimReadActions, ...threadAndClaimWriteActions].includes(action),
     );
     const onlyVirtualWs = explicitSingleScope ? ws : null;
-    const [hosts,entries]=reading
+    const isBroadcastSend = action === "send" && input.broadcast === true;
+    const hasPinnedRefs = action === "send" && input.recipientRefs !== undefined;
+    const queryTimeoutForWait = Number.isFinite(hostQueryTimeoutMs) && hostQueryTimeoutMs > 0 ? hostQueryTimeoutMs : HOST_QUERY_TIMEOUT_MS;
+    const resolveWriteSessions = () => {
+      if (agent) return serviceSessions(true, false);
+      if (action === "conversation") return serviceSessions(true, true);
+      if (forceRefresh || action === "join" || action === "create_group" || hasPinnedRefs) {
+        return serviceSessions(true, false);
+      }
+      if (isBroadcastSend) {
+        const broadcastSoftWait = Math.min(800, Math.max(defaultStaleWait, Math.floor(queryTimeoutForWait * 0.25)));
+        return serviceSessions(true, false, { allowStaleOnSlow: true, staleWaitMs: broadcastSoftWait });
+      }
+      // Ordinary non-broadcast owner writes (e.g. mobile direct/group send, mute, kick, ack, claims)
+      // reuse a recent valid catalog snapshot via stale-while-revalidate so one slow host cannot stall sends.
+      return serviceSessions(false, false);
+    };
+    const usedStaleCandidateForWrite = !reading && !agent && !forceRefresh &&
+      !["conversation", "join", "create_group"].includes(action) && !isBroadcastSend && !hasPinnedRefs;
+    let [hosts,entries]=reading
       ? await Promise.all([
-          agent?agentSessions():serviceSessions(false),
+          agent ? agentSessions() : serviceSessions(forceRefresh),
           singlePhysicalOnly
             ? mounts([ws])
             : (agent ? agentMounts() : sharedRows({ onlyVirtualWs })),
         ])
       : [
-          await serviceSessions(true,action==="conversation"),
+          await resolveWriteSessions(),
           singlePhysicalOnly ? await mounts([ws]) : await mounts(),
         ];
     // For writes, take a fresh snapshot after asynchronous discovery. There
     // is no await between this point and the reservation of a new message.
     // An owner may have removed this session while its host lookup waited.
-    const capturedData = reading && !agent && !singlePhysicalOnly
+    let capturedData = reading && !agent && !singlePhysicalOnly
       ? entries
       : capture(entries, registryStore.read(), { onlyVirtualWs });
-    const {people,scopes,reg}=index(capturedData,hosts);
+    let {people,scopes,reg}=index(capturedData,hosts);
+    // If an owner non-broadcast write used a cached SWR snapshot and an addressed target
+    // is missing (e.g., just came online), do one targeted fresh refresh before rejecting.
+    if (usedStaleCandidateForWrite && action === "send" && Array.isArray(input.targets) && input.targets.length > 0) {
+      const prelimScope = ws ? scopes.get(ws) : null;
+      const missingTarget = input.targets.some(tid => {
+        const p = people.map.get(tid);
+        if (!p) return true;
+        if (!prelimScope) return false;
+        if (prelimScope.kicked?.has(p.id) || prelimScope.pending?.has(p.id)) return true;
+        if (prelimScope.isCustomGroup) return !(prelimScope.customActive?.has(p.id) || prelimScope.explicit?.has(p.id));
+        return !(prelimScope.explicit?.has(p.id) || (prelimScope.workspaceDir === all ? p.active :
+          p.dirs.has(prelimScope.workspaceDir) || [...p.dirs].some(dir => sameWorkspace(dir, prelimScope.workspaceDir))));
+      });
+      if (missingTarget) {
+        hosts = await serviceSessions(true, false);
+        entries = singlePhysicalOnly ? await mounts([ws]) : await mounts();
+        capturedData = capture(entries, registryStore.read(), { onlyVirtualWs });
+        ({ people, scopes, reg } = index(capturedData, hosts));
+      }
+    }
     const isMuted=(g,pid)=>Boolean(g?.muted?.has(pid));
     const member=(g,p)=>{
       if (!p || g.kicked.has(p.id) || g.pending.has(p.id)) return false;
@@ -1067,9 +2058,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         p.dirs.has(g.workspaceDir) || [...p.dirs].some(dir=>sameWorkspace(dir,g.workspaceDir)));
     };
     const appendSystem=(timeline,title,text,targetWs)=>{
-      const sysMsg={id:"room-"+randomUUID(),at:now(),from:"系统",fromId:"system",kind:"system",title,broadcast:false,text,targets:[]};
+      const sysSeq=nextRoomSeq(targetWs || all, timeline);
+      const sysAt=now();
+      const sysMsg={id:"room-"+randomUUID(),seq:sysSeq,at:sysAt,from:"系统",fromId:"system",kind:"system",title,broadcast:false,text,targets:[]};
       timeline.append({kind:"sync",actor:"human",topic:"project-room",summary:text,data:{protocol,message:sysMsg}});
-      if (targetWs) notifyRoom(targetWs, title);
+      if (targetWs) notifyRoom(targetWs, title, { roomId: targetWs, roomSeq: sysSeq, messageId: sysMsg.id, from: "系统", at: sysAt });
       return sysMsg;
     };
     if (action==="create_group") {
@@ -1185,6 +2178,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const collectPending = (filterWs = "", maxLimit = 20) => {
       const selfPerson = people.map.get(me);
       const collected = [];
+      const missedRooms = [];
       let seq = 0;
       const targetScopes = filterWs
         ? (scopes.has(filterWs) ? [[filterWs, scopes.get(filterWs)]] : [])
@@ -1205,6 +2199,17 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           roomEvents: sc.records,
           displayNames: sharedMap,
         });
+        const safeFeed = rawFeed.map(m => sharedMessage(m, people, sharedMap, scopeWs, exoHome));
+        if (isMember) {
+          const missedInScope = getMissedSkippedMessages(sc, me, safeFeed);
+          if (missedInScope.count > 0) {
+            missedRooms.push({
+              workspaceDir: scopeWs,
+              count: missedInScope.count,
+              firstMessageId: missedInScope.firstMessageId,
+            });
+          }
+        }
         const repliedIds = new Set();
         for (const r of rawFeed) {
           if (r.kind === "group" && r.fromId === me && r.replyTo) repliedIds.add(r.replyTo);
@@ -1212,14 +2217,15 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         const roomTitle = scopeWs === all
           ? "总群"
           : (sc.title || (scopeWs ? basename(scopeWs) : "项目群"));
-        for (const rawMsg of rawFeed) {
+        for (let idx = 0; idx < rawFeed.length; idx += 1) {
+          const rawMsg = rawFeed[idx];
+          const safeMsg = safeFeed[idx];
           seq += 1;
           if (rawMsg.kind !== "group" && rawMsg.kind !== "join") continue;
           if (rawMsg.fromId === me) continue;
           if (!isMember && rawMsg.id !== pendingInviteId) continue;
           const slot = Array.isArray(rawMsg.targets) ? rawMsg.targets.find(t => t.id === me) : null;
           if (!slot || slot.status === "发送失败") continue;
-          const safeMsg = sharedMessage(rawMsg, people, sharedMap);
           const replied = repliedIds.has(rawMsg.id) || slot.status === "已回复";
           const flatText = String(safeMsg.text || "").replace(/\s+/g, " ").trim();
           const preview = flatText.length > 80 ? flatText.slice(0, 79).trimEnd() + "…" : flatText;
@@ -1228,7 +2234,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
             workspaceDir: scopeWs,
             roomTitle,
             from: safeMsg.from || "成员",
-            fromId: rawMsg.fromId || "",
+            fromId: safeMsg.fromId || "",
             at: rawMsg.at || "",
             kind: rawMsg.kind,
             preview,
@@ -1244,7 +2250,19 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         ...item,
       }));
       const unrepliedCount = collected.filter(x => !x.replied).length;
-      return { items, totalCount: collected.length, unrepliedCount };
+      let missedDuringSkip = null;
+      if (missedRooms.length === 1) {
+        missedDuringSkip = buildMissedDuringSkipHint(missedRooms[0], { workspaceDir: missedRooms[0].workspaceDir });
+      } else if (missedRooms.length > 1) {
+        const totalMissed = missedRooms.reduce((sum, r) => sum + r.count, 0);
+        missedDuringSkip = {
+          count: totalMissed,
+          firstMessageId: missedRooms[0].firstMessageId,
+          hint: `你免打扰/被跳过期间，共有 ${missedRooms.length} 个群累计 ${totalMissed} 条讨论未读，接话前请先用 exo-room history 读取对应群记录补看。`,
+          rooms: missedRooms,
+        };
+      }
+      return { items, totalCount: collected.length, unrepliedCount, missedDuringSkip };
     };
     if (action==="pending") {
       if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 50)) {
@@ -1257,8 +2275,15 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           return err("当前原会话未加入该群。", 403);
         }
       }
-      const { items, totalCount, unrepliedCount } = collectPending(ws || "", input.limit ?? 20);
-      return { ok: true, count: items.length, totalCount, unrepliedCount, items };
+      const { items, totalCount, unrepliedCount, missedDuringSkip } = collectPending(ws || "", input.limit ?? 20);
+      return {
+        ok: true,
+        count: items.length,
+        totalCount,
+        unrepliedCount,
+        items,
+        ...(missedDuringSkip ? { missedDuringSkip } : {}),
+      };
     }
     if (action==="send" && agent && !trustedReadOnlyObserver && !input.replyTo &&
         (input.index !== undefined || (!ws && input.autoReplyTarget === true))) {
@@ -1376,8 +2401,27 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         return true;
       });
       if (!okMute) return err("该自建群聊不存在或已解散。",404);
+      let unmuteExtra = {};
+      if (input.muted === false) {
+        const scopeLetters = isVirtual ? virtualLettersFor(g, scopes, people) : g.letters;
+        const scopeMembers = [...people.map.values()].filter(p => member(g, p));
+        const { sharedMap } = buildScopeNameMaps(scopeMembers, people);
+        const safeFeed = makeFeed({
+          workspaceDir: ws,
+          events: isVirtual ? [] : g.events,
+          letters: scopeLetters,
+          people,
+          roomEvents: g.records,
+          displayNames: sharedMap,
+        }).map(m => sharedMessage(m, people, sharedMap, ws, exoHome));
+        const missed = getMissedSkippedMessages(g, target.id, safeFeed);
+        unmuteExtra = {
+          missedCount: missed.count,
+          ...(missed.firstMessageId ? { firstMissedMessageId: missed.firstMessageId } : {}),
+        };
+      }
       notifyRoom(ws, "mute_member");
-      return {ok:true,workspaceDir:ws,participantId:target.id,muted:input.muted};
+      return {ok:true,workspaceDir:ws,participantId:target.id,muted:input.muted,...unmuteExtra};
     }
     const custom=customRoomScope(input);
     if (trustedReadOnlyObserver && (isVirtual || bySenderRequest))
@@ -1396,15 +2440,23 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const invite=me ? g.pending.get(me) : undefined;
     // A fast or late recipient can inspect and sign its own invitation. It
     // does not receive later broadcasts until delivery has been confirmed.
-    const followUp=invite && ((action==="history" && !bySenderRequest && input.cursor===undefined &&
+    const followUp=invite && ((action==="history" && !bySenderRequest && !byThread && !roster && input.cursor===undefined &&
       (input.messageId===undefined || input.messageId===invite)) || (action==="ack" && input.messageId===invite) ||
       (action==="send" && !linked && input.replyTo===invite));
-    const outsider=agent&&!trustedReadOnlyObserver&&!followUp&&!member(g,people.map.get(me));
+    const outsider=agent&&!trustedReadOnlyObserver&&!externalAnonymousGuest&&!followUp&&!member(g,people.map.get(me));
+    const blindSeatOutsider = Boolean(
+      outsider
+      && input.anonymousSeat === true
+      && action === "send"
+      && !paired.deviceId
+      && !(me && g.kicked.has(me)),
+    );
+    const isExternalBlindSeat = externalAnonymousGuest || blindSeatOutsider;
     // Recipients may age out while an insert is in flight. The original
     // target list grants access to that item alone, never to a newer feed.
-    const detached=outsider && global && !g.kicked.has(me) && !invite && (action==="ack"||action==="history") &&
+    const detached=outsider && !blindSeatOutsider && global && !g.kicked.has(me) && !invite && (action==="ack"||action==="history") &&
       idOk(input.messageId) && receivedOriginal(g.records,input.messageId,{id:me,hostId:actor,sid:sessionId});
-    if (outsider && !detached) return err("当前原会话未加入该群。"+(invite ?
+    if (outsider && !detached && !blindSeatOutsider) return err("当前原会话未加入该群。"+(invite ?
       "请先用 history 只打开给本人的邀请原件。" : isVirtual || g.kicked.has(me) ?
       "请由机主邀请本会话加入。" : enterProject),403);
     // Preserve the resident host's read-only project view, without granting
@@ -1414,11 +2466,33 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const full=makeFeed({workspaceDir:ws,events:isVirtual?[]:g.events,
       letters:trustedReadOnlyObserver?[]:g.letters,people,roomEvents:trustedReadOnlyObserver?[]:g.records,
       displayNames:ownerNameMap});
+    const clientReqByMsgId = new Map();
+    if (!trustedReadOnlyObserver) {
+      for (const r of g.records || []) {
+        const mid = r?.message?.id;
+        if (!mid) continue;
+        const cid = sanitizeClientRequestId(r.clientRequestId || r.message.clientRequestId || r.message.requestId);
+        if (cid && !clientReqByMsgId.has(mid)) clientReqByMsgId.set(mid, cid);
+      }
+    }
+    let assignedSeq = 0;
     for (const m of full) {
+      const persistedSeq = Number.isSafeInteger(m?.seq) && m.seq > 0 ? m.seq : 0;
+      assignedSeq = persistedSeq > assignedSeq ? persistedSeq : assignedSeq + 1;
+      m.seq = assignedSeq;
+      const cid = sanitizeClientRequestId(m.clientRequestId || m.requestId || clientReqByMsgId.get(m.id));
+      if (cid) {
+        m.clientRequestId = cid;
+        m.requestId = cid;
+      } else {
+        delete m.clientRequestId;
+        delete m.requestId;
+      }
       const version=submittedVersion(m);
       if (version) m.refVersionId=version;
       if (m.threadId && (m.threadPlacement==="thread" || m.threadPlacement==="main")) m.visibility=m.threadPlacement;
     }
+    const latestRoomSeq = rememberRoomSeq(ws, Math.max(assignedSeq, maxRoomSeqFromRecords(trustedReadOnlyObserver ? [] : g.records)));
     const sharedMembers=trustedReadOnlyObserver?[]:members.map(p=>roomPerson(p, sharedNameMap));
     if (custom) input={...input,...custom.bind({readAll:()=>g.events})};
     const direct=agent&&!trustedReadOnlyObserver?addressing(input,me,members,
@@ -1442,7 +2516,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (owner) {
       for (const m of full) {
         if (m?.id) fullById.set(m.id, m);
-        if (m?.fromId === "owner" && m.replyTo) ownerRepliedTo.add(m.replyTo);
+        if ((m?.fromId === "owner" || isAnonymousMessage(m)) && m.replyTo) ownerRepliedTo.add(m.replyTo);
         if (m?.fromId && m.kind !== "system") lastNonSystemByFrom.set(m.fromId, m);
       }
       for (const replyMsg of full) {
@@ -1460,6 +2534,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         }
       }
     }
+    const ownerSafeFeed = owner ? full.map(m => sharedMessage(m, people, sharedNameMap, ws, exoHome)) : null;
     const ownerView=p=>{
       const lastMsg = lastNonSystemByFrom?.get(p.id);
       const waitingOwner = Boolean(lastMsg?.needsHuman && !ownerRepliedTo?.has(lastMsg.id));
@@ -1474,24 +2549,39 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         typicalReplySec = replyDurations[Math.floor(replyDurations.length / 2)];
       }
       let activityText = "";
+      const liveStatus = p.statusText && p.statusText !== "待命中" ? p.statusText : "";
       if (waitingOwner) activityText = "停下来等你指示";
       else if (declared) {
         activityText = `[${declared.scopeLabel}${declared.etaText ? " · " + declared.etaText : ""}] ${declared.task}`;
       } else if (p.busy) {
-        activityText = p.liveSummary
-          ? p.liveSummary
-          : (p.projectName ? ("正在「" + p.projectName + "」处理任务") : "正在运行处理任务");
+        activityText = liveStatus
+          ? liveStatus
+          : (p.liveSummary
+            ? p.liveSummary
+            : (p.projectName ? ("正在「" + p.projectName + "」处理任务") : "正在运行处理任务"));
       } else if (lastMsg?.milestone) activityText = "刚汇报：" + String(lastMsg.milestone).slice(0, 22);
       else if (p.active) activityText = lastMsg?.text ? ("活跃 · 最近发过：" + String(lastMsg.text).replace(/\s+/g, " ").slice(0, 20)) : "在线空闲";
       else activityText = "当前闲置";
       const candidateTimes = [p.lastActiveAt, declared?.updatedAt, lastMsg?.at, p.last, p.at].filter(Boolean);
       candidateTimes.sort();
       const lastActiveAt = candidateTimes.at(-1) || "";
+      const missedForOwner = ownerSafeFeed ? getMissedSkippedMessages(g, p.id, ownerSafeFeed) : null;
+      const effectiveRunState = effectiveBusy ? "RUN_STATE_RUNNING" : (p.runState || "RUN_STATE_UNKNOWN");
+      const effectivePhase = effectiveBusy
+        ? (p.phase && p.phase !== "idle" ? p.phase : "waiting_llm")
+        : (effectiveRunState === "RUN_STATE_IDLE" ? "idle" : (p.phase || ""));
       return {
         ...ownerPerson(p, ownerNameMap),
         muted: isMuted(g, p.id),
+        ...(missedForOwner?.count > 0 ? { missedSkippedCount: missedForOwner.count, firstMissedMessageId: missedForOwner.firstMessageId } : {}),
         busy: effectiveBusy,
-        runState: effectiveBusy ? "RUN_STATE_RUNNING" : (p.runState || "RUN_STATE_UNKNOWN"),
+        runState: effectiveRunState,
+        ...(effectivePhase ? { phase: effectivePhase } : {}),
+        ...(p.statusText ? { statusText: p.statusText } : {}),
+        ...(p.toolName ? { toolName: p.toolName } : {}),
+        ...(typeof p.stepIndex === "number" ? { stepIndex: p.stepIndex } : {}),
+        ...(p.phaseSince ? { phaseSince: p.phaseSince } : {}),
+        ...(p.latestError ? { latestError: p.latestError } : {}),
         liveState,
         activityText,
         ...(declared ? { workDeclaration: declared } : {}),
@@ -1515,15 +2605,70 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         ...(people.map.get(p.id)?.busy?{busy:true}:{}),
         ...(last?{recentUnconfirmed:last,attentionNote:"前件尚未签收，确有不同的新任务再明确提醒。"}:{})}:p;
     }):sharedMembers;
+    if (roster) return {ok:true,workspaceDir:ws,title:g.title,participantsOnly:true,participants};
     if (action==="conversation") return roomConversation(input,{owner,members,hosts,messages:full,workspaceDir:ws,scopes});
+    // Default to sanitized ordinary-member view; only verified local/paired owner reads receive selfAnonymous markers.
+    const isOwnerAdminView = owner && !trustedReadOnlyObserver && !Object.hasOwn(input, "participantId");
+    const nonOwnerAnonMsgIds = new Set();
+    for (const r of g.records || []) {
+      const mid = r?.message?.id;
+      if (!mid || !isAnonymousMessage(r.message)) continue;
+      if (r.anonymousAudit?.isOwner === false || r.agentAnonymous === true || r.externalBlindSeat === true) {
+        nonOwnerAnonMsgIds.add(mid);
+      }
+    }
     let shared;
-    const sharedMessages=()=>shared??=full.map(m=>sharedMessage(m,people,sharedNameMap));
-    const messages=owner?full:sharedMessages();
-    const context=()=>buildRoomContext({title:g.title,workspaceDir:ws,messages:sharedMessages(),participants:sharedMembers,
-      events:isVirtual?[]:g.events,state:isVirtual?null:g.kernel.getState(),global,customGroup:isCustom,
-      computeBrief:typeof getComputeBrief==="function"?getComputeBrief():""});
+    const sharedMessages=()=>shared??=full.map(m=>sharedMessage(m,people,sharedNameMap,ws,exoHome));
+    const messages=isOwnerAdminView?full:sharedMessages();
+    const sharedCloakIdentity = roomAnonymousIdentity(ws, exoHome);
+    const SHARED_CLOAK_DESC = "群内所有成员、机主及外部盲审模型均可临时匿名发言，适合跳出原人设提出反向质疑";
+    const sharedCloakContextLine = `常驻虚拟席位 · 公共匿名席（${sharedCloakIdentity.anonymousAlias}）：${SHARED_CLOAK_DESC}。任意成员发信时传 anonymous: true 即可共用此席位。`;
+    const context=(missedDuringSkip = null)=>{
+      const rawCtx = buildRoomContext({title:g.title,workspaceDir:ws,messages:sharedMessages(),participants:sharedMembers,
+        events:isVirtual?[]:g.events,state:isVirtual?null:g.kernel.getState(),global,customGroup:isCustom,
+        missedDuringSkip,
+        computeBrief:typeof getComputeBrief==="function"?getComputeBrief():""});
+      const marker = "\n\n最近群消息";
+      const pos = rawCtx.indexOf(marker);
+      if (pos >= 0) return rawCtx.slice(0, pos) + "\n" + sharedCloakContextLine + rawCtx.slice(pos);
+      return rawCtx + "\n\n" + sharedCloakContextLine;
+    };
     for (const m of messages) {
-      m.self=m.fromId===me;
+      const isAnonMsg = isAnonymousMessage(m);
+      const ownAnon = isOwnerAdminView && isAnonMsg && !nonOwnerAnonMsgIds.has(m.id);
+      if (ownAnon) {
+        const anonId = anonymousIdOf(m, ws, exoHome);
+        const anonAlias = anonymousAliasOf(m, ws, exoHome);
+        m.fromId = anonId;
+        m.from = anonAlias;
+        m.anonymous = true;
+        m.anonymousId = anonId;
+        m.anonymousAlias = anonAlias;
+        m.self = true;
+        m.selfAnonymous = true;
+      } else if (isAnonMsg) {
+        const anonId = anonymousIdOf(m, ws, exoHome);
+        const anonAlias = anonymousAliasOf(m, ws, exoHome);
+        m.fromId = anonId;
+        m.from = anonAlias;
+        m.self = false;
+        m.broadcast = false;
+        if (isOwnerAdminView) {
+          m.anonymous = true;
+          m.anonymousId = anonId;
+          m.anonymousAlias = anonAlias;
+          m.selfAnonymous = false;
+        }
+      } else {
+        m.self = m.fromId === me;
+        if (!isOwnerAdminView && m.self && !isAnonymousMessage(m)) {
+          const ownCid = clientReqByMsgId.get(m.id);
+          if (ownCid) {
+            m.clientRequestId = ownCid;
+            m.requestId = ownCid;
+          }
+        }
+      }
       if (!m.targets.length) m.broadcast=false;
       for (const t of m.targets) {
         if (t.readConfirmed===undefined) t.readConfirmed=["已回复","已签收","已读","处理中","已完成"].includes(t.status);
@@ -1590,23 +2735,514 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (markedAny) notifyRoom(ws, "auto_read");
     };
     if (action==="context") {
-      return {ok:true,workspaceDir:ws,context:context()};
+      const missedForSelf = (agent && !trustedReadOnlyObserver && me)
+        ? buildMissedDuringSkipHint(getMissedSkippedMessages(g, me, sharedMessages()))
+        : null;
+      return {
+        ok:true,
+        workspaceDir:ws,
+        context:context(missedForSelf),
+        ...(missedForSelf ? { missedDuringSkip: missedForSelf } : {}),
+      };
     }
+    if (action==="catchup_remind") {
+      if (!owner) return err("补读提醒仅限机主触发。", 403);
+      if (!idOk(input.participantId)) return err("请指定要提醒补读的群成员。", 400);
+      if (!idOk(input.requestId)) return err("补读提醒需要有效的唯一请求号 requestId。", 400);
+      const target = people.map.get(input.participantId);
+      if (!target || !member(g, target)) return err("该成员当前不在本群中。", 404);
+      if (!target.canSend) return err("该成员暂不支持原会话收件。", 409);
+      if (!allowed(isVirtual ? "" : ws)) return err("自动执行已暂停或策略暂不允许发送。", 403);
+      const remindKey = hash([me, paired.deviceId || "", ws, "catchup_remind", target.id, input.requestId]);
+      if (catchupRemindCache.has(remindKey)) {
+        return { ...catchupRemindCache.get(remindKey), replay: true };
+      }
+      const missed = getMissedSkippedMessages(g, target.id, sharedMessages());
+      if (missed.count <= 0) {
+        const res = {
+          ok: true,
+          workspaceDir: ws,
+          participantId: target.id,
+          reminded: false,
+          missedCount: 0,
+          note: "该成员目前没有未补读的跳过消息。",
+        };
+        catchupRemindCache.set(remindKey, res);
+        return res;
+      }
+      const targetForDispatch = isVirtual && target.hostId === "antigravity" && target.nativeDir
+        ? { ...target, workspaceDir: target.nativeDir }
+        : target;
+      const customBody = catchupReminderBody({
+        missed,
+        ws,
+        global,
+        isCustomGroup: isCustom,
+        roomTitle: g.title,
+      });
+      let delivery;
+      try {
+        delivery = await dispatchRoom(
+          targetForDispatch,
+          {
+            message: { id: "catchup-" + remindKey.slice(0, 12), kind: "group", text: customBody, targets: [] },
+            customBody,
+            customIdempotencyKey: "room-catchup-" + remindKey.slice(0, 24),
+            snapshot: "",
+            replyPreview: "",
+            ws,
+            request: remindKey,
+            global,
+            isCustomGroup: isCustom,
+            roomTitle: g.title,
+          },
+          { allowed, getRelay, getCodex, scriptPath },
+        );
+      } catch {
+        delivery = { status: "未确认", error: "暂未确认送达，不自动重发。" };
+      }
+      const { deliveryProof: _dp, ...cleanDelivery } = delivery || {};
+      const res = {
+        ok: true,
+        workspaceDir: ws,
+        participantId: target.id,
+        reminded: true,
+        missedCount: missed.count,
+        firstMissedMessageId: missed.firstMessageId,
+        delivery: cleanDelivery,
+      };
+      catchupRemindCache.set(remindKey, res);
+      if (catchupRemindCache.size > 200) {
+        const oldest = catchupRemindCache.keys().next().value;
+        if (oldest) catchupRemindCache.delete(oldest);
+      }
+      return res;
+    }
+    const attachMessageProvenanceAndThreads = (targetMsgs) => {
+      if (!Array.isArray(targetMsgs) || !targetMsgs.length) return targetMsgs;
+      const listedAnchors = provenanceStore.listAnchors({ workspaceDir: ws, isOwnerView: isOwnerAdminView });
+      const anchorsByMsg = new Map();
+      for (const rawAnc of listedAnchors.anchors || []) {
+        const anc = projectAnchorForViewer(rawAnc, { isOwnerView: isOwnerAdminView });
+        if (!anc) continue;
+        const msgIds = new Set();
+        if (anc.messageId) msgIds.add(anc.messageId);
+        for (const t of Array.isArray(anc.targets) ? anc.targets : []) {
+          if (t?.messageId) msgIds.add(t.messageId);
+        }
+        for (const mid of msgIds) {
+          let arr = anchorsByMsg.get(mid);
+          if (!arr) { arr = []; anchorsByMsg.set(mid, arr); }
+          const notes = Array.isArray(anc.notes) ? anc.notes : [];
+          arr.push({
+            anchorId: anc.anchorId,
+            kind: anc.kind,
+            ...(anc.quote ? { quote: anc.quote } : {}),
+            ...(anc.caption ? { caption: anc.caption } : {}),
+            ...(anc.attachmentId ? { attachmentId: anc.attachmentId } : {}),
+            ...(anc.fileName ? { fileName: anc.fileName } : {}),
+            ...(anc.sha256 ? { sha256: anc.sha256 } : {}),
+            ...(anc.region ? { region: anc.region } : {}),
+            ...(anc.authorName ? { authorName: anc.authorName } : {}),
+            ...(anc.authorId ? { authorId: anc.authorId } : {}),
+            corrected: anc.corrected === true,
+            ...(anc.latestCorrectionText ? { latestCorrectionText: anc.latestCorrectionText } : {}),
+            ...(anc.correctedAt ? { correctedAt: anc.correctedAt } : {}),
+            hasDispute: anc.hasDispute === true,
+            hasRequirementChange: anc.hasRequirementChange === true,
+            isRequirement: anc.isRequirement === true,
+            ...(anc.requirementStatus ? { requirementStatus: anc.requirementStatus } : {}),
+            noteSeq: Number(anc.noteSeq) || 0,
+            evidenceCount: notes.filter(n => n.type === "evidence").length,
+            disputeCount: notes.filter(n => n.type === "dispute").length,
+            correctionCount: notes.filter(n => n.type === "correction").length,
+            requirementChangeCount: notes.filter(n => n.type === "requirement_change").length,
+            notes,
+          });
+        }
+      }
+      const listedThreads = threadLinksStore.listThreads({ workspaceDir: ws, messages });
+      const threadByRoot = new Map();
+      const threadByIncluded = new Map();
+      for (const th of listedThreads.threads || []) {
+        const brief = {
+          threadId: th.threadId,
+          rootMessageId: th.rootMessageId,
+          messageCount: th.messageCount,
+          ...(th.title ? { title: th.title } : {}),
+          ...(th.latestMainlineNote ? { latestMainlineNote: th.latestMainlineNote } : {}),
+        };
+        threadByRoot.set(th.rootMessageId, brief);
+        for (const incId of th.includedMessageIds || []) {
+          if (!threadByIncluded.has(incId)) threadByIncluded.set(incId, brief);
+        }
+      }
+      return targetMsgs.map(m => {
+        if (!m?.id) return m;
+        const msgAnchors = anchorsByMsg.get(m.id);
+        const staleCites = [];
+        for (const ck of ["room_message", "summary"]) {
+          const insp = provenanceStore.inspectConsumerCitations({
+            consumerKind: ck,
+            consumerId: m.id,
+            isOwnerView: isOwnerAdminView,
+          });
+          if (insp.ok && insp.hasStaleCitations) {
+            for (const c of insp.citations || []) {
+              if (!c.stale) continue;
+              staleCites.push({
+                citationId: c.citationId,
+                consumerKind: c.consumerKind,
+                sectionKey: c.sectionKey,
+                anchorId: c.anchorId,
+                badge: c.badge,
+                currentNoteSeq: c.currentNoteSeq,
+                baselineSeq: c.baselineSeq,
+                hasNewCorrection: c.hasNewCorrection,
+                hasNewDispute: c.hasNewDispute,
+                hasNewEvidence: c.hasNewEvidence,
+                hasNewRequirementChange: c.hasNewRequirementChange,
+                updates: c.updates,
+                anchor: c.anchor ? projectAnchorForViewer(c.anchor, { isOwnerView: isOwnerAdminView }) : null,
+              });
+            }
+          }
+        }
+        const thBrief = threadByRoot.get(m.id) || threadByIncluded.get(m.id) || null;
+        if (!msgAnchors?.length && !staleCites.length && !thBrief) return m;
+        return {
+          ...m,
+          ...(msgAnchors?.length ? { claimAnchors: msgAnchors } : {}),
+          ...(staleCites.length ? { staleCitations: staleCites } : {}),
+          ...(thBrief ? { threadSummary: thBrief } : {}),
+        };
+      });
+    };
+
+    const currentActorId = owner ? "owner" : me;
+    const selfPerson = me ? people.map.get(me) : null;
+    const currentActorDisplay = owner ? "机主" : ((selfPerson ? roomPerson(selfPerson, sharedNameMap).name : "") || me || actor || "");
+
+    if (action === "thread_view") {
+      if (!idOk(input.rootMessageId)) return err("需要有效的 rootMessageId。", 400);
+      try {
+        const resolved = threadLinksStore.resolveThread({
+          workspaceDir: ws,
+          rootMessageId: input.rootMessageId,
+          messages,
+          includeSubReplies: input.includeSubReplies !== false,
+          ...(typeof input.title === "string" ? { title: input.title } : {}),
+        });
+        if (!resolved || resolved.ok !== true) {
+          return err(resolved?.error || "无法归集线索。", resolved?.status || 400);
+        }
+        const resolvedMsgs = Array.isArray(resolved.messages) ? resolved.messages : [];
+        if (!resolved.rootFound && resolvedMsgs.length === 0) {
+          return err("本群未找到该线索对应的原消息，请刷新后重试。", 404);
+        }
+        return {
+          ...resolved,
+          messages: attachMessageProvenanceAndThreads(resolvedMsgs),
+        };
+      } catch (e) {
+        return err("读取线索视图失败：" + (e?.message || "请稍后重试。"), 500);
+      }
+    }
+    if (action === "thread_include") {
+      if (!idOk(input.rootMessageId) || !idOk(input.messageId)) return err("需要有效的 rootMessageId 和 messageId。", 400);
+      if (!full.some(m => m.id === input.rootMessageId)) return err("本群未找到该线索根消息。", 404);
+      if (!full.some(m => m.id === input.messageId)) return err("本群未找到要收入的关联消息。", 404);
+      const res = threadLinksStore.includeMessage({
+        workspaceDir: ws,
+        rootMessageId: input.rootMessageId,
+        messageId: input.messageId,
+        addedBy: currentActorId,
+        ...(typeof input.note === "string" ? { note: input.note } : {}),
+        ...(typeof input.title === "string" ? { title: input.title } : {}),
+      });
+      if (!res.ok) return err(res.error || "收入线索失败。", res.status || 400);
+      notifyRoom(ws, "thread_links");
+      return res;
+    }
+    if (action === "thread_exclude") {
+      if (!idOk(input.rootMessageId) || !idOk(input.messageId)) return err("需要有效的 rootMessageId 和 messageId。", 400);
+      const res = threadLinksStore.excludeMessage({
+        workspaceDir: ws,
+        rootMessageId: input.rootMessageId,
+        messageId: input.messageId,
+        removedBy: currentActorId,
+      });
+      if (!res.ok) return err(res.error || "移出线索失败。", res.status || 400);
+      notifyRoom(ws, "thread_links");
+      return res;
+    }
+    if (action === "thread_list") {
+      const res = threadLinksStore.listThreads({ workspaceDir: ws, messages });
+      if (!res.ok) return err(res.error || "获取线索列表失败。", res.status || 400);
+      return res;
+    }
+    if (action === "thread_mainline") {
+      if (!idOk(input.rootMessageId)) return err("需要有效的 rootMessageId。", 400);
+      if (!full.some(m => m.id === input.rootMessageId)) return err("本群未找到该线索根消息。", 404);
+      const res = threadLinksStore.recordMainlineSummary({
+        workspaceDir: ws,
+        rootMessageId: input.rootMessageId,
+        summaryMessageId: input.summaryMessageId || "",
+        kind: input.kind,
+        summary: input.summary,
+        actor: currentActorDisplay,
+        ...(typeof input.title === "string" ? { title: input.title } : {}),
+      });
+      if (!res.ok) return err(res.error || "记录主线进展失败。", res.status || 400);
+      notifyRoom(ws, "thread_links");
+      return res;
+    }
+
+    if (action === "claim_create") {
+      if (input.isRequirement === true && !owner) {
+        return err("越权操作：仅机主可登记正式要求锚点。", 403);
+      }
+      const primaryMsgId = typeof input.messageId === "string" && input.messageId.trim()
+        ? input.messageId.trim()
+        : (Array.isArray(input.targets) ? input.targets.find(t => t?.messageId)?.messageId || "" : "");
+      const origMsg = primaryMsgId ? full.find(m => m.id === primaryMsgId) : null;
+      if (primaryMsgId && !origMsg) {
+        return err("本群未找到被引用的原消息。", 404);
+      }
+      const origAnon = Boolean(origMsg && isAnonymousMessage(origMsg));
+      let authorId = currentActorId;
+      let authorName = currentActorDisplay;
+      if (origMsg) {
+        if (origAnon) {
+          authorId = "owner";
+          authorName = "机主";
+        } else {
+          authorId = origMsg.fromId || currentActorId;
+          authorName = origMsg.fromId === "owner"
+            ? "机主"
+            : (sharedNameMap.get(origMsg.fromId) || origMsg.from || currentActorDisplay);
+        }
+      }
+      const enrichTarget = (rawT) => {
+        if (!rawT || typeof rawT !== "object") return rawT;
+        const copy = { ...rawT };
+        delete copy.path;
+        if (copy.kind === "image_region" && origMsg && Array.isArray(origMsg.attachments)) {
+          let hitIdx = -1;
+          if (Number.isInteger(copy.attachmentIndex) && copy.attachmentIndex >= 0 && copy.attachmentIndex < origMsg.attachments.length) {
+            const byPos = origMsg.attachments[copy.attachmentIndex];
+            if (byPos && (!copy.attachmentId || byPos.id === copy.attachmentId)) {
+              hitIdx = copy.attachmentIndex;
+            }
+          }
+          if (hitIdx < 0 && copy.attachmentId) {
+            hitIdx = origMsg.attachments.findIndex(a => a && a.id === copy.attachmentId);
+          }
+          if (hitIdx < 0 && copy.sha256) {
+            hitIdx = origMsg.attachments.findIndex(a => a && a.sha256 === copy.sha256);
+          }
+          if (hitIdx < 0 && copy.fileName) {
+            hitIdx = origMsg.attachments.findIndex(a => a && a.name === copy.fileName);
+          }
+          const hit = hitIdx >= 0 ? origMsg.attachments[hitIdx] : null;
+          if (hit) {
+            if (copy.attachmentIndex === undefined) copy.attachmentIndex = hitIdx;
+            if (!copy.attachmentId && hit.id) copy.attachmentId = hit.id;
+            if (!copy.fileName && !copy.name && hit.name) copy.fileName = hit.name;
+            const urlShaMatch = typeof hit.url === "string" ? /\/upload\/sha-([a-f0-9]{16,64})\./i.exec(hit.url) : null;
+            if (!copy.sha256 && (hit.sha256 || urlShaMatch?.[1])) copy.sha256 = hit.sha256 || urlShaMatch[1];
+            if (!copy.url && hit.url) copy.url = hit.url;
+            if (!copy.mime && hit.mime) copy.mime = hit.mime;
+            if (copy.size === undefined && Number.isFinite(hit.size)) copy.size = hit.size;
+          }
+        }
+        return copy;
+      };
+      const enrichedPayload = enrichTarget({
+        workspaceDir: ws,
+        kind: input.kind,
+        ...(Array.isArray(input.targets) ? { targets: input.targets.map(enrichTarget) } : {}),
+        ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+        ...(input.quote !== undefined ? { quote: input.quote } : {}),
+        ...(input.charStart !== undefined ? { charStart: input.charStart } : {}),
+        ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
+        ...(input.attachmentId !== undefined ? { attachmentId: input.attachmentId } : {}),
+        ...(input.attachmentIndex !== undefined ? { attachmentIndex: input.attachmentIndex } : {}),
+        ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.sha256 !== undefined ? { sha256: input.sha256 } : {}),
+        ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.mime !== undefined ? { mime: input.mime } : {}),
+        ...(input.size !== undefined ? { size: input.size } : {}),
+        ...(input.region !== undefined ? { region: input.region } : {}),
+        ...(input.caption !== undefined ? { caption: input.caption } : {}),
+        ...(input.filePath !== undefined ? { filePath: input.filePath } : {}),
+        ...(input.version !== undefined ? { version: input.version } : {}),
+        ...(input.lineStart !== undefined ? { lineStart: input.lineStart } : {}),
+        ...(input.lineEnd !== undefined ? { lineEnd: input.lineEnd } : {}),
+        ...(input.excerpt !== undefined ? { excerpt: input.excerpt } : {}),
+        ...(input.topicKey !== undefined ? { topicKey: input.topicKey } : {}),
+        ...(input.isRequirement !== undefined ? { isRequirement: input.isRequirement } : {}),
+        ...(input.requirementLabel !== undefined ? { requirementLabel: input.requirementLabel } : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.supersedesAnchorIds !== undefined ? { supersedesAnchorIds: input.supersedesAnchorIds } : {}),
+        ...(input.artifacts !== undefined ? { artifacts: input.artifacts } : {}),
+        ...(input.effectiveAt !== undefined ? { effectiveAt: input.effectiveAt } : {}),
+        authorId,
+        authorName,
+        createdBy: currentActorId,
+        createdByName: currentActorDisplay,
+        ...(origAnon
+          ? {
+              isAnonymous: true,
+              anonymousId: anonymousIdOf(origMsg, ws, exoHome),
+              anonymousAlias: anonymousAliasOf(origMsg, ws, exoHome),
+            }
+          : {}),
+        isOwnerView: isOwnerAdminView,
+      });
+      const res = provenanceStore.createAnchor(enrichedPayload);
+      if (!res.ok) return err(res.error || "创建精确引用锚点失败。", res.status || 400);
+      const thoughtAttachment = toThoughtAttachmentRef(res.anchor);
+      notifyRoom(ws, "claim_provenance");
+      return {
+        ...res,
+        ...(thoughtAttachment ? { thoughtAttachment } : {}),
+      };
+    }
+    if (action === "claim_note") {
+      const noteType = typeof input.type === "string" ? input.type.trim() : "";
+      if (!NOTE_TYPES.includes(noteType)) {
+        return {
+          ok: false,
+          status: 400,
+          code: "INVALID_NOTE_TYPE",
+          error: `附注类型必须为以下之一：${NOTE_TYPES.join(", ")}（evidence=补证据，dispute=提异议，correction=仅原作者或机主更正，requirement_change=仅机主登记要求变更）`,
+        };
+      }
+      if (!idOk(input.anchorId)) return err("需要有效的 anchorId。", 400);
+      const existing = provenanceStore.getAnchor(input.anchorId, { isOwnerView: true });
+      if (!existing) return err(`未找到锚点：${input.anchorId}`, 404);
+      if (!sameWorkspace(existing.workspaceDir, ws) && existing.workspaceDir !== ws) {
+        return err("该锚点不属于当前群聊。", 403);
+      }
+      const res = provenanceStore.appendNote({
+        anchorId: input.anchorId,
+        type: noteType,
+        text: input.text,
+        actorId: currentActorId,
+        actorName: currentActorDisplay,
+        isOwner: owner,
+        isOwnerView: isOwnerAdminView,
+        ...(input.sourceMessageId !== undefined ? { sourceMessageId: input.sourceMessageId } : {}),
+        ...(input.attachmentRef !== undefined ? { attachmentRef: input.attachmentRef } : {}),
+        ...(input.artifacts !== undefined ? { artifacts: input.artifacts } : {}),
+        ...(input.effectiveAt !== undefined ? { effectiveAt: input.effectiveAt } : {}),
+        ...(input.supersedesPrevious !== undefined ? { supersedesPrevious: input.supersedesPrevious } : {}),
+        ...(input.supersedesAnchorIds !== undefined ? { supersedesAnchorIds: input.supersedesAnchorIds } : {}),
+      });
+      if (!res.ok) return { ok: false, status: res.status || 400, ...(res.code ? { code: res.code } : {}), error: res.error || "追加附注失败。" };
+      notifyRoom(ws, "claim_provenance");
+      return res;
+    }
+    if (action === "claim_list") {
+      const res = provenanceStore.listAnchors({
+        workspaceDir: ws,
+        ...(input.kind ? { kind: input.kind } : {}),
+        ...(input.topicKey ? { topicKey: input.topicKey } : {}),
+        ...(input.messageId ? { messageId: input.messageId } : {}),
+        ...(input.attachmentId ? { attachmentId: input.attachmentId } : {}),
+        ...(input.sha256 ? { sha256: input.sha256 } : {}),
+        ...(input.filePath ? { filePath: input.filePath } : {}),
+        ...(input.version ? { version: input.version } : {}),
+        isOwnerView: isOwnerAdminView,
+      });
+      return res;
+    }
+    if (action === "claim_cite") {
+      const res = provenanceStore.registerCitation({
+        workspaceDir: ws,
+        consumerKind: input.consumerKind || "room_message",
+        consumerId: input.consumerId,
+        consumerLabel: input.consumerLabel,
+        sectionKey: input.sectionKey || "",
+        anchorId: input.anchorId,
+        ...(input.citedAtNoteSeq !== undefined ? { citedAtNoteSeq: input.citedAtNoteSeq } : {}),
+        ...(input.citedAt !== undefined ? { citedAt: input.citedAt } : {}),
+        ...(input.effectiveContext !== undefined ? { effectiveContext: input.effectiveContext } : {}),
+        isOwnerView: isOwnerAdminView,
+      });
+      if (!res.ok) return err(res.error || "登记引用失败。", res.status || 400);
+      notifyRoom(ws, "claim_provenance");
+      return res;
+    }
+    if (action === "claim_affected") {
+      if (input.anchorId) {
+        const existing = provenanceStore.getAnchor(input.anchorId, { isOwnerView: true });
+        if (!existing) return err(`未找到锚点：${input.anchorId}`, 404);
+        if (!sameWorkspace(existing.workspaceDir, ws) && existing.workspaceDir !== ws) {
+          return err("该锚点不属于当前群聊。", 403);
+        }
+        const res = provenanceStore.findAffectedByAnchor(input.anchorId, { isOwnerView: isOwnerAdminView });
+        if (!res.ok) return err(res.error || "反查受影响引用失败。", res.status || 400);
+        return res;
+      }
+      if (input.consumerId) {
+        const res = provenanceStore.inspectConsumerCitations({
+          consumerKind: input.consumerKind || "room_message",
+          consumerId: input.consumerId,
+          ...(input.sectionKey !== undefined ? { sectionKey: input.sectionKey } : {}),
+          isOwnerView: isOwnerAdminView,
+        });
+        if (!res.ok) return err(res.error || "检查消费方引用失败。", res.status || 400);
+        return res;
+      }
+      return err("请提供 anchorId 或 consumerId 以反查引用影响。", 400);
+    }
+    if (action === "claim_ack") {
+      if (!idOk(input.citationId)) return err("需要有效的 citationId。", 400);
+      const res = provenanceStore.acknowledgeCitationUpdate({
+        citationId: input.citationId,
+        ...(input.reviewedUpToSeq !== undefined ? { reviewedUpToSeq: input.reviewedUpToSeq } : {}),
+        reviewedBy: currentActorDisplay,
+        ...(typeof input.reviewNote === "string" ? { reviewNote: input.reviewNote } : {}),
+        isOwnerView: isOwnerAdminView,
+      });
+      if (!res.ok) return err(res.error || "确认引用更新失败。", res.status || 400);
+      notifyRoom(ws, "claim_provenance");
+      return res;
+    }
+    if (action === "requirement_snapshot") {
+      const res = provenanceStore.getEffectiveRequirementSnapshot({
+        workspaceDir: ws,
+        ...(input.topicKey ? { topicKey: input.topicKey } : {}),
+        ...(input.asOf !== undefined ? { asOf: input.asOf } : {}),
+        isOwnerView: isOwnerAdminView,
+      });
+      if (!res.ok) return err(res.error || "获取当前有效要求快照失败。", res.status || 400);
+      return res;
+    }
+
     if (action==="history") {
       if (followUp) {
         const m=messages.find(row=>row.id===invite && row.kind==="join" && row.targets.some(t=>t.id===me));
         if (!m) return err("未查到本人的邀请原件，请核对邀请。",403);
         await autoMarkRead([m]);
-        return {ok:true,workspaceDir:ws,invitationOnly:true,participants:[],candidates:[],
+        return {ok:true,workspaceDir:ws,roomSeq:latestRoomSeq,invitationOnly:true,participants:[],candidates:[],
           messages:[{...m,targets:m.targets.filter(t=>t.id===me)}],
           guide:"这里只展示给本人的邀请。入群后用 context 读接班资料，再用 history 查看原件。"};
       }
       if (bySenderRequest) {
         const request=hash([me,paired.deviceId||"",ws,input.sentRequestId]);
-        const originals=g.records.filter(r=>r.request===request && r.message?.fromId===me && r.message.kind==="group");
-        const m=originals.length===1 ? messages.find(row=>row.id===originals[0].message.id && row.fromId===me) : null;
-        if (!m) return {...err("还未核对到这条已发记录，请稍后查看。",404),found:false,sentRequestId:input.sentRequestId,workspaceDir:ws};
-        return {ok:true,found:true,workspaceDir:ws,title:g.title,sentRequestId:input.sentRequestId,participants:[],candidates:[],message:m,messages:[m]};
+        const isSenderMatch = msg => Boolean(msg && (msg.fromId === me || (isOwnerAdminView && isAnonymousMessage(msg))));
+        const originals=g.records.filter(r=>r.request===request && isSenderMatch(r.message) && r.message.kind==="group");
+        const foundMsg=originals.length===1 ? messages.find(row=>row.id===originals[0].message.id && isSenderMatch(row)) : null;
+        if (!foundMsg) return {...err("还未核对到这条已发记录，请稍后查看。",404),found:false,sentRequestId:input.sentRequestId,workspaceDir:ws,roomSeq:latestRoomSeq};
+        const safeReq = sanitizeClientRequestId(input.sentRequestId);
+        const m = safeReq && !foundMsg.requestId
+          ? { ...foundMsg, clientRequestId: safeReq, requestId: safeReq }
+          : foundMsg;
+        return {ok:true,found:true,workspaceDir:ws,roomSeq:latestRoomSeq,title:g.title,sentRequestId:input.sentRequestId,participants:[],candidates:[],message:m,messages:[m]};
       }
       if (input.messageId !== undefined) {
         if (input.cursor !== undefined || !idOk(input.messageId))
@@ -1614,35 +3250,98 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         const m=messages.find(x=>x.id===input.messageId);
         if (!m) return err("本群没有这条消息，请核对群和消息号。",404);
         await autoMarkRead([m]);
-        if (detached) return {ok:true,workspaceDir:ws,title:g.title,participants:[],candidates:[],
+        if (agent && !trustedReadOnlyObserver && me && !detached) {
+          const safeList = sharedMessages();
+          const missed = getMissedSkippedMessages(g, me, safeList);
+          if (missed.count === 1 && missed.firstMessageId === m.id) {
+            await advanceCatchupWatermark(ws, me, m, safeList);
+          }
+        }
+        if (detached) return {ok:true,workspaceDir:ws,roomSeq:latestRoomSeq,title:g.title,participants:[],candidates:[],
           detached:true,messages:[{...m,targets:m.targets.filter(t=>t.id===me)}]};
-        return {ok:true,workspaceDir:ws,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,...(owner?{recipientRefsSupported:true}:{}),candidates:[],messages:[m]};
+        return {ok:true,workspaceDir:ws,roomSeq:latestRoomSeq,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,...(isOwnerAdminView?{recipientRefsSupported:true,ownerAnonymousAlias:roomAnonymousIdentity(ws, exoHome).anonymousAlias}:{}),candidates:[],messages:attachMessageProvenanceAndThreads([m])};
       }
-      let end=messages.length;
+      // Only explicit membership counts. The quoted original remains addressable
+      // through replyTo and must not be auto-read by opening a related thread.
+      const rows=byThread?messages.filter(m=>m.threadId===input.threadId):messages;
+      if (bySinceSeq) {
+        const deltaRows = rows.filter(m => Number.isSafeInteger(m.seq) && m.seq > input.sinceSeq);
+        const pageMsgs = [];
+        let size = 0;
+        for (const row of deltaRows) {
+          if (pageMsgs.length >= 100) break;
+          const n = JSON.stringify(row).length;
+          if (size + n > 182000 && pageMsgs.length > 0) break;
+          pageMsgs.push(row);
+          size += n;
+        }
+        const hasMore = pageMsgs.length < deltaRows.length;
+        await autoMarkRead(pageMsgs);
+        if (agent && !trustedReadOnlyObserver && me && !byThread && !detached && pageMsgs.length > 0) {
+          await advanceCatchupWatermark(ws, me, pageMsgs.at(-1), sharedMessages());
+        }
+        const enrichedPageMsgs = attachMessageProvenanceAndThreads(pageMsgs);
+        return {ok:true,workspaceDir:ws,roomSeq:latestRoomSeq,sinceSeq:input.sinceSeq,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,
+          ...(activeWork.length?{activeWork}:{}),
+          ...(isOwnerAdminView?{recipientRefsSupported:true,ownerAnonymousAlias:roomAnonymousIdentity(ws, exoHome).anonymousAlias}:{}),
+          ...(owner&&hosts.noCodex?{directoryNote:"本机未发现 Codex 入口，可向其他可用会话群发。"}:{}),
+          ...(owner&&hosts.directoryWarning?{directoryComplete:false,directoryWarning:hosts.directoryWarning,
+            ...(hosts.missingHosts?.length?{missingHosts:hosts.missingHosts}:{}),
+            ...(hosts.hostWarnings?{hostWarnings:hosts.hostWarnings}:{})} : {}),
+          candidates:owner?[...people.map.values()].filter(p=>!g.pending.has(p.id)&&!member(g,p)&&p.canSend).sort(byName).map(ownerView):[],
+          pendingInvitations:owner?[...g.pending].map(([id,messageId])=>({...ownerPerson(people.map.get(id), ownerNameMap),messageId})):[],
+          ...(byThread?{threadId:input.threadId}:{}),
+          messages:enrichedPageMsgs,
+          ...(hasMore ? { hasMore: true, nextSinceSeq: pageMsgs.at(-1)?.seq ?? input.sinceSeq } : {})};
+      }
+      const cursorAt=i=>cursorFor(ws,rows[i].id,byThread?input.threadId:undefined);
+      let end=rows.length;
       if (input.cursor) {
-        end=messages.findIndex(m=>cursorFor(ws,m.id)===input.cursor);
+        end=rows.findIndex((_,i)=>cursorAt(i)===input.cursor);
         if (end<0) return err("消息位置已变化，请刷新本群。");
       }
       let start=end,size=0;
       while(start>0 && end-start<36) {
-        const n=JSON.stringify(messages[start-1]).length;
+        const n=JSON.stringify(rows[start-1]).length;
         if (size+n>182000 && start<end) break;
         size+=n;start--;
       }
-      const pageMsgs = messages.slice(start,end);
+      const pageMsgs = rows.slice(start,end);
       await autoMarkRead(pageMsgs);
-      return {ok:true,workspaceDir:ws,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,
+      if (agent && !trustedReadOnlyObserver && me && !input.cursor && !byThread && !detached && pageMsgs.length > 0) {
+        await advanceCatchupWatermark(ws, me, pageMsgs.at(-1), sharedMessages());
+      }
+      const enrichedPageMsgs = attachMessageProvenanceAndThreads(pageMsgs);
+      return {ok:true,workspaceDir:ws,roomSeq:latestRoomSeq,title:g.title,...(isCustom?{isCustomGroup:true,kind:"custom"}:{}),participants,
         ...(activeWork.length?{activeWork}:{}),
-        ...(owner?{recipientRefsSupported:true}:{}),
+        ...(isOwnerAdminView?{
+          recipientRefsSupported:true,
+          ownerAnonymousAlias:sharedCloakIdentity.anonymousAlias,
+          sharedCloakSeat:{
+            id:sharedCloakIdentity.anonymousId,
+            name:"公共匿名席",
+            alias:sharedCloakIdentity.anonymousAlias,
+            description:SHARED_CLOAK_DESC,
+          },
+        }:{
+          sharedCloakSeat:{
+            id:sharedCloakIdentity.anonymousId,
+            name:"公共匿名席",
+            alias:sharedCloakIdentity.anonymousAlias,
+            usage:"群内所有成员及外部盲审模型均可临时匿名发言，适合跳出原人设提出反向质疑",
+          },
+        }),
         ...(owner&&hosts.noCodex?{directoryNote:"本机未发现 Codex 入口，可向其他可用会话群发。"}:{}),
         ...(owner&&hosts.directoryWarning?{directoryComplete:false,directoryWarning:hosts.directoryWarning,
           ...(hosts.missingHosts?.length?{missingHosts:hosts.missingHosts}:{}),
           ...(hosts.hostWarnings?{hostWarnings:hosts.hostWarnings}:{})} : {}),
         candidates:owner?[...people.map.values()].filter(p=>!g.pending.has(p.id)&&!member(g,p)&&p.canSend).sort(byName).map(ownerView):[],
         pendingInvitations:owner?[...g.pending].map(([id,messageId])=>({...ownerPerson(people.map.get(id), ownerNameMap),messageId})):[],
-        messages:pageMsgs,...(start>0?{nextCursor:cursorFor(ws,messages[start].id)}:{})};
+        ...(byThread?{threadId:input.threadId}:{}),
+        messages:enrichedPageMsgs,...(start>0?{nextCursor:cursorAt(start)}:{})};
     }
-    if (!idOk(input.requestId)) return err("群内操作需有效的唯一请求号",400);
+    const safeClientRequestId = sanitizeClientRequestId(input.requestId);
+    if (!safeClientRequestId) return err("群内操作需有效的唯一请求号",400);
     let detailText = "";
     if (input.detail !== undefined && input.detail !== null && input.detail !== "") {
       if (typeof input.detail !== "string" || input.detail.includes("\0") || input.detail.length > 24000) {
@@ -1661,6 +3360,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       ...(input.autoReplyTarget ? [{autoReplyTarget:true}] : []),
       ...(input.done ? [{done:true}] : []),
       ...(input.mentionTargets?.length ? [{mentionTargets:input.mentionTargets}] : []),
+      ...(input.excludeParticipantIds?.length ? [{excludeParticipantIds:input.excludeParticipantIds}] : []),
+      ...(input.anonymous === true ? [{anonymous:true}] : []),
       ...(pins?[{pins}]:[]),...(direct?.selections?[direct.selections]:[]),
       ...(linked?[link.fields]:[])]);
     const prior=g.records.find(x=>x.request===request);
@@ -1668,8 +3369,11 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (prior.fingerprint!==fingerprint) return err("同一请求号已用于其他内容，已阻止重复发送。");
       if (action==="ack") return {ok:true,replay:true,acknowledged:true,messageId:prior.messageId};
       if (action==="status") return {ok:true,replay:true,workStatus:prior.workStatus};
-      const message=messages.find(m=>m.id===prior.message?.id);
-      return {ok:true,replay:true,message,partial:!!message?.targets.some(t=>t.error)};
+      const foundPrior=messages.find(m=>m.id===prior.message?.id);
+      const message = foundPrior
+        ? (foundPrior.requestId ? foundPrior : { ...foundPrior, clientRequestId: safeClientRequestId, requestId: safeClientRequestId })
+        : foundPrior;
+      return {ok:true,replay:true,roomSeq:latestRoomSeq,requestId:safeClientRequestId,message,partial:!!message?.targets.some(t=>t.error)};
     }
     if (writing.has(request)) return err("正在投递原请求，请刷新群消息。");
     const append=data=>g.timeline.append({kind:"sync",actor:owner?"human":actor,topic:"project-room",
@@ -1699,7 +3403,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       if (m.kind==="join" && m.id===invite) await markJoinedInRegistry(g, ackPerson);
       confirmLetter(ws,g.records,m.id,ackPerson,input.summary,true);
       syncCodexRoomClaim(ackPerson, [m.id], "claimed", "room:ack");
-      notifyRoom(ws, "ack");
+      if (!detached) await advanceCatchupWatermark(ws, me, m, sharedMessages());
+      notifyRoom(ws, "ack", { roomId: ws, roomSeq: latestRoomSeq, messageId: m.id, from: currentActorDisplay, at: now() });
       return {ok:true,acknowledged:true,messageId:m.id};
     }
     const joining=action==="join";
@@ -1713,7 +3418,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     //    can directly address peers in the same room, validating followUp/canSend and isolating
     //    directory warnings strictly to the affected host.
     let autoTargetIds = [];
-    if (agent && !joining && !broadcast && !direct?.targetIds?.length) {
+    if ((agent || isExternalBlindSeat) && !joining && !broadcast && !direct?.targetIds?.length) {
       if (input.mentionTargets !== undefined) {
         if (!Array.isArray(input.mentionTargets) || !input.mentionTargets.length || input.mentionTargets.length > 4)
           return err("mentionTargets 须为 1 至 4 位本群成员编号。", 400);
@@ -1737,7 +3442,8 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         }
         autoTargetIds = deduped;
       } else if (input.autoReplyTarget === true && !followUp && !detached && replyOriginMsg?.fromId &&
-          replyOriginMsg.fromId !== "owner" && replyOriginMsg.fromId !== "system" && replyOriginMsg.fromId !== me) {
+          replyOriginMsg.fromId !== "owner" && replyOriginMsg.fromId !== "system" &&
+          !isAnonymousId(replyOriginMsg.fromId) && replyOriginMsg.fromId !== me) {
         const originMember = people.map.get(replyOriginMsg.fromId);
         if (originMember && member(g, originMember) && originMember.canSend && !missingHostSet.has(originMember.hostId)) {
           autoTargetIds = [originMember.id];
@@ -1746,7 +3452,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     }
     const ids=joining?[input.participantId]:direct?.targetIds|| (autoTargetIds.length ? autoTargetIds : (input.targets||[]));
     if (!Array.isArray(ids)||new Set(ids).size!==ids.length||ids.some(x=>!idOk(x))||ids.length>100) return err("请核对成员名单。",400);
-    if (agent && (joining || broadcast || (ids.length && !direct?.selections && !autoTargetIds.length) || input.targets!==undefined))
+    if ((agent || isExternalBlindSeat) && (joining || broadcast || (ids.length && !direct?.selections && !autoTargetIds.length) || input.targets!==undefined))
       return err("智能体不可代机主发起点名或拉人。",403);
     if (direct?.selections) {
       if (action!=="send" || (isVirtual && !custom) || input.participantId!==undefined)
@@ -1754,7 +3460,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       try { direct.verify(); } catch(e) {return err(e.message || "请重新核对本项目和成员。");}
     }
     if (input.replyTo && !replyOriginMsg) return err("请回复本群已有消息。");
-    const attParsed = normalizeAttachments(input.attachments);
+    const attParsed = normalizeAttachments(input.attachments, { exoHome });
     if (!attParsed.ok) return err(attParsed.error, 400);
     const attachments = attParsed.value;
     const textVal = typeof input.text === "string" ? input.text : "";
@@ -1764,14 +3470,32 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     const effectiveText = allowEmptyWithAttachments
       ? (`[发送了 ${attachments.length} 个附件：` + attachments.map(a => a.name).join("、") + "]")
       : textVal;
+    let excludedIds = [];
+    if (input.excludeParticipantIds !== undefined) {
+      if (!owner) return err("临时排除群成员仅限机主全群发时使用。", 403);
+      if (!broadcast) return err("excludeParticipantIds 仅可用于全群发消息（broadcast: true）。", 400);
+      if (!Array.isArray(input.excludeParticipantIds) || input.excludeParticipantIds.length > 100 ||
+          input.excludeParticipantIds.some(x => !idOk(x))) {
+        return err("临时排除名单格式无效。", 400);
+      }
+      const memberIdsSet = new Set(members.map(p => p.id));
+      excludedIds = [...new Set(input.excludeParticipantIds)];
+      const unknownExcluded = excludedIds.filter(x => !memberIdsSet.has(x));
+      if (unknownExcluded.length) {
+        return err("临时排除名单包含非本群或未知成员，未发送。", 400);
+      }
+    }
+    const excludedSet = new Set(excludedIds);
     if (broadcast && joining) return err("邀请与群发请分别确认。",400);
     if (broadcast) {
       if (hosts.directoryWarning) return {...err(hosts.directoryWarning),reason:"directory_incomplete"};
       const activeNonMuted=members.filter(p=>!isMuted(g,p.id));
+      const activeEligible=members.filter(p=>!isMuted(g,p.id) && !excludedSet.has(p.id));
       const diffAll=audienceChange(ids,members);
       const diffNonMuted=activeNonMuted.length!==members.length ? audienceChange(ids,activeNonMuted) : diffAll;
-      const allMutedEmpty=members.length>0 && activeNonMuted.length===0 && ids.length===0;
-      if (diffAll && diffNonMuted && !allMutedEmpty) return diffAll;
+      const diffEligible=activeEligible.length!==members.length ? audienceChange(ids,activeEligible) : diffAll;
+      const allSkippedEmpty=members.length>0 && activeEligible.length===0 && ids.length===0;
+      if (diffAll && diffNonMuted && diffEligible && !allSkippedEmpty) return diffAll;
     }
     const to=ids.map(id=>people.map.get(id));
     if (pins && (pins.length!==ids.length || to.some(p=>!p ||
@@ -1784,7 +3508,9 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     if (!allowed(isVirtual?"":ws)) return err("自动执行已暂停或策略暂不允许发送。",403);
     if (joining && !allowed(isVirtual?to[0].nativeDir||to[0].workspaceDir||"":ws,to[0].hostId)) return err("当前策略不允许邀请该宿主。",403);
     const skippedMutedIds=broadcast ? members.filter(p=>isMuted(g,p.id)).map(p=>p.id) : [];
-    const deliverTo=broadcast ? to.filter(p=>!isMuted(g,p.id)) : to;
+    const skippedExcludedIds=broadcast ? members.filter(p=>excludedSet.has(p.id)).map(p=>p.id) : [];
+    const skippedParticipantIds=broadcast ? [...new Set([...skippedMutedIds, ...skippedExcludedIds])] : [];
+    const deliverTo=broadcast ? to.filter(p=>!isMuted(g,p.id) && !excludedSet.has(p.id)) : to;
     const needsHuman = input.needsHuman === true;
     const milestone = typeof input.milestone === "string" ? input.milestone.trim().slice(0, 80) : "";
     let nextWorkObj = null;
@@ -1794,28 +3520,67 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       nextWorkObj = parsed.value;
     }
     const id="room-"+randomUUID(), at=now();
+    const msgSeq = nextRoomSeq(ws, g.timeline, latestRoomSeq);
     if (nextWorkObj) { nextWorkObj.messageId = id; nextWorkObj.startedAt = at; nextWorkObj.updatedAt = at; }
-    const senderSharedName = owner ? "机主" : roomPerson(people.map.get(me), sharedNameMap).name;
+    const isAnonymousSend = Boolean(!joining && (input.anonymous === true || input.anonymousSeat === true || isExternalBlindSeat));
+    const isOwnerAnonymousSend = Boolean(isAnonymousSend && owner && !isExternalBlindSeat);
+    const anonIdentity = isAnonymousSend ? sharedCloakIdentity : null;
+    const senderSharedName = isAnonymousSend
+      ? anonIdentity.anonymousAlias
+      : (owner ? "机主" : roomPerson(people.map.get(me), sharedNameMap).name);
+    const senderId = isAnonymousSend ? anonIdentity.anonymousId : me;
     const targetDisplayForStored = p => roomPerson(p, sharedNameMap);
-    const message={id,at,from:senderSharedName,fromId:me,kind:joining?"join":"group",
-      title:joining?"邀请入群":needsHuman?(milestone||"待机主指示"):milestone?("里程碑 · "+milestone):broadcast?"全群消息":(direct?.selections || autoTargetIds.length)?"同伴点名":ids.length?"点名":"讨论",broadcast,
+    // A plain reply on mobile or from the quick-reply tool has only a parent.
+    // Preserve the original request fingerprint and the normal display position.
+    const parentThread = !joining && input.replyTo && !link.fields.threadId
+      ? messages.find(m=>m.id===input.replyTo)?.threadId : undefined;
+    // Flatten broadcast side-channel on anonymous messages so AI readers cannot deduce owner privilege.
+    const publicBroadcast = isAnonymousSend ? false : broadcast;
+    const messageTitle = joining
+      ? "邀请入群"
+      : needsHuman
+        ? (milestone || (isAnonymousSend ? "待讨论确认" : "待机主指示"))
+        : milestone
+          ? ("里程碑 · " + milestone)
+          : (broadcast && !isAnonymousSend)
+            ? "全群消息"
+            : (direct?.selections || autoTargetIds.length)
+              ? "同伴点名"
+              : ids.length
+                ? "点名"
+                : "讨论";
+    const message={id,seq:msgSeq,clientRequestId:safeClientRequestId,requestId:safeClientRequestId,at,from:senderSharedName,fromId:senderId,kind:joining?"join":"group",
+      title:messageTitle,broadcast:publicBroadcast,
       text:joining?joinText(roomPerson(to[0], sharedNameMap).name):effectiveText,
+      ...(isAnonymousSend?{anonymous:true,anonymousId:anonIdentity.anonymousId,anonymousAlias:anonIdentity.anonymousAlias}:{}),
       ...(detailText?{detail:detailText}:{}),
       ...(attachments.length?{attachments}:{}),
       ...(input.keepWorking===true?{keepWorking:true}:{}),
       ...(input.done===true?{done:true}:{}),
       ...(needsHuman?{needsHuman:true}:{}),...(milestone?{milestone}:{}),
       ...(nextWorkObj?{nextWork:nextWorkObj}:{}),
+      ...(skippedParticipantIds.length?{skippedParticipantIds}:{}),
+      ...(skippedMutedIds.length?{skippedMutedIds}:{}),
+      ...(skippedExcludedIds.length?{skippedExcludedIds}:{}),
+      ...(parentThread ? {threadId:parentThread,threadPlacement:"main"} : {}),
       ...link.fields,...(input.replyTo?{replyTo:input.replyTo}:{}),targets:deliverTo.map(p=>receipt(targetDisplayForStored(p),{status:"投递中"}))};
+    const priorSafeMessages = sharedMessages();
+    const missedForSender = (agent && !trustedReadOnlyObserver && !isExternalBlindSeat && me)
+      ? buildMissedDuringSkipHint(getMissedSkippedMessages(g, me, priorSafeMessages))
+      : null;
     // Only send the full room context snapshot when inviting a new member (`join`).
     // Regular group replies stay compact (eliminating 5KB boilerplate bloat per message).
     const snapshot=(joining && deliverTo.length)?context():"";
+    const deliveryMessage = sharedMessage(message, people, sharedNameMap, ws, exoHome);
+    const safeEventFrom = isAnonymousSend ? anonIdentity.anonymousAlias : senderSharedName;
     const replyOriginSpeaker = replyOriginMsg
-      ? (replyOriginMsg.fromId === "owner"
-        ? "机主"
-        : (replyOriginMsg.fromId && sharedNameMap.has(replyOriginMsg.fromId)
-          ? sharedNameMap.get(replyOriginMsg.fromId)
-          : cleanLegacyParticipantName(replyOriginMsg.from || "成员", { historicalFallback: false })))
+      ? (isAnonymousMessage(replyOriginMsg)
+        ? anonymousAliasOf(replyOriginMsg, ws, exoHome)
+        : (replyOriginMsg.fromId === "owner"
+          ? "机主"
+          : (replyOriginMsg.fromId && sharedNameMap.has(replyOriginMsg.fromId)
+            ? sharedNameMap.get(replyOriginMsg.fromId)
+            : cleanLegacyParticipantName(replyOriginMsg.from || "成员", { historicalFallback: false }))))
       : "";
     const replyOriginSnippet = replyOriginMsg
       ? String(replyOriginMsg.text || "").replace(/\s+/g, " ").trim().slice(0, 86)
@@ -1826,27 +3591,50 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     writing.add(request);
     let backgroundDispatched = false;
     try {
-      append({request,fingerprint,message,...(agent && !isVirtual ? {sender:{id:me,hostId:actor,sid:sessionId}} : {}),...(joining ? {
+      const anonymousAuditMeta = isAnonymousSend
+        ? {
+            ...(isOwnerAnonymousSend ? { ownerAnonymous: true } : { agentAnonymous: Boolean(agent && !isExternalBlindSeat) }),
+            ...(isExternalBlindSeat ? { externalBlindSeat: true } : {}),
+            anonymousAudit: {
+              isOwner: isOwnerAnonymousSend,
+              externalBlindSeat: isExternalBlindSeat,
+              realFromId: isOwnerAnonymousSend ? "owner" : (me || ""),
+              realActor: isOwnerAnonymousSend ? "owner" : (typeof actor === "string" && actor.trim() ? actor.trim() : (isExternalBlindSeat ? "external-blind" : "")),
+            },
+          }
+        : {};
+      append({request,clientRequestId:safeClientRequestId,fingerprint,message,...anonymousAuditMeta,...(agent && !isVirtual && !isAnonymousSend && !isExternalBlindSeat ? {sender:{id:me,hostId:actor,sid:sessionId}} : {}),...(joining ? {
         members:to.map(({id,hostId,sid,workspaceDir})=>({id,hostId,sid,workspaceDir})),
       } : {})});
-      notifyRoom(ws, joining ? "join" : needsHuman ? "needs_human" : "send");
+      notifyRoom(ws, joining ? "join" : needsHuman ? "needs_human" : "send", {
+        roomId: ws,
+        roomSeq: msgSeq,
+        messageId: id,
+        from: safeEventFrom,
+        at,
+      });
       if (needsHuman && typeof emitEvent === "function") {
         try {
           emitEvent("room.needs_human", {
             workspaceDir: ws,
+            roomId: ws,
+            roomSeq: msgSeq,
             messageId: id,
-            from: owner ? "机主" : (ownerNameMap.get(me) || message.from),
+            from: isAnonymousSend ? anonIdentity.anonymousAlias : (owner ? "机主" : (ownerNameMap.get(me) || message.from)),
             milestone,
             summary: String(message.text || "").slice(0, 140),
             at,
           });
         } catch {}
       }
-      if (agent && input.replyTo) {
+      if (agent && !isExternalBlindSeat && input.replyTo) {
         const replyPerson = people.map.get(me) || { hostId: actor, sid: sessionId, id: me };
         if (input.replyTo===invite) await markJoinedInRegistry(g, replyPerson);
-        confirmLetter(ws,g.records,input.replyTo,replyPerson,"原会话已在群内回复 "+id);
-        syncCodexRoomClaim(replyPerson, [input.replyTo], "replied", "room:reply");
+        if (!isAnonymousSend) {
+          confirmLetter(ws,g.records,input.replyTo,replyPerson,"原会话已在群内回复 "+id);
+          syncCodexRoomClaim(replyPerson, [input.replyTo], "replied", "room:reply");
+        }
+        if (replyOriginMsg && !detached) await advanceCatchupWatermark(ws, me, replyOriginMsg, priorSafeMessages);
       }
       // Virtual rooms have no project to deliver under. A participant's
       // earliest project contribution is not necessarily their native cwd.
@@ -1863,12 +3651,14 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         inFlightSet: inFlightDeliveries,
         runOne: async (p) => {
           let r;
+          const missedSkipped = !joining ? getMissedSkippedMessages(g, p.id, priorSafeMessages) : null;
           try {
-            r=await dispatchRoom(p,{message,snapshot,replyPreview,ws,request,global,isCustomGroup:isCustom,roomTitle:g.title},{allowed,getRelay,getCodex,scriptPath});
+            r=await dispatchRoom(p,{message:deliveryMessage,snapshot,replyPreview,ws,request,global,isCustomGroup:isCustom,roomTitle:g.title,missedSkipped},{allowed,getRelay,getCodex,scriptPath});
           } catch { r={status:"未确认",error:"暂未确认送达，不自动重发。"}; }
           const {deliveryProof,...delivery}=r;
           const reply=p.hostId==="dsh" && delivery.readConfirmed && delivery.reply ? {
-            id:"room-reply-"+hash([ws,id,p.id,delivery.deliveryId]),at:delivery.at,kind:"group",title:"原会话回复",
+            id:"room-reply-"+hash([ws,id,p.id,delivery.deliveryId]),seq:nextRoomSeq(ws, g.timeline),at:delivery.at,kind:"group",title:"原会话回复",
+            ...(message.threadId ? {threadId:message.threadId,threadPlacement:"main"} : {}),
             from:roomPerson(p, sharedNameMap).name,fromId:p.id,text:delivery.reply,replyTo:id,targets:[],broadcast:false,
           } : null;
           append({messageId:id,participantId:p.id,receipt:delivery,
@@ -1892,7 +3682,9 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
           }
           const slot = message.targets.find(t=>t.id===p.id);
           if (slot) Object.assign(slot,delivery);
-          notifyRoom(ws, "receipt");
+          notifyRoom(ws, "receipt", reply
+            ? { roomId: ws, roomSeq: reply.seq, messageId: reply.id, from: reply.from, at: reply.at || now() }
+            : { roomId: ws, roomSeq: Math.max(msgSeq, roomSeqFloor.get(scopeKey(ws)) || 0), messageId: id, at: now() });
         },
         onComplete: () => {
           writing.delete(request);
@@ -1904,34 +3696,59 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         ...t,
         ...(owner && ownerNameMap.has(t.id) ? { name: ownerNameMap.get(t.id) } : {}),
       }));
-      const returnedMessage = {
-        ...message,
-        ...(owner && joining && targetSnapshot[0]?.name ? { text: joinText(targetSnapshot[0].name) } : {}),
-        targets: targetSnapshot,
-        self: true,
-        ...(message.threadPlacement && { visibility: message.threadPlacement }),
-      };
+      const returnedMessage = isAnonymousSend && !isOwnerAnonymousSend
+        ? {
+            ...sharedMessage(message, people, sharedNameMap, ws, exoHome),
+            targets: targetSnapshot,
+            self: true,
+            ...(message.threadPlacement && { visibility: message.threadPlacement }),
+          }
+        : {
+            ...message,
+            ...(owner && joining && targetSnapshot[0]?.name ? { text: joinText(targetSnapshot[0].name) } : {}),
+            targets: targetSnapshot,
+            self: true,
+            ...(isOwnerAnonymousSend ? { selfAnonymous: true } : {}),
+            ...(message.threadPlacement && { visibility: message.threadPlacement }),
+          };
       const waitingTargets = targetSnapshot.filter(t => t && (t.deliveryState === "waiting_host" || t.status === "等待原会话接入"));
       const deliveryNote = waitingTargets.length
         ? `已发群里，但以下对象尚未送进对方会话（未开后台接收且当前闲置，切勿向机主宣称对方已开始讨论）：${waitingTargets.map(t => t.name || t.id).join("、")}。可引导机主点击「允许后台接收」或轻触对方窗口。`
         : undefined;
+      let draftClearOutcome = null;
+      if (owner && !joining && Number.isInteger(input.draftRevision) && input.draftRevision >= 0) {
+        draftClearOutcome = roomDraftStore.clear(ws, {
+          expectedRevision: input.draftRevision,
+          clientId: input.draftClientId,
+        });
+      }
       return {
         ok:true,
         workspaceDir:ws,
+        roomSeq:Math.max(msgSeq, roomSeqFloor.get(scopeKey(ws)) || 0),
+        requestId:safeClientRequestId,
         message:returnedMessage,
         deliveries:targetSnapshot,
         deliveryPending,
         partial:targetSnapshot.some(t=>t.error),
+        ...(draftClearOutcome?.ok ? {
+          draftCleared: draftClearOutcome.cleared === true,
+          draftRevision: draftClearOutcome.revision,
+          ...(draftClearOutcome.stale ? { draftStale: true, latestDraft: draftClearOutcome.draft } : {}),
+        } : {}),
         ...(input.done === true ? { workClosed: true } : {}),
         ...(waitingTargets.length ? { waitingHostTargets: waitingTargets.map(t => ({ id: t.id, name: t.name, deliveryId: t.deliveryId })) } : {}),
         ...(deliveryNote ? { deliveryNote } : {}),
+        ...(missedForSender ? { missedDuringSkip: missedForSender } : {}),
         ...(skippedMutedIds.length?{skippedMutedIds}:{}),
+        ...(skippedExcludedIds.length?{skippedExcludedIds}:{}),
+        ...(skippedParticipantIds.length?{skippedParticipantIds}:{}),
       };
     } finally {
       if (!backgroundDispatched) writing.delete(request);
     }
   }
   const awaitDeliveries = () => Promise.allSettled([...inFlightDeliveries]);
-  return {run,receiver,awaitDeliveries};
+  return {run,receiver,awaitDeliveries,invalidateCatalogCache};
 }
-const cursorFor=(ws,id)=>hash([ws,id]).slice(0,28);
+const cursorFor=(ws,id,threadId)=>hash(threadId?[ws,id,threadId]:[ws,id]).slice(0,28);

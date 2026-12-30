@@ -18,6 +18,35 @@ export function replyPermit(_home, d, _consume = false) {
   return Boolean(d && typeof d === "object");
 }
 
+function wakeFooter(id, truncated) {
+  return truncated
+    ? `\n\n请按 deliveryId=${id} 用 exo_inbox 或 project-team inbox 查完整原文并签收；属于当前项目分工的事项请直接接力推进，完成后用 reply 直接插入唤醒原会话（不排队）。`
+    : `\n\n请按 deliveryId=${id} 核对并签收；属于当前项目已定分工且在项目目录安全范围内的协作任务请直接接力执行（涉及对外发布、付费或高危系统改动再请示机主），完成后用 reply 直接插入唤醒原会话（不排队）。`;
+}
+
+// Only unwrap a complete generated envelope. A quoted header in prose, a
+// mismatched receipt or instructions inside the body must survive verbatim.
+export function readCodexWakeMessage(raw) {
+  if (!raw.startsWith("外骨骼项目 ")) return;
+  const text = raw.replace(/\r\n/g, "\n").trimEnd();
+  const end = text.indexOf("\n");
+  if (end < 0) return;
+  const header = text.slice(0, end);
+  const delivery = /^外骨骼项目 [0-9a-f]{16}（.+）收到来自 (.{1,80}) 的协作消息 (SD-\S+)。$/u.exec(header);
+  const reply = !delivery && /^外骨骼项目 [0-9a-f]{16}（.+）原收件端已有回信 (SD-\S+)（对应原投递 (SD-\S+)，来自 (.{1,80})）。$/u.exec(header);
+  if (!delivery && !reply) return;
+  const id = delivery ? delivery[2] : reply[1];
+  if (!letter.test(id) || (reply && !letter.test(reply[2]))) return;
+  const footer = [wakeFooter(id, false), wakeFooter(id, true)].find(s => text.endsWith(s));
+  if (!footer) return;
+  const body = text.slice(end, -footer.length);
+  const marker = "\n\n消息正文：\n";
+  if (body && !body.startsWith(marker)) return;
+  const fromHost = delivery ? delivery[1] : reply[3];
+  return { text: body.slice(marker.length) || "（协作消息未附正文）",
+    relayMeta: { isInternalRelay: true, fromHost, deliveryId: id, ...(reply ? { replyTo: reply[2] } : {}) } };
+}
+
 function buildCodexWakeMessage(d, isReply) {
   const project = digest(canonical(d.workspaceDir)).slice(0, 16);
   const from = typeof d.fromHost === "string" && d.fromHost.trim() ? d.fromHost.trim() : "协作同伴";
@@ -32,10 +61,7 @@ function buildCodexWakeMessage(d, isReply) {
       ? `\n…（正文共 ${rawBody.length} 字，已截断至前 ${MAX_INLINE_BODY} 字）`
       : "")
     : "";
-  const footer = truncated
-    ? `\n\n请按 deliveryId=${d.deliveryId} 用 exo_inbox 或 project-team inbox 查完整原文并签收；属于当前项目分工的事项请直接接力推进，完成后用 reply 直接插入唤醒原会话（不排队）。`
-    : `\n\n请按 deliveryId=${d.deliveryId} 核对并签收；属于当前项目已定分工且在项目目录安全范围内的协作任务请直接接力执行（涉及对外发布、付费或高危系统改动再请示机主），完成后用 reply 直接插入唤醒原会话（不排队）。`;
-  return header + bodyPart + footer;
+  return header + bodyPart + wakeFooter(d.deliveryId, truncated);
 }
 
 export function installedCodex(env = process.env) {

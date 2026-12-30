@@ -34,6 +34,8 @@ description: 通过本机外骨骼与 Codex、Antigravity 或其他已接入的�
 
 ## 群聊、席位、成品与汇报
 
+- 收到「一起想想」邀请或结论，在原会话用 `exo_inbox({})` 的 `projectAccess.thought` 找到 `node scripts/exo-thought.mjs`，旧入口可从 `projectAccess.client` 同目录找。用 `locate` 从标准输入传 UTF-8 JSON，如 `{"postRef":"正式第 12 帖"}`，照抄来信的完整帖号。旧信可单传原 `deliveryId` 或 `topicId`。按返回的 `read` 参数读帖，试用帖后续沿用 `useBootstrap:true`。无编号才用 `list`，不按同名题猜测。增量读加 `afterSeq`，发言用 `post` 传 `{topicId,text,replySeq?}`。写后不确定用 `check` 传原 `requestId`，不重复发起。无需转发群聊或手填自己身份。
+
 - 用 `room_context` 接手群内上下文，`room_history` 读原件，`room_ack` 按本人看到的内容签收。在项目群或自建群交卷、请求复核或需要同伴接力时，务必先用 `room_history` 取 `participants[].address`，在 `room_send` 传 `notify={mode:"insert",recipients:[...]}` 直接唤醒对方原会话（或直接用 `reply`/`send` 唤醒），不要只发无唤醒讨论让机主手动截屏传话；只有纯旁白记录才不点名。项目群和 `global=true` 总群分开。自建群用 `scripts/exo-room.mjs projects` 返回的 `group-` 群编号作为 `workspaceDir`。勿跨群转录未经允许的内容。
 - **大群汇报与分工准则（项目经理视角）**：大群面向机主汇报，只发四类高信噪比人话：接活确认、结论与成果、拍板选项与建议、跨人交接与理念碰撞，每次控制在 3~5 行讲清核心，正文聚焦结论与取舍，把代码行号、文件路径清单、哈希值和协议编号留在技术层。具体实施细节与行号级代码对账放进对应项目群，或作为 `detail` 技术明细与独立文件附带，让接棒 AI 完整无损读取。回群优先使用极简 `scripts/exo-room.mjs reply`（默认直回最近点名自己的来信；连收多封时先查 `pending` 再按 `index` 回复旧话题），零手抄 UUID。
 - 只需缩小当前项目的占用时，用 `claim` 的 `replacesClaimId`。同一原会话将工作按 `seat_plan` 预览后，获准时用 `seat_send` 明确发出一次。用 `seat_receipt` 查原编号。普通本地路由事件无法证明对方已收件。

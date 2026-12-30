@@ -2,7 +2,7 @@
  * Secure preload bridge for Main, Peek, and Corner Decision windows (`apps/desktop/src/preload.mjs`).
  * Enforces contextIsolation with zero Node exposure to renderer pages.
  */
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "exo:"]);
 
@@ -71,6 +71,16 @@ const desktopBridge = Object.freeze({
 
   pickDirectory: (opts) => ipcRenderer.invoke("exo-desktop:pick-directory", sanitizePickerOptions(opts)),
   pickFile: (opts) => ipcRenderer.invoke("exo-desktop:pick-file", sanitizePickerOptions(opts)),
+  getPathForFile: (file) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === "function" && file) {
+        return String(webUtils.getPathForFile(file) || "");
+      }
+    } catch {
+      // ignore unsupported or synthetic File objects
+    }
+    return typeof file?.path === "string" ? file.path : "";
+  },
 
   openExternal: (url) => {
     if (!isSafeExternalUrl(url)) {
@@ -147,6 +157,29 @@ const desktopBridge = Object.freeze({
       ipcRenderer.removeListener("exo:status-changed", listener);
     };
   },
+
+  onSystemResume: (cb) => {
+    if (typeof cb !== "function") return () => {};
+    const listener = (_event, payload) => {
+      try {
+        cb(payload);
+      } catch {
+        // isolate renderer callback errors
+      }
+    };
+    ipcRenderer.on("exo:system-resume", listener);
+    return () => {
+      ipcRenderer.removeListener("exo:system-resume", listener);
+    };
+  },
+});
+
+ipcRenderer.on("exo:system-resume", (_event, payload) => {
+  try {
+    window.dispatchEvent(new CustomEvent("exo:system-resume", { detail: payload || {} }));
+  } catch {
+    // ignore before DOM ready
+  }
 });
 
 contextBridge.exposeInMainWorld("__EXO_DESKTOP__", desktopBridge);

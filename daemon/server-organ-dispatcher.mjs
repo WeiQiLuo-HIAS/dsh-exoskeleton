@@ -3,6 +3,7 @@
  * `adaptive-swarm`, `workflow-loop`), unified `invokeOrganCall` dispatcher,
  * and `POST /api/exoskeleton/organ/call` route (`daemon/server-organ-dispatcher.mjs`).
  */
+import { invokeThought } from "./thought-routes.mjs";
 import { basename } from "node:path";
 import { normalizeWorkspaceKey } from "../loader/workspace-pool.js";
 import { createAdaptiveSwarmOrgan } from "../organs/adaptive-swarm.mjs";
@@ -12,6 +13,7 @@ import { createWorkflowLoopOrgan } from "../organs/workflow-loop.mjs";
 import {
   API_PREFIX,
   checkLocalDaemonAccess,
+  headerValue,
   postLocalCommand,
   readJsonBody,
   sendJson,
@@ -217,6 +219,21 @@ export function createOrganDispatcher(ctx) {
       : (input.payload && typeof input.payload === "object" && !Array.isArray(input.payload) ? input.payload : {});
     const args = { ...rawArgs };
     if (!organId) return { ok: false, reason: "invalid_organ_id", error: "请提供非空的 organId（零件 ID、工具名或总线能力 ID）" };
+    // A discussion can start outside a mounted project. Keep the shell-bound
+    // caller and skip project resolution, including its implicit active folder.
+    if (organId === "thought") {
+      // Tools always read as the original session. Anonymous browser access
+      // to the owner's projection belongs only to the dedicated page route.
+      const who = { hostId: input.actor, sessionId: input.sessionId };
+      if (action !== "help" && (typeof who.hostId !== "string" || !who.hostId.trim() ||
+          who.hostId.trim() === "mcp-http" || typeof who.sessionId !== "string" || !who.sessionId.trim())) {
+        return {ok:false,status:403,organId,action,error:"请从原会话的「一起想想」入口读取或参与议题。"};
+      }
+      const data = await invokeThought(ctx.thoughts, {
+        ...args, ...(input.workspaceDir ? {workspaceDir:input.workspaceDir} : {}), action,
+      }, who);
+      return {ok:data.ok,via:"hot_organ",organId,action,data,...(!data.ok?{error:data.error,status:data.httpStatus}:{} )};
+    }
     if (organId === "wb_plan") {
       for (const k of WB_PLAN_FLAT_KEYS) {
         if (input[k] !== undefined && args[k] === undefined) {
@@ -523,6 +540,10 @@ export function mountOrganCallRoute(webServer, { invokeOrganCall }) {
         return;
       }
       const sanitizedBody = body && typeof body === "object" && !Array.isArray(body) ? { ...body } : {};
+      if (typeof sanitizedBody.organId === "string" && sanitizedBody.organId.trim() === "thought" &&
+          (headerValue(req,"origin") || headerValue(req,"sec-fetch-site") || headerValue(req,"x-exo-via"))) {
+        return sendJson(res,403,{ok:false,error:"请从「一起想想」打开议题，网页不能指定原会话身份。"});
+      }
       delete sanitizedBody.bypassPolicy;
       if (sanitizedBody.args && typeof sanitizedBody.args === "object" && !Array.isArray(sanitizedBody.args) && Object.prototype.hasOwnProperty.call(sanitizedBody.args, "bypassPolicy")) {
         sanitizedBody.args = { ...sanitizedBody.args };

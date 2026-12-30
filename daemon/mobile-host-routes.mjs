@@ -18,7 +18,11 @@ import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobile
 import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, standaloneAg } from "./mobile-session-target.mjs";
 import { historyTurnReader, mobileTurnIdentity, readMobileTurn, sendMobileTurn, supportsMobileTurns, unavailableTurn } from "./mobile-turn-route.mjs";
 import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
+import { listPushedPreviews, registerSessionPreviewWorkspaces } from "./mobile-file-share.mjs";
 import { cleanStr as cleanStrShared, sameWorkspace } from "../core/shared-text-ws.mjs";
+import { runEnvironmentProbe } from "./env-probe.mjs";
+import { buildUpdateAvailablePayload, pushVerifiedUpdateViaAdb } from "./mobile-update.mjs";
+import { checkLocalDaemonAccess } from "./server-helpers.mjs";
 
 const APPROVAL_REGISTRY_KEY = Symbol.for("dsh-workbench-v2.remote-approval-registry");
 const DEFAULT_TIMEOUT_MS = 15_000, MIN_TIMEOUT_MS = 500, MAX_TIMEOUT_MS = 45_000;
@@ -53,6 +57,16 @@ const BRAIN_ROOT_AGENT_TYPES = new Set(["primary", "root", "main"]);
 const BRAIN_USER_SOURCES = new Set(["", "USER_EXPLICIT", "USER", "HUMAN"]);
 const APPROVE_WORDS = new Set(["approve", "approved", "allow", "yes", "ok", "1", "同意", "允许", "确认", "通过"]);
 const REJECT_WORDS = new Set(["reject", "rejected", "deny", "no", "2", "拒绝", "取消", "不同意"]);
+const EDGE_TASK_KINDS = new Set(["ocr", "image_prep", "doc_extract", "app_inspect", "local_assistant"]);
+const EDGE_TASK_ID_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
+const EDGE_DEVICE_ID_RE = /^[a-zA-Z0-9._:@-]{1,80}$/;
+const EDGE_TASK_DEFAULT_TIMEOUT_MS = 60_000;
+const EDGE_TASK_MIN_TIMEOUT_MS = 1_000;
+const EDGE_TASK_MAX_TIMEOUT_MS = 300_000;
+const EDGE_TASK_MAX_WAIT_MS = 25_000;
+const EDGE_TASK_MAX_QUEUE = 128;
+const EDGE_TASK_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const EDGE_TASK_FINAL_STATES = new Set(["completed", "failed", "expired", "late_completed", "late_failed"]);
 
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
 const cleanSingleLine = (v, max = 140) => {
@@ -262,139 +276,575 @@ const WAITING_LLM_TRANSCRIPT_TYPES = new Set([
   "USER_INPUT", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE", "CHECKPOINT", "CONVERSATION_HISTORY", "ERROR_MESSAGE",
   ...TOOL_RESULT_TRANSCRIPT_TYPES,
 ]);
-const TRANSCRIPT_LIVE_TAIL_BYTES = 64 * 1024;
+const TRANSCRIPT_TAIL_WINDOWS = [32 * 1024, 128 * 1024, 512 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024];
+const TRANSCRIPT_FALLBACK_MAX_SCAN_BYTES = 16 * 1024 * 1024;
 const TRANSCRIPT_LIVE_FRESH_MS = 15 * 60 * 1000;
-const TRANSCRIPT_WAITING_FRESH_MS = 90 * 1000;
+const TRANSCRIPT_WAITING_FRESH_MS = 300_000; // 5 minutes grace window for deep thinking
+const HOOK_RUNNING_FRESH_MS = 300_000;
+const STOP_IDLE_GUARD_MS = 3_000; // Ignore stale file-flush jitter within 3s of a true Stop
+const OFFICIAL_BRAIN_PRODUCTS = ["antigravity", "antigravity-ide", "antigravity-cli"];
+const MAX_TRANSCRIPT_FACTS_CACHE = 512;
+const transcriptFactsCache = new Map();
+
+function normalizeTranscriptCacheKey(filePath) {
+  return process.platform === "win32" ? String(filePath).toLowerCase() : String(filePath);
+}
+
+function setTranscriptFactsCache(cacheKey, entry) {
+  if (transcriptFactsCache.has(cacheKey)) transcriptFactsCache.delete(cacheKey);
+  transcriptFactsCache.set(cacheKey, entry);
+  if (transcriptFactsCache.size > MAX_TRANSCRIPT_FACTS_CACHE) {
+    const oldest = transcriptFactsCache.keys().next().value;
+    if (oldest !== undefined) transcriptFactsCache.delete(oldest);
+  }
+}
+
+function matchesTranscriptFileSig(cached, fileSize, mtimeMs, ctimeMs, ino) {
+  if (!cached || cached.size !== fileSize || cached.mtimeMs !== mtimeMs) return false;
+  if (Number.isFinite(ctimeMs)) {
+    if (!Number.isFinite(cached.ctimeMs) || cached.ctimeMs !== ctimeMs) return false;
+  }
+  if (Number.isFinite(ino)) {
+    if (!Number.isFinite(cached.ino) || cached.ino !== ino) return false;
+  }
+  return true;
+}
+
+function resolveBrainDirs(explicitDirOrDirs, allowDefault = false) {
+  const dirs = [];
+  const seen = new Set();
+  const push = (d) => {
+    if (typeof d !== "string" || !d.trim()) return;
+    const trimmed = d.trim();
+    const key = process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(trimmed);
+  };
+  if (Array.isArray(explicitDirOrDirs)) {
+    for (const d of explicitDirOrDirs) push(d);
+  } else if (typeof explicitDirOrDirs === "string" && explicitDirOrDirs.trim()) {
+    push(explicitDirOrDirs);
+  } else if (allowDefault) {
+    for (const prod of OFFICIAL_BRAIN_PRODUCTS) {
+      push(join(homedir(), ".gemini", prod, "brain"));
+    }
+  }
+  return dirs;
+}
+
+function resolveSafeBrainTranscriptAcrossDirs(brainDirs, uuid) {
+  let best = null;
+  for (const dir of brainDirs) {
+    const loc = resolveSafeBrainTranscript(dir, uuid);
+    if (!loc || loc.stat.size <= 0) continue;
+    if (!best || loc.stat.mtimeMs > best.stat.mtimeMs) best = loc;
+  }
+  return best;
+}
 
 /**
- * Strictly read-only O(1) tail inspection of Antigravity's local `transcript.jsonl`.
- * Mirrors the real execution phase (waiting for LLM, executing tools, background task, or done)
- * so Exoskeleton never misreports an actively running session as idle, while decaying stale
- * USER_INPUT / TOOL_RESULT tails after 90s of silence so aborted turns do not stay falsely busy.
+ * Zero-overlap incremental backward tail reader for `transcript.jsonl`.
+ * Expands backward through 32KB -> 128KB -> 512KB -> 2MB -> 4MB (and up to 16MB fallback
+ * in 512KB increments for oversized single lines) reading ONLY the newly uncovered byte range
+ * on each step, never re-reading already buffered bytes.
  */
-export function inspectBrainTranscriptLiveState(filePath, fileSize, mtimeMs, nowMs = Date.now()) {
-  if (!filePath || !Number.isFinite(fileSize) || fileSize <= 0) {
-    return { runState: "RUN_STATE_IDLE", statusText: "" };
-  }
-  const ageMs = nowMs - mtimeMs;
-  if (!Number.isFinite(mtimeMs) || ageMs > TRANSCRIPT_LIVE_FRESH_MS) {
-    return { runState: "RUN_STATE_IDLE", statusText: "" };
-  }
+function readTranscriptTailRecords(filePath, fileSize) {
   let fd;
-  let text = "";
   try {
-    const readLen = Math.min(TRANSCRIPT_LIVE_TAIL_BYTES, fileSize);
-    const offset = Math.max(0, fileSize - readLen);
-    const buf = Buffer.allocUnsafe(readLen);
     fd = openSync(filePath, "r");
-    const n = readSync(fd, buf, 0, readLen, offset);
-    if (n <= 0) return { runState: "RUN_STATE_IDLE", statusText: "" };
-    let slice = buf.subarray(0, n);
-    if (offset > 0) {
-      const nl = slice.indexOf(0x0a);
-      if (nl >= 0) slice = slice.subarray(nl + 1);
+    const chunks = [];
+    let readStart = fileSize;
+    let bestParsed = [];
+    let seenNonWs = false;
+    let hasCompleteLine = false;
+
+    const scanPieceForCompleteLine = (piece) => {
+      if (hasCompleteLine) return;
+      for (let idx = piece.length - 1; idx >= 0; idx -= 1) {
+        const b = piece[idx];
+        if (b === 0x0a) {
+          if (seenNonWs) {
+            hasCompleteLine = true;
+            return;
+          }
+        } else if (b !== 0x0d && b !== 0x20 && b !== 0x09) {
+          seenNonWs = true;
+        }
+      }
+    };
+
+    const readMoreBackward = (targetStart) => {
+      const clampedStart = Math.max(0, targetStart);
+      if (clampedStart >= readStart) return false;
+      const delta = readStart - clampedStart;
+      const buf = Buffer.allocUnsafe(delta);
+      let got = 0;
+      while (got < delta) {
+        const n = readSync(fd, buf, got, delta - got, clampedStart + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      if (got <= 0) return false;
+      const piece = got === delta ? buf : buf.subarray(0, got);
+      chunks.unshift(piece);
+      readStart = clampedStart;
+      scanPieceForCompleteLine(piece);
+      return true;
+    };
+
+    const parseCollectedChunks = () => {
+      if (chunks.length === 0) return [];
+      const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      let slice = combined;
+      if (readStart > 0) {
+        const nl = combined.indexOf(0x0a);
+        if (nl < 0) return [];
+        slice = combined.subarray(nl + 1);
+      }
+      if (slice.length <= 0) return [];
+      const parsed = [];
+      for (const rawLine of slice.toString("utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line[0] !== "{") continue;
+        try {
+          const obj = JSON.parse(line);
+          if (obj && typeof obj === "object") parsed.push(obj);
+        } catch { /* ignore truncated or malformed line */ }
+      }
+      return parsed;
+    };
+
+    for (let i = 0; i < TRANSCRIPT_TAIL_WINDOWS.length; i += 1) {
+      const targetStart = Math.max(0, fileSize - TRANSCRIPT_TAIL_WINDOWS[i]);
+      if (!readMoreBackward(targetStart)) break;
+      if (readStart > 0 && !hasCompleteLine) continue;
+      const parsed = parseCollectedChunks();
+      if (parsed.length > bestParsed.length) bestParsed = parsed;
+      const hasBoundary = parsed.some((r) => {
+        const t = String(r?.type || "").toUpperCase();
+        return t === "PLANNER_RESPONSE" || t === "USER_INPUT";
+      });
+      if (readStart === 0 || (parsed.length > 0 && hasBoundary)) {
+        return parsed;
+      }
     }
-    text = slice.toString("utf8");
+    if (bestParsed.length > 0) return bestParsed;
+
+    // Oversized trailing single line (>4MB): continue scanning backward incrementally without re-reading prior chunks
+    const minPos = Math.max(0, fileSize - TRANSCRIPT_FALLBACK_MAX_SCAN_BYTES);
+    const fallbackStep = 512 * 1024;
+    while (readStart > minPos) {
+      const nextStart = Math.max(minPos, readStart - fallbackStep);
+      if (!readMoreBackward(nextStart)) break;
+      if (readStart > 0 && !hasCompleteLine) continue;
+      const parsed = parseCollectedChunks();
+      if (parsed.length > 0) return parsed;
+    }
+    return bestParsed;
   } catch {
-    return { runState: "RUN_STATE_IDLE", statusText: "" };
+    return [];
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch {} }
   }
+}
 
-  const parsed = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line[0] !== "{") continue;
-    try {
-      const obj = JSON.parse(line);
-      if (obj && typeof obj === "object") parsed.push(obj);
-    } catch { /* ignore truncated line */ }
+function extractToolNamesFromPlanner(plannerRow) {
+  if (!plannerRow || !Array.isArray(plannerRow.tool_calls)) return [];
+  const names = [];
+  const seen = new Set();
+  for (const tc of plannerRow.tool_calls) {
+    const raw = typeof tc?.name === "string"
+      ? tc.name.trim()
+      : (typeof tc?.function?.name === "string" ? tc.function.name.trim() : "");
+    if (!raw) continue;
+    const cleanName = cleanSingleLine(raw, 60);
+    if (!cleanName || seen.has(cleanName)) continue;
+    seen.add(cleanName);
+    names.push(cleanName);
   }
-  if (!parsed.length) return { runState: "RUN_STATE_IDLE", statusText: "" };
+  return names;
+}
 
+function parseTranscriptErrorInfo(record) {
+  if (!record || String(record.type || "").toUpperCase() !== "ERROR_MESSAGE") return null;
+  const rawFull = String(record.error || record.content || "").trim();
+  const attemptMatch = rawFull.match(/\battempt\s+(\d+)\b/i);
+  const attempt = attemptMatch ? Number(attemptMatch[1]) : null;
+  const lower = rawFull.toLowerCase();
+  let shortReason = "";
+  if (lower.includes("wsasend") || lower.includes("forcibly closed") || lower.includes("connection reset") || lower.includes("econnreset")) {
+    shortReason = "网络连接被重置";
+  } else if (lower.includes("stream idle timeout") || lower.includes("context deadline exceeded") || lower.includes("timed out")) {
+    shortReason = "模型流响应超时";
+  } else if (lower.includes("stream was interrupted")) {
+    shortReason = "模型流连接中断";
+  } else if (lower.includes(": eof") || /\beof\b/i.test(rawFull)) {
+    shortReason = "上游连接意外断开 (EOF)";
+  } else if (lower.includes("model unreachable") || lower.includes("dial tcp") || lower.includes("connection refused")) {
+    shortReason = "模型接口暂时不可达";
+  } else {
+    shortReason = cleanSingleLine(rawFull.replace(/Post\s+"https?:\/\/[^"]+":?\s*/gi, ""), 80) || "模型请求异常";
+  }
+  return { attempt: Number.isFinite(attempt) ? attempt : null, shortReason };
+}
+
+function parseStepIndexFromRecords(parsed) {
+  for (let i = parsed.length - 1; i >= 0; i -= 1) {
+    const raw = parsed[i]?.step_index ?? parsed[i]?.stepIndex;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  }
+  return null;
+}
+
+function toIsoTimestamp(raw, fallbackMs = 0) {
+  if (typeof raw === "string" && raw.trim()) {
+    const ms = parseTimestampMs(raw);
+    if (ms > 0) return new Date(ms).toISOString();
+  }
+  if (typeof fallbackMs === "number" && Number.isFinite(fallbackMs) && fallbackMs > 0) {
+    return new Date(fallbackMs).toISOString();
+  }
+  return "";
+}
+
+function makeIdleLiveState(extra = {}) {
+  return {
+    runState: "RUN_STATE_IDLE",
+    phase: "idle",
+    statusText: "待命中",
+    toolName: "",
+    stepIndex: null,
+    phaseSince: "",
+    latestError: "",
+    freshWindowMs: 0,
+    ...extra,
+  };
+}
+
+/** Extract time-independent structural facts from parsed transcript tail records. */
+function extractTranscriptTailFacts(parsed, mtimeMs) {
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return { empty: true };
+  }
   const last = parsed[parsed.length - 1];
   const lastType = String(last.type || "").toUpperCase();
   const lastStatus = String(last.status || "").toUpperCase();
+  const stepIndex = parseStepIndexFromRecords(parsed);
+  const phaseSince = toIsoTimestamp(last.created_at || last.createdAt, mtimeMs);
 
-  // Helper: detect background tasks still running since the most recent USER_INPUT
-  const hasActiveBgTask = () => {
-    let startIdx = 0;
-    for (let i = parsed.length - 1; i >= 0; i--) {
-      if (String(parsed[i]?.type || "").toUpperCase() === "USER_INPUT") { startIdx = i + 1; break; }
+  let lastPlannerIdx = -1;
+  for (let i = parsed.length - 1; i >= 0; i -= 1) {
+    const rt = String(parsed[i]?.type || "").toUpperCase();
+    if (rt === "PLANNER_RESPONSE") { lastPlannerIdx = i; break; }
+    if (rt === "USER_INPUT") break;
+  }
+  const lastPlanner = lastPlannerIdx >= 0 ? parsed[lastPlannerIdx] : null;
+  const plannerTools = extractToolNamesFromPlanner(lastPlanner);
+  const primaryToolName = plannerTools.slice(0, 2).join(", ");
+
+  let hasPendingParallelTools = false;
+  if (TOOL_RESULT_TRANSCRIPT_TYPES.has(lastType) && lastPlannerIdx >= 0 && lastPlanner) {
+    const expectedCalls = Array.isArray(lastPlanner.tool_calls) ? lastPlanner.tool_calls.length : 0;
+    const doneAfter = parsed
+      .slice(lastPlannerIdx + 1)
+      .filter((r) => TOOL_RESULT_TRANSCRIPT_TYPES.has(String(r?.type || "").toUpperCase()))
+      .length;
+    hasPendingParallelTools = expectedCalls > 1 && doneAfter < expectedCalls;
+  }
+
+  let startIdx = 0;
+  for (let i = parsed.length - 1; i >= 0; i -= 1) {
+    if (String(parsed[i]?.type || "").toUpperCase() === "USER_INPUT") { startIdx = i + 1; break; }
+  }
+  const pendingBg = new Set();
+  for (let i = startIdx; i < parsed.length; i += 1) {
+    const rec = parsed[i];
+    if (!rec) continue;
+    const rt = String(rec.type || "").toUpperCase();
+    const rs = String(rec.status || "").toUpperCase();
+    if (rt === "GENERIC" && rs === "RUNNING") {
+      const m = String(rec.content || "").match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
+      if (m) pendingBg.add(m[1]);
+      else pendingBg.add(`running-${i}`);
+    } else if (rt === "SYSTEM_MESSAGE") {
+      const c = String(rec.content || "");
+      const tm = c.match(/Task id\s+"([^"]+)"\s+finished/i);
+      if (tm) pendingBg.delete(tm[1]);
+      const sm = c.match(/sender=([^\s]+)/i);
+      if (sm) pendingBg.delete(sm[1]);
     }
-    const pending = new Set();
-    for (let i = startIdx; i < parsed.length; i++) {
-      const rec = parsed[i];
-      if (!rec) continue;
-      const rt = String(rec.type || "").toUpperCase();
-      const rs = String(rec.status || "").toUpperCase();
-      if (rt === "GENERIC" && rs === "RUNNING") {
-        const m = String(rec.content || "").match(/Tool is running as a background task with task id:\s*([^\s\r\n]+)/i);
-        if (m) pending.add(m[1]);
-        else pending.add(`running-${i}`);
-      } else if (rt === "SYSTEM_MESSAGE") {
-        const c = String(rec.content || "");
-        const tm = c.match(/Task id\s+"([^"]+)"\s+finished/i);
-        if (tm) pending.delete(tm[1]);
-        const sm = c.match(/sender=([^\s]+)/i);
-        if (sm) pending.delete(sm[1]);
-      }
-    }
-    return pending.size > 0;
+  }
+
+  return {
+    empty: false,
+    lastType,
+    lastStatus,
+    lastIsBgTask: lastStatus === "RUNNING" && /Tool is running as a background task/i.test(String(last.content || "")),
+    lastErrorRaw: lastType === "PLANNER_RESPONSE" && ABORTED_TRANSCRIPT_STATUSES.has(lastStatus)
+      ? cleanSingleLine(last.error || "", 120)
+      : "",
+    errorInfo: lastType === "ERROR_MESSAGE" ? parseTranscriptErrorInfo(last) : null,
+    stepIndex,
+    phaseSince,
+    primaryToolName,
+    lastPlannerTools: lastType === "PLANNER_RESPONSE" ? extractToolNamesFromPlanner(last) : [],
+    lastHasAnyToolCalls: lastType === "PLANNER_RESPONSE" && Array.isArray(last.tool_calls) && last.tool_calls.length > 0,
+    hasPendingParallelTools,
+    hasActiveBgTask: pendingBg.size > 0,
   };
+}
+
+/** Re-evaluate time-dependent liveness & phase decay from cached pure file facts using fresh `nowMs`. */
+function evaluateTranscriptLiveStateFromFacts(facts, mtimeMs, nowMs) {
+  if (!facts || facts.empty || !Number.isFinite(mtimeMs)) {
+    return makeIdleLiveState();
+  }
+  const ageMs = nowMs - mtimeMs;
+  if (ageMs > TRANSCRIPT_LIVE_FRESH_MS) {
+    return makeIdleLiveState();
+  }
+
+  const {
+    lastType,
+    lastStatus,
+    lastIsBgTask,
+    lastErrorRaw,
+    errorInfo,
+    stepIndex,
+    phaseSince,
+    primaryToolName,
+    lastPlannerTools,
+    lastHasAnyToolCalls,
+    hasPendingParallelTools,
+    hasActiveBgTask,
+  } = facts;
 
   if (lastStatus === "RUNNING") {
-    return { runState: "RUN_STATE_RUNNING", statusText: "正在执行工具或后台任务", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS };
+    if (lastIsBgTask) {
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: "background_task",
+        statusText: "后台任务/子助手运行中",
+        toolName: primaryToolName,
+        stepIndex,
+        phaseSince,
+        latestError: "",
+        freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+      };
+    }
+    return {
+      runState: "RUN_STATE_RUNNING",
+      phase: "running_tool",
+      statusText: primaryToolName ? `正在执行工具：${primaryToolName}` : "正在执行工具",
+      toolName: primaryToolName,
+      stepIndex,
+      phaseSince,
+      latestError: "",
+      freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+    };
   }
+
+  if (lastType === "ERROR_MESSAGE") {
+    if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
+      return hasActiveBgTask
+        ? {
+            runState: "RUN_STATE_RUNNING",
+            phase: "background_task",
+            statusText: "后台任务/子助手运行中",
+            toolName: primaryToolName,
+            stepIndex,
+            phaseSince,
+            latestError: "",
+            freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+          }
+        : makeIdleLiveState({ stepIndex });
+    }
+    return {
+      runState: "RUN_STATE_RUNNING",
+      phase: "api_retry",
+      statusText: errorInfo?.attempt ? `模型连接重试中（第 ${errorInfo.attempt} 次）` : "模型连接重试中",
+      toolName: primaryToolName,
+      stepIndex,
+      phaseSince,
+      latestError: errorInfo?.shortReason || "模型请求异常",
+      freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+    };
+  }
+
   if (TOOL_RESULT_TRANSCRIPT_TYPES.has(lastType)) {
     if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
-      return hasActiveBgTask()
-        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
-        : { runState: "RUN_STATE_IDLE", statusText: "" };
+      return hasActiveBgTask
+        ? {
+            runState: "RUN_STATE_RUNNING",
+            phase: "background_task",
+            statusText: "后台任务/子助手运行中",
+            toolName: primaryToolName,
+            stepIndex,
+            phaseSince,
+            latestError: "",
+            freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+          }
+        : makeIdleLiveState({ stepIndex });
     }
-    let lastPlannerIdx = -1;
-    for (let i = parsed.length - 1; i >= 0; i--) {
-      if (String(parsed[i]?.type || "").toUpperCase() === "PLANNER_RESPONSE") { lastPlannerIdx = i; break; }
+    if (hasPendingParallelTools) {
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: "running_tool",
+        statusText: primaryToolName ? `正在并行执行工具：${primaryToolName}` : "正在并行执行工具",
+        toolName: primaryToolName,
+        stepIndex,
+        phaseSince,
+        latestError: "",
+        freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+      };
     }
-    if (lastPlannerIdx >= 0) {
-      const lp = parsed[lastPlannerIdx];
-      const expectedCalls = Array.isArray(lp.tool_calls) ? lp.tool_calls.length : 0;
-      const doneAfter = parsed.slice(lastPlannerIdx + 1).filter((r) => TOOL_RESULT_TRANSCRIPT_TYPES.has(String(r?.type || "").toUpperCase())).length;
-      if (expectedCalls > 1 && doneAfter < expectedCalls) {
-        return { runState: "RUN_STATE_RUNNING", statusText: "正在并行执行工具", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
-      }
-    }
-    return { runState: "RUN_STATE_RUNNING", statusText: "正在思考 · 等待模型响应", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+    return {
+      runState: "RUN_STATE_RUNNING",
+      phase: "waiting_llm",
+      statusText: "正在深度思考",
+      toolName: primaryToolName,
+      stepIndex,
+      phaseSince,
+      latestError: "",
+      freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+    };
   }
+
   if (WAITING_LLM_TRANSCRIPT_TYPES.has(lastType)) {
     if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
-      return hasActiveBgTask()
-        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
-        : { runState: "RUN_STATE_IDLE", statusText: "" };
+      return hasActiveBgTask
+        ? {
+            runState: "RUN_STATE_RUNNING",
+            phase: "background_task",
+            statusText: "后台任务/子助手运行中",
+            toolName: primaryToolName,
+            stepIndex,
+            phaseSince,
+            latestError: "",
+            freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+          }
+        : makeIdleLiveState({ stepIndex });
     }
-    return { runState: "RUN_STATE_RUNNING", statusText: "正在思考 · 等待模型响应", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+    return {
+      runState: "RUN_STATE_RUNNING",
+      phase: "waiting_llm",
+      statusText: "正在深度思考",
+      toolName: "",
+      stepIndex,
+      phaseSince,
+      latestError: "",
+      freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+    };
   }
+
   if (lastType === "PLANNER_RESPONSE") {
     if (ABORTED_TRANSCRIPT_STATUSES.has(lastStatus)) {
-      return { runState: "RUN_STATE_IDLE", statusText: "" };
+      return makeIdleLiveState({ stepIndex, latestError: lastErrorRaw });
     }
-    if (Array.isArray(last.tool_calls) && last.tool_calls.length > 0) {
-      if (ageMs > TRANSCRIPT_WAITING_FRESH_MS && !hasActiveBgTask()) {
-        return { runState: "RUN_STATE_IDLE", statusText: "" };
+    if (lastPlannerTools.length > 0) {
+      if (ageMs > TRANSCRIPT_WAITING_FRESH_MS && !hasActiveBgTask) {
+        return makeIdleLiveState({ stepIndex });
       }
-      return { runState: "RUN_STATE_RUNNING", statusText: "正在调用工具", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+      const tn = lastPlannerTools.slice(0, 2).join(", ");
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: "running_tool",
+        statusText: `正在执行工具：${tn}`,
+        toolName: tn,
+        stepIndex,
+        phaseSince,
+        latestError: "",
+        freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+      };
+    }
+    if (lastHasAnyToolCalls) {
+      if (ageMs > TRANSCRIPT_WAITING_FRESH_MS && !hasActiveBgTask) {
+        return makeIdleLiveState({ stepIndex });
+      }
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: "running_tool",
+        statusText: "正在执行工具",
+        toolName: "",
+        stepIndex,
+        phaseSince,
+        latestError: "",
+        freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+      };
     }
     if (lastStatus === "DONE") {
-      return hasActiveBgTask()
-        ? { runState: "RUN_STATE_RUNNING", statusText: "后台任务运行中", freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS }
-        : { runState: "RUN_STATE_IDLE", statusText: "" };
+      return hasActiveBgTask
+        ? {
+            runState: "RUN_STATE_RUNNING",
+            phase: "background_task",
+            statusText: "后台任务/子助手运行中",
+            toolName: primaryToolName,
+            stepIndex,
+            phaseSince,
+            latestError: "",
+            freshWindowMs: TRANSCRIPT_LIVE_FRESH_MS,
+          }
+        : makeIdleLiveState({ stepIndex });
     }
     if (ageMs > TRANSCRIPT_WAITING_FRESH_MS) {
-      return { runState: "RUN_STATE_IDLE", statusText: "" };
+      return makeIdleLiveState({ stepIndex });
     }
-    return { runState: "RUN_STATE_RUNNING", statusText: "正在生成回复", freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS };
+    return {
+      runState: "RUN_STATE_RUNNING",
+      phase: "waiting_llm",
+      statusText: "正在深度思考",
+      toolName: "",
+      stepIndex,
+      phaseSince,
+      latestError: "",
+      freshWindowMs: TRANSCRIPT_WAITING_FRESH_MS,
+    };
   }
-  return { runState: "RUN_STATE_IDLE", statusText: "" };
+  return makeIdleLiveState({ stepIndex });
+}
+
+/**
+ * Strictly read-only tail inspection of Antigravity's local `transcript.jsonl` with
+ * zero-overlap incremental backward expansion (32KB -> 128KB -> 512KB -> 2MB -> 4MB + up to 16MB fallback)
+ * and bounded pure-file-fact caching keyed by `(filePath, size, mtimeMs, ctimeMs, ino)`.
+ * All time-dependent decay checks (5-min thinking window, 15-min hard staleness) are always
+ * recomputed fresh from `nowMs` on every call; `opts.forceRefresh` bypasses the cache.
+ */
+export function inspectBrainTranscriptLiveState(filePath, fileSize, mtimeMs, nowMs = Date.now(), opts = undefined) {
+  if (!filePath || !Number.isFinite(fileSize) || fileSize <= 0 || !Number.isFinite(mtimeMs)) {
+    return makeIdleLiveState();
+  }
+  const forceRefresh = opts?.forceRefresh === true;
+  const ctimeMs = typeof opts?.ctimeMs === "number" && Number.isFinite(opts.ctimeMs) ? opts.ctimeMs : NaN;
+  const ino = typeof opts?.ino === "number" && Number.isFinite(opts.ino) ? opts.ino : NaN;
+
+  // Fast-path stale check avoids opening unchanged files older than 15 minutes unless explicitly force-refreshed
+  if (!forceRefresh && (nowMs - mtimeMs) > TRANSCRIPT_LIVE_FRESH_MS) {
+    return makeIdleLiveState();
+  }
+
+  const cacheKey = normalizeTranscriptCacheKey(filePath);
+  if (!forceRefresh) {
+    const cached = transcriptFactsCache.get(cacheKey);
+    if (matchesTranscriptFileSig(cached, fileSize, mtimeMs, ctimeMs, ino)) {
+      // Touch LRU order without touching disk
+      transcriptFactsCache.delete(cacheKey);
+      transcriptFactsCache.set(cacheKey, cached);
+      return evaluateTranscriptLiveStateFromFacts(cached.facts, mtimeMs, nowMs);
+    }
+  }
+
+  const parsed = readTranscriptTailRecords(filePath, fileSize);
+  const facts = extractTranscriptTailFacts(parsed, mtimeMs);
+  setTranscriptFactsCache(cacheKey, {
+    size: fileSize,
+    mtimeMs,
+    ctimeMs,
+    ino,
+    facts,
+  });
+  return evaluateTranscriptLiveStateFromFacts(facts, mtimeMs, nowMs);
 }
 
 function setBrainEntryCache(cacheKey, value) {
@@ -408,12 +858,42 @@ function setBrainEntryCache(cacheKey, value) {
 
 /**
  * Strictly read-only live projection from Antigravity's local `brain/<uuid>/.system_generated/logs/transcript.jsonl`.
+ * Accepts either a single directory string or an array of directories (e.g. antigravity / antigravity-ide / antigravity-cli).
  * Never persists any transcript content to disk, strictly rejects symlinks via lstat, skips subagents,
  * sorts by mtime descending (top 40), caches parsed header/live results by `(brainDir, uuid, mtimeMs, size)`,
  * and scans beyond 400 directories with a rotating cursor fallback so active sessions are never truncated.
  */
-export function scanAntigravityBrainSessions(brainDir, opts = {}) {
+export function scanAntigravityBrainSessions(brainDirOrDirs, opts = {}) {
   const startedMs = Date.now();
+  if (Array.isArray(brainDirOrDirs)) {
+    const byId = new Map();
+    const subSet = new Set();
+    let anyScanned = false;
+    for (const dir of brainDirOrDirs) {
+      const part = scanAntigravityBrainSessions(dir, opts);
+      if (part.scanned) anyScanned = true;
+      for (const sid of part.subagentIds) subSet.add(sid);
+      for (const sess of part.sessions) {
+        const prev = byId.get(sess.id);
+        if (!prev || parseTimestampMs(sess.updatedAt) >= parseTimestampMs(prev.updatedAt)) {
+          byId.set(sess.id, sess);
+        }
+      }
+    }
+    const maxDirs = typeof opts.maxDirs === "number" && opts.maxDirs > 0
+      ? Math.min(MAX_BRAIN_SCAN_DIRS, opts.maxDirs)
+      : MAX_BRAIN_SCAN_DIRS;
+    const merged = [...byId.values()]
+      .sort((a, b) => parseTimestampMs(b.updatedAt) - parseTimestampMs(a.updatedAt))
+      .slice(0, maxDirs);
+    return {
+      scanned: anyScanned,
+      sessions: merged,
+      subagentIds: [...subSet],
+      elapsedMs: Date.now() - startedMs,
+    };
+  }
+  const brainDir = typeof brainDirOrDirs === "string" ? brainDirOrDirs : "";
   const budgetMs = typeof opts.budgetMs === "number" && opts.budgetMs > 0
     ? Math.min(BRAIN_SCAN_BUDGET_MS, opts.budgetMs)
     : BRAIN_SCAN_BUDGET_MS;
@@ -421,6 +901,8 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
     ? Math.min(MAX_BRAIN_SCAN_DIRS, opts.maxDirs)
     : MAX_BRAIN_SCAN_DIRS;
   const skipSubagents = opts.knownSubagentIds instanceof Set ? opts.knownSubagentIds : null;
+  const nowMs = typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const forceRefresh = opts.forceRefresh === true;
 
   if (!brainDir || !lstatSafeDir(brainDir)) {
     return { scanned: false, sessions: [], subagentIds: [], elapsedMs: Date.now() - startedMs };
@@ -463,7 +945,14 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
     const quickFile = join(brainDir, uuid, ".system_generated", "logs", "transcript.jsonl");
     const st = lstatSafeFile(quickFile);
     if (!st || st.size <= 0) continue;
-    candidateMap.set(uuid, { id: uuid, mtimeMs: st.mtimeMs, size: st.size });
+    candidateMap.set(uuid, {
+      id: uuid,
+      filePath: quickFile,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      ctimeMs: st.ctimeMs,
+      ino: st.ino,
+    });
   }
   if (completedFullPass) {
     brainScanCursorByDir.set(brainDir, 0);
@@ -475,7 +964,14 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
       const uuid = key.slice(prefix.length);
       if (candidateMap.has(uuid) || skipSubagents?.has(uuid) || cached?.header?.kind === "subagent") continue;
       if (cached && Number.isFinite(cached.mtimeMs)) {
-        candidateMap.set(uuid, { id: uuid, mtimeMs: cached.mtimeMs, size: cached.size || 0 });
+        candidateMap.set(uuid, {
+          id: uuid,
+          filePath: join(brainDir, uuid, ".system_generated", "logs", "transcript.jsonl"),
+          mtimeMs: cached.mtimeMs,
+          size: cached.size || 0,
+          ctimeMs: cached.ctimeMs,
+          ino: cached.ino,
+        });
       }
     }
   }
@@ -484,28 +980,24 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
   const topCandidates = candidates.slice(0, maxDirs);
   const sessions = [];
   const subagentIds = [];
-  const nowMs = Date.now();
 
   for (const item of topCandidates) {
     if (Date.now() - startedMs > budgetMs) break;
     const cacheKey = `${brainDir}::${item.id}`;
     const cached = brainEntryCache.get(cacheKey);
-    if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
+    if (!forceRefresh && matchesTranscriptFileSig(cached, item.size, item.mtimeMs, item.ctimeMs, item.ino)) {
       if (cached.header.kind === "subagent") {
         subagentIds.push(item.id);
         continue;
       }
       if (cached.header.kind !== "top_level" || !cached.header.title) continue;
-      let runState = cached.live.runState;
-      let statusText = cached.live.statusText;
-      if (runState === "RUN_STATE_RUNNING") {
-        const winMs = cached.live.freshWindowMs || TRANSCRIPT_WAITING_FRESH_MS;
-        if (nowMs - item.mtimeMs > winMs) {
-          runState = "RUN_STATE_IDLE";
-          statusText = "";
-          cached.live = { runState, statusText, freshWindowMs: 0 };
-        }
-      }
+      const livePhase = inspectBrainTranscriptLiveState(
+        item.filePath,
+        item.size,
+        item.mtimeMs,
+        nowMs,
+        { ctimeMs: item.ctimeMs, ino: item.ino, forceRefresh: false },
+      );
       sessions.push({
         id: item.id,
         sessionId: item.id,
@@ -513,8 +1005,13 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
         title: cached.header.title,
         workspaceDir: "",
         summary: "",
-        runState,
-        ...(statusText ? { statusText } : {}),
+        runState: livePhase.runState,
+        phase: livePhase.phase || (isRunningState(livePhase.runState) ? "waiting_llm" : "idle"),
+        ...(livePhase.statusText ? { statusText: livePhase.statusText } : {}),
+        ...(livePhase.toolName ? { toolName: livePhase.toolName } : {}),
+        ...(typeof livePhase.stepIndex === "number" ? { stepIndex: livePhase.stepIndex } : {}),
+        ...(livePhase.phaseSince ? { phaseSince: livePhase.phaseSince } : {}),
+        ...(livePhase.latestError ? { latestError: livePhase.latestError } : {}),
         updatedAt: new Date(item.mtimeMs).toISOString(),
         source: "brain_live",
       });
@@ -528,8 +1025,9 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
       setBrainEntryCache(cacheKey, {
         mtimeMs: located.stat.mtimeMs,
         size: located.stat.size,
+        ctimeMs: located.stat.ctimeMs,
+        ino: located.stat.ino,
         header: inspected,
-        live: { runState: "RUN_STATE_IDLE", statusText: "", freshWindowMs: 0 },
       });
       subagentIds.push(item.id);
       continue;
@@ -538,21 +1036,25 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
       setBrainEntryCache(cacheKey, {
         mtimeMs: located.stat.mtimeMs,
         size: located.stat.size,
+        ctimeMs: located.stat.ctimeMs,
+        ino: located.stat.ino,
         header: inspected,
-        live: { runState: "RUN_STATE_IDLE", statusText: "", freshWindowMs: 0 },
       });
       continue;
     }
-    const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs, nowMs);
+    const livePhase = inspectBrainTranscriptLiveState(
+      located.filePath,
+      located.stat.size,
+      located.stat.mtimeMs,
+      nowMs,
+      { ctimeMs: located.stat.ctimeMs, ino: located.stat.ino, forceRefresh },
+    );
     setBrainEntryCache(cacheKey, {
       mtimeMs: located.stat.mtimeMs,
       size: located.stat.size,
+      ctimeMs: located.stat.ctimeMs,
+      ino: located.stat.ino,
       header: inspected,
-      live: {
-        runState: livePhase.runState,
-        statusText: livePhase.statusText || "",
-        freshWindowMs: livePhase.freshWindowMs || TRANSCRIPT_WAITING_FRESH_MS,
-      },
     });
     sessions.push({
       id: item.id,
@@ -562,7 +1064,12 @@ export function scanAntigravityBrainSessions(brainDir, opts = {}) {
       workspaceDir: "",
       summary: "",
       runState: livePhase.runState,
+      phase: livePhase.phase || (isRunningState(livePhase.runState) ? "waiting_llm" : "idle"),
       ...(livePhase.statusText ? { statusText: livePhase.statusText } : {}),
+      ...(livePhase.toolName ? { toolName: livePhase.toolName } : {}),
+      ...(typeof livePhase.stepIndex === "number" ? { stepIndex: livePhase.stepIndex } : {}),
+      ...(livePhase.phaseSince ? { phaseSince: livePhase.phaseSince } : {}),
+      ...(livePhase.latestError ? { latestError: livePhase.latestError } : {}),
       updatedAt: new Date(located.stat.mtimeMs).toISOString(),
       source: "brain_live",
     });
@@ -867,18 +1374,30 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   const remoteStatusTtlMs = hostsCacheTtlMs > 0 ? Math.max(hostsCacheTtlMs, 5000) : 0;
   const mobileUpdateTtlMs = hostsCacheTtlMs > 0 ? Math.max(hostsCacheTtlMs, 5000) : 0;
   const brainScanTtlMs = hostsCacheTtlMs;
-  const explicitBrainDir = typeof opts.antigravityBrainDir === "string" && opts.antigravityBrainDir.trim()
-    ? opts.antigravityBrainDir.trim()
-    : "";
-  const allowDefaultBrainScan = !explicitBrainDir
+  const nowFn = typeof opts.nowFn === "function" ? opts.nowFn : () => Date.now();
+  const explicitBrainDirs = Array.isArray(opts.antigravityBrainDirs)
+    ? opts.antigravityBrainDirs
+    : (typeof opts.antigravityBrainDir === "string" && opts.antigravityBrainDir.trim()
+      ? opts.antigravityBrainDir.trim()
+      : "");
+  const allowDefaultBrainScan = (!explicitBrainDirs || (Array.isArray(explicitBrainDirs) && explicitBrainDirs.length === 0))
     && !liveHostDiscoveryBlocked
     && !inTestRuntime
     && opts.isIsolated !== true
     && opts.disableBrainScan !== true;
-  const effectiveBrainDir = explicitBrainDir || (allowDefaultBrainScan ? join(homedir(), ".gemini", "antigravity", "brain") : "");
+  const effectiveBrainDirs = resolveBrainDirs(explicitBrainDirs, allowDefaultBrainScan);
   const ambientRealLsAddr = normalizeLoopbackHostPort(process.env.ANTIGRAVITY_LS_ADDRESS)?.address || "";
   const ambientRealCsrf = typeof process.env.ANTIGRAVITY_CSRF_TOKEN === "string" ? process.env.ANTIGRAVITY_CSRF_TOKEN.trim() : "";
   const { readJsonBody, sendJson } = opts;
+  const stateChangeListeners = new Set();
+  if (typeof opts.onSessionStateChange === "function") {
+    stateChangeListeners.add(opts.onSessionStateChange);
+  }
+  function notifySessionStateChange(info) {
+    for (const fn of stateChangeListeners) {
+      try { fn(info); } catch { /* isolate listener failure */ }
+    }
+  }
   // Only called after checkAccess has verified this Bearer. Local browser access is insufficient.
   function pairedPhone(req) {
     const auth = String(req.headers?.authorization || "").trim();
@@ -909,6 +1428,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   let mobileUpdateCache = { at: 0, value: null, inFlight: null };
   let brainScanCache = { at: 0, value: null };
   const lastTelemetryEmitBySid = new Map();
+  const agyLiveStateBySid = new Map();
   const agyActivities = [], approvalHistory = [], localResolvedApprovals = [];
   const titleCachePath = exoHome ? join(exoHome, "cache", "antigravity-titles.json") : "";
   const titleCacheMap = new Map();
@@ -1075,14 +1595,156 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     } catch { return []; }
   }
 
-  function recordAntigravityTelemetry({ agyChannel, conversationId, parentConversationId, modelName, cwd, hookEvent, event } = {}) {
+  function mergeAntigravityLiveState(baseSession, hookLive, nowMs = nowFn()) {
+    const baseRun = isRunningState(baseSession?.runState);
+    const basePhase = cleanStr(baseSession?.phase, 40) || (baseRun ? "waiting_llm" : "idle");
+    const baseStatusText = cleanStr(baseSession?.statusText, 120);
+    const baseToolName = cleanStr(baseSession?.toolName, 80);
+    const baseStepIndex = typeof baseSession?.stepIndex === "number" && Number.isFinite(baseSession.stepIndex) ? baseSession.stepIndex : null;
+    const basePhaseSince = cleanStr(baseSession?.phaseSince, 60);
+    const baseLatestError = cleanStr(baseSession?.latestError, 240);
+    const baseMtimeMs = parseTimestampMs(baseSession?.updatedAt);
+
+    if (!hookLive) {
+      return {
+        runState: baseRun ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
+        phase: baseRun ? basePhase : "idle",
+        statusText: baseRun ? (baseStatusText || "正在深度思考") : "待命中",
+        toolName: baseRun ? baseToolName : "",
+        stepIndex: baseStepIndex,
+        phaseSince: baseRun ? basePhaseSince : "",
+        latestError: baseLatestError,
+      };
+    }
+
+    // 1. True Stop guard: suppress stale transcript file-flush jitter within 3s (or older than Stop)
+    if (hookLive.stoppedAtMs > 0) {
+      const withinGuard = (nowMs - hookLive.stoppedAtMs) < STOP_IDLE_GUARD_MS;
+      const fileNotNewerThanGuard = !baseMtimeMs || baseMtimeMs <= hookLive.stoppedAtMs + STOP_IDLE_GUARD_MS;
+      if (withinGuard || fileNotNewerThanGuard) {
+        return {
+          runState: "RUN_STATE_IDLE",
+          phase: "idle",
+          statusText: "待命中",
+          toolName: "",
+          stepIndex: hookLive.stepIndex ?? baseStepIndex,
+          phaseSince: hookLive.phaseSince || "",
+          latestError: hookLive.latestError || "",
+        };
+      }
+    }
+
+    // 2. Stop(fullyIdle: false) -> keep RUN_STATE_RUNNING in background_task phase up to 15 min
+    const hookBgActive = hookLive.phase === "background_task"
+      && isRunningState(hookLive.runState)
+      && (nowMs - hookLive.updatedAtMs) < TRANSCRIPT_LIVE_FRESH_MS;
+    if (hookBgActive) {
+      const baseNewerActivePhase = baseRun
+        && baseMtimeMs > hookLive.updatedAtMs + 500
+        && basePhase !== "background_task";
+      if (!baseNewerActivePhase) {
+        return {
+          runState: "RUN_STATE_RUNNING",
+          phase: "background_task",
+          statusText: hookLive.statusText || "后台任务/子助手运行中",
+          toolName: hookLive.toolName || baseToolName,
+          stepIndex: hookLive.stepIndex ?? baseStepIndex,
+          phaseSince: hookLive.phaseSince || basePhaseSince,
+          latestError: hookLive.latestError || baseLatestError,
+        };
+      }
+    }
+
+    // 3. Active Hook telemetry within 5-minute grace window (300_000 ms)
+    const hookFreshRunning = isRunningState(hookLive.runState)
+      && (nowMs - hookLive.updatedAtMs) < HOOK_RUNNING_FRESH_MS;
+    if (hookFreshRunning && baseRun) {
+      // Prefer transcript's finer phase (e.g. running_tool with toolName, api_retry) when fresh
+      const baseHasFinerPhase = basePhase === "running_tool" || basePhase === "api_retry" || basePhase === "background_task";
+      const baseIsFreshEnough = baseMtimeMs >= hookLive.updatedAtMs - 1000;
+      const preferBase = baseHasFinerPhase && (baseIsFreshEnough || hookLive.phase === "waiting_llm");
+      if (preferBase) {
+        return {
+          runState: "RUN_STATE_RUNNING",
+          phase: basePhase,
+          statusText: baseStatusText || hookLive.statusText || "正在深度思考",
+          toolName: baseToolName || hookLive.toolName,
+          stepIndex: baseStepIndex ?? hookLive.stepIndex,
+          phaseSince: basePhaseSince || hookLive.phaseSince,
+          latestError: baseLatestError || hookLive.latestError,
+        };
+      }
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: hookLive.phase || basePhase,
+        statusText: hookLive.statusText || baseStatusText || "正在深度思考",
+        toolName: hookLive.toolName || baseToolName,
+        stepIndex: hookLive.stepIndex ?? baseStepIndex,
+        phaseSince: hookLive.phaseSince || basePhaseSince,
+        latestError: hookLive.latestError || baseLatestError,
+      };
+    }
+
+    if (hookFreshRunning) {
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: hookLive.phase || "waiting_llm",
+        statusText: hookLive.statusText || "正在深度思考",
+        toolName: hookLive.toolName || "",
+        stepIndex: hookLive.stepIndex ?? baseStepIndex,
+        phaseSince: hookLive.phaseSince || "",
+        latestError: hookLive.latestError || "",
+      };
+    }
+
+    if (baseRun) {
+      return {
+        runState: "RUN_STATE_RUNNING",
+        phase: basePhase,
+        statusText: baseStatusText || "正在深度思考",
+        toolName: baseToolName,
+        stepIndex: baseStepIndex ?? hookLive.stepIndex,
+        phaseSince: basePhaseSince,
+        latestError: baseLatestError,
+      };
+    }
+
+    return {
+      runState: "RUN_STATE_IDLE",
+      phase: "idle",
+      statusText: "待命中",
+      toolName: "",
+      stepIndex: baseStepIndex ?? hookLive.stepIndex,
+      phaseSince: "",
+      latestError: baseLatestError || hookLive.latestError || "",
+    };
+  }
+
+  function recordAntigravityTelemetry({
+    agyChannel,
+    conversationId,
+    parentConversationId,
+    modelName,
+    cwd,
+    hookEvent,
+    fullyIdle,
+    stepIdx,
+    invocationNum,
+    toolName,
+    terminationReason,
+    hasError,
+    error,
+    event,
+  } = {}) {
+    const nowMs = nowFn();
+    const nowIso = new Date(nowMs).toISOString();
     let credsUpdated = false;
     if (agyChannel && typeof agyChannel === "object") {
       const target = normalizeLoopbackHostPort(agyChannel.lsAddress);
       const csrfToken = typeof agyChannel.csrfToken === "string" ? agyChannel.csrfToken.trim() : "";
       if (target && csrfToken && !isBlockedAgyChannel(target.address, csrfToken)) {
         const changed = !agyCreds || agyCreds.lsAddress !== target.address || agyCreds.csrfToken !== csrfToken;
-        agyCreds = { lsAddress: target.address, csrfToken, updatedAt: new Date().toISOString() };
+        agyCreds = { lsAddress: target.address, csrfToken, updatedAt: nowIso };
         credsUpdated = changed;
         if (changed) {
           pairedHostsCache.clear();
@@ -1092,11 +1754,11 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     }
     loadTitleCacheFromDisk();
     const cleanCwd = cleanStr(cwd, 400);
-    const sid = cleanStr(conversationId, 80) || `hook-${Date.now()}`;
+    const sid = cleanStr(conversationId, 80) || `hook-${nowMs}`;
     if (cleanStr(parentConversationId, 120)) {
       if (conversationId) rememberSubagentId(sid);
       if (credsUpdated) {
-        emitEvent("shell.updated", { hostId: "antigravity", callable: true, mode: "conversation_service", at: new Date().toISOString() });
+        emitEvent("shell.updated", { hostId: "antigravity", callable: true, mode: "conversation_service", at: nowIso });
       }
       return;
     }
@@ -1112,54 +1774,197 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     const projHint = cleanCwd ? resolveHumanProjectName(cleanCwd, { exoHome }) : "";
     const detail = cleanStr(event?.detail || [modelName, projHint].filter(Boolean).join(" · "), 160);
     const cleanHook = cleanStr(hookEvent, 40);
-    const RUNNING_HOOKS = new Set(["PreInvocation", "PreToolUse", "PostToolUse", "UserPromptSubmit", "SubagentStart", "SubagentStop"]);
-    const TERMINAL_HOOKS = new Set(["Stop", "SessionEnd"]);
-    let inferredRunState = RUNNING_HOOKS.has(cleanHook)
-      ? "RUN_STATE_RUNNING"
-      : (TERMINAL_HOOKS.has(cleanHook) ? "RUN_STATE_IDLE" : "");
-    let inferredStatusText = cleanHook === "PreToolUse" || cleanHook === "PostToolUse"
-      ? "正在执行工具"
-      : (cleanHook === "PreInvocation" || cleanHook === "UserPromptSubmit" ? "正在思考 · 等待模型响应" : "");
-    if (!inferredRunState && effectiveBrainDir && UUID_RE.test(sid)) {
-      const located = resolveSafeBrainTranscript(effectiveBrainDir, sid);
-      if (located && located.stat.size > 0) {
-        const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs);
-        inferredRunState = livePhase.runState;
-        inferredStatusText = livePhase.statusText;
+    const cleanToolName = cleanSingleLine(toolName, 80);
+    const cleanReason = cleanStr(terminationReason, 80);
+    const cleanErr = cleanSingleLine(error, 240);
+    const parsedStepIdx = typeof stepIdx === "number" && Number.isFinite(stepIdx) && stepIdx >= 0
+      ? Math.floor(stepIdx)
+      : null;
+
+    const prevLive = agyLiveStateBySid.get(sid) || null;
+    const prevAct = agyActivities.find((a) => a?.id === sid) || null;
+
+    let finalRunState = "";
+    let finalPhase = "";
+    let finalStatusText = "";
+    let finalToolName = cleanToolName;
+    let finalStepIndex = parsedStepIdx ?? prevLive?.stepIndex ?? null;
+    let finalLatestError = cleanErr;
+    let stoppedAtMs = prevLive?.stoppedAtMs || 0;
+
+    if (cleanHook === "Stop") {
+      const isCanceled = /^(USER_CANCELED|USER_CANCELLED|CANCELLED|CANCELED)$/i.test(cleanReason);
+      const isFatalError = /^(ERROR|FAILED|ABORTED)$/i.test(cleanReason) || hasError === true || Boolean(cleanErr);
+      const isBackgroundActive = fullyIdle === false && !isCanceled && !isFatalError;
+      if (isBackgroundActive) {
+        finalRunState = "RUN_STATE_RUNNING";
+        finalPhase = "background_task";
+        finalStatusText = "后台任务/子助手运行中";
+        stoppedAtMs = 0;
+      } else {
+        finalRunState = "RUN_STATE_IDLE";
+        finalPhase = "idle";
+        finalStatusText = "待命中";
+        finalToolName = "";
+        stoppedAtMs = nowMs;
       }
-    }
-    const prevAct = agyActivities.find((a) => a?.id === sid);
-    const finalRunState = inferredRunState || prevAct?.runState || "RUN_STATE_RUNNING";
-    if ((conversationId || rawTitle) && !knownSubagentIds.has(sid)) {
-      agyActivities.unshift({
-        id: sid, hostId: "antigravity", title,
-        ...(cleanCwd ? { workspaceDir: cleanCwd, projectName: projHint } : {}),
-        detail, hookEvent: cleanHook, runState: finalRunState,
-        ...(inferredStatusText ? { statusText: inferredStatusText } : {}),
-        updatedAt: new Date().toISOString(), source: "hook_telemetry",
-      });
-      if (agyActivities.length > MAX_AGY_ACTIVITIES) agyActivities.length = MAX_AGY_ACTIVITIES;
-      // Invalidate short caches on live state changes and notify SSE listeners so room views update immediately
-      const prevEmit = lastTelemetryEmitBySid.get(sid);
-      const stateFlipped = !prevEmit || prevEmit.runState !== finalRunState;
-      const nowEmitMs = Date.now();
-      if (stateFlipped || (nowEmitMs - prevEmit.at >= 2500)) {
-        lastTelemetryEmitBySid.set(sid, { runState: finalRunState, at: nowEmitMs });
-        agySessionsCache = { at: 0, value: null, inFlight: null };
-        brainScanCache = { at: 0, value: null };
-        if (stateFlipped) {
-          emitEvent("shell.updated", {
-            hostId: "antigravity",
-            sessionId: sid,
-            runState: finalRunState,
-            ...(inferredStatusText ? { statusText: inferredStatusText } : {}),
-            at: new Date().toISOString(),
-          });
+    } else if (cleanHook === "SessionEnd") {
+      finalRunState = "RUN_STATE_IDLE";
+      finalPhase = "idle";
+      finalStatusText = "待命中";
+      finalToolName = "";
+      stoppedAtMs = nowMs;
+    } else if (cleanHook === "PreInvocation" || cleanHook === "UserPromptSubmit") {
+      finalRunState = "RUN_STATE_RUNNING";
+      stoppedAtMs = 0;
+      finalLatestError = "";
+      if (cleanToolName) {
+        finalPhase = "running_tool";
+        finalStatusText = `正在执行工具：${cleanToolName}`;
+      } else {
+        finalPhase = "waiting_llm";
+        finalStatusText = "正在深度思考";
+      }
+    } else if (cleanHook === "PreToolUse" || cleanHook === "PostToolUse") {
+      finalRunState = "RUN_STATE_RUNNING";
+      finalPhase = "running_tool";
+      finalStatusText = cleanToolName ? `正在执行工具：${cleanToolName}` : "正在执行工具";
+      stoppedAtMs = 0;
+    } else if (cleanHook === "SubagentStart" || cleanHook === "SubagentStop") {
+      finalRunState = "RUN_STATE_RUNNING";
+      finalPhase = "background_task";
+      finalStatusText = "后台任务/子助手运行中";
+      stoppedAtMs = 0;
+    } else {
+      // SessionStart or unknown telemetry: inspect local transcript first; avoid fabricating busy on fresh idle start
+      if (effectiveBrainDirs.length > 0 && UUID_RE.test(sid)) {
+        const located = resolveSafeBrainTranscriptAcrossDirs(effectiveBrainDirs, sid);
+        if (located && located.stat.size > 0) {
+          const livePhase = inspectBrainTranscriptLiveState(
+            located.filePath,
+            located.stat.size,
+            located.stat.mtimeMs,
+            nowMs,
+            { ctimeMs: located.stat.ctimeMs, ino: located.stat.ino },
+          );
+          finalRunState = livePhase.runState;
+          finalPhase = livePhase.phase;
+          finalStatusText = livePhase.statusText;
+          if (!finalToolName && livePhase.toolName) finalToolName = livePhase.toolName;
+          if (finalStepIndex === null && livePhase.stepIndex !== null) finalStepIndex = livePhase.stepIndex;
+          if (!finalLatestError && livePhase.latestError) finalLatestError = livePhase.latestError;
+        }
+      }
+      if (!finalRunState) {
+        if (cleanHook === "SessionStart") {
+          finalRunState = prevLive?.runState || prevAct?.runState || "RUN_STATE_IDLE";
+          finalPhase = prevLive?.phase || (isRunningState(finalRunState) ? "waiting_llm" : "idle");
+          finalStatusText = prevLive?.statusText || (isRunningState(finalRunState) ? "正在深度思考" : "待命中");
+        } else {
+          finalRunState = prevLive?.runState || prevAct?.runState || "RUN_STATE_RUNNING";
+          finalPhase = prevLive?.phase || (isRunningState(finalRunState) ? "waiting_llm" : "idle");
+          finalStatusText = prevLive?.statusText || (isRunningState(finalRunState) ? "正在深度思考" : "待命中");
         }
       }
     }
+
+    const phaseSince = prevLive && prevLive.runState === finalRunState && prevLive.phase === finalPhase && prevLive.phaseSince
+      ? prevLive.phaseSince
+      : nowIso;
+
+    if ((conversationId || rawTitle) && !knownSubagentIds.has(sid)) {
+      const nextLive = {
+        id: sid,
+        runState: finalRunState,
+        phase: finalPhase,
+        statusText: finalStatusText,
+        toolName: finalToolName,
+        stepIndex: finalStepIndex,
+        phaseSince,
+        latestError: finalLatestError,
+        hookEvent: cleanHook,
+        fullyIdle: typeof fullyIdle === "boolean" ? fullyIdle : null,
+        terminationReason: cleanReason,
+        modelName: cleanStr(modelName, 80),
+        workspaceDir: cleanCwd || prevLive?.workspaceDir || "",
+        invocationNum: typeof invocationNum === "number" && Number.isFinite(invocationNum) ? Math.floor(invocationNum) : null,
+        stoppedAtMs,
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
+      };
+      agyLiveStateBySid.set(sid, nextLive);
+      if (agyLiveStateBySid.size > MAX_AGY_ACTIVITIES * 4) {
+        const oldestKey = agyLiveStateBySid.keys().next().value;
+        if (oldestKey) agyLiveStateBySid.delete(oldestKey);
+      }
+
+      agyActivities.unshift({
+        id: sid,
+        hostId: "antigravity",
+        title,
+        ...(cleanCwd ? { workspaceDir: cleanCwd, projectName: projHint } : {}),
+        detail,
+        hookEvent: cleanHook,
+        runState: finalRunState,
+        phase: finalPhase,
+        statusText: finalStatusText,
+        ...(finalToolName ? { toolName: finalToolName } : {}),
+        ...(finalStepIndex !== null ? { stepIndex: finalStepIndex } : {}),
+        ...(phaseSince ? { phaseSince } : {}),
+        ...(finalLatestError ? { latestError: finalLatestError } : {}),
+        updatedAt: nowIso,
+        source: "hook_telemetry",
+      });
+      if (agyActivities.length > MAX_AGY_ACTIVITIES) agyActivities.length = MAX_AGY_ACTIVITIES;
+
+      // Invalidate caches and notify SSE + external cache-invalidation listeners on any state/phase/statusText change
+      const prevEmit = lastTelemetryEmitBySid.get(sid);
+      const stateFlipped = !prevEmit || prevEmit.runState !== finalRunState;
+      const phaseOrTextChanged = !prevEmit || prevEmit.phase !== finalPhase || prevEmit.statusText !== finalStatusText;
+      const shouldInvalidate = stateFlipped || phaseOrTextChanged || (nowMs - prevEmit.at >= 2500);
+      if (shouldInvalidate) {
+        agySessionsCache = { at: 0, value: null, inFlight: null };
+        brainScanCache = { at: 0, value: null };
+        pairedHostsCache.clear();
+        notifySessionStateChange({
+          hostId: "antigravity",
+          sessionId: sid,
+          runState: finalRunState,
+          phase: finalPhase,
+          statusText: finalStatusText,
+          toolName: finalToolName,
+          stepIndex: finalStepIndex,
+          phaseSince,
+          latestError: finalLatestError,
+          at: nowIso,
+        });
+      }
+      const shouldEmitSse = stateFlipped || (phaseOrTextChanged && (!prevEmit || nowMs - prevEmit.at >= 200));
+      if (shouldEmitSse) {
+        lastTelemetryEmitBySid.set(sid, {
+          runState: finalRunState,
+          phase: finalPhase,
+          statusText: finalStatusText,
+          at: nowMs,
+        });
+        emitEvent("shell.updated", {
+          hostId: "antigravity",
+          sessionId: sid,
+          runState: finalRunState,
+          phase: finalPhase,
+          statusText: finalStatusText,
+          ...(finalToolName ? { toolName: finalToolName } : {}),
+          ...(finalStepIndex !== null ? { stepIndex: finalStepIndex } : {}),
+          ...(phaseSince ? { phaseSince } : {}),
+          ...(finalLatestError ? { latestError: finalLatestError } : {}),
+          at: nowIso,
+        });
+      } else if (shouldInvalidate && prevEmit) {
+        lastTelemetryEmitBySid.set(sid, { ...prevEmit, at: nowMs });
+      }
+    }
     if (credsUpdated) {
-      emitEvent("shell.updated", { hostId: "antigravity", callable: true, mode: "conversation_service", at: new Date().toISOString() });
+      emitEvent("shell.updated", { hostId: "antigravity", callable: true, mode: "conversation_service", at: nowIso });
     }
   }
 
@@ -1253,26 +2058,27 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   }
 
   function getCachedBrainScan(forceRefresh = false) {
-    if (!effectiveBrainDir) return null;
-    const now = Date.now();
+    if (!effectiveBrainDirs.length) return null;
+    const now = nowFn();
     if (!forceRefresh && brainScanTtlMs > 0 && brainScanCache.value && now - brainScanCache.at < brainScanTtlMs) {
       return brainScanCache.value;
     }
-    const value = scanAntigravityBrainSessions(effectiveBrainDir, { knownSubagentIds });
+    const value = scanAntigravityBrainSessions(effectiveBrainDirs, { knownSubagentIds, nowMs: now, forceRefresh });
     if (brainScanTtlMs > 0) {
-      brainScanCache = { at: Date.now(), value };
+      brainScanCache = { at: nowFn(), value };
     }
     return value;
   }
 
   function buildCachedFallbackSessions({ forceRefresh = false } = {}) {
     loadTitleCacheFromDisk();
+    const nowMs = nowFn();
     const byId = new Map();
     let hasBrainLive = false;
     let hasCachedEntries = false;
 
     // 1. Live read-only projection from official local Antigravity brain transcripts (never writes transcript text to disk)
-    if (effectiveBrainDir) {
+    if (effectiveBrainDirs.length > 0) {
       const scan = getCachedBrainScan(forceRefresh);
       for (const sid of scan.subagentIds) {
         rememberSubagentId(sid);
@@ -1295,7 +2101,12 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
           summary: cleanSingleLine(cached?.summary || live.summary, 180),
           runState: cleanStr(live.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE",
+          phase: cleanStr(live.phase, 40) || (isRunningState(live.runState) ? "waiting_llm" : "idle"),
           ...(live.statusText ? { statusText: live.statusText } : {}),
+          ...(live.toolName ? { toolName: live.toolName } : {}),
+          ...(typeof live.stepIndex === "number" ? { stepIndex: live.stepIndex } : {}),
+          ...(live.phaseSince ? { phaseSince: live.phaseSince } : {}),
+          ...(live.latestError ? { latestError: live.latestError } : {}),
           updatedAt: liveTs >= cachedTs ? live.updatedAt : cleanStr(cached?.updatedAt, 60),
           source: "brain_live",
         });
@@ -1317,19 +2128,22 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
         summary: cleanSingleLine(entry.summary, 180),
         runState: cleanStr(entry.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE",
+        phase: isRunningState(entry.runState) ? "waiting_llm" : "idle",
+        statusText: isRunningState(entry.runState) ? "正在深度思考" : "待命中",
         updatedAt: cleanStr(entry.updatedAt, 60),
         source: "title_cache",
       });
     }
 
-    // 3. Merge live hook telemetry (e.g. PreInvocation promoting a session to RUN_STATE_RUNNING)
+    // 3. Merge live hook telemetry (PreInvocation 5min window, Stop(fullyIdle:false), Stop 3s guard)
     for (const act of dedupeAgyActivities()) {
       const id = cleanStr(act?.id, 100);
       if (!id || knownSubagentIds.has(id)) continue;
+      const hookLive = agyLiveStateBySid.get(id) || null;
       const prev = byId.get(id);
       if (!prev) {
-        if (effectiveBrainDir && UUID_RE.test(id)) {
-          const located = resolveSafeBrainTranscript(effectiveBrainDir, id);
+        if (effectiveBrainDirs.length > 0 && UUID_RE.test(id)) {
+          const located = resolveSafeBrainTranscriptAcrossDirs(effectiveBrainDirs, id);
           if (located && located.stat.size > 0) {
             const inspected = inspectBrainTranscriptHeader(located.filePath, located.stat.size);
             if (inspected.kind === "subagent") {
@@ -1338,7 +2152,18 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
             }
           }
         }
-        byId.set(id, { ...act, sessionId: act.sessionId || id });
+        const merged = mergeAntigravityLiveState(act, hookLive, nowMs);
+        byId.set(id, {
+          ...act,
+          sessionId: act.sessionId || id,
+          runState: merged.runState,
+          phase: merged.phase,
+          statusText: merged.statusText,
+          ...(merged.toolName ? { toolName: merged.toolName } : {}),
+          ...(typeof merged.stepIndex === "number" ? { stepIndex: merged.stepIndex } : {}),
+          ...(merged.phaseSince ? { phaseSince: merged.phaseSince } : {}),
+          ...(merged.latestError ? { latestError: merged.latestError } : {}),
+        });
         continue;
       }
       const ws = cleanStr(prev.workspaceDir || act.workspaceDir, 400);
@@ -1348,14 +2173,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         : (!isPlaceholderSessionTitle(act.title)
           ? act.title
           : sanitizeHumanSessionTitle(act.title, { hostId: "antigravity", workspaceDir: ws, sessionId: id, exoHome }));
-      const prevIsBrainRunning = prev.source === "brain_live" && isRunningState(prev.runState);
-      const actIsFreshRunning = isRunningState(act.runState) && (Date.now() - parseTimestampMs(act.updatedAt)) < 90_000;
-      const runState = prevIsBrainRunning
-        ? "RUN_STATE_RUNNING"
-        : (actIsFreshRunning
-          ? "RUN_STATE_RUNNING"
-          : (prev.source === "brain_live" ? prev.runState : (actNewer && cleanStr(act.runState, 40) ? cleanStr(act.runState, 40) : prev.runState)));
-      const statusText = prev.statusText || act.statusText || "";
+      const merged = mergeAntigravityLiveState(prev, hookLive, nowMs);
       byId.set(id, {
         ...prev,
         ...act,
@@ -1366,8 +2184,13 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         workspaceDir: ws,
         ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
         summary: prev.summary || cleanSingleLine(act.summary, 180),
-        runState,
-        ...(statusText ? { statusText } : {}),
+        runState: merged.runState,
+        phase: merged.phase,
+        statusText: merged.statusText,
+        ...(merged.toolName ? { toolName: merged.toolName } : {}),
+        ...(typeof merged.stepIndex === "number" ? { stepIndex: merged.stepIndex } : {}),
+        ...(merged.phaseSince ? { phaseSince: merged.phaseSince } : {}),
+        ...(merged.latestError ? { latestError: merged.latestError } : {}),
         updatedAt: actNewer ? cleanStr(act.updatedAt, 60) : prev.updatedAt,
         source: prev.source === "brain_live" || prev.source === "title_cache" ? prev.source : act.source,
       });
@@ -1377,6 +2200,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
 
   async function queryAntigravitySessionsUncached({ forceRefresh = false } = {}) {
     loadTitleCacheFromDisk();
+    const nowMs = nowFn();
     if (liveHostDiscoveryBlocked || !agyCreds || isBlockedAgyChannel(agyCreds.lsAddress, agyCreds.csrfToken)) {
       const fb = buildCachedFallbackSessions({ forceRefresh });
       return {
@@ -1407,28 +2231,55 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           );
           const title = resolveAntigravityDisplayTitle(c, cachedEntry, ws, cid);
           const summary = cleanSingleLine(c?.state?.summary, 180);
-          let runState = cleanStr(c?.state?.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE";
-          let statusText = "";
+          let baseRunState = cleanStr(c?.state?.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE";
+          let basePhase = isRunningState(baseRunState) ? "waiting_llm" : "idle";
+          let baseStatusText = isRunningState(baseRunState) ? "正在深度思考" : "待命中";
+          let baseToolName = "";
+          let baseStepIndex = null;
+          let basePhaseSince = "";
+          let baseLatestError = "";
           let updatedAt = cleanStr(c?.state?.updateTime || c?.metadata?.createTime || cachedEntry?.updatedAt, 60);
-          if (!isRunningState(runState) && effectiveBrainDir && UUID_RE.test(cid)) {
-            const located = resolveSafeBrainTranscript(effectiveBrainDir, cid);
+
+          if (effectiveBrainDirs.length > 0 && UUID_RE.test(cid)) {
+            const located = resolveSafeBrainTranscriptAcrossDirs(effectiveBrainDirs, cid);
             if (located && located.stat.size > 0) {
-              const livePhase = inspectBrainTranscriptLiveState(located.filePath, located.stat.size, located.stat.mtimeMs);
+              const livePhase = inspectBrainTranscriptLiveState(
+                located.filePath,
+                located.stat.size,
+                located.stat.mtimeMs,
+                nowMs,
+                { ctimeMs: located.stat.ctimeMs, ino: located.stat.ino, forceRefresh },
+              );
               if (isRunningState(livePhase.runState)) {
-                runState = "RUN_STATE_RUNNING";
-                statusText = livePhase.statusText;
+                baseRunState = "RUN_STATE_RUNNING";
+                basePhase = livePhase.phase;
+                baseStatusText = livePhase.statusText;
+                baseToolName = livePhase.toolName || "";
+                baseStepIndex = livePhase.stepIndex;
+                basePhaseSince = livePhase.phaseSince || "";
+                baseLatestError = livePhase.latestError || "";
+              } else {
+                baseStepIndex = livePhase.stepIndex;
+                if (livePhase.latestError) baseLatestError = livePhase.latestError;
               }
               const liveIso = new Date(located.stat.mtimeMs).toISOString();
               if (parseTimestampMs(liveIso) > parseTimestampMs(updatedAt)) updatedAt = liveIso;
             }
           }
-          const latestAct = agyActivities.find((a) => a?.id === cid);
-          if (latestAct) {
-            if (isRunningState(latestAct.runState) && (Date.now() - parseTimestampMs(latestAct.updatedAt)) < 90_000) {
-              runState = "RUN_STATE_RUNNING";
-              if (!statusText && latestAct.statusText) statusText = latestAct.statusText;
-            }
-            if (parseTimestampMs(latestAct.updatedAt) > parseTimestampMs(updatedAt)) updatedAt = latestAct.updatedAt;
+
+          const hookLive = agyLiveStateBySid.get(cid) || null;
+          const merged = mergeAntigravityLiveState({
+            runState: baseRunState,
+            phase: basePhase,
+            statusText: baseStatusText,
+            toolName: baseToolName,
+            stepIndex: baseStepIndex,
+            phaseSince: basePhaseSince,
+            latestError: baseLatestError,
+            updatedAt,
+          }, hookLive, nowMs);
+          if (hookLive && parseTimestampMs(hookLive.updatedAt) > parseTimestampMs(updatedAt)) {
+            updatedAt = hookLive.updatedAt;
           }
           sessions.push({
             id: cid,
@@ -1438,8 +2289,13 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
             workspaceDir: ws,
             ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
             summary,
-            runState,
-            ...(statusText ? { statusText } : {}),
+            runState: merged.runState,
+            phase: merged.phase,
+            statusText: merged.statusText,
+            ...(merged.toolName ? { toolName: merged.toolName } : {}),
+            ...(typeof merged.stepIndex === "number" ? { stepIndex: merged.stepIndex } : {}),
+            ...(merged.phaseSince ? { phaseSince: merged.phaseSince } : {}),
+            ...(merged.latestError ? { latestError: merged.latestError } : {}),
             updatedAt,
             source: "conversation_service",
           });
@@ -1448,7 +2304,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
               id: cid,
               title,
               summary: cleanSingleLine(summary, 120),
-              runState,
+              runState: merged.runState,
               updatedAt,
               workspaceDir: ws,
             });
@@ -1467,7 +2323,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   }
 
   async function queryAntigravitySessions({ forceRefresh = false } = {}) {
-    const now = Date.now();
+    const now = nowFn();
     if (!forceRefresh) {
       if (agySessionsCache.inFlight) return agySessionsCache.inFlight;
       if (hostsCacheTtlMs > 0 && agySessionsCache.value && now - agySessionsCache.at < hostsCacheTtlMs) {
@@ -1476,7 +2332,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     }
     const p = queryAntigravitySessionsUncached({ forceRefresh }).then((value) => {
       if (hostsCacheTtlMs > 0) {
-        agySessionsCache = { at: Date.now(), value, inFlight: null };
+        agySessionsCache = { at: nowFn(), value, inFlight: null };
       } else if (agySessionsCache.inFlight === p) {
         agySessionsCache = { at: 0, value: null, inFlight: null };
       }
@@ -1501,6 +2357,179 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       await fn(req, res);
     },
   });
+
+  function checkLoopbackOnly(req) {
+    if (req?.exoAuthenticatedEnvelope === true || req?.exoLanBearerVerified === true) {
+      return { ok: false, status: 403, error: "该接口仅限本机电脑回环访问" };
+    }
+    const authHdr = typeof req?.headers?.authorization === "string" ? req.headers.authorization.trim() : "";
+    if (/^Bearer\s+\S+/i.test(authHdr)) {
+      return { ok: false, status: 403, error: "该接口仅限本机电脑回环访问，不接受手机远程凭据" };
+    }
+    if (req?.headers?.["cf-connecting-ip"] || req?.headers?.["x-exo-via"]) {
+      return { ok: false, status: 403, error: "禁止通过远程中转访问本机控制接口" };
+    }
+    return checkLocalDaemonAccess(req);
+  }
+
+  const regLoopback = (path, method, fn) => webServer.register({
+    kind: "exact", path, auth: "anonymous",
+    handler: async (req, res) => {
+      const gate = checkLoopbackOnly(req);
+      if (!gate.ok) { sendJson(res, gate.status || 403, { ok: false, error: gate.error || "仅限本机回环访问" }); return; }
+      if ((req.method || "GET").toUpperCase() !== method) { res.setHeader?.("allow", method); sendJson(res, 405, { ok: false, error: `仅支持 ${method}` }); return; }
+      touchActivity();
+      await fn(req, res);
+    },
+  });
+
+  async function notifyMobileRealtimeDevices(commandType, payload, targetDeviceId = "") {
+    if (typeof opts.notifyMobileRealtime === "function") {
+      try {
+        const res = await opts.notifyMobileRealtime({
+          commandType,
+          payload,
+          deviceId: targetDeviceId || "",
+        });
+        return {
+          delivered: Boolean(res?.delivered ?? true),
+          notifiedDevices: Array.isArray(res?.notifiedDevices)
+            ? res.notifiedDevices
+            : (targetDeviceId ? [targetDeviceId] : []),
+        };
+      } catch {
+        return { delivered: false, notifiedDevices: [] };
+      }
+    }
+    if (typeof webServer.dispatch !== "function") {
+      return { delivered: false, notifiedDevices: [] };
+    }
+    const notifiedDevices = [];
+    try {
+      if (targetDeviceId) {
+        const dispatched = await dispatchInternalJson("/api/exoskeleton/mobile/relay/dispatch", {
+          deviceId: targetDeviceId,
+          commandType,
+          payload,
+          waitForResult: false,
+          timeoutMs: 8000,
+        });
+        if (dispatched?.status >= 200 && dispatched.status < 300 && dispatched.data?.ok !== false) {
+          notifiedDevices.push(targetDeviceId);
+        }
+        return { delivered: notifiedDevices.length > 0, notifiedDevices };
+      }
+      const statusRes = await dispatchInternalJson("/api/exoskeleton/mobile/relay/status");
+      const onlineList = Array.isArray(statusRes?.data?.devices)
+        ? statusRes.data.devices.filter((d) => d && d.online === true && typeof d.deviceId === "string" && d.deviceId)
+        : [];
+      for (const dev of onlineList.slice(0, 8)) {
+        try {
+          const dRes = await dispatchInternalJson("/api/exoskeleton/mobile/relay/dispatch", {
+            deviceId: dev.deviceId,
+            commandType,
+            payload,
+            waitForResult: false,
+            timeoutMs: 8000,
+          });
+          if (dRes?.status >= 200 && dRes.status < 300 && dRes.data?.ok !== false) {
+            notifiedDevices.push(dev.deviceId);
+          }
+        } catch { /* best-effort per device */ }
+      }
+    } catch { /* best-effort realtime notify */ }
+    return { delivered: notifiedDevices.length > 0, notifiedDevices };
+  }
+
+  // ==================== Desktop -> Phone Edge Compute Task Queue ====================
+  const edgeTasksById = new Map();
+  const edgeTaskWaiters = new Map();
+
+  function snapshotEdgeTask(rec) {
+    if (!rec) return null;
+    return {
+      taskId: rec.taskId,
+      deviceId: rec.deviceId,
+      kind: rec.kind,
+      status: rec.status,
+      ok: rec.ok,
+      payload: rec.payload,
+      ...(rec.result !== undefined ? { result: rec.result } : {}),
+      ...(rec.metrics !== undefined ? { metrics: rec.metrics } : {}),
+      ...(rec.error ? { error: rec.error } : {}),
+      timeoutMs: rec.timeoutMs,
+      createdAt: rec.createdAt,
+      expiresAt: rec.expiresAt,
+      ...(rec.dispatchedAt ? { dispatchedAt: rec.dispatchedAt } : {}),
+      ...(rec.completedAt ? { completedAt: rec.completedAt } : {}),
+      ...(rec.workerDeviceId ? { workerDeviceId: rec.workerDeviceId } : {}),
+      ...(rec.lateReceivedAt ? { lateReceivedAt: rec.lateReceivedAt, late: true } : {}),
+    };
+  }
+
+  function settleEdgeTaskWaiters(taskId, taskSnap) {
+    const waiters = edgeTaskWaiters.get(taskId);
+    if (!waiters || waiters.size === 0) return;
+    edgeTaskWaiters.delete(taskId);
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.resolve(taskSnap);
+    }
+  }
+
+  function pruneEdgeTasks() {
+    const now = nowFn();
+    for (const rec of edgeTasksById.values()) {
+      if ((rec.status === "pending" || rec.status === "dispatched") && rec.expiresAtMs <= now) {
+        rec.status = "expired";
+        rec.ok = false;
+        rec.error = rec.dispatchedAt ? "等待手机边缘算力回执超时" : "边缘算力任务在手机拉取前已过期";
+        rec.completedAt = new Date(now).toISOString();
+        settleEdgeTaskWaiters(rec.taskId, snapshotEdgeTask(rec));
+      }
+    }
+    if (edgeTasksById.size > EDGE_TASK_MAX_QUEUE) {
+      for (const [id, rec] of edgeTasksById) {
+        if (EDGE_TASK_FINAL_STATES.has(rec.status)) {
+          edgeTasksById.delete(id);
+          if (edgeTasksById.size <= EDGE_TASK_MAX_QUEUE) break;
+        }
+      }
+    }
+  }
+
+  async function broadcastMobileUpdateAvailable(input = {}) {
+    mobileUpdateCache = { at: 0, value: null, inFlight: null };
+    let release = null;
+    if (typeof opts.mobileUpdate === "function") {
+      try {
+        const checked = await opts.mobileUpdate({ action: "check" });
+        if (checked?.ok === true && checked.packageName === "io.github.shellmind" && Number.isSafeInteger(checked.versionCode)) {
+          release = checked;
+        } else if (checked && checked.ok === false) {
+          const st = Number.isInteger(checked.status) && checked.status >= 400 && checked.status < 600 ? checked.status : 409;
+          return { ok: false, status: st, error: st === 404 ? "电脑尚未发布已签名的更新包。" : (checked.error || "无法核实已发布版本。") };
+        }
+      } catch {
+        return { ok: false, status: 503, error: "核验手机更新包时发生错误。" };
+      }
+    }
+    if (!release) {
+      return { ok: false, status: 404, error: "电脑尚未发布已签名的更新包。" };
+    }
+    const notesOverride = typeof input?.notes === "string" && input.notes.trim() ? input.notes.trim().slice(0, 1200) : "";
+    const payload = buildUpdateAvailablePayload(notesOverride ? { ...release, notes: notesOverride } : release);
+    emitEvent("update_available", payload);
+    emitEvent("mobile.update_available", payload);
+    const realtime = await notifyMobileRealtimeDevices("update_available", payload, cleanStr(input?.deviceId, 80));
+    return {
+      ok: true,
+      broadcasted: true,
+      update: payload,
+      notifiedDevices: realtime.notifiedDevices,
+      realtimeDelivered: realtime.delivered,
+    };
+  }
 
   function isRefreshRequested(req) {
     if (!req || typeof req.url !== "string" || !req.url.includes("refresh")) return false;
@@ -1706,6 +2735,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         ),
       }));
       const visible = sortSessionsByActivity(cleanGroups.flatMap((g) => g.sessions || [])).slice(0, MAX_MOBILE_VISIBLE_SESSIONS);
+      try {
+        const sessionDirs = visible.map((s) => cleanStr(s?.workspaceDir, 400)).filter(Boolean);
+        if (sessionDirs.length > 0) registerSessionPreviewWorkspaces(sessionDirs, { exoHome });
+      } catch {}
       const receiptSupported=!!pairedPhone(req) && supportsMobileTurns(turnRelay(),filterHost);
       sendJson(res, 200, { ok: true, hostId: filterHost || "all", groups: cleanGroups, sessions: visible,
         ...(receiptSupported ? {receiptSupported:true} : {}) });
@@ -2268,6 +3301,537 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
           : `已提交拍板结果（${choice}），电脑端任务继续执行。`,
       });
     }),
+    webServer.register({
+      kind: "exact",
+      path: "/api/exoskeleton/mobile/previews",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        const method = (req.method || "GET").toUpperCase();
+        if (method !== "GET" && method !== "POST") {
+          res.setHeader?.("allow", "GET, POST");
+          sendJson(res, 405, { ok: false, error: "仅支持 GET 或 POST" });
+          return;
+        }
+        touchActivity();
+        const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+        let body = {};
+        if (method === "POST" && readJsonBody) {
+          try {
+            const parsed = await readJsonBody(req);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+          } catch (e) {
+            sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "请求体格式无效" });
+            return;
+          }
+        }
+        const rawWs = body.workspaceDir !== undefined ? body.workspaceDir : (sp.get("workspaceDir") ?? "");
+        const rawLimit = body.limit !== undefined ? body.limit : (sp.get("limit") ?? 24);
+        const dirs = [];
+        if (typeof opts.getWorkspaceDirs === "function") {
+          try {
+            const explicit = opts.getWorkspaceDirs();
+            if (Array.isArray(explicit)) dirs.push(...explicit);
+          } catch {}
+        }
+        if (statusSnapshots) {
+          try {
+            const rows = await statusSnapshots();
+            if (Array.isArray(rows)) {
+              for (const row of rows) {
+                if (typeof row?.workspaceDir === "string" && row.workspaceDir.trim()) {
+                  dirs.push(row.workspaceDir.trim());
+                }
+              }
+            }
+          } catch {}
+        }
+        const activeWs = getWorkspaceDir();
+        if (typeof activeWs === "string" && activeWs.trim()) dirs.push(activeWs.trim());
+        const snapWs = primarySnapshot()?.workspaceDir;
+        if (typeof snapWs === "string" && snapWs.trim()) dirs.push(snapWs.trim());
+
+        // Collect known AI session workspaces (Antigravity / Codex / DSH caches + connected shells)
+        // and sync them into the shared process registry so `/files/download` uses the exact same set.
+        loadTitleCacheFromDisk();
+        const sessionDirs = [];
+        for (const entry of titleCacheMap.values()) {
+          if (typeof entry?.workspaceDir === "string" && entry.workspaceDir.trim()) {
+            sessionDirs.push(entry.workspaceDir.trim());
+          }
+        }
+        for (const s of Array.isArray(agySessionsCache.value?.sessions) ? agySessionsCache.value.sessions : []) {
+          if (typeof s?.workspaceDir === "string" && s.workspaceDir.trim()) sessionDirs.push(s.workspaceDir.trim());
+        }
+        for (const s of Array.isArray(brainScanCache.value?.sessions) ? brainScanCache.value.sessions : []) {
+          if (typeof s?.workspaceDir === "string" && s.workspaceDir.trim()) sessionDirs.push(s.workspaceDir.trim());
+        }
+        for (const a of agyActivities) {
+          const d = typeof a?.workspaceDir === "string" && a.workspaceDir.trim()
+            ? a.workspaceDir.trim()
+            : (typeof a?.cwd === "string" ? a.cwd.trim() : "");
+          if (d) sessionDirs.push(d);
+        }
+        try {
+          for (const sh of getConnectedShells() || []) {
+            const d = typeof sh?.workspaceDir === "string" && sh.workspaceDir.trim()
+              ? sh.workspaceDir.trim()
+              : (typeof sh?.cwd === "string" ? sh.cwd.trim() : "");
+            if (d) sessionDirs.push(d);
+          }
+        } catch {}
+        if (sessionDirs.length > 0) {
+          registerSessionPreviewWorkspaces(sessionDirs, { exoHome });
+        }
+
+        const out = listPushedPreviews({
+          workspaceDirs: dirs,
+          sessionWorkspaceDirs: sessionDirs,
+          workspaceDir: typeof rawWs === "string" ? rawWs : "",
+          limit: rawLimit,
+          exoHome,
+        });
+        sendJson(res, out.ok ? 200 : (out.status || 400), out);
+      },
+    }),
+    // ==================== Orthogonal Read-Only Edge Environment Probe (Loopback Only) ====================
+    regLoopback("/api/exoskeleton/probe/env", "GET", async (req, res) => {
+      const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+      const rawTimeout = Number(sp.get("timeoutMs"));
+      const probe = await runEnvironmentProbe({
+        inProcess: true,
+        exoHome,
+        version,
+        startedAtMs,
+        getConnectedShells: () => getConnectedShells(),
+        getRemoteStatus: () => getCachedRemoteStatus(true),
+        ...(Number.isFinite(rawTimeout) && rawTimeout > 0 ? { timeoutMs: rawTimeout } : {}),
+        ...(typeof opts.probeOverrides === "object" && opts.probeOverrides ? opts.probeOverrides : {}),
+      });
+      sendJson(res, 200, probe);
+    }),
+    // ==================== Active Mobile Self-Update Broadcast & ADB Silent Push (Loopback Only) ====================
+    regLoopback("/api/exoskeleton/mobile/update/publish", "POST", async (req, res) => {
+      let body = {};
+      if (readJsonBody) {
+        try {
+          const parsed = await readJsonBody(req);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "请求体格式无效" });
+          return;
+        }
+      }
+      const out = await broadcastMobileUpdateAvailable(body);
+      sendJson(res, out.ok ? 200 : (out.status || 409), out);
+    }),
+    regLoopback("/api/exoskeleton/mobile/update/register", "POST", async (req, res) => {
+      let body = {};
+      if (readJsonBody) {
+        try {
+          const parsed = await readJsonBody(req);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "请求体格式无效" });
+          return;
+        }
+      }
+      const out = await broadcastMobileUpdateAvailable(body);
+      sendJson(res, out.ok ? 200 : (out.status || 409), out);
+    }),
+    regLoopback("/api/exoskeleton/mobile/update/adb-push", "POST", async (req, res) => {
+      let body = {};
+      if (readJsonBody) {
+        try {
+          const parsed = await readJsonBody(req);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "请求体格式无效" });
+          return;
+        }
+      }
+      if (Object.hasOwn(body, "apkPath") || Object.hasOwn(body, "file") || Object.hasOwn(body, "path") || Object.hasOwn(body, "url")) {
+        sendJson(res, 400, { ok: false, reason: "custom_apk_forbidden", error: "安全限制：仅允许推送已签名并核验登记的 ShellMind 发布包，禁止传入自定义 APK 路径。" });
+        return;
+      }
+      const out = await pushVerifiedUpdateViaAdb({
+        exoHome: exoHome || join(homedir(), ".exoskeleton"),
+        preferLite: body.preferLite !== false,
+        serial: typeof body.serial === "string" ? body.serial : "",
+        launchApp: body.launchApp !== false,
+        adbPath: typeof opts.adbPath === "string" ? opts.adbPath : "",
+        ...(typeof opts.adbExecFn === "function" ? { execFn: opts.adbExecFn } : {}),
+      });
+      if (out.ok) {
+        emitEvent("mobile.update.adb_pushed", {
+          serial: out.serial,
+          transport: out.transport,
+          launched: out.launched,
+          versionCode: out.release?.versionCode,
+          versionName: out.release?.versionName,
+          sha256: out.release?.sha256,
+        });
+      }
+      sendJson(res, out.ok ? 200 : (out.status || 500), out);
+    }),
+    // ==================== Desktop -> Phone Edge Compute Channel ====================
+    regLoopback("/api/exoskeleton/mobile/edge-task", "POST", async (req, res) => {
+      let body;
+      try {
+        body = readJsonBody ? await readJsonBody(req) : {};
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "请求体格式无效" });
+        return;
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: "边缘算力任务请求体必须为 JSON 对象" });
+        return;
+      }
+      const kind = cleanStr(body.kind, 40).toLowerCase();
+      if (!EDGE_TASK_KINDS.has(kind)) {
+        sendJson(res, 400, {
+          ok: false,
+          reason: "invalid_kind",
+          error: `不支持的边缘算力任务类型：${kind || "(空)"}（仅支持 ocr / image_prep / doc_extract / app_inspect / local_assistant）`,
+        });
+        return;
+      }
+      const rawTaskId = typeof body.taskId === "string" ? body.taskId.trim() : "";
+      if (rawTaskId && !EDGE_TASK_ID_RE.test(rawTaskId)) {
+        sendJson(res, 400, { ok: false, reason: "invalid_task_id", error: "taskId 格式无效" });
+        return;
+      }
+      const rawDeviceId = typeof body.deviceId === "string" ? body.deviceId.trim() : "";
+      if (rawDeviceId && !EDGE_DEVICE_ID_RE.test(rawDeviceId)) {
+        sendJson(res, 400, { ok: false, reason: "invalid_device_id", error: "deviceId 格式无效" });
+        return;
+      }
+      const payload = body.payload === undefined ? {} : body.payload;
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        sendJson(res, 400, { ok: false, reason: "invalid_payload", error: "payload 必须为 JSON 对象" });
+        return;
+      }
+      let payloadBytes = 0;
+      try {
+        payloadBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+      } catch {
+        sendJson(res, 400, { ok: false, reason: "invalid_payload", error: "payload 无法序列化" });
+        return;
+      }
+      if (payloadBytes > EDGE_TASK_MAX_PAYLOAD_BYTES) {
+        sendJson(res, 413, { ok: false, reason: "payload_too_large", error: "边缘算力任务 payload 超过 2 MiB 上限" });
+        return;
+      }
+
+      pruneEdgeTasks();
+      const taskId = rawTaskId || `edge_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      if (edgeTasksById.has(taskId)) {
+        sendJson(res, 409, { ok: false, reason: "duplicate_task_id", taskId, error: `任务编号已存在：${taskId}` });
+        return;
+      }
+      const activeCount = [...edgeTasksById.values()].filter((t) => t.status === "pending" || t.status === "dispatched").length;
+      if (activeCount >= EDGE_TASK_MAX_QUEUE) {
+        sendJson(res, 429, { ok: false, reason: "queue_full", error: `手机边缘算力待执行队列已满（上限 ${EDGE_TASK_MAX_QUEUE} 条）` });
+        return;
+      }
+
+      const rawTimeout = Number(body.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.max(EDGE_TASK_MIN_TIMEOUT_MS, Math.min(EDGE_TASK_MAX_TIMEOUT_MS, Math.floor(rawTimeout)))
+        : EDGE_TASK_DEFAULT_TIMEOUT_MS;
+      const now = nowFn();
+      const createdAt = new Date(now).toISOString();
+      const expiresAtMs = now + timeoutMs;
+      const expiresAt = new Date(expiresAtMs).toISOString();
+
+      const rec = {
+        taskId,
+        deviceId: rawDeviceId,
+        kind,
+        payload,
+        status: "pending",
+        ok: false,
+        result: undefined,
+        metrics: undefined,
+        error: "",
+        timeoutMs,
+        createdAt,
+        createdMs: now,
+        expiresAt,
+        expiresAtMs,
+        dispatchedAt: "",
+        completedAt: "",
+        lateReceivedAt: "",
+        workerDeviceId: "",
+      };
+      edgeTasksById.set(taskId, rec);
+
+      const notifySummary = {
+        event: "edge_task",
+        engine: "PhoneEdgeWorkerEngine",
+        taskId,
+        deviceId: rawDeviceId,
+        kind,
+        timeoutMs,
+        createdAt,
+        expiresAt,
+        pullRoute: "/api/exoskeleton/mobile/edge-tasks/pending",
+        resultRoute: `/api/exoskeleton/mobile/edge-tasks/${encodeURIComponent(taskId)}/result`,
+      };
+      emitEvent("mobile.edge_task.created", notifySummary);
+      const realtime = await notifyMobileRealtimeDevices("edge_task", { ...notifySummary, payload }, rawDeviceId);
+
+      sendJson(res, 200, {
+        ok: true,
+        taskId,
+        deviceId: rawDeviceId,
+        kind,
+        status: rec.status,
+        timeoutMs,
+        createdAt,
+        expiresAt,
+        notifiedRealtime: realtime.delivered,
+        notifiedDevices: realtime.notifiedDevices,
+      });
+    }),
+    reg("/api/exoskeleton/mobile/edge-tasks/pending", "GET", async (req, res) => {
+      const paired = pairedPhone(req);
+      if (!paired) {
+        sendJson(res, 403, { ok: false, reason: "pair_required", error: "请使用已配对的手机拉取本地算力任务。" });
+        return;
+      }
+      pruneEdgeTasks();
+      const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+      const reqDeviceId = cleanStr(sp.get("deviceId") || "", 80);
+      const rawLimit = Number(sp.get("limit"));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(20, Math.max(1, Math.floor(rawLimit))) : 8;
+      const claimParam = String(sp.get("claim") ?? "true").trim().toLowerCase();
+      const shouldClaim = claimParam !== "0" && claimParam !== "false";
+      const nowIso = new Date(nowFn()).toISOString();
+      const matched = [];
+
+      for (const rec of edgeTasksById.values()) {
+        if (matched.length >= limit) break;
+        if (rec.status !== "pending") continue;
+        if (rec.deviceId) {
+          const matchesDevice = rec.deviceId === paired.deviceId || (reqDeviceId && rec.deviceId === reqDeviceId);
+          if (!matchesDevice) continue;
+        }
+        if (shouldClaim) {
+          rec.status = "dispatched";
+          rec.dispatchedAt = nowIso;
+          rec.workerDeviceId = reqDeviceId || paired.deviceId;
+        }
+        matched.push({
+          taskId: rec.taskId,
+          deviceId: rec.deviceId,
+          kind: rec.kind,
+          payload: rec.payload,
+          status: rec.status,
+          timeoutMs: rec.timeoutMs,
+          createdAt: rec.createdAt,
+          expiresAt: rec.expiresAt,
+          ...(rec.dispatchedAt ? { dispatchedAt: rec.dispatchedAt } : {}),
+        });
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        deviceId: reqDeviceId || paired.deviceId,
+        count: matched.length,
+        tasks: matched,
+        serverTime: nowIso,
+      });
+    }),
+    webServer.register({
+      kind: "prefix",
+      path: "/api/exoskeleton/mobile/edge-tasks/",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        const paired = pairedPhone(req);
+        if (!paired) {
+          sendJson(res, 403, { ok: false, reason: "pair_required", error: "请使用已配对的手机上报本地算力结果。" });
+          return;
+        }
+        if ((req.method || "GET").toUpperCase() !== "POST") {
+          res.setHeader?.("allow", "POST");
+          sendJson(res, 405, { ok: false, error: "仅支持 POST" });
+          return;
+        }
+        let pathname = "";
+        try { pathname = new URL(req.url || "/", "http://127.0.0.1").pathname; } catch { pathname = ""; }
+        const match = /^\/api\/exoskeleton\/mobile\/edge-tasks\/([^/]+)\/result$/.exec(pathname);
+        if (!match) {
+          sendJson(res, 404, { ok: false, error: "未找到对应的边缘算力回执接口" });
+          return;
+        }
+        let taskId = "";
+        try { taskId = decodeURIComponent(match[1]); } catch { taskId = ""; }
+        if (!taskId || !EDGE_TASK_ID_RE.test(taskId)) {
+          sendJson(res, 400, { ok: false, reason: "invalid_task_id", error: "taskId 格式无效" });
+          return;
+        }
+        touchActivity();
+        let body;
+        try {
+          body = readJsonBody ? await readJsonBody(req) : {};
+        } catch (e) {
+          sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : "回执体格式无效" });
+          return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          sendJson(res, 400, { ok: false, error: "算力回执必须为 JSON 对象" });
+          return;
+        }
+
+        pruneEdgeTasks();
+        const rec = edgeTasksById.get(taskId);
+        if (!rec) {
+          sendJson(res, 404, { ok: false, reason: "task_not_found", taskId, error: `未找到边缘算力任务：${taskId}` });
+          return;
+        }
+        const reporterDeviceId = cleanStr(body.deviceId, 80) || paired.deviceId;
+        if (rec.deviceId && rec.deviceId !== paired.deviceId && rec.deviceId !== reporterDeviceId) {
+          sendJson(res, 403, { ok: false, reason: "device_mismatch", taskId, error: "该任务指定了其他目标手机设备" });
+          return;
+        }
+        if (rec.status === "completed" || rec.status === "failed" || rec.status === "late_completed" || rec.status === "late_failed") {
+          sendJson(res, 200, {
+            ok: true,
+            taskId,
+            status: rec.status,
+            idempotent: true,
+            completedAt: rec.completedAt,
+          });
+          return;
+        }
+
+        const wasExpired = rec.status === "expired";
+        const succeeded = body.ok !== false && !cleanStr(body.error, 400);
+        const nowIso = new Date(nowFn()).toISOString();
+        rec.ok = succeeded;
+        rec.result = body.result !== undefined ? body.result : null;
+        if (body.metrics && typeof body.metrics === "object" && !Array.isArray(body.metrics)) {
+          rec.metrics = body.metrics;
+        }
+        rec.error = cleanStr(body.error, 400) || (succeeded ? "" : "手机边缘算力执行失败");
+        rec.workerDeviceId = reporterDeviceId;
+        rec.status = wasExpired ? (succeeded ? "late_completed" : "late_failed") : (succeeded ? "completed" : "failed");
+        rec.completedAt = nowIso;
+        if (wasExpired) rec.lateReceivedAt = nowIso;
+
+        const snap = snapshotEdgeTask(rec);
+        settleEdgeTaskWaiters(taskId, snap);
+        emitEvent("mobile.edge_task.completed", {
+          taskId,
+          kind: rec.kind,
+          status: rec.status,
+          ok: rec.ok,
+          workerDeviceId: rec.workerDeviceId,
+          completedAt: nowIso,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          taskId,
+          status: rec.status,
+          recorded: true,
+          ...(wasExpired ? { late: true, lateReceivedAt: nowIso } : {}),
+          completedAt: nowIso,
+        });
+      },
+    }),
+    webServer.register({
+      kind: "prefix",
+      path: "/api/exoskeleton/mobile/edge-task/",
+      auth: "anonymous",
+      handler: async (req, res) => {
+        const gate = checkLoopbackOnly(req);
+        if (!gate.ok) { sendJson(res, gate.status || 403, { ok: false, error: gate.error || "仅限本机回环访问" }); return; }
+        if ((req.method || "GET").toUpperCase() !== "GET") {
+          res.setHeader?.("allow", "GET");
+          sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+          return;
+        }
+        let parsedUrl;
+        try { parsedUrl = new URL(req.url || "/", "http://127.0.0.1"); } catch { parsedUrl = null; }
+        const match = parsedUrl ? /^\/api\/exoskeleton\/mobile\/edge-task\/([^/]+)$/.exec(parsedUrl.pathname) : null;
+        if (!match) {
+          sendJson(res, 404, { ok: false, error: "未找到对应的边缘算力查询路径" });
+          return;
+        }
+        let taskId = "";
+        try { taskId = decodeURIComponent(match[1]); } catch { taskId = ""; }
+        if (!taskId || !EDGE_TASK_ID_RE.test(taskId)) {
+          sendJson(res, 400, { ok: false, reason: "invalid_task_id", error: "taskId 格式无效" });
+          return;
+        }
+        touchActivity();
+        pruneEdgeTasks();
+        const rec = edgeTasksById.get(taskId);
+        if (!rec) {
+          sendJson(res, 404, { ok: false, reason: "task_not_found", taskId, error: `未找到边缘算力任务：${taskId}` });
+          return;
+        }
+
+        const rawWait = Number(parsedUrl.searchParams.get("waitMs"));
+        const waitMs = Number.isFinite(rawWait) && rawWait > 0
+          ? Math.min(EDGE_TASK_MAX_WAIT_MS, Math.floor(rawWait))
+          : 0;
+
+        if (waitMs <= 0 || EDGE_TASK_FINAL_STATES.has(rec.status)) {
+          sendJson(res, 200, { ok: true, task: snapshotEdgeTask(rec) });
+          return;
+        }
+
+        const remainingMs = Math.max(50, Math.min(waitMs, rec.expiresAtMs - nowFn()));
+        await new Promise((done) => {
+          let settled = false;
+          const finish = (taskSnap) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const set = edgeTaskWaiters.get(taskId);
+            if (set) {
+              set.delete(entry);
+              if (set.size === 0) edgeTaskWaiters.delete(taskId);
+            }
+            if (typeof res.off === "function") res.off("close", onClose);
+            else if (typeof res.removeListener === "function") res.removeListener("close", onClose);
+            if (!res.writableEnded) {
+              sendJson(res, 200, { ok: true, task: taskSnap || snapshotEdgeTask(rec) });
+            }
+            done();
+          };
+          const onClose = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const set = edgeTaskWaiters.get(taskId);
+            if (set) {
+              set.delete(entry);
+              if (set.size === 0) edgeTaskWaiters.delete(taskId);
+            }
+            done();
+          };
+          const timer = setTimeout(() => {
+            pruneEdgeTasks();
+            finish(snapshotEdgeTask(edgeTasksById.get(taskId)));
+          }, remainingMs);
+          timer.unref?.();
+          const entry = { resolve: finish, timer };
+          let set = edgeTaskWaiters.get(taskId);
+          if (!set) {
+            set = new Set();
+            edgeTaskWaiters.set(taskId, set);
+          }
+          set.add(entry);
+          if (typeof res.on === "function") res.on("close", onClose);
+        });
+      },
+    }),
   ];
 
   async function createAntigravityConversation(input = {}) {
@@ -2322,8 +3886,8 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         }
       } catch {}
     }
-    if (effectiveBrainDir && UUID_RE.test(cid)) {
-      const located = resolveSafeBrainTranscript(effectiveBrainDir, cid);
+    if (effectiveBrainDirs.length > 0 && UUID_RE.test(cid)) {
+      const located = resolveSafeBrainTranscriptAcrossDirs(effectiveBrainDirs, cid);
       if (located) {
         const inspected = inspectBrainTranscriptHeader(located.filePath, located.stat.size);
         if (inspected.kind === "subagent") {
@@ -2394,19 +3958,63 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     webServer.dispatch = wrappedWebDispatch;
   }
 
+  function getLiveRunningSessionCount() {
+    const nowMs = nowFn();
+    const runningIds = new Set();
+    const stoppedIds = new Set();
+    for (const [sid, live] of agyLiveStateBySid.entries()) {
+      if (!sid || knownSubagentIds.has(sid)) continue;
+      if (live.stoppedAtMs > 0) {
+        stoppedIds.add(sid);
+        continue;
+      }
+      const freshWin = live.phase === "background_task" ? TRANSCRIPT_LIVE_FRESH_MS : HOOK_RUNNING_FRESH_MS;
+      if (isRunningState(live.runState) && (nowMs - live.updatedAtMs) < freshWin) {
+        runningIds.add(sid);
+      }
+    }
+    const cachedList = agySessionsCache.value?.sessions || brainScanCache.value?.sessions || [];
+    for (const s of cachedList) {
+      const sid = cleanStr(s?.id || s?.sessionId, 100);
+      if (!sid || knownSubagentIds.has(sid) || stoppedIds.has(sid)) continue;
+      if (isRunningState(s.runState)) runningIds.add(sid);
+    }
+    return runningIds.size;
+  }
+
   return {
     recordAntigravityTelemetry, recordResolvedApproval: pushResolvedApproval, matchMemoryRefs,
+    getLiveRunningSessionCount,
+    onStateChange: (fn) => {
+      if (typeof fn !== "function") return () => {};
+      stateChangeListeners.add(fn);
+      return () => { stateChangeListeners.delete(fn); };
+    },
     hasAntigravityCredentials: () => Boolean(!liveHostDiscoveryBlocked && agyCreds),
     isLiveHostDiscoveryBlocked: () => liveHostDiscoveryBlocked,
     getApprovalHistory: () => approvalHistory.slice(),
+    broadcastMobileUpdateAvailable,
+    getEdgeTask: (taskId) => {
+      pruneEdgeTasks();
+      return snapshotEdgeTask(edgeTasksById.get(cleanStr(taskId, 96)));
+    },
     antigravityApi: {
       hasCredentials: () => Boolean(!liveHostDiscoveryBlocked && agyCreds),
       listSessions: queryAntigravitySessions,
       createConversation: createAntigravityConversation,
       getConversation: getAntigravityConversation,
       isKnownTopLevelSession: isKnownTopLevelAntigravitySession,
+      getLiveRunningSessionCount,
     },
     dispose() {
+      stateChangeListeners.clear();
+      for (const [tid, waiters] of [...edgeTaskWaiters.entries()]) {
+        edgeTaskWaiters.delete(tid);
+        for (const w of waiters) {
+          clearTimeout(w.timer);
+          w.resolve(snapshotEdgeTask(edgeTasksById.get(tid)));
+        }
+      }
       if (origWebDispatch && wrappedWebDispatch && webServer.dispatch === wrappedWebDispatch) {
         webServer.dispatch = origWebDispatch;
       }

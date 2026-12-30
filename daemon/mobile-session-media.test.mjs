@@ -256,3 +256,68 @@ test("POST /api/exoskeleton/mobile/session-media requires pairedPhone, blocks ex
     dataB64: FAKE_JPEG.toString("base64"),
   });
 });
+
+test("session media registry persists secret at <exoHome>/.session-media-secret across restarts and falls back gracefully when isolated or unsafe", async t => {
+  const { readFile, stat, writeFile: writeFileFs } = await import("node:fs/promises");
+  const base = await mkdtemp(join(tmpdir(), "exo-session-media-persist-"));
+  cleanup(t, () => rm(base, { recursive: true, force: true, maxRetries: 3 }));
+  const exoHome = join(base, "exo");
+  const geminiRoot = join(base, ".gemini");
+  const sid = randomUUID();
+  const hashDir = "f".repeat(64);
+  const mobileDir = join(exoHome, "tape", "mobile-attachments", hashDir);
+  await mkdir(mobileDir, { recursive: true });
+  const picPath = join(mobileDir, "0-1234567890abcdef.jpg");
+  await writeFile(picPath, FAKE_JPEG);
+
+  // 1. First instance persists 64-hex secret file
+  const reg1 = createSessionMediaRegistry({ exoHome, geminiRoot });
+  const secretPath = join(exoHome, ".session-media-secret");
+  const rawSecret1 = (await readFile(secretPath, "utf8")).trim();
+  assert.match(rawSecret1, /^[0-9a-f]{64}$/);
+  if (process.platform !== "win32") {
+    const st = await stat(secretPath);
+    assert.equal(st.mode & 0o777, 0o600);
+  }
+  const tok1 = reg1.register({ sessionId: sid, localPath: picPath, name: "pic.jpg", kind: "image" });
+  assert.match(tok1.mediaToken, /^sm_[0-9a-f]{32}$/);
+  assert.equal(tok1.mediaToken.includes("1234567890abcdef"), false);
+
+  // 2. Simulated daemon restart reuses exact same secret & produces identical opaque mediaToken
+  const reg2 = createSessionMediaRegistry({ exoHome, geminiRoot });
+  const rawSecret2 = (await readFile(secretPath, "utf8")).trim();
+  assert.equal(rawSecret2, rawSecret1);
+  const tok2 = reg2.register({ sessionId: sid, localPath: picPath, name: "pic.jpg", kind: "image" });
+  assert.equal(tok2.mediaToken, tok1.mediaToken);
+  const readAfterRestart = await reg2.read({ mediaToken: tok2.mediaToken });
+  assert.equal(readAfterRestart.ok, true);
+  assert.equal(Buffer.from(readAfterRestart.dataB64, "base64").equals(FAKE_JPEG), true);
+
+  // 3. Corrupt secret file is atomically replaced and becomes stable on subsequent restarts
+  await writeFileFs(secretPath, "not-a-valid-hex-secret\n", "utf8");
+  const reg3 = createSessionMediaRegistry({ exoHome, geminiRoot });
+  const repairedSecret = (await readFile(secretPath, "utf8")).trim();
+  assert.match(repairedSecret, /^[0-9a-f]{64}$/);
+  assert.notEqual(repairedSecret, rawSecret1);
+  const reg4 = createSessionMediaRegistry({ exoHome, geminiRoot });
+  assert.equal(
+    reg3.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" }).mediaToken,
+    reg4.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" }).mediaToken,
+  );
+
+  // 4. Empty exoHome or persistSecret: false stays purely in-memory without touching disk
+  const memRegA = createSessionMediaRegistry({ exoHome: "", geminiRoot });
+  const memRegB = createSessionMediaRegistry({ exoHome: "", geminiRoot });
+  const memRegC = createSessionMediaRegistry({ exoHome, geminiRoot, persistSecret: false });
+  const mA = memRegA.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" });
+  const mB = memRegB.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" });
+  const mC = memRegC.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" });
+  assert.notEqual(mA.mediaToken, mB.mediaToken);
+  assert.notEqual(mC.mediaToken, reg3.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" }).mediaToken);
+
+  // 5. Unusable exoHome (regular file path instead of directory) gracefully falls back to in-memory key
+  const fileAsHome = join(base, "not-a-dir");
+  await writeFileFs(fileAsHome, "block", "utf8");
+  const fallbackReg = createSessionMediaRegistry({ exoHome: fileAsHome, geminiRoot });
+  assert.match(fallbackReg.register({ sessionId: sid, localPath: picPath, name: "pic.jpg" }).mediaToken, /^sm_[0-9a-f]{32}$/);
+});

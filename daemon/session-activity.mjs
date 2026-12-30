@@ -5,6 +5,114 @@ import { keyOf, validRoomAddress } from "./project-room-feed.mjs";
 import { redactRoomPaths } from "../core/room-public.mjs";
 import { sameWorkspace } from "../core/shared-text-ws.mjs";
 import { isAbsolute } from "node:path";
+import { stripMobileTimePrefix, unwrapInternalRelayEnvelope } from "./session-visible-history.mjs";
+
+export const DEFAULT_STALE_RUNNING_THRESHOLD_MS = 5 * 60 * 1000;
+const ACTIVE_PHASES = new Set(["running", "working", "thinking", "streaming", "tool_use", "invoking", "in_progress"]);
+const RUNNING_STATUS_TEXT_RE = /^(?:正在|思考中|推理中|执行中|处理中|运行中|生成中|running|working|thinking)/i;
+const LEADING_BRACKET_TAG_RE = /^【[^】]{1,48}】\s*/;
+
+function parseValidTimestampMs(val) {
+  if (typeof val === "number" && Number.isFinite(val) && val > 0 && Math.abs(val) < 8.64e15) {
+    return val;
+  }
+  if (typeof val === "string" && val.trim()) {
+    const parsed = Date.parse(val.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export function resolveSessionActivityTimestampMs(session) {
+  if (!session || typeof session !== "object") return 0;
+  return Math.max(
+    parseValidTimestampMs(session.phaseSince),
+    parseValidTimestampMs(session.updatedAt),
+    parseValidTimestampMs(session.updateTime),
+    parseValidTimestampMs(session.lastActiveAt),
+    parseValidTimestampMs(session.lastActiveMs),
+    parseValidTimestampMs(session.at),
+  );
+}
+
+/**
+ * Decay stale `running` sessions to `idle` once silent past `staleThresholdMs` (default 5 min),
+ * preventing abandoned or crashed turns from displaying `running` indefinitely.
+ */
+export function normalizeSessionRunState(session, opts = {}) {
+  if (!session || typeof session !== "object") return session;
+  const nowMs = typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const thresholdMs = typeof opts.staleThresholdMs === "number" && Number.isFinite(opts.staleThresholdMs) && opts.staleThresholdMs > 0
+    ? opts.staleThresholdMs
+    : DEFAULT_STALE_RUNNING_THRESHOLD_MS;
+
+  const rawRunState = typeof session.runState === "string" ? session.runState.trim().toUpperCase() : "";
+  const rawStatus = typeof session.status === "string" ? session.status.trim().toLowerCase() : "";
+  const isRunning = rawRunState === "RUN_STATE_RUNNING"
+    || rawRunState === "RUNNING"
+    || session.running === true
+    || rawStatus === "running"
+    || rawStatus === "active";
+  if (!isRunning) return session;
+
+  const lastActivityMs = resolveSessionActivityTimestampMs(session);
+  if (!lastActivityMs || nowMs - lastActivityMs <= thresholdMs) return session;
+
+  const next = {
+    ...session,
+    runState: "RUN_STATE_IDLE",
+    ...(Object.hasOwn(session, "running") ? { running: false } : {}),
+    ...(rawStatus === "running" || rawStatus === "active" ? { status: "idle" } : {}),
+    staleRunningDecayed: true,
+  };
+  const phaseLower = typeof session.phase === "string" ? session.phase.trim().toLowerCase() : "";
+  if (phaseLower && ACTIVE_PHASES.has(phaseLower)) {
+    next.phase = "idle";
+  }
+  if (typeof session.statusText === "string" && RUNNING_STATUS_TEXT_RE.test(session.statusText.trim())) {
+    delete next.statusText;
+  }
+  return next;
+}
+
+/**
+ * Produce a clean human-readable preview (<= ~60 chars) from the latest visible message,
+ * stripping internal relay envelopes and mobile timestamp prefixes.
+ */
+export function formatLastMessagePreview(rawText, maxChars = 60) {
+  if (typeof rawText !== "string" || !rawText.trim()) return "";
+  const unwrapped = unwrapInternalRelayEnvelope(rawText);
+  let body = stripMobileTimePrefix(unwrapped.text || "");
+  body = body
+    .replace(/\r\n/g, "\n")
+    .replace(LEADING_BRACKET_TAG_RE, "")
+    .replace(/```[\s\S]*?```/g, " [代码片段] ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!body) return "";
+  const limit = Math.max(12, Math.min(200, Number(maxChars) || 60));
+  const chars = Array.from(body);
+  if (chars.length <= limit) return body;
+  return `${chars.slice(0, limit - 1).join("").trimEnd()}…`;
+}
+
+export function enrichSessionListEntry(session, opts = {}) {
+  if (!session || typeof session !== "object") return session;
+  const normalized = normalizeSessionRunState(session, opts);
+  const candidateText = typeof opts.lastMessageText === "string" && opts.lastMessageText.trim()
+    ? opts.lastMessageText
+    : (normalized.lastMessagePreview || normalized.lastMessage || normalized.preview || normalized.summary || normalized.subtitle || "");
+  const preview = formatLastMessagePreview(candidateText, opts.maxPreviewChars || 60);
+  if (!preview && normalized === session) return session;
+  return {
+    ...normalized,
+    ...(preview ? { lastMessagePreview: preview } : {}),
+  };
+}
 
 const tag=s=>typeof s==="string"&&/^[\w.-]{1,120}$/.test(s)?s:"";
 const plain=(s,limit=2400)=>typeof s==="string"&&s.trim()&&!s.includes("\0")

@@ -137,6 +137,9 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
   const nowFn = typeof opts.nowFn === "function" ? opts.nowFn : () => Date.now();
   const stallMs = typeof opts.stallThresholdMs === "number" && opts.stallThresholdMs > 0 ? opts.stallThresholdMs : DEFAULT_STALL_MS;
   const prefsPath = typeof opts.exoHome === "string" && opts.exoHome.trim() ? join(opts.exoHome.trim(), "surface-prefs.json") : "";
+  const topicTasksPath = typeof opts.exoHome === "string" && opts.exoHome.trim() ? join(opts.exoHome.trim(), "surface-topic-tasks.json") : "";
+  const MAX_PERSISTED_TOPIC_TASKS = 60;
+  const isTopicBucketKey = (key) => typeof key === "string" && (key.startsWith("space:") || key.startsWith("topic:"));
 
   const normWsKey = (raw) => {
     const s = typeof raw === "string" ? raw.trim() : "";
@@ -145,9 +148,28 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     return process.platform === "win32" ? n.toLowerCase() : n;
   };
 
-  function createBucket(initialAt, { spaceId = "", workspaceDir = "" } = {}) {
+  function createBucket(initialAt, meta = {}) {
+    const {
+      spaceId = "",
+      topicId = "",
+      roomId = "",
+      originHostId = "",
+      originSessionId = "",
+      prompt = "",
+      originText = "",
+      resultSummary = "",
+      workspaceDir = "",
+    } = meta || {};
+    const textVal = clean(prompt || originText, 1000);
     return {
       spaceId,
+      topicId,
+      roomId,
+      originHostId,
+      originSessionId,
+      prompt: textVal,
+      originText: clean(originText || prompt, 1000),
+      resultSummary: clean(resultSummary, 1000),
       workspaceDir,
       pinnedSet: new Set(),
       assembledMap: new Map(),
@@ -172,18 +194,25 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
 
   function parseScopeTarget(input) {
     if (typeof input === "string") {
-      return { spaceId: "", workspaceDir: input.trim() };
+      return { spaceId: "", topicId: "", workspaceDir: input.trim(), includeTopics: false };
     }
     if (input && typeof input === "object") {
+      const topicId = clean(input.topicId, 100);
+      const spaceId = clean(input.spaceId, 100);
+      const includeTopics = input.includeTopics === true || input.includeTopics === "1" || input.includeTopics === "true";
       return {
-        spaceId: clean(input.spaceId, 80),
+        spaceId,
+        topicId,
         workspaceDir: typeof input.workspaceDir === "string" ? input.workspaceDir.trim() : "",
+        includeTopics,
       };
     }
-    return { spaceId: "", workspaceDir: "" };
+    return { spaceId: "", topicId: "", workspaceDir: "", includeTopics: false };
   }
 
-  function resolveScopeKey({ spaceId = "", workspaceDir = "" } = {}) {
+  function resolveScopeKey({ spaceId = "", topicId = "", workspaceDir = "" } = {}) {
+    if (spaceId && topicId) return `space:${spaceId}:topic:${topicId}`;
+    if (topicId) return `topic:${topicId}`;
     if (spaceId) return `space:${spaceId}`;
     const wsKey = normWsKey(workspaceDir);
     if (wsKey) return `ws:${wsKey}`;
@@ -191,17 +220,60 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
   }
 
   function getOrCreateBucket(scopeInput) {
-    const { spaceId, workspaceDir } = parseScopeTarget(scopeInput);
-    const scopeKey = resolveScopeKey({ spaceId, workspaceDir });
+    const parsed = parseScopeTarget(scopeInput);
+    const { spaceId, topicId, workspaceDir, includeTopics } = parsed;
+    const scopeKey = resolveScopeKey({ spaceId, topicId, workspaceDir });
     let bucket = buckets.get(scopeKey);
     if (!bucket) {
-      bucket = createBucket(new Date(nowFn()).toISOString(), { spaceId, workspaceDir });
+      bucket = createBucket(new Date(nowFn()).toISOString(), { spaceId, topicId, workspaceDir });
       buckets.set(scopeKey, bucket);
     } else {
       if (spaceId && !bucket.spaceId) bucket.spaceId = spaceId;
+      if (topicId && !bucket.topicId) bucket.topicId = topicId;
       if (workspaceDir && !bucket.workspaceDir) bucket.workspaceDir = workspaceDir;
     }
-    return { scopeKey, bucket, explicitSpaceId: spaceId, explicitWorkspaceDir: workspaceDir };
+    return {
+      scopeKey,
+      bucket,
+      explicitSpaceId: spaceId,
+      explicitTopicId: topicId,
+      explicitWorkspaceDir: workspaceDir,
+      includeTopics,
+    };
+  }
+
+  function applyTopicMeta(bucket, src = {}) {
+    if (!bucket || !src || typeof src !== "object") return false;
+    let touched = false;
+    const roomId = clean(src.roomId, 100);
+    if (roomId && roomId !== bucket.roomId) { bucket.roomId = roomId; touched = true; }
+    const originHostId = clean(src.originHostId, 80);
+    if (originHostId && originHostId !== bucket.originHostId) { bucket.originHostId = originHostId; touched = true; }
+    const originSessionId = clean(src.originSessionId, 120);
+    if (originSessionId && originSessionId !== bucket.originSessionId) { bucket.originSessionId = originSessionId; touched = true; }
+    const rawPrompt = typeof src.prompt === "string"
+      ? src.prompt
+      : (typeof src.originText === "string"
+        ? src.originText
+        : (typeof src.taskGlass?.prompt === "string"
+          ? src.taskGlass.prompt
+          : (typeof src.taskGlass?.originText === "string" ? src.taskGlass.originText : undefined)));
+    if (typeof rawPrompt === "string") {
+      const cleanedPrompt = clean(rawPrompt, 1000);
+      if (cleanedPrompt) {
+        bucket.prompt = cleanedPrompt;
+        bucket.originText = clean(typeof src.originText === "string" ? src.originText : cleanedPrompt, 1000) || cleanedPrompt;
+        touched = true;
+      }
+    }
+    const rawResult = typeof src.resultSummary === "string"
+      ? src.resultSummary
+      : (typeof src.taskGlass?.resultSummary === "string" ? src.taskGlass.resultSummary : undefined);
+    if (typeof rawResult === "string") {
+      bucket.resultSummary = clean(rawResult, 1000);
+      touched = true;
+    }
+    return touched;
   }
 
   if (prefsPath && existsSync(prefsPath)) {
@@ -220,7 +292,8 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
           if (!scopeKey || scopeKey === DEFAULT_SCOPE_KEY || !entry || typeof entry !== "object") continue;
           const bAt = toIso(entry.updatedAt, at);
           const b = createBucket(bAt, {
-            spaceId: clean(entry.spaceId, 80),
+            spaceId: clean(entry.spaceId, 100),
+            topicId: clean(entry.topicId, 100),
             workspaceDir: typeof entry.workspaceDir === "string" ? entry.workspaceDir.trim() : "",
           });
           for (const id of Array.isArray(entry.pinned) ? entry.pinned : []) {
@@ -235,6 +308,66 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     } catch { /* ignore corrupted prefs */ }
   }
 
+  if (topicTasksPath && existsSync(topicTasksPath)) {
+    try {
+      const savedTopics = JSON.parse(readFileSync(topicTasksPath, "utf8"));
+      const entries = Array.isArray(savedTopics?.tasks) ? savedTopics.tasks : [];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object") continue;
+        const spaceId = clean(entry.spaceId, 100);
+        const topicId = clean(entry.topicId, 100);
+        if (!spaceId && !topicId) continue;
+        const scopeKey = resolveScopeKey({ spaceId, topicId });
+        const bAt = toIso(entry.updatedAt, initAt);
+        let b = buckets.get(scopeKey);
+        if (!b) {
+          b = createBucket(bAt, {
+            spaceId,
+            topicId,
+            roomId: clean(entry.roomId, 100),
+            originHostId: clean(entry.originHostId, 80),
+            originSessionId: clean(entry.originSessionId, 120),
+            prompt: clean(entry.prompt || entry.originText, 1000),
+            originText: clean(entry.originText || entry.prompt, 1000),
+            resultSummary: clean(entry.resultSummary, 1000),
+            workspaceDir: "",
+          });
+          buckets.set(scopeKey, b);
+        } else {
+          if (spaceId && !b.spaceId) b.spaceId = spaceId;
+          if (topicId && !b.topicId) b.topicId = topicId;
+          applyTopicMeta(b, entry);
+          b.updatedAt = bAt;
+        }
+        const tg = b.taskGlass;
+        if (typeof entry.goal === "string") tg.goal = clean(entry.goal, 160);
+        if (typeof entry.attentionState === "string" && VALID_ATTENTION.has(entry.attentionState)) {
+          tg.attentionState = entry.attentionState;
+          tg.attentionText = clean(entry.attentionText, 120) || DEFAULT_ATTENTION_TEXT[entry.attentionState];
+        }
+        if (typeof entry.lastActionSummary === "string") {
+          tg.lastActionSummary = sanitizeSurfaceSummary(entry.lastActionSummary, 160);
+        }
+        if (entry.lastActionAt) tg.lastActionAt = toIso(entry.lastActionAt, null);
+        const steps = normSteps(entry.steps);
+        if (steps !== null) tg.steps = steps;
+        const lanes = normLanes(entry.lanes, bAt);
+        if (lanes !== null) tg.lanes = lanes;
+        const artifacts = normArtifacts(entry.artifacts);
+        if (artifacts !== null) tg.artifacts = artifacts;
+        if (tg.attentionState !== "idle" && !b.assembledMap.has("glass")) {
+          b.assembledMap.set("glass", {
+            id: "glass",
+            pinned: b.pinnedSet.has("glass"),
+            trigger: "auto",
+            reason: tg.goal || "展示当前任务进度",
+            assembledAt: bAt,
+          });
+        }
+      }
+    } catch { /* ignore corrupted topic tasks */ }
+  }
+
   const savePrefs = () => {
     if (!prefsPath) return;
     try {
@@ -245,6 +378,7 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
         if (b.pinnedSet.size === 0) continue;
         byScope[scopeKey] = {
           ...(b.spaceId ? { spaceId: b.spaceId } : {}),
+          ...(b.topicId ? { topicId: b.topicId } : {}),
           ...(b.workspaceDir ? { workspaceDir: b.workspaceDir } : {}),
           pinned: [...b.pinnedSet],
           updatedAt: b.updatedAt,
@@ -255,6 +389,53 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
         pinned: [...defaultBucket.pinnedSet],
         ...(Object.keys(byScope).length > 0 ? { byScope } : {}),
         updatedAt: defaultBucket.updatedAt,
+      });
+    } catch {}
+  };
+
+  const saveTopicTasks = () => {
+    if (!topicTasksPath) return;
+    try {
+      const tasks = [];
+      for (const [scopeKey, b] of buckets.entries()) {
+        if (!isTopicBucketKey(scopeKey) || b.workspaceDir) continue;
+        const tg = b.taskGlass;
+        const hasContent = Boolean(
+          tg.goal
+          || b.prompt
+          || b.originText
+          || b.resultSummary
+          || tg.attentionState !== "idle"
+          || tg.steps.length > 0
+          || tg.lanes.length > 0
+          || tg.artifacts.length > 0,
+        );
+        if (!hasContent) continue;
+        tasks.push({
+          scopeKey,
+          ...(b.spaceId ? { spaceId: b.spaceId } : {}),
+          ...(b.topicId ? { topicId: b.topicId } : {}),
+          ...(b.roomId ? { roomId: b.roomId } : {}),
+          ...(b.originHostId ? { originHostId: b.originHostId } : {}),
+          ...(b.originSessionId ? { originSessionId: b.originSessionId } : {}),
+          ...(b.prompt ? { prompt: b.prompt, originText: b.originText || b.prompt } : {}),
+          ...(b.resultSummary ? { resultSummary: b.resultSummary } : {}),
+          goal: tg.goal,
+          attentionState: tg.attentionState,
+          attentionText: tg.attentionText,
+          lastActionAt: tg.lastActionAt,
+          lastActionSummary: sanitizeSurfaceSummary(tg.lastActionSummary, 160),
+          steps: tg.steps.map((s) => ({ ...s })),
+          lanes: tg.lanes.map((l) => ({ ...l })),
+          artifacts: tg.artifacts.map((a) => ({ ...a })),
+          updatedAt: b.updatedAt,
+        });
+      }
+      tasks.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      atomicWriteJson(topicTasksPath, {
+        schemaVersion: 1,
+        updatedAt: new Date(nowFn()).toISOString(),
+        tasks: tasks.slice(0, MAX_PERSISTED_TOPIC_TASKS),
       });
     } catch {}
   };
@@ -359,9 +540,65 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     };
   }
 
+  function buildTopicTasks() {
+    const out = [];
+    for (const [scopeKey, b] of buckets.entries()) {
+      if (!isTopicBucketKey(scopeKey) || b.workspaceDir) continue;
+      const tg = b.taskGlass;
+      const hasActivity = Boolean(
+        tg.goal
+        || b.prompt
+        || b.originText
+        || b.resultSummary
+        || tg.attentionState !== "idle"
+        || tg.steps.length > 0
+        || tg.lanes.length > 0
+        || tg.artifacts.length > 0
+        || b.customCardsMap.size > 0,
+      );
+      if (!hasActivity) continue;
+      const glass = buildTaskGlass("", b);
+      const effectiveSpaceId = b.spaceId || (scopeKey.startsWith("space:") ? scopeKey.slice(6).split(":topic:")[0] : "");
+      const effectiveTopicId = b.topicId || (scopeKey.startsWith("topic:") ? scopeKey.slice(6) : "");
+      out.push({
+        scopeKey,
+        spaceId: effectiveSpaceId,
+        topicId: effectiveTopicId,
+        ...(b.roomId ? { roomId: b.roomId } : {}),
+        ...(b.originHostId ? { originHostId: b.originHostId } : {}),
+        ...(b.originSessionId ? { originSessionId: b.originSessionId } : {}),
+        ...(b.prompt ? { prompt: b.prompt, originText: b.originText || b.prompt } : {}),
+        ...(b.resultSummary ? { resultSummary: b.resultSummary } : {}),
+        goal: glass.goal,
+        attentionState: glass.attentionState,
+        attentionText: glass.attentionText,
+        lastActionAt: glass.lastActionAt,
+        lastActionSummary: glass.lastActionSummary,
+        secondsSinceLastAction: glass.secondsSinceLastAction,
+        stalled: glass.stalled,
+        steps: glass.steps,
+        lanes: glass.lanes,
+        artifacts: glass.artifacts,
+        updatedAt: b.updatedAt,
+      });
+    }
+    out.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return out;
+  }
+
   function getState(requestedTarget) {
-    const { scopeKey, bucket, explicitSpaceId, explicitWorkspaceDir } = getOrCreateBucket(requestedTarget);
-    const wsDir = explicitWorkspaceDir ? resolveTargetWorkspace(explicitWorkspaceDir) : resolveTargetWorkspace(bucket.workspaceDir || undefined);
+    const {
+      scopeKey,
+      bucket,
+      explicitSpaceId,
+      explicitTopicId,
+      explicitWorkspaceDir,
+      includeTopics,
+    } = getOrCreateBucket(requestedTarget);
+    const isTopicOnlyBucket = isTopicBucketKey(scopeKey) && !explicitWorkspaceDir && !bucket.workspaceDir;
+    const wsDir = isTopicOnlyBucket
+      ? ""
+      : (explicitWorkspaceDir ? resolveTargetWorkspace(explicitWorkspaceDir) : resolveTargetWorkspace(bucket.workspaceDir || undefined));
     const wsKey = normWsKey(wsDir);
     const assembled = [...bucket.assembledMap.values()].sort((a, b) => {
       if (a.id === "glass" && b.id !== "glass") return -1;
@@ -373,15 +610,24 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
       .filter((c) => scopeKey !== DEFAULT_SCOPE_KEY || !wsKey || !c.workspaceDir || normWsKey(c.workspaceDir) === wsKey)
       .sort((a, b) => (b.needHuman === a.needHuman ? String(b.updatedAt).localeCompare(String(a.updatedAt)) : (b.needHuman ? 1 : -1)));
     const effectiveSpaceId = explicitSpaceId || bucket.spaceId || "";
+    const effectiveTopicId = explicitTopicId || bucket.topicId || "";
+    const shouldIncludeTopics = Boolean(includeTopics || (!explicitWorkspaceDir && !explicitSpaceId && !explicitTopicId));
     return {
       ok: true,
       scopeKey,
       ...(effectiveSpaceId ? { spaceId: effectiveSpaceId } : {}),
+      ...(effectiveTopicId ? { topicId: effectiveTopicId } : {}),
+      ...(bucket.roomId ? { roomId: bucket.roomId } : {}),
+      ...(bucket.originHostId ? { originHostId: bucket.originHostId } : {}),
+      ...(bucket.originSessionId ? { originSessionId: bucket.originSessionId } : {}),
+      ...(bucket.prompt ? { prompt: bucket.prompt, originText: bucket.originText || bucket.prompt } : {}),
+      ...(bucket.resultSummary ? { resultSummary: bucket.resultSummary } : {}),
       ...(wsDir ? { workspaceDir: wsDir } : {}),
       assembled,
       customCards,
       catalog: buildCatalog(wsDir || undefined, bucket),
       taskGlass: buildTaskGlass(wsDir || "", bucket),
+      ...(shouldIncludeTopics ? { topicTasks: buildTopicTasks() } : {}),
       updatedAt: bucket.updatedAt,
     };
   }
@@ -461,15 +707,19 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
   }
 
   function assemble(body = {}) {
+    const topicId = clean(body.topicId, 100);
+    const spaceId = clean(body.spaceId, 100);
     const scopeTarget = {
-      spaceId: clean(body.spaceId, 80),
+      spaceId,
+      topicId,
       workspaceDir: typeof body.workspaceDir === "string" ? body.workspaceDir.trim() : "",
     };
-    const { bucket } = getOrCreateBucket(scopeTarget);
+    const { scopeKey, bucket } = getOrCreateBucket(scopeTarget);
     const { pinnedSet, assembledMap, customCardsMap, taskGlass } = bucket;
     const nowIso = new Date(nowFn()).toISOString();
     const trigger = VALID_TRIGGER.has(body.trigger) ? body.trigger : "agent";
     const reason = clean(body.reason, 160);
+    applyTopicMeta(bucket, body);
     const dismissed = new Set();
     for (const raw of Array.isArray(body.dismiss) ? body.dismiss : []) {
       const id = typeof raw === "string" ? raw.trim() : "";
@@ -515,7 +765,8 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     }
     bucket.updatedAt = nowIso;
     if (trigger === "human" && dismissed.size > 0) savePrefs();
-    const snap = getState(scopeTarget.spaceId || scopeTarget.workspaceDir ? scopeTarget : undefined);
+    if (isTopicBucketKey(scopeKey) && !bucket.workspaceDir) saveTopicTasks();
+    const snap = getState(scopeTarget.spaceId || scopeTarget.topicId || scopeTarget.workspaceDir ? scopeTarget : undefined);
     emitEvent("surface.updated", snap);
     return snap;
   }
@@ -543,13 +794,16 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
 
   function recordAutoPulse(pulse = {}) {
     if (!pulse || typeof pulse !== "object") return getState();
+    const topicId = clean(pulse.topicId, 100);
     const scopeTarget = {
-      spaceId: clean(pulse.spaceId, 80),
+      spaceId: clean(pulse.spaceId, 100),
+      topicId,
       workspaceDir: typeof pulse.workspaceDir === "string" ? pulse.workspaceDir.trim() : "",
     };
-    const { bucket } = getOrCreateBucket(scopeTarget);
+    const { scopeKey, bucket } = getOrCreateBucket(scopeTarget);
     const { pinnedSet, assembledMap, taskGlass } = bucket;
     const nowIso = new Date(nowFn()).toISOString();
+    applyTopicMeta(bucket, pulse);
     const rawSummary = clean(pulse.actionSummary, 160);
     const summary = sanitizeSurfaceSummary(rawSummary, 160);
     const autoMod = typeof pulse.autoModule === "string" ? pulse.autoModule.trim() : "";
@@ -585,7 +839,8 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
       }
     }
     bucket.updatedAt = nowIso;
-    const snap = getState(scopeTarget.spaceId || scopeTarget.workspaceDir ? scopeTarget : undefined);
+    if (isTopicBucketKey(scopeKey) && !bucket.workspaceDir) saveTopicTasks();
+    const snap = getState(scopeTarget.spaceId || scopeTarget.topicId || scopeTarget.workspaceDir ? scopeTarget : undefined);
     emitEvent("surface.updated", snap);
     return snap;
   }
@@ -593,7 +848,7 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
   function listSpaceStates() {
     const out = {};
     for (const [scopeKey, b] of buckets.entries()) {
-      out[scopeKey] = getState(scopeKey === DEFAULT_SCOPE_KEY ? undefined : { spaceId: b.spaceId, workspaceDir: b.workspaceDir });
+      out[scopeKey] = getState(scopeKey === DEFAULT_SCOPE_KEY ? undefined : { spaceId: b.spaceId, topicId: b.topicId, workspaceDir: b.workspaceDir });
     }
     return out;
   }
@@ -612,7 +867,12 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
       const sp = new URL(req?.url || "/", "http://127.0.0.1").searchParams;
       const workspaceDir = sp.get("workspaceDir")?.trim() || "";
       const spaceId = sp.get("spaceId")?.trim() || "";
-      return (workspaceDir || spaceId) ? { workspaceDir, spaceId } : undefined;
+      const topicId = sp.get("topicId")?.trim() || "";
+      const includeTopicsRaw = sp.get("includeTopics")?.trim() || "";
+      const includeTopics = includeTopicsRaw === "1" || includeTopicsRaw === "true";
+      return (workspaceDir || spaceId || topicId || includeTopics)
+        ? { workspaceDir, spaceId, topicId, includeTopics }
+        : undefined;
     } catch {
       return undefined;
     }
@@ -630,8 +890,12 @@ export function mountSurfaceRoutes(webServer, opts = {}) {
     reg("/api/exoskeleton/surface/pin", "POST", async (req, res) => {
       const b = await readJsonBody(req);
       const qScope = parseQueryScope(req);
-      const scope = (b.spaceId || b.workspaceDir || qScope)
-        ? { spaceId: b.spaceId || qScope?.spaceId || "", workspaceDir: b.workspaceDir || qScope?.workspaceDir || "" }
+      const scope = (b.spaceId || b.topicId || b.workspaceDir || qScope)
+        ? {
+            spaceId: b.spaceId || qScope?.spaceId || "",
+            topicId: b.topicId || qScope?.topicId || "",
+            workspaceDir: b.workspaceDir || qScope?.workspaceDir || "",
+          }
         : undefined;
       sendJson(res, 200, setPin(b.moduleId, b.pinned, scope));
     }),

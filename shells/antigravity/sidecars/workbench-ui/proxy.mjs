@@ -49,7 +49,36 @@ const SPAWN_COOLDOWN_MS = 15000;
 
 const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
-const SAFE_APP_ORIGIN_RE = /^(?:plugin|vscode-webview|file):/i;
+const SAFE_APP_ORIGIN_RE = /^(?:plugin|vscode-webview|antigravity|antigravity-webview|agy-webview|electron|app|chrome-extension|file):/i;
+
+export function isPluginOrSidecarDir(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return false;
+  const norm = resolve(dir.trim()).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const pluginNorm = PLUGIN_ROOT.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const sidecarNorm = SIDECAR_DIR.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (norm === pluginNorm || norm.startsWith(`${pluginNorm}/`)) return true;
+  if (norm === sidecarNorm || norm.startsWith(`${sidecarNorm}/`)) return true;
+  return (
+    /(^|\/)plugins\/exoskeleton-shell(\/|$)/.test(norm) ||
+    /(^|\/)sidecars\/workbench-ui(\/|$)/.test(norm) ||
+    /(^|\/)shells\/antigravity(\/|$)/.test(norm)
+  );
+}
+
+export function resolveSafeDaemonCwd() {
+  const home = homedir();
+  return home && !isPluginOrSidecarDir(home) ? resolve(home) : resolve(home || ".");
+}
+
+export function buildSafeDaemonEnv(baseEnv = process.env) {
+  const nextEnv = { ...baseEnv, ELECTRON_RUN_AS_NODE: "1" };
+  for (const key of ["EXOSKELETON_WORKSPACE", "PWD", "INIT_CWD"]) {
+    if (typeof nextEnv[key] === "string" && isPluginOrSidecarDir(nextEnv[key])) {
+      delete nextEnv[key];
+    }
+  }
+  return nextEnv;
+}
 
 const TOKEN_EXEMPT_GET_PATHS = new Set([
   "/",
@@ -524,6 +553,21 @@ export function renderSidecarAdapterScript() {
   }
 
   window.__EXO_HOST_READY__ = Promise.resolve(true);
+
+  /* 0. Safe persistent local draft storage bridge for Antigravity Aux Pane */
+  if (!window.__EXO_DRAFT_STORAGE__) {
+    window.__EXO_DRAFT_STORAGE__ = {
+      getItem: function (key) {
+        try { return window.localStorage ? window.localStorage.getItem(String(key)) : null; } catch (e) { return null; }
+      },
+      setItem: function (key, value) {
+        try { if (window.localStorage) window.localStorage.setItem(String(key), String(value)); } catch (e) {}
+      },
+      removeItem: function (key) {
+        try { if (window.localStorage) window.localStorage.removeItem(String(key)); } catch (e) {}
+      },
+    };
+  }
 
   function parseSameOriginUrl(rawUrl) {
     try {
@@ -1214,6 +1258,15 @@ export async function createWorkbenchProxyServer(options = {}) {
       lastSpawnAttemptAt = Date.now();
       const locator = findDaemonLocator(exoHome);
       if (!locator.serverScript) return null;
+      const safeCwd = resolveSafeDaemonCwd();
+      const safeEnv = buildSafeDaemonEnv(process.env);
+      try {
+        if (isPluginOrSidecarDir(process.cwd())) {
+          process.chdir(safeCwd);
+        }
+      } catch {
+        /* ignore chdir failure */
+      }
 
       try {
         if (locator.ensureScript) {
@@ -1221,6 +1274,7 @@ export async function createWorkbenchProxyServer(options = {}) {
           if (typeof mod?.ensureExoskeletonDaemon === "function") {
             const info = await mod.ensureExoskeletonDaemon({
               runtimeFilePath,
+              cwd: safeCwd,
               ...(options.homeDir ? { homeDir: resolve(options.homeDir), legacyEndpointPath: null } : {}),
               serverScript: locator.serverScript,
               healthTimeoutMs: HEALTH_TIMEOUT_MS,
@@ -1236,10 +1290,11 @@ export async function createWorkbenchProxyServer(options = {}) {
           args.push("--home-dir", resolve(options.homeDir), "--no-legacy-endpoint");
         }
         const child = spawn(process.execPath, args, {
+          cwd: safeCwd,
           detached: true,
           stdio: "ignore",
           windowsHide: true,
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          env: safeEnv,
         });
         child.unref();
 
@@ -1663,6 +1718,13 @@ function isSameModulePath(a, b) {
 const isMain = isSameModulePath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isMain) {
+  try {
+    if (isPluginOrSidecarDir(process.cwd())) {
+      process.chdir(resolveSafeDaemonCwd());
+    }
+  } catch {
+    /* ignore chdir failure */
+  }
   const app = await createWorkbenchProxyServer();
   const shutdown = () => {
     void app.stop().finally(() => process.exit(0));

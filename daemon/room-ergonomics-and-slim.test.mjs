@@ -196,7 +196,7 @@ async function createRoomHarness() {
           organId: "project-team",
           action: "help",
           workspaceDir: body.workspaceDir,
-          data: { roomProtocol: { customGroupId: true, sentRequestId: true, projectAddresses: true } },
+          data: { roomProtocol: { participantsOnly:true,threadHistory:true,customGroupId: true, sentRequestId: true, projectAddresses: true } },
         });
       }
       try {
@@ -283,12 +283,11 @@ test("精简来信卡片：300 字常规消息 < 800 字（较 5950 字样板缩
     scriptPath: "C:/exo/scripts/exo-room.mjs",
   }, "antigravity");
 
-  assert.ok(regular.length < 500, `Expected compact pure-human invitationBody < 500 chars, got ${regular.length}`);
+  assert.ok(regular.length < 550, `Expected compact pure-human invitationBody < 550 chars, got ${regular.length}`);
   assert.ok((1 - regular.length / 5950) > 0.90, `Expected > 90% reduction vs 5950-char bloat, got ${regular.length}`);
-  assert.match(regular, /^Codex 在「交互优化群」回复你：\n/);
-  assert.ok(regular.includes("附件：layout.png（图片）"), "Human-readable attachment label must be shown");
+  assert.match(regular, /^【@你】Codex 在「交互优化群」回复你：\n/);
+  assert.ok(regular.includes(`附件：layout.png（图片，本机路径：${absImg}）`), "Attachment line must expose readable name and local path for Agent read_file");
   assert.ok(regular.includes("回复上文：机主: 先看右边再定稿") || regular.includes("回复上文：机主：先看右边再定稿"));
-  assert.ok(!regular.includes(absImg), "Raw local attachment path must not leak into human bubble");
   assert.doesNotMatch(regular, /\[外骨骼群聊|exo-room\.mjs|room-abc12345|bbbb1111…2222|group-abcd1234/);
   assert.doesNotMatch(regular, /本群接班资料/);
 
@@ -321,21 +320,27 @@ test("精简来信卡片：300 字常规消息 < 800 字（较 5950 字样板缩
       memberIds: [h.agId, h.codexAId],
       requestId: "cg-slim",
     });
+    const realImg = join(h.home, "spec.png");
+    await writeFile(realImg, Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+      "base64",
+    ));
     const sent = await h.room.run({
       action: "send",
       workspaceDir: cg.workspaceDir,
       targets: [h.codexAId],
       text: sample300,
-      attachments: [{ id: "att-2", name: "spec.png", kind: "image", path: absImg }],
+      attachments: [{ id: "att-2", name: "spec.png", kind: "image", path: realImg }],
       requestId: "slim-msg-1",
     });
     assert.equal(sent.ok, true);
     assert.equal(h.sentToCodex.length, 1);
+    const storedPath = sent.message.attachments?.[0]?.path;
+    assert.ok(storedPath && storedPath.includes("room-uploads"), "Attachment must be ingested into room-uploads");
     const deliveredText = h.sentToCodex[0].text;
-    assert.ok(deliveredText.length < 500, `Delivered room card too long: ${deliveredText.length}`);
-    assert.ok(deliveredText.includes("附件：spec.png（图片）"));
-    assert.ok(!deliveredText.includes(absImg), "Delivered human bubble should not leak absolute path");
-    assert.equal(h.sentToCodex[0].attachments?.[0]?.path, absImg, "Structured payload must keep absolute attachment path");
+    assert.ok(deliveredText.length < 600, `Delivered room card too long: ${deliveredText.length}`);
+    assert.ok(deliveredText.includes(`附件：spec.png（图片，本机路径：${storedPath}）`));
+    assert.equal(h.sentToCodex[0].attachments?.[0]?.path, storedPath, "Structured payload must keep absolute attachment path");
     assert.doesNotMatch(deliveredText, /本群接班资料/);
   } finally {
     await h.close();
@@ -481,7 +486,7 @@ test("buildRefAttachment 严拒不存在/空文件/目录，并校验图片魔�
     await writeFile(emptyFile, Buffer.alloc(0));
     await assert.rejects(
       buildRefAttachment(emptyFile, { exoHome: home }),
-      /1 字节至 10MB/,
+      /1 字节至 20MB/,
     );
     // 4. Plain text disguised as .png must downgrade honestly to kind="file", mime="application/octet-stream"
     const fakePng = join(home, "disguised.png");
@@ -582,7 +587,7 @@ test("pass 模糊目标解析与 2 行精简转发，遇歧义干净报错列出
   }
 });
 
-test("discuss 自动按自建群 > 共享项目群 > 总群寻找共同群、附带 refPath 指针并返回回链锚点", async () => {
+test("discuss 明确选择自建群与总群、自动匹配唯一项目群、附带 refPath 指针并返回回链锚点", async () => {
   const h = await createRoomHarness();
   try {
     // Custom group has ONLY ag + codexA
@@ -601,18 +606,21 @@ test("discuss 自动按自建群 > 共享项目群 > 总群寻找共同群、附
     const v2Sha = createHash("sha256").update(v2Bytes).digest("hex");
     await writeFile(refFile, v2Bytes);
 
-    // 1. codexA is in custom group, project A, and @all -> MUST prefer custom group!
+    // Multiple shared rooms must not silently choose the audience.
+    const ambiguous = await h.cliAs("antigravity", "discuss", {to:"bbbb1111",topic:"不要猜哪个群"});
+    assert.notEqual(ambiguous.code, 0);
+    assert.equal(h.sentToCodex.length, 0);
     const d1 = await h.cliAs("antigravity", "discuss", {
       to: "bbbb1111",
       topic: "讨论右边栏压缩方案",
       refPath: refFile,
       quote: "按第二张，只看右边",
-      requestId: "discuss-ref-v2",
+      workspaceDir: gid, requestId: "discuss-ref-v2",
     });
     assert.equal(d1.code, 0, d1.err);
     const j1 = JSON.parse(d1.out);
     assert.equal(j1.ok, true);
-    assert.equal(j1.workspaceDir, gid, "Must prefer custom group containing both self and target");
+    assert.equal(j1.workspaceDir, gid, "Must honor explicitly selected group");
     assert.equal(j1.target.id, h.codexAId);
     assert.ok(j1.messageId.startsWith("room-"));
     assert.ok(j1.roomAnchor.includes("双人专群"));
@@ -626,7 +634,7 @@ test("discuss 自动按自建群 > 共享项目群 > 总群寻找共同群、附
     assert.equal(att1.sha256, v2Sha);
     assert.notEqual(att1.path, refFile, "Attachment path must be immutable content-addressed copy, not mutable working copy");
     assert.ok(att1.path.includes(`sha-${v2Sha.slice(0, 24)}.png`));
-    assert.ok(h.sentToCodex.at(-1).text.includes("附件：right-panel.png（图片）"), "Human bubble should list readable attachment name");
+    assert.ok(h.sentToCodex.at(-1).text.includes(`附件：right-panel.png（图片，本机路径：${att1.path}）`), "Wake text should list readable attachment name and local path");
     assert.equal(h.sentToCodex.at(-1).attachments?.[0]?.path, att1.path, "Structured payload must carry immutable attachment path for read_file");
 
     // 1b. Retrying discuss(refPath) with same requestId must be idempotent (replay: true)
@@ -635,7 +643,7 @@ test("discuss 自动按自建群 > 共享项目群 > 总群寻找共同群、附
       topic: "讨论右边栏压缩方案",
       refPath: refFile,
       quote: "按第二张，只看右边",
-      requestId: "discuss-ref-v2",
+      workspaceDir: gid, requestId: "discuss-ref-v2",
     });
     assert.equal(d1Retry.code, 0, d1Retry.err);
     const j1Retry = JSON.parse(d1Retry.out);
@@ -660,9 +668,9 @@ test("discuss 自动按自建群 > 共享项目群 > 总群寻找共同群、附
     assert.equal(j2.target.id, h.codexBId);
     assert.ok(j2.roomAnchor.includes(j2.messageId));
 
-    // 3. codexC is ONLY in project B (self is NOT in project B), both are active in @all -> MUST fall back to @all!
+    // 3. codexC is ONLY in project B (self is NOT in project B), both are active in @all -> only an explicit @all can publish there.
     const d3 = await h.cliAs("antigravity", "discuss", {
-      to: "03c4d9ad",
+      workspaceDir: "@all", to: "03c4d9ad",
       topic: "跨项目请教一个协议细节",
     });
     assert.equal(d3.code, 0, d3.err);
@@ -742,7 +750,7 @@ test("ask 一键举手请机主拍板且不误关活跃工作；waiting_host 在
     // 2. CLI `discuss` also surfaces waiting_host honestly
     const waitDiscuss = await h.cliAs("antigravity", "discuss", {
       to: "bbbb1111",
-      topic: "确认上线前清单",
+      workspaceDir: gid, topic: "确认上线前清单",
     });
     assert.equal(waitDiscuss.code, 0, waitDiscuss.err);
     const waitDiscussJson = JSON.parse(waitDiscuss.out);
@@ -751,6 +759,8 @@ test("ask 一键举手请机主拍板且不误关活跃工作；waiting_host 在
     assert.match(waitDiscussJson.deliveryNote, /尚未送进对方会话|允许后台接收/);
 
     // 3. `organs/team/channels.mjs` room_send accepts new optional fields & preserves waiting_host warning
+    const noteFile = join(h.home, "note.md");
+    await writeFile(noteFile, "channel attachment note\n", "utf8");
     const chanRes = await participantChannel(
       {
         actor: "antigravity",
@@ -766,7 +776,7 @@ test("ask 一键举手请机主拍板且不误关活跃工作；waiting_host 在
         requestId: "chan-ergo-1",
         keepWorking: true,
         mentionTargets: [h.codexAId],
-        attachments: [{ id: "att-ch", name: "note.md", kind: "file", path: join(h.home, "note.md") }],
+        attachments: [{ id: "att-ch", name: "note.md", kind: "file", path: noteFile }],
       },
       { room: input => h.room.run(input) },
     );

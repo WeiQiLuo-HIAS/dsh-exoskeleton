@@ -1,5 +1,5 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { renameSync, writeFileSync } from "node:fs";
+import { readTicketMeta as readProjectedTicketMeta } from "../../core/participant-review/ticket.mjs";
 import type { TimelineReaderWriter } from "../../core/contracts.ts";
 import { BlueprintStore, validateNode, type BlueprintNode } from "./blueprint.ts";
 import type { TicketBatch, TicketBatchProgress } from "./ticket-batches.ts";
@@ -178,12 +178,7 @@ export function writeMetaAtomic(metaPath: string, meta: TicketMeta): void {
 }
 
 export function readTicketMeta(dir: string, ticketId: string, ticketPath: string): TicketMeta {
-  const fallback: TicketMeta = { ticketId, nodeId: "", title: ticketId, roleId: "", actor: "", createdAt: "", ticketPath };
-  try {
-    return { ...fallback, ...(JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as Partial<TicketMeta>) };
-  } catch {
-    return fallback;
-  }
+  return readProjectedTicketMeta(dir, ticketId, ticketPath);
 }
 
 /** Zero-translation assembly: blueprint context/principles/notes, slice task, prototype link, premise. */

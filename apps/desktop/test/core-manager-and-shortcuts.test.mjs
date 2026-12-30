@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import {
   createCoreManager,
   evaluateCoreVersionCompatibility,
+  readDevCoreConfig,
   readLiveRuntimeInfo,
   resolveCorePaths,
   resolveRequestedCorePort,
@@ -158,7 +159,79 @@ async function run() {
       env: { EXO_DESKTOP_DEV_CORE_DIR: REPO_ROOT },
     });
     assert.equal(packagedDevOverride.coreSource, "dev-override", "explicit EXO_DESKTOP_DEV_CORE_DIR should override packaged core");
+    assert.equal(packagedDevOverride.devOverrideVia, "env");
     assert.equal(packagedDevOverride.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+
+    // Persistent developer config (~/.exoskeleton/dev-core.json) binds packaged build to verified source checkout
+    const devCfgHome = join(tmpRoot, "dev-cfg-home");
+    mkdirSync(devCfgHome, { recursive: true });
+    assert.equal(readDevCoreConfig(devCfgHome), null, "missing dev-core.json must return null");
+
+    writeFileSync(
+      join(devCfgHome, "dev-core.json"),
+      JSON.stringify({ enabled: true, coreDir: REPO_ROOT }),
+      "utf8",
+    );
+    const parsedDevCfg = readDevCoreConfig(devCfgHome);
+    assert.equal(parsedDevCfg?.valid, true);
+    assert.equal(parsedDevCfg?.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+
+    const packagedDevJson = resolveCorePaths({
+      isPackaged: true,
+      isolated: false,
+      resourcesPath: fakePackagedRes,
+      exoHome: devCfgHome,
+      env: {},
+    });
+    assert.equal(packagedDevJson.coreSource, "dev-override", "verified dev-core.json should bind packaged build to local dev source");
+    assert.equal(packagedDevJson.devOverrideVia, "dev-core.json");
+    assert.equal(packagedDevJson.daemonScript, join(REPO_ROOT, "daemon", "server.mjs"));
+
+    // EXO_DESKTOP_DEV_CORE_DIR env takes precedence over dev-core.json
+    const altSourceRoot = join(tmpRoot, "alt-source-core");
+    mkdirSync(join(altSourceRoot, "daemon"), { recursive: true });
+    writeFileSync(join(altSourceRoot, "daemon", "server.mjs"), "// alt dev server\n", "utf8");
+    const envWins = resolveCorePaths({
+      isPackaged: true,
+      isolated: false,
+      resourcesPath: fakePackagedRes,
+      exoHome: devCfgHome,
+      env: { EXO_DESKTOP_DEV_CORE_DIR: altSourceRoot },
+    });
+    assert.equal(envWins.coreSource, "dev-override");
+    assert.equal(envWins.devOverrideVia, "env", "EXO_DESKTOP_DEV_CORE_DIR env must take precedence over dev-core.json");
+    assert.equal(envWins.daemonScript, join(altSourceRoot, "daemon", "server.mjs"));
+
+    // Isolated mode must NEVER honor dev-core.json or EXO_DESKTOP_DEV_CORE_DIR
+    const isolatedPackaged = resolveCorePaths({
+      isPackaged: true,
+      isolated: true,
+      resourcesPath: fakePackagedRes,
+      exoHome: devCfgHome,
+      env: { EXO_DESKTOP_DEV_CORE_DIR: REPO_ROOT },
+    });
+    assert.equal(isolatedPackaged.coreSource, "bundled-packaged", "isolated mode must ignore external dev-core overrides");
+    assert.equal(isolatedPackaged.daemonScript, join(fakePackagedRes, "core", "daemon", "server.mjs"));
+
+    // Disabled / invalid / non-existent dev-core.json cleanly falls back to bundled resources/core
+    writeFileSync(join(devCfgHome, "dev-core.json"), JSON.stringify({ enabled: false, coreDir: REPO_ROOT }), "utf8");
+    assert.equal(
+      resolveCorePaths({ isPackaged: true, isolated: false, resourcesPath: fakePackagedRes, exoHome: devCfgHome, env: {} }).coreSource,
+      "bundled-packaged",
+      "disabled dev-core.json must fall back to bundled core",
+    );
+    writeFileSync(join(devCfgHome, "dev-core.json"), JSON.stringify({ enabled: true, coreDir: join(tmpRoot, "no-such-dir") }), "utf8");
+    assert.equal(
+      resolveCorePaths({ isPackaged: true, isolated: false, resourcesPath: fakePackagedRes, exoHome: devCfgHome, env: {} }).coreSource,
+      "bundled-packaged",
+      "invalid coreDir without daemon/server.mjs must fall back to bundled core",
+    );
+    writeFileSync(join(devCfgHome, "dev-core.json"), "{ broken-json", "utf8");
+    assert.equal(
+      resolveCorePaths({ isPackaged: true, isolated: false, resourcesPath: fakePackagedRes, exoHome: devCfgHome, env: {} }).coreSource,
+      "bundled-packaged",
+      "malformed dev-core.json must fall back to bundled core without throwing",
+    );
 
     const devPaths = resolveCorePaths({
       isPackaged: false,

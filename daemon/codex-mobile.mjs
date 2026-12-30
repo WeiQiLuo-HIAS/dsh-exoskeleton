@@ -5,7 +5,7 @@ import { mkdirSync, lstatSync, readFileSync, writeFileSync, renameSync, unlinkSy
 import { isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { installedCodex } from "./codex-return.mjs";
-import { codexLocal, deliverCodex } from "./codex-local-client.mjs";
+import { codexLocal, codexMuxCall, deliverCodex } from "./codex-local-client.mjs";
 import * as history from "./codex-mobile-read.mjs";
 import {
   findExistingClaim,
@@ -23,11 +23,18 @@ const digest = s => createHash("sha256").update(s).digest("hex");
 const same = (a,b) => !!(a && b && isAbsolute(a) && isAbsolute(b) && !relative(a,b));
 const fail = (reason,error,status=409) => ({ok:false,status,reason,error});
 const deviceKey = d => digest("shellmind:codex:" + d);
+const desktopSender = d => d === "desktop:peek" || d === "desktop:workbench";
+const sourceDigest = Symbol.for("exo.codex.sourceDigest");
 const validDevice = d => typeof d === "string" && !!d.trim() && d.length <= 512;
 const unavailable = () => fail("codex_unavailable","暂时读不到本机 Codex 会话目录，请检查桌面端连接后刷新。",503);
 const matchesProject = (a,b) => !a && !b || same(a,b);
 const receiptWindow = 128, storeLimit = 16 * 1024 * 1024;
 const hex = x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+const hasAnswer = r => r?.state === "replied" && !r.partial && typeof r.reply === "string" && !!r.reply.trim();
+const turnNotice = status => status === "interrupted" ? "本轮已停止" : status === "failed" ? "本轮执行失败" : "";
+const endedWithoutAnswer = r => r?.turnStatus === "completed" && !r.partial && !r.reply &&
+  ((r.state === "completed" && r.noReply === true) ||
+   (r.state === "pending" && ["later_input", "no_final_answer", "awaiting_reply"].includes(r.reason)));
 const expired = row => ({
   ...fail("expired_receipt","本次投递已结案，近期回执已过期。请回看原会话，不要重发。"),
   hostId:"codex",sessionId:row.sid,workspaceDir:row.dir,requestId:row.key,deliveryId:row.id,
@@ -73,6 +80,10 @@ function loadReceipts(db) {
     keys.add(key);
     if (version === 1 && (r.expired !== undefined || r.promptHash !== undefined || r.settledAt !== undefined))
       throw Error("invalid legacy receipt");
+    if (r.receiptState !== undefined && (version !== 2 || r.expired || !Number.isSafeInteger(r.settledAt) ||
+        !["replied", "completed_no_reply"].includes(r.receiptState))) throw Error("invalid receipt state");
+    if (r.turnFailure !== undefined && (version !== 2 || r.expired || !Number.isSafeInteger(r.settledAt) ||
+        !turnNotice(r.turnFailure))) throw Error("invalid turn failure");
     if (r.expired === true && r.prompt === undefined && r.promptHash === undefined && r.settledAt === undefined) continue;
     if (r.expired !== undefined || !idOk(r.outcome) ||
         (r.settledAt !== undefined && !Number.isSafeInteger(r.settledAt)) ||
@@ -85,13 +96,51 @@ function loadReceipts(db) {
 // Local metadata may say notLoaded while the desktop is still working.
 const runState = status => status === "active" ? "RUN_STATE_RUNNING" :
   status === "idle" ? "RUN_STATE_IDLE" : status === "systemError" ? "RUN_STATE_ERROR" : "RUN_STATE_UNKNOWN";
+function latestState(r) {
+  if (r?.latestTurnStatus === "inProgress") return "RUN_STATE_RUNNING";
+  if (r?.threadStatus === "systemError" || r?.latestTurnStatus === "failed") return "RUN_STATE_ERROR";
+  if (r?.latestTurnStatus === "completed" || r?.latestTurnStatus === "interrupted")
+    return "RUN_STATE_IDLE";
+  return runState(r?.threadStatus);
+}
 
-export function createCodexMobile({exoHome, allowed, file=installedCodex(), call=codexLocal,
-  deliver=deliverCodex, read=history.readCodexMobile, readHistory=history.readCodexHistory} = {}) {
+export function createCodexMobile({
+  exoHome,
+  allowed,
+  file = installedCodex(),
+  call,
+  deliver = deliverCodex,
+  read,
+  readHistory,
+  spawnChild,
+} = {}) {
+  const resolvedCall = typeof call === "function"
+    ? call
+    : async (bin, operation, opts = {}) => {
+        if (typeof spawnChild === "function") {
+          return history.callCodexReadChannel(bin, operation, spawnChild);
+        }
+        try {
+          return await codexMuxCall(operation, { exoHome, sessionId: opts.sessionId, timeout: opts.timeout ?? 7000 });
+        } catch (err) {
+          if (!err?.muxConnectFailure) throw err;
+        }
+        return history.callCodexReadChannel(bin, operation);
+      };
+  const resolvedRead = typeof read === "function"
+    ? read
+    : (typeof spawnChild === "function"
+      ? (bin, d) => history.readCodexMobile(bin, d, spawnChild)
+      : history.readCodexMobile);
+  const resolvedReadHistory = readHistory !== undefined ? readHistory :
+    (bin, d) => history.readCodexHistory(bin, d, spawnChild, undefined, { includeRunState: true });
   const folder = join(exoHome, "tape");
   const db = join(folder, "mobile-codex-receipts.json");
   let rows = [], locked = false;
   try { rows = loadReceipts(db); } catch { locked = true; }
+  // Only the confirmation survives a restart. Keep visible answers off disk
+  // and bound their lifetime to the same recent receipt window.
+  const answers = new Map();
   const save = () => {
     // The key binding never expires. Only the most recent plaintext and
     // settled lookups have a window. A late answer gets a fresh window too.
@@ -101,8 +150,8 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     const packed = rows.map((r,i)=>{
       let patch;
       if (retire.has(r)) {
-        patch={expired:true,prompt:undefined,promptHash:undefined,settledAt:undefined,
-          outcome:undefined,reason:undefined,at:undefined};
+        patch={expired:true,prompt:undefined,promptHash:undefined,settledAt:undefined,receiptState:undefined,
+          outcome:undefined,reason:undefined,turnFailure:undefined,at:undefined};
       } else if (i < rows.length-receiptWindow && r.prompt !== undefined &&
           !(r.settledAt === undefined && r.outcome === "waiting_host")) {
         // Never strip plaintext from unclaimed offline-pending (`waiting_host`) room deliveries;
@@ -132,7 +181,10 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
     }
     if (!renamed) { try { unlinkSync(tmp); } catch {} throw renameErr; }
     // Keep in-flight object references. A failed write must not retire a row.
-    for (const [row,patch] of updates) Object.assign(row,patch);
+    for (const [row,patch] of updates) {
+      Object.assign(row,patch);
+      if (row.expired) answers.delete(row.id);
+    }
   };
   const ongoing = new Map(), checking = new Map();
   const metadata = async (workspaceDir,sessionId) => {
@@ -159,7 +211,7 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
           runState:runState(t.status?.type),updatedAt:Number.isFinite(+at)?at.toISOString():""});
       }
     };
-    let complete=await call(file,async rpc=>{
+    let complete=await resolvedCall(file,async rpc=>{
       const seen=new Set();
       let cursor;
       const fallbackRead = async () => {
@@ -203,7 +255,7 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
         seen.add(cursor);
       }
       return (await fallbackRead()) || false;
-    });
+    }, { sessionId });
     // Single-page transports must pass the same projection. Never expose raw
     // thread records (previews, source fields, etc.) to directory consumers.
     if (Array.isArray(complete?.data)) {
@@ -221,6 +273,19 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
   );
   const codexListTtlMs = codexListInTest ? 0 : 4000;
   const codexListCache = new Map(); // workspaceDir -> { at, value, inFlight }
+  const codexSessionCache = new Map(); // sessionId -> { at, session }
+  const rememberSessionsInCache = (sessions) => {
+    if (codexListTtlMs <= 0 || !Array.isArray(sessions)) return;
+    const nowTs = Date.now();
+    for (const s of sessions) {
+      if (s?.id && s?.workspaceDir) {
+        codexSessionCache.set(s.id, { at: nowTs, session: s });
+      }
+    }
+    while (codexSessionCache.size > 256) {
+      codexSessionCache.delete(codexSessionCache.keys().next().value);
+    }
+  };
   async function listCodexMobile({workspaceDir="", forceRefresh=false}={}) {
     if (!file) return unavailable();
     const key = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
@@ -234,12 +299,12 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       try { return {ok:true,...await metadata(workspaceDir)}; }
       catch { return unavailable(); }
     }).then((val) => {
+      // A forced refresh can overtake an older directory read.
+      if (codexListCache.get(key)?.inFlight !== p) return val;
       if (codexListTtlMs > 0 && val?.ok !== false) {
         codexListCache.set(key, { at: Date.now(), value: val, inFlight: null });
-      } else {
-        const latest = codexListCache.get(key);
-        if (latest?.inFlight === p) codexListCache.delete(key);
-      }
+        rememberSessionsInCache(val.sessions);
+      } else codexListCache.delete(key);
       return val;
     });
     codexListCache.set(key, { at: cur?.at || 0, value: cur?.value || null, inFlight: p });
@@ -247,12 +312,21 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
   }
   // The native directory pins a selected thread. A project is a separate delivery scope:
   // the owner can ask a thread born in new-chat to work in another directory.
-  const selected = async ({deviceId,sessionId,workspaceDir,projectWorkspaceDir}) => {
+  const selected = async ({deviceId,sessionId,workspaceDir,projectWorkspaceDir}, { allowCache = false } = {}) => {
     if (!validDevice(deviceId) || typeof sessionId!=="string" || !uuid.test(sessionId) ||
         [workspaceDir,projectWorkspaceDir].some(x=>x!=null && x!=="" &&
           (typeof x!=="string" || x.includes("\0") || !isAbsolute(x))))
       return fail("invalid_target","请选择原会话并提供有效的绝对目录。",400);
     if (!file) return unavailable();
+    if (allowCache && codexListTtlMs > 0) {
+      const cached = codexSessionCache.get(sessionId);
+      if (cached && Date.now() - cached.at < codexListTtlMs) {
+        if (workspaceDir && !same(cached.session.workspaceDir, workspaceDir)) {
+          return fail("codex_workspace_mismatch","原会话的工作目录与所选目录不符，请刷新该会话。");
+        }
+        return cached.session;
+      }
+    }
     const page=await metadata("", sessionId);
     const t=page.sessions.find(x=>x.id===sessionId);
     if (!t) return page.directoryComplete
@@ -260,26 +334,157 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       : fail("codex_directory_incomplete","目录不完整或同号会话目录冲突，暂时无法核实目标。",503);
     if (workspaceDir && !same(t.workspaceDir,workspaceDir))
       return fail("codex_workspace_mismatch","原会话的工作目录与所选目录不符，请刷新该会话。");
+    rememberSessionsInCache([t]);
     return t;
   };
+  const CODEX_PENDING_OUTCOMES = new Set(["inserted", "queued", "queued_warning", "waiting_host", "sent_live", "notified", "queued_for_hook_inject"]);
+  const CODEX_LIVE_OUTCOMES = new Set(["inserted", "sent_live", "notified"]);
+  const CODEX_LIVE_PENDING_MAX_AGE_MS = 3 * 60 * 1000;
+  const CODEX_QUEUED_PENDING_MAX_AGE_MS = 30 * 60 * 1000;
+  const CODEX_PENDING_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+  const withoutSourceDigest = message => {
+    if (!message || !Object.hasOwn(message, sourceDigest)) return message;
+    const { [sourceDigest]: internal, ...visible } = message;
+    return visible;
+  };
+  const mergePendingCodexMessages = (messages, { deviceId, sessionId, workspaceDir, hasPrevious = false, isTail = true }) => {
+    const dev = deviceKey(deviceId);
+    const nowTs = Date.now();
+    const scoped = rows.filter(r => !r.expired && r.device === dev && r.sid === sessionId && same(r.dir, workspaceDir));
+    if (!scoped.length) return messages;
+    const pendingRows = scoped.filter((r) => {
+      if (!isTail || r.settledAt !== undefined) return false;
+      if (!CODEX_PENDING_OUTCOMES.has(String(r.outcome || ""))) return false;
+      if (typeof r.prompt !== "string" || !r.prompt.trim()) return false;
+      const ts = Date.parse(r.at || "") || 0;
+      if (ts > 0 && nowTs - ts > CODEX_PENDING_MAX_AGE_MS) return false;
+      return true;
+    }).sort((a, b) => (Date.parse(a.at || "") || 0) - (Date.parse(b.at || "") || 0)).slice(-12);
+    const out = [...messages];
+    let mutated = false;
+    let bytes = out.reduce((acc, m) => acc + Buffer.byteLength(JSON.stringify(m)), 0);
+    // Include settled rows in matching, never in the pending tail. Match the
+    // original dated prompt, not its display text, a prefix, or a quoted ID.
+    const byId = new Map(), byRequest = new Map(), byPrompt = new Map();
+    for (const r of scoped) {
+      const hash = r.promptHash || history.promptDigest(r.prompt);
+      const entry = { r, hash };
+      byId.set(r.id, entry);
+      byRequest.set(r.key, entry);
+      byPrompt.set(hash, byPrompt.has(hash) ? null : entry);
+    }
+    const synced = new Set();
+    let latestSyncedTs = 0;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m || (m.role !== "user" && m.origin !== "collaboration") || typeof m.text !== "string") continue;
+      const hash = m[sourceDigest] || history.promptDigest(m.text);
+      const entry = m.deliveryId ? byId.get(m.deliveryId) : m.requestId ? byRequest.get(m.requestId) : byPrompt.get(hash);
+      if (!entry || entry.hash !== hash) continue;
+      const { r } = entry;
+      if (synced.has(r.id) || (m.requestId && m.requestId !== r.key) ||
+          (r.promptFormat === "plain" && !m.deliveryId && !m.requestId)) continue;
+      synced.add(r.id);
+      latestSyncedTs = Math.max(latestSyncedTs, Date.parse(r.at || "") || 0);
+      if (m.deliveryId && m.requestId) continue;
+      const enriched = { ...m, deliveryId:r.id, requestId:r.key };
+      const delta = Buffer.byteLength(JSON.stringify(enriched)) - Buffer.byteLength(JSON.stringify(m));
+      if (bytes + delta <= 384 * 1024) {
+        out[i] = enriched;
+        bytes += delta;
+        mutated = true;
+      }
+    }
+
+    // Never synthesize pending entries on older pages or resurrect earlier pages.
+    for (const r of pendingRows) {
+      const rowTs = Date.parse(r.at || "") || 0;
+      if (synced.has(r.id) || (hasPrevious && rowTs > 0 && rowTs < latestSyncedTs)) continue;
+      const maxAge = CODEX_LIVE_OUTCOMES.has(String(r.outcome || ""))
+        ? CODEX_LIVE_PENDING_MAX_AGE_MS
+        : CODEX_QUEUED_PENDING_MAX_AGE_MS;
+      if (hasPrevious && rowTs > 0 && nowTs - rowTs > maxAge) continue;
+      if (!hasPrevious && rowTs > 0 && nowTs - rowTs > CODEX_QUEUED_PENDING_MAX_AGE_MS) continue;
+      const id = digest(JSON.stringify(["codex-pending", sessionId, r.id])).slice(0, 24);
+      const msg = {
+        ...history.publicInput(id, {clientUserMessageId:r.id}, r.prompt),
+        deliveryId: r.id,
+        requestId: r.key,
+        pendingSync: true,
+      };
+      const n = Buffer.byteLength(JSON.stringify(msg));
+      if (out.length > 0 && bytes + n > 384 * 1024) break;
+      out.push(msg);
+      bytes += n;
+      mutated = true;
+    }
+    return mutated ? out : messages;
+  };
+  // The desktop directory can see a live turn that a separate reader has
+  // not loaded. Reuse only a fresh positive observation of this very thread.
+  function currentState(r, target) {
+    const state = latestState(r);
+    if (state !== "RUN_STATE_UNKNOWN" || r?.threadStatus !== "notLoaded" || !target) return state;
+    const entry = codexSessionCache.get(target.id);
+    const session = !codexListTtlMs ? target :
+      entry && Date.now() - entry.at < codexListTtlMs ? entry.session : null;
+    return session?.runState === "RUN_STATE_RUNNING" && same(session.workspaceDir, target.workspaceDir)
+      ? session.runState : state;
+  }
   async function historyCodexMobile(input) {
     try {
-      const t = await selected(input);
+      const t = await selected(input, { allowCache: true });
       if (t.ok===false) return t;
-      if (!readHistory) return unavailable();
-      const r = await readHistory(file,{targetSessionId:t.id,cursor:input.cursor||undefined});
-      return r?.ok ? {ok:true,hostId:"codex",sessionId:t.id,workspaceDir:t.workspaceDir,messages:r.messages,
-        ...(r.nextCursor?{nextCursor:r.nextCursor}:{})} : fail("history_unavailable","暂未取到该会话的可见历史，请刷新。",503);
+      if (!resolvedReadHistory) return unavailable();
+      const r = await resolvedReadHistory(file,{targetSessionId:t.id,cursor:input.cursor||undefined});
+      if (!r?.ok) return fail("history_unavailable","暂未取到该会话的可见历史，请刷新。",503);
+      const messages = Array.isArray(r.messages)
+        ? mergePendingCodexMessages(r.messages, {
+            deviceId: input.deviceId,
+            sessionId: t.id,
+            workspaceDir: t.workspaceDir,
+            isTail: !input.cursor,
+            hasPrevious: Boolean(r.nextCursor),
+          }).map(withoutSourceDigest)
+        : r.messages;
+      const statusText = !input.cursor && turnNotice(r.latestTurnStatus);
+      return {ok:true,hostId:"codex",sessionId:t.id,workspaceDir:t.workspaceDir,messages,
+        ...(!input.cursor && (r.threadStatus || r.latestTurnStatus) ? {runState: currentState(r, t)} : {}),
+        ...(statusText ? {statusText,latestTurnStatus:r.latestTurnStatus} : {}),
+        ...(r.nextCursor?{nextCursor:r.nextCursor}:{})};
     } catch { return unavailable(); }
   }
-  const result = (row, r) => {
-    const complete = r?.state === "replied" && !!r.reply?.trim();
-    const partial = !complete && r?.partial === true && !!r.reply?.trim();
+  const result = (row, r, target) => {
+    if (row.expired) return expired(row);
+    const complete = !!row.receiptState;
+    const partial = !complete && r?.partial === true && typeof r.reply === "string" && !!r.reply.trim();
     const base={hostId:"codex",sessionId:row.sid,workspaceDir:row.dir,requestId:row.key,deliveryId:row.id,
       ...(row.project ? {projectWorkspaceDir:row.project}:{}),
       ...(row.delegateReceipt ? {delegateReceipt:row.delegateReceipt}:{}),
-      wakeState:row.outcome,completed:complete,partial,queued:!complete};
-    if (complete || partial) return {ok:true,...base,deliveryStatus:complete ? "replied":"in_progress",reply:r.reply};
+      ...(["idle","active","notLoaded","systemError"].includes(r?.threadStatus) ? {threadStatus:r.threadStatus} : {}),
+      ...(["completed","inProgress","interrupted","failed"].includes(r?.latestTurnStatus) ? {latestTurnStatus:r.latestTurnStatus} : {}),
+      ...(r?.threadStatus || r?.latestTurnStatus ? {runState: currentState(r, target)} : {}),
+      wakeState:row.outcome,completed:complete,partial,queued:false};
+    if (row.receiptState === "replied") {
+      const answer = answers.get(row.id);
+      return {ok:true,...base,deliveryStatus:"replied",reply:answer?.reply || "",
+        ...(answer?.truncated ? {truncated:true} : {}),
+        ...(hasAnswer(r) ? {} : answer ? {replyCached:true,statusText:"显示上次已确认的回复。"} : {
+          replyUnavailable:true,statusText:"此前已收到回复，暂时无法取回原文。请查看原会话或稍后按原号刷新。",
+        }),
+        ...(r?.reason === "read_timeout" ? {refreshReason:"read_timeout"} : {})};
+    }
+    if (row.receiptState === "completed_no_reply") {
+      return {ok:true,...base,deliveryStatus:"completed_no_reply",noReply:true,reply:"",
+        statusText:"本轮已结束，未找到这条消息的单独答复。请查看原会话。"};
+    }
+    // The prompt reached a real turn. A stopped turn is not a send rejection.
+    // Its outcome belongs to this receipt even while a newer turn is running.
+    const statusText = turnNotice(row.turnFailure);
+    if (statusText) return {...base,...fail("turn_" + row.turnFailure, statusText),
+      state:"failed",deliveryStatus:"failed",statusText,partial:false};
+    if (partial) return {ok:true,...base,deliveryStatus:"in_progress",reply:r.reply,
+      ...(r.truncated ? {truncated:true}:{})};
     if (["rejected","unavailable"].includes(row.outcome) || r?.state === "failed")
       return {...base,...fail("codex_rejected","原会话没有接受本次请求，请检查桌面端并按原投递核对。"),queued:false};
     if (r?.state === "pending" && r?.reason !== "prompt_not_found" && r?.reason !== "prompt_not_seen" && r?.turnStatus)
@@ -365,7 +570,56 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       sessionId: row.sid,
     });
   };
-  async function check(row) {
+  function reconcile(row, r, target) {
+    if (row.expired) return expired(row);
+    const before = row.receiptState;
+    const visible = hasAnswer(r);
+    let claim;
+    if (visible) {
+      const bounded = history.truncateCodexReplyText(r.reply);
+      answers.set(row.id, {reply:bounded.text, truncated:!!r.truncated || bounded.truncated});
+      if (answers.size > receiptWindow) answers.delete(answers.keys().next().value);
+      row.receiptState = "replied";
+    } else {
+      if (r?.reason === "reply_not_visible" || r?.state === "rejected") answers.delete(row.id);
+      if (before !== "replied") {
+        // Older stores had only settledAt, shared by success and failure.
+        // Only this exact reader's confirmed claim proves a visible answer.
+        try { claim = readClaimRecord(exoHome, row.id); } catch {}
+        if (claim?.deliveryId === row.id && claim.sessionId === row.sid && claim.state === "replied" &&
+            claim.claimedBy === "reconcile:replied") row.receiptState = "replied";
+        else if (endedWithoutAnswer(r)) row.receiptState = "completed_no_reply";
+      }
+    }
+    const failed = !row.receiptState && r?.state === "failed";
+    const oldFailure = row.turnFailure;
+    if (row.receiptState) delete row.turnFailure;
+    else if (failed && turnNotice(r.turnStatus)) row.turnFailure = r.turnStatus;
+    const changed = before !== row.receiptState || oldFailure !== row.turnFailure;
+    try {
+      if (visible && changed) {
+        transitionClaim(exoHome, row.id, { state:"replied", claimedBy:"reconcile:replied", sessionId:row.sid });
+      } else if (failed) {
+        transitionClaim(exoHome, row.id, { state:"failed", reason:r.reason || "turn_failed", sessionId:row.sid });
+      } else if (changed && row.receiptState === "completed_no_reply") {
+        transitionClaim(exoHome, row.id, { state:"handed_off", claimedBy:"reconcile:seen_in_thread",
+          reason:"completed_no_reply", sessionId:row.sid, allowFrom:["queued","claimable","claiming","unconfirmed"] });
+      } else if (!row.receiptState && r?.state === "pending" && r.turnStatus &&
+          r.reason !== "prompt_not_found" && r.reason !== "prompt_not_seen" &&
+          (!claim || ["unconfirmed","claimable","claiming"].includes(claim.state))) {
+        transitionClaim(exoHome, row.id, { state:"handed_off", claimedBy:"reconcile:seen_in_thread",
+          reason:r.reason || "in_progress", sessionId:row.sid });
+      }
+    } catch {}
+    if (changed || (failed && row.settledAt === undefined)) {
+      row.settledAt = Date.now();
+      // A failed housekeeping write must not re-open a completed delivery.
+      // The original reservation remains on disk and a later save can retry.
+      try { save(); } catch {}
+    }
+    return result(row, r, target);
+  }
+  async function check(row, target) {
     if (row.expired) return expired(row);
     if (checking.has(row.id)) return checking.get(row.id);
     const lookup={targetSessionId:row.sid,deliveryId:row.id,
@@ -373,28 +627,8 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       ...(row.promptFormat === "plain" ? {promptFormat:"plain", expectedTurnId:row.deliveryTurn,
         startsTurn:row.startsTurn === true} : {}),
       ...(row.prompt ? {expectedPrompt:row.prompt} : {expectedPromptDigest:row.promptHash})};
-    const job=Promise.resolve().then(()=>read(file,lookup))
-      .then(r=>{
-        const answer=result(row,r);
-        try {
-          if (answer.completed) {
-            transitionClaim(exoHome, row.id, { state: "replied", claimedBy: "reconcile:replied", sessionId: row.sid });
-          } else if (r?.state === "failed") {
-            transitionClaim(exoHome, row.id, { state: "failed", reason: r.reason || "turn_failed", sessionId: row.sid });
-          } else if (r?.state === "pending" && r?.reason !== "prompt_not_found" && r?.reason !== "prompt_not_seen" && r?.turnStatus) {
-            const cur = readClaimRecord(exoHome, row.id);
-            if (!cur || cur.state === "unconfirmed" || cur.state === "claimable" || cur.state === "claiming") {
-              transitionClaim(exoHome, row.id, { state: "handed_off", claimedBy: "reconcile:seen_in_thread", reason: r.reason || "in_progress", sessionId: row.sid });
-            }
-          }
-        } catch {}
-        if (!row.expired && row.settledAt === undefined && (answer.completed || r?.state === "failed")) {
-          row.settledAt=Date.now();
-          // Losing a cleanup write keeps the original reservation readable.
-          try { save(); } catch { delete row.settledAt; }
-        }
-        return answer;
-      },()=>result(row)).finally(()=>checking.delete(row.id));
+    const job=Promise.resolve().then(()=>resolvedRead(file,lookup))
+      .then(r=>reconcile(row,r,target),()=>reconcile(row,null)).finally(()=>checking.delete(row.id));
     checking.set(row.id,job);
     return job;
   }
@@ -408,7 +642,7 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
         matchesProject(x.project,input.projectWorkspaceDir) &&
         (!input.requestId || input.requestId===x.key) && (!input.deliveryId || input.deliveryId===x.id));
       if (!row) return fail("not_found","本设备在该原会话没有对应的投递。",404);
-      return await check(row);
+      return await check(row,t);
     } catch { return unavailable(); }
   }
   async function sendCodexMobile(input) {
@@ -429,14 +663,14 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       const prior = rows.find(x=>x.device===device && x.key===key);
       if (prior) return prior.fp===fp && matchesProject(prior.project,project)
         && JSON.stringify(prior.delegateReceipt)===JSON.stringify(delegateReceipt)
-        ? await check(prior) : fail("request_conflict","同一编号已用于其他项目、版本、内容或会话，未再次发送。");
+        ? await check(prior,t) : fail("request_conflict","同一编号已用于其他项目、版本、内容或会话，未再次发送。");
       // Stable (roomId, eventId, targetSessionId) single-handoff guard: even across
       // retries/reconnects/renames, the same room event never creates a second delivery.
       if (directOnly && roomMessageId) {
         const existingClaim = findExistingClaim(exoHome, { roomId, eventId: roomMessageId, sessionId });
         if (existingClaim?.deliveryId) {
           const matchedRow = rows.find(x => x.id === existingClaim.deliveryId && x.sid === sessionId);
-          if (matchedRow) return await check(matchedRow);
+          if (matchedRow) return await check(matchedRow,t);
         }
       }
       if (typeof allowed !== "function" || allowed(t.workspaceDir)!==true ||
@@ -449,7 +683,7 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       // Native queue fallback does not preserve RPC item IDs. Use a readable
       // sending time, distinguishing messages in the same second on this thread.
       if (!directOnly) {
-        const origin = deviceId === "desktop:peek" ? "来自电脑" : "来自手机";
+        const origin = desktopSender(deviceId) ? "来自电脑" : "来自手机";
         const second = at.slice(0,19);
         const count = rows.filter(r=>r.sid===sessionId && r.at?.startsWith(second)).length;
         const time = new Date(at).toLocaleString("zh-CN",{hour12:false});
@@ -499,7 +733,7 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
         try { save(); } catch {}
         const existingId = reserveRes?.existing?.deliveryId;
         const matchedRow = existingId ? rows.find((x) => x.id === existingId && x.sid === sessionId) : null;
-        if (matchedRow) return await check(matchedRow);
+        if (matchedRow) return await check(matchedRow,t);
         return fail("duplicate_delivery_claimed", "同一消息已有有效交接记录，未重复投递。");
       }
       if (blockedByOlderWaiting) {
@@ -570,9 +804,9 @@ export function createCodexMobile({exoHome, allowed, file=installedCodex(), call
       if (["unavailable","rejected"].includes(row.outcome)) return result(row);
       const stop=Date.now()+Math.min(85000, Math.max(0, Number(timeoutMs)||0));
       let answer=result(row), gap=950;
-      while (Date.now()+gap+950<stop) {
+      while (!answer.completed && Date.now()+gap+950<stop) {
         await delay(gap);
-        answer=await check(row);
+        answer=await check(row,t);
         if (!answer.ok || answer.completed || answer.partial) break;
         gap=Math.min(4500,gap*1.7);
       }

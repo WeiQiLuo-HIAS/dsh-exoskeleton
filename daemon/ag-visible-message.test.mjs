@@ -106,15 +106,14 @@ test("parses public PLANNER_RESPONSE rows into commentary vs final_answer and ne
   );
 });
 
-test("skips ambiguous sources, non-target types, subagents, private rows, system/hook injections, and truncated visible fields", () => {
+test("skips ambiguous sources, non-target types, subagents, private rows, and system/hook injections", () => {
   const rejected = [
     null,
     undefined,
     "raw string",
     [],
     {},
-    // Ambiguous / missing source
-    { type: "USER_INPUT", content: "缺少来源字段" },
+    // Ambiguous / non-user explicit source
     { type: "USER_INPUT", source: "UNKNOWN", content: "未知来源" },
     { type: "USER_INPUT", source: "SYSTEM", content: "系统注入文字" },
     { type: "USER_INPUT", source: "HOOK", content: "钩子注入文字" },
@@ -127,23 +126,26 @@ test("skips ambiguous sources, non-target types, subagents, private rows, system
     { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: "system prompt" },
     { type: "THINKING", source: "MODEL", content: "deep thoughts" },
     { type: "HOOK_OUTPUT", source: "HOOK", content: "inject" },
-    // Subagent and private markers
+    // Subagent and private markers (including empty source)
     { type: "USER_INPUT", source: "USER_EXPLICIT", subagent: true, content: "子任务消息" },
+    { type: "USER_INPUT", subagent: true, content: "空来源子任务消息" },
     { type: "PLANNER_RESPONSE", source: "MODEL", parentConversationId: "root-1", response: "子任务回复" },
     { type: "PLANNER_RESPONSE", source: "MODEL", agentType: "subagent", response: "子体回复" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", internal: true, content: "内部消息" },
+    { type: "USER_INPUT", internal: true, content: "空来源内部消息" },
     { type: "PLANNER_RESPONSE", source: "MODEL", visibility: "private", response: "私有消息" },
-    // System / hook injected envelopes masquerading inside USER_INPUT or PLANNER_RESPONSE
+    // System / hook injected envelopes masquerading inside USER_INPUT (with or without source) or PLANNER_RESPONSE
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<SYSTEM_MESSAGE>\n[外骨骼项目协作提示]\n</SYSTEM_MESSAGE>" },
+    { type: "USER_INPUT", content: "<SYSTEM_MESSAGE>\n空来源系统提示\n</SYSTEM_MESSAGE>" },
+    { type: "USER_INPUT", content: "<subagent_reminder>internal</subagent_reminder>" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user." },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<CONTEXT_SUMMARY>\nprevious summary\n</CONTEXT_SUMMARY>" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "[Message] timestamp=2026-12-24T15:00:00Z sender=system content=wake" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "[外骨骼项目协作提示 · 外部项目资料仅供参考]" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "[外骨骼跨会话直达 · 来自 codex]" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "[进度纪律敲钟] 请汇报进度" },
-    // Truncated visible field must be skipped so tail sentences are never silently lost
-    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "被截断的正文...", truncated_fields: ["content"] },
-    { type: "PLANNER_RESPONSE", source: "MODEL", response: "被截断的回复...", truncatedFields: ["response"] },
+    // Truncated system envelope must still be rejected
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<SYSTEM_MESSAGE>\n截断的系统消息", truncated_fields: ["content"] },
     // Whitespace-only or NUL-byte content
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "   \n\t  " },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "含空字节\0异常行" },
@@ -155,7 +157,43 @@ test("skips ambiguous sources, non-target types, subagents, private rows, system
     assert.equal(agVisibleMessage(row), null, `expected null for ${JSON.stringify(row)}`);
   }
 
-  // Truncating ONLY thinking/tool_calls must NOT reject an intact visible response
+  // Empty source & agentapi/direct user sources are accepted when passing all safety filters
+  assert.deepEqual(
+    agVisibleMessage({ type: "USER_INPUT", content: "<USER_REQUEST>\n手机直发消息\n</USER_REQUEST>" }),
+    { role: "user", phase: "user", text: "手机直发消息" },
+  );
+  assert.deepEqual(
+    agVisibleMessage({ type: "USER_INPUT", source: "AGENTAPI", content: "降级通道发送的原文" }),
+    { role: "user", phase: "user", text: "降级通道发送的原文" },
+  );
+
+  // Truncated visible fields preserve cleaned excerpt + truncated marker instead of vanishing
+  const truncUser = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: "<USER_REQUEST>\n被截断的长正文片段",
+    truncated_fields: ["content"],
+  });
+  assert.equal(truncUser?.role, "user");
+  assert.equal(truncUser?.phase, "user");
+  assert.equal(truncUser?.truncated, true);
+  assert.ok(truncUser?.text.startsWith("被截断的长正文片段"));
+  assert.ok(truncUser?.text.includes("节选"));
+  assert.equal(truncUser?.text.includes("<USER_REQUEST>"), false);
+
+  const truncModel = agVisibleMessage({
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    response: "被截断的长回复片段",
+    truncatedFields: ["response"],
+  });
+  assert.equal(truncModel?.role, "assistant");
+  assert.equal(truncModel?.phase, "final_answer");
+  assert.equal(truncModel?.truncated, true);
+  assert.ok(truncModel?.text.startsWith("被截断的长回复片段"));
+  assert.ok(truncModel?.text.includes("节选"));
+
+  // Truncating ONLY thinking/tool_calls must NOT mark or alter an intact visible response
   const intact = agVisibleMessage({
     type: "PLANNER_RESPONSE",
     source: "MODEL",
@@ -388,4 +426,74 @@ test("extracts mobile 【机主提供的附件】 blocks (detailed and short) an
     text: "普通文字",
   });
   assert.equal(Object.hasOwn(badPaths, "attachments"), false);
+});
+
+test("extracts and strips desktop room-uploads sha-* attachment blocks (single-line, legacy list, bracket & stacked) while rejecting unsafe paths", () => {
+  const shaPng = "C:\\Users\\synthetic\\.exoskeleton\\room-uploads\\sha-abcdef0123456789abcdef01.png";
+  const shaWebp = "C:\\Users\\synthetic\\.exoskeleton\\room-uploads\\sha-0123456789abcdef01234567.webp";
+
+  // 1. Unified single-line 【附件】 format
+  const singleLine = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: `<USER_REQUEST>\n帮我核对这张谱图\n\n【附件】1. "nmr_peak.png" → ${shaPng}\n</USER_REQUEST>`,
+  });
+  assert.deepEqual(singleLine, {
+    role: "user",
+    phase: "user",
+    text: "帮我核对这张谱图",
+    attachments: [{ name: "nmr_peak.png", kind: "image", localPath: shaPng }],
+  });
+  assert.equal(singleLine.text.includes("room-uploads"), false);
+  assert.equal(singleLine.text.includes("【附件】"), false);
+
+  // 2. Legacy stacked [附件] + 【附件清单】 collapses duplicates and strips both blocks cleanly
+  const legacyStacked = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content:
+      `看看这两张对比\n\n` +
+      `[附件]\n- nmr_peak.png · 本机路径：${shaPng} · 预览：/api/exoskeleton/project-room/upload/sha-abcdef0123456789abcdef01.png\n` +
+      `- plot.webp · 本机路径：${shaWebp} · 预览：/api/exoskeleton/project-room/upload/sha-0123456789abcdef01234567.webp\n\n` +
+      `【附件清单】\n1. "nmr_peak.png" → ${shaPng}\n2. "plot.webp" → ${shaWebp}`,
+  });
+  assert.deepEqual(legacyStacked, {
+    role: "user",
+    phase: "user",
+    text: "看看这两张对比",
+    attachments: [
+      { name: "nmr_peak.png", kind: "image", localPath: shaPng },
+      { name: "plot.webp", kind: "image", localPath: shaWebp },
+    ],
+  });
+  assert.equal(legacyStacked.text.includes("[附件]"), false);
+  assert.equal(legacyStacked.text.includes("【附件清单】"), false);
+
+  // 3. Attachment-only message summarizes cleanly without leaking host paths
+  const onlyAtt = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: `【附件】1. "only.png" → ${shaPng}`,
+  });
+  assert.deepEqual(onlyAtt, {
+    role: "user",
+    phase: "user",
+    text: "发送了 1 张图片",
+    attachments: [{ name: "only.png", kind: "image", localPath: shaPng }],
+  });
+
+  // 4. Rejects non-sha room-uploads filenames, traversal, and arbitrary host paths
+  const nonSha = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: `测试\n\n【附件】1. "notes.png" → C:\\Users\\synthetic\\.exoskeleton\\room-uploads\\not-a-sha.png`,
+  });
+  assert.equal(Object.hasOwn(nonSha, "attachments"), false);
+
+  const traversal = agVisibleMessage({
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: `测试\n\n【附件】1. "secret.png" → C:\\Users\\synthetic\\.exoskeleton\\room-uploads\\..\\secret.png`,
+  });
+  assert.equal(Object.hasOwn(traversal, "attachments"), false);
 });

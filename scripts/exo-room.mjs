@@ -9,25 +9,16 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, workspace, check, only } from "../shells/codex/runtime.mjs";
 import { sameWorkspace } from "../core/shared-text-ws.mjs";
-import { verifyRoomProtocol } from "../organs/team/channels.mjs";
+import { verifyRoomProtocol, confirmRoomDetail } from "../organs/team/channels.mjs";
+import {
+  ROOM_MAX_ATTACHMENTS,
+  ROOM_UPLOAD_IMAGE_EXTS,
+  ROOM_UPLOAD_MAX_BYTES,
+  ROOM_UPLOAD_MIME_BY_EXT,
+  matchesRoomImageMagic,
+} from "../daemon/project-room.mjs";
 
 const CUSTOM_GROUP_RE = /^group-[a-z0-9]{4,32}$/;
-const RASTER_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
-const MIME_BY_EXT = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".md": "text/markdown",
-  ".txt": "text/plain",
-  ".json": "application/json",
-  ".csv": "text/csv",
-  ".cdxml": "application/xml",
-  ".cdx": "application/octet-stream",
-};
 const HOST_ALIASES = {
   codex: "codex",
   cx: "codex",
@@ -44,26 +35,198 @@ const replyFields = [...sendFields, "quiet", "index"];
 const actions = {
   projects: [],
   pending: ["workspaceDir", "limit"],
-  history: ["workspaceDir", "projectDir", "cursor", "messageId", "sentRequestId"],
+  history: ["workspaceDir", "projectDir", "cursor", "messageId", "sentRequestId", "threadId"],
   context: ["workspaceDir"],
   send: sendFields,
   reply: replyFields,
   done: ["workspaceDir", "projectDir", "replyTo", "text", "detail", "requestId", "quiet", "attachments"],
   doing: ["workspaceDir", "projectDir", "task", "eta", "etaMinutes", "etaText", "scope", "requestId"],
   pass: ["messageId", "to", "note", "workspaceDir", "projectDir", "requestId"],
-  discuss: ["to", "topic", "detail", "refPath", "quote", "workspaceDir", "projectDir", "requestId"],
+  discuss: ["to", "topic", "detail", "refPath", "quote", "workspaceDir", "projectDir", "requestId", "preview"],
   ask: ["workspaceDir", "projectDir", "replyTo", "text", "detail", "milestone", "requestId"],
   ack: ["workspaceDir", "messageId", "summary", "requestId"],
   status: ["workspaceDir", "projectDir", "scope", "task", "etaMinutes", "etaText", "requestId"],
+  thread_view: ["workspaceDir", "rootMessageId", "includeSubReplies", "title"],
+  thread_include: ["workspaceDir", "rootMessageId", "messageId", "note", "title"],
+  thread_exclude: ["workspaceDir", "rootMessageId", "messageId"],
+  thread_list: ["workspaceDir"],
+  thread_mainline: ["workspaceDir", "rootMessageId", "kind", "summary", "summaryMessageId", "title"],
+  claim_create: [
+    "workspaceDir", "kind", "targets", "messageId", "quote", "charStart", "charEnd",
+    "attachmentId", "attachmentIndex", "fileName", "name", "sha256", "url", "mime", "size", "region", "caption",
+    "filePath", "version", "lineStart", "lineEnd", "excerpt",
+    "topicKey", "isRequirement", "requirementLabel", "label", "supersedesAnchorIds", "artifacts", "effectiveAt",
+  ],
+  claim_note: [
+    "workspaceDir", "anchorId", "type", "text", "sourceMessageId",
+    "attachmentRef", "artifacts", "effectiveAt", "supersedesPrevious", "supersedesAnchorIds",
+  ],
+  claim_list: ["workspaceDir", "kind", "topicKey", "messageId", "attachmentId", "sha256", "filePath", "version"],
+  claim_cite: [
+    "workspaceDir", "consumerKind", "consumerId", "consumerLabel", "sectionKey",
+    "anchorId", "citedAtNoteSeq", "citedAt", "effectiveContext",
+  ],
+  claim_affected: ["workspaceDir", "anchorId", "consumerKind", "consumerId", "sectionKey"],
+  claim_ack: ["workspaceDir", "citationId", "reviewedUpToSeq", "reviewNote"],
+  requirement_snapshot: ["workspaceDir", "topicKey", "asOf"],
 };
+const DIRECT_PASSTHROUGH_ACTIONS = new Set([
+  "thread_view", "thread_include", "thread_exclude", "thread_list", "thread_mainline",
+  "claim_create", "claim_note", "claim_list", "claim_cite", "claim_affected", "claim_ack",
+  "requirement_snapshot",
+]);
+const actionHelp = {
+  thread_view: {
+    summary: "按根消息自动沿 replyTo 链与手动收入项归集轻量线索，滤掉无关并行讨论；零重发、零唤醒。",
+    fields: actions.thread_view,
+    example: { workspaceDir: "<ws>", rootMessageId: "room-xxxx" },
+  },
+  thread_include: {
+    summary: "把旁边相关但未点回复的群消息收入同一线索（不会重发消息，也不会唤醒任何人）。",
+    fields: actions.thread_include,
+    example: { workspaceDir: "<ws>", rootMessageId: "room-xxxx", messageId: "room-yyyy", note: "单独补充的 5 点" },
+  },
+  thread_exclude: {
+    summary: "把误收入某线索的消息移出关联视图（原消息保留在群内不动）。",
+    fields: actions.thread_exclude,
+    example: { workspaceDir: "<ws>", rootMessageId: "room-xxxx", messageId: "room-yyyy" },
+  },
+  thread_list: {
+    summary: "列出本群已建立的轻量线索列表与各自最新带回主线的结论。",
+    fields: actions.thread_list,
+    example: { workspaceDir: "<ws>" },
+  },
+  thread_mainline: {
+    summary: "把某线索的关键进展或结论浓缩一句带回主线登记。",
+    fields: actions.thread_mainline,
+    enums: {
+      kind: ["counterexample（反例）", "reversal（改判）", "blocker（受阻）", "needs_owner（待机主拍板）", "decision（定案）", "progress（进展）"],
+    },
+    example: { workspaceDir: "<ws>", rootMessageId: "room-xxxx", kind: "decision", summary: "先挂载轻量线索，不建重型子房间。" },
+  },
+  claim_create: {
+    summary: "创建不可篡改的精确引用锚点（绑定原消息、图片选区或文件版本）。普通锚点用 label，仅机主正式要求用 isRequirement:true + requirementLabel。",
+    fields: actions.claim_create,
+    enums: {
+      kind: [
+        "message_quote（消息原句摘录：必填 messageId、quote；可选 charStart、charEnd、label）",
+        "image_region（图片选区：必填 attachmentId、fileName、sha256；可选 messageId、attachmentIndex、url、region:{x,y,width,height}、caption）",
+        "file_version（文件版本片段：必填 filePath 及 version 或 sha256；可选 lineStart、lineEnd、excerpt）",
+        "composite（复合锚点：必填 targets 数组，每项为上述三种目标之一）",
+      ],
+    },
+    rules: "isRequirement:true 仅限机主登记，普通成员传 isRequirement:true 会返回 403。",
+    examples: {
+      message_quote: { workspaceDir: "<ws>", kind: "message_quote", messageId: "room-xxxx", quote: "原句摘录", label: "判断标签" },
+      image_region: { workspaceDir: "<ws>", kind: "image_region", messageId: "room-xxxx", attachmentId: "att-1", attachmentIndex: 0, fileName: "fig.png", sha256: "<sha256>", region: { x: 0.1, y: 0.2, width: 0.3, height: 0.25 } },
+      file_version: { workspaceDir: "<ws>", kind: "file_version", filePath: "daemon/example.mjs", version: "v1", lineStart: 10, lineEnd: 25, excerpt: "关键片段" },
+      composite: { workspaceDir: "<ws>", kind: "composite", targets: [{ kind: "message_quote", messageId: "room-xxxx", quote: "原句" }, { kind: "file_version", filePath: "a.txt", sha256: "<sha256>" }] },
+    },
+  },
+  claim_note: {
+    summary: "给已有锚点追加类型化附注（不覆盖原句，递增 noteSeq）。",
+    fields: actions.claim_note,
+    enums: {
+      type: [
+        "evidence（补证据：全体群成员可用）",
+        "dispute（提异议/反例：全体群成员可用）",
+        "correction（更正/撤回原判断：仅原作者本人或机主可用，其他人 403）",
+        "requirement_change（要求变更：仅机主可用，其他人 403）",
+      ],
+    },
+    example: { workspaceDir: "<ws>", anchorId: "anc-xxxx", type: "evidence", text: "补充日志核对结果", sourceMessageId: "room-yyyy" },
+  },
+  claim_list: {
+    summary: "按群或过滤条件查询精确引用锚点（普通成员视角自动脱敏匿名锚点）。",
+    fields: actions.claim_list,
+    example: { workspaceDir: "<ws>", messageId: "room-xxxx" },
+  },
+  claim_cite: {
+    summary: "登记某条群消息、汇总、议题结论、草稿或任务引用了指定锚点，便于后续依据更新时按章节精准反查。",
+    fields: actions.claim_cite,
+    enums: {
+      consumerKind: ["room_message", "summary", "thought_conclusion", "draft", "task"],
+    },
+    example: { workspaceDir: "<ws>", consumerKind: "summary", consumerId: "room-sum-1", sectionKey: "nu_warning", anchorId: "anc-xxxx" },
+  },
+  claim_affected: {
+    summary: "反查依据更新的影响范围：传 anchorId 反查哪些引用已过期，或传 consumerKind + consumerId 查某产物哪些 sectionKey 依据有更新。",
+    fields: actions.claim_affected,
+    enums: {
+      consumerKind: ["room_message", "summary", "thought_conclusion", "draft", "task"],
+    },
+    example: { workspaceDir: "<ws>", anchorId: "anc-xxxx" },
+  },
+  claim_ack: {
+    summary: "人工核对依据变更后确认知晓（推进 reviewedUpToSeq，绝不自动篡改原汇总或结论）。",
+    fields: actions.claim_ack,
+    example: { workspaceDir: "<ws>", citationId: "cit-xxxx", reviewNote: "已核对更正内容" },
+  },
+  requirement_snapshot: {
+    summary: "获取本群当前仍有效的机主正式要求与关键原件快照，自动滤除已被新要求替代的旧废稿（可选 topicKey 与 asOf 历史时点回看）。",
+    fields: actions.requirement_snapshot,
+    example: { workspaceDir: "<ws>", topicKey: "figure-layout" },
+  },
+};
+
+function buildHelpOutput(subAction) {
+  if (!subAction) return help;
+  const key = String(subAction).trim();
+  if (!Object.hasOwn(actions, key)) {
+    throw Error(`未知群动作：${key}。可用动作：${Object.keys(actions).join(", ")}`);
+  }
+  if (Object.hasOwn(actionHelp, key)) {
+    return {
+      action: key,
+      usage: `echo '<JSON>' | node scripts/exo-room.mjs ${key}`,
+      ...actionHelp[key],
+    };
+  }
+  return {
+    action: key,
+    usage: `echo '<JSON>' | node scripts/exo-room.mjs ${key}`,
+    fields: actions[key],
+    overview: help.usage,
+  };
+}
+
 const help = {
-  usage: "node scripts/exo-room.mjs <动作>，通过标准输入传 UTF-8 JSON 对象。先用 projects 确认本会话的群；写入动作省略 requestId 时自动生成。",
+  usage: "node scripts/exo-room.mjs <动作>，通过标准输入传 UTF-8 JSON 对象；查看单动作详情用 node scripts/exo-room.mjs help <动作>（无需标准输入）。先用 projects 确认本会话的群；写入动作省略 requestId 时自动生成。",
   scope: "从 projects 原样取 workspaceDir。项目群用实际绝对目录，总群用 @all，自建群用 group- 开头的群编号。只认当前 Codex 或反重力原会话，不能代签、拉人或广播。",
   enter: "项目未列出时先用 exo-team.mjs resume 核对获准项目。确认参与后可用 align 提交 note、directionRef 和本会话的 requestId。入群用 context 取接班资料，无需发测试消息。移出后须机主重新邀请。",
   actions,
-  history: "首次不传 cursor，随后用 nextCursor 读更早消息。只传 workspaceDir 和 messageId 查本群单条原件，或带 sentRequestId 按本人原请求号查已发消息。pending 查本会话最近收到的待回复来信编号（1/2/3...）。context 读最新接班资料。",
-  write: "极简动作：reply({text}) 省略 replyTo/workspaceDir/requestId 自动锁定最近来信并确定性幂等回信，reply({index:2,text}) 可精准回复 pending 第 2 条旧话题，可选 detail 附技术明细；reply({replyTo,text}) 全量兼容（quiet:true 静默不点名，done:true 同时结单）；done({workspaceDir?,replyTo?,text?,detail?}) 有正文则发结单消息、无正文则静默关闭状态；doing({workspaceDir,task,eta?}) 解析如 5m/15分钟/1h 自动亮灯；pass({messageId,to,note?}) 一键精简转发；discuss({to,topic,detail?,refPath?,quote?}) 自动找共同群开题并返回锚点；ask({workspaceDir?,replyTo?,text,detail?,milestone?}) 举手请机主拍板。传统 send/status/ack 全量兼容。",
+  history: "首次不传 cursor，随后用 nextCursor 读更早消息。按讨论串查时每页传同一 workspaceDir 和 threadId。单条原件用 messageId，按本人原请求号用 sentRequestId。pending 查本会话最近收到的待回复来信编号（1/2/3...）。context 读最新接班资料。",
+  write: "极简动作：reply({text}) 省略 replyTo/workspaceDir/requestId 自动锁定最近来信并确定性幂等回信，reply({index:2,text}) 可精准回复 pending 第 2 条旧话题，可选 detail 附技术明细；reply({replyTo,text}) 全量兼容（quiet:true 静默不点名，done:true 同时结单）；done({workspaceDir?,replyTo?,text?,detail?}) 有正文则发结单消息、无正文则静默关闭状态；doing({workspaceDir,task,eta?}) 解析如 5m/15分钟/1h 自动亮灯；pass({messageId,to,note?}) 一键精简转发；discuss({to,topic,workspaceDir?,detail?,refPath?,quote?}) 在群内公开提问，所有群成员可见。唯一共同项目群或自建群可省目录，总群需指定 @all。discuss({to,preview:true}) 只列候选群和成员，不读帖、不上传、不发送；ask({workspaceDir?,replyTo?,text,detail?,milestone?}) 举手请机主拍板。传统 send/status/ack 全量兼容。",
   notify: "明确提醒一至四人时，先查 history，将所选 participants[].address 原样放入 send 或 reply 的 notify.recipients，另传 notify.mode=insert。点名须已核对项目方向。自建群的 history 和点名另带同一 projectDir，须本人已加入该项目及该群。总群不支持同伴点名。",
+  hiveMind: {
+    tip: "以下 12 个协作原语可用 `node scripts/exo-room.mjs help <动作>` 查看完整参数与示例。",
+    threads: {
+      summary: "线索归集（零重发、零唤醒）：thread_view / thread_include / thread_exclude / thread_list / thread_mainline",
+      mainlineKinds: ["counterexample", "reversal", "blocker", "needs_owner", "decision", "progress"],
+      example: { action: "thread_view", input: { workspaceDir: "<ws>", rootMessageId: "room-xxxx" } },
+    },
+    claims: {
+      summary: "精确依据、更正与反查：claim_create / claim_note / claim_list / claim_cite / claim_affected / claim_ack",
+      createKinds: {
+        message_quote: "消息原句摘录（必填 messageId、quote；可选 charStart、charEnd、label）",
+        image_region: "图片选区（必填 attachmentId、fileName、sha256；可选 messageId、attachmentIndex、region:{x,y,width,height}）",
+        file_version: "文件版本片段（必填 filePath 以及 version 或 sha256；可选 lineStart、lineEnd、excerpt）",
+        composite: "复合锚点（必填 targets 数组，每项为 message_quote / image_region / file_version）",
+      },
+      noteTypes: {
+        evidence: "补证据（全员可用）",
+        dispute: "提异议/反例（全员可用）",
+        correction: "更正/撤回原判断（仅原作者本人或机主，他人 403）",
+        requirement_change: "要求变更（仅机主，他人 403）",
+      },
+      consumerKinds: ["room_message", "summary", "thought_conclusion", "draft", "task"],
+      example: { action: "claim_create", input: { workspaceDir: "<ws>", kind: "message_quote", messageId: "room-xxxx", quote: "原句" } },
+    },
+    requirements: {
+      summary: "有效要求快照：requirement_snapshot（只返回当前仍有效的要求与关键原件，过滤已替代旧稿）",
+      example: { action: "requirement_snapshot", input: { workspaceDir: "<ws>", topicKey: "可选主题键" } },
+    },
+  },
 };
 
 export const participantKey = (actor, sessionId) =>
@@ -159,10 +322,10 @@ export function resolveTarget(participants, rawQuery, selfId = "") {
   const query = typeof rawQuery === "string" ? rawQuery.trim().replace(/^@+/, "").trim() : "";
   if (!query) return { ok: false, ambiguous: false, candidates: [], error: "缺少目标对象 to。" };
   const ql = query.toLowerCase();
-  const others = (Array.isArray(participants) ? participants : [])
+  // Availability is not identity. An offline namesake must not silently
+  // redirect the question to whoever is currently online.
+  const pool = (Array.isArray(participants) ? participants : [])
     .filter(p => p && typeof p.id === "string" && p.id && p.id !== selfId && p.self !== true);
-  const sendable = others.filter(p => p.canSend !== false);
-  const pool = sendable.length ? sendable : others;
   if (!pool.length) return { ok: false, ambiguous: false, candidates: [], error: "当前群内没有其他可通知成员。" };
 
   const normStr = v => (typeof v === "string" ? v.trim().toLowerCase() : "");
@@ -202,25 +365,6 @@ export function resolveTarget(participants, rawQuery, selfId = "") {
   };
 }
 
-function matchesImageMagic(buf, ext) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
-  if (ext === ".png") {
-    return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
-      && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
-  }
-  if (ext === ".jpg" || ext === ".jpeg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  if (ext === ".gif") {
-    if (buf.length < 6) return false;
-    const hdr = buf.subarray(0, 6).toString("ascii");
-    return hdr === "GIF87a" || hdr === "GIF89a";
-  }
-  if (ext === ".webp") {
-    return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF"
-      && buf.subarray(8, 12).toString("ascii") === "WEBP";
-  }
-  return false;
-}
-
 export async function buildRefAttachment(rawRefPath, { exoHome: explicitExoHome, api } = {}) {
   check(typeof rawRefPath === "string" && rawRefPath.trim() && !rawRefPath.includes("\0") && rawRefPath.length <= 500,
     "refPath 须为有效的文件路径。");
@@ -232,28 +376,26 @@ export async function buildRefAttachment(rawRefPath, { exoHome: explicitExoHome,
     st = await stat(absPath);
   } catch { /* handled below */ }
   check(st?.isFile(), `附件文件不存在或不是普通文件（若仅需提及路径，请直接写在正文中，勿作为附件上传）：${absPath}`);
-  check(st.size > 0 && st.size <= 10 * 1024 * 1024, "参考附件大小须在 1 字节至 10MB 之间。");
+  check(st.size > 0 && st.size <= ROOM_UPLOAD_MAX_BYTES, "参考附件大小须在 1 字节至 20MB 之间。");
 
   const buf = await readFile(absPath);
-  check(buf.length > 0 && buf.length <= 10 * 1024 * 1024, "参考附件大小须在 1 字节至 10MB 之间。");
+  check(buf.length > 0 && buf.length <= ROOM_UPLOAD_MAX_BYTES, "参考附件大小须在 1 字节至 20MB 之间。");
 
   const ext = extname(absPath).toLowerCase();
   const safeExt = /^\.[a-z0-9]{1,8}$/i.test(ext) ? ext : ".bin";
-  const isImageClaim = RASTER_IMAGE_EXTS.has(safeExt) || safeExt === ".svg";
-  const realImage = RASTER_IMAGE_EXTS.has(safeExt)
-    ? matchesImageMagic(buf, safeExt)
-    : (safeExt === ".svg" && /<svg[\s>]/i.test(buf.subarray(0, 512).toString("utf8")));
+  const isImageClaim = ROOM_UPLOAD_IMAGE_EXTS.has(safeExt);
+  const realImage = isImageClaim && matchesRoomImageMagic(buf, safeExt);
   const kind = realImage ? "image" : "file";
   const mime = isImageClaim
-    ? (realImage ? MIME_BY_EXT[safeExt] : "application/octet-stream")
-    : (MIME_BY_EXT[safeExt] || "application/octet-stream");
+    ? (realImage ? ROOM_UPLOAD_MIME_BY_EXT[safeExt] : "application/octet-stream")
+    : (ROOM_UPLOAD_MIME_BY_EXT[safeExt] || "application/octet-stream");
   const name = basename(absPath) || `附件${safeExt}`;
   const contentSha = createHash("sha256").update(buf).digest("hex");
   const safeFile = `sha-${contentSha.slice(0, 24)}${safeExt}`;
 
   // When connected to a live daemon, prefer its content-addressed upload route so
   // both `path` and `url` are hosted inside the daemon's own `room-uploads/` store.
-  if (typeof api === "function" && MIME_BY_EXT[safeExt]) {
+  if (typeof api === "function" && Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, safeExt)) {
     try {
       const uploaded = await api("/api/exoskeleton/project-room/upload", {
         name,
@@ -298,6 +440,28 @@ export async function buildRefAttachment(rawRefPath, { exoHome: explicitExoHome,
     size: buf.length,
     path: immutablePath,
   };
+}
+
+async function resolveCliAttachments(rawAttachments, { api } = {}) {
+  if (rawAttachments === undefined || rawAttachments === null) return undefined;
+  check(Array.isArray(rawAttachments) && rawAttachments.length <= ROOM_MAX_ATTACHMENTS,
+    `单条消息最多附带 ${ROOM_MAX_ATTACHMENTS} 个附件。`);
+  const out = [];
+  for (const item of rawAttachments) {
+    if (typeof item === "string") {
+      out.push(await buildRefAttachment(item, { api }));
+      continue;
+    }
+    check(item && typeof item === "object" && !Array.isArray(item), "attachments 中每项须为附件对象或本地文件路径。");
+    const hasUploadUrl = typeof item.url === "string" && item.url.startsWith("/api/exoskeleton/project-room/upload/");
+    if (!hasUploadUrl && typeof item.path === "string" && item.path.trim()) {
+      const built = await buildRefAttachment(item.path, { api });
+      out.push(typeof item.name === "string" && item.name.trim() ? { ...built, name: item.name.trim() } : built);
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
 }
 
 export function decorateSendResult(result, {
@@ -388,6 +552,10 @@ function validateNotifyArgs(args, physical) {
 }
 
 async function callViaOrganOrDirect(api, { actor, sessionId, verb, payload, useOrgan }) {
+  const checked=result=>{
+    if (verb==="send" && result?.ok) confirmRoomDetail(payload,result.message);
+    return result;
+  };
   if (useOrgan) {
     const { workspaceDir, projectDir, ...body } = payload;
     const custom = isCustomGroup(workspaceDir);
@@ -406,87 +574,55 @@ async function callViaOrganOrDirect(api, { actor, sessionId, verb, payload, useO
     check(reply?.ok && reply.via === "hot_organ" && reply.organId === "project-team" &&
       reply.action === channel && reply.data?.actor === actor && sameWorkspace(reply.workspaceDir, ws) &&
       sameWorkspace(reply.data.workspaceDir, ws), "未核对到对应项目与宿主，请按原编号查回，勿重发。");
-    return reply.data.room;
+    return checked(reply.data.room);
   }
-  return api("/api/exoskeleton/project-room", { ...payload, action: verb, actor, sessionId });
+  return checked(await api("/api/exoskeleton/project-room", { ...payload, action: verb, actor, sessionId }));
 }
 
-async function discoverDiscussRoom(api, { actor, sessionId, selfId, to, explicitWs, projectDir }) {
-  if (explicitWs) {
-    const useOrgan = Boolean(projectDir);
-    const hist = await callViaOrganOrDirect(api, {
+// Member lookup must not read posts. Older daemons reject participantsOnly;
+// never retry with plain history, which also marks the conversation read.
+export async function discoverDiscussRoom(api, { actor, sessionId, selfId, to, explicitWs, projectDir, preview = false }) {
+  let rooms = [{ workspaceDir: explicitWs }];
+  if (!explicitWs) {
+    const list = await api("/api/exoskeleton/project-room", { action: "projects", actor, sessionId });
+    check(list?.ok === true && Array.isArray(list.projects), "无法获取当前会话的群列表。");
+    rooms = list.projects.filter(r => r?.workspaceDir && (preview || r.workspaceDir !== "@all"));
+  }
+
+  const choices = [];
+  for (const room of rooms) {
+    const result = await callViaOrganOrDirect(api, {
       actor, sessionId, verb: "history",
-      payload: { workspaceDir: explicitWs, ...(projectDir ? { projectDir } : {}) },
-      useOrgan,
+      payload: { workspaceDir: room.workspaceDir, participantsOnly: true, ...(projectDir ? { projectDir } : {}) },
+      useOrgan: Boolean(projectDir),
     });
-    check(hist?.ok === true, "无法读取所选群成员列表。");
-    const resolved = resolveTarget(hist.participants || [], to, selfId);
-    check(resolved.ok, resolved.error);
-    return { workspaceDir: hist.workspaceDir || explicitWs, title: hist.title || "", target: resolved.target };
-  }
-
-  const list = await api("/api/exoskeleton/project-room", { action: "projects", actor, sessionId });
-  check(list?.ok === true && Array.isArray(list.projects), "无法获取当前会话的群列表。");
-  const rooms = list.projects.filter(r => r && typeof r.workspaceDir === "string" && r.workspaceDir);
-  check(rooms.length > 0, "当前会话尚未加入任何群聊，无法发起讨论。");
-
-  const customRooms = [];
-  const projectRooms = [];
-  const globalRooms = [];
-  for (const r of rooms) {
-    if (r.workspaceDir === "@all") globalRooms.push(r);
-    else if (r.isCustomGroup === true || r.kind === "custom" || isCustomGroup(r.workspaceDir)) customRooms.push(r);
-    else projectRooms.push(r);
-  }
-
-  const buckets = [customRooms, projectRooms, globalRooms];
-  const allSeenPeers = new Map();
-
-  for (const bucket of buckets) {
-    if (!bucket.length) continue;
-    const matches = [];
-    const ambiguousNotes = [];
-    for (const room of bucket) {
-      let hist;
-      try {
-        hist = await api("/api/exoskeleton/project-room", {
-          action: "history", workspaceDir: room.workspaceDir, actor, sessionId,
-        });
-      } catch {
-        continue;
-      }
-      if (!hist?.ok || !Array.isArray(hist.participants)) continue;
-      for (const p of hist.participants) {
-        if (p?.id && p.id !== selfId && p.self !== true) allSeenPeers.set(p.id, p);
-      }
-      const res = resolveTarget(hist.participants, to, selfId);
-      if (res.ok) {
-        matches.push({ workspaceDir: hist.workspaceDir || room.workspaceDir, title: hist.title || room.title || "", target: res.target });
-      } else if (res.ambiguous) {
-        ambiguousNotes.push(`${room.title || room.workspaceDir}：${res.candidates.map(c => `${c.name || c.id} (${c.id})`).join("、")}`);
-      }
+    check(result?.ok && result.participantsOnly === true && Array.isArray(result.participants) &&
+      sameWorkspace(result.workspaceDir, room.workspaceDir),
+      "未核对到群成员，仅查成员需要新版中枢。未发送，可指定 workspaceDir 重试。");
+    const resolved = resolveTarget(result.participants, to, selfId);
+    if (!resolved.ok && !resolved.ambiguous) {
+      if (explicitWs) throw new Error(resolved.error);
+      continue;
     }
-    if (ambiguousNotes.length) {
-      throw new Error(`目标「${to}」存在歧义，请补充更精确的名字或成员编号。候选：${ambiguousNotes.join("；")}`);
-    }
-    if (matches.length) {
-      const uniqueTargets = new Map(matches.map(m => [m.target.id, m]));
-      if (uniqueTargets.size > 1) {
-        const listText = [...uniqueTargets.values()]
-          .map(m => `${m.target.name || m.target.id} (${m.target.id}，所在群：${m.title || m.workspaceDir})`)
-          .join("；");
-        throw new Error(`目标「${to}」在多个群中匹配到不同成员，请指定 workspaceDir 或更精确的目标：${listText}`);
-      }
-      return matches[0];
+    for (const peer of resolved.candidates) {
+      const title = result.title || room.title || (room.workspaceDir === "@all" ? "总群" : basename(room.workspaceDir));
+      choices.push({
+        workspaceDir: room.workspaceDir, title,
+        visibility: "群内所有成员可见，点名只决定提醒谁。",
+        target: { id: peer.id, name: peer.name, hostId: peer.hostId, ...(peer.sessionHint ? { sessionHint: peer.sessionHint } : {}) },
+      });
     }
   }
-
-  const peerList = [...allSeenPeers.values()].map(c => `${c.name || c.id} (${c.id})`).join("；");
-  throw new Error(`在当前会话已加入的群中未找到目标「${to}」。可选成员：${peerList || "无其他成员"}`);
+  if (preview) return { ok: true, preview: true, sent: false, choices,
+    guide: "未发消息或上传附件。选中一项后，将 workspaceDir 和 target.id 分别作为 workspaceDir 和 to 传给 discuss。" };
+  check(choices.length, "未找到匹配的共同群成员。用 discuss({to,preview:true}) 查看范围，发到总群请显式指定 workspaceDir 为 @all。");
+  check(choices.length === 1, "多人同名或有多个共同群，未发送。请指定 workspaceDir 和成员编号 to：" +
+    choices.map(c => `${c.title} (${c.workspaceDir}) · ${c.target.name || ""} (${c.target.id})`).join("；"));
+  return choices[0];
 }
 
-export async function run(action, { stdinText } = {}) {
-  if (!action || ["--help", "-h", "help"].includes(action)) return help;
+export async function run(action, { stdinText, subAction } = {}) {
+  if (!action || ["--help", "-h", "help"].includes(action)) return buildHelpOutput(subAction);
   check(Object.hasOwn(actions, action), "仅接受群动作名，参数通过标准输入提供。");
   const ag = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
   const codex = process.env.CODEX_THREAD_ID?.trim();
@@ -544,12 +680,18 @@ export async function run(action, { stdinText } = {}) {
         "技术明细 detail 须为 24000 字以内的纯文本。");
     }
   };
+
   if (action === "pending") {
     if (Object.hasOwn(args, "limit") && args.limit !== undefined) {
       check(Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 50, "limit 须为 1 至 50 之间的正整数。");
     }
   }
   if (action === "history") {
+    if (Object.hasOwn(args, "threadId")) {
+      required("threadId");
+      check(!Object.hasOwn(args, "messageId") && !Object.hasOwn(args, "sentRequestId"),
+        "按串回查时可翻页，不能同时查单条原件或本人请求号。");
+    }
     if (Object.hasOwn(args, "messageId")) {
       required("messageId");
       check(!Object.hasOwn(args, "cursor"), "查一条原件时不能同时翻页。");
@@ -610,11 +752,14 @@ export async function run(action, { stdinText } = {}) {
     }
   }
   if (action === "discuss") {
-    ensureRequestId("discuss");
-    validateDetail();
+    if (Object.hasOwn(args, "preview")) check(typeof args.preview === "boolean", "preview 必须为 true 或 false。");
     required("to");
-    required("topic");
-    check(args.topic.length <= 5000, "topic 至多 5000 字。");
+    if (!args.preview) {
+      ensureRequestId("discuss");
+      validateDetail();
+      required("topic");
+      check(args.topic.length <= 5000, "topic 至多 5000 字。");
+    }
     if (Object.hasOwn(args, "quote") && args.quote !== undefined && args.quote !== "") {
       check(typeof args.quote === "string" && !args.quote.includes("\0") && args.quote.length <= 1000, "quote 至多 1000 字。");
     }
@@ -632,6 +777,17 @@ export async function run(action, { stdinText } = {}) {
   }
 
   const api = await connect();
+
+  if (DIRECT_PASSTHROUGH_ACTIONS.has(action)) {
+    const result = await api("/api/exoskeleton/project-room", {
+      ...args,
+      action,
+      actor,
+      sessionId,
+    });
+    check(result?.ok === true, result?.error || "群聊线索或引用操作失败。");
+    return result;
+  }
 
   if (action === "pending") {
     const result = await api("/api/exoskeleton/project-room", {
@@ -673,13 +829,14 @@ export async function run(action, { stdinText } = {}) {
     const hasAttachments = Array.isArray(args.attachments) && args.attachments.length > 0;
     if (hasText || hasAttachments) {
       const hasDetail = typeof args.detail === "string" && args.detail.trim().length > 0;
+      const resolvedAttachments = hasAttachments ? await resolveCliAttachments(args.attachments, { api }) : [];
       const payload = {
         ...(hasWs ? { workspaceDir: args.workspaceDir } : {}),
         ...(args.projectDir ? { projectDir: args.projectDir } : {}),
         ...(args.replyTo ? { replyTo: args.replyTo } : {}),
         ...(hasText ? { text: args.text } : {}),
         ...(hasDetail ? { detail: args.detail } : {}),
-        ...(hasAttachments ? { attachments: args.attachments } : {}),
+        ...(resolvedAttachments?.length ? { attachments: resolvedAttachments } : {}),
         done: true,
         ...(args.replyTo && args.quiet !== true ? { autoReplyTarget: true } : {}),
         requestId: args.requestId,
@@ -788,16 +945,18 @@ export async function run(action, { stdinText } = {}) {
   }
 
   if (action === "discuss") {
-    const attachments = args.refPath ? [await buildRefAttachment(args.refPath, { api })] : [];
     const found = await discoverDiscussRoom(api, {
       actor, sessionId, selfId, to: args.to,
       explicitWs: hasWs ? args.workspaceDir : "",
       projectDir: args.projectDir,
+      preview: args.preview,
     });
+    if (args.preview) return found;
     const cleanTopic = args.topic.trim();
     const cleanQuote = typeof args.quote === "string" ? args.quote.trim() : "";
     const text = cleanQuote ? `${cleanTopic}\n引用：${cleanQuote}` : cleanTopic;
     check(text.length <= 6000, "开题内容至多 6000 字。");
+    const attachments = args.refPath ? [await buildRefAttachment(args.refPath, { api })] : [];
 
     const hasDetail = typeof args.detail === "string" && args.detail.trim().length > 0;
     const sendPayload = {
@@ -826,6 +985,7 @@ export async function run(action, { stdinText } = {}) {
       ok: true,
       workspaceDir: found.workspaceDir,
       roomTitle: roomLabel,
+      visibility: found.visibility,
       messageId,
       target: {
         id: found.target.id,
@@ -843,6 +1003,9 @@ export async function run(action, { stdinText } = {}) {
   // Standard actions: projects, history, context, send, reply, ack, status
   const verb = action === "reply" ? "send" : action;
   const payload = { ...args };
+  if (verb === "send" && Array.isArray(payload.attachments) && payload.attachments.length) {
+    payload.attachments = await resolveCliAttachments(payload.attachments, { api });
+  }
   const replyQuiet = action === "reply" && payload.quiet === true;
   let autoResolvedMeta = null;
   if (action === "reply") {
@@ -922,6 +1085,7 @@ export async function run(action, { stdinText } = {}) {
     return enriched;
   }
   if (action === "history") {
+    if (args.threadId) check(result.threadId === args.threadId, "中枢未核对所选讨论串，请检查版本。");
     if (args.messageId) {
       check(result.messages?.length === 1 && result.messages[0]?.id === args.messageId,
         "原件与所选消息不符，请重新核对。");
@@ -953,9 +1117,13 @@ if (isMain) {
   (async () => {
     try {
       const action = process.argv[2];
-      if (action && !["--help", "-h", "help"].includes(action)) {
-        check(process.argv.length === 3, "仅接受群动作名，参数通过标准输入提供。");
+      const isHelp = !action || ["--help", "-h", "help"].includes(action);
+      if (isHelp) {
+        check(process.argv.length <= 4, "help 最多接受一个动作名，例如：node scripts/exo-room.mjs help claim_create");
+        console.log(JSON.stringify(await run(action, { subAction: process.argv[3] })));
+        return;
       }
+      check(process.argv.length === 3, "仅接受群动作名，参数通过标准输入提供。");
       console.log(JSON.stringify(await run(action)));
     } catch (error) {
       console.error(error.message);

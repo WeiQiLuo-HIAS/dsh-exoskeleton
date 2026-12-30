@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import type { PreviewItem, PreviewKind } from "../../core/blueprint-reader.ts";
+
+export type { PreviewItem, PreviewKind };
 
 export function buildDefaultPreviewVersionId(filePath?: string): string {
   const clean = typeof filePath === "string" ? filePath.trim() : "";
@@ -20,9 +23,6 @@ export function buildDefaultPreviewVersionId(filePath?: string): string {
     .slice(0, 6);
   return `${stem}-${ts}-${hash}`;
 }
-
-export type PreviewKind = "web" | "images" | "markdown" | "table";
-export interface PreviewItem { path: string; label?: string; }
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 const MARKDOWN_EXTS = new Set([".md", ".markdown", ".txt"]);

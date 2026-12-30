@@ -15,9 +15,350 @@ function getCurrentHomeGate() {
   });
 }
 
+function renderHomeQuickThoughtPanel() {
+  var panel = $("homeQuickThoughtPanel");
+  if (!panel) return;
+  if (!state.homeQuickMultiBrain) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+  panel.classList.remove("hidden");
+  var anonOn = Boolean(state.homeQuickAnonymous);
+  var blindOn = state.homeQuickBlindFirstRound !== false;
+  var thoughtMode = state.homeQuickThoughtMode === "draft" ? "draft" : "pair";
+  var models = Array.isArray(state.thoughtModels) ? state.thoughtModels : [];
+  var selMap = state.thoughtSelectedModelKeys && typeof state.thoughtSelectedModelKeys === "object"
+    ? state.thoughtSelectedModelKeys : {};
+  var selectedCount = 0;
+  var modelChipsHtml = models.map(function (m) {
+    var k = typeof thoughtModelKey === "function" ? thoughtModelKey(m) : [m.host || "", m.model || "", m.effort || ""].join("::");
+    var isSel = Boolean(k && selMap[k]);
+    if (isSel) selectedCount += 1;
+    var lbl = sanitizePlainCopy(m.label || [m.host, m.model, m.effort].filter(Boolean).join(" · "));
+    return '<button type="button" class="thought-model-chip' + (isSel ? ' is-selected' : '') + '" data-thought-model-key="' + escapeHtml(k) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '">' +
+      escapeHtml(lbl) +
+    '</button>';
+  }).join("");
+
+  var pairActive = selectedCount === 0 && thoughtMode === "pair";
+  var draftActive = selectedCount === 0 && thoughtMode === "draft";
+  var rosterHint = state.thoughtModelsLoading
+    ? "正在读取可选模型阵容…"
+    : (state.thoughtModelsError
+      ? sanitizePlainCopy(state.thoughtModelsError)
+      : (selectedCount > 0
+        ? ("已自选 " + selectedCount + " 位参与方，发送后将启动讨论")
+        : (draftActive
+          ? "仅开帖保存议题，不运行也不暗中调用任何模型"
+          : "免选模型名：自动安排两位先想再对比观点")));
+
+  panel.innerHTML =
+    '<div class="home-quick-thought-bar">' +
+      '<div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="home-quick-chip' + (pairActive ? ' is-active' : '') + '" id="homeQuickPresetPairBtn" data-thought-mode="pair" aria-pressed="' + (pairActive ? 'true' : 'false') + '" title="不用挑模型名，默认安排两位先各自思考再汇总">默认两位先想</button>' +
+        '<button type="button" class="home-quick-chip' + (draftActive ? ' is-active' : '') + '" id="homeQuickDraftOnlyBtn" data-thought-mode="draft" aria-pressed="' + (draftActive ? 'true' : 'false') + '" title="只建立议题帖子，不启动任何模型">仅开帖不运行</button>' +
+        '<button type="button" class="home-quick-chip' + (anonOn ? ' is-active' : '') + '" id="homeQuickAnonymousToggle" aria-pressed="' + (anonOn ? 'true' : 'false') + '" title="开启后隐藏发言者身份，若后端不支持匿名将诚实提示并拒绝降级发真群">匿名隐藏身份</button>' +
+        '<button type="button" class="home-quick-chip' + (blindOn ? ' is-active' : '') + '" id="homeQuickBlindToggle" aria-pressed="' + (blindOn ? 'true' : 'false') + '" title="开启后首轮各位独立作答、互不可见，收齐后再公开">首轮独立作答</button>' +
+      '</div>' +
+      '<button type="button" class="btn-mini" id="homeQuickRefreshModelsBtn"' + (state.thoughtModelsLoading ? ' disabled' : '') + '>刷新阵容</button>' +
+    '</div>' +
+    '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(rosterHint) + '</div>' +
+    (modelChipsHtml ? '<div class="home-quick-model-chips">' + modelChipsHtml + '</div>' : '');
+}
+
+function renderHomeQuickResultStrip() {
+  var toggleBtn = $("homeQuickMultiBrainToggle");
+  var sendBtn = $("homeQuickSendBtn");
+  var strip = $("homeQuickResultStrip");
+  if (toggleBtn) {
+    var mbOn = Boolean(state.homeQuickMultiBrain);
+    toggleBtn.classList.toggle("is-active", mbOn);
+    toggleBtn.setAttribute("aria-pressed", mbOn ? "true" : "false");
+  }
+  if (sendBtn) {
+    sendBtn.disabled = Boolean(state.homeQuickBusy);
+    sendBtn.textContent = state.homeQuickBusy ? "处理中…" : "发送";
+  }
+  renderHomeQuickThoughtPanel();
+  if (!strip) return;
+  var res = state.homeQuickResult;
+  if (!res) {
+    strip.classList.add("hidden");
+    strip.innerHTML = "";
+    return;
+  }
+  var isMulti = res.mode === "multi_brain";
+  var pillCls = res.error ? "alert" : (isMulti ? "teal" : "ok");
+  var badgeText = res.error
+    ? "未执行"
+    : (isMulti ? "多脑议题" : sanitizePlainCopy(res.hostName || "电脑主脑"));
+  var bodyText = res.error || res.reply || res.statusDetail || res.prompt || "";
+  var openThoughtId = res.isThoughtTopic && res.topicId ? String(res.topicId) : "";
+  var openActionHtml = openThoughtId
+    ? '<a class="btn-mini" href="/rooms#thought=' + encodeURIComponent(openThoughtId) + '" data-thought-open="' + escapeHtml(openThoughtId) + '">打开议题</a>'
+    : '<button type="button" class="btn-mini" data-home-quick-action="open">打开原讨论</button>';
+  strip.classList.remove("hidden");
+  strip.innerHTML =
+    '<div class="home-quick-result-head">' +
+      '<div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+        '<span class="pill-chip ' + pillCls + '">' + escapeHtml(badgeText) + '</span>' +
+        '<span>' + escapeHtml(sanitizePlainCopy(res.statusText || "")) + '</span>' +
+      '</div>' +
+      '<span class="exo-num" style="font-size:11px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(res.at)) + '</span>' +
+    '</div>' +
+    (bodyText ? '<div class="home-quick-result-body">' + escapeHtml(sanitizePlainCopy(bodyText)) + '</div>' : '') +
+    '<div class="home-quick-result-actions">' +
+      '<button type="button" class="btn-mini" data-home-quick-action="delegate">转委托</button>' +
+      openActionHtml +
+      '<button type="button" class="btn-mini" data-home-quick-action="dismiss">收起</button>' +
+    '</div>';
+}
+
+function getThoughtStatusBadge(status, participants) {
+  var st = String(status || "").toLowerCase();
+  var hasParticipantsField = Array.isArray(participants);
+  var pCount = hasParticipantsField ? participants.length : -1;
+  if (st === "concluded" || st === "done") return { cls: "ok", label: "已收束" };
+  if (st === "concluding") return { cls: "teal", label: "收束中" };
+  if (st === "discussing" || st === "running" || st === "active") return { cls: "teal", label: "讨论中" };
+  if (st === "paused") return { cls: "amber", label: "已暂停" };
+  if (st === "stopped") return { cls: "", label: "已停止" };
+  if (hasParticipantsField && pCount === 0) return { cls: "amber", label: "待选阵容" };
+  return { cls: "", label: "已开帖" };
+}
+
+function getTopicAttentionBadge(attentionState) {
+  if (attentionState === "need_human") return { cls: "amber", label: "等你确认" };
+  if (attentionState === "stalled") return { cls: "amber", label: "已停顿" };
+  if (attentionState === "done") return { cls: "ok", label: "已完成" };
+  if (attentionState === "hands_off") return { cls: "teal", label: "推进中" };
+  return { cls: "", label: "进行中" };
+}
+
+function renderTopicAndReadyCardsHtml(opts) {
+  var cfg = opts && typeof opts === "object" ? opts : {};
+  var thoughts = Array.isArray(state.thoughtTopics) ? state.thoughtTopics.filter(Boolean) : [];
+  var thoughtIdSet = {};
+  for (var ti = 0; ti < thoughts.length; ti += 1) {
+    if (thoughts[ti] && thoughts[ti].topicId) thoughtIdSet[thoughts[ti].topicId] = true;
+  }
+  var topics = (Array.isArray(state.topicTasks) ? state.topicTasks : []).filter(function (tk) {
+    if (!tk) return false;
+    if (tk.topicId && thoughtIdSet[tk.topicId]) return false;
+    return true;
+  });
+  var readyItems = (Array.isArray(state.handoffReadyItems) ? state.handoffReadyItems : [])
+    .filter(function (item) { return item && item.acked !== true; });
+  if (thoughts.length === 0 && topics.length === 0 && readyItems.length === 0) return "";
+
+  var blocks = [];
+
+  if (thoughts.length > 0) {
+    var thoughtCards = thoughts.map(function (th) {
+      var tid = String(th.topicId || th.id || "");
+      var rawSt = th.status || th.state || "";
+      var hasParticipantsField = Array.isArray(th.participants) || Array.isArray(th.seats);
+      var participants = Array.isArray(th.participants) ? th.participants : (Array.isArray(th.seats) ? th.seats : []);
+      var badge = getThoughtStatusBadge(rawSt, hasParticipantsField ? participants : null);
+      var detail = state.thoughtDetailsById && state.thoughtDetailsById[tid] ? state.thoughtDetailsById[tid] : null;
+      var reading = Boolean(state.thoughtReadingIds && state.thoughtReadingIds[tid]);
+      var rethinking = Boolean(state.thoughtRethinkingIds && state.thoughtRethinkingIds[tid]);
+      var delegating = Boolean(state.thoughtDelegatingIds && state.thoughtDelegatingIds[tid]);
+      var titleText = sanitizePlainCopy(th.title || th.question || "未命名议题");
+      var questionText = sanitizePlainCopy(th.question || "");
+      var rawConclusion = (detail && detail.conclusion)
+        || (detail && detail.topic && detail.topic.conclusion)
+        || th.conclusion
+        || null;
+      var isConclusionStale = Boolean(rawConclusion && typeof rawConclusion === "object" && rawConclusion.stale === true);
+      var conclusionText = sanitizePlainCopy(
+        rawConclusion
+          ? (typeof rawConclusion === "string" ? rawConclusion : (rawConclusion.summary || rawConclusion.text || ""))
+          : ""
+      );
+      var floorCount = detail
+        ? detail.floors.length
+        : (typeof th.latestSeq === "number" ? th.latestSeq : (typeof th.floorCount === "number" ? th.floorCount : null));
+      var pendingVer = detail ? detail.pendingVerifications.length : 0;
+      var openHref = (typeof th.openUrl === "string" && th.openUrl) ? th.openUrl : ("/rooms#thought=" + encodeURIComponent(tid));
+      var rosterChipHtml = hasParticipantsField
+        ? ('<span class="pill-chip">' + (participants.length > 0 ? (participants.length + ' 位参与方') : '未选阵容') + '</span>')
+        : '';
+
+      var staleBannerHtml = isConclusionStale
+        ? '<div style="font-size:12px;color:var(--exo-amber);font-weight:520">已有新补充，原结论已陈旧；转委托前将自动拉取最新补充原文供你核对。</div>'
+        : '';
+
+      var detailHtml = detail
+        ? '<div class="thought-detail-box">' +
+            '<div>已记录楼层：' + detail.floors.length + ' 层' + (pendingVer > 0 ? (' · 待核查 ' + pendingVer + ' 项') : '') + '</div>' +
+            staleBannerHtml +
+            (conclusionText
+              ? ('<div>' + (isConclusionStale ? '原结论（已陈旧）：' : '收束结论：') + escapeHtml(conclusionText) + '</div>')
+              : '<div>尚未生成收束结论，进入议题可继续讨论或手动收束。</div>') +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px">' +
+              '<button type="button" class="btn-mini" data-thought-rethink="' + escapeHtml(tid) + '"' + (rethinking ? ' disabled' : '') + ' title="启动独立临时席位，只读题面与显式事实重新审视">' + (rethinking ? '复核发起中…' : '三思复核') + '</button>' +
+            '</div>' +
+          '</div>'
+        : (staleBannerHtml + (conclusionText ? '<div class="topic-card-summary"><div>' + (isConclusionStale ? '原结论（已陈旧）：' : '结论：') + escapeHtml(conclusionText) + '</div></div>' : ''));
+
+      return '<article class="topic-card" data-thought-topic-id="' + escapeHtml(tid) + '"' + (isConclusionStale ? ' data-conclusion-stale="1"' : '') + '>' +
+        '<div class="topic-card-head">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            '<span class="pill-chip teal">多脑议题</span>' +
+            '<span class="pill-chip ' + badge.cls + '">' + escapeHtml(badge.label) + '</span>' +
+            (isConclusionStale ? '<span class="pill-chip amber">已有新补充，原结论已陈旧</span>' : '') +
+            (th.anonymous ? '<span class="pill-chip">匿名首轮</span>' : '') +
+            rosterChipHtml +
+            (floorCount !== null ? '<span class="pill-chip">' + floorCount + ' 楼</span>' : '') +
+          '</div>' +
+          '<span class="exo-num" style="font-size:11px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(th.updatedAt || th.createdAt)) + '</span>' +
+        '</div>' +
+        '<div class="topic-card-title">' + escapeHtml(titleText) + '</div>' +
+        (questionText && questionText !== titleText ? '<div class="topic-card-summary"><div>' + escapeHtml(questionText) + '</div></div>' : '') +
+        detailHtml +
+        '<div class="topic-card-actions">' +
+          '<a class="btn-mini" href="' + escapeHtml(openHref) + '" data-thought-open="' + escapeHtml(tid) + '">打开议题</a>' +
+          '<button type="button" class="btn-mini" data-thought-read="' + escapeHtml(tid) + '"' + (reading ? ' disabled' : '') + '>' + (reading ? '读取中…' : (detail ? '收起详情' : '查看详情')) + '</button>' +
+          '<button type="button" class="btn-mini" data-thought-delegate="' + escapeHtml(tid) + '"' + (delegating ? ' disabled' : '') + '>' + (delegating ? '核对原文中…' : '转项目委托') + '</button>' +
+        '</div>' +
+      '</article>';
+    }).join("");
+
+    blocks.push(
+      '<div>' +
+        '<div class="section-head" style="margin-bottom:8px">' +
+          '<div class="section-title" style="font-size:' + (cfg.compact ? '14px' : '14.5px') + '">' +
+            '<span>多脑议题</span>' +
+            '<span class="pill-chip teal">' + thoughts.length + ' 项</span>' +
+          '</div>' +
+          '<div class="section-sub">统一议题进度与楼层记录，点击可直接跳入议题讨论页。</div>' +
+        '</div>' +
+        '<div class="topic-grid">' + thoughtCards + '</div>' +
+      '</div>'
+    );
+  }
+
+  if (readyItems.length > 0) {
+    var readyCards = readyItems.map(function (item) {
+      var hid = String(item.handoffId || "");
+      var isTopicOnly = !item.workspaceDir;
+      var expanded = Boolean(state.expandedReadyIds && state.expandedReadyIds[hid]);
+      var ackBusy = Boolean(state.ackingReadyIds && state.ackingReadyIds[hid]);
+      var sourceTag = isTopicOnly
+        ? (item.sourceKind === "multi_brain" ? "自由话题 · 多脑讨论" : "自由话题")
+        : sanitizePlainCopy(item.projectName || workspaceBaseName(item.workspaceDir));
+      var badgeTag = sanitizePlainCopy(item.batchLabel || (isTopicOnly ? "话题成果" : "成果就绪"));
+      var lines = Array.isArray(item.summaryLines) ? item.summaryLines.filter(Boolean) : [];
+      var shownLines = expanded ? lines : lines.slice(0, 1);
+      var metaParts = [];
+      if (item.testSummary) metaParts.push(sanitizePlainCopy(item.testSummary));
+      if (item.originHostId) metaParts.push("来源：" + friendlyHostName(item.originHostId, item.originHostId));
+      if (item.createdAt) metaParts.push(formatTime(item.createdAt));
+
+      return '<article class="ready-card" data-ready-id="' + escapeHtml(hid) + '">' +
+        '<div class="ready-card-head">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">' +
+            '<span class="pill-chip ' + (isTopicOnly ? 'teal' : '') + '">' + escapeHtml(sourceTag) + '</span>' +
+            '<span class="pill-chip ok">' + escapeHtml(badgeTag) + '</span>' +
+          '</div>' +
+          '<span class="exo-num" style="font-size:11px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(item.createdAt)) + '</span>' +
+        '</div>' +
+        '<div class="ready-card-title">' + escapeHtml(sanitizePlainCopy(item.title || "待查看成果")) + '</div>' +
+        (shownLines.length > 0
+          ? '<div class="ready-card-summary">' + shownLines.map(function (ln) {
+              return '<div>' + escapeHtml(sanitizePlainCopy(ln)) + '</div>';
+            }).join("") + '</div>'
+          : '') +
+        (expanded && metaParts.length > 0
+          ? '<div class="ready-card-meta">' + escapeHtml(metaParts.join(" · ")) + '</div>'
+          : '') +
+        '<div class="ready-card-actions">' +
+          '<button type="button" class="btn-mini" data-ready-toggle="' + escapeHtml(hid) + '">' + (expanded ? '收起摘要' : '展开摘要') + '</button>' +
+          '<button type="button" class="btn-mini" data-ready-open="' + escapeHtml(hid) + '">跳转原讨论</button>' +
+          '<button type="button" class="btn-mini" data-ready-delegate="' + escapeHtml(hid) + '">转项目委托</button>' +
+          '<button type="button" class="btn-mini" data-ready-ack="' + escapeHtml(hid) + '"' + (ackBusy ? ' disabled' : '') + '>' + (ackBusy ? '标记中…' : '标已看') + '</button>' +
+        '</div>' +
+      '</article>';
+    }).join("");
+
+    blocks.push(
+      '<div>' +
+        '<div class="section-head" style="margin-bottom:8px">' +
+          '<div class="section-title" style="font-size:' + (cfg.compact ? '14px' : '14.5px') + '">' +
+            '<span>成果待查看</span>' +
+            '<span class="pill-chip ok">' + readyItems.length + ' 项</span>' +
+          '</div>' +
+          '<div class="section-sub">支持无目录自由话题与项目成果，点击可展开摘要、回原讨论或标已看。</div>' +
+        '</div>' +
+        '<div class="topic-grid">' + readyCards + '</div>' +
+      '</div>'
+    );
+  }
+
+  if (topics.length > 0) {
+    var topicCards = topics.map(function (tk) {
+      var sid = String(tk.scopeKey || tk.topicId || tk.spaceId || "");
+      var badge = getTopicAttentionBadge(tk.attentionState);
+      var steps = Array.isArray(tk.steps) ? tk.steps : [];
+      var doneSteps = steps.filter(function (s) { return s && s.status === "done"; }).length;
+      var artifacts = Array.isArray(tk.artifacts) ? tk.artifacts : [];
+      var stepChips = steps.slice(0, 3).map(function (st) {
+        var cls = st.status === "done" ? "ok" : (st.status === "in_progress" ? "teal" : "");
+        return '<span class="pill-chip ' + cls + '">' + escapeHtml(sanitizePlainCopy(st.title || "")) + '</span>';
+      }).join("");
+      var summaryLine = sanitizePlainCopy(tk.resultSummary || tk.lastActionSummary || tk.attentionText || "免目录话题持续跟踪中");
+      var originLine = sanitizePlainCopy(tk.originText || tk.prompt || "");
+      var titleText = sanitizePlainCopy(tk.goal || originLine || "自由话题任务");
+
+      return '<article class="topic-card" data-topic-scope-key="' + escapeHtml(sid) + '">' +
+        '<div class="topic-card-head">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            '<span class="pill-chip teal">自由话题</span>' +
+            '<span class="pill-chip ' + badge.cls + '">' + escapeHtml(badge.label) + '</span>' +
+            (steps.length > 0 ? '<span class="pill-chip">' + doneSteps + '/' + steps.length + ' 步</span>' : '') +
+          '</div>' +
+          '<span class="exo-num" style="font-size:11px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(tk.updatedAt)) + '</span>' +
+        '</div>' +
+        '<div class="topic-card-title">' + escapeHtml(titleText) + '</div>' +
+        '<div class="topic-card-summary">' +
+          '<div>' + escapeHtml(summaryLine) + '</div>' +
+          (originLine && originLine !== titleText ? '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">原话：' + escapeHtml(originLine) + '</div>' : '') +
+        '</div>' +
+        (stepChips ? '<div class="topic-steps-mini">' + stepChips + '</div>' : '') +
+        (artifacts.length > 0
+          ? '<div class="topic-card-meta">产出：' + artifacts.slice(0, 3).map(function (a) { return escapeHtml(sanitizePlainCopy(a.label || "结论")); }).join("、") + '</div>'
+          : '') +
+        '<div class="topic-card-actions">' +
+          '<button type="button" class="btn-mini" data-topic-task-open="' + escapeHtml(sid) + '">打开原讨论</button>' +
+          '<button type="button" class="btn-mini" data-topic-task-delegate="' + escapeHtml(sid) + '">转项目委托</button>' +
+        '</div>' +
+      '</article>';
+    }).join("");
+
+    blocks.push(
+      '<div>' +
+        '<div class="section-head" style="margin-bottom:8px">' +
+          '<div class="section-title" style="font-size:' + (cfg.compact ? '14px' : '14.5px') + '">' +
+            '<span>自由话题任务</span>' +
+            '<span class="pill-chip teal">' + topics.length + ' 项</span>' +
+          '</div>' +
+          '<div class="section-sub">无需绑定本地目录，直接跟踪多脑讨论与自由话题进展。</div>' +
+        '</div>' +
+        '<div class="topic-grid">' + topicCards + '</div>' +
+      '</div>'
+    );
+  }
+
+  return blocks.join("");
+}
+
 function renderHomeStage() {
+  renderHomeQuickResultStrip();
   var quietEl = $("homeQuietStrip");
   var decEl = $("pendingDecisionsCard");
+  var topicBoxEl = $("homeTopicTasksBox");
   var discEl = $("desktopDiscoverBox");
   var wsEl = $("workspacesOverviewBox");
   var gate = getCurrentHomeGate();
@@ -241,6 +582,18 @@ function renderHomeStage() {
 
       decEl.classList.remove("hidden");
       decEl.innerHTML = cards.join("");
+    }
+  }
+
+  // 2.5. Topic-Only Tasks & Handoff-Ready Results (shown cleanly only when active items exist)
+  if (topicBoxEl) {
+    var topicCardsHtml = renderTopicAndReadyCardsHtml({ compact: true });
+    if (topicCardsHtml) {
+      topicBoxEl.classList.remove("hidden");
+      topicBoxEl.innerHTML = topicCardsHtml;
+    } else {
+      topicBoxEl.classList.add("hidden");
+      topicBoxEl.innerHTML = "";
     }
   }
 
@@ -793,7 +1146,7 @@ function renderTicketBoard() {
   }).join("");
 }
 
-/* ===== View 4: Multi-AI Collaboration Stage (Lanes + Artifacts + Causal Rail) ===== */
+/* ===== View 4: Multi-AI Collaboration Stage (Lanes + Artifacts + Topic Tasks + Ready Results) ===== */
 function renderCollabStage() {
   var box = $("collabContent");
   if (!box) return;
@@ -801,15 +1154,31 @@ function renderCollabStage() {
   var tg = (state.surface && state.surface.taskGlass) || {};
   var artifacts = Array.isArray(tg.artifacts) ? tg.artifacts : [];
   var handoffs = Array.isArray(state.handoffInbox) ? state.handoffInbox : [];
+  var thoughts = Array.isArray(state.thoughtTopics) ? state.thoughtTopics.filter(Boolean) : [];
+  var topics = Array.isArray(state.topicTasks) ? state.topicTasks.filter(Boolean) : [];
+  var readyItems = (Array.isArray(state.handoffReadyItems) ? state.handoffReadyItems : [])
+    .filter(function (item) { return item && item.acked !== true; });
 
   var stalledCnt = lanes.filter(function (l) { return l.laneState === "stalled"; }).length;
   var doneLanes = lanes.filter(function (l) { return l.laneState === "done"; });
   var liveLanes = lanes.filter(function (l) { return l.laneState !== "done"; });
 
+  var tkSnap = (state.wbState && state.wbState.tickets) || null;
+  var tkCols = (tkSnap && tkSnap.columns && typeof tkSnap.columns === "object") ? tkSnap.columns : {};
+  var tkBacklog = Array.isArray(tkCols.backlog) ? tkCols.backlog.length : 0;
+  var tkInProg = Array.isArray(tkCols.inProgress) ? tkCols.inProgress.length : (Array.isArray(tkCols.in_progress) ? tkCols.in_progress.length : 0);
+  var tkInRev = Array.isArray(tkCols.inReview) ? tkCols.inReview.length : (Array.isArray(tkCols.in_review) ? tkCols.in_review.length : 0);
+  var tkDone = Array.isArray(tkCols.done) ? tkCols.done.length : 0;
+  var tkBlocked = Array.isArray(tkCols.blocked) ? tkCols.blocked.length : 0;
+  var totalTk = tkBacklog + tkInProg + tkInRev + tkDone + tkBlocked;
+
   var l0Summary = [];
   if (lanes.length > 0) l0Summary.push("已完成 " + doneLanes.length + "/" + lanes.length);
   if (stalledCnt > 0) l0Summary.push(stalledCnt + " 路静置中");
-  if (l0Summary.length === 0) l0Summary.push("当前无并发协同成员运行");
+  if (thoughts.length > 0) l0Summary.push("多脑议题 " + thoughts.length + " 项");
+  if (topics.length > 0) l0Summary.push("自由话题 " + topics.length + " 项");
+  if (readyItems.length > 0) l0Summary.push("待查看成果 " + readyItems.length + " 项");
+  if (l0Summary.length === 0) l0Summary.push("当前暂无运行中的协同任务");
 
   var l0Html =
     '<div class="section-head">' +
@@ -823,10 +1192,24 @@ function renderCollabStage() {
     '</div>' +
     '<div class="collab-l0-bar">' +
       '<div>' +
-        '<div style="font-size:14px;font-weight:560">' + escapeHtml(tg.goal || "多 AI 协同态势") + '</div>' +
+        '<div style="font-size:14px;font-weight:560">' + escapeHtml(sanitizePlainCopy(tg.goal || "多 AI 协同态势")) + '</div>' +
         '<div style="font-size:12.5px;color:var(--exo-ink-secondary)">' + escapeHtml(l0Summary.join(" · ")) + '</div>' +
       '</div>' +
     '</div>';
+
+  var loopRailHtml = (totalTk > 0 || tg.lastActionSummary)
+    ? '<div class="panel-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">' +
+          '<span class="pill-chip">1. 主脑派活 · 待办 ' + tkBacklog + '</span>' +
+          '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
+          '<span class="pill-chip ' + (tkInProg > 0 ? 'ok' : '') + '">2. 工人干活 · 进行中 ' + tkInProg + '</span>' +
+          '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
+          '<span class="pill-chip ' + (tkInRev > 0 ? 'amber' : 'ok') + '">3. 独立验收 · 待验 ' + tkInRev + ' / 通过 ' + tkDone + '</span>' +
+          (tkBlocked > 0 ? ('<span class="pill-chip alert">卡点 ' + tkBlocked + '</span>') : '') +
+        '</div>' +
+        (tg.lastActionSummary ? ('<span style="font-size:12px;color:var(--exo-ink-secondary)">最新：' + escapeHtml(sanitizePlainCopy(tg.lastActionSummary)) + '</span>') : '') +
+      '</div>'
+    : '';
 
   var artHtml = artifacts.length > 0
     ? '<div>' +
@@ -839,6 +1222,8 @@ function renderCollabStage() {
         }).join("") + '</div>' +
       '</div>'
     : '';
+
+  var topicAndReadyHtml = renderTopicAndReadyCardsHtml({ compact: false });
 
   var stateMetaMap = {
     stalled: { label: "静置较久", pill: "amber", cardCls: "is-nudged", dotState: "nudged" },
@@ -870,7 +1255,9 @@ function renderCollabStage() {
           '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)" class="exo-num">' + escapeHtml(waitLine) + (l.reworkRound > 0 ? (' · 第 ' + l.reworkRound + ' 轮返工') : '') + '</div>' +
         '</article>';
       }).join("") + '</div>'
-    : '<div class="panel-card" style="font-size:13px;color:var(--exo-ink-secondary)">当前所有协同成员均已安静空闲或交卷。</div>';
+    : ((thoughts.length > 0 || topics.length > 0 || readyItems.length > 0 || doneLanes.length > 0)
+      ? ''
+      : '<div class="panel-card" style="font-size:13px;color:var(--exo-ink-secondary)">当前项目与自由话题暂无并行任务；可在首页顶部一句话直接发起。</div>');
 
   var doneFoldHtml = doneLanes.length > 0
     ? '<details class="lane-done-fold"><summary style="cursor:pointer;font-weight:520">已交卷（' + doneLanes.length + ' 位已完成 · 点击展开）</summary>' +
@@ -885,10 +1272,10 @@ function renderCollabStage() {
     read: "已读",
     acked: "已签收"
   };
-  var railHtml = '<div class="causal-rail">' +
-    '<div style="font-size:13px;font-weight:560">紧凑因果交接轨</div>' +
-    (handoffs.length > 0
-      ? handoffs.slice(0, 8).map(function (h) {
+  var railHtml = handoffs.length > 0
+    ? '<div class="causal-rail">' +
+        '<div style="font-size:13px;font-weight:560">紧凑因果交接轨</div>' +
+        handoffs.slice(0, 8).map(function (h) {
           var stLabel = receiptLabels[h.deliveryStatus] || "已记录";
           return '<div class="causal-row">' +
             '<div><strong>' + escapeHtml(friendlyHostName(h.fromHost, h.fromHost)) + '</strong> &#8594; <span>' + escapeHtml(h.title || "交接便笺") + '</span></div>' +
@@ -897,29 +1284,9 @@ function renderCollabStage() {
               '<span class="exo-num" style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(h.createdAt)) + '</span>' +
             '</div>' +
           '</div>';
-        }).join("")
-      : '<div style="font-size:12.5px;color:var(--exo-ink-tertiary)">暂无跨会话交接流转记录。</div>') +
-  '</div>';
+        }).join("") +
+      '</div>'
+    : '';
 
-  var tkSnap = (state.wbState && state.wbState.tickets) || null;
-  var tkCols = (tkSnap && tkSnap.columns && typeof tkSnap.columns === "object") ? tkSnap.columns : {};
-  var tkBacklog = Array.isArray(tkCols.backlog) ? tkCols.backlog.length : 0;
-  var tkInProg = Array.isArray(tkCols.inProgress) ? tkCols.inProgress.length : (Array.isArray(tkCols.in_progress) ? tkCols.in_progress.length : 0);
-  var tkInRev = Array.isArray(tkCols.inReview) ? tkCols.inReview.length : (Array.isArray(tkCols.in_review) ? tkCols.in_review.length : 0);
-  var tkDone = Array.isArray(tkCols.done) ? tkCols.done.length : 0;
-  var tkBlocked = Array.isArray(tkCols.blocked) ? tkCols.blocked.length : 0;
-  var loopRailHtml =
-    '<div class="panel-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">' +
-        '<span class="pill-chip">1. 主脑派活 · 待办 ' + tkBacklog + '</span>' +
-        '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
-        '<span class="pill-chip ' + (tkInProg > 0 ? 'ok' : '') + '">2. 工人干活 · 进行中 ' + tkInProg + '</span>' +
-        '<span style="color:var(--exo-ink-tertiary)">&#8594;</span>' +
-        '<span class="pill-chip ' + (tkInRev > 0 ? 'amber' : 'ok') + '">3. 独立验收 · 待验 ' + tkInRev + ' / 通过 ' + tkDone + '</span>' +
-        (tkBlocked > 0 ? ('<span class="pill-chip alert">卡点 ' + tkBlocked + '</span>') : '') +
-      '</div>' +
-      (tg.lastActionSummary ? ('<span style="font-size:12px;color:var(--exo-ink-secondary)">最新：' + escapeHtml(sanitizePlainCopy(tg.lastActionSummary)) + '</span>') : '') +
-    '</div>';
-
-  box.innerHTML = l0Html + loopRailHtml + artHtml + cardsHtml + doneFoldHtml + railHtml;
+  box.innerHTML = l0Html + loopRailHtml + topicAndReadyHtml + artHtml + cardsHtml + doneFoldHtml + railHtml;
 }

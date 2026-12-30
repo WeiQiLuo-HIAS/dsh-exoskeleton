@@ -24,13 +24,13 @@ function timelineView(timeline) {
 export const teamReadOnly = new Set(["discover", "status", "resume", "history", "state", "help", "inbox", "request_status", "seat_receipt", ...channelReads]);
 const planActions = ["overview", "commit", "annotate", "draft", "preview"];
 const help = {
-  roomProtocol: { projectAddresses:true, customGroupId:true, sentRequestId:true },
+  roomProtocol: { roomDetail:true, threadHistory:true, participantsOnly:true, projectAddresses:true, customGroupId:true, sentRequestId:true },
   firstUse: "先用 discover 找项目，将结果中的 workspaceDir 放到 JSON 顶层。resume 读方向，status 看需关注的变化。Windows 路径用正斜杠或 ConvertTo-Json。发信人 send 后用 request_status 原号回查。收件人 inbox → inbox(deliveryId) → ack，需要回复再用 reply(deliveryId,message,requestId)。回信原件同样用 inbox 查。",
   request_status: "请求超时后在原会话查历史回执。单笔传 requestId，多笔传 requestIds 字符串数组，按首次出现顺序去重，逐笔看 results。可选 operation 对本批所有原号生效。支持工单、蓝图、协商、席位、初步发现及本会话的项目 send、桌面 reply 和项目群 room_send。群消息请按 roomLookup 回到原群核对每人签收，总群和自建群只查原群。confirmed 仅表示唯一回执，签收请看 receipts[].readConfirmed 和 autoRead，批量先选 results[]。只读，不加 directionRef。recorded 已落盘，legacy 旧回执无动作，ambiguous 同号多项，unknown 未确认。projectBusy 表示项目仍有操作未返回，未查到不代表失败，勿重发。前序操作返回后可按 lookup 回查未查到的原号。当前状态另用 resume 核对。",
   seats:"seat_plan(roomId,seatId,targetHostId,targetSessionId,requestId,message,ticketId?,threadId?,channel?,requestedScope?,allowReply?) 预览原会话分工。明确获准后将 next.args 加 confirmed=true 交 seat_send，发起一次原会话插入。seat_receipt(planId 或 deliveryId) 读取原编号。readConfirmed 代表本人签收，工单验收只看 ticket.currentPass。",
   assist:"独立纯文字试做是本机原会话能力。仅在机主允许使用相应订阅时用 node scripts/exo-assist.mjs plan，确认范围后执行 start，原号 status 回查。它不会代签、回信或变更原会话设置。assist_check 只核对项目与策略，不会启动模型。",
   artifacts: "登记普通文件用 artifact_track(filePath,label?)。artifact_check(filePath,expectedVersion?,expectedSha256?) 仅核对此刻并登记外部改动。保存已登记的相对路径文本用 artifact_write(filePath,expectedVersion,expectedSha256,requestId,content)。三项均需 directionRef。读 artifact.written、current 与 currentSha256，冲突先回读，不自动改用新基线。",
-  rooms: "空项目在原会话 resume 核对获准方向，align 后即可参加，无需先发消息。room_context() 取同群交接材料，room_history(cursor?) 翻群消息，单传 messageId 查同群原件，sentRequestId 查本人原号。本人同时属于项目和自建群时可传 groupId，不能同时给 global=true。room_send(text,requestId,replyTo?) 发布讨论；若交卷、请求复核或需要同伴接力处理，请务必在项目群或自建群传 notify={mode:'insert',recipients:[room_history 返回的 participants[].address]} 直接点名唤醒对方原会话（或改用 send/reply 直插唤醒），避免只发无唤醒讨论让机主手动传话。room_ack(messageId,summary,requestId) 只签自己的信。默认当前项目，global=true 明确选择总群。不能代机主群发。仅纯旁白记录才不点名。机主全群权限不变。 接班看 attention.roomInbox。若参与者有 recentUnconfirmed，先核对旧件。确有独立新任务才在该收件项显式加 confirmAfter=旧消息号。",
+  rooms: "空项目在原会话 resume 核对获准方向，align 后即可参加，无需先发消息。room_context() 取同群交接材料，room_history(threadId?,cursor?) 翻本题或全群消息，仅取成员用 participantsOnly:true 不标已读，单传 messageId 查同群原件，sentRequestId 查本人原号。本人同时属于项目和自建群时可传 groupId，不能同时给 global=true。room_send(text,requestId,replyTo?,detail?) 发布讨论。长明细留在原件，用 messageId 查全文；若交卷、请求复核或需要同伴接力处理，请务必在项目群或自建群传 notify={mode:'insert',recipients:[room_history 返回的 participants[].address]} 直接点名唤醒对方原会话（或改用 send/reply 直插唤醒），避免只发无唤醒讨论让机主手动传话。room_ack(messageId,summary,requestId) 只签自己的信。默认当前项目，global=true 明确选择总群。不能代机主群发。仅纯旁白记录才不点名。机主全群权限不变。 接班看 attention.roomInbox。若参与者有 recentUnconfirmed，先核对旧件。确有独立新任务才在该收件项显式加 confirmAfter=旧消息号。",
   reports: "经机主授权，用 report_devices 查配对手机指针和可用的 release，用 report(deviceId,reportId,title,text,updateSha256?) 向指定手机排入一条进展。明确附更新卡时，updateSha256 只取 release.sha256，换版需重新确认。原编号与同一会话用 report_status(deviceId,reportId) 查回执，report_cancel 仅撤销待送。queued 待送，stored 手机落盘，notified 已通知，opened 仅代表点开过详情。",
   handover: "resume.handover 按工单列版本、结论、阻塞、认领人、下一步和证据。status.handoverSummary 为轻量摘要。activityRef 检测整体变化，lastSeq 仅用于 history 协商游标。",
   attachment: "submit 可附 preview={filePath,label?}、{versionId} 或 {attachment:{name,utf8},label?}。前者用项目内普通相对路径，后者直接交不超过 512 KiB 的自足单文件。仅绑定本次交付，不切换机主当前预览。",
@@ -66,7 +66,10 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
   };
 
   async function invoke(action, input, ctx) {
-    if (action === "help") return help;
+    if (action === "help") {
+      const thought = projectAccess?.()?.thought;
+      return thought ? { ...help, projectAccess:{ thought } } : help;
+    }
     const api = makeApi(ctx);
     if (action === "discover") {
       only(input, []);

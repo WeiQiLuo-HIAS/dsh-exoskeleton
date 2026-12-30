@@ -1,22 +1,11 @@
 /** Read-only HTTP handler returning disk-backed ticket documents and live execution feed. */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveActivityEntry, RouteHandler, TimelineReaderWriter } from "../../core/contracts.ts";
-import { readTicketMeta, SAFE_ID, TICKET_COLUMNS, type TicketColumn } from "./ticket-packet.ts";
-
-const MAX_DOC_CHARS = 65_536;
+import { readTicketSource } from "../../core/participant-review/ticket.mjs";
+import { SAFE_ID, TICKET_COLUMNS, type TicketColumn, type TicketMeta } from "./ticket-packet.ts";
 
 type HttpResLike = { statusCode: number; setHeader?: (k: string, v: string) => void; end?: (b?: string) => void };
-
-function readClipped(filePath: string): string | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const raw = readFileSync(filePath, "utf8");
-    return raw.length <= MAX_DOC_CHARS ? raw : `${raw.slice(0, MAX_DOC_CHARS)}\n\n…（已截断，完整内容见磁盘文件）`;
-  } catch {
-    return null;
-  }
-}
 
 function sendJson(res: unknown, status: number, body: unknown): void {
   const httpRes = res as HttpResLike;
@@ -50,7 +39,8 @@ export function createTicketDetailHandler(opts: {
       sendJson(res, 404, { error: `未知工单：${ticketId}` });
       return;
     }
-    const meta = readTicketMeta(found.dir, ticketId, `.workbench/tickets/${found.column}/${ticketId}/ticket.md`);
+    const source = readTicketSource(found.dir, ticketId, found.column);
+    const meta: TicketMeta = source.meta;
     const timeline = (opts.timeline.readView?.() ?? opts.timeline.readAll())
       .filter((ev) => {
         if (ev.topic === ticketId) return true;
@@ -62,12 +52,7 @@ export function createTicketDetailHandler(opts: {
     const liveFeed = rawFeed.filter((entry) => !entry.ticketId || entry.ticketId === ticketId);
 
     sendJson(res, 200, {
-      ticketId,
-      column: found.column,
-      meta,
-      ticketMd: readClipped(join(found.dir, "ticket.md")),
-      usageGuideMd: readClipped(join(found.dir, "usage-guide.md")),
-      reviewMd: readClipped(join(found.dir, "review.md")),
+      ...source,
       timeline,
       liveFeed,
     });

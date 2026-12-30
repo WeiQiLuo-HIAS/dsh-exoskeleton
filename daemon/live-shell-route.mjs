@@ -231,6 +231,7 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
     : () => ({ ok: true, status: 200, error: "" });
   const sendJson = typeof opts.sendJson === "function" ? opts.sendJson : defaultSendJson;
   const renderHtml = typeof opts.renderHtml === "function" ? opts.renderHtml : renderStandaloneHtml;
+  const renderHtmlAsync = typeof opts.renderHtmlAsync === "function" ? opts.renderHtmlAsync : null;
   const getBuildId = typeof opts.getBuildId === "function"
     ? opts.getBuildId
     : () => computeLiveUiBuildId();
@@ -265,7 +266,7 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
     }
   }
 
-  function renderShellHtml(params = {}) {
+  function prepareShellRenderParams(params = {}) {
     const rawHost = typeof params.host === "string" ? params.host.trim() : "";
     if (rawHost && !VALID_HOST_RE.test(rawHost)) {
       const err = new Error(`无效的宿主标识 host：${rawHost}`);
@@ -280,9 +281,12 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
     const apiPrefix = String(getApiPrefix() || "/api/workbench-v2").trim() || "/api/workbench-v2";
     const port = Number(getPort()) || 0;
     const theme = params.theme === "dark" || params.theme === "light" ? params.theme : "";
-
-    let html = String(
-      renderHtml({
+    return {
+      embeddedHost,
+      workspaceDir,
+      buildId,
+      theme,
+      renderMeta: {
         version,
         buildId,
         apiPrefix,
@@ -290,20 +294,35 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
         port,
         ...(embeddedHost ? { embeddedHost } : {}),
         bridgeScriptHtml: LIVE_SHELL_BRIDGE_ANCHOR,
-      }),
-    );
+      },
+    };
+  }
 
-    if (theme) {
-      html = html.replace(/(<html\b[^>]*\bdata-theme=")(?:light|dark)(")/i, `$1${theme}$2`);
+  function finalizeRenderedHtml(rawHtml, prepared) {
+    let html = String(rawHtml);
+    if (prepared.theme) {
+      html = html.replace(/(<html\b[^>]*\bdata-theme=")(?:light|dark)(")/i, `$1${prepared.theme}$2`);
     }
-
     return {
       html,
-      buildId,
-      host: embeddedHost || "standalone",
-      workspaceDir,
+      buildId: prepared.buildId,
+      host: prepared.embeddedHost || "standalone",
+      workspaceDir: prepared.workspaceDir,
       bridgeAnchor: LIVE_SHELL_BRIDGE_ANCHOR,
     };
+  }
+
+  function renderShellHtml(params = {}) {
+    const prepared = prepareShellRenderParams(params);
+    return finalizeRenderedHtml(renderHtml(prepared.renderMeta), prepared);
+  }
+
+  async function renderShellHtmlAsync(params = {}) {
+    const prepared = prepareShellRenderParams(params);
+    const rawHtml = renderHtmlAsync
+      ? await renderHtmlAsync(prepared.renderMeta)
+      : await renderHtml(prepared.renderMeta);
+    return finalizeRenderedHtml(rawHtml, prepared);
   }
 
   const disposers = [];
@@ -313,7 +332,7 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
       kind: "exact",
       path: LIVE_SHELL_ROUTE_PATH,
       auth: "anonymous",
-      handler: (req, res) => {
+      handler: async (req, res) => {
         const gate = checkAccess(req);
         if (!gate?.ok) {
           sendJson(res, gate?.status || 403, { ok: false, error: gate?.error || "拒绝访问" });
@@ -333,7 +352,7 @@ export function mountLiveShellRoutes(webServer, opts = {}) {
 
         let rendered;
         try {
-          rendered = renderShellHtml({ host, workspaceDir, theme });
+          rendered = await renderShellHtmlAsync({ host, workspaceDir, theme });
         } catch (err) {
           const status = typeof err?.status === "number" ? err.status : 500;
           sendJson(res, status, { ok: false, error: err instanceof Error ? err.message : String(err) });

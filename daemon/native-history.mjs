@@ -124,11 +124,12 @@ async function readParts(reader, {hostId,sessionId,workspaceDir}, through) {
   return {ok:true,parts,sourceRef:packet.sourceRef,skipped:!!packet.skipped,earlier:packet.earlier===true,directMode:packet.directMode===true};
 }
 
-export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor},reader) {
+export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor,limit:pageLimit},reader,opts={}) {
   if (cursor && !cursor.startsWith("native.")) return null;
   if (!reader) return cursor ? refused() : null;
   const anchor = cursor ? /^native\.(\d{1,16})\.(\d{1,7})\.([a-f0-9]{28})$/.exec(cursor) : null;
   if (cursor && (!anchor || !positive(Number(anchor[1])))) return refused();
+  const maxItems = Number.isInteger(pageLimit) && pageLimit > 0 ? Math.min(100, pageLimit) : 24;
   const target = {hostId,sessionId,workspaceDir};
   const through = anchor ? Number(anchor[1]) : undefined;
   let packet = await readParts(reader,target,through);
@@ -148,13 +149,22 @@ export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor},r
     end = parts.length;
   }
   let start=end, bytes=0;
-  while (start && end-start < 24) {
+  while (start && end-start < maxItems) {
     const n = Buffer.byteLength(JSON.stringify(parts[start-1].msg));
     if (n + bytes > limit) break;
     bytes+=n;start--;
   }
   const messages=parts.slice(start,end).map(p=>p.msg);
   const hasPrevious=start>0 || packet.earlier === true;
+  if (typeof opts?.onReadWindow === "function") {
+    try {
+      opts.onReadWindow({
+        allMessages: parts.slice(0, end).map(p => p.msg),
+        hasPrevious,
+        hasEarlier: packet.earlier === true,
+      });
+    } catch { /* best-effort diagnostic hook */ }
+  }
   return {ok:true,hostId,sessionId,workspaceDir,scope:"native",messages,
     notice:packet.directMode && hostId==="antigravity"
       ? "反重力 · 原会话实时记录" + (packet.skipped ? "（部分过长或损坏行未显示）" : "") + (end===0 ? " · 已到开头" : "")

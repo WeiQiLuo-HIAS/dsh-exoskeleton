@@ -1,9 +1,9 @@
 import { check, digest, only, text } from "./common.mjs";
-import { basis, projectTeam } from "./coordination.mjs";
-import { evaluatePassValidity, inspectDelivery, verifyRecord } from "./files.mjs";
 import { blocking, findingType, reports } from "./handover.mjs";
-import { checkAttachment, preview } from "./project.mjs";
+import { preview } from "./project.mjs";
 import { readTicket } from "./resume.mjs";
+
+export { checkParticipantPass } from "../../core/participant-review/pass.mjs";
 
 const request = v => check(typeof v === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(v), "需提供稳定的 requestId");
 const normalize = x => Array.isArray(x) ? x.map(normalize) :
@@ -11,34 +11,6 @@ const normalize = x => Array.isArray(x) ? x.map(normalize) :
 const fingerprint = v => digest(JSON.stringify(normalize(v)));
 const sameCaller = (api, e, key) => e.actor === api.actor && e.data?.requestId === key &&
   (e.data.participantSessionId || "") === (api.sessionId || "");
-
-// Use the same evidence as work.review and resume, including for a direct
-// wb_review. Do not turn an attempted review into a repair of the timeline.
-export async function checkParticipantPass({ workspaceDir, board, timeline, ticketId, meta, usageGuideMd, actor,
-  testedVersion, environment, operations, coveredScope, blueprintCheck }) {
-  const api = { timeline: { readAll: () => timeline.readAll() } };
-  const ticket = { ticketId, meta, usageGuideMd };
-  const info = verifyRecord(api, ticket, await inspectDelivery(workspaceDir, meta, usageGuideMd));
-  if (info.previewRef) {
-    await checkAttachment(api, { workspaceDir, previews: board.loadLivePreview() }, info);
-  }
-  const events = timeline.readAll();
-  const snapshot = { timeline: { readAll: () => events } };
-  const scope = events.find(e => e.topic === ticketId && e.data?.protocol === "exo.review-scope.v1"
-    && e.data.createdAt === meta.createdAt);
-  const state = { workspaceDir, blueprint: board.load() };
-  const result = evaluatePassValidity({
-    column: "in-review", verdict: "pass", deliveryState: meta.deliveryState,
-    deliveryVersion: meta.deliveryVersion, deliveredBy: meta.deliveredBy, testedVersion,
-    reviewerActor: actor, integrity: info.integrity,
-    directionCurrent: info.basisRef === basis(projectTeam(snapshot.timeline, workspaceDir), state, meta.nodeId),
-    requiredScope: scope?.data.requiredScope || [], coveredScope,
-    openBlockingCount: blocking(reports(snapshot, ticketId), meta).length,
-    blueprintCheck, requireBlueprintCheck: true,
-  });
-  check(result.valid, result.reasons[0] || "不满足独立验收通过条件");
-  check(environment && operations?.length && coveredScope?.length, "请写明验收环境、实操步骤和已覆盖范围。");
-}
 
 export function checkInvite(a) {
   only(a, ["targetHostId", "targetSessionId", "requestId", "wake", "message", "allowReply"]);

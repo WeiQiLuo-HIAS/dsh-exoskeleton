@@ -72,21 +72,20 @@ test("R2-1: invitationBody 首尾零十六进制/UUID/脚本路径，保留正�
   }, "codex");
 
   const lines = rendered.split("\n");
-  assert.equal(lines[0], "Codex 在「架构联调群」回复你：");
+  assert.equal(lines[0], "【@你】Codex 在「架构联调群」回复你：");
   assert.equal(lines[1], userText, "User/agent authored body must remain verbatim without regex scrubbing");
   assert.ok(rendered.includes("回复上文：反重力：先确认一下人机分离方案再动手"));
-  assert.ok(rendered.includes("附件：设计图.png（图片）"));
+  assert.ok(rendered.includes(`附件：设计图.png（图片，本机路径：${absAttachment}）`));
   assert.ok(rendered.includes("补充技术明细："));
   assert.ok(rendered.includes(detail));
 
-  // Outside userText, zero machine headers, hex IDs, UUIDs, script paths, or attachment disk paths
-  const shellOnly = rendered.replace(userText, "");
+  // Outside userText & attachment local path, zero machine headers, hex IDs, UUIDs, or script paths
+  const shellOnly = rendered.replace(userText, "").replace(absAttachment, "");
   assert.doesNotMatch(shellOnly, /\[外骨骼群聊|exo-room\.mjs|node\s+"/);
   assert.doesNotMatch(shellOnly, SHORT_HEX_RE);
   assert.doesNotMatch(shellOnly, UUID_RE);
   assert.doesNotMatch(shellOnly, ROOM_ID_RE);
   assert.doesNotMatch(shellOnly, /group-deadbeef/);
-  assert.ok(!shellOnly.includes(absAttachment));
 
   // Verify dispatchRoom preserves full structured parameters for Codex and Relay
   const codexCalls = [];
@@ -121,7 +120,7 @@ test("R2-1: invitationBody 首尾零十六进制/UUID/脚本路径，保留正�
   assert.equal(codexCalls[0].replyTo, msgObj.replyTo);
   assert.equal(codexCalls[0].detail, detail);
   assert.equal(codexCalls[0].attachments[0].path, absAttachment);
-  assert.match(codexCalls[0].text, /^机主 在「架构联调群」回复你：\n请核对设计图/);
+  assert.match(codexCalls[0].text, /^【@你】机主 在「架构联调群」回复你：\n请核对设计图/);
 
   await dispatchRoom(
     { hostId: "antigravity", id: "p-ag", sid: "22222222-2222-4222-8222-222222222222", canSend: true, workspaceDir: "C:/proj" },
@@ -142,7 +141,7 @@ test("R2-1: invitationBody 首尾零十六进制/UUID/脚本路径，保留正�
   assert.equal(relayCalls[0].roomMessageId, msgObj.id);
   assert.equal(relayCalls[0].replyTo, msgObj.replyTo);
   assert.equal(relayCalls[0].attachments[0].path, absAttachment);
-  assert.match(relayCalls[0].message, /^机主 在「总群」回复你：\n请核对设计图/);
+  assert.match(relayCalls[0].message, /^【@你】机主 在「总群」回复你：\n请核对设计图/);
 });
 
 test("R2-2: 零配置可读身份优先级、同名稳定消歧、零短十六进制后缀，以及历史老消息动态回映", async () => {
@@ -328,7 +327,7 @@ test("R2-2: 零配置可读身份优先级、同名稳定消歧、零短十六�
     });
     assert.equal(replySend.ok, true);
     const deliveredText = deliveredPayloads.at(-1).text;
-    assert.match(deliveredText, /^机主 在「总群」回复你：\n确认收到，继续推进\n回复上文：/);
+    assert.match(deliveredText, /^【@你】机主 在「总群」回复你：\n确认收到，继续推进\n回复上文：/);
     assert.doesNotMatch(deliveredText, SHORT_HEX_RE);
     assert.doesNotMatch(deliveredText, /room-legacy-1/);
   } finally {

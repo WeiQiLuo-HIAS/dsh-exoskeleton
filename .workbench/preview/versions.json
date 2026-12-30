@@ -1,5 +1,5 @@
 {
-  "currentVersionId": "exo-blueprint-sandbox-v2",
+  "currentVersionId": "quick-1-9dffab11-2e8b558b",
   "approvedVersionId": "sandbox-v1",
   "versions": [
     {
@@ -50,6 +50,496 @@
       "label": "设计愿景讨论稿 0.1：一个外骨骼，剩下的全靠许愿",
       "registeredAt": "2026-12-22T13:52:12.649Z",
       "kind": "markdown"
+    },
+    {
+      "versionId": "preview-d3280ec3f00464127a0fc674",
+      "filePath": ".workbench/preview/project-team/db1dc422d3aa323b55b1d82bb4badc17118662f20995f0efa2b7a0296d89bd8e/docs/design/codex-shell/team-sandbox.html",
+      "label": "两端协作 · 任一端定方向与互换分工",
+      "registeredAt": "2026-12-24T12:28:51.095Z",
+      "kind": "web"
+    },
+    {
+      "versionId": "preview-42a8b941f60b355a7d102c47",
+      "filePath": ".workbench/preview/project-team/75779661a58f960fc9fc60d0ea0d0eb4245a11e95ede2abc1a89ed9aa5ad7882/docs/design/codex-shell/sandbox-v1.html",
+      "label": "接班与同版验收演练",
+      "registeredAt": "2026-12-24T12:48:09.970Z",
+      "kind": "web"
+    },
+    {
+      "versionId": "preview-4f4185843dbf49572bf99560",
+      "filePath": ".workbench/preview/project-team/8b0ea8d929a7c6e871a5f61627f31ce7dbbf7ee7d2fdf2de6602348b15c1cbe7/docs/design/codex-shell/plan.md",
+      "label": "开发规划 0.5",
+      "registeredAt": "2026-12-24T12:48:15.701Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-49fc6fa7fe16948cf80c841e",
+      "filePath": ".workbench/preview/project-team/198b4236f60b105c57b52dafc6b048473a46c7ed3e5ce6e1c4d33c58241348a0/docs/design/codex-shell/design.md",
+      "label": "交互与接口设计 0.5",
+      "registeredAt": "2026-12-24T12:48:21.787Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-9fa5298bf2976e78ccfea579",
+      "filePath": ".workbench/preview/project-team/c56467fcec50fa8d494bcc14b279545ab6d94fa22c211834ea0d23c4e166723e/docs/design/codex-shell/build.md",
+      "label": "施工与验收手册 0.5",
+      "registeredAt": "2026-12-24T12:48:27.571Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-30bf2ded7764103ff3e855d2",
+      "filePath": ".workbench/preview/project-team/0d1565fd2b6d576f5ef8e939eb16861e3e3f26dc5fdc18092df18fed3f4980ac/docs/design/codex-shell/start.md",
+      "label": "双端协作 · 从一个窗口开始",
+      "registeredAt": "2026-12-24T12:54:57.657Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-c19e338b5646321ec8f8a8ca",
+      "filePath": ".workbench/preview/project-team/f9a5418842fe3ef0b361ce968c56f61eeedfa9378e2e3d6f586940f8c2a905f9/docs/design/codex-shell/contract.md",
+      "label": "双端协作 · 公共项目接口",
+      "registeredAt": "2026-12-24T12:55:02.522Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-15a9879a66f0a16e932a9503",
+      "filePath": ".workbench/preview/project-team/9851b050f058c867bcb98fbb10e26af56991178a38d4a1ab1df78ad713227967/docs/design/codex-shell/wakeup.md",
+      "label": "原会话后台投递与签收",
+      "registeredAt": "2026-12-24T13:05:18.493Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-4f2c55ca0be3df45e2c97291",
+      "filePath": ".workbench/preview/project-team/7a45f391bfb38dd4eca4190a51823fad09a88f0778f1ae3e5e19da1370ff51e4/docs/design/codex-shell/audit-plan.md",
+      "label": "按真实使用任务验收外骨骼与 ShellMind",
+      "registeredAt": "2026-12-24T13:05:28.409Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-e6fb96095b497fd62550e6d4",
+      "filePath": ".workbench/preview/project-team/056b08a3c583b98ac669ad0bb82c15a2f4f9918a3fb5848d47c48ac466f8f572/docs/design/codex-shell/continuity.md",
+      "label": "接班时核对当前版本、实测发现和下一步",
+      "registeredAt": "2026-12-24T13:16:16.310Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-3a62dac47b9a173bda5ae7f1",
+      "filePath": ".workbench/preview/project-team/520bf5df9342fb1bba5c5d62e81e3c474f72344ea851642ef02c0b9bc3664172/docs/design/codex-shell/return-path.md",
+      "label": "由基米把结果回给原发件人",
+      "registeredAt": "2026-12-24T13:36:11.324Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-3293ad42c6b7cfa45907a698",
+      "filePath": ".workbench/preview/project-team/b7eb71eabb6aa1c72269927070aba702dac2aae4803ffa8e4ed6e329d34fa6dc/docs/design/codex-shell/board.md",
+      "label": "机主查看双端协作进度",
+      "registeredAt": "2026-12-24T13:43:09.482Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-f91048c90fcf1cf1b4387d44",
+      "filePath": ".workbench/preview/project-team/dbd3ce732f701c78e6c481559723cad5e81b41992ff810c47bfc927a8adeeaa3/docs/design/codex-shell/start.md",
+      "label": "双端协作 · 从一个窗口开始",
+      "registeredAt": "2026-12-24T13:52:02.347Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-d57d8fe34df09acbbfaa702f",
+      "filePath": ".workbench/preview/project-team/8426e7a8b8ccb162ae32aa3bd9481183aea66924d1d0e4909c49d7af206d92ae/docs/design/codex-shell/contract.md",
+      "label": "双端协作 · 公共项目接口",
+      "registeredAt": "2026-12-24T13:52:08.681Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-e6fa171d4ad8885e1aeb9e66",
+      "filePath": ".workbench/preview/project-team/ac9e4959d2c1a1108909aaab34b772cdbbb674f7ec1cbe3d855331383469afdd/docs/design/codex-shell/phone-team.md",
+      "label": "从已配对的手机跟进本项目原会话",
+      "registeredAt": "2026-12-24T14:03:50.515Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-44c1bb32b07c080c680a2e3e",
+      "filePath": ".workbench/preview/project-team/713277473433d41dfa657a6755e3903e3faf56be385b221c5042ba95eb2d5318/docs/design/codex-shell/delivery-choice.md",
+      "label": "发起工作插入原会话，回信可选且默认排队",
+      "registeredAt": "2026-12-24T14:07:01.580Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-74f008074539b19ee74238ac",
+      "filePath": ".workbench/preview/project-team/0626758c02f6cee6bf5fd49b02358099d1fc52ceb0352b43a558294f20a83bd7/docs/design/codex-shell/remote-codex.md",
+      "label": "手机经公网直接与指定 Codex 原会话对话",
+      "registeredAt": "2026-12-24T14:14:58.768Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-16aab9a9200883728d703bd5",
+      "filePath": ".workbench/preview/project-team/0a971358fc0cb61326716027cd9d70932eeea9e53daf62af598a4bd796ad3791/docs/design/codex-shell/rooms.md",
+      "label": "总群和项目群，跨端会话入群即接班",
+      "registeredAt": "2026-12-24T14:22:34.428Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-5a9393bf58673e923cbfc4ed",
+      "filePath": ".workbench/preview/project-team/5f04548bebc61d230289214c12fdee382f7f8a1349cc48498bdf16b5dcb4150e/docs/design/codex-shell/pocket-plan.md",
+      "label": "随身外骨骼 · 主动汇报与签名覆盖更新",
+      "registeredAt": "2026-12-24T14:41:19.001Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-72ec63e04d09def6bdecc3a7",
+      "filePath": ".workbench/preview/project-team/98d023e33bea6fb0ffe658f4e7b4c93e0a25719f33458e08fcf899f88859aff1/docs/design/codex-shell/long-collaboration.md",
+      "label": "长开发接班 · 方向变化、工作范围和送验原件",
+      "registeredAt": "2026-12-24T14:55:53.168Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-1e5b09e67065977a0c9ac2a9",
+      "filePath": ".workbench/preview/project-team/12ab8afee9cbf2a65766603b0a507c8c9a304e86349bff8d67ab95c4d55d7c96/docs/design/codex-shell/attachment-plan.md",
+      "label": "快捷窗与手机 · 混合附件完整交付",
+      "registeredAt": "2026-12-24T15:09:21.191Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-25e9148b4e56b9109993f0c0",
+      "filePath": ".workbench/preview/project-team/577d0c771d8be4971bd54bb9d171be061a66e3bda3425f00ce2760664f3b8795/docs/design/codex-shell/guarded-save.md",
+      "label": "保存成品时保护人刚刚改过的内容",
+      "registeredAt": "2026-12-24T15:27:02.772Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-c596396f0f80e00b270538e6",
+      "filePath": ".workbench/preview/project-team/4538fefcf5a52045af2f5e8f8da3568ccb3124b5070c107c93f7b12442a2a987/docs/design/codex-shell/seat-delivery.md",
+      "label": "作战室向协商好的原会话交付分工",
+      "registeredAt": "2026-12-24T15:27:17.498Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-a37874f2f9ae36448e193179",
+      "filePath": ".workbench/preview/project-team/2a501ea4cae10cffe0725415345aeff7ec0a3fa2bed48f86a8653c77f595d392/docs/design/codex-shell/visible-history.md",
+      "label": "切换原会话后恢复其可见消息和进度",
+      "registeredAt": "2026-12-24T15:41:57.447Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-baed95546964ca93a4f5934e",
+      "filePath": ".workbench/preview/project-team/c1c6c841345497f124ac0440d7211eca4beb11943e4009c7e91ad32bf85d7f04/docs/design/codex-shell/ag-visible-plan.md",
+      "label": "反重力插件交付可见记录来源与读取规则",
+      "registeredAt": "2026-12-24T15:47:05.396Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-270ace3fea3f0a1902fd87f3",
+      "filePath": ".workbench/preview/project-team/811bbb38f8a5a0d03aba4d04f03bc299d1c4ed27323d07b6e3c4f1caba0d1a3e/docs/design/codex-shell/busy-resume.md",
+      "label": "高负载时保持接手可用，按原号查写入结果",
+      "registeredAt": "2026-12-24T15:48:14.261Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-3f4f034c15cef3dc9b38d776",
+      "filePath": ".workbench/preview/project-team/a50468ab76693e0da7352993d55798385a2589a16a60d9d07b8bf94dfb6dbb2d/docs/design/codex-shell/ag-visible-contract.md",
+      "label": "反重力可见记录来源与解析契约 ag-0.7.0-r1",
+      "registeredAt": "2026-12-24T16:02:35.924Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-91caf61f763cd2c31afb1386",
+      "filePath": ".workbench/preview/project-team/3c7ffc36a1aede476e482ecabb1965847139acd37f53a4c25499ec80783736ec/docs/design/codex-shell/mobile-turns.md",
+      "label": "手机端按原投递查收指定会话的答复",
+      "registeredAt": "2026-12-24T16:08:38.625Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-43189a75ed6bcdf23a3d4d89",
+      "filePath": ".workbench/preview/project-team/3af1d156a4dd86334f1e33fa6bb006a77f6ee948442f753dace2324cebb5a8a5/docs/design/codex-shell/ag-visible-contract.md",
+      "label": "反重力可见记录来源与解析契约 ag-0.7.0-r2",
+      "registeredAt": "2026-12-24T16:11:46.769Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-336c7f6637d81657214957d4",
+      "filePath": ".workbench/preview/project-team/b420ac0d397c677154428cecbd64d6d41e6871730a899ca77156590aba4954e4/docs/design/codex-shell/preview-labels.md",
+      "label": "同一份沙盘按本次交付命名",
+      "registeredAt": "2026-12-24T16:21:11.499Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-d3280ec3f00464127a0fc674-834346ade835674578493b94",
+      "filePath": ".workbench/preview/project-team/db1dc422d3aa323b55b1d82bb4badc17118662f20995f0efa2b7a0296d89bd8e/docs/design/codex-shell/team-sandbox.html",
+      "label": "Codex 插件壳与公共项目协作 0.5 · codex-0.7.0-r1",
+      "registeredAt": "2026-12-24T16:25:46.713Z",
+      "kind": "web"
+    },
+    {
+      "versionId": "preview-bcde83c83dfcae290805241c",
+      "filePath": ".workbench/preview/project-team/cc3ac73bec2e6c8fc52f1f1c576683e49c5b1c815c02f49e138f67ad64927ea1/docs/design/codex-shell/busy-resume.md",
+      "label": "高负载时保持接手可用，按原号查写入结果 · busy-0.7.0-r1",
+      "registeredAt": "2026-12-24T16:25:56.056Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-ea19a071cdeba2fa46815484",
+      "filePath": ".workbench/preview/project-team/f475f11dcdf9628e9b71a8fcc8f85ae46e3d13c1b8bb4cefb8b1548db7987de8/docs/design/codex-shell/history-availability.md",
+      "label": "让人和智能体都能核对原会话记录来源",
+      "registeredAt": "2026-12-24T16:30:41.253Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-69a47066429b729d85f8c343",
+      "filePath": ".workbench/preview/project-team/1e9ac829989b8bee2f9538abaf03cc365ed3dced97fc7b4cf123928649bf4d68/docs/design/codex-shell/report-update.md",
+      "label": "从配对的手机汇报直接领取同签更新",
+      "registeredAt": "2026-12-24T16:30:54.271Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-092253389a4eec2c1ed9b325",
+      "filePath": ".workbench/preview/project-team/1aadca5e0e98db4c796b9130c87425ff946ed939defbb3dff0e8e29796dd8f3f/docs/design/codex-shell/room-handoff.md",
+      "label": "入群带原件，逐人核对投递和签收",
+      "registeredAt": "2026-12-24T16:39:41.323Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-e1131b521d9a7290f2ac1044",
+      "filePath": ".workbench/preview/project-team/711fa27269fb3aca55fe87eca422cd67479f2066eba1bb7b2626a3c1e2af9fcb/docs/design/codex-shell/ag-history-handoff.md",
+      "label": "反重力原会话的可见记录与手机接班",
+      "registeredAt": "2026-12-24T16:50:47.775Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-68d223d853798ad0cd505aad",
+      "filePath": ".workbench/preview/project-team/fe15585df19cbd432910e1d797fd58b9bf44899eea81b22dc293917a995d25a7/docs/design/codex-shell/room-conversation.md",
+      "label": "从群发言人与收件人打开原会话",
+      "registeredAt": "2026-12-24T16:57:10.685Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-fe892601765a4fe8ece50e5f",
+      "filePath": ".workbench/preview/project-team/b1918aa2b7c06f5e4392452119c977003c370da326468fbe70970342ce69268e/docs/design/codex-shell/ag-history-handoff-shell.md",
+      "label": "反重力薄壳 T-0038 实现与契约说明",
+      "registeredAt": "2026-12-24T17:07:21.713Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-e0ac591e32f8f9213fce1a72",
+      "filePath": ".workbench/preview/project-team/62361d7eda708b9ed270577b125ed366a9f0261b9da876ad5e2faee1c058054e/docs/design/codex-shell/phone-answer-alert.md",
+      "label": "离开聊天页也能查收正式回信",
+      "registeredAt": "2026-12-24T17:09:50.971Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-40b267ddfd4e9814b8a9df1d",
+      "filePath": ".workbench/preview/project-team/294234ea2cb1c95efce7fe73747788be3b55fd945aa77ea541d1ba57909a5a74/docs/verification/project-audit.html",
+      "label": "逐项实测既有功能与两种使用体验 · audit-0.7.0-r1",
+      "registeredAt": "2026-12-24T17:17:19.750Z",
+      "kind": "web"
+    },
+    {
+      "versionId": "preview-86f8937ed5ba0270f1facad4",
+      "filePath": ".workbench/preview/project-team/6576e8ad9be119fecef47ac81bf35d05a62a419b1f011c83ff06551f84c1ea1c/docs/design/codex-shell/ag-history-handoff-shell.md",
+      "label": "反重力薄壳 T-0038 实现与契约说明 (r2)",
+      "registeredAt": "2026-12-24T17:26:53.632Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-d66abe3a034c4a5d5ca81554",
+      "filePath": ".workbench/preview/project-team/dee381253fc3fe457dfc12526be67d78657b0b64035e109bf28bb0f2936917dc/docs/design/codex-shell/report-followup.md",
+      "label": "离线手机的原汇报可接续同签更新",
+      "registeredAt": "2026-12-24T17:28:49.619Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-24a661544cbf527a5fed6861",
+      "filePath": ".workbench/preview/project-team/fa2f8c6e72b9d05f0f359aa7c3b5bd8a2f0b1f5f4dbe9def135ac9fdd9c58585/docs/design/codex-shell/legacy-catchup.md",
+      "label": "旧会话从空信箱按项目指纹接班",
+      "registeredAt": "2026-12-24T17:36:07.003Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-24f0399b6004ee8dead47366",
+      "filePath": ".workbench/preview/project-team/2e2c5f1308b084120f145cb8955d16482b46f8b78b62123f961f329bd2e46a84/docs/design/codex-shell/host-execution-evidence.md",
+      "label": "模型和档位是否真的执行，回执应说清楚",
+      "registeredAt": "2026-12-24T17:41:30.598Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-5a27dcae2acb829f735ee9c5",
+      "filePath": ".workbench/preview/project-team/2284a52202b4a34875e4102522636e9cdd8647b94476415f539d3e76f611ae00/docs/design/codex-shell/transport-fidelity.md",
+      "label": "转发途中不丢宿主和选型，未回信不报完成",
+      "registeredAt": "2026-12-24T17:50:25.847Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-342f0c62df5749dbcc5e23e5",
+      "filePath": ".workbench/preview/project-team/8318c643e4b989e221358494704d0ffa0e4224106b665f32b458e9dd81022ae1/docs/design/codex-shell/dsh-delivery-selection.md",
+      "label": "DSH 指定会话及选型核对",
+      "registeredAt": "2026-12-24T17:55:38.957Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-cf546bd324e1e05d42274988",
+      "filePath": ".workbench/preview/project-team/813e15b725327040faf58da3f9d2a753ba8afdc6554746521aff36a8e9e46cf6/docs/design/codex-shell/active-ag-history.md",
+      "label": "反重力活跃原会话的公开上下文来源",
+      "registeredAt": "2026-12-24T18:06:04.198Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-cf546bd324e1e05d42274988-3e02ba01e339aa4721d36dbd",
+      "filePath": ".workbench/preview/project-team/813e15b725327040faf58da3f9d2a753ba8afdc6554746521aff36a8e9e46cf6/docs/design/codex-shell/active-ag-history.md",
+      "label": "中枢对活跃原会话的来源登记",
+      "registeredAt": "2026-12-24T18:06:44.677Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-bf938c6fee8d9df0da6a78fb",
+      "filePath": ".workbench/preview/project-team/215c92cb8d57e8fefd4a6d5736f7074d97e05b12527e91646989ae6572abe3a4/docs/design/codex-shell/active-ag-history-shell.md",
+      "label": "反重力薄壳 T-0046 PreToolUse 五字段来源上报说明",
+      "registeredAt": "2026-12-24T18:11:45.190Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-2f295c33eb38213e0042a6d1",
+      "filePath": ".workbench/preview/project-team/bee9060183054598a2a8e6ff47bdd97e1028dac7afc5495bc17fafca3fa5f433/docs/design/codex-shell/native-catchup.md",
+      "label": "Codex 0.8.0 原生接班与插件交付",
+      "registeredAt": "2026-12-24T18:13:28.412Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-fd5795b5d50159190d1bd4f4",
+      "filePath": ".workbench/preview/project-team/53a32002a6a4820023337c4a4baa6872e986c70102d7e16fb5c67385ad38b92f/docs/design/codex-shell/running-package.md",
+      "label": "电脑区分手机上报的版本和正在运行的包",
+      "registeredAt": "2026-12-24T18:18:50.407Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-fd5795b5d50159190d1bd4f4-7edb852bc31280c30d24fc51",
+      "filePath": ".workbench/preview/project-team/53a32002a6a4820023337c4a4baa6872e986c70102d7e16fb5c67385ad38b92f/docs/design/codex-shell/running-package.md",
+      "label": "手机运行新版本后回传本应用包摘要",
+      "registeredAt": "2026-12-24T18:19:51.955Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-ccc2143955431b7947a0851d",
+      "filePath": ".workbench/preview/project-team/ce5e0f2b1ba416e28de998e274895b287027fbdb57ce7dc23f1db477e071c9d2/docs/design/codex-shell/active-ag-history-shell.md",
+      "label": "反重力薄壳 T-0046 PreToolUse 五字段来源上报说明 (r2)",
+      "registeredAt": "2026-12-24T18:24:35.734Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-7be24abe687ee1a665c6201d",
+      "filePath": ".workbench/preview/project-team/b0913e7d7b597f4168a609325ff740d9c99cccbf2e68daa300e77a451a720956/docs/design/codex-shell/verification-runners.md",
+      "label": "正式回归不会漏掉原生测试文件",
+      "registeredAt": "2026-12-24T18:34:58.105Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-47dc73cdbd60de601e78caec",
+      "filePath": ".workbench/preview/project-team/83bcab72d80c11a5269f127f89092219f09d70c4a60a4442f2eeef0498b98384/docs/design/codex-shell/independent-assist.md",
+      "label": "原会话按项目方向发起一次独立试做",
+      "registeredAt": "2026-12-24T18:45:34.028Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-2d70558860cc1cc69c28f067",
+      "filePath": ".workbench/preview/project-team/a5d74649689b7d15d9717ab4210dc893813a98d1c62f989834954ae253a770de/docs/design/codex-shell/room-directory.md",
+      "label": "补全总群与项目群会话目录、允许本人补签旧件",
+      "registeredAt": "2026-12-24T18:49:58.546Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-982ec12dc5fa55402a308125",
+      "filePath": ".workbench/preview/project-team/90a81cf52bd38489bb141ecf73d7f9df6be000f9f14edc268e7ef5919222999e/docs/design/codex-shell/room-address.md",
+      "label": "由参与者在项目群内按本人身份直接点名",
+      "registeredAt": "2026-12-24T18:50:46.811Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-8e419bc4c4f220ca815a443f",
+      "filePath": ".workbench/preview/project-team/24a17a6c48bed593b2d1dd5558e906685bb2fd80046cae836700d99413f9db7a/docs/design/codex-shell/test-host-isolation.md",
+      "label": "让跨软件测试隔离外层会话和桥地址",
+      "registeredAt": "2026-12-24T19:01:11.741Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-9ccfa421be96a1e02647a4de",
+      "filePath": ".workbench/preview/project-team/0810821841d341e2bfa27bd22b7777ef548e4d4f81fa7c20378c46bfc2ec78d4/docs/design/codex-shell/source-receipt.md",
+      "label": "对手机与桌面分仓交付提供本机逐文件复核",
+      "registeredAt": "2026-12-24T19:01:37.813Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-7eb37a08f40170f7f7fc197f",
+      "filePath": ".workbench/preview/project-team/189025f11aaa8073fd85a8dc0f915bc2855c87a844c32b31bf5bf2539c3790fc/docs/design/codex-shell/review-state.md",
+      "label": "接班时明确新版待复验和旧版判定",
+      "registeredAt": "2026-12-24T19:08:44.802Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-c93b1b529e7dcd754ff2b46e",
+      "filePath": ".workbench/preview/project-team/18608bdc8f2061f06075a376dd9f8dfb3221a99c08342170dbc61849624b1cc1/docs/design/codex-shell/claim-guidance.md",
+      "label": "认领同级路径时提示先取新再放旧",
+      "registeredAt": "2026-12-24T19:08:56.363Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-c1c4e37aea80464da12e2303",
+      "filePath": ".workbench/preview/project-team/772a49199cc972af3149f59642b0a3fdfb3b9236e439e7833c4c73e9b5bcafd0/docs/design/codex-shell/phone-room-roster.md",
+      "label": "手机版群成员搜索与缺失名单保护",
+      "registeredAt": "2026-12-24T19:11:29.871Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-460f8ff40bdf0015e04601ed",
+      "filePath": ".workbench/preview/project-team/12c8f09509ab1ec13093bfe5c57d3933183c0bb8c66fe5d4e9daada83a5f995e/docs/design/codex-shell/session-activity.md",
+      "label": "原会话没有完整历史时，补上本会话实际项目工作",
+      "registeredAt": "2026-12-24T19:11:48.806Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-a229623a35967ebe652d94b3",
+      "filePath": ".workbench/preview/project-team/37b9d735628f6e60b6149cac2dfc08be62098e65090d23e20c08ae2a3dcef085/docs/design/codex-shell/peer-attention.md",
+      "label": "避免短时间连续点名，主动展示待本人查收的原件",
+      "registeredAt": "2026-12-24T19:12:03.281Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-040c3ef8f9f55133f62137d5",
+      "filePath": ".workbench/preview/project-team/36788c6e6c57fb8ebdd7a5b080d8d336b848877cd218ff474d7f7a2882554668/docs/design/codex-shell/recipient-binding.md",
+      "label": "按机主确认时的收件对象投递",
+      "registeredAt": "2026-12-24T19:20:15.131Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-1f012978e7255e89877be681",
+      "filePath": ".workbench/preview/project-team/df58feea1f4f916614819fa110c937591a2866c2d6cd14e99080b47ecb920f7a/docs/design/codex-shell/session-align.md",
+      "label": "同一宿主的会话分别确认方向",
+      "registeredAt": "2026-12-24T19:31:35.816Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-c6b11e6e24a33544a294fce6",
+      "filePath": ".workbench/preview/project-team/5befbb95d00a8891d0a0aa60bb9a1a3c858448c33698560175a1e33024989ff8/docs/design/codex-shell/assist-entry.md",
+      "label": "Codex 原会话调用独立试做与查回",
+      "registeredAt": "2026-12-24T19:33:23.555Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "preview-731a0013f4b0802d3562397e",
+      "filePath": ".workbench/preview/project-team/701d653e316fa5cfa8476741b35548bbe82ee51dd45bc9315439b5f63ea2e5f9/docs/design/codex-shell/phone-install-once.md",
+      "label": "在手机上选择一次同签系统自更新",
+      "registeredAt": "2026-12-24T19:41:26.877Z",
+      "kind": "markdown"
+    },
+    {
+      "versionId": "quick-1-9dffab11-2e8b558b",
+      "filePath": ".workbench/preview/quick-1-9dffab11-2e8b558b.html",
+      "label": "外骨骼自举 1 步直出沙盘实测",
+      "registeredAt": "2026-12-25T18:00:19.824Z",
+      "kind": "web"
+    },
+    {
+      "versionId": "preview-10ebf84ad66b34e89201534e",
+      "filePath": ".workbench/preview/project-team/203c631844df0586b56128d3cdcae7942354da00fbef7f0611e81bada75aa548/qa-artifacts/harness-v2/join/mobile-trial.html",
+      "label": "离开电脑，手机能接着做什么？六张安卓实测原屏",
+      "registeredAt": "2026-12-26T14:02:12.144Z",
+      "kind": "web"
     }
   ]
 }

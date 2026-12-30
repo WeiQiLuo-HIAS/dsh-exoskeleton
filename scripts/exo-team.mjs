@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { catchup } from "../shells/codex/catchup.mjs";
 import { openClient } from "../shells/codex/client.mjs";
 import { fromSelection } from "./project-attachment.mjs";
-import { verifyRoomProtocol } from "../organs/team/channels.mjs";
+import { checkRoomIntent, verifyRoomProtocol, confirmRoomDetail } from "../organs/team/channels.mjs";
 
 const installed = join(homedir(), ".gemini", "config", "plugins", "exoskeleton-shell", "server", "mcp-server.mjs");
 const ensure = (v, msg) => { if (!v) throw Error(msg); };
@@ -20,14 +20,16 @@ const callerKeys = ["actor", "actorHost", "fromHost", "hostId", "sessionId", "ac
 
 // Discovery has no workspace hint. A projectless CWD is never an enrollment request.
 async function run(action) {
-  if (!action || action === "--help") return {
-    usage: "将 UTF-8 JSON 对象传给标准输入。格式为 {workspaceDir, ticketId?, ...该动作的参数}。调用 node scripts/exo-team.mjs resume。用 help 查字段。",
+  if (!action || action === "--help" || action === "-h" || action === "help") return {
+    usage: "将 UTF-8 JSON 对象传给标准输入。格式为 {workspaceDir, ticketId?, ...该动作的参数}。例如 echo '{\"workspaceDir\":\"...\"}' | node scripts/exo-team.mjs resume。help 直接输出并退出，不等待标准输入。",
     origin: "由所在会话与对应的正式插件提供。不能传 actor 或 sessionId。读写都不需要切换前台。",
     reads: [...reads], examples: ["catchup", "discover", "resume", "align", "review", "wake"],
     directionRef: "wake 和 artifact_track、artifact_check、artifact_write 需提供已核对的 directionRef。其他写入可以省略。若操作依赖某版方向，传入读到的原值，冲突后先回读。脚本不代填版本或自动对齐。",
     catchup: "旧壳先用 exo_inbox({}) 取得 projectAccess.client。以空对象列项目，传项目指纹 projectKey 和可选的 ticketId 接班。不猜目录。",
     assist:"新版 Codex 调 exo_assist。旧会话与反重力在本机用同目录 exo-assist.mjs --help，先 plan 核对主机、型号、档位与题面；仅有授权时 start 一次。status 凭原项目与原号回查。",
     source:"随包 exo-source.mjs --help，freeze 与 verify 按明确选择的相对路径在本机逐件比对。",
+    thought:'「一起想想」来信用同目录 exo-thought.mjs locate，传 {"postRef":"正式第 12 帖"}，用来信里的完整帖号替换示例。按返回的 read 参数打开，无需项目目录。',
+    room:"群聊与蜂巢协作原语（线索归集、精确引用、要求快照）请直接运行 node scripts/exo-room.mjs help 或 node scripts/exo-room.mjs help <动作名>。",
   };
   ensure(process.argv.length === 3 && /^[a-z_]+$/.test(action), "只接受动作名，参数经标准输入传递");
   const ag = has("ANTIGRAVITY_CONVERSATION_ID");
@@ -74,9 +76,14 @@ async function run(action) {
   };
   try {
     if (action === "catchup") return await catchup(invoke, input, ag ? "antigravity" : codex ? "codex" : null);
-    if (action.startsWith("room_")) await verifyRoomProtocol(action,args,()=>invoke("help",{}));
+    if (action.startsWith("room_")) {
+      // An updated standalone host probes the core itself. Older hosts still need this client's probe.
+      if (c.init?.capabilities?.experimental?.["exoskeleton/roomProtocol"]?.preflight === 1) checkRoomIntent(action,args);
+      else await verifyRoomProtocol(action,args,()=>invoke("help",{}));
+    }
     await fromSelection(action, args);
     const result = await invoke(action, args);
+    if (action==="room_send") confirmRoomDetail(args,result?.room?.message);
     if (action==="room_history" && args.sentRequestId)
       ensure(result?.room?.sentRequestId===args.sentRequestId && result.room.messages?.length===1 &&
         result.room.messages[0]?.self===true, "结果与本人原请求号不符，请回原群核对。");

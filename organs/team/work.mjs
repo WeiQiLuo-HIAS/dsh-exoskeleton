@@ -1,9 +1,10 @@
 import { cards, check, only, organ, state, text } from "./common.mjs";
 import { ticketDetail } from "./resume.mjs";
-import { checkAttachment, findNode, nodeRef, plan, preview } from "./project.mjs";
-import { evaluatePassValidity, inspectDelivery, manifest, prepareDeliveryRecord, recordDelivery, stamp, verifyRecord } from "./files.mjs";
+import { checkAttachment, findNode, nodeRef, plan, preview, savedPreviews } from "./project.mjs";
+import { inspectDelivery, manifest, prepareDeliveryRecord, recordDelivery, stamp } from "./files.mjs";
 import { basis } from "./coordination.mjs";
-import { reports, blocking } from "./handover.mjs";
+import { checkParticipantPass } from "../../core/participant-review/pass.mjs";
+import { restoreRecord } from "../../core/participant-review/records.mjs";
 import { receiptForReview } from "./participation.mjs";
 
 const actions = {
@@ -76,15 +77,19 @@ async function submit(api, s, t, a) {
   let tag = "";
   if (a.preview !== undefined) {
     only(a.preview, ["versionId", "filePath", "label", "attachment", "kind", "items"]);
-    const before = s.previews?.currentVersionId;
+    // The board displays the latest available preview when nobody chose one.
+    // Compare saved selections, not the display fallback that register can change.
+    const { currentVersionId, approvedVersionId } = await savedPreviews(api, s);
     const ref = a.preview;
     const id = ref.filePath !== undefined || ref.attachment !== undefined || ref.items !== undefined
       ? (await plan(api, s.workspaceDir, "preview", { ...ref, op: "register" })).versionId
       : text(ref.versionId, "preview.versionId", 100);
     const refreshed = await state(api, s.workspaceDir);
     const v = await preview(api, refreshed, id);
-    check(v.integrity === "matched" && /^[a-zA-Z0-9._-]{1,100}$/.test(id) &&
-      refreshed.previews.currentVersionId === before, "未确认冻结预览或全局预览已变化，请回读");
+    check(v.integrity === "matched" && /^[a-zA-Z0-9._-]{1,100}$/.test(id), "未确认本次冻结预览，请回读");
+    const after = await savedPreviews(api, refreshed);
+    check(after.currentVersionId === currentVersionId && after.approvedVersionId === approvedVersionId,
+      "送验期间项目选中或批准的预览已变化，请回读");
     tag = "\n\n<!-- exo-preview " + id + " " + v.sha256 + " -->";
     binding.previewRef = { versionId: id, sha256: v.sha256 };
   }
@@ -131,36 +136,28 @@ async function review(api, s, t, a) {
   const report = text(a.report, "report", 48000) + (outsideScope.length
     ? "\n\n## 本单以外或另验的范围\n\n" + outsideScope.map(item => "- " + item).join("\n") : "");
   check(report.length <= 48000, "报告与单外说明合计至多 48000 字");
+  let recovered;
   if (required) {
     const blueprintCheck = text(a.blueprintCheck, "blueprintCheck");
-    const info = verifyRecord(api, t, await inspectDelivery(s.workspaceDir, m, t.usageGuideMd));
-    await checkAttachment(api, s, info);
-    const directionCurrent = info.basisRef === basis(api.team, s, m.nodeId);
-    const openBlockingCount = blocking(reports(api, t.ticketId), m).length;
-    const passCheck = evaluatePassValidity({
-      column: t.column,
-      requireDone: false,
-      deliveryState: m.deliveryState,
-      deliveryVersion: m.deliveryVersion,
-      deliveredBy: m.deliveredBy,
-      testedVersion: a.testedVersion,
-      verdict,
-      reviewerActor: api.actor,
-      staleForCurrentVersion: false,
-      integrity: info.integrity,
-      directionCurrent,
-      requiredScope: mustTest,
-      coveredScope,
-      uncoveredScope,
-      missingBlocks,
-      openBlockingCount,
-      blueprintCheck,
-      requireBlueprintCheck: true,
+    // A standalone or older tool provider may not perform the participant check.
+    // Keep this entry point responsible for checking before it invokes wb_review.
+    recovered = await checkParticipantPass({
+      workspaceDir: s.workspaceDir, timeline: api.timeline, ticketId: t.ticketId, ticketRef: t.ticketRef, meta: m,
+      usageGuideMd: t.usageGuideMd, actor: api.actor, testedVersion: a.testedVersion,
+      environment, operations, coveredScope, uncoveredScope, missingBlocks, blueprintCheck,
+      board: {
+        load: () => state(api, s.workspaceDir).blueprint,
+        loadLivePreview: () => state(api, s.workspaceDir).previews,
+      },
     });
-    check(passCheck.valid, passCheck.reasons[0] || "不满足独立验收通过条件");
+    if (recovered) {
+      const current = await ticketDetail(api, state(api, s.workspaceDir), t.ticketId);
+      check(current.ticketRef === t.ticketRef, "核对期间工单或使用说明已变更，请重新读取当前交付。");
+    }
   }
   await organ(api, s, "wb_review", { ticketId: t.ticketId, testedVersion: m.deliveryVersion, verdict, report,
     environment, operations, coveredScope, uncoveredScope, missingBlocks, blueprintCheck: a.blueprintCheck }, "qa");
+  return recovered;
 }
 
 export async function work(api, ws, input) {
@@ -181,13 +178,13 @@ export async function work(api, ws, input) {
     requireQa(s, m);
     if (!["start", "open_question"].includes(action)) check(m.executionMode === "participants",
       "此工单由原调度器管理，不能通过项目协作接管");
-    let binding;
+    let binding, recovered;
     if (action === "start") {
       check(t.column === "backlog" && !m.workerSessionId && !m.slotId && (m.executionMode === "participants" || m.held || m.actor === api.actor),
         "只允许开始未派发的协作工单，或接手已暂存或本人创建的待办工单");
       await organ(api, s, "wb_ticket", { action, ticketId, executionMode: "participants" }, "worker");
     } else if (action === "submit") binding = await submit(api, s, t, a);
-    else if (action === "review") await review(api, s, t, a);
+    else if (action === "review") recovered = await review(api, s, t, a);
     else if (action === "rework") {
       check(t.column === "in-review", "须从待验工单返工");
       await organ(api, s, "wb_ticket", { action, ticketId, reason: text(a.reason, "reason") });
@@ -215,6 +212,7 @@ export async function work(api, ws, input) {
       const last = after.meta.lastVerification;
       check(last?.actor === api.actor && last.testedVersion === a.testedVersion && last.verdict === a.verdict &&
         (after.column === "done") === (a.verdict === "pass"), "验收结果与请求不符，请先回读");
+      if (recovered) restoreRecord(api, recovered);
     } else check(after.column === "in-progress" && after.meta.executionMode === "participants", "未确认进入施工中，请先回读");
     return { workspaceDir: ws, ...summary(after), ...(binding ? { sha256: binding.sha256 } : {}),
       ...(binding?.previewRef ? { previewRef: binding.previewRef } : {}) };

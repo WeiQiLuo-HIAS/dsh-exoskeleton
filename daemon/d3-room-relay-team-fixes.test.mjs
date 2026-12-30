@@ -758,6 +758,7 @@ function createSyntheticTeamHarness(ws) {
     getState: () => stateObj,
     async handleTool(name, args, ctx) {
       if (name === "wb_plan" && args.action === "preview") {
+        if (args.op === "list") return structuredClone(stateObj.previews);
         if (args.op === "register") {
           const entry = {
             versionId: args.versionId,

@@ -79,7 +79,22 @@ export async function mobileCodexHistory(api, input) {
       return { ok: true, hostId: "codex", sessionId, workspaceDir: result.workspaceDir || workspaceDir,
         messages: result.messages.filter(m => clean(m?.text) &&
           ((m.role === "user" && m.phase === "user") || (m.role === "assistant" && ["final_answer", "commentary"].includes(m.phase)))
-        ).map(m => ({ id: clean(m.id), role: m.role, phase: m.phase, text: m.text })),
+        ).map(m => ({
+          id: clean(m.id),
+          role: m.role,
+          phase: m.phase,
+          text: m.text,
+          ...(m.relayMeta && typeof m.relayMeta === "object" ? { relayMeta: m.relayMeta } : {}),
+          ...(clean(m.origin) ? { origin: clean(m.origin) } : {}),
+          ...(clean(m.sourceLabel) ? { sourceLabel: clean(m.sourceLabel) } : {}),
+          ...(clean(m.deliveryId) ? { deliveryId: clean(m.deliveryId) } : {}),
+          ...(clean(m.requestId) ? { requestId: clean(m.requestId) } : {}),
+          ...(m.pendingSync === true ? { pendingSync: true } : {}),
+        })),
+        ...(clean(result.runState) ? { runState: clean(result.runState) } : {}),
+        ...(clean(result.statusText) ? { statusText: clean(result.statusText) } : {}),
+        ...(clean(result.threadStatus) ? { threadStatus: clean(result.threadStatus) } : {}),
+        ...(clean(result.latestTurnStatus) ? { latestTurnStatus: clean(result.latestTurnStatus) } : {}),
         ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}) };
     }
     if (result?.ok === false) return fail(result.status || 409, result.reason || "history_unavailable", result.error || "当前对话记录暂时不可用。");
@@ -121,17 +136,53 @@ export async function mobileCodexTurn(api, input) {
     }
     return fail(502, "target_receipt_mismatch", "Codex 回执与所选对话或请求不一致，未自动重发。");
   }
-  const completed = Boolean(result.ok && result.completed === true && !result.partial && clean(result.reply));
+  const confirmedTurnFailure = result.ok === false
+    && (result.reason === "turn_interrupted" || result.reason === "turn_failed")
+    && Boolean(clean(result.requestId))
+    && Boolean(clean(result.deliveryId))
+    && (!requestId || result.requestId === requestId)
+    && (!deliveryId || result.deliveryId === deliveryId)
+    && result.state === "failed"
+    && result.deliveryStatus === "failed";
+  if (confirmedTurnFailure) {
+    return {
+      ok: true, hostId: "codex", hostName: "Codex", sessionId, conversationId: sessionId,
+      sourceSessionId: sessionId, workspaceDir: result.workspaceDir || workspaceDir,
+      requestId: result.requestId, deliveryId: result.deliveryId,
+      completed: false, queued: false, partial: false,
+      deliveryStatus: "failed", state: "failed", reply: "",
+      reason: result.reason,
+      ...(clean(result.runState) ? { runState: clean(result.runState) } : {}),
+      ...(clean(result.statusText) ? { statusText: clean(result.statusText) } : {}),
+      ...(clean(result.threadStatus) ? { threadStatus: clean(result.threadStatus) } : {}),
+      ...(clean(result.latestTurnStatus) ? { latestTurnStatus: clean(result.latestTurnStatus) } : {}),
+    };
+  }
+  const hasReply = Boolean(clean(result.reply));
+  const noReply = result.noReply === true || result.deliveryStatus === "completed_no_reply" || result.state === "completed_no_reply";
+  const replyUnavailable = result.replyUnavailable === true;
+  const completed = Boolean(result.ok && result.completed === true && !result.partial && (hasReply || noReply || replyUnavailable));
   const queued = Boolean(result.ok && !completed && result.queued);
-  const partial = Boolean(result.ok && !completed && result.partial && clean(result.reply));
+  const partial = Boolean(result.ok && !completed && result.partial && hasReply);
+  const resolvedState = completed
+    ? (noReply && !hasReply ? "completed_no_reply" : "replied")
+    : partial ? "in_progress" : queued ? "queued" : result.ok ? (result.state || result.deliveryStatus) : "failed";
   return {
     ok: result.ok === true, hostId: "codex", hostName: "Codex", sessionId, conversationId: sessionId,
     sourceSessionId: sessionId, workspaceDir: result.workspaceDir || workspaceDir,
     requestId: result.requestId, deliveryId: result.deliveryId, completed, queued, partial,
-    deliveryStatus: result.deliveryStatus || (completed ? "sent_live" : queued ? "queued_codex" : "failed"),
-    state: completed ? "replied" : partial ? "in_progress" : queued ? "queued" : result.ok ? result.deliveryStatus : "failed",
-    reply: completed || partial ? result.reply : result.ok
-      ? (clean(result.reply) || "尚待 Codex 回复。") + (input.allowLast ? " 稍后在本对话发送“查上条回复”。" : "") : "",
+    deliveryStatus: result.deliveryStatus || (completed ? (noReply && !hasReply ? "completed_no_reply" : "sent_live") : queued ? "queued_codex" : "failed"),
+    state: resolvedState,
+    reply: completed
+      ? (hasReply ? result.reply : "")
+      : partial ? result.reply : result.ok
+        ? (clean(result.reply) || "尚待 Codex 回复。") + (input.allowLast ? " 稍后在本对话发送“查上条回复”。" : "") : "",
+    ...(noReply ? { noReply: true } : {}),
+    ...(replyUnavailable ? { replyUnavailable: true } : {}),
+    ...(clean(result.runState) ? { runState: clean(result.runState) } : {}),
+    ...(clean(result.statusText) ? { statusText: clean(result.statusText) } : {}),
+    ...(clean(result.threadStatus) ? { threadStatus: clean(result.threadStatus) } : {}),
+    ...(clean(result.latestTurnStatus) ? { latestTurnStatus: clean(result.latestTurnStatus) } : {}),
     ...(!result.ok ? { status: result.status || 409, reason: result.reason || "codex_unavailable",
       error: result.error || "暂时无法确认 Codex 回复，未自动重发。" } : {}),
   };

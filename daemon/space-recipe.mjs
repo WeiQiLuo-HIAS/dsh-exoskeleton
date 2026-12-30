@@ -1064,6 +1064,16 @@ export function mountSpaceRecipeRoutes(webServer, deps = {}) {
       sendJson(res, out.ok ? 200 : (out.status || 400), out);
     }),
 
+    regExact("/api/exoskeleton/space/create", "POST", async (req, res) => {
+      let body;
+      try { body = await readJsonBody(req); } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const out = createSpace(body);
+      sendJson(res, out.ok ? 200 : (out.status || 400), out);
+    }),
+
     regExact("/api/exoskeleton/spaces/recipe", "POST", async (req, res) => {
       let body;
       try { body = await readJsonBody(req); } catch (err) {

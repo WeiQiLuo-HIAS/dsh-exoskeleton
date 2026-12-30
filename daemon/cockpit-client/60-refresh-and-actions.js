@@ -129,6 +129,8 @@ function selectSpace(spaceId, opts) {
 
   if (targetView) {
     switchView(targetView, targetOpts);
+  } else if (isSidebarDrawerMode() && state.sidebarOpen) {
+    setSidebarOpen(false);
   }
   renderAllVisible();
   if (needWorkspaceSwitch) renderUndoPanel();
@@ -635,7 +637,7 @@ function isUserEditingInput() {
 function syncUiUpdateBanner() {
   var topBtn = $("uiUpdateBannerTop");
   var footBtn = $("uiUpdateBannerFooter");
-  var hasNewer = Boolean(state.newerUiBuildId);
+  var hasNewer = Boolean(state.newerUiBuildId && state.autoReloadBlocked);
   if (topBtn) {
     topBtn.classList.toggle("hidden", !hasNewer);
     if (hasNewer) topBtn.textContent = "界面已有新版 · 点击刷新";
@@ -650,13 +652,18 @@ function refreshHealthMeta() {
   return fetchJson("/health").then(function (res) {
     if (res.ok && res.data) {
       recordDaemonUrls(res.data);
+      state.sseDisconnected = false;
       if ($("bottomStatusText")) $("bottomStatusText").textContent = "本地核心运行中";
       var serverBuildId = typeof res.data.uiBuildId === "string" ? res.data.uiBuildId.trim() : "";
       var pageBuildId = getCurrentPageBuildId();
       if (serverBuildId && pageBuildId && serverBuildId !== pageBuildId) {
         state.newerUiBuildId = serverBuildId;
+        if (typeof handleDetectedUiUpdate === "function") {
+          handleDetectedUiUpdate({ uiBuildId: serverBuildId, targets: ["cockpit"], kind: "ui" });
+        }
       } else {
         state.newerUiBuildId = "";
+        state.autoReloadBlocked = false;
       }
       syncUiUpdateBanner();
       if (state.activeView === "rooms" && !state.roomsFrameLoaded && state.daemonOrigin) {
@@ -746,15 +753,618 @@ function refreshWorkspacesOverview() {
 
 function refreshSurfaceState() {
   var epoch = state.workspaceEpoch;
-  return fetchJson(withWorkspaceQuery("/api/exoskeleton/surface/state")).then(function (res) {
+  return fetchJson(withWorkspaceQuery("/api/exoskeleton/surface/state?includeTopics=1")).then(function (res) {
     if (epoch !== state.workspaceEpoch) return;
-    if (res.ok && res.data && res.data.ok !== false) state.surface = res.data;
+    if (res.ok && res.data && res.data.ok !== false) {
+      state.surface = res.data;
+      if (Array.isArray(res.data.topicTasks)) state.topicTasks = res.data.topicTasks;
+    }
     syncCollabNavVisibility();
     renderGlobalBadges();
     renderSideWorkbench();
     renderSpaceTabsBar();
     if (state.activeView === "collab") renderCollabStage();
     if (state.activeView === "home") renderHomeStage();
+  });
+}
+
+function refreshHandoffReadyItems() {
+  return fetchJson("/api/exoskeleton/handoff/ready").then(function (res) {
+    if (res.ok && res.data && res.data.ok !== false && Array.isArray(res.data.items)) {
+      state.handoffReadyItems = res.data.items.filter(function (x) { return x && x.acked !== true; });
+    }
+    renderGlobalBadges();
+    renderSideWorkbench();
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+  });
+}
+
+function detectMultiBrainIntent(text) {
+  var s = String(text || "").trim();
+  if (!s) return false;
+  return /(?:多找几个脑子|多个\s*AI\s*一起想|匿名讨论|多脑讨论|多方讨论|多方评审|多模型一起想|找几个\s*AI\s*一起|(?:找|请|拉|叫|让)\s*(?:几个|几位|两三个|两三位|两个|两位|三个|三位|多个|多位|不同)(?:人|位|个|助手|脑子|专家|审稿人|视角)?[^\n。！？?!]{0,10}(?:看看|想想|评|审|讨论|把把关|出出主意|给[^\n。！？?!]{0,8}建议|分别)|分别(?:看看|想想|评估|评审|给出建议)|几个人(?:一起|分别)?(?:看看|想想|讨论|评审))/i.test(s);
+}
+
+function detectAnonymousIntent(text) {
+  var s = String(text || "").trim();
+  if (!s) return false;
+  return /匿名讨论|匿名隐藏|盲审|匿名/i.test(s);
+}
+
+function makeThoughtRequestId(prefix) {
+  return String(prefix || "thought") + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+}
+
+function thoughtModelKey(m) {
+  if (!m || typeof m !== "object") return "";
+  return [String(m.host || ""), String(m.model || ""), String(m.effort || "")].join("::");
+}
+
+function getSelectedThoughtParticipants() {
+  var models = Array.isArray(state.thoughtModels) ? state.thoughtModels : [];
+  var sel = state.thoughtSelectedModelKeys && typeof state.thoughtSelectedModelKeys === "object"
+    ? state.thoughtSelectedModelKeys : {};
+  var perspectives = state.thoughtModelPerspectives && typeof state.thoughtModelPerspectives === "object"
+    ? state.thoughtModelPerspectives : {};
+  var out = [];
+  for (var i = 0; i < models.length; i += 1) {
+    var m = models[i];
+    if (!m) continue;
+    var k = thoughtModelKey(m);
+    if (!k || !sel[k]) continue;
+    var entry = {
+      host: String(m.host || ""),
+      model: String(m.model || "")
+    };
+    if (m.effort) entry.effort = String(m.effort);
+    var explicitPerspective = typeof perspectives[k] === "string" ? perspectives[k].trim() : "";
+    if (explicitPerspective) entry.perspective = explicitPerspective;
+    out.push(entry);
+  }
+  return out;
+}
+
+function refreshThoughtModels(force) {
+  if (state.thoughtModelsLoading) return Promise.resolve();
+  if (!force && state.thoughtModelsLoaded && Array.isArray(state.thoughtModels) && state.thoughtModels.length > 0) {
+    return Promise.resolve();
+  }
+  state.thoughtModelsLoading = true;
+  state.thoughtModelsError = "";
+  if (typeof renderHomeQuickThoughtPanel === "function") renderHomeQuickThoughtPanel();
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "models" })
+  }).then(function (res) {
+    state.thoughtModelsLoading = false;
+    state.thoughtModelsLoaded = true;
+    if (res.status === 404) {
+      state.thoughtModels = [];
+      state.thoughtModelsError = "当前后端尚未启用统一议题服务（可更新或重启服务后刷新阵容）";
+    } else if (res.ok && res.data && res.data.ok !== false && Array.isArray(res.data.models)) {
+      state.thoughtModels = res.data.models.filter(Boolean);
+      state.thoughtModelsError = "";
+    } else {
+      state.thoughtModelsError = (res.data && res.data.error) || res.error || "暂未能获取可用模型阵容";
+    }
+    if (typeof renderHomeQuickThoughtPanel === "function") renderHomeQuickThoughtPanel();
+  });
+}
+
+function refreshThoughtTopics() {
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "list" })
+  }).then(function (res) {
+    if (res.ok && res.data && res.data.ok !== false && Array.isArray(res.data.topics)) {
+      state.thoughtTopics = res.data.topics.filter(Boolean);
+    } else if (res.status === 404) {
+      state.thoughtTopics = [];
+    }
+    syncCollabNavVisibility();
+    renderGlobalBadges();
+    renderSideWorkbench();
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+  });
+}
+
+function readThoughtTopicDetail(topicId, opts) {
+  var tid = String(topicId || "").trim();
+  var forceReload = Boolean(opts && opts.forceReload);
+  if (!tid) return Promise.resolve(null);
+  if (!forceReload && state.thoughtDetailsById && state.thoughtDetailsById[tid]) {
+    delete state.thoughtDetailsById[tid];
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+    return Promise.resolve(null);
+  }
+  if (state.thoughtReadingIds && state.thoughtReadingIds[tid]) return Promise.resolve(null);
+  state.thoughtReadingIds[tid] = true;
+  if (state.activeView === "home") renderHomeStage();
+  if (state.activeView === "collab") renderCollabStage();
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "read", topicId: tid })
+  }).then(function (res) {
+    delete state.thoughtReadingIds[tid];
+    var parsed = null;
+    if (res.ok && res.data && res.data.ok !== false) {
+      parsed = {
+        topic: res.data.topic || null,
+        floors: Array.isArray(res.data.floors) ? res.data.floors : [],
+        pendingVerifications: Array.isArray(res.data.pendingVerifications) ? res.data.pendingVerifications : [],
+        conclusion: res.data.conclusion || null
+      };
+      state.thoughtDetailsById[tid] = parsed;
+    } else if (!(opts && opts.silentError)) {
+      showToast((res.data && res.data.error) || res.error || "暂未能读取该议题详情");
+    }
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+    return parsed;
+  });
+}
+
+function rethinkThoughtTopic(topicId) {
+  var tid = String(topicId || "").trim();
+  if (!tid || (state.thoughtRethinkingIds && state.thoughtRethinkingIds[tid])) return Promise.resolve();
+  state.thoughtRethinkingIds[tid] = true;
+  if (state.activeView === "home") renderHomeStage();
+  if (state.activeView === "collab") renderCollabStage();
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      action: "rethink",
+      topicId: tid,
+      requestId: makeThoughtRequestId("thought-rethink")
+    })
+  }).then(function (res) {
+    delete state.thoughtRethinkingIds[tid];
+    var d = res.data || {};
+    if (res.status === 404) {
+      showToast("当前后端尚未启用三思复核接口（404），请更新或重启后端后再试");
+    } else if (res.ok && d.ok !== false) {
+      showToast(sanitizePlainCopy(d.message || d.notice || "已发起独立临时席位三思复核，将只读题面与显式事实重审"));
+      refreshThoughtTopics();
+      readThoughtTopicDetail(tid, { forceReload: true, silentError: true });
+    } else {
+      showToast(sanitizePlainCopy(d.error || res.error || "三思复核未能发起，请核对后端状态"));
+    }
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+  });
+}
+
+function delegateThoughtTopicWithFreshRead(topicId) {
+  var tid = String(topicId || "").trim();
+  if (!tid || (state.thoughtDelegatingIds && state.thoughtDelegatingIds[tid])) return Promise.resolve();
+  var cachedTopic = (state.thoughtTopics || []).find(function (x) { return x && x.topicId === tid; }) || {};
+  var cachedDetail = state.thoughtDetailsById && state.thoughtDetailsById[tid] ? state.thoughtDetailsById[tid] : null;
+  var knownStale = Boolean(
+    (cachedTopic.conclusion && cachedTopic.conclusion.stale === true)
+    || (cachedDetail && cachedDetail.conclusion && cachedDetail.conclusion.stale === true)
+  );
+  state.thoughtDelegatingIds[tid] = true;
+  if (state.activeView === "home") renderHomeStage();
+  if (state.activeView === "collab") renderCollabStage();
+
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "read", topicId: tid })
+  }).then(function (res) {
+    delete state.thoughtDelegatingIds[tid];
+    var d = res.data || {};
+    if (!res.ok || d.ok === false) {
+      if (state.activeView === "home") renderHomeStage();
+      if (state.activeView === "collab") renderCollabStage();
+      if (knownStale) {
+        showToast("原结论已陈旧且未能拉取最新补充原文，已阻止把过期结论转入委托");
+      } else {
+        showToast(sanitizePlainCopy(d.error || res.error || "未能拉取最新议题原文，暂未转入委托"));
+      }
+      return;
+    }
+
+    var latestTopic = d.topic && typeof d.topic === "object" ? d.topic : cachedTopic;
+    var floors = Array.isArray(d.floors) ? d.floors : [];
+    var latestConclusion = d.conclusion || (latestTopic && latestTopic.conclusion) || null;
+    state.thoughtDetailsById[tid] = {
+      topic: latestTopic,
+      floors: floors,
+      pendingVerifications: Array.isArray(d.pendingVerifications) ? d.pendingVerifications : [],
+      conclusion: latestConclusion
+    };
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+
+    var titleText = String((latestTopic && latestTopic.title) || cachedTopic.title || (latestTopic && latestTopic.question) || "多脑议题转委托");
+    var questionText = String((latestTopic && latestTopic.question) || cachedTopic.question || "");
+    var isStale = Boolean(latestConclusion && typeof latestConclusion === "object" && latestConclusion.stale === true);
+
+    if (isStale) {
+      var recentFloorLines = floors.slice(-3).map(function (fl, idx) {
+        var txt = String((fl && (fl.text || fl.content || fl.body || fl.summary)) || "").trim();
+        var who = String((fl && (fl.authorLabel || fl.alias || fl.author || fl.speaker || fl.role || ("补充楼层 " + (idx + 1)))) || "").trim();
+        return txt ? (who + "：" + txt) : "";
+      }).filter(Boolean);
+      var freshContext = [
+        "【请先核对最新补充条件，原结论已陈旧且未带入】",
+        questionText ? ("原题：" + questionText) : "",
+        recentFloorLines.length > 0 ? ("最新补充楼层：\n" + recentFloorLines.join("\n")) : ""
+      ].filter(Boolean).join("\n\n");
+      delegateTopicOrTextToProject(titleText, freshContext);
+      showToast("已有新补充，原结论已陈旧：已拉取最新补充原文供核对，未带入过期结论");
+      return;
+    }
+
+    var validConclusionText = latestConclusion
+      ? (typeof latestConclusion === "string" ? latestConclusion : String(latestConclusion.summary || latestConclusion.text || ""))
+      : "";
+    delegateTopicOrTextToProject(titleText, [questionText, validConclusionText].filter(Boolean).join("\n\n"));
+  });
+}
+
+function openOriginForTopicOrReady(target) {
+  var t = target && typeof target === "object" ? target : {};
+  var thoughtId = String(t.thoughtTopicId || (t.isThoughtTopic ? t.topicId : "") || "").trim();
+  if (!thoughtId && t.topicId) {
+    var knownThought = (Array.isArray(state.thoughtTopics) ? state.thoughtTopics : []).find(function (x) {
+      return x && x.topicId === t.topicId;
+    });
+    if (knownThought) thoughtId = String(knownThought.topicId);
+  }
+  if (thoughtId && typeof openThoughtTopic === "function") {
+    openThoughtTopic(thoughtId);
+    return;
+  }
+  var hostId = String(t.originHostId || t.hostId || "").trim();
+  var sessionId = String(t.originSessionId || t.sessionId || "").trim();
+  var roomId = String(t.roomId || "").trim();
+  var spaceId = String(t.spaceId || t.topicId || "").trim();
+  var wsDir = String(t.workspaceDir || "").trim();
+
+  if (hostId && sessionId) {
+    openSidePeek("session", { hostId: hostId, sessionId: sessionId });
+    return;
+  }
+  if (roomId) {
+    switchView("rooms", { workspaceDir: roomId });
+    return;
+  }
+  if (spaceId) {
+    var hitSpace = (state.spaces || []).find(function (s) { return s && s.spaceId === spaceId; });
+    if (hitSpace) {
+      selectSpace(hitSpace.spaceId);
+      return;
+    }
+    setActiveView("collab");
+    return;
+  }
+  if (wsDir) {
+    switchWorkspace(wsDir);
+    return;
+  }
+  if (hostId) {
+    openSidePeek("session", { hostId: hostId, sessionId: "__new__" });
+    return;
+  }
+  switchView("rooms", { workspaceDir: "@all" });
+}
+
+function delegateTopicOrTextToProject(titleText, detailText) {
+  var rawTitle = String(titleText || "").trim();
+  var rawDetail = String(detailText || rawTitle).trim();
+  var shortTitle = rawTitle.length > 26 ? rawTitle.slice(0, 26) : (rawTitle || "新委托项目");
+  state.createSpaceTemplateId = "research_dev";
+  openModal("createSpaceModal");
+  if ($("createSpaceNameInput")) $("createSpaceNameInput").value = shortTitle;
+  if ($("createSpacePersonaInput")) $("createSpacePersonaInput").value = rawDetail;
+  if ($("createSpaceNameInput")) {
+    setTimeout(function () {
+      try { $("createSpaceNameInput").focus(); } catch (e) {}
+    }, 30);
+  }
+  showToast("已带入议题，选好目录或直接创建即可转入项目委托");
+}
+
+function ackHandoffReadyItem(handoffId) {
+  var hid = String(handoffId || "").trim();
+  if (!hid || (state.ackingReadyIds && state.ackingReadyIds[hid])) return Promise.resolve();
+  state.ackingReadyIds[hid] = true;
+  if (state.activeView === "home") renderHomeStage();
+  if (state.activeView === "collab") renderCollabStage();
+  return fetchJson("/api/exoskeleton/handoff/ack-ready", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ handoffId: hid })
+  }).then(function (res) {
+    delete state.ackingReadyIds[hid];
+    if (res.ok && res.data && res.data.ok !== false) {
+      state.handoffReadyItems = (state.handoffReadyItems || []).filter(function (x) { return x && x.handoffId !== hid; });
+      delete state.expandedReadyIds[hid];
+      showToast("已标记为已查看");
+    } else {
+      showToast((res.data && res.data.error) || "标记失败，请稍后重试");
+    }
+    renderGlobalBadges();
+    renderSideWorkbench();
+    if (state.activeView === "home") renderHomeStage();
+    if (state.activeView === "collab") renderCollabStage();
+  });
+}
+
+function submitHomeQuickInput() {
+  if (state.homeQuickBusy) return Promise.resolve();
+  if (Number(state.homeQuickUploadingCount) > 0) {
+    showToast("附件仍在上传中，请稍候…");
+    return Promise.resolve();
+  }
+  var inp = $("homeQuickInput");
+  var rawText = inp ? inp.value.trim() : "";
+  var sentAttachments = Array.isArray(state.homeQuickAttachments) ? state.homeQuickAttachments.slice() : [];
+  var text = rawText || (sentAttachments.length > 0 ? "请查看附带的附件" : "");
+  if (!text) {
+    showToast("请先输入一句话想办的事");
+    if (inp) inp.focus();
+    return Promise.resolve();
+  }
+  var attRefBlock = (sentAttachments.length > 0 && typeof formatAttachmentsReferenceBlock === "function")
+    ? formatAttachmentsReferenceBlock(sentAttachments) : "";
+  var fullPromptText = attRefBlock ? (text + "\n\n" + attRefBlock) : text;
+  var useMultiBrain = Boolean(state.homeQuickMultiBrain || detectMultiBrainIntent(text));
+  var wantAnonymous = Boolean(state.homeQuickAnonymous || detectAnonymousIntent(text));
+  var wantBlindFirstRound = state.homeQuickBlindFirstRound !== false;
+  var selectedParticipants = useMultiBrain ? getSelectedThoughtParticipants() : [];
+  var shortTitle = text.replace(/\s+/g, " ").slice(0, 22);
+  state.homeQuickBusy = true;
+  state.homeQuickResult = {
+    mode: useMultiBrain ? "multi_brain" : "direct",
+    prompt: text,
+    attachments: sentAttachments,
+    statusText: useMultiBrain ? "正在创建统一多脑议题…" : "正在发送给电脑主脑…",
+    reply: "",
+    at: new Date().toISOString()
+  };
+  renderHomeQuickResultStrip();
+
+  if (useMultiBrain) {
+    if (typeof window.__EXO_MULTI_BRAIN_DISPATCH__ === "function") {
+      return Promise.resolve().then(function () {
+        var dispatchPayload = {
+          text: fullPromptText,
+          title: shortTitle,
+          multiBrain: true,
+          anonymous: wantAnonymous,
+          blindFirstRound: wantBlindFirstRound,
+          participants: selectedParticipants
+        };
+        if (sentAttachments.length > 0) dispatchPayload.attachments = sentAttachments;
+        return window.__EXO_MULTI_BRAIN_DISPATCH__(dispatchPayload);
+      }).then(function (customRes) {
+        state.homeQuickBusy = false;
+        var d = customRes && typeof customRes === "object" ? customRes : {};
+        if (d.ok === false || (wantAnonymous && d.anonymousSupported === false)) {
+          state.homeQuickResult = {
+            mode: "multi_brain",
+            prompt: text,
+            attachments: sentAttachments,
+            statusText: (wantAnonymous && d.anonymousSupported === false) ? "匿名模式不可用，未发起" : "多脑讨论发起未完成",
+            error: d.error || ((wantAnonymous && d.anonymousSupported === false)
+              ? "当前环境不支持匿名首轮讨论，已拒绝静默降级发真群，原话已保留。"
+              : "扩展调度未完成，请稍后重试"),
+            at: new Date().toISOString()
+          };
+        } else {
+          if (inp) inp.value = "";
+          state.homeQuickAttachments = [];
+          if (typeof renderHomeQuickAttachmentsBar === "function") renderHomeQuickAttachmentsBar();
+          if (typeof clearUnifiedDraft === "function") clearUnifiedDraft("home:quick");
+          var hookTid = String(d.topicId || "").trim();
+          state.homeQuickResult = {
+            mode: "multi_brain",
+            isThoughtTopic: Boolean(hookTid),
+            prompt: text,
+            attachments: sentAttachments,
+            statusText: d.statusText || "已创建多脑议题",
+            reply: d.reply || d.summary || "议题已建立，可点下方直接打开议题查看进展。",
+            spaceId: d.spaceId || "",
+            topicId: hookTid,
+            thoughtTopicId: hookTid,
+            openPath: hookTid ? ("/rooms#thought=" + encodeURIComponent(hookTid)) : "",
+            roomId: d.roomId || "",
+            hostId: d.hostId || "",
+            sessionId: d.sessionId || "",
+            at: new Date().toISOString()
+          };
+          refreshThoughtTopics();
+          refreshSurfaceState();
+          refreshHandoffReadyItems();
+        }
+        renderHomeStage();
+      }, function (err) {
+        state.homeQuickBusy = false;
+        state.homeQuickResult = {
+          mode: "multi_brain",
+          prompt: text,
+          attachments: sentAttachments,
+          statusText: "多脑讨论发起未完成",
+          error: String((err && err.message) || err || "扩展调度异常"),
+          at: new Date().toISOString()
+        };
+        renderHomeQuickResultStrip();
+      });
+    }
+
+    var createReqId = makeThoughtRequestId("thought-create");
+    var isDraftOnly = selectedParticipants.length === 0 && state.homeQuickThoughtMode === "draft";
+    var usePairPreset = selectedParticipants.length === 0 && !isDraftOnly;
+    var thoughtPayload = {
+      action: "create",
+      question: fullPromptText,
+      title: shortTitle || "自由讨论",
+      origin: { clientKind: "desktop_home" },
+      anonymous: wantAnonymous,
+      blindFirstRound: wantBlindFirstRound,
+      requestId: createReqId
+    };
+    if (selectedParticipants.length > 0) {
+      thoughtPayload.participants = selectedParticipants;
+      thoughtPayload.autoRun = true;
+    } else if (isDraftOnly) {
+      thoughtPayload.autoRun = false;
+    } else {
+      thoughtPayload.preset = "pair";
+      thoughtPayload.autoRun = true;
+    }
+
+    return fetchJson("/api/exoskeleton/thought", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(thoughtPayload)
+    }).then(function (res) {
+      state.homeQuickBusy = false;
+      var d = res.data || {};
+      if (res.status === 404) {
+        state.homeQuickResult = {
+          mode: "multi_brain",
+          prompt: text,
+          attachments: sentAttachments,
+          statusText: "统一议题接口尚未启用",
+          error: wantAnonymous
+            ? "当前后端尚未启用统一议题接口（404），已拒绝静默降级发普通群聊，原话已保留。"
+            : "当前后端尚未启用统一议题接口（404），请确认后端已更新并重启后再发起多脑讨论，原话已保留。",
+          at: new Date().toISOString()
+        };
+        renderHomeQuickResultStrip();
+        return;
+      }
+      if (wantAnonymous && (d.anonymousSupported === false || !res.ok || d.ok === false)) {
+        state.homeQuickResult = {
+          mode: "multi_brain",
+          prompt: text,
+          attachments: sentAttachments,
+          statusText: "匿名模式不可用，已拒绝静默降级",
+          error: (d && d.error) || res.error || "当前环境不支持匿名首轮讨论，已停止创建并拒绝静默降级发普通群聊，原话已保留。",
+          at: new Date().toISOString()
+        };
+        renderHomeQuickResultStrip();
+        return;
+      }
+      if (!res.ok || d.ok !== true || !d.topicId) {
+        state.homeQuickResult = {
+          mode: "multi_brain",
+          prompt: text,
+          attachments: sentAttachments,
+          statusText: usePairPreset ? "未满足双脑条件，未启动" : "创建议题未完成",
+          error: (d && d.error) || res.error || "后端未确认创建议题，原话已保留，未私自发群。",
+          at: new Date().toISOString()
+        };
+        renderHomeQuickResultStrip();
+        return;
+      }
+
+      if (inp) inp.value = "";
+      state.homeQuickAttachments = [];
+      if (typeof renderHomeQuickAttachmentsBar === "function") renderHomeQuickAttachmentsBar();
+      if (typeof clearUnifiedDraft === "function") clearUnifiedDraft("home:quick");
+      var createdTid = String(d.topicId);
+      var createdTitle = String(d.title || shortTitle || "自由讨论");
+      var actualParticipants = Array.isArray(d.participants) ? d.participants : [];
+      var hasRoster = actualParticipants.length > 0;
+      var rawStatus = String(d.status || d.state || "").toLowerCase();
+      var isDiscussing = rawStatus === "discussing" || rawStatus === "concluding" || rawStatus === "running";
+      var pairUnmet = usePairPreset && (
+        d.presetMatched === false
+        || d.started === false
+        || (!isDiscussing && actualParticipants.length < 2)
+      );
+      var pairReason = String(d.warning || d.notice || d.message || "").trim();
+      var statusLabel = pairUnmet
+        ? "未满足双脑条件，仅已开帖"
+        : (isDraftOnly
+          ? "已开帖（未运行）"
+          : (!hasRoster
+            ? "已开帖，待选参与阵容"
+            : (rawStatus === "concluding"
+              ? "议题正在收束结论"
+              : (isDiscussing ? "双脑讨论进行中" : "议题已开帖"))));
+      var honestDetail = pairUnmet
+        ? (pairReason || ("当前未满足双脑启动条件（已匹配 " + actualParticipants.length + " 位），仅已开帖「" + createdTitle + "」，尚未启动自动讨论。"))
+        : (isDraftOnly || !hasRoster
+          ? ("已开帖「" + createdTitle + "」，尚未配置或启动参与模型，未向任何模型或群聊发消息。点击下方可进入议题继续配置。")
+          : ("已开帖「" + createdTitle + "」，已安排 " + actualParticipants.length + " 位参与方" + (d.anonymous ? "（匿名首轮已启用）" : "") + "，请进入议题查看各楼层真实回复。"));
+
+      state.homeQuickResult = {
+        mode: "multi_brain",
+        isThoughtTopic: true,
+        prompt: text,
+        attachments: sentAttachments,
+        statusText: statusLabel,
+        reply: honestDetail,
+        topicId: createdTid,
+        thoughtTopicId: createdTid,
+        openPath: (typeof d.openUrl === "string" && d.openUrl) ? d.openUrl : ("/rooms#thought=" + encodeURIComponent(createdTid)),
+        anonymous: Boolean(d.anonymous),
+        anonymousSupported: d.anonymousSupported,
+        participantsCount: actualParticipants.length,
+        at: new Date().toISOString()
+      };
+      showToast(pairUnmet ? "未满足双脑条件，仅已开帖" : (hasRoster && !isDraftOnly ? "已创建多脑议题" : "已开帖，未启动模型"));
+      refreshThoughtTopics();
+      renderHomeStage();
+    });
+  }
+
+  // Standard mode: direct workspace-free chat to desktop main brain via /api/exoskeleton/mobile/chat
+  return fetchJson("/api/exoskeleton/mobile/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ targetHostId: "auto", text: fullPromptText }),
+    timeoutMs: 90000
+  }).then(function (res) {
+    state.homeQuickBusy = false;
+    var d = res.data || {};
+    if (!res.ok || d.ok === false) {
+      state.homeQuickResult = {
+        mode: "direct",
+        prompt: text,
+        attachments: sentAttachments,
+        statusText: "暂未送达主脑",
+        error: (d && d.error) || res.error || "请确认至少连接了一个本机 AI 软件",
+        at: new Date().toISOString()
+      };
+      renderHomeQuickResultStrip();
+      return;
+    }
+    if (inp) inp.value = "";
+    state.homeQuickAttachments = [];
+    if (typeof renderHomeQuickAttachmentsBar === "function") renderHomeQuickAttachmentsBar();
+    if (typeof clearUnifiedDraft === "function") clearUnifiedDraft("home:quick");
+    var formalReply = explicitHostReply(d);
+    var queued = Boolean(d.queued || /^queued/.test(String(d.deliveryStatus || "")));
+    var hostId = d.targetHostId || d.hostId || "";
+    var hostName = friendlyHostName(hostId, d.hostName || "电脑主脑");
+    var sessionId = d.sessionId || d.conversationId || d.targetSessionId || "";
+    state.homeQuickResult = {
+      mode: "direct",
+      prompt: text,
+      attachments: sentAttachments,
+      statusText: formalReply ? "已收到答复" : (queued ? "已排队，等待处理" : "已送达电脑主脑"),
+      reply: formalReply || d.notice || "电脑主脑已受理，可点下方打开原讨论或转为项目委托。",
+      hostId: hostId,
+      hostName: hostName,
+      sessionId: sessionId,
+      at: new Date().toISOString()
+    };
+    renderHomeQuickResultStrip();
+    refreshSurfaceState();
   });
 }
 
@@ -1088,13 +1698,19 @@ function sendPeekMessage() {
   // Snapshot the editable controls before any render can replace them.
   var msgEl = $("peekMsgInput"), titleEl = $("peekHandoffTitle");
   var sessSel = $("peekSessionSelect"), modelSel = $("peekModelSelect");
-  var text = msgEl ? msgEl.value.trim() : "";
+  var chosenSess = sessSel ? sessSel.value : (state.selectedSessionId || "__new__");
+  var host = state.peekHostId || "auto";
+  if (typeof getPeekUploadingCount === "function" && getPeekUploadingCount(host, chosenSess) > 0) {
+    showToast("附件仍在上传中，请稍候…"); return;
+  }
+  var sentAttachments = typeof getPeekAttachments === "function" ? getPeekAttachments(host, chosenSess) : [];
+  var rawText = msgEl ? msgEl.value.trim() : "";
+  var text = rawText || (sentAttachments.length > 0 ? "请查看附带的附件" : "");
   if (!text) { showToast("请先输入内容"); return; }
   var mode = state.peekRelayMode || "direct", handoff = mode === "handoff";
-  var chosenSess = sessSel ? sessSel.value : (state.selectedSessionId || "__new__");
   var chosenModel = handoff ? "" : (modelSel ? modelSel.value : state.selectedModelId || "");
-  var host = state.peekHostId || "auto", ws = getTargetWorkspaceDir(), draft = state.peekDraft;
-  var original = msgEl.value, title = titleEl ? titleEl.value : "";
+  var ws = getTargetWorkspaceDir(), draft = state.peekDraft;
+  var original = msgEl ? msgEl.value : "", title = titleEl ? titleEl.value : "";
   var existing = chosenSess !== "__new__", targeted = host !== "auto";
   if (!chosenSess || [sessSel, modelSel].some(function (sel) {
     return sel && (sel.selectedIndex < 0 || sel.options[sel.selectedIndex].disabled);
@@ -1103,15 +1719,22 @@ function sendPeekMessage() {
   if (!handoff && host === "antigravity" && existing && chosenModel) {
     showToast("反重力原会话沿用原设置。请改选默认模型或明确新建，当前未投递。"); return;
   }
+  var attRefBlock = (sentAttachments.length > 0 && typeof formatAttachmentsReferenceBlock === "function")
+    ? formatAttachmentsReferenceBlock(sentAttachments) : "";
+  var finalMessage = attRefBlock ? (text + "\n\n" + attRefBlock) : text;
   var fromHost = isEmbeddedHost() ? String(BOOT.embeddedHost) : "desktop-ui";
   var useRelay = targeted || state.sessionHosts.length > 0;
   var url = handoff ? "/api/exoskeleton/bus/handoff" :
     (useRelay ? "/api/exoskeleton/sessions/send" : "/api/exoskeleton/mobile/chat");
-  var payload = { workspaceDir: ws || undefined, fromHost: fromHost, message: text };
+  var payload = { workspaceDir: ws || undefined, fromHost: fromHost, message: finalMessage };
   if (handoff) {
     if (targeted) payload.targetHostId = host;
     if (existing) payload.targetSessionId = chosenSess;
     payload.title = title.trim() || "交接便笺";
+    if (sentAttachments.length > 0) {
+      var handoffPaths = sentAttachments.map(function (a) { return a && a.path ? String(a.path) : ""; }).filter(Boolean);
+      if (handoffPaths.length > 0) payload.attachments = handoffPaths;
+    }
     var handoffIntent = JSON.stringify(payload);
     if (draft.intent !== handoffIntent || !draft.key) {
       draft.intent = handoffIntent;
@@ -1123,6 +1746,7 @@ function sendPeekMessage() {
     payload.mode = existing ? "existing" : "new";
     payload.waitForReply = true;
     if (existing) payload.sessionId = chosenSess;
+    if (sentAttachments.length > 0) payload.attachments = sentAttachments;
     if (chosenModel) {
       var sep = chosenModel.indexOf("::");
       if (sep > 0) payload.provider = chosenModel.slice(0, sep);
@@ -1141,7 +1765,7 @@ function sendPeekMessage() {
     }
     payload.idempotencyKey = draft.key;
   } else {
-    payload = { targetHostId: host, text: text };
+    payload = { targetHostId: host, text: finalMessage };
   }
 
   state.selectedSessionId = chosenSess;
@@ -1171,7 +1795,7 @@ function sendPeekMessage() {
         (existing && !returnedId) || (rec.deliveryId && rec.deliveryId !== d.deliveryId);
       if (payload.requireNativeCreation) {
         mismatch = mismatch || !returnedId || rec.deliveryId !== d.deliveryId || rec.targetSessionId !== returnedId ||
-          rec.targetHostId !== host || rec.idempotencyKey !== payload.idempotencyKey || rec.message !== text ||
+          rec.targetHostId !== host || rec.idempotencyKey !== payload.idempotencyKey || rec.message !== finalMessage ||
           rec.transportStatus !== "created_live" || rec.deliveryStatus !== d.deliveryStatus ||
           (ws && !sameWorkspace(ws, rec.workspaceDir)) || !rec.execution || rec.execution.requestedModel !== payload.model;
       }
@@ -1210,11 +1834,15 @@ function sendPeekMessage() {
       hostId: d.targetHostId || d.hostId || host, hostName: d.hostName || host, workspaceDir: ws,
       selectedSessionId: chosenSess, returnedId: returnedId,
       status: status, reference: [returnedId, d.deliveryId || d.noteId, modelInfo].filter(Boolean).join(" · "),
-      text: text, reply: reply, memoryRefs: Array.isArray(d.memoryRefs) ? d.memoryRefs : [], at: new Date().toISOString()
+      text: text, reply: reply, attachments: sentAttachments, memoryRefs: Array.isArray(d.memoryRefs) ? d.memoryRefs : [], at: new Date().toISOString()
     });
     if (draft[mode] === original && state.selectedSessionId === chosenSess) draft[mode] = "";
     if (handoff && draft.title === title) draft.title = "";
+    if (typeof setPeekAttachments === "function") setPeekAttachments(host, chosenSess, []);
     savePeekDraftFor(host, chosenSess, draft);
+    if (typeof clearUnifiedDraft === "function" && typeof getPeekDraftScopeKey === "function") {
+      clearUnifiedDraft(getPeekDraftScopeKey(host, chosenSess, mode));
+    }
     if (payload.idempotencyKey) draft.intent = draft.key = "";
     if (current) showToast(status);
     renderSidePeek();

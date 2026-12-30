@@ -56,3 +56,18 @@ test("常驻 Codex 公开记录只读，不能参与点名和签收",async()=>{
   await assert.rejects(participantChannel(host,"room_ack",{messageId:"x",requestId:"m1",summary:"无身份"},{room}));
   assert.equal(calls,1);
 });
+
+test("只查成员与按题翻页保留选择范围，旧中枢不退回整页已读",async()=>{
+  const calls=[];
+  const room=input=>{calls.push(input);return {ok:true,participants:[],messages:[]};};
+  for (const query of [{participantsOnly:true},{threadId:"topic-a",cursor:"prev"}]){
+    await assert.rejects(verifyRoomProtocol("room_history",query,async()=>({roomProtocol:{}})),/未声明/);
+    await verifyRoomProtocol("room_history",query,async()=>({roomProtocol:{participantsOnly:true,threadHistory:true}}));
+    await participantChannel(api,"room_history",query,{room});
+    for(const [k,v] of Object.entries(query)) assert.equal(calls.at(-1)[k],v);
+  }
+  for(const query of [{participantsOnly:true,threadId:"a"},{threadId:"a",messageId:"m"},{participantsOnly:false}]){
+    await assert.rejects(participantChannel(api,"room_history",query,{room}));
+  }
+  assert.equal(calls.length,2);
+});

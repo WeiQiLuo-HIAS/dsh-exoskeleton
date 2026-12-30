@@ -40,6 +40,7 @@ const HEALTH_CACHE_MS = 5000;
 const START_TIMEOUT_MS = 10000;
 const SPAWN_COOLDOWN_MS = 15000;
 const MAX_APP_HTML_BYTES = 10 * 1024 * 1024;
+const MAX_SUBPAGE_BYTES = 4 * 1024 * 1024;
 const STAGE1_EXTERNALIZE_BYTES = 24 * 1024;
 const LIVE_SHELL_ROUTE_PATH = "/api/exoskeleton/ui/shell-html";
 const LIVE_SHELL_BRIDGE_ANCHOR = "<!--EXOSKELETON_BRIDGE_SLOT-->";
@@ -190,6 +191,82 @@ function resolveBridgeBundlePath() {
 function isLoopbackHostname(hostname) {
   const clean = String(hostname || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
   return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
+}
+
+function httpRequestBuffer(targetUrl, opts = {}) {
+  const timeoutMs = typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : LIVE_SHELL_TIMEOUT_MS;
+  const maxBytes = typeof opts.maxBytes === "number" && opts.maxBytes > 0 ? opts.maxBytes : MAX_SUBPAGE_BYTES;
+  let parsed;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return Promise.reject(new Error(`无效的本地中枢地址：${targetUrl}`));
+  }
+  if (parsed.protocol !== "http:" || !isLoopbackHostname(parsed.hostname)) {
+    return Promise.reject(new Error(`仅支持本机 http 回环访问：${targetUrl}`));
+  }
+
+  return new Promise((resolveReq, rejectReq) => {
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectReq(err);
+      else resolveReq(val);
+    };
+
+    const req = http.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 80,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "GET",
+        headers: {
+          accept: "text/html, image/*, text/plain, */*;q=0.1",
+          "accept-encoding": "identity",
+          "x-workbench-client": "1",
+          ...(opts.headers || {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let totalBytes = 0;
+        res.on("data", (chunk) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.byteLength;
+          if (totalBytes > maxBytes) {
+            req.destroy();
+            const err = new Error(`子页或资源体积超过 ${maxBytes} 字节上限`);
+            err.code = "EXCEEDS_MAX_SUBPAGE_BYTES";
+            done(err);
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on("end", () => {
+          done(null, {
+            status: res.statusCode || 0,
+            headers: res.headers || {},
+            buffer: Buffer.concat(chunks, totalBytes),
+            bytes: totalBytes,
+          });
+        });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      const err = new Error(`拉取本机子页资源超时（${timeoutMs}ms）`);
+      err.code = "ETIMEDOUT";
+      done(err);
+    }, timeoutMs);
+    timer.unref?.();
+
+    req.on("error", (err) => done(err));
+    req.end();
+  });
 }
 
 function httpRequestText(targetUrl, opts = {}) {
@@ -762,9 +839,66 @@ async function daemonFetch(path, opts = {}, retryOnce = true) {
 const DAEMON_HTTP_ALLOWED_PREFIXES = ["/api/exoskeleton/", "/api/workbench-v2/"];
 const DAEMON_HTTP_ALLOWED_EXACT = new Set(["/health"]);
 const DAEMON_HTTP_ALLOWED_METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
+const DAEMON_SUBPAGE_ALLOWED_EXACT = new Set(["/rooms", "/team", "/swarm", "/swarm/", "/peek"]);
+const DAEMON_SUBPAGE_ALLOWED_PREFIXES = [
+  "/api/workbench-v2/preview",
+  "/api/exoskeleton/preview",
+  "/api/exoskeleton/ui/",
+  "/api/exoskeleton/project-room/upload/",
+  "/api/exoskeleton/mobile/files/download",
+];
 
 function isAllowedDaemonHttpPath(pathname) {
   return DAEMON_HTTP_ALLOWED_EXACT.has(pathname) || DAEMON_HTTP_ALLOWED_PREFIXES.some((p) => pathname.startsWith(p));
+}
+
+function isAllowedDaemonSubpagePath(pathname) {
+  if (DAEMON_SUBPAGE_ALLOWED_EXACT.has(pathname)) return true;
+  for (const pre of DAEMON_SUBPAGE_ALLOWED_PREFIXES) {
+    if (pre.endsWith("/")) {
+      if (pathname.startsWith(pre)) return true;
+    } else if (pathname === pre || pathname.startsWith(`${pre}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateDaemonSubpagePath(rawPath) {
+  if (typeof rawPath !== "string") return { ok: false, error: "缺少子页资源路径 path" };
+  const clean = rawPath.trim();
+  if (!clean || !clean.startsWith("/") || /[\r\n\0\\@]/.test(clean) || clean.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
+    return { ok: false, error: "拒绝访问非本机或包含非法字符的子页路径" };
+  }
+  if (/%2e/i.test(clean) || clean.includes("..")) {
+    return { ok: false, error: "拒绝路径穿越或编码绕过路径" };
+  }
+  let parsed;
+  try {
+    parsed = new URL(clean, "http://127.0.0.1");
+  } catch {
+    return { ok: false, error: "子页路径格式无效" };
+  }
+  if (parsed.origin !== "http://127.0.0.1") {
+    return { ok: false, error: "禁止跨主机访问" };
+  }
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    return { ok: false, error: "子页路径编码无效" };
+  }
+  if (
+    parsed.pathname.includes("..") ||
+    decodedPath.includes("..") ||
+    decodedPath.includes("\\") ||
+    decodedPath.includes("\0") ||
+    !isAllowedDaemonSubpagePath(parsed.pathname) ||
+    !isAllowedDaemonSubpagePath(decodedPath)
+  ) {
+    return { ok: false, error: "仅允许访问白名单同源子页与预览路径（/rooms、/team、/swarm、/peek、/api/workbench-v2/preview* 等）" };
+  }
+  return { ok: true, pathname: parsed.pathname, path: `${parsed.pathname}${parsed.search}` };
 }
 
 function validateDaemonHttpPath(rawPath) {
@@ -1698,6 +1832,7 @@ const TOOL_DEFINITIONS = [
           type: "string",
           enum: [
             "daemon_http",
+            "daemon_subpage",
             "snapshot",
             "ensure_daemon",
             "mobile_pair_code",
@@ -2167,15 +2302,19 @@ async function confirmRoomRoute(action, params, help) {
   if (has("roomId")) throw new Error("project-team 自建群请用 args.groupId，未打开默认群。");
   if (has("args") || has("payload") || (action==="room_history" && has("requestId")))
     throw new Error("群参数放在一层 args。按本人原请求号查询请传 sentRequestId。");
-  const fields={groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
+  const fields={...(action==="room_send"&&String(params.detail??"").trim()?{detail:"roomDetail"}:{}),
+    ...(action==="room_history"?{threadId:"threadHistory",participantsOnly:"participantsOnly"}:{}),groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
   const keys=Object.keys(fields).filter(has);
   if (!keys.length) return;
   const protocol=(await help())?.roomProtocol;
   for(const k of keys) if(protocol?.[fields[k]]!==true)
-    throw new Error("中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
+    throw new Error(k==="detail"?"当前项目通道未确认支持技术明细。正文和明细尚未送出，请先更新中枢。":
+      "中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
 }
 
 function confirmSentOriginal(action, params, data) {
+  if (action==="room_send" && typeof params.detail==="string" && params.detail.trim() && data?.room?.message?.detail!==params.detail)
+    throw new Error("群消息已有回执，技术明细未核对一致。请用 sentRequestId 查原号，勿重发。");
   if (action!=="room_history" || !params.sentRequestId) return;
   const page=data?.room;
   if (page?.sentRequestId!==params.sentRequestId || page.messages?.length!==1 || page.messages[0]?.self!==true)
@@ -2373,6 +2512,105 @@ function normalizeVaultHits(rawHits) {
 async function handleExoAppRpc(args = {}) {
   const action = String(args.action || "snapshot").trim().toLowerCase();
   const wsDir = typeof args.workspaceDir === "string" ? args.workspaceDir : undefined;
+
+  // Allowlisted same-origin subpage / preview HTML / text / image pass-through for SEP-1865 sandbox srcdoc rendering.
+  if (action === "daemon_subpage") {
+    const method = String(args.method || "GET").trim().toUpperCase();
+    if (method !== "GET") {
+      return errorResult(`daemon_subpage 仅支持只读 GET 方法，不支持：${method}`, { blocked: true });
+    }
+    const check = validateDaemonSubpagePath(args.path);
+    if (!check.ok) {
+      return errorResult(check.error, { path: String(args.path ?? ""), blocked: true });
+    }
+    const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+      ? Math.min(20000, Math.max(500, Math.floor(args.timeoutMs)))
+      : 8000;
+    const maxBytes = typeof args.maxBytes === "number" && Number.isFinite(args.maxBytes)
+      ? Math.min(MAX_SUBPAGE_BYTES, Math.max(16 * 1024, Math.floor(args.maxBytes)))
+      : MAX_SUBPAGE_BYTES;
+    const fetchOnce = async (forceReconnect = false) => {
+      const daemon = await ensureDaemonAndRegister(forceReconnect, { allowSpawn: cachedDaemon === null });
+      const resp = await httpRequestBuffer(`${daemon.origin}${check.path}`, {
+        timeoutMs,
+        maxBytes,
+        headers: {
+          accept: "text/html,application/xhtml+xml,image/*,application/pdf,text/plain,*/*;q=0.5",
+        },
+      });
+      return { daemon, resp };
+    };
+    let fetched;
+    try {
+      fetched = await fetchOnce(false);
+    } catch (err) {
+      if (err && typeof err === "object" && err.code === "ECONNREFUSED") {
+        fetched = await fetchOnce(true);
+      } else {
+        throw err;
+      }
+    }
+    const { daemon, resp } = fetched;
+    const status = resp.status || 502;
+    const httpOk = status >= 200 && status < 300;
+    const contentType = String(resp.headers?.["content-type"] || "application/octet-stream");
+    const mimeType = contentType.split(";")[0].trim().toLowerCase() || "application/octet-stream";
+    const isTextLike =
+      mimeType.startsWith("text/") ||
+      mimeType === "application/json" ||
+      mimeType === "application/javascript" ||
+      mimeType === "application/xhtml+xml" ||
+      mimeType === "application/xml" ||
+      mimeType === "image/svg+xml";
+    const isImageBinary = mimeType.startsWith("image/") && !isTextLike;
+    const isEmbeddableBinary = isImageBinary || mimeType === "application/pdf";
+
+    if (isTextLike) {
+      const text = resp.buffer.toString("utf8");
+      return okResult("ok", {
+        ok: httpOk,
+        status,
+        __httpStatus: status,
+        __httpOk: httpOk,
+        contentType,
+        mimeType,
+        encoding: "utf8",
+        text,
+        bytes: resp.bytes,
+        path: check.path,
+        uiUrl: daemon.uiUrl,
+      });
+    }
+    if (isEmbeddableBinary || resp.bytes <= 512 * 1024) {
+      const dataUri = `data:${mimeType};base64,${resp.buffer.toString("base64")}`;
+      return okResult("ok", {
+        ok: httpOk,
+        status,
+        __httpStatus: status,
+        __httpOk: httpOk,
+        contentType,
+        mimeType,
+        encoding: "data_uri",
+        dataUri,
+        bytes: resp.bytes,
+        path: check.path,
+        uiUrl: daemon.uiUrl,
+      });
+    }
+    return okResult("ok", {
+      ok: false,
+      status,
+      __httpStatus: status,
+      __httpOk: false,
+      contentType,
+      mimeType,
+      encoding: "unsupported_binary",
+      bytes: resp.bytes,
+      path: check.path,
+      uiUrl: daemon.uiUrl,
+      error: `资源类型 ${mimeType}（${resp.bytes} 字节）不支持在沙箱内联渲染，请在独立桌面外骨骼中查看。`,
+    });
+  }
 
   // Primary allowlisted generic pass-through to the standalone Exoskeleton Core Daemon.
   if (action === "daemon_http") {
@@ -2843,6 +3081,7 @@ async function handleRequest(req) {
           capabilities: {
             tools: {},
             resources: {},
+            experimental: { "exoskeleton/roomProtocol": { preflight: 1 } },
           },
           serverInfo: {
             name: SERVER_NAME,
@@ -2887,7 +3126,14 @@ async function handleRequest(req) {
               description: "外骨骼独立中枢交互侧栏与全局工作台",
               mimeType: PANEL_MIME,
               _meta: {
-                ui: { prefersBorder: false },
+                ui: {
+                  prefersBorder: false,
+                  csp: {
+                    connectDomains: [],
+                    resourceDomains: [],
+                    frameDomains: [],
+                  },
+                },
               },
             },
           ],
@@ -2928,7 +3174,14 @@ async function handleRequest(req) {
               mimeType: PANEL_MIME,
               text: html,
               _meta: {
-                ui: { prefersBorder: false },
+                ui: {
+                  prefersBorder: false,
+                  csp: {
+                    connectDomains: [],
+                    resourceDomains: [],
+                    frameDomains: [],
+                  },
+                },
               },
             },
           ],

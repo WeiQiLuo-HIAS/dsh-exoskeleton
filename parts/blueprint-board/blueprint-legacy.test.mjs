@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { BlueprintReader } from "../../core/blueprint-reader.ts";
 import { BlueprintStore } from "./blueprint.ts";
 import { createRotatingBackupGuard } from "./blueprint-backup.ts";
 
@@ -36,6 +37,7 @@ for (const [name, doc, version, prefix = "  "] of [
     const nodes = Array.isArray(doc) ? doc : doc.nodes;
     writeFileSync(store.blueprintPath, bytes);
     const initial = store.load();
+    assert.deepEqual(new BlueprintReader({ workspaceDir: dir }).load(), initial);
     assert.equal(initial.version, version);
     assert.equal(initial.overview, doc.overview);
     assert.deepEqual(initial.nodes, nodes);
@@ -60,6 +62,57 @@ for (const [name, doc, version, prefix = "  "] of [
     assert.equal(store.load().title, "新标题");
   });
 }
+
+isolated("独立读取器沿用工作区路径和蓝图校验，读取时不写入", (store, dir) => {
+  for (const source of [dir, store.blueprintPath, { workspaceDir: dir }, { root: dir, filePath: store.blueprintPath }]) {
+    const reader = new BlueprintReader(source);
+    assert.equal(reader.workspaceDir, store.workspaceDir);
+    assert.equal(reader.blueprintPath, store.blueprintPath);
+    assert.equal(reader.previewPath, store.previewPath);
+    assert.deepEqual(reader.load(), { version: 1, updatedAt: "", nodes: [] });
+    assert.deepEqual(reader.loadLivePreview(), { currentVersionId: null, approvedVersionId: null, versions: [] });
+  }
+  assert.equal(existsSync(store.blueprintPath), false);
+  assert.equal(existsSync(store.previewPath), false);
+
+  const reader = new BlueprintReader({ workspaceDir: dir });
+  const raw = JSON.stringify({
+    version: 5, principles: ["  原则 ", "原则"], nodes: [
+      { ...node, dependsOn: ["first", " other ", "other"], previewVersionId: " v1 ", status: "done" },
+    ],
+  });
+  writeFileSync(store.blueprintPath, raw);
+  assert.deepEqual(reader.load(), {
+    version: 5, updatedAt: "", principles: ["原则"],
+    nodes: [{ ...node, dependsOn: ["other"], previewVersionId: "v1" }],
+  });
+  assert.deepEqual(reader.load(), store.load());
+  assert.equal(readFileSync(store.blueprintPath, "utf8"), raw);
+  const damaged = JSON.stringify([{ id: "broken", title: "缺正文" }]);
+  writeFileSync(store.blueprintPath, damaged);
+  assert.throws(() => reader.load(), /蓝图节点缺少描述内容.*"broken"/);
+  assert.equal(readFileSync(store.blueprintPath, "utf8"), damaged);
+  assert.deepEqual(store.listBackups(), []);
+});
+
+isolated("独立验收按同一预览清单复查文件是否仍在，保留原版审批记录", (store, dir) => {
+  const reader = new BlueprintReader({ workspaceDir: dir });
+  const v1 = { versionId: "v1", filePath: "a.html", label: "初稿", registeredAt: "2026-12-24T00:00:00Z" };
+  const v2 = { ...v1, versionId: "v2", filePath: join(dir, "b.html"), label: "送验" };
+  const manifest = { currentVersionId: "v2", approvedVersionId: "v2", versions: [v1, v2] };
+  const bytes = Buffer.from("\uFEFF" + JSON.stringify(manifest));
+  mkdirSync(dirname(store.previewPath), { recursive: true });
+  writeFileSync(store.previewPath, bytes);
+  writeFileSync(join(dir, v1.filePath), "first");
+  writeFileSync(v2.filePath, "second");
+  assert.deepEqual(reader.loadLivePreview(), manifest);
+  rmSync(v2.filePath);
+  assert.deepEqual(reader.loadLivePreview(), { currentVersionId: "v1", approvedVersionId: null, versions: [v1] });
+  assert.deepEqual(reader.loadLivePreview(), store.loadLivePreview());
+  assert.deepEqual(reader.loadPreview(), manifest);
+  assert.deepEqual(readFileSync(store.previewPath), bytes);
+  assert.deepEqual(store.listBackups("preview"), []);
+});
 
 isolated("重复 BOM 或空格后的 BOM 仍为坏输入", (store) => {
   for (const prefix of ["\uFEFF\uFEFF", " \uFEFF"]) {

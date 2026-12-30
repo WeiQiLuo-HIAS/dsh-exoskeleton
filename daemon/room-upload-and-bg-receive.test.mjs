@@ -309,8 +309,8 @@ test("POST/GET /api/exoskeleton/project-room/upload — valid PNG, security reje
     assert.equal(emptyObj.status, 400);
     assert.equal(emptyObj.json?.ok, false);
 
-    // 6. Reject oversized >10MB upload
-    const oversizedBuf = Buffer.alloc(10 * 1024 * 1024 + 64, 0x42);
+    // 6. Reject oversized >20MB upload
+    const oversizedBuf = Buffer.alloc(20 * 1024 * 1024 + 64, 0x42);
     const oversizedRes = await rawHttpRequest({
       port: ctx.port,
       method: "POST",
@@ -325,13 +325,13 @@ test("POST/GET /api/exoskeleton/project-room/upload — valid PNG, security reje
     assert.equal(oversizedRes.status, 413);
     assert.equal(oversizedRes.json?.ok, false);
 
-    // 6b. Regression: >15MB JSON body padded with a non-dataBase64 field (while dataBase64 itself
+    // 6b. Regression: >30MB JSON body padded with a non-dataBase64 field (while dataBase64 itself
     //     is a tiny valid 1x1 PNG) MUST be rejected directly by streaming readJsonBody cap (400/413),
-    //     never buffered past 15MB or parsed into a 200 OK upload!
+    //     never buffered past 30MB or parsed into a 200 OK upload!
     const uploadsBefore = await readdir(join(ctx.exoHome, "room-uploads"));
     const hugePadPayload = Buffer.concat([
       Buffer.from(`{"name":"tiny.png","mime":"image/png","dataBase64":${JSON.stringify(SAMPLE_PNG.toString("base64"))},"pad":"`),
-      Buffer.alloc(16 * 1024 * 1024, 0x61), // 16MB of "a" (> 15MB streaming limit)
+      Buffer.alloc(31 * 1024 * 1024, 0x61), // 31MB of "a" (> 30MB streaming limit)
       Buffer.from('"}'),
     ]);
     const hugePadResp = await fetch(`http://127.0.0.1:${ctx.port}/api/exoskeleton/project-room/upload`, {
@@ -389,15 +389,11 @@ test("POST/GET /api/exoskeleton/project-room/upload — valid PNG, security reje
     assert.equal(persisted.attachments?.length, 1);
     assert.equal(persisted.attachments[0].path, att.path);
 
-    // Verify delivered invitationBody stays pure human-readable while structured payload keeps absolute local path
+    // Verify delivered invitationBody clearly marks 【@你】 and includes absolute local path for direct AI read_file
     assert.equal(ctx.deliveredToCodex.length, 1, "message should be dispatched to target Codex member");
     assert.ok(
-      ctx.deliveredToCodex[0].text.includes("附件：diagram.png（图片）"),
-      `dispatched invitationBody must include readable attachment name, got:\n${ctx.deliveredToCodex[0].text}`,
-    );
-    assert.ok(
-      !ctx.deliveredToCodex[0].text.includes(att.path),
-      "dispatched invitationBody must not leak raw absolute path into human bubble",
+      ctx.deliveredToCodex[0].text.includes(`附件：diagram.png（图片，本机路径：${att.path}）`),
+      `dispatched invitationBody must include readable attachment name and local path, got:\n${ctx.deliveredToCodex[0].text}`,
     );
     assert.equal(
       ctx.deliveredToCodex[0].attachments?.[0]?.path,
@@ -409,9 +405,8 @@ test("POST/GET /api/exoskeleton/project-room/upload — valid PNG, security reje
       { message: sentMsg, snapshot: "", ws: ctx.wsDir, roomTitle: "演示项目", scriptPath: join(ctx.exoHome, "exo-room.mjs") },
       "codex",
     );
-    assert.match(directRendered, /^机主 在「演示项目」给你发来消息：\n/);
-    assert.ok(directRendered.includes("附件：diagram.png（图片）"));
-    assert.ok(!directRendered.includes(att.path));
+    assert.match(directRendered, /^【@你】机主 在「演示项目」点名向你发来消息：\n/);
+    assert.ok(directRendered.includes(`附件：diagram.png（图片，本机路径：${att.path}）`));
   } finally {
     await ctx.close();
   }

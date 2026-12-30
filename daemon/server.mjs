@@ -9,18 +9,35 @@
  *  - Hot-pluggable first-class organs & unified organ dispatcher (`./server-organ-dispatcher.mjs`)
  *  - Kernel bootloader, Exocortex, mobile/E2EE, session relay, review guard, extensions & MCP HTTP
  */
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBootloader } from "../loader/bootloader.js";
 import { readUserConfig, removeRuntimeEndpoint, resolveWorkbenchHome } from "../loader/host-config.js";
 import { createWorkspacePool, isPluginInstallDir, normalizeWorkspaceKey } from "../loader/workspace-pool.js";
+import { sameWorkspace } from "../core/shared-text-ws.mjs";
 import { createExocortex } from "../cortex/store.mjs";
+import { pickBestRound } from "../organs/workflow-details.mjs";
+import { agVisibleMessage } from "./ag-visible-message.mjs";
 import { createAgVisibleSource } from "./ag-visible-source.mjs";
 import { mountAgentManifestRoutes } from "./agent-manifest.mjs";
 import { mountAiDiscoveryRoutes } from "./ai-discovery-routes.mjs";
+import { mountApiObserverRoutes } from "./api-observer.mjs";
 import { mountBorrowRoutes } from "./borrow-routes.mjs";
 import { mountBrowserWebAiRoutes } from "./browser-web-ai.mjs";
 import { mountBuiltinKitsRoutes } from "./builtin-kits-routes.mjs";
@@ -57,12 +74,18 @@ import { mountRemoteTunnelRoutes } from "./remote-tunnel.mjs";
 import { createResourceGovernor } from "./resource-governor.mjs";
 import { mountReviewAndGuardRoutes } from "./review-and-guard.mjs";
 import { mountSafetyAndAssistRoutes } from "./safety-and-assist-routes.mjs";
+import {
+  DEFAULT_STALE_RUNNING_THRESHOLD_MS,
+  enrichSessionListEntry,
+  formatLastMessagePreview,
+} from "./session-activity.mjs";
 import { createMaterialStore } from "./session-material.mjs";
 import { mountSessionRelayRoutes } from "./session-relay.mjs";
-import { getSessionHistory } from "./session-visible-history.mjs";
+import { enhanceVisibleMessages, getSessionHistory } from "./session-visible-history.mjs";
 import { ALREADY_RUNNING_CODE, acquireSingleInstanceGate } from "./single-instance-gate.mjs";
 import { mountSpaceRecipeRoutes } from "./space-recipe.mjs";
 import { computeUiBuildId } from "./standalone-ui.mjs";
+import { createThoughtRuntime, mountThoughtRoutes } from "./thought-routes.mjs";
 import { mountSurfaceRoutes } from "./surface-routes.mjs";
 import { createTeamSwarmManager } from "./team-swarm.mjs";
 import { mountTeamSwarmRoutes } from "./team-swarm-routes.mjs";
@@ -98,7 +121,12 @@ import {
 import { createHotOrgansRegistry, createOrganDispatcher, mountOrganCallRoute } from "./server-organ-dispatcher.mjs";
 import { mountCoreUiRoutes, mountProjectRoomRoutes } from "./server-routes-ui.mjs";
 import { createShellRegistry, mountShellAndWorkspaceRoutes } from "./server-routes-workspaces.mjs";
-import { createWorkspaceHelpers, validateExplicitWorkspacePath } from "./server-workspace-helpers.mjs";
+import {
+  createWorkspaceHelpers,
+  isInternalExcludedWorkspaceDir,
+  resolveSafeInitialWorkspaceDir,
+  validateExplicitWorkspacePath,
+} from "./server-workspace-helpers.mjs";
 
 export {
   CORE_CAPABILITIES,
@@ -174,12 +202,13 @@ export async function startExoskeletonDaemon(options = {}) {
         userCfg.workspaceDir ||
         process.cwd(),
     );
-    let initialWorkspaceDir = rawInitialWorkspaceDir;
-    if (isPluginInstallDir(initialWorkspaceDir)) {
-      const safeDefaultWs = join(exoHome, "default-workspace");
-      mkdirSync(safeDefaultWs, { recursive: true });
-      initialWorkspaceDir = resolve(safeDefaultWs);
-    }
+    const safeInitial = resolveSafeInitialWorkspaceDir(rawInitialWorkspaceDir, {
+      exoHome,
+      runtimeFilePath,
+      userCfgWorkspaceDir: userCfg.workspaceDir,
+    });
+    let initialWorkspaceDir = safeInitial.workspaceDir;
+    const initialPlaceholderOnly = safeInitial.placeholderOnly;
 
     const webServer = createHttpWebServerAdapter();
     const { dispatchInternalPostJson, dispatchInternalGetJson } = createInternalJsonDispatcher(webServer);
@@ -204,6 +233,8 @@ export async function startExoskeletonDaemon(options = {}) {
     let extensionSlots = null;
     let sessionRelay = null;
     let group = null;
+    let coreUiRoutes = null;
+    let capabilityRegistry = null;
     let hotOrgans = new Map();
     let workflowLoopOrgan = null;
     let closed = false;
@@ -212,6 +243,9 @@ export async function startExoskeletonDaemon(options = {}) {
     const resolveApiBase = () => apiBase || null;
 
     function emitDaemonEvent(eventName, payload) {
+      if (eventName === "shell.updated" || eventName === "session.message_injected" || eventName === "session.delivery_acked") {
+        try { group?.invalidateCatalogCache?.(); } catch { /* ignore */ }
+      }
       for (const listener of daemonEventListeners) {
         try { listener(eventName, payload, ""); } catch { /* isolate listener failure */ }
       }
@@ -236,6 +270,7 @@ export async function startExoskeletonDaemon(options = {}) {
       legacyEndpointPath,
       startedAt,
       uiBuildId,
+      getUiBuildId: () => coreUiRoutes?.getLiveUiBuildId?.() || uiBuildId,
       initialWorkspaceDir,
       isPidAlive,
       getHost: () => actualHost,
@@ -299,12 +334,20 @@ export async function startExoskeletonDaemon(options = {}) {
     const projectAccess = () => {
       const client = join(PKG_ROOT, "scripts", "exo-team.mjs");
       if (!hotOrgans.has("project-team") || !existsSync(client)) return undefined;
-      return projectAccessHint(client);
+      const access = projectAccessHint(client);
+      const thought = join(PKG_ROOT, "scripts", "exo-thought.mjs");
+      if (existsSync(thought)) access.thought = {
+        program:"node", args:[thought,"list"], stdin:{}, help:[thought,"help"],
+        locate:{args:[thought,"locate"],stdinExample:{postRef:"正式第 12 帖"}},
+        next:"「一起想想」原会话接力。收到帖号请将 list 换成 locate，传 postRef（如“正式第 12 帖”）。也可单传原 deliveryId 或 topicId。按返回的 read 参数读帖，同名不猜。post 带 text 发言。参数经标准输入传 UTF-8 JSON。",
+      };
+      return access;
     };
 
     const wsHelpers = createWorkspaceHelpers({
       exoHome,
       initialWorkspaceDir,
+      initialPlaceholderOnly,
       configPath,
       getPool: () => pool,
       getSurface: () => surface,
@@ -340,11 +383,22 @@ export async function startExoskeletonDaemon(options = {}) {
         }),
     });
 
+    const uiSourceDir = typeof options.uiSourceDir === "string" && options.uiSourceDir.trim()
+      ? resolve(options.uiSourceDir.trim())
+      : undefined;
+    const capabilityRegistryPath = uiSourceDir
+      ? join(uiSourceDir, "capability-registry.mjs")
+      : undefined;
+
     // 1. Core UI, health, thin-shell & static vendor routes
-    const coreUiRoutes = mountCoreUiRoutes(webServer, {
+    coreUiRoutes = mountCoreUiRoutes(webServer, {
+      exoHome,
       version,
       uiBuildId,
       startedAtMs,
+      ...(uiSourceDir ? { sourceDir: uiSourceDir } : {}),
+      ...(typeof options.hotReload === "boolean" ? { hotReload: options.hotReload } : {}),
+      ...(Number(options.watchDebounceMs) > 0 ? { watchDebounceMs: Number(options.watchDebounceMs) } : {}),
       getHost: () => actualHost,
       getPort: () => actualPort,
       getOrigin: () => origin,
@@ -355,6 +409,11 @@ export async function startExoskeletonDaemon(options = {}) {
       listWorkspaces: () => pool.listWorkspaces(),
       resolveWorkspaceEntrySync,
       emitDaemonEvent,
+      refreshCapabilityRegistry: () => capabilityRegistry?.refreshHot?.(),
+      onUiBuildIdChanged: (nextBuildId) => {
+        gateInfo.uiBuildId = nextBuildId;
+        syncRuntimeFiles();
+      },
     });
     daemonDisposers.push(() => coreUiRoutes.dispose());
 
@@ -479,8 +538,11 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => aiDiscovery.dispose());
 
     const allowDirectNativeHistory = !isIsolated && !liveHostDiscoveryBlocked;
+    const agGeminiRoot = typeof options.agGeminiRoot === "string" && options.agGeminiRoot.trim()
+      ? resolve(options.agGeminiRoot.trim())
+      : (allowDirectNativeHistory ? join(homedir(), ".gemini") : null);
     let projectReceiverRef = null;
-    const isKnownAntigravitySession = allowDirectNativeHistory
+    const isKnownAntigravitySession = allowDirectNativeHistory || Boolean(agGeminiRoot)
       ? async (sid) => {
           if (await mobileHost?.antigravityApi?.isKnownTopLevelSession?.(sid)) return true;
           try {
@@ -492,11 +554,11 @@ export async function startExoskeletonDaemon(options = {}) {
       : undefined;
     const sessionMedia = createSessionMediaRegistry({
       exoHome,
-      geminiRoot: allowDirectNativeHistory ? join(homedir(), ".gemini") : "",
+      geminiRoot: agGeminiRoot || "",
     });
     const visibleAg = createAgVisibleSource({
       exoHome,
-      root: allowDirectNativeHistory ? join(homedir(), ".gemini") : null,
+      root: agGeminiRoot,
       workspaces: () => pool.listWorkspaces(),
       sessionMedia,
       ...(isKnownAntigravitySession ? { isKnownSession: isKnownAntigravitySession } : {}),
@@ -527,14 +589,50 @@ export async function startExoskeletonDaemon(options = {}) {
       }),
     );
 
+    const countHostRunningSessions = (hostId) => {
+      if (hostId === "antigravity") {
+        return Math.max(0, Number(mobileHost?.getLiveRunningSessionCount?.() || 0));
+      }
+      if (hostId === "dsh") {
+        try {
+          const snap = pool?.primary?.loader?.getKernel?.()?.getState?.();
+          const cols = snap?.tickets?.columns || {};
+          return (Array.isArray(cols.inProgress) ? cols.inProgress.length : 0)
+            + (Array.isArray(cols.inReview) ? cols.inReview.length : 0);
+        } catch {
+          return 0;
+        }
+      }
+      return 0;
+    };
+
     const resourceGovernor = createResourceGovernor({
       isPidAlive,
-      getActiveSessionsCount: () => (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false).length,
-      getLiveTopology: () => ({
-        hosts: (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false).map((s) => ({
-          hostId: s.hostId, hostName: s.hostName || s.hostId, connected: true, activeSessions: 1,
-        })),
-      }),
+      getActiveSessionsCount: () => {
+        const connected = (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false);
+        let total = 0;
+        let sawAgy = false;
+        for (const s of connected) {
+          if (s.hostId === "antigravity") sawAgy = true;
+          total += countHostRunningSessions(s.hostId);
+        }
+        if (!sawAgy) total += countHostRunningSessions("antigravity");
+        return total;
+      },
+      getLiveTopology: () => {
+        const connected = (snapshotShells().connectedShells || []).filter((s) => s && s.connected !== false);
+        const hosts = connected.map((s) => ({
+          hostId: s.hostId,
+          hostName: s.hostName || s.hostId,
+          connected: true,
+          activeSessions: countHostRunningSessions(s.hostId),
+        }));
+        const agyLiveCount = countHostRunningSessions("antigravity");
+        if (agyLiveCount > 0 && !hosts.some((h) => h.hostId === "antigravity")) {
+          hosts.push({ hostId: "antigravity", hostName: "Antigravity", connected: true, activeSessions: agyLiveCount });
+        }
+        return { hosts };
+      },
       ...(typeof options.systemMetricsFn === "function" ? { systemMetricsFn: options.systemMetricsFn } : {}),
     });
     daemonDisposers.push(
@@ -553,27 +651,66 @@ export async function startExoskeletonDaemon(options = {}) {
       resolveExplicitWorkspace: (rawWs) => validateExplicitWorkspacePath(rawWs),
       checkAccess: checkLocalDaemonAccess,
       observeHistory: visibleAg.observe,
-      onTelemetry: ({ source, hookEvent, terminationReason, hasError, conversationId, modelName, cwd, agyChannel, event }) => {
+      onTelemetry: ({
+        source,
+        hookEvent,
+        fullyIdle,
+        stepIdx,
+        invocationNum,
+        toolName,
+        terminationReason,
+        hasError,
+        error,
+        conversationId,
+        modelName,
+        cwd,
+        agyChannel,
+        event,
+      }) => {
         if (source === "antigravity" || agyChannel) {
-          mobileHost?.recordAntigravityTelemetry({ agyChannel, conversationId, modelName, cwd, hookEvent, event });
+          mobileHost?.recordAntigravityTelemetry({
+            agyChannel,
+            conversationId,
+            modelName,
+            cwd,
+            hookEvent,
+            fullyIdle,
+            stepIdx,
+            invocationNum,
+            toolName,
+            terminationReason,
+            hasError,
+            error,
+            event,
+          });
         }
         const evTitle = typeof event?.title === "string" && event.title.trim() ? event.title.trim() : "";
         const evDetail = typeof event?.detail === "string" && event.detail.trim() ? event.detail.trim() : "";
         const actionSummary = evTitle || (evDetail ? `${source} · ${evDetail}` : `${source} 正在执行`);
         if (hookEvent === "Stop") {
+          const isCanceled = /^(USER_CANCELED|USER_CANCELLED|CANCELLED|CANCELED)$/i.test(terminationReason || "");
+          const isFatalErr = hasError === true || Boolean(error) || /^(ERROR|FAILED|ABORTED)$/i.test(terminationReason || "");
+          if (fullyIdle === false && !isCanceled && !isFatalErr) {
+            surface.recordAutoPulse({
+              actionSummary: "后台任务/子助手运行中",
+              attentionState: "hands_off",
+              attentionText: "后台任务/子助手运行中，完成后会自动继续",
+            });
+            return;
+          }
           const curGlass = surface.getState().taskGlass;
-          const nextState = hasError
+          const nextState = isFatalErr
             ? "need_human"
             : (curGlass.attentionState === "hands_off" && !curGlass.steps.some((s) => s.status === "in_progress") ? "done" : undefined);
           surface.recordAutoPulse({
             actionSummary: terminationReason ? `${actionSummary}` : actionSummary,
             ...(nextState ? { attentionState: nextState } : {}),
-            ...(hasError ? { attentionText: "本轮执行遇到异常，需要你看一下" } : {}),
+            ...(isFatalErr ? { attentionText: "本轮执行遇到异常，需要你看一下" } : {}),
           });
           return;
         }
         surface.recordAutoPulse({
-          actionSummary,
+          actionSummary: toolName ? `正在执行工具：${toolName}` : actionSummary,
           ...(hookEvent === "PreInvocation" ? { attentionState: "hands_off" } : {}),
         });
       },
@@ -633,6 +770,64 @@ export async function startExoskeletonDaemon(options = {}) {
       sendJson,
     });
     daemonDisposers.push(() => browserWebAi.dispose());
+
+    const apiObserver = mountApiObserverRoutes(webServer, {
+      exoHome,
+      checkAccess: checkLocalDaemonAccess,
+      emitEvent: emitDaemonEvent,
+      getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+      onJoinRoom: async ({ roomId, sessionId, participantId, noticeText }) => {
+        if (!group || !roomId || !sessionId) return { ok: false, error: "项目群服务尚未就绪" };
+        try { group.invalidateCatalogCache?.(); } catch {}
+        const reqBase = `obs-join-${randomUUID().slice(0, 10)}`;
+        const sayHello = () => group.run({
+          action: "send",
+          workspaceDir: roomId,
+          actor: "api-observer",
+          sessionId,
+          text: noticeText,
+          requestId: `${reqBase}-hello`,
+        });
+        const direct = await sayHello();
+        if (direct?.ok) {
+          return { ok: true, joinedRoom: true, messageId: direct.message?.id || "" };
+        }
+        const invited = await group.run({
+          action: "join",
+          workspaceDir: roomId,
+          participantId,
+          requestId: `${reqBase}-inv`,
+          waitForDeliveries: true,
+        });
+        if (!invited?.ok) {
+          return { ok: false, joinedRoom: false, error: invited?.error || direct?.error || "自动入群失败" };
+        }
+        try { group.invalidateCatalogCache?.(); } catch {}
+        const afterJoin = await sayHello();
+        return {
+          ok: true,
+          joinedRoom: true,
+          messageId: afterJoin?.message?.id || invited.message?.id || "",
+        };
+      },
+      onPostRoomReply: async ({ roomId, sessionId, replyTo, text }) => {
+        if (!group || !roomId || !sessionId || !text) return { ok: false, error: "群回复参数不完整" };
+        try { group.invalidateCatalogCache?.(); } catch {}
+        return group.run({
+          action: "send",
+          workspaceDir: roomId,
+          actor: "api-observer",
+          sessionId,
+          ...(replyTo ? { replyTo } : {}),
+          text,
+          requestId: `obs-reply-${randomUUID().slice(0, 12)}`,
+        });
+      },
+      ...(options.apiObserverOpts && typeof options.apiObserverOpts === "object" ? options.apiObserverOpts : {}),
+      readJsonBody,
+      sendJson,
+    });
+    daemonDisposers.push(() => apiObserver.dispose());
 
     const handoffInbox = mountHandoffInboxRoutes(webServer, {
       exoHome,
@@ -754,18 +949,21 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => mobileRelay.dispose());
 
-    const codexMobile = (isIsolated || liveHostDiscoveryBlocked) ? null : createCodexMobile({
-      exoHome,
-      allowed: (workspaceDir) =>
-        Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
-        && Boolean(policyRules?.checkAction?.({ project: basename(workspaceDir), provider: "codex" })?.allowed === true),
-    });
+    const codexMobile = options.codexMobile !== undefined
+      ? options.codexMobile
+      : ((isIsolated || liveHostDiscoveryBlocked) ? null : createCodexMobile({
+          exoHome,
+          allowed: (workspaceDir) =>
+            Boolean(safety?.checkExecutionAllowed?.({ readOnly: false })?.allowed === true)
+            && Boolean(policyRules?.checkAction?.({ project: basename(workspaceDir), provider: "codex" })?.allowed === true),
+        }));
 
     sessionRelay = mountSessionRelayRoutes(webServer, {
       codexReturnEnabled: !isIsolated && !liveHostDiscoveryBlocked,
       ...(allowDirectNativeHistory ? { dshRoot: join(homedir(), ".dsh") } : {}),
       codexMobile,
       browserWebAi,
+      apiObserver,
       projectAccess,
       exoHome,
       allowWake: () => (safety ? safety.checkExecutionAllowed({ readOnly: false }) : { allowed: false, reason: "not_ready", message: "安全模块尚未就绪" }),
@@ -786,6 +984,181 @@ export async function startExoskeletonDaemon(options = {}) {
       readJsonBody,
       sendJson,
     });
+    const rawReplyDelivery = sessionRelay.replyDelivery;
+    if (typeof rawReplyDelivery === "function") {
+      sessionRelay.replyDelivery = async (args) => {
+        const res = await rawReplyDelivery(args);
+        if (res && res.ok === true && !res.replay) {
+          emitDaemonEvent("session.reply_ready", {
+            hostId: args?.actor || "",
+            sessionId: args?.sessionId || "",
+            deliveryId: res.replyTo || args?.deliveryId || "",
+            replyDeliveryId: res.deliveryId || "",
+            requestId: args?.requestId || "",
+            state: res.deliveryStatus === "available_on_phone_refresh" ? "replied" : (res.deliveryStatus || "replied"),
+            at: new Date().toISOString(),
+          });
+        }
+        return res;
+      };
+    }
+
+    // Session list enrichment: decay stale `running` sessions to `idle` and attach
+    // unwrapped human-readable `lastMessagePreview` (~60 chars) across all harnesses.
+    const staleRunningThresholdMs = typeof options.staleRunningThresholdMs === "number"
+      && Number.isFinite(options.staleRunningThresholdMs)
+      && options.staleRunningThresholdMs > 0
+      ? options.staleRunningThresholdMs
+      : DEFAULT_STALE_RUNNING_THRESHOLD_MS;
+    const sessionPreviewCache = new Map();
+    const SESSION_PREVIEW_CACHE_MAX = 256;
+    const AG_TAIL_CACHE_TTL_MS = 10_000;
+    const AG_TAIL_READ_BYTES = 16 * 1024;
+    const SAFE_SESSION_ID_RE = /^[a-z0-9][a-z0-9._-]{0,119}$/i;
+
+    const rememberSessionPreview = (hostId, sessionId, rawText, source = "history") => {
+      const h = String(hostId || "").trim().toLowerCase();
+      const sid = String(sessionId || "").trim();
+      const preview = formatLastMessagePreview(rawText, 60);
+      if (!h || !sid || !preview) return;
+      const key = `${h}:${sid}`;
+      if (sessionPreviewCache.size >= SESSION_PREVIEW_CACHE_MAX && !sessionPreviewCache.has(key)) {
+        const oldest = sessionPreviewCache.keys().next().value;
+        if (oldest !== undefined) sessionPreviewCache.delete(oldest);
+      }
+      sessionPreviewCache.set(key, { preview, at: Date.now(), source });
+    };
+
+    const readAgTranscriptTailPreview = (sessionId) => {
+      if (!agGeminiRoot || !SAFE_SESSION_ID_RE.test(sessionId) || sessionId.includes("..")) return "";
+      const key = `antigravity:${sessionId}`;
+      const cached = sessionPreviewCache.get(key);
+      if (cached && Date.now() - cached.at < AG_TAIL_CACHE_TTL_MS) return cached.preview;
+      const transcriptPath = join(agGeminiRoot, "antigravity", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl");
+      if (!existsSync(transcriptPath)) return cached?.preview || "";
+      let fd = -1;
+      try {
+        const st = statSync(transcriptPath);
+        if (!st.isFile() || st.size <= 0) return cached?.preview || "";
+        const readSize = Math.min(st.size, AG_TAIL_READ_BYTES);
+        const offset = Math.max(0, st.size - readSize);
+        const buf = Buffer.allocUnsafe(readSize);
+        fd = openSync(transcriptPath, "r");
+        const bytesRead = readSync(fd, buf, 0, readSize, offset);
+        const text = buf.subarray(0, bytesRead).toString("utf8");
+        const lines = text.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= (offset > 0 ? 1 : 0); i -= 1) {
+          const rawLine = lines[i]?.trim();
+          if (!rawLine || !rawLine.startsWith("{")) continue;
+          try {
+            const parsed = JSON.parse(rawLine);
+            const vis = agVisibleMessage(parsed);
+            if (vis?.text) {
+              const preview = formatLastMessagePreview(vis.text, 60);
+              if (preview) {
+                rememberSessionPreview("antigravity", sessionId, vis.text, "ag_tail");
+                return preview;
+              }
+            }
+          } catch { /* skip partial or malformed line */ }
+        }
+      } catch { /* best-effort */ } finally {
+        if (fd >= 0) { try { closeSync(fd); } catch {} }
+      }
+      return cached?.preview || "";
+    };
+
+    const resolveLastMessagePreviewForSession = (session, hostId, lettersByWs) => {
+      const h = String(hostId || session?.hostId || "").trim().toLowerCase();
+      const sid = String(session?.sessionId || session?.id || "").trim();
+      if (!h || !sid) return "";
+      const cached = sessionPreviewCache.get(`${h}:${sid}`);
+      if (cached?.preview) return cached.preview;
+      if (h === "antigravity") {
+        const fromTail = readAgTranscriptTailPreview(sid);
+        if (fromTail) return fromTail;
+      }
+      const ws = typeof session?.workspaceDir === "string" ? session.workspaceDir.trim() : "";
+      if (ws && typeof sessionRelay?.roomLetters === "function") {
+        const wsKey = normalizeWorkspaceKey(ws);
+        let letters = lettersByWs.get(wsKey);
+        if (!letters) {
+          try {
+            letters = sessionRelay.roomLetters(ws) || [];
+          } catch {
+            letters = [];
+          }
+          lettersByWs.set(wsKey, letters);
+        }
+        for (let i = letters.length - 1; i >= 0; i -= 1) {
+          const d = letters[i];
+          if (!d) continue;
+          const matchTarget = d.targetHostId === h && (d.targetSessionId === sid || d.deliveredToSessionId === sid);
+          const matchFrom = d.fromHost === h && d.fromSessionId === sid;
+          if (!matchTarget && !matchFrom) continue;
+          const raw = (typeof d.reply === "string" && d.reply.trim()) ? d.reply : d.message;
+          const preview = formatLastMessagePreview(raw, 60);
+          if (preview) return preview;
+        }
+      }
+      return "";
+    };
+
+    const rawListAllSessions = sessionRelay.listAllSessions;
+    if (typeof rawListAllSessions === "function") {
+      sessionRelay.listAllSessions = async (query = {}) => {
+        const result = await rawListAllSessions(query);
+        if (!result || typeof result !== "object") return result;
+        const nowMs = Date.now();
+        const lettersByWs = new Map();
+        const transformSession = (s, fallbackHostId = "") => {
+          if (!s || typeof s !== "object") return s;
+          const h = String(s.hostId || fallbackHostId || "").trim().toLowerCase();
+          const lastMessageText = resolveLastMessagePreviewForSession(s, h, lettersByWs);
+          return enrichSessionListEntry(s, {
+            nowMs,
+            staleThresholdMs: staleRunningThresholdMs,
+            lastMessageText,
+          });
+        };
+        const nextHosts = Array.isArray(result.hosts)
+          ? result.hosts.map((hostEntry) => {
+              if (!hostEntry || !Array.isArray(hostEntry.sessions)) return hostEntry;
+              return {
+                ...hostEntry,
+                sessions: hostEntry.sessions.map((s) => transformSession(s, hostEntry.hostId)),
+              };
+            })
+          : result.hosts;
+        const nextSessions = Array.isArray(result.sessions)
+          ? result.sessions.map((s) => transformSession(s, s?.hostId))
+          : result.sessions;
+        return {
+          ...result,
+          ...(nextHosts !== undefined ? { hosts: nextHosts } : {}),
+          ...(nextSessions !== undefined ? { sessions: nextSessions } : {}),
+        };
+      };
+    }
+
+    const handleEnrichedSessionsList = async (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+        return;
+      }
+      const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+      sendJson(res, 200, await sessionRelay.listAllSessions({
+        hostId: sp.get("hostId") || "",
+        workspaceDir: sp.get("workspaceDir") || "",
+      }));
+    };
+    daemonDisposers.push(
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/sessions", auth: "anonymous", handler: handleEnrichedSessionsList }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/sessions`, auth: "anonymous", handler: handleEnrichedSessionsList }),
+    );
     daemonDisposers.push(() => sessionRelay.dispose());
 
     group = createProjectRoom({
@@ -808,6 +1181,7 @@ export async function startExoskeletonDaemon(options = {}) {
         && Boolean(policyRules?.checkAction?.({ project: basename(dir), provider })?.allowed === true),
       scriptPath: join(PKG_ROOT, "scripts", "exo-room.mjs"),
       getComputeBrief: () => resourceGovernor.formatRoomBrief(),
+      getResourceAnnouncements: () => resourceGovernor.getStatus().topology?.announcements || [],
       emitEvent: (ev, payload) => {
         emitDaemonEvent(ev, payload);
         if (ev === "room.needs_human" && surface) {
@@ -845,7 +1219,7 @@ export async function startExoskeletonDaemon(options = {}) {
       }),
     );
 
-    const sessionHistory = (input) =>
+    const sessionHistory = (input, extraDeps = {}) =>
       getSessionHistory(input, {
         projectActivity: (workspaceDir) => {
           if (!pool.listWorkspaces().some((w) => isSameFsPath(w, workspaceDir))) return null;
@@ -862,10 +1236,340 @@ export async function startExoskeletonDaemon(options = {}) {
         ...(isKnownAntigravitySession ? { isKnownAntigravitySession } : {}),
         getAntigravityApi: () => mobileHost?.antigravityApi,
         dirs: pool.listWorkspaces(),
+        ...extraDeps,
       });
 
-    const projectRoomRoutes = mountProjectRoomRoutes(webServer, { group, exoHome });
+    // Desktop loopback unified multi-harness session history & send routes
+    // (same-origin local workbench access; no mobile pairing token required).
+    const SESSION_WORKSPACE_CACHE_TTL_MS = 15_000;
+    const sessionWorkspaceCache = new Map();
+    const sessionWorkspaceInFlight = new Map();
+    const lookupSessionWorkspace = async (hostId, sessionId) => {
+      const hKey = String(hostId || "").trim().toLowerCase();
+      const sKey = String(sessionId || "").trim();
+      if (!hKey || !sKey) return "";
+      const now = Date.now();
+      const cached = sessionWorkspaceCache.get(hKey);
+      if (cached && cached.expiresAt > now) {
+        return cached.byId.get(sKey) || "";
+      }
+      let pending = sessionWorkspaceInFlight.get(hKey);
+      if (!pending) {
+        pending = (async () => {
+          const byId = new Map();
+          let ok = false;
+          try {
+            const listed = await sessionRelay.listAllSessions({ hostId: hKey });
+            const allSessions = [];
+            if (Array.isArray(listed?.hosts)) {
+              for (const h of listed.hosts) {
+                if (Array.isArray(h?.sessions)) allSessions.push(...h.sessions);
+              }
+            }
+            if (Array.isArray(listed?.sessions)) allSessions.push(...listed.sessions);
+            for (const s of allSessions) {
+              const sid = String(s?.sessionId || s?.id || "").trim();
+              const ws = typeof s?.workspaceDir === "string" ? s.workspaceDir.trim() : "";
+              if (sid && ws && !byId.has(sid)) byId.set(sid, ws);
+            }
+            ok = true;
+          } catch {
+            ok = false;
+          }
+          if (ok) {
+            sessionWorkspaceCache.set(hKey, {
+              expiresAt: Date.now() + SESSION_WORKSPACE_CACHE_TTL_MS,
+              byId,
+            });
+          }
+          return byId;
+        })().finally(() => {
+          if (sessionWorkspaceInFlight.get(hKey) === pending) {
+            sessionWorkspaceInFlight.delete(hKey);
+          }
+        });
+        sessionWorkspaceInFlight.set(hKey, pending);
+      }
+      const byId = await pending;
+      return byId.get(sKey) || "";
+    };
+
+    const sessionHistoryInFlight = new Map();
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/sessions/history`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("allow", "GET");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          const sp = new URL(req.url || `${API_PREFIX}/sessions/history`, "http://127.0.0.1").searchParams;
+          const hostId = String(sp.get("hostId") || "").trim().toLowerCase();
+          const sessionId = String(sp.get("sessionId") || "").trim();
+          const cursor = sp.get("cursor")?.trim() || undefined;
+          const rawLimit = Number(sp.get("limit"));
+          const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(100, rawLimit) : 40;
+          if (!hostId || !sessionId) {
+            sendJson(res, 400, { ok: false, error: "需要提供 hostId 与 sessionId" });
+            return;
+          }
+
+          if (hostId !== "codex" && hostId !== "antigravity" && hostId !== "dsh" && hostId !== "api-observer") {
+            sendJson(res, 400, { ok: false, reason: "unsupported_host", error: `暂不支持读取宿主 ${hostId} 的会话历史`, messages: [] });
+            return;
+          }
+
+          let workspaceDir = sp.get("workspaceDir")?.trim() || "";
+          // Standalone Antigravity & API observer sessions read directly by sessionId
+          // without triggering an expensive full-fleet `listAllSessions` rescan.
+          if (!workspaceDir && hostId !== "antigravity" && hostId !== "api-observer") {
+            workspaceDir = await lookupSessionWorkspace(hostId, sessionId);
+          }
+
+          const inflightKey = `${hostId}\0${sessionId}\0${workspaceDir}\0${cursor || ""}\0${limit}`;
+          let job = sessionHistoryInFlight.get(inflightKey);
+          if (!job) {
+            job = (async () => {
+              if (hostId === "api-observer") {
+                const obsHist = apiObserver.getHistory({ sessionId, limit });
+                if (!obsHist || obsHist.ok !== true) {
+                  return { status: obsHist?.status || 404, payload: obsHist || { ok: false, error: "读取 API 观察员会话历史失败", messages: [] } };
+                }
+                const msgs = Array.isArray(obsHist.messages) ? obsHist.messages : [];
+                const lastMsg = [...msgs].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
+                if (lastMsg) rememberSessionPreview("api-observer", sessionId, lastMsg.text, "desktop_history");
+                return { status: 200, payload: obsHist };
+              }
+              if (hostId === "codex") {
+                if (!codexMobile || typeof codexMobile.historyCodexMobile !== "function") {
+                  return { status: 503, payload: { ok: false, reason: "codex_unavailable", error: "当前本机 Codex 历史读取通道暂不可用", messages: [] } };
+                }
+                const codexHist = await codexMobile.historyCodexMobile({
+                  deviceId: "desktop:workbench",
+                  sessionId,
+                  ...(workspaceDir ? { workspaceDir } : {}),
+                  ...(cursor ? { cursor } : {}),
+                });
+                if (!codexHist || codexHist.ok !== true) {
+                  return { status: codexHist?.status || 409, payload: codexHist || { ok: false, error: "读取 Codex 会话历史失败", messages: [] } };
+                }
+                let msgs = enhanceVisibleMessages(Array.isArray(codexHist.messages) ? codexHist.messages : []);
+                if (!cursor && msgs.length > limit) {
+                  msgs = msgs.slice(-limit);
+                }
+                const lastMsg = [...msgs].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
+                if (lastMsg) rememberSessionPreview("codex", sessionId, lastMsg.text, "desktop_history");
+                return { status: 200, payload: { ...codexHist, messages: msgs } };
+              }
+
+              const baseDirs = pool.listWorkspaces().filter((d) => !isInternalExcludedWorkspaceDir(d));
+              const extraDirs = workspaceDir && isAbsolute(workspaceDir) && !isInternalExcludedWorkspaceDir(workspaceDir)
+                && !baseDirs.some((d) => isSameFsPath(d, workspaceDir))
+                ? [...baseDirs, workspaceDir]
+                : baseDirs;
+
+              const history = await sessionHistory(
+                {
+                  hostId,
+                  sessionId,
+                  workspaceDir,
+                  ...(cursor ? { cursor } : {}),
+                  limit,
+                },
+                {
+                  dirs: extraDirs,
+                  ...(hostId === "antigravity" ? { allowStandaloneAntigravity: true } : {}),
+                },
+              );
+              if (history?.ok && Array.isArray(history.messages) && history.messages.length > 0) {
+                const lastMsg = [...history.messages].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
+                if (lastMsg) rememberSessionPreview(hostId, sessionId, lastMsg.text, "desktop_history");
+              }
+              return { status: history?.ok ? 200 : (history?.status || 409), payload: history };
+            })().finally(() => {
+              if (sessionHistoryInFlight.get(inflightKey) === job) {
+                sessionHistoryInFlight.delete(inflightKey);
+              }
+            });
+            sessionHistoryInFlight.set(inflightKey, job);
+          }
+
+          const resolved = await job;
+          sendJson(res, resolved.status, resolved.payload);
+        },
+      }),
+    );
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/sessions/send`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "POST") {
+            res.setHeader("allow", "POST");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          let body;
+          try { body = await readJsonBody(req); } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          const hostId = String(body.hostId || body.targetHostId || "").trim().toLowerCase();
+          const sessionId = String(body.sessionId || body.targetSessionId || "").trim();
+          const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+          let message = typeof body.message === "string"
+            ? body.message.trim()
+            : (typeof body.text === "string" ? body.text.trim() : "");
+          if (!hostId) {
+            sendJson(res, 400, { ok: false, error: "需要指定目标宿主 hostId" });
+            return;
+          }
+          if (!message && rawAttachments.length === 0) {
+            sendJson(res, 400, { ok: false, error: "请输入需要发送的消息内容" });
+            return;
+          }
+          if (rawAttachments.length > 0) {
+            const msgNorm = message.replace(/\\/g, "/").toLowerCase();
+            const safeAttLines = [];
+            for (let i = 0; i < Math.min(12, rawAttachments.length); i += 1) {
+              const att = rawAttachments[i];
+              if (!att || typeof att !== "object") continue;
+              const name = String(att.name || basename(String(att.path || att.localPath || "")) || `附件${i + 1}`)
+                .replace(/[\x00-\x1f\r\n]/g, " ")
+                .replace(/"/g, "'")
+                .trim();
+              const p = String(att.path || att.localPath || "").replace(/[\x00-\x1f\r\n]/g, "").trim();
+              if (p) {
+                const pNorm = p.replace(/\\/g, "/").toLowerCase();
+                if (msgNorm.includes(pNorm)) continue;
+                safeAttLines.push(`${safeAttLines.length + 1}. "${name}" → ${p}`);
+              } else if (name) {
+                safeAttLines.push(`${safeAttLines.length + 1}. "${name}"`);
+              }
+            }
+            if (!message) message = "请查看这次附上的文件";
+            if (safeAttLines.length > 0) {
+              const attBlock = safeAttLines.length === 1
+                ? `【附件】${safeAttLines[0]}`
+                : `【附件】\n${safeAttLines.join("\n")}`;
+              message = `${message}\n\n${attBlock}`;
+            }
+          }
+
+          let workspaceDir = typeof body.workspaceDir === "string" ? body.workspaceDir.trim() : "";
+          if (!workspaceDir && sessionId) {
+            workspaceDir = await lookupSessionWorkspace(hostId, sessionId);
+          }
+          const model = typeof body.model === "string" ? body.model.trim() : "";
+          const idempotencyKey = String(body.idempotencyKey || body.requestId || "").trim() || `desk-${randomUUID()}`;
+          const mode = typeof body.mode === "string" && body.mode.trim()
+            ? body.mode.trim()
+            : (sessionId ? "existing" : "new");
+
+          const relayPayload = {
+            targetHostId: hostId,
+            ...(sessionId ? { targetSessionId: sessionId } : {}),
+            ...(workspaceDir ? { workspaceDir } : {}),
+            ...(model ? { model } : {}),
+            ...(typeof body.title === "string" && body.title.trim() ? { title: body.title.trim() } : {}),
+            ...(body.wake !== undefined ? { wake: body.wake } : {}),
+            ...(body.waitForReply === true ? { waitForReply: true } : {}),
+            ...(rawAttachments.length > 0 ? { attachments: rawAttachments } : {}),
+            mode,
+            fromHost: "human:desktop",
+            idempotencyKey,
+            message,
+          };
+
+          const result = await sessionRelay.sendToSession(relayPayload);
+          if (result?.ok) {
+            const targetSid = result.targetSessionId || sessionId;
+            const previewSource = (typeof result.reply === "string" && result.reply.trim()) ? result.reply : message;
+            if (targetSid) rememberSessionPreview(hostId, targetSid, previewSource, "desktop_send");
+          }
+          sendJson(res, result?.ok ? 200 : (result?.status || 400), result);
+        },
+      }),
+    );
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/session-media`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("allow", "GET");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          const sp = new URL(req.url || `${API_PREFIX}/session-media`, "http://127.0.0.1").searchParams;
+          const mediaToken = String(sp.get("mediaToken") || "").trim();
+          const wantDownload = sp.get("download") === "1";
+          if (!mediaToken) {
+            sendJson(res, 400, { ok: false, reason: "invalid_media_token", error: "缺少有效的 mediaToken" });
+            return;
+          }
+          const reader = visibleAg?.sessionMedia || sessionMedia;
+          if (!reader || typeof reader.read !== "function") {
+            sendJson(res, 503, { ok: false, reason: "session_media_unavailable", error: "会话媒体服务暂不可用" });
+            return;
+          }
+          try {
+            const result = await reader.read({ mediaToken });
+            if (!result || result.ok !== true) {
+              const status = Number.isInteger(result?.status) && result.status >= 400 && result.status < 600 ? result.status : 404;
+              sendJson(res, status, {
+                ok: false,
+                reason: result?.reason || "media_unavailable",
+                error: result?.error || "暂时无法读取该会话附件",
+              });
+              return;
+            }
+            const buf = Buffer.from(String(result.dataB64 || ""), "base64");
+            const mimeType = String(result.mimeType || "application/octet-stream");
+            res.statusCode = 200;
+            res.setHeader("content-type", mimeType);
+            res.setHeader("content-length", String(buf.length));
+            res.setHeader("x-content-type-options", "nosniff");
+            res.setHeader("cache-control", "private, max-age=300");
+            res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+            if (wantDownload) {
+              const safeName = String(result.name || "attachment").replace(/["\\\r\n\x00-\x1f]/g, "_");
+              res.setHeader("content-disposition", `attachment; filename="${safeName}"`);
+            }
+            res.end(buf);
+          } catch {
+            sendJson(res, 500, { ok: false, reason: "media_read_failed", error: "读取会话附件失败" });
+          }
+        },
+      }),
+    );
+
+    const projectRoomRoutes = mountProjectRoomRoutes(webServer, {
+      group,
+      exoHome,
+      hotProjectRoomRenderer: coreUiRoutes.hotProjectRoomRenderer,
+    });
     daemonDisposers.push(() => projectRoomRoutes.dispose());
+
+    const thoughts = createThoughtRuntime({
+      exoHome, safety, policy: policyRules, relay: sessionRelay, group, emit: emitDaemonEvent,
+      capacity: () => Math.min(3, resourceGovernor.getStatus().cap?.recommended || 2),
+    });
+    daemonDisposers.push(() => thoughts.close(), mountThoughtRoutes(webServer, thoughts));
 
     const teamSwarm = createTeamSwarmManager({
       exoHome,
@@ -1027,6 +1731,9 @@ export async function startExoskeletonDaemon(options = {}) {
       touchActivity: () => remoteTunnel.touchActivity(),
       startedAtMs,
       version,
+      onSessionStateChange: () => {
+        try { group?.invalidateCatalogCache?.(); } catch { /* ignore */ }
+      },
       readJsonBody,
       sendJson,
     });
@@ -1058,6 +1765,7 @@ export async function startExoskeletonDaemon(options = {}) {
     daemonDisposers.push(() => organsRegistry.dispose());
 
     const { invokeOrganCall } = createOrganDispatcher({
+      thoughts,
       organsRegistry,
       resolveWorkspaceEntry,
       invokeKernelToolWithShortcuts,
@@ -1134,6 +1842,386 @@ export async function startExoskeletonDaemon(options = {}) {
     const organRoute = mountOrganCallRoute(webServer, { invokeOrganCall });
     daemonDisposers.push(() => organRoute.dispose());
 
+    // Desktop loopback generic workflow panel read & action routes (zero domain hardcoding)
+    const WORKFLOW_PANEL_ALLOWED_ACTIONS = new Set([
+      "start",
+      "submit_human_feedback",
+      "rollback",
+      "conclude",
+      "stop_all",
+      "status",
+    ]);
+
+    const readWorkflowPreviewVersions = (wsDir, cache) => {
+      if (typeof wsDir !== "string" || !wsDir.trim()) return [];
+      const key = normalizeWorkspaceKey(wsDir) || wsDir;
+      if (cache.has(key)) return cache.get(key);
+      let versions = [];
+      try {
+        const manifestPath = join(wsDir, ".workbench", "preview", "versions.json");
+        if (existsSync(manifestPath) && statSync(manifestPath).isFile()) {
+          const parsed = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.versions)) {
+            versions = parsed.versions.filter(
+              (v) => v && typeof v === "object" && typeof v.versionId === "string" && v.versionId.trim(),
+            );
+          }
+        }
+      } catch { /* ignore unreadable or malformed versions.json */ }
+      cache.set(key, versions);
+      return versions;
+    };
+
+    const pickWorkflowPreviewMatch = (run, cache) => {
+      const versions = readWorkflowPreviewVersions(run?.workspaceDir, cache);
+      if (versions.length === 0) return { previewVersionId: "", previewLabel: "" };
+      const gateArtifactVer = typeof run?.pendingGate?.artifactVersion === "string"
+        ? run.pendingGate.artifactVersion.trim()
+        : "";
+      let matched = gateArtifactVer
+        ? versions.find((v) => String(v.versionId || "").trim() === gateArtifactVer) || null
+        : null;
+      if (!matched) {
+        let bestTs = -1;
+        let bestByTs = null;
+        for (const v of versions) {
+          const rawTs = v.registeredAt || v.updatedAt || v.createdAt || "";
+          const ts = typeof rawTs === "string" && rawTs.trim() ? Date.parse(rawTs) : Number.NaN;
+          if (Number.isFinite(ts) && ts >= bestTs) {
+            bestTs = ts;
+            bestByTs = v;
+          }
+        }
+        matched = bestByTs || versions[versions.length - 1];
+      }
+      const previewVersionId = matched ? String(matched.versionId || "").trim() : "";
+      const previewLabel = matched ? String(matched.label || matched.title || previewVersionId).trim() : "";
+      return { previewVersionId, previewLabel };
+    };
+
+    const workflowRunStatusRank = (status) => {
+      if (status === "waiting_human") return 0;
+      if (status === "running") return 1;
+      return 2;
+    };
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/workflows`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "GET") {
+            res.setHeader("allow", "GET");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          if (!workflowLoopOrgan) {
+            sendJson(res, 503, { ok: false, error: "循环工作流模块尚未就绪" });
+            return;
+          }
+          const sp = new URL(req.url || `${API_PREFIX}/workflows`, "http://127.0.0.1").searchParams;
+          const rawQueryWs = sp.get("workspaceDir")?.trim() || "";
+          const rawActiveWs = pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir || "";
+          const activeFallbackWs = rawActiveWs && !isInternalExcludedWorkspaceDir(rawActiveWs) ? rawActiveWs : "";
+          const queryWorkspaceDir = rawQueryWs || activeFallbackWs;
+
+          const [defsRes, runsRes] = await Promise.all([
+            workflowLoopOrgan.invoke("list_definitions", {}),
+            workflowLoopOrgan.invoke("list_runs", { allWorkspaces: true }),
+          ]);
+          const definitions = Array.isArray(defsRes?.definitions) ? defsRes.definitions : [];
+          const rawRuns = Array.isArray(runsRes?.runs) ? runsRes.runs : [];
+          const previewCache = new Map();
+
+          const runs = rawRuns.map((run) => {
+            const wsDir = typeof run?.workspaceDir === "string" ? run.workspaceDir : "";
+            const inCurrentWorkspace = Boolean(queryWorkspaceDir && wsDir && sameWorkspace(wsDir, queryWorkspaceDir));
+            const workspaceName = wsDir ? basename(wsDir) : "";
+            const { previewVersionId, previewLabel } = pickWorkflowPreviewMatch(run, previewCache);
+            const bestRound = pickBestRound(run);
+            return {
+              ...run,
+              inCurrentWorkspace,
+              workspaceName,
+              previewVersionId,
+              previewLabel,
+              bestRound,
+            };
+          });
+
+          runs.sort((a, b) => {
+            const statusDiff = workflowRunStatusRank(a.status) - workflowRunStatusRank(b.status);
+            if (statusDiff !== 0) return statusDiff;
+            const wsDiff = (b.inCurrentWorkspace ? 1 : 0) - (a.inCurrentWorkspace ? 1 : 0);
+            if (wsDiff !== 0) return wsDiff;
+            return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+          });
+
+          const activeRunCount = runs.filter((r) => r.status === "running" || r.status === "waiting_human").length;
+          const waitingHumanCount = runs.filter((r) => r.status === "waiting_human").length;
+          sendJson(res, 200, {
+            ok: true,
+            workspaceDir: queryWorkspaceDir,
+            definitionCount: definitions.length,
+            runCount: runs.length,
+            activeRunCount,
+            waitingHumanCount,
+            definitions,
+            runs,
+          });
+        },
+      }),
+    );
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/workflows/action`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "POST") {
+            res.setHeader("allow", "POST");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          if (!workflowLoopOrgan) {
+            sendJson(res, 503, { ok: false, error: "循环工作流模块尚未就绪" });
+            return;
+          }
+          let body;
+          try { body = await readJsonBody(req); } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+          if (!action || !WORKFLOW_PANEL_ALLOWED_ACTIONS.has(action)) {
+            sendJson(res, 400, {
+              ok: false,
+              reason: "action_not_allowed",
+              allowedActions: [...WORKFLOW_PANEL_ALLOWED_ACTIONS],
+              error: `不支持的工作流操作：${action || "(空)"}`,
+            });
+            return;
+          }
+          const nestedArgs = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? body.args : {};
+          const flatArgs = {};
+          for (const [k, v] of Object.entries(body)) {
+            if (k === "action" || k === "args") continue;
+            flatArgs[k] = v;
+          }
+          const organArgs = { ...flatArgs, ...nestedArgs };
+          if (action === "start" && !(typeof organArgs.workspaceDir === "string" && organArgs.workspaceDir.trim())) {
+            const fallbackWs = pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir;
+            if (fallbackWs) organArgs.workspaceDir = fallbackWs;
+          }
+          let result;
+          try {
+            result = await workflowLoopOrgan.invoke(action, organArgs);
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          if (result?.ok && action !== "status") {
+            emitDaemonEvent("workflow.updated", {
+              action,
+              runId: result.runId || result.run?.runId || organArgs.runId || "",
+              workflowId: result.run?.workflowId || organArgs.workflowId || "",
+              workspaceDir: result.workspaceDir || result.run?.workspaceDir || organArgs.workspaceDir || "",
+              at: new Date().toISOString(),
+            });
+          }
+          const httpStatus = result?.ok
+            ? 200
+            : (typeof result?.status === "number" && Number.isInteger(result.status) && result.status >= 400 && result.status <= 599
+                ? result.status
+                : (result?.blocked || result?.conflict ? 409 : 400));
+          sendJson(res, httpStatus, result);
+        },
+      }),
+    );
+
+    const OPEN_FILE_BLOCKED_EXTENSIONS = new Set([
+      ".exe", ".msi", ".msp", ".msu", ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+      ".vbs", ".vbe", ".js", ".jse", ".mjs", ".cjs", ".wsf", ".wsh",
+      ".scr", ".com", ".pif", ".hta", ".lnk", ".url", ".reg", ".inf", ".cpl",
+      ".sh", ".bash", ".zsh", ".ksh", ".csh", ".command", ".app",
+      ".py", ".pyw", ".rb", ".pl", ".php", ".jar", ".jnlp", ".dll", ".ocx", ".sys", ".drv", ".so", ".dylib",
+    ]);
+
+    const isInsideRealDir = (baseReal, targetPath) => {
+      const rel = relative(baseReal, targetPath);
+      return Boolean(rel && rel !== "." && !rel.startsWith("..") && !isAbsolute(rel));
+    };
+
+    daemonDisposers.push(
+      webServer.register({
+        kind: "exact",
+        path: `${API_PREFIX}/workspace/open-file`,
+        auth: "anonymous",
+        handler: async (req, res) => {
+          const gate = checkLocalDaemonAccess(req);
+          if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+          if ((req.method || "GET").toUpperCase() !== "POST") {
+            res.setHeader("allow", "POST");
+            sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
+            return;
+          }
+          let body;
+          try { body = await readJsonBody(req); } catch (err) {
+            sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          const rawWs = typeof body.workspaceDir === "string" ? body.workspaceDir.trim() : "";
+          const rawRel = typeof body.relPath === "string" ? body.relPath.trim() : "";
+          const reveal = body.reveal === true;
+          const dryRun = body.dryRun === true;
+
+          // 1. Validate workspaceDir (must be an existing absolute non-excluded directory)
+          if (!rawWs || /[\x00-\x1f\x7f]/.test(rawWs) || !isAbsolute(rawWs)) {
+            sendJson(res, 400, { ok: false, reason: "invalid_workspace", error: "项目目录路径无效" });
+            return;
+          }
+          if (isInternalExcludedWorkspaceDir(rawWs)) {
+            sendJson(res, 403, { ok: false, reason: "workspace_excluded", error: "禁止访问内部排除目录" });
+            return;
+          }
+          let wsReal = "";
+          try {
+            const wsStat = statSync(rawWs);
+            if (!wsStat.isDirectory()) {
+              sendJson(res, 400, { ok: false, reason: "workspace_not_directory", error: "项目路径不是有效目录" });
+              return;
+            }
+            wsReal = realpathSync(rawWs);
+          } catch {
+            sendJson(res, 400, { ok: false, reason: "workspace_not_found", error: "项目目录不存在" });
+            return;
+          }
+          if (isInternalExcludedWorkspaceDir(wsReal)) {
+            sendJson(res, 403, { ok: false, reason: "workspace_excluded", error: "禁止访问内部排除目录" });
+            return;
+          }
+
+          // 2. Validate relPath (non-empty relative path, no drive/leading slash/control chars/..)
+          if (!rawRel || /[\x00-\x1f\x7f]/.test(rawRel)) {
+            sendJson(res, 400, { ok: false, reason: "invalid_rel_path", error: "文件路径无效" });
+            return;
+          }
+          if (/^[A-Za-z]:/.test(rawRel) || rawRel.includes(":") || /^[/\\]/.test(rawRel) || isAbsolute(rawRel)) {
+            sendJson(res, 400, { ok: false, reason: "absolute_path_forbidden", error: "只允许项目内相对文件路径" });
+            return;
+          }
+          const relSegments = rawRel.replace(/\\/g, "/").split("/");
+          if (relSegments.some((seg) => seg === "..")) {
+            sendJson(res, 400, { ok: false, reason: "path_traversal", error: "禁止路径穿越访问项目外部文件" });
+            return;
+          }
+          const cleanSegments = relSegments.filter((seg) => seg && seg !== ".");
+          if (cleanSegments.length === 0) {
+            sendJson(res, 400, { ok: false, reason: "invalid_rel_path", error: "文件路径不能为空" });
+            return;
+          }
+          const normalizedRel = cleanSegments.join("/");
+
+          // 3. Resolve & enforce physical containment (lexical + lstatSync + realpathSync against symlinks)
+          const fullPath = resolve(wsReal, normalizedRel);
+          if (!isInsideRealDir(wsReal, fullPath)) {
+            sendJson(res, 403, { ok: false, reason: "outside_workspace", error: "目标路径超出项目目录范围" });
+            return;
+          }
+          let lstat;
+          try {
+            lstat = lstatSync(fullPath);
+          } catch {
+            sendJson(res, 404, { ok: false, reason: "file_not_found", error: "目标文件不存在" });
+            return;
+          }
+          let targetReal = "";
+          try {
+            targetReal = realpathSync(fullPath);
+          } catch {
+            sendJson(res, 404, { ok: false, reason: "file_not_found", error: "目标文件无法访问或已失效" });
+            return;
+          }
+          if (!isInsideRealDir(wsReal, targetReal)) {
+            sendJson(res, 403, { ok: false, reason: "symlink_escape", error: "禁止通过符号链接访问项目目录之外的文件" });
+            return;
+          }
+          let targetStat;
+          try {
+            targetStat = lstat.isSymbolicLink() ? statSync(targetReal) : lstat;
+          } catch {
+            sendJson(res, 404, { ok: false, reason: "file_not_found", error: "目标文件不存在" });
+            return;
+          }
+          if (!targetStat.isFile()) {
+            sendJson(res, 400, { ok: false, reason: "not_a_file", error: "仅支持打开普通文件" });
+            return;
+          }
+
+          // 4. Block executable/script extensions when directly opening (allow reveal in file explorer)
+          const targetExt = extname(targetReal).toLowerCase();
+          const linkExt = extname(fullPath).toLowerCase();
+          if (!reveal && (OPEN_FILE_BLOCKED_EXTENSIONS.has(targetExt) || OPEN_FILE_BLOCKED_EXTENSIONS.has(linkExt))) {
+            sendJson(res, 403, {
+              ok: false,
+              reason: "executable_blocked",
+              ext: targetExt || linkExt,
+              error: "为保障安全，禁止直接运行可执行或脚本文件；可在文件夹中定位查看。",
+            });
+            return;
+          }
+
+          // 5. Dry-run hook for automated security verification without spawning OS windows
+          if (dryRun) {
+            sendJson(res, 200, {
+              ok: true,
+              dryRun: true,
+              fullPath: targetReal,
+              relPath: normalizedRel,
+              reveal,
+              fileName: basename(targetReal),
+            });
+            return;
+          }
+
+          // 6. Launch system default application or reveal in OS file explorer
+          try {
+            let child;
+            if (process.platform === "win32") {
+              if (reveal) {
+                child = spawn("explorer.exe", ["/select," + targetReal], { detached: true, stdio: "ignore" });
+              } else {
+                child = spawn("cmd.exe", ["/c", "start", "", targetReal], { detached: true, stdio: "ignore", windowsHide: true });
+              }
+            } else if (process.platform === "darwin") {
+              child = spawn("open", reveal ? ["-R", targetReal] : [targetReal], { detached: true, stdio: "ignore" });
+            } else {
+              child = spawn("xdg-open", [reveal ? dirname(targetReal) : targetReal], { detached: true, stdio: "ignore" });
+            }
+            if (child && typeof child.on === "function") child.on("error", () => {});
+            if (child && typeof child.unref === "function") child.unref();
+          } catch (err) {
+            sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            opened: true,
+            reveal,
+            relPath: normalizedRel,
+            fileName: basename(targetReal),
+          });
+        },
+      }),
+    );
+
     const builtinKits = mountBuiltinKitsRoutes(webServer, {
       pkgRoot: PKG_ROOT,
       checkAccess: checkLocalDaemonAccess,
@@ -1179,10 +2267,12 @@ export async function startExoskeletonDaemon(options = {}) {
     });
     daemonDisposers.push(() => spaceRecipes.dispose());
 
-    const capabilityRegistry = mountCapabilityRegistryRoutes(webServer, {
+    capabilityRegistry = mountCapabilityRegistryRoutes(webServer, {
       checkAccess: checkLocalDaemonAccess,
       getExtensions: () => extensionSlots.listExtensions(),
       getWebAiStatus: () => browserWebAi.getStatus(),
+      ...(capabilityRegistryPath ? { modulePath: capabilityRegistryPath } : {}),
+      ...(typeof options.hotReload === "boolean" ? { hotReload: options.hotReload } : {}),
       sendJson,
     });
     daemonDisposers.push(() => capabilityRegistry.dispose());
@@ -1289,6 +2379,7 @@ export async function startExoskeletonDaemon(options = {}) {
     };
     daemonEventListeners.add(onStreamDecisionMirror);
     daemonDisposers.push(() => daemonEventListeners.delete(onStreamDecisionMirror));
+    daemonDisposers.push(() => streamHandlers.dispose?.());
 
     daemonDisposers.push(
       webServer.register({
@@ -1389,9 +2480,120 @@ export async function startExoskeletonDaemon(options = {}) {
       getAssetCardsSummary: () => harnessAssets.getCompactSummary(),
       listPreferences: () => cortex.listPreferences(),
       getHotOrganIds: () => [...hotOrgans.keys()],
+      ...(capabilityRegistryPath ? { capabilityRegistryPath } : {}),
+      ...(typeof options.hotReload === "boolean" ? { hotReload: options.hotReload } : {}),
       sendJson,
     });
     daemonDisposers.push(() => agentManifest.dispose());
+
+    // Open self-describing API catalog (`GET /api/exoskeleton/open-api` & `GET /api/workbench-v2/open-api`)
+    const buildOpenApiCatalog = () => {
+      const cliEntry = (relPath, summary, usage) => ({
+        name: basename(relPath, ".mjs"),
+        relPath,
+        absPath: join(PKG_ROOT, relPath),
+        available: existsSync(join(PKG_ROOT, relPath)),
+        summary,
+        usage,
+      });
+      return {
+        ok: true,
+        schema: "exoskeleton.open-api.v1",
+        version,
+        origin,
+        apiBase,
+        generatedAt: new Date().toISOString(),
+        auth: {
+          local: "Loopback-only HTTP guard (127.0.0.1 / ::1, rejects proxy headers & cross-origin).",
+          remote: "Remote access requires end-to-end encryption (exo-e2ee-v1) with paired device token.",
+          secrets: "API observer keys are stored strictly in <exoHome>/api-profiles/<id>/secret.json (0600) and isolated codex-home/auth.json; never returned over HTTP.",
+        },
+        endpoints: [
+          { category: "discovery", method: "GET", path: "/api/exoskeleton/open-api", aliases: [`${API_PREFIX}/open-api`], summary: "本机外骨骼开放原语自描述目录（HTTP 端点、CLI、MCP 与组合示例）" },
+          { category: "discovery", method: "GET", path: `${API_PREFIX}/health`, summary: "守护进程健康检查、版本与端口状态" },
+          { category: "discovery", method: "GET", path: "/api/exoskeleton/manifest", aliases: [`${API_PREFIX}/manifest`], summary: "Agent 运行态全景清单与能力摘要" },
+          { category: "api-observer", method: "GET", path: "/api/exoskeleton/api-observers", aliases: [`${API_PREFIX}/api-observers`], summary: "查询本机 codex.exe 可用状态、脱敏 API 配置清单与已启动观察员会话" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/profiles", aliases: [`${API_PREFIX}/api-observers/profiles`], summary: "新建或更新 OpenAI/兼容 API 配置并同步隔离 CODEX_HOME" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/profiles/delete", aliases: [`${API_PREFIX}/api-observers/profiles/delete`, "DELETE /api/exoskeleton/api-observers/profiles"], summary: "停止关联观察员并删除配置及本地密钥文件" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/profiles/test", aliases: [`${API_PREFIX}/api-observers/profiles/test`], summary: "对 <baseUrl>/models 发起实时探活校验连通性与模型可见性" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/launch", aliases: [`${API_PREFIX}/api-observers/launch`], summary: "启动隔离 codex.exe app-server 观察员会话，可选自动加入项目群/总群/自建群" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/send", aliases: [`${API_PREFIX}/api-observers/send`], summary: "向指定观察员会话发送消息（默认即时回执+后台异步回复，可传 waitForReply: true 同步等待）" },
+          { category: "api-observer", method: "GET", path: "/api/exoskeleton/api-observers/history", aliases: [`${API_PREFIX}/api-observers/history`], summary: "按 sessionId 读取观察员完整对话历史" },
+          { category: "api-observer", method: "POST", path: "/api/exoskeleton/api-observers/stop", aliases: [`${API_PREFIX}/api-observers/stop`], summary: "停止观察员常驻进程（传 remove: true 同时移除会话记录）" },
+          { category: "sessions", method: "GET", path: "/api/exoskeleton/sessions", aliases: [`${API_PREFIX}/sessions`], summary: "跨宿主统一会话目录（Antigravity / Codex / DSH / API Observer / Web AI）" },
+          { category: "sessions", method: "POST", path: "/api/exoskeleton/sessions/send", aliases: [`${API_PREFIX}/sessions/send`], summary: "跨宿主定向发送消息或唤醒指定原会话" },
+          { category: "sessions", method: "GET", path: `${API_PREFIX}/sessions/history`, summary: "按 hostId + sessionId 读取跨宿主统一会话历史" },
+          { category: "sessions", method: "POST", path: "/api/exoskeleton/sessions/ack", summary: "原会话实名签收跨端投递回执" },
+          { category: "project-room", method: "POST", path: "/api/exoskeleton/project-room", summary: "项目群 / 总群 / 自建群统一操作入口（projects/history/context/send/join/ack/status 等）" },
+          { category: "project-room", method: "GET", path: "/api/exoskeleton/events", aliases: [`${API_PREFIX}/events`], summary: "本机实时 SSE 事件流（room.updated / sessions.updated / workflow.updated 等）" },
+          { category: "organs", method: "POST", path: "/api/exoskeleton/organ/call", summary: "调用热插拔协作器官（project-team / workflow-loop / war-room / adaptive-swarm 等）" },
+          { category: "workflows", method: "GET", path: `${API_PREFIX}/workflows`, summary: "列出循环工作流定义与运行态实例" },
+          { category: "workflows", method: "POST", path: `${API_PREFIX}/workflows/action`, summary: "启动、拍板、回退或收口循环工作流" },
+          { category: "memory", method: "GET", path: "/api/exoskeleton/cortex/search", summary: "检索本机纯文本 Exocortex 记忆" },
+          { category: "borrow", method: "POST", path: "/api/exoskeleton/borrow", summary: "跨软件工具互借总线" },
+          { category: "transports", method: "GET", path: "/api/exoskeleton/transports", summary: "公网中继传输驱动状态查询" },
+          { category: "web-ai", method: "GET", path: "/api/exoskeleton/web-ai/status", summary: "可见浏览器 CDP 网页 AI 桥接状态" },
+          { category: "mcp", method: "POST", path: "/api/exoskeleton/mcp", summary: "本机 MCP over HTTP 标准入口" },
+        ],
+        cliTools: [
+          cliEntry("scripts/exo-api-observer.mjs", "开放式独立 API 观察员管理与对话 CLI（纯 JSON 输出）", "node scripts/exo-api-observer.mjs --help"),
+          cliEntry("scripts/exo-room.mjs", "项目群 / 自建群读帖、发信、点名与精确依据 CLI", "node scripts/exo-room.mjs help"),
+          cliEntry("scripts/exo-team.mjs", "项目协作对齐、认领工单、验收与收件箱 CLI", "node scripts/exo-team.mjs help"),
+          cliEntry("scripts/exo-thought.mjs", "「一起想想」跨会话深度议题接力 CLI", "node scripts/exo-thought.mjs help"),
+          cliEntry("scripts/wb.mjs", "外骨骼工作台健康诊断与快捷管理 CLI", "node scripts/wb.mjs doctor"),
+          cliEntry("scripts/mcp-bridge.mjs", "标准 stdio MCP 桥接入口", "node scripts/mcp-bridge.mjs"),
+        ],
+        mcpTools: {
+          httpEndpoint: `${origin}/api/exoskeleton/mcp`,
+          stdioBridge: join(PKG_ROOT, "scripts", "mcp-bridge.mjs"),
+          tools: [
+            { name: "exo_bus", summary: "查看会话、跨宿主收发与回查投递回执" },
+            { name: "exo_exec", summary: "调用工作台核心工具与安全执行入口" },
+            { name: "exo_memory", summary: "查询、提案与确认本机 Exocortex 纯文本记忆" },
+            { name: "exo_organ", summary: "调用热插拔多智能体协作器官与循环工作流" },
+            { name: "open_exoskeleton", summary: "打开或定位本机外骨骼桌面工作台面板" },
+          ],
+        },
+        examples: [
+          {
+            title: "保存并测试 API 观察员配置",
+            steps: [
+              `node scripts/exo-api-observer.mjs save --name "代码观察员" --base-url "https://api.openai.com/v1" --model "gpt-5.4-mini" --api-key "$OPENAI_API_KEY"`,
+              `node scripts/exo-api-observer.mjs test --profile-id "<profileId>"`,
+            ],
+          },
+          {
+            title: "启动只读观察员并自动加入项目群",
+            steps: [
+              `node scripts/exo-api-observer.mjs launch --profile-id "<profileId>" --workspace-dir "<projectDir>" --room-id "<projectDir>"`,
+              `node scripts/exo-api-observer.mjs send --session-id "<sessionId>" --text "请通读关键入口并给出风险评估" --wait`,
+            ],
+          },
+          {
+            title: "直接通过 HTTP 调开放原语目录与观察员接口",
+            curl: [
+              `curl -s "${origin || "http://127.0.0.1:18956"}/api/exoskeleton/open-api"`,
+              `curl -s "${origin || "http://127.0.0.1:18956"}/api/exoskeleton/api-observers"`,
+            ],
+          },
+        ],
+      };
+    };
+
+    const handleOpenApiCatalog = (req, res) => {
+      const gate = checkLocalDaemonAccess(req);
+      if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+      if ((req.method || "GET").toUpperCase() !== "GET") {
+        res.setHeader("allow", "GET");
+        sendJson(res, 405, { ok: false, error: "仅支持 GET" });
+        return;
+      }
+      sendJson(res, 200, buildOpenApiCatalog());
+    };
+    daemonDisposers.push(
+      webServer.register({ kind: "exact", path: "/api/exoskeleton/open-api", auth: "anonymous", handler: handleOpenApiCatalog }),
+      webServer.register({ kind: "exact", path: `${API_PREFIX}/open-api`, auth: "anonymous", handler: handleOpenApiCatalog }),
+    );
 
     const mcpHttp = mountMcpHttpRoutes(webServer, {
       isArtifactWorkspaceOpen,
@@ -1524,12 +2726,13 @@ export async function startExoskeletonDaemon(options = {}) {
     origin = webServer.getOrigin();
     apiBase = `${origin}${API_PREFIX}`;
     uiUrl = `${origin}/`;
+    const initialResolvedBuildId = coreUiRoutes.getLiveUiBuildId();
     gateInfo = {
       ok: true,
       starting: false,
       pid: process.pid,
       version,
-      uiBuildId,
+      uiBuildId: initialResolvedBuildId,
       host: actualHost,
       port: actualPort,
       origin,
@@ -1654,7 +2857,8 @@ export async function startExoskeletonDaemon(options = {}) {
     return {
       pid: process.pid,
       version,
-      uiBuildId,
+      uiBuildId: initialResolvedBuildId,
+      getLiveUiBuildId: () => coreUiRoutes.getLiveUiBuildId(),
       host: actualHost,
       port: actualPort,
       origin,
@@ -1683,6 +2887,7 @@ export async function startExoskeletonDaemon(options = {}) {
       handoffPack,
       mobileHost,
       aiDiscovery,
+      apiObserver,
       getCapabilities: getCapabilitiesPayload,
       close,
     };

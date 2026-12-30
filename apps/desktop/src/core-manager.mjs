@@ -8,7 +8,7 @@
  *  - Provides `getCoreOrigin()`, `fetchCoreJson()`, and safe `stopManagedCore()` (never kills reused external cores)
  */
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -185,17 +185,85 @@ export function readLiveRuntimeInfo(runtimeFilePath) {
   };
 }
 
-function findDevOverrideDaemonScript(env = process.env) {
-  const raw = typeof env?.EXO_DESKTOP_DEV_CORE_DIR === "string" ? env.EXO_DESKTOP_DEV_CORE_DIR.trim() : "";
-  if (!raw) return "";
-  const resolved = resolve(raw);
-  const candidates = resolved.toLowerCase().endsWith(".mjs")
-    ? [resolved]
-    : [join(resolved, "daemon", "server.mjs"), join(resolved, "server.mjs")];
-  for (const script of candidates) {
-    if (script && existsSync(script)) return script;
+function isExistingRegularFile(filePath) {
+  if (typeof filePath !== "string" || !filePath.trim()) return false;
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
   }
-  return "";
+}
+
+/**
+ * Read and validate persistent developer source binding (`<exoHome>/dev-core.json`).
+ * Ordinary packaged users have no such file and always stay on bundled `resources/core`.
+ */
+export function readDevCoreConfig(exoHome = "") {
+  const homeToCheck = typeof exoHome === "string" && exoHome.trim()
+    ? resolve(exoHome.trim())
+    : resolve(join(homedir(), ".exoskeleton"));
+  const configPath = join(homeToCheck, "dev-core.json");
+  if (!isExistingRegularFile(configPath)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return { enabled: false, valid: false, reason: "invalid_json", configPath };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { enabled: false, valid: false, reason: "invalid_format", configPath };
+  }
+  if (parsed.enabled === false) {
+    return { enabled: false, valid: false, reason: "disabled", configPath };
+  }
+  const rawDir = [parsed.coreDir, parsed.dir, parsed.repoRoot, parsed.path]
+    .find((v) => typeof v === "string" && v.trim());
+  if (!rawDir) {
+    return { enabled: true, valid: false, reason: "missing_core_dir", configPath };
+  }
+  const coreDir = resolve(rawDir.trim());
+  if (/\.asar(?:[\\/]|$)/i.test(coreDir)) {
+    return { enabled: true, valid: false, reason: "invalid_asar_target", coreDir, configPath };
+  }
+  const daemonScript = join(coreDir, "daemon", "server.mjs");
+  if (!isExistingRegularFile(daemonScript)) {
+    return { enabled: true, valid: false, reason: "missing_daemon_entry", coreDir, daemonScript, configPath };
+  }
+  return {
+    enabled: true,
+    valid: true,
+    coreDir,
+    daemonScript,
+    configPath,
+  };
+}
+
+function resolveDevCoreOverride(env = process.env, exoHome = "") {
+  // Priority 1: explicit environment variable `EXO_DESKTOP_DEV_CORE_DIR`
+  const raw = typeof env?.EXO_DESKTOP_DEV_CORE_DIR === "string" ? env.EXO_DESKTOP_DEV_CORE_DIR.trim() : "";
+  if (raw) {
+    const resolved = resolve(raw);
+    const candidates = resolved.toLowerCase().endsWith(".mjs")
+      ? [resolved]
+      : [join(resolved, "daemon", "server.mjs"), join(resolved, "server.mjs")];
+    for (const script of candidates) {
+      if (isExistingRegularFile(script)) {
+        return { daemonScript: script, via: "env", coreDir: dirname(dirname(script)) };
+      }
+    }
+  }
+
+  // Priority 2: persistent local developer config `<exoHome>/dev-core.json`
+  const cfg = readDevCoreConfig(exoHome);
+  if (cfg?.enabled === true && cfg.valid === true && cfg.daemonScript) {
+    return {
+      daemonScript: cfg.daemonScript,
+      via: "dev-core.json",
+      coreDir: cfg.coreDir,
+      configPath: cfg.configPath,
+    };
+  }
+  return null;
 }
 
 function findLiveRepoDaemonScript(options = {}, env = process.env, exoHome = "") {
@@ -277,17 +345,20 @@ export function resolveCorePaths(options = {}) {
 
   let daemonScript = "";
   let coreSource = "bundled-staged";
+  let devOverrideVia = "";
+  const allowDevOverride = !isIsolated && options.preferBundledCore !== true;
   if (typeof options.daemonScript === "string" && options.daemonScript.trim()) {
     daemonScript = resolve(options.daemonScript.trim());
     coreSource = daemonScript.includes(".staged") ? "bundled-staged" : "explicit";
   } else if (isPackaged) {
     // Packaged builds MUST run their bundled `resources/core` by default so external dev checkouts
-    // never hijack production installs; only an explicit developer switch (`EXO_DESKTOP_DEV_CORE_DIR`)
-    // overrides to an external source checkout.
-    const devOverrideScript = !isIsolated ? findDevOverrideDaemonScript(env) : "";
-    if (devOverrideScript) {
-      daemonScript = devOverrideScript;
+    // never hijack production installs; only an explicit developer switch (`EXO_DESKTOP_DEV_CORE_DIR`
+    // env var or a verified local `~/.exoskeleton/dev-core.json`) overrides to a source checkout.
+    const devOverride = allowDevOverride ? resolveDevCoreOverride(env, exoHome) : null;
+    if (devOverride?.daemonScript) {
+      daemonScript = devOverride.daemonScript;
       coreSource = "dev-override";
+      devOverrideVia = devOverride.via;
     } else if (resourcesPath) {
       daemonScript = join(resourcesPath, "core", "daemon", "server.mjs");
       coreSource = "bundled-packaged";
@@ -296,11 +367,12 @@ export function resolveCorePaths(options = {}) {
       coreSource = "bundled-staged";
     }
   } else {
-    const devOverrideScript = !isIsolated ? findDevOverrideDaemonScript(env) : "";
-    const liveRepoScript = !devOverrideScript && !isIsolated ? findLiveRepoDaemonScript(options, env, exoHome) : "";
-    if (devOverrideScript) {
-      daemonScript = devOverrideScript;
+    const devOverride = allowDevOverride ? resolveDevCoreOverride(env, exoHome) : null;
+    const liveRepoScript = !devOverride && !isIsolated ? findLiveRepoDaemonScript(options, env, exoHome) : "";
+    if (devOverride?.daemonScript) {
+      daemonScript = devOverride.daemonScript;
       coreSource = "dev-override";
+      devOverrideVia = devOverride.via;
     } else if (liveRepoScript) {
       daemonScript = liveRepoScript;
       coreSource = "live-repo";
@@ -340,7 +412,13 @@ export function resolveCorePaths(options = {}) {
     if (process.versions.electron) useElectronAsNode = true;
   }
 
-  return { nodeBinary, daemonScript, useElectronAsNode, coreSource };
+  return {
+    nodeBinary,
+    daemonScript,
+    useElectronAsNode,
+    coreSource,
+    ...(devOverrideVia ? { devOverrideVia } : {}),
+  };
 }
 
 /**

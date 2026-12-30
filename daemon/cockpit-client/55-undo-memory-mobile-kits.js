@@ -483,38 +483,261 @@ function refreshFrpConfig() {
   });
 }
 
-/* ===== Settings Policy Boundaries ===== */
+/* ===== Settings Policy Boundaries & Open API Observer / Open-API Cards ===== */
+function getApiObserverOpenManifestUrl() {
+  var origin = (typeof window !== "undefined" && window.location && window.location.origin && /^https?:\/\//i.test(window.location.origin))
+    ? String(window.location.origin).replace(/\/+$/, "")
+    : "http://127.0.0.1:18956";
+  return origin + "/api/exoskeleton/open-api";
+}
+
+function renderSettingsApiObserverHtml() {
+  var ao = (state.apiObservers && typeof state.apiObservers === "object") ? state.apiObservers : {};
+  var profiles = Array.isArray(ao.profiles) ? ao.profiles : [];
+  var sessions = Array.isArray(ao.sessions) ? ao.sessions : [];
+  var loaded = Boolean(ao.loaded);
+  var loading = Boolean(ao.loading);
+  var codexReady = Boolean(ao.codexAvailable);
+  var engineBadge = (loading && !loaded)
+    ? '<span class="pill-chip">正在检查本机引擎…</span>'
+    : (codexReady
+      ? '<span class="pill-chip ok">本机 Codex 引擎已就绪</span>'
+      : '<span class="pill-chip amber">未检测到本机 Codex 引擎</span>');
+
+  var showForm = Boolean(ao.formOpen || (loaded && profiles.length === 0));
+  var draft = (ao.draft && typeof ao.draft === "object") ? ao.draft : {};
+  var editingId = String(ao.editingId || "");
+  var formName = draft.name != null ? String(draft.name) : "GPT API 观察员";
+  var formBaseUrl = draft.baseUrl != null ? String(draft.baseUrl) : "https://api.openai.com/v1";
+  var formModel = draft.model != null ? String(draft.model) : "gpt-5.4-mini";
+  var formSandbox = String(draft.sandbox || "read-only") === "workspace-write" ? "workspace-write" : "read-only";
+  var formRolePrompt = draft.rolePrompt != null ? String(draft.rolePrompt) : "";
+  var keyPlaceholder = editingId
+    ? (draft.apiKey ? "已输入新密钥（不回显），留空沿用新输入" : "留空则沿用已保存密钥")
+    : (draft.apiKey ? "已输入待保存密钥（不回显），可直接保存或重填" : "粘贴 OpenAI 或兼容接口密钥");
+
+  var modelCandidates = ["gpt-5.4-mini", "gpt-5.4", "gpt-5-mini", "o4-mini"];
+  var extraModels = Array.isArray(ao.testModels) ? ao.testModels : [];
+  for (var mi = 0; mi < extraModels.length; mi += 1) {
+    var mName = String(extraModels[mi] || "").trim();
+    if (mName && modelCandidates.indexOf(mName) < 0) modelCandidates.push(mName);
+  }
+  var datalistHtml = '<datalist id="apiObserverModelList">' + modelCandidates.slice(0, 40).map(function (m) {
+    return '<option value="' + escapeHtml(m) + '"></option>';
+  }).join("") + '</datalist>';
+
+  var profilesHtml = profiles.length > 0
+    ? '<div class="api-obs-list">' + profiles.map(function (p) {
+        if (!p || !p.id) return "";
+        var pid = String(p.id);
+        var pName = String(p.name || "API 观察员");
+        var pModel = String(p.model || "gpt-5.4-mini");
+        var pHint = p.hasApiKey ? String(p.apiKeyHint || "已保存密钥") : "未填写密钥";
+        var pUrl = String(p.baseUrl || "https://api.openai.com/v1");
+        var isWrite = String(p.sandbox || "") === "workspace-write";
+        var permLabel = isWrite ? "允许改文件" : "只读看代码";
+        var permCls = isWrite ? "amber" : "ok";
+        var launching = ao.launchingId === pid;
+        var testingThis = ao.testingProfileId === pid;
+        return '<div class="api-obs-item">' +
+          '<div class="api-obs-item-top">' +
+            '<div class="api-obs-item-title-row">' +
+              '<span class="exo-avatar sm role-api-observer" aria-hidden="true">观</span>' +
+              '<span class="api-obs-item-name">' + escapeHtml(pName) + '</span>' +
+              '<span class="pill-chip api-observer">' + escapeHtml(pModel) + '</span>' +
+              '<span class="pill-chip ' + permCls + '">' + escapeHtml(permLabel) + '</span>' +
+            '</div>' +
+            '<div class="api-obs-item-meta">' +
+              '<span class="exo-mono">' + escapeHtml(pHint) + '</span>' +
+              '<span class="api-obs-item-sep">·</span>' +
+              '<span class="api-obs-item-url" title="' + escapeHtml(pUrl) + '">' + escapeHtml(pUrl) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="api-obs-item-actions">' +
+            '<button type="button" class="btn-mini primary" data-api-obs-launch="' + escapeHtml(pid) + '"' + (launching || ao.busy ? ' disabled' : '') + '>' + (launching ? '正在启动…' : '一键启动并入群') + '</button>' +
+            '<button type="button" class="btn-mini" data-api-obs-test-profile="' + escapeHtml(pid) + '"' + (testingThis || ao.testing ? ' disabled' : '') + '>' + (testingThis ? '测试中…' : '测试') + '</button>' +
+            '<button type="button" class="btn-mini" data-api-obs-edit="' + escapeHtml(pid) + '">编辑</button>' +
+            '<button type="button" class="btn-mini btn-danger-soft" data-api-obs-delete="' + escapeHtml(pid) + '"' + (ao.busy ? ' disabled' : '') + '>删除</button>' +
+          '</div>' +
+        '</div>';
+      }).join("") + '</div>'
+    : (loaded
+      ? '<div class="api-obs-empty">尚未保存独立接口配置，在下方填写密钥即可一键拉起观察员。</div>'
+      : '<div class="api-obs-empty">正在读取已保存的观察员配置…</div>');
+
+  var testResHtml = "";
+  if (ao.testResult && typeof ao.testResult === "object") {
+    var tr = ao.testResult;
+    var trCls = tr.ok ? "is-ok" : "is-err";
+    var trLatency = (typeof tr.latencyMs === "number" && isFinite(tr.latencyMs)) ? (" · " + Math.round(tr.latencyMs) + "ms") : "";
+    testResHtml = '<div class="api-obs-test-result ' + trCls + '">' +
+      escapeHtml(String(tr.message || (tr.ok ? "接口连通正常" : "接口暂未连通")) + trLatency) +
+    '</div>';
+  }
+
+  var formHtml = showForm
+    ? '<div class="api-obs-form" id="apiObserverForm">' +
+        '<div class="api-obs-form-title">' + (editingId ? '编辑 API 观察员配置' : '新增 API 观察员配置') + '</div>' +
+        '<div class="api-obs-form-grid">' +
+          '<label class="api-obs-field">' +
+            '<span>配置名称</span>' +
+            '<input type="text" id="apiObsNameInput" data-api-obs-field="name" value="' + escapeHtml(formName) + '" placeholder="GPT API 观察员" />' +
+          '</label>' +
+          '<label class="api-obs-field">' +
+            '<span>API 密钥</span>' +
+            '<input type="password" id="apiObsKeyInput" data-api-obs-field="apiKey" autocomplete="new-password" value="" placeholder="' + escapeHtml(keyPlaceholder) + '" />' +
+          '</label>' +
+          '<label class="api-obs-field">' +
+            '<span>接口地址</span>' +
+            '<input type="text" id="apiObsBaseUrlInput" data-api-obs-field="baseUrl" value="' + escapeHtml(formBaseUrl) + '" placeholder="https://api.openai.com/v1" />' +
+          '</label>' +
+          '<label class="api-obs-field">' +
+            '<span>模型名</span>' +
+            '<input type="text" id="apiObsModelInput" data-api-obs-field="model" list="apiObserverModelList" value="' + escapeHtml(formModel) + '" placeholder="gpt-5.4-mini" />' +
+          '</label>' +
+          '<label class="api-obs-field api-obs-field-full">' +
+            '<span>权限模式</span>' +
+            '<select id="apiObsSandboxSelect" data-api-obs-field="sandbox">' +
+              '<option value="read-only"' + (formSandbox === "read-only" ? ' selected' : '') + '>只读看代码（推荐观察员）</option>' +
+              '<option value="workspace-write"' + (formSandbox === "workspace-write" ? ' selected' : '') + '>可协助改文件</option>' +
+            '</select>' +
+          '</label>' +
+          '<label class="api-obs-field api-obs-field-full">' +
+            '<span>角色说明（可选）</span>' +
+            '<textarea id="apiObsRolePromptInput" data-api-obs-field="rolePrompt" rows="2" placeholder="例如：你是独立评审观察员，先查真实代码再发表犀利意见，不迎合多数派">' + escapeHtml(formRolePrompt) + '</textarea>' +
+          '</label>' +
+        '</div>' +
+        datalistHtml +
+        testResHtml +
+        '<div class="api-obs-form-actions">' +
+          '<button type="button" class="btn-mini" id="apiObsTestFormBtn" data-api-obs-test-form="1"' + (ao.testing ? ' disabled' : '') + '>' + (ao.testing ? '正在测试连接…' : '测试连接') + '</button>' +
+          '<button type="button" class="btn-mini primary" id="apiObsSaveFormBtn" data-api-obs-save-form="1"' + (ao.busy ? ' disabled' : '') + '>' + (ao.busy ? '保存中…' : '保存配置') + '</button>' +
+          (profiles.length > 0 ? '<button type="button" class="btn-mini" data-api-obs-cancel-form="1">收起</button>' : '') +
+        '</div>' +
+      '</div>'
+    : testResHtml;
+
+  var runningHtml = sessions.length > 0
+    ? '<div class="api-obs-running-wrap">' +
+        '<div class="api-obs-subhead">运行中的观察员（' + sessions.length + '）</div>' +
+        '<div class="api-obs-list">' + sessions.map(function (s) {
+          if (!s) return "";
+          var sid = String(s.sessionId || s.id || "");
+          var sTitle = String(s.title || s.profileName || "API 观察员");
+          var projLabel = s.workspaceDir ? cleanHumanWorkspaceName("", s.workspaceDir) : "未绑定项目";
+          var isRun = s.runState === "RUN_STATE_RUNNING" || s.status === "running" || s.busy === true;
+          var stLabel = isRun ? "思考中" : (s.statusText ? sanitizePlainCopy(String(s.statusText)) : "待命中");
+          var stopping = ao.stoppingId === sid;
+          return '<div class="api-obs-running-row">' +
+            '<div class="api-obs-running-info">' +
+              '<div class="api-obs-item-title-row">' +
+                '<span class="status-dot ' + (isRun ? 'pulse' : '') + '"></span>' +
+                '<span class="api-obs-item-name">' + escapeHtml(sTitle) + '</span>' +
+                '<span class="pill-chip ' + (isRun ? 'teal' : 'ok') + '">' + escapeHtml(stLabel) + '</span>' +
+              '</div>' +
+              '<div class="api-obs-item-meta">' +
+                '<span>项目：' + escapeHtml(projLabel) + '</span>' +
+                (s.model ? ('<span class="api-obs-item-sep">·</span><span>' + escapeHtml(s.model) + '</span>') : '') +
+              '</div>' +
+            '</div>' +
+            '<div class="api-obs-item-actions">' +
+              '<button type="button" class="btn-mini" data-api-obs-open-session="' + escapeHtml(sid) + '" data-api-obs-open-title="' + escapeHtml(sTitle) + '">打开对话</button>' +
+              '<button type="button" class="btn-mini btn-danger-soft" data-api-obs-stop-session="' + escapeHtml(sid) + '"' + (stopping ? ' disabled' : '') + '>' + (stopping ? '停止中…' : '停止') + '</button>' +
+            '</div>' +
+          '</div>';
+        }).join("") + '</div>' +
+      '</div>'
+    : '';
+
+  return '<section class="api-obs-card" aria-label="API 观察员配置">' +
+    '<div class="api-obs-head">' +
+      '<div class="api-obs-head-main">' +
+        '<span class="api-obs-title">API 观察员（用独立 API 额度进群看代码）</span>' +
+        engineBadge +
+      '</div>' +
+      (!showForm ? '<button type="button" class="btn-mini" data-api-obs-add-form="1">+ 新增 API 配置</button>' : '') +
+    '</div>' +
+    '<p class="api-obs-desc">填入 OpenAI 或任意兼容接口的密钥后，会用独立隔离配置拉起本机 Codex 观察员，自带完整项目读代码能力，只扣 API 额度，不占日常订阅额度。</p>' +
+    profilesHtml +
+    formHtml +
+    runningHtml +
+  '</section>';
+}
+
+function renderSettingsOpenApiHtml() {
+  var manifestUrl = getApiObserverOpenManifestUrl();
+  return '<section class="open-api-card" aria-label="开放接口与可组合零件">' +
+    '<div class="api-obs-head">' +
+      '<div class="api-obs-head-main">' +
+        '<span class="api-obs-title">开放接口与可组合零件</span>' +
+        '<span class="pill-chip teal">不锁死界面</span>' +
+      '</div>' +
+    '</div>' +
+    '<p class="api-obs-desc">本机核心能力与观察员调度均通过开放清单和命令行零件对外暴露，方便直接抓取拼接到自己的脚本或工作流中。</p>' +
+    '<div class="open-api-endpoints">' +
+      '<div class="open-api-row">' +
+        '<span class="open-api-label">开放能力清单</span>' +
+        '<code class="open-api-code" title="' + escapeHtml(manifestUrl) + '">' + escapeHtml(manifestUrl) + '</code>' +
+      '</div>' +
+      '<div class="open-api-row">' +
+        '<span class="open-api-label">命令行零件</span>' +
+        '<code class="open-api-code">scripts/exo-api-observer.mjs</code>' +
+      '</div>' +
+    '</div>' +
+    '<div class="api-obs-form-actions">' +
+      '<button type="button" class="btn-mini" data-open-api-copy-url="1">复制清单地址</button>' +
+      '<a class="btn-mini open-api-link-btn" href="' + escapeHtml(manifestUrl) + '" target="_blank" rel="noopener noreferrer" data-open-api-open-json="1">打开 JSON 清单</a>' +
+      '<button type="button" class="btn-mini" data-open-api-copy-cli="1">复制命令行示例</button>' +
+    '</div>' +
+  '</section>';
+}
+
+function renderSettingsApiObserverSection() {
+  var hostBox = $("settingsApiObserverBox");
+  if (hostBox) {
+    hostBox.innerHTML = renderSettingsApiObserverHtml();
+  }
+  var openBox = $("settingsOpenApiBox");
+  if (openBox) {
+    openBox.innerHTML = renderSettingsOpenApiHtml();
+  }
+}
+
 function renderSettingsPolicyBox() {
   var box = $("settingsPolicyBox");
   if (!box) return;
   var pol = state.policies;
+  var policyHtml = "";
   if (!pol) {
-    box.innerHTML = '<div style="font-size:12px;color:var(--exo-ink-tertiary)">正在读取调度与费用边界策略…</div>';
-    return;
-  }
-  var noExtra = Boolean(pol.resourceBounds && pol.resourceBounds.noExtraCost);
-  var rules = Array.isArray(pol.scheduleRules) ? pol.scheduleRules : [];
-  var qw = pol.quietWindow || {};
-  var quietOn = Boolean(qw.currentlyActive || qw.enabled);
-  box.innerHTML =
-    '<div class="setting-list">' +
-      '<div class="setting-item">' +
-        '<div><div style="font-weight:520">不额外花钱边界</div><div style="font-size:11.5px;color:var(--exo-ink-tertiary)">执行前拦截可能触发额外付费或未授权外发模型的动作</div></div>' +
-        '<button type="button" class="btn-mini ' + (noExtra ? 'primary' : '') + '" id="toggleNoExtraCostBtn">' + (noExtra ? '已开启' : '未开启') + '</button>' +
-      '</div>' +
-      '<div class="setting-item">' +
-        '<div><div style="font-weight:520">专注免打扰时段</div><div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + (quietOn ? ('开启中 · 暂存提醒 ' + (qw.heldCount || 0) + ' 条') : '当前未开启，开启后非紧急提醒会暂存不打扰') + '</div></div>' +
-        '<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">' +
-          (qw.heldCount > 0 ? '<button type="button" class="btn-mini" id="settingsQuietDigestBtn">查看暂存</button>' : '') +
-          '<button type="button" class="btn-mini ' + (quietOn ? 'is-added' : '') + '" id="toggleQuietWindowBtn" aria-pressed="' + (quietOn ? 'true' : 'false') + '">' + (quietOn ? '已开启' : '未开启') + '</button>' +
+    policyHtml = '<div style="font-size:12px;color:var(--exo-ink-tertiary)">正在读取调度与费用边界策略…</div>';
+  } else {
+    var noExtra = Boolean(pol.resourceBounds && pol.resourceBounds.noExtraCost);
+    var rules = Array.isArray(pol.scheduleRules) ? pol.scheduleRules : [];
+    var qw = pol.quietWindow || {};
+    var quietOn = Boolean(qw.currentlyActive || qw.enabled);
+    policyHtml =
+      '<div class="setting-list">' +
+        '<div class="setting-item">' +
+          '<div><div style="font-weight:520">不额外花钱边界</div><div style="font-size:11.5px;color:var(--exo-ink-tertiary)">执行前拦截可能触发额外付费或未授权外发模型的动作</div></div>' +
+          '<button type="button" class="btn-mini ' + (noExtra ? 'primary' : '') + '" id="toggleNoExtraCostBtn">' + (noExtra ? '已开启' : '未开启') + '</button>' +
+        '</div>' +
+        '<div class="setting-item">' +
+          '<div><div style="font-weight:520">专注免打扰时段</div><div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + (quietOn ? ('开启中 · 暂存提醒 ' + (qw.heldCount || 0) + ' 条') : '当前未开启，开启后非紧急提醒会暂存不打扰') + '</div></div>' +
+          '<div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">' +
+            (qw.heldCount > 0 ? '<button type="button" class="btn-mini" id="settingsQuietDigestBtn">查看暂存</button>' : '') +
+            '<button type="button" class="btn-mini ' + (quietOn ? 'is-added' : '') + '" id="toggleQuietWindowBtn" aria-pressed="' + (quietOn ? 'true' : 'false') + '">' + (quietOn ? '已开启' : '未开启') + '</button>' +
+          '</div>' +
         '</div>' +
       '</div>' +
-    '</div>' +
-    (rules.length > 0
-      ? '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">' + rules.map(function (r) {
-          return '<div class="timeline-row"><div class="timeline-info"><div class="timeline-title">' + escapeHtml(r.text || r.id) + '</div><div class="timeline-meta">' + escapeHtml(r.project || "全局调度规则") + '</div></div><button type="button" class="btn-mini" data-revoke-policy="' + escapeHtml(r.id) + '">撤回</button></div>';
-        }).join("") + '</div>'
-      : '');
+      (rules.length > 0
+        ? '<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">' + rules.map(function (r) {
+            return '<div class="timeline-row"><div class="timeline-info"><div class="timeline-title">' + escapeHtml(r.text || r.id) + '</div><div class="timeline-meta">' + escapeHtml(r.project || "全局调度规则") + '</div></div><button type="button" class="btn-mini" data-revoke-policy="' + escapeHtml(r.id) + '">撤回</button></div>';
+          }).join("") + '</div>'
+        : '');
+  }
+  box.innerHTML = policyHtml +
+    '<div id="settingsApiObserverBox">' + renderSettingsApiObserverHtml() + '</div>' +
+    '<div id="settingsOpenApiBox">' + renderSettingsOpenApiHtml() + '</div>';
 }
 
 /* ===== Global Command Palette (Cmd+K / Ctrl+K) ===== */

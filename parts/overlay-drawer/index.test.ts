@@ -1,7 +1,8 @@
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   PanelProvider,
   TimelineReaderWriter,
@@ -475,6 +476,111 @@ describe("webServer bridge", () => {
     expect(events.ended()).toBe(true);
     expect(listeners.size).toBe(0);
     bridge.dispose();
+  });
+
+  const openEventStream = async (host: ReturnType<typeof makeRouteHost>, workspace: string) => {
+    const stream = makeResponse();
+    const req = Object.assign(new EventEmitter(), request("GET", `${API_PREFIX}/events?workspaceDir=${workspace}`));
+    await host.routes.get(`${API_PREFIX}/events`)!(req, stream.res);
+    return { ...stream, close: () => req.emit("close") };
+  };
+
+  it.each([true, false])("shares one subscription across windows and reconnects (host returns disposer: %s)", async (withDisposer) => {
+    const host = makeRouteHost();
+    const abort = new AbortController();
+    type Listener = (name: string, payload: unknown, wsKey?: string) => void;
+    const listeners = new Set<Listener>();
+    let registrations = 0;
+    let removals = 0;
+    const bridge = mountWebServerBridge(host.server, {
+      ...makeDeps(abort.signal).deps,
+      resolveWorkspaceKey: (url) => url.searchParams.get("workspaceDir") || "",
+      sseHeartbeatMs: 30,
+      onEvent: (listener: Listener) => {
+        registrations++;
+        listeners.add(listener);
+        if (!withDisposer) return;
+        return () => {
+          removals++;
+          listeners.delete(listener);
+        };
+      },
+    });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      expect(registrations).toBe(0);
+      const a = await openEventStream(host, "ws-a");
+      const b = await openEventStream(host, "ws-b");
+      expect(registrations).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      for (const listener of listeners) {
+        listener("room.updated", { reason: "receipt" }, "");
+        listener("surface.updated", { step: 1 }, "ws-a");
+      }
+      expect(a.body().match(/event: room\.updated\n/g)).toHaveLength(1);
+      expect(b.body().match(/event: room\.updated\n/g)).toHaveLength(1);
+      expect(a.body()).toContain("event: surface.updated");
+      expect(b.body()).not.toContain("event: surface.updated");
+
+      a.close();
+      expect(vi.getTimerCount()).toBe(1);
+      b.close();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(removals).toBe(0);
+      const reopened = await openEventStream(host, "ws-b");
+      expect(registrations).toBe(1);
+      vi.advanceTimersByTime(30);
+      expect(reopened.body()).toContain(": ping\n\n");
+      for (const listener of listeners) listener("room.updated", { reason: "reconnected" });
+      expect(reopened.body().match(/event: room\.updated\n/g)).toHaveLength(1);
+      expect(b.body()).not.toContain("reconnected");
+
+      abort.abort();
+      expect(reopened.ended()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      bridge.dispose();
+      expect(removals).toBe(withDisposer ? 1 : 0);
+      if (withDisposer) expect(listeners.size).toBe(0);
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips idle event serialization and serves the latest state to the next window without replay", async () => {
+    const host = makeRouteHost();
+    const { deps, listeners } = makeDeps(new AbortController().signal);
+    let step = 1;
+    const bridge = mountWebServerBridge(host.server, {
+      ...deps,
+      getState: () => ({ step, coordinatorSessionId: "native:coordinator" }),
+    });
+    const toJSON = vi.fn(() => ({ step }));
+    const emitProgress = () => {
+      for (const listener of listeners) listener("surface.updated", { toJSON });
+    };
+    try {
+      const first = await openEventStream(host, "ws-a");
+      emitProgress();
+      expect(toJSON).toHaveBeenCalledTimes(1);
+      first.close();
+
+      step = 2;
+      emitProgress();
+      expect(toJSON).toHaveBeenCalledTimes(1);
+      const next = await openEventStream(host, "ws-a");
+      expect(next.body()).toBe("retry: 1000\n\n");
+      const snapshot = makeResponse();
+      await host.routes.get(`${API_PREFIX}/state`)!(request("GET", `${API_PREFIX}/state?workspaceDir=ws-a`), snapshot.res);
+      expect(JSON.parse(snapshot.body())).toMatchObject({ step: 2, coordinatorWatching: false, coordinatorOnline: true });
+
+      step = 3;
+      emitProgress();
+      expect(toJSON).toHaveBeenCalledTimes(2);
+      expect(next.body()).toContain('event: surface.updated\ndata: {"step":3}\n\n');
+    } finally {
+      bridge.dispose();
+    }
   });
 
   it("ends a new SSE connection immediately when the kernel signal is already aborted", async () => {

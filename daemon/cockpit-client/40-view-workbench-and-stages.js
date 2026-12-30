@@ -520,6 +520,24 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
         '</div>'
       );
     }
+    var readyList = (Array.isArray(state.handoffReadyItems) ? state.handoffReadyItems : [])
+      .filter(function (r) { return r && r.acked !== true; });
+    for (var ri = 0; ri < Math.min(readyList.length, 3); ri += 1) {
+      var rItem = readyList[ri];
+      var isTopicReady = !rItem.workspaceDir;
+      itemsHtml.push(
+        '<div class="wb-decision-mini">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">' +
+            '<span class="pill-chip ' + (isTopicReady ? 'teal' : 'ok') + '">' + escapeHtml(isTopicReady ? '自由话题 · 成果待查看' : '成果待查看') + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px;font-weight:560;color:var(--exo-ink-primary)">' + escapeHtml(sanitizePlainCopy(rItem.title || "待查看成果")) + '</div>' +
+          '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
+            '<button type="button" class="btn-mini" data-ready-open="' + escapeHtml(rItem.handoffId || "") + '">查看原讨论</button>' +
+            '<button type="button" class="btn-mini" data-ready-ack="' + escapeHtml(rItem.handoffId || "") + '">标已看</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
     if (itemsHtml.length === 0) {
       if (!isPinned) return "";
       return renderWorkbenchWidgetShell(wid, "待确认", '<span class="pill-chip ok">0 项</span>',
@@ -529,6 +547,32 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
   }
 
   if (wid === "progress") {
+    // Gently fold duplicate unpinned progress summary while main stage is already showing workflow progress
+    if (state.activeView === "collab" && !isPinned) return "";
+    var allTopicTasks = Array.isArray(state.topicTasks) ? state.topicTasks : [];
+    var isTopicSpaceCur = Boolean(sp && (sp.isTopicSpace || (!sp.workspaceDir && sp.spaceId && sp.spaceId !== "@all")));
+    if (isTopicSpaceCur) {
+      var matchedTopic = allTopicTasks.find(function (t) {
+        return t && (t.spaceId === sp.spaceId || t.topicId === sp.spaceId);
+      }) || allTopicTasks[0] || null;
+      if (!matchedTopic) {
+        if (!isPinned) return "";
+        return renderWorkbenchWidgetShell(wid, "任务进度", '<span class="pill-chip teal">自由话题</span>',
+          '<div style="font-size:12px;color:var(--exo-ink-tertiary)">当前自由话题暂无进行中的步骤。</div>', isPinned);
+      }
+      var tSteps = Array.isArray(matchedTopic.steps) ? matchedTopic.steps : [];
+      var tDone = tSteps.filter(function (s) { return s && s.status === "done"; }).length;
+      var tPct = tSteps.length > 0 ? Math.round((tDone / tSteps.length) * 100) : (matchedTopic.attentionState === "done" ? 100 : 35);
+      var tBody =
+        '<div style="font-size:12.5px;font-weight:560;color:var(--exo-ink-primary)">' + escapeHtml(sanitizePlainCopy(matchedTopic.goal || "自由话题任务")) + '</div>' +
+        '<div class="wb-progress-track"><div class="wb-progress-fill" style="width:' + tPct + '%"></div></div>' +
+        '<div style="font-size:11.5px;color:var(--exo-ink-secondary)">' + escapeHtml(sanitizePlainCopy(matchedTopic.lastActionSummary || matchedTopic.attentionText || "持续推进中")) + '</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="btn-mini" data-jump-view="collab">查看全部进度</button>' +
+          '<button type="button" class="btn-mini" data-topic-task-delegate="' + escapeHtml(matchedTopic.scopeKey || matchedTopic.topicId || matchedTopic.spaceId || "") + '">转项目委托</button>' +
+        '</div>';
+      return renderWorkbenchWidgetShell(wid, "任务进度", '<span class="pill-chip teal">自由话题</span>', tBody, isPinned);
+    }
     var snap = (state.wbState && state.wbState.tickets) || null;
     var cols = (snap && snap.columns && typeof snap.columns === "object") ? snap.columns : {};
     var inProg = Array.isArray(cols.inProgress) ? cols.inProgress.length : (Array.isArray(cols.in_progress) ? cols.in_progress.length : 0);
@@ -539,10 +583,18 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
     var bpNodes = (state.wbState && state.wbState.blueprint && Array.isArray(state.wbState.blueprint.nodes))
       ? state.wbState.blueprint.nodes.length : 0;
     var lanes = getMergedCollabLanes();
-    if (totalTk === 0 && bpNodes === 0 && lanes.length === 0) {
+    if (totalTk === 0 && bpNodes === 0 && lanes.length === 0 && allTopicTasks.length === 0) {
       if (!isPinned) return "";
       return renderWorkbenchWidgetShell(wid, "任务进度", '<span class="pill-chip">待建立</span>',
         '<div style="font-size:12px;color:var(--exo-ink-tertiary)">当前项目尚未建立方案或任务。</div>', isPinned);
+    }
+    if (totalTk === 0 && bpNodes === 0 && lanes.length === 0 && allTopicTasks.length > 0) {
+      var topicSummaryBody =
+        '<div style="font-size:12px;color:var(--exo-ink-secondary)">当前有 ' + allTopicTasks.length + ' 项自由话题任务正在跟踪，无需绑定目录即可查看。</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="btn-mini" data-jump-view="collab">工作流态势</button>' +
+        '</div>';
+      return renderWorkbenchWidgetShell(wid, "任务进度", '<span class="pill-chip teal">自由话题 ' + allTopicTasks.length + '</span>', topicSummaryBody, isPinned);
     }
     var pct = totalTk > 0 ? Math.round((doneCnt / totalTk) * 100) : (bpNodes > 0 ? 100 : 0);
     var body =

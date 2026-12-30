@@ -12,7 +12,13 @@
  * Pure Node ESM, zero external dependencies.
  */
 
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { sendJson as sendJsonDefault } from "../core/shared-http.mjs";
+import { createHotModuleLoader, isHotReloadableDir } from "./live-hot-loader.mjs";
+
+const CAPABILITY_REGISTRY_FILE = fileURLToPath(import.meta.url);
+const CAPABILITY_REGISTRY_DIR = dirname(CAPABILITY_REGISTRY_FILE);
 
 export const CAPABILITY_CATEGORIES = Object.freeze([
   Object.freeze({
@@ -65,8 +71,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "dual_blind_review",
     category: "collab_decision",
-    title: "双模型异构盲审与分歧拍板",
-    summary: "并发派发两位不同模型独立核查同一份材料，一致时静默放行，真实分歧带证据与沙盒预览并排呈递。",
+    title: "多 AI 交叉核对",
+    summary: "请两位 AI 独立核查同一材料，有分歧再并排给你拍板。",
     example: "发版或改架构前并发请两个不同模型做盲审，并在宽屏对比台边试玩效果边追问原会话。",
     slotTypes: ["stage_tab", "widget", "tool"],
     humanWhenToUse: "重要方案定稿、改完关键代码或发布前，想请两位不同 AI 各自独立把关再拍板时开启。",
@@ -78,8 +84,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "living_blueprint",
     category: "collab_decision",
-    title: "活蓝图与草稿本分离协作",
-    summary: "将长期主线蓝图与临时讨论草稿物理分离，支持单条采纳、独立验收门禁与无损撤回。",
+    title: "方案与草稿本",
+    summary: "主线方案与临时想法分开管，随时单条采纳或撤回。",
     example: "多轮迭代中边修主线节点边记灵感草稿，修订正文绝不误删未处理草稿。",
     slotTypes: ["stage_tab", "tool"],
     humanWhenToUse: "推进多阶段研发或长线写作，需要一边推进主线目标、一边随时记下临时想法不弄乱正稿时打开。",
@@ -91,8 +97,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "cross_host_relay",
     category: "collab_decision",
-    title: "跨软件借模型与原会话直聊",
-    summary: "统一查看本机各在线 AI 宿主的真实会话与可借模型，按授权定向留信或继续原会话追问。",
+    title: "本机在线会话",
+    summary: "一眼看全本机各 AI 软件的进度，直接留信或借模型。",
     example: "在分歧对比台点击原会话直钻，把追问直接送进对应桌面 AI 软件的原对话窗口。",
     slotTypes: ["tool"],
     humanWhenToUse: "电脑上同时开着多款 AI 软件，想直接看它们各自的对话进度或顺手借另一款软件里的模型帮忙时使用。",
@@ -104,8 +110,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "handoff_pack",
     category: "collab_decision",
-    title: "一键脱敏交接包与非侵入便笺",
-    summary: "自动打包去噪改动说明与精简 Diff 供外部 AI 排查，或向其他项目留交接便笺且绝不碰对方文件。",
+    title: "复制进度摘要",
+    summary: "一键生成脱敏改动摘要发给其他 AI，或跨项目留便笺。",
     example: "排查棘手故障时一键生成脱敏交接包复制给任意外部 AI，或提醒另一窗口注意事项。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "阶段完工想把干净改动打包发给其他 AI 查问题，或想给另一个正在忙的项目留张便笺提醒时使用。",
@@ -117,8 +123,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "team-swarm",
     category: "collab_decision",
-    title: "多人协作加密群与跨机接力",
-    summary: "拉多位同事和跨电脑的多台本机 AI 进同一加密群，日常讨论零额度消耗，按需点名直插唤醒并支持私密群切新密钥升级共享。",
+    title: "多人跨机群",
+    summary: "拉同事和跨电脑 AI 进加密群，日常闲聊不耗额度。",
     example: "和同门一起开发时建加密协作群或接入外部 IM 桥，随时 @ 队友电脑上的 AI 接力与交叉验收 PR。",
     slotTypes: ["stage_tab", "widget", "tool"],
     humanWhenToUse: "需要拉多位同事或跨电脑的多台本机 AI 进同一个加密群实时接力协作时使用。",
@@ -132,8 +138,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "sandbox_preview",
     category: "files_preview",
-    title: "成品预览画板与沙盒并排演示",
-    summary: "统一承载网页原型、图集、PDF 与表格版本预览，并支持双模型方案的活体沙盒并排试玩。",
+    title: "成品预览画板",
+    summary: "直接看网页、图集、PDF 与表格，支持两版并排试玩。",
     example: "把两个模型生成的界面原型绑定为预览版本，在同一宽屏里左右上手试玩再拍板。",
     slotTypes: ["stage_tab", "widget", "tool"],
     humanWhenToUse: "AI 做出了网页原型、图表、文档或两套视觉方案，想直接上手试玩并排看效果再验收时打开。",
@@ -145,8 +151,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "safe_snapshots",
     category: "files_preview",
-    title: "改前无损快照与一键撤回",
-    summary: "普通文件夹无需 Git 也能在改前拍轻量本地备份快照，Git 仓库支持暂存与反向提交一键回退。",
+    title: "备份与恢复",
+    summary: "普通文件夹改前自动留底，改乱了一键退回上一版。",
     example: "修改毕业论文或本地配置前自动拍一份改前快照，改乱了一键退回改前原件。",
     slotTypes: ["stage_tab", "widget", "tool"],
     humanWhenToUse: "修改论文、配置文件或普通文件夹里的重要资料前，怕改乱想随时一键退回原件时用它留底。",
@@ -158,8 +164,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "artifact_guard",
     category: "files_preview",
-    title: "人类手改防覆盖守卫",
-    summary: "为关键成品建立 SHA-256 与版本基线，写入前自动核对，发现人类手改立刻拦截覆盖并提醒回读。",
+    title: "防手改被覆盖",
+    summary: "发现你亲手改过的文件，自动拦住后台覆盖提醒回读。",
     example: "你刚亲手润色完一版文稿，后台助手尝试写入旧版本时会被守卫拦下要求先回读合并。",
     slotTypes: ["tool"],
     humanWhenToUse: "你和多位 AI 交替修改同一份关键稿件或成品，担心后台自动写入把你亲手改过的内容冲掉时启用。",
@@ -173,8 +179,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "mobile_companion",
     category: "mobile_remote",
-    title: "随身手机 ShellMind 扫码联动",
-    summary: "通过 6 位连接码或扫码加密直连手机，解锁大群与项目小群同步、远程拍板与手机后台协助。",
+    title: "手机扫码连电脑",
+    summary: "扫码连上 ShellMind，随时在手机上看群聊、点确认。",
     example: "离开工位时用手机查看电脑群聊进展、点选拍板选项，或让手机后台查取件码与行程。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "离开电脑前想把手机连上，方便出门随时看进展、手机点拍板，或让手机后台顺手帮忙查东西时打开。",
@@ -186,8 +192,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "mobile_file_push",
     category: "mobile_remote",
-    title: "电脑文件与 PDF 一键推手机",
-    summary: "将受控目录中近期生成的图片、反应式 PDF、表格与文档加密分享给手机全屏直看。",
+    title: "手机看电脑文件",
+    summary: "把电脑近期图片、PDF 和文档加密传给手机全屏看。",
     example: "在电脑导出论文配图或 PDF 报告后，一键推到手机上躺着细看。",
     slotTypes: ["tool"],
     humanWhenToUse: "电脑刚导出论文配图、PDF 报告或表格，想立刻传到手机上随身翻看时使用。",
@@ -199,8 +205,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "remote_e2ee_relay",
     category: "mobile_remote",
-    title: "公网加密中转与 USB 副屏点亮",
-    summary: "支持自建公网 TLS+E2EE 双向隧道出门用 4G 连回家，并支持免 Wi-Fi 经 USB 一键点亮手机后台副屏。",
+    title: "出门远程连电脑",
+    summary: "出门用 4G/5G 加密连回家，也支持插线唤醒手机副屏。",
     example: "外出用 4G 加密中转遥控家里电脑继续跑任务，或在没连 Wi-Fi 时插线点亮手机副屏。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "外出用 4G/5G 也要加密连回家里电脑，或身边没 Wi-Fi 时插上数据线一键唤醒手机后台副屏时打开。",
@@ -214,8 +220,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "exocortex_memory",
     category: "memory_workflow",
-    title: "三轨纯文本记忆与「照上次来」",
-    summary: "长期个人习惯与单次任务临时事实物理隔离，复用流程时自动提示必须重核的变动参数。",
+    title: "记忆与习惯",
+    summary: "跨 AI 共享你的习惯与经验，直接说「照上次来」。",
     example: "说「照上次的风格做一份新汇报」，自动沿用排版习惯并提醒确认本次新主题和日期。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "希望所有 AI 都记住你的写作口味与协作规矩，下次直接说「照上次的来」又不串用旧数据时装配。",
@@ -227,8 +233,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "workflow_loop",
     category: "memory_workflow",
-    title: "每轮留底循环调优工作流",
-    summary: "为论文改稿、硬件参数或音场调校建立多轮循环，每轮改前自动留备份，调歪一键退回上一版。",
+    title: "循环微调流程",
+    summary: "适合改论文、调参数，每轮改前自动留档随时可退。",
     example: "连续调 5 轮滤波器参数或文稿润色，每轮都有原件备份和清晰人类确认点。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "做需要反复试错微调的事（改论文、调音场、调硬件参数），希望每轮改前自动留底、调偏能秒退时装配。",
@@ -240,8 +246,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "academic_writing_kit",
     category: "memory_workflow",
-    title: "离线论文与答辩去 AI 味教具",
-    summary: "内置离线学术写作与答辩润色教具，支持本地秒测高频套话、翻译腔与机械排版毛病。",
+    title: "论文去 AI 味",
+    summary: "离线自查套话与翻译腔，把论文讲稿改得更自然。",
     example: "粘贴论文引言或答辩讲稿，免联网秒测 AI 套话并按教具逐句改成自然学术表达。",
     slotTypes: ["widget", "stage_tab", "tool"],
     humanWhenToUse: "写毕业论文、中期报告或答辩讲稿，想离线自查套话与翻译腔、把文字改得更自然克制时使用。",
@@ -253,8 +259,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "policy_budget_guard",
     category: "memory_workflow",
-    title: "专注免打扰与消费上限看守",
-    summary: "可查可改可撤回的费用红线、外发确认门禁与专注免打扰时段，搭子空间可设每日预算上限。",
+    title: "预算与免打扰",
+    summary: "设每日消费红线与专注免打扰时段，防止悄悄花钱。",
     example: "设置「别额外花钱」「开两小时免打扰」或给自主巡航搭子设每日零花钱消费上限。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "需要限制每日零花钱消费上限、禁止偷偷产生额外费用，或开启一段免打扰专注时间时装配。",
@@ -266,8 +272,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "space_recipes",
     category: "memory_workflow",
-    title: "一空间一配方与纯话题搭子空间",
-    summary: "每个项目或自建话题空间拥有独立视图与积木组合，无需绑定代码目录也能创建养搭子或生活空间。",
+    title: "新建独立空间",
+    summary: "不绑代码目录也能新建空间，各项目工具栏互不干扰。",
     example: "代码项目挂蓝图与快照，搭子空间只留纯净群聊配巡航小窗与预算看守，互不干扰。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "想新建一个不绑代码目录的生活/养搭子空间，或给不同项目各配一套互不打扰的工具栏时打开。",
@@ -281,8 +287,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "open_extension_slots",
     category: "extensions_eco",
-    title: "开放扩展平权槽位与专业生态承载",
-    summary: "支持大屏标签、右侧随行卡与 AI 工具三级平权挂载，可原样承载 ChemSmith 或本地 Web 插件并替换默认视图。",
+    title: "扩展与专业工具",
+    summary: "把 ChemSmith 或本地网页工具直接挂进工作台一起用。",
     example: "一键挂入本机 ChemSmith 化学画板、自研本地项目管理界面，或按教具现场生成风格一致的微扩展。",
     slotTypes: ["stage_tab", "widget", "tool"],
     humanWhenToUse: "想把电脑上已装的专业画板、自研本地网页工具挂进主舞台一起用，或替换默认视图时打开。",
@@ -294,8 +300,8 @@ export const BUILTIN_CAPABILITY_REGISTRY = Object.freeze([
   freezeCap({
     id: "browser_web_ai_bridge",
     category: "extensions_eco",
-    title: "浏览器网页版 AI 桥接",
-    summary: "零 API Key、零凭据落盘，直接复用本机可见浏览器已登录的网页版 AI 拉进群聊与双模型盲审。",
+    title: "连接网页版 AI",
+    summary: "不用 API Key，直接复用浏览器里已登录的网页 AI。",
     example: "电脑只登录了网页版 ChatGPT / DeepSeek / Claude / Kimi / 通义千问，一键桥接进群参与协作，遇登录或验证码自动交由人工亲手完成。",
     slotTypes: ["widget", "tool"],
     humanWhenToUse: "不想折腾接口密钥，只想把浏览器里已经登好的网页版 AI 直接拉进群聊和双模型评审时点击接入。",
@@ -733,6 +739,83 @@ export async function buildCapabilityCatalogAsync(deps = {}) {
   });
 }
 
+const STATIC_CAPABILITY_EXPORTS = Object.freeze({
+  CAPABILITY_CATEGORIES,
+  BUILTIN_CAPABILITY_REGISTRY,
+  buildCompactAgentRoutingMap,
+  buildCapabilityCatalog,
+  buildCapabilityCatalogAsync,
+});
+
+const hotRegistryLoaderCache = new Map();
+
+function isSameModulePath(a, b) {
+  const na = resolve(a).replace(/[\\/]+$/, "");
+  const nb = resolve(b).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function getHotCapabilityRegistryLoader(opts = {}) {
+  const targetFile = typeof opts.modulePath === "string" && opts.modulePath.trim()
+    ? resolve(opts.modulePath.trim())
+    : CAPABILITY_REGISTRY_FILE;
+  const targetDir = dirname(targetFile);
+  const entryRel = basename(targetFile);
+  const sameAsCurrent = isSameModulePath(targetFile, CAPABILITY_REGISTRY_FILE);
+  const enabled = typeof opts.hotReload === "boolean"
+    ? opts.hotReload
+    : isHotReloadableDir(targetDir);
+
+  if (!enabled && sameAsCurrent) {
+    return null;
+  }
+
+  const cacheKey = `${process.platform === "win32" ? targetFile.toLowerCase() : targetFile}::${enabled ? "hot" : "static"}`;
+  if (hotRegistryLoaderCache.has(cacheKey)) {
+    return hotRegistryLoaderCache.get(cacheKey);
+  }
+
+  const loader = createHotModuleLoader({
+    baseDir: targetDir,
+    entryRel,
+    depFiles: [entryRel],
+    enabled: enabled || !sameAsCurrent,
+    loadInitialFromBaseDir: !sameAsCurrent,
+    fallback: STATIC_CAPABILITY_EXPORTS,
+    extract: (mod) => {
+      if (
+        typeof mod?.buildCapabilityCatalog !== "function"
+        || typeof mod?.buildCapabilityCatalogAsync !== "function"
+        || typeof mod?.buildCompactAgentRoutingMap !== "function"
+      ) {
+        return null;
+      }
+      return {
+        CAPABILITY_CATEGORIES: Array.isArray(mod.CAPABILITY_CATEGORIES) ? mod.CAPABILITY_CATEGORIES : CAPABILITY_CATEGORIES,
+        BUILTIN_CAPABILITY_REGISTRY: Array.isArray(mod.BUILTIN_CAPABILITY_REGISTRY)
+          ? mod.BUILTIN_CAPABILITY_REGISTRY
+          : BUILTIN_CAPABILITY_REGISTRY,
+        buildCompactAgentRoutingMap: mod.buildCompactAgentRoutingMap,
+        buildCapabilityCatalog: mod.buildCapabilityCatalog,
+        buildCapabilityCatalogAsync: mod.buildCapabilityCatalogAsync,
+      };
+    },
+  });
+  hotRegistryLoaderCache.set(cacheKey, loader);
+  return loader;
+}
+
+/**
+ * Load the latest capability registry exports on demand in dev/source mode (busting ESM cache
+ * when `capability-registry.mjs` changes on disk, and safely falling back to the last known good
+ * snapshot on transient syntax errors). Zero overhead in packaged/production installs.
+ */
+export async function loadLatestCapabilityRegistry(opts = {}) {
+  const loader = getHotCapabilityRegistryLoader(opts);
+  if (!loader) return STATIC_CAPABILITY_EXPORTS;
+  return await loader.getLatest();
+}
+
 /**
  * Mount `GET /api/exoskeleton/capabilities/catalog` onto a WebServer adapter.
  */
@@ -744,9 +827,19 @@ export function mountCapabilityRegistryRoutes(webServer, deps = {}) {
     ? deps.checkAccess
     : () => ({ ok: true, status: 200, error: "" });
   const sendJson = typeof deps.sendJson === "function" ? deps.sendJson : sendJsonDefault;
+  const hotLoader = getHotCapabilityRegistryLoader({
+    modulePath: deps.modulePath,
+    hotReload: deps.hotReload,
+  });
 
-  const getCatalog = (overrides = {}) => buildCapabilityCatalog({ ...deps, ...overrides });
-  const getCatalogAsync = (overrides = {}) => buildCapabilityCatalogAsync({ ...deps, ...overrides });
+  const getSyncExports = () => (hotLoader ? hotLoader.getSync() : STATIC_CAPABILITY_EXPORTS);
+  const getLatestExports = async () => (hotLoader ? await hotLoader.getLatest() : STATIC_CAPABILITY_EXPORTS);
+
+  const getCatalog = (overrides = {}) => getSyncExports().buildCapabilityCatalog({ ...deps, ...overrides });
+  const getCatalogAsync = async (overrides = {}) => {
+    const mod = await getLatestExports();
+    return await mod.buildCapabilityCatalogAsync({ ...deps, ...overrides });
+  };
 
   const dispose = webServer.register({
     kind: "exact",
@@ -781,7 +874,9 @@ export function mountCapabilityRegistryRoutes(webServer, deps = {}) {
   return {
     getCatalog,
     getCatalogAsync,
-    getCompactRoutingMap: () => buildCompactAgentRoutingMap({
+    refreshHot: getLatestExports,
+    getHotError: () => (hotLoader ? hotLoader.getLastError() : null),
+    getCompactRoutingMap: () => getSyncExports().buildCompactAgentRoutingMap({
       extensions: extractExtensionsAndEcosystems(
         typeof deps.getExtensions === "function"
           ? deps.getExtensions()

@@ -194,11 +194,23 @@ function normalizeSummaryLines(rawLines, fallbackLines = [], maxLines = 2) {
   return out;
 }
 
+const VALID_SOURCE_KINDS = new Set(["topic_discussion", "multi_brain", "project_handoff"]);
+
+function normalizeSourceKind(raw, isTopicOnly) {
+  const s = clean(raw, 40).toLowerCase();
+  if (VALID_SOURCE_KINDS.has(s)) return s;
+  if (s && /^[a-z0-9_-]{2,40}$/.test(s)) return s;
+  return isTopicOnly ? "topic_discussion" : "project_handoff";
+}
+
 function deriveProjectName(payload, exoHome = "") {
   const explicit = clean(payload?.projectName || payload?.project, 60);
   if (explicit && !isNoiseProjectLabel(explicit)) return explicit;
   const ws = typeof payload?.workspaceDir === "string" ? payload.workspaceDir.trim() : "";
   if (ws) return clean(resolveHumanProjectName(ws, { exoHome, fallback: "当前项目" }), 60);
+  if (clean(payload?.topicId, 100) || clean(payload?.spaceId, 100) || clean(payload?.roomId, 100)) {
+    return "自由话题";
+  }
   return "当前项目";
 }
 
@@ -243,8 +255,15 @@ export function classifyPushCandidate(rawEvent) {
   if (eventName === "task.handoff_ready" || eventName === "handoff.ready" || eventName === "batch.handoff_ready") {
     const projectName = deriveProjectName(payload);
     const workspaceDir = clean(payload.workspaceDir, 400);
-    const title = clean(redactSensitiveText(payload.title || "阶段改动已就绪").text, 90) || "阶段改动已就绪";
-    const batchLabel = clean(payload.batchLabel || payload.batch || "完工交接", 40);
+    const topicId = clean(payload.topicId, 100);
+    const spaceId = clean(payload.spaceId, 100);
+    const roomId = clean(payload.roomId, 100);
+    const originHostId = clean(payload.originHostId, 80);
+    const originSessionId = clean(payload.originSessionId, 120);
+    const isTopicOnly = !workspaceDir && Boolean(topicId || spaceId || roomId);
+    const sourceKind = normalizeSourceKind(payload.sourceKind, isTopicOnly);
+    const title = clean(redactSensitiveText(payload.title || (isTopicOnly ? "话题讨论已有结论" : "阶段改动已就绪")).text, 90) || "阶段改动已就绪";
+    const batchLabel = clean(payload.batchLabel || payload.batch || (isTopicOnly ? "话题成果" : "完工交接"), 40);
     const testSummary = clean(redactSensitiveText(payload.testSummary || "").text, 60);
     const changedFilesCount = Number.isFinite(Number(payload.changedFilesCount))
       ? Math.max(0, Math.floor(Number(payload.changedFilesCount)))
@@ -252,12 +271,17 @@ export function classifyPushCandidate(rawEvent) {
     const statusParts = ["已完成"];
     if (testSummary) statusParts.push(testSummary);
     else if (typeof changedFilesCount === "number" && changedFilesCount > 0) statusParts.push(`改动 ${changedFilesCount} 个文件`);
-    const fallbackLines = [
-      title,
-      typeof changedFilesCount === "number" && changedFilesCount > 0
-        ? `共变更 ${changedFilesCount} 个文件${testSummary ? ` · ${testSummary}` : ""}，可一键复制改动包交接外部 AI`
-        : "可一键复制精简改动包交接给外部 AI 复核或查 bug",
-    ];
+    const fallbackLines = isTopicOnly
+      ? [
+          title,
+          "可展开摘要、跳转原讨论或一键转项目委托",
+        ]
+      : [
+          title,
+          typeof changedFilesCount === "number" && changedFilesCount > 0
+            ? `共变更 ${changedFilesCount} 个文件${testSummary ? ` · ${testSummary}` : ""}，可一键复制改动包交接外部 AI`
+            : "可一键复制精简改动包交接给外部 AI 复核或查 bug",
+        ];
     const summaryLines = normalizeSummaryLines(payload.summaryLines, fallbackLines, 2);
     const id = clean(payload.handoffId || payload.id, 96) || `hf:${projectName}:${title.slice(0, 24)}`;
     const createdAt = clean(payload.createdAt || payload.at, 60) || new Date().toISOString();
@@ -274,6 +298,12 @@ export function classifyPushCandidate(rawEvent) {
         blockingCompute: false,
         projectName,
         workspaceDir,
+        ...(topicId ? { topicId } : {}),
+        ...(spaceId ? { spaceId } : {}),
+        ...(roomId ? { roomId } : {}),
+        ...(originHostId ? { originHostId } : {}),
+        ...(originSessionId ? { originSessionId } : {}),
+        sourceKind,
         batchLabel,
         statusLine: statusParts.join(" · "),
         title,
@@ -1179,11 +1209,22 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     if (!body || typeof body !== "object") {
       return { ok: false, status: 400, error: "请求体必须是对象" };
     }
-    const workspaceDir = clean(body.workspaceDir, 400) || clean(getActiveWorkspaceDir(), 400);
+    const topicId = clean(body.topicId, 100);
+    const spaceId = clean(body.spaceId, 100);
+    const roomId = clean(body.roomId, 100);
+    const originHostId = clean(body.originHostId, 80);
+    const originSessionId = clean(body.originSessionId, 120);
+    const explicitWs = clean(body.workspaceDir, 400);
+    const hasTopicAnchor = Boolean(topicId || spaceId || roomId);
+    const workspaceDir = explicitWs || (hasTopicAnchor ? "" : clean(getActiveWorkspaceDir(), 400));
+    const isTopicOnly = !workspaceDir && hasTopicAnchor;
+    const sourceKind = normalizeSourceKind(body.sourceKind, isTopicOnly);
     const explicitProjectName = clean(body.projectName, 80);
     const projectName = (explicitProjectName && !isNoiseProjectLabel(explicitProjectName))
       ? explicitProjectName
-      : (workspaceDir ? resolveHumanProjectName(workspaceDir, { exoHome, fallback: "当前项目" }) : "当前项目");
+      : (workspaceDir
+        ? resolveHumanProjectName(workspaceDir, { exoHome, fallback: "当前项目" })
+        : (hasTopicAnchor ? "自由话题" : "当前项目"));
     const rawTitle = clean(body.title, 120);
     const rawLines = Array.isArray(body.summaryLines)
       ? body.summaryLines.map((x) => clean(String(x ?? ""), 140)).filter(Boolean)
@@ -1193,8 +1234,8 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
       return { ok: false, status: 400, error: "请至少提供 title 或 summaryLines（最多 2 行硬事实）" };
     }
 
-    const redactOpts = { workspaceDir, sanitizeUserPaths: true };
-    const title = redactSensitiveText(rawTitle || rawLines[0] || "阶段任务已完成", redactOpts).text;
+    const redactOpts = { ...(workspaceDir ? { workspaceDir } : {}), sanitizeUserPaths: true };
+    const title = redactSensitiveText(rawTitle || rawLines[0] || (isTopicOnly ? "话题讨论已有结论" : "阶段任务已完成"), redactOpts).text;
     const summaryLines = normalizeSummaryLines(
       rawLines.map((line) => redactSensitiveText(line, redactOpts).text),
       [title],
@@ -1204,7 +1245,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     const changedFilesCount = Number.isFinite(Number(body.changedFilesCount))
       ? Math.max(0, Math.floor(Number(body.changedFilesCount)))
       : 0;
-    const batchLabel = clean(body.batchLabel || body.batch || "阶段完工", 40);
+    const batchLabel = clean(body.batchLabel || body.batch || (isTopicOnly ? "话题成果" : "阶段完工"), 40);
     const nowMs = nowFn();
     const nowIso = new Date(nowMs).toISOString();
     const handoffId = clean(body.handoffId || body.id, 80) || `HF-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1216,6 +1257,12 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
       batchLabel,
       summaryLines,
       workspaceDir,
+      ...(topicId ? { topicId } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      ...(roomId ? { roomId } : {}),
+      ...(originHostId ? { originHostId } : {}),
+      ...(originSessionId ? { originSessionId } : {}),
+      sourceKind,
       changedFilesCount,
       testSummary,
       actor: clean(body.actor, 60) || "agent",
@@ -1245,10 +1292,18 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
   function listReady(query = {}) {
     const includeAcked = query.includeAcked === true || query.includeAcked === "true" || query.includeAcked === "1";
     const filterWs = normKey(query.workspaceDir);
+    const filterTopicId = clean(query.topicId, 100);
+    const filterSpaceId = clean(query.spaceId, 100);
+    const filterRoomId = clean(query.roomId, 100);
+    const filterSourceKind = clean(query.sourceKind, 40).toLowerCase();
     const items = readyItems
       .filter((item) => {
         if (!includeAcked && item.acked === true) return false;
-        if (filterWs && item.workspaceDir && normKey(item.workspaceDir) !== filterWs) return false;
+        if (filterWs && (!item.workspaceDir || normKey(item.workspaceDir) !== filterWs)) return false;
+        if (filterTopicId && item.topicId !== filterTopicId) return false;
+        if (filterSpaceId && item.spaceId !== filterSpaceId) return false;
+        if (filterRoomId && item.roomId !== filterRoomId) return false;
+        if (filterSourceKind && String(item.sourceKind || "").toLowerCase() !== filterSourceKind) return false;
         return true;
       })
       .slice()
@@ -1262,7 +1317,21 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
 
   function ackReady(body = {}) {
     const handoffId = clean(body.handoffId || body.id, 100).replace(/^hf:/, "");
+    const filterTopicId = clean(body.topicId, 100);
+    const filterSpaceId = clean(body.spaceId, 100);
+    const filterRoomId = clean(body.roomId, 100);
     const nowIso = new Date(nowFn()).toISOString();
+    const buildAckEventPayload = (item) => ({
+      handoffId: item.handoffId,
+      workspaceDir: item.workspaceDir || "",
+      ...(item.topicId ? { topicId: item.topicId } : {}),
+      ...(item.spaceId ? { spaceId: item.spaceId } : {}),
+      ...(item.roomId ? { roomId: item.roomId } : {}),
+      ...(item.originHostId ? { originHostId: item.originHostId } : {}),
+      ...(item.originSessionId ? { originSessionId: item.originSessionId } : {}),
+      ...(item.sourceKind ? { sourceKind: item.sourceKind } : {}),
+      at: nowIso,
+    });
     if (!handoffId && body.all === true) {
       let count = 0;
       for (const item of readyItems) {
@@ -1270,8 +1339,23 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
           item.acked = true;
           item.ackedAt = nowIso;
           count += 1;
-          emitEvent("task.handoff_acked", { handoffId: item.handoffId, at: nowIso });
+          emitEvent("task.handoff_acked", buildAckEventPayload(item));
         }
+      }
+      if (count > 0) saveReady();
+      return { ok: true, ackedCount: count };
+    }
+    if (!handoffId && (filterTopicId || filterSpaceId || filterRoomId)) {
+      let count = 0;
+      for (const item of readyItems) {
+        if (item.acked) continue;
+        if (filterTopicId && item.topicId !== filterTopicId) continue;
+        if (filterSpaceId && item.spaceId !== filterSpaceId) continue;
+        if (filterRoomId && item.roomId !== filterRoomId) continue;
+        item.acked = true;
+        item.ackedAt = nowIso;
+        count += 1;
+        emitEvent("task.handoff_acked", buildAckEventPayload(item));
       }
       if (count > 0) saveReady();
       return { ok: true, ackedCount: count };
@@ -1286,7 +1370,7 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
     target.acked = true;
     target.ackedAt = nowIso;
     saveReady();
-    emitEvent("task.handoff_acked", { handoffId: target.handoffId, workspaceDir: target.workspaceDir, at: nowIso });
+    emitEvent("task.handoff_acked", buildAckEventPayload(target));
     return { ok: true, handoffId: target.handoffId, item: target };
   }
 
@@ -1331,6 +1415,10 @@ export function mountHandoffPackRoutes(webServer, opts = {}) {
       const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
       sendJson(res, 200, listReady({
         workspaceDir: sp.get("workspaceDir") || "",
+        topicId: sp.get("topicId") || "",
+        spaceId: sp.get("spaceId") || "",
+        roomId: sp.get("roomId") || "",
+        sourceKind: sp.get("sourceKind") || "",
         includeAcked: sp.get("includeAcked") || "",
       }));
     }),

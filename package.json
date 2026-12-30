@@ -57,6 +57,7 @@
     "scripts/mcp-bridge.mjs",
     "scripts/exo-team.mjs",
     "scripts/exo-room.mjs",
+    "scripts/exo-thought.mjs",
     "scripts/exo-report.mjs",
     "scripts/exo-history-status.mjs",
     "scripts/project-attachment.mjs",

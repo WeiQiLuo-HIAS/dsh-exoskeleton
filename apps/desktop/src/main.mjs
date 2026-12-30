@@ -24,6 +24,7 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  powerMonitor,
   screen,
   shell,
   Tray,
@@ -213,6 +214,10 @@ let peekBlurLockDepth = 0;
 let peekBlurLockUntil = 0;
 let cornerPendingIds = [];
 const dismissedPendingIds = new Set();
+let lastSuspendAtMs = 0;
+let lastResumeHandledAtMs = 0;
+let resumeRecoveryInFlight = null;
+let powerMonitorDisposer = null;
 
 const liveState = {
   online: null,
@@ -226,20 +231,36 @@ function getWindowIcon() {
   return buildAppIconImage(64, "idle");
 }
 
+function isFileProtocolUrl(raw) {
+  return typeof raw === "string" && /^file:/i.test(raw.trim());
+}
+
 function attachSafeNavigation(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isSafeExternalUrl(url)) {
+    if (!isFileProtocolUrl(url) && isSafeExternalUrl(url)) {
       void shell.openExternal(url);
     }
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, targetUrl) => {
+    const rawUrl = typeof targetUrl === "string" ? targetUrl.trim() : "";
+    // Never let dragging a local image/PDF/file onto the window navigate to file:// and wipe the shell.
+    if (isFileProtocolUrl(rawUrl)) {
+      event.preventDefault();
+      return;
+    }
     const coreOrigin = coreManager.getCoreOrigin();
-    if (coreOrigin && targetUrl.startsWith(coreOrigin)) return;
-    if (targetUrl.startsWith("data:text/html")) return;
+    if (coreOrigin && rawUrl.startsWith(coreOrigin)) return;
+    if (rawUrl.startsWith("data:text/html")) return;
     event.preventDefault();
-    if (isSafeExternalUrl(targetUrl)) {
-      void shell.openExternal(targetUrl);
+    if (isSafeExternalUrl(rawUrl)) {
+      void shell.openExternal(rawUrl);
+    }
+  });
+  win.webContents.on("will-frame-navigate", (event) => {
+    const rawUrl = typeof event?.url === "string" ? event.url.trim() : "";
+    if (isFileProtocolUrl(rawUrl)) {
+      event.preventDefault();
     }
   });
 }
@@ -1191,6 +1212,117 @@ function startStatusPolling() {
   });
 }
 
+function broadcastSystemResume(payload) {
+  for (const win of [mainWindow, peekWindow, cornerWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      win.webContents.send("exo:system-resume", payload);
+    } catch {
+      // ignore closed/navigating frame
+    }
+  }
+}
+
+async function probeAndHealCoreAfterResume(timeoutMs = 2500) {
+  let activeOrigin = coreManager.getCoreOrigin() || "";
+  let healthy = false;
+  let recovered = false;
+
+  if (activeOrigin) {
+    try {
+      const res = await fetch(`${activeOrigin}/health`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: "no-store",
+      });
+      if (res?.ok) healthy = true;
+    } catch {
+      healthy = false;
+    }
+  }
+
+  if (!healthy) {
+    try {
+      const started = await coreManager.ensureCoreStarted();
+      if (started?.origin) {
+        activeOrigin = started.origin;
+        const verify = await fetch(`${activeOrigin}/health`, {
+          signal: AbortSignal.timeout(timeoutMs),
+          cache: "no-store",
+        }).catch(() => null);
+        healthy = Boolean(verify?.ok);
+        recovered = healthy;
+      }
+    } catch {
+      healthy = false;
+    }
+  }
+
+  return { healthy, recovered, coreOrigin: activeOrigin };
+}
+
+async function handleSystemResume(reason = "resume") {
+  if (isQuitting) return;
+  const now = Date.now();
+  if (resumeRecoveryInFlight) return resumeRecoveryInFlight;
+  if (lastResumeHandledAtMs > 0 && now - lastResumeHandledAtMs < 1500) return;
+  lastResumeHandledAtMs = now;
+  const sleptMs = lastSuspendAtMs > 0 ? Math.max(0, now - lastSuspendAtMs) : 0;
+
+  const task = (async () => {
+    const probe = await probeAndHealCoreAfterResume(2500);
+    const payload = {
+      reason,
+      sleptMs,
+      healthy: probe.healthy,
+      recovered: probe.recovered,
+      coreOrigin: probe.coreOrigin,
+      at: new Date().toISOString(),
+    };
+    liveState.online = probe.healthy;
+    if (probe.healthy && probe.coreOrigin && mainWindow && !mainWindow.isDestroyed()) {
+      const curUrl = mainWindow.webContents.getURL() || "";
+      if (curUrl.startsWith("data:")) {
+        void mainWindow.loadURL(`${probe.coreOrigin}/`);
+      }
+    }
+    broadcastSystemResume(payload);
+    if (pollingStarted) {
+      triggerImmediateStatusPoll({ force: true, minGapMs: 0 });
+    }
+    return payload;
+  })();
+
+  resumeRecoveryInFlight = task;
+  try {
+    return await task;
+  } finally {
+    if (resumeRecoveryInFlight === task) resumeRecoveryInFlight = null;
+  }
+}
+
+function installPowerMonitorSelfHeal() {
+  if (powerMonitorDisposer || !powerMonitor || typeof powerMonitor.on !== "function") return;
+  const onSuspend = () => {
+    lastSuspendAtMs = Date.now();
+    clearStatusPollTimer();
+  };
+  const onResume = () => {
+    void handleSystemResume("resume");
+  };
+  const onUnlockScreen = () => {
+    void handleSystemResume("unlock-screen");
+  };
+  powerMonitor.on("suspend", onSuspend);
+  powerMonitor.on("resume", onResume);
+  powerMonitor.on("unlock-screen", onUnlockScreen);
+  powerMonitorDisposer = () => {
+    try { powerMonitor.removeListener("suspend", onSuspend); } catch {}
+    try { powerMonitor.removeListener("resume", onResume); } catch {}
+    try { powerMonitor.removeListener("unlock-screen", onUnlockScreen); } catch {}
+    powerMonitorDisposer = null;
+  };
+}
+
 function getAutoLaunchState() {
   const stored = Boolean(settingsStore.get().autoLaunch);
   const canApplyToSystem = Boolean(app.isPackaged && !isolation.isIsolated);
@@ -1611,6 +1743,11 @@ function performGracefulShutdown(exitCode = 0) {
   pollingStarted = false;
   clearStatusPollTimer();
   try {
+    powerMonitorDisposer?.();
+  } catch {
+    // ignore
+  }
+  try {
     globalShortcut.unregisterAll();
   } catch {
     // ignore
@@ -1978,6 +2115,7 @@ async function runAutomatedCaptureMode(core) {
 
 app.whenReady().then(async () => {
   registerIpcHandlers();
+  installPowerMonitorSelfHeal();
   nativeTheme.on("updated", () => broadcastThemeChange());
   screen.on("display-metrics-changed", () => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {

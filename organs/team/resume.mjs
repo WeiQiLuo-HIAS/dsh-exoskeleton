@@ -6,6 +6,7 @@ import { basis } from "./coordination.mjs";
 import { blocking, handover, overview, reports } from "./handover.mjs";
 import { reviewState, checkedSummary } from "./review-state.mjs";
 import { projectTicket } from "./prototypes.mjs";
+import { ticketReference } from "../../core/participant-review/ticket.mjs";
 import { resolve } from "node:path";
 
 const cut = (v, n) => typeof v === "string" && v.length > n ? v.slice(0, n) + "…" : v;
@@ -21,7 +22,7 @@ export async function ticketDetail(api, s, ticketId) {
     m.createdAt && ["createdAt", "nodeId", "title", "deliveryVersion", "deliveredBy"].every(k => card[k] === m[k]) &&
     card.lastVerification?.id === m.lastVerification?.id && (!d.workspaceDir || d.workspaceDir === ws),
     "工单详情与项目看板不符，请重新读取");
-  const ticketRef = digest(JSON.stringify([ws, d.column, m, d.ticketMd, d.usageGuideMd, d.reviewMd])).slice(0, 24);
+  const ticketRef = ticketReference(ws, d);
   const scope = api.timeline.readAll().find(e => e.topic === ticketId && e.data?.protocol === "exo.review-scope.v1" &&
     e.data.createdAt === m.createdAt);
   return { ticketId, column: d.column, ticketRef, meta: m, ticketMd: d.ticketMd,

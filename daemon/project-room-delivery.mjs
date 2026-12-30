@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { createHash } from "node:crypto";
-import { cleanLegacyParticipantName, hash, letterReceipt } from "./project-room-feed.mjs";
+import { anonymousAliasOf, cleanLegacyParticipantName, hash, isAnonymousMessage, letterReceipt } from "./project-room-feed.mjs";
 
 export const digest = text => createHash("sha256").update(text).digest("hex");
 export const proof = (ws,physical,id,recipient,key,sha) => hash([ws,physical,id,recipient,key,sha]);
@@ -58,28 +58,94 @@ function sanitizeReplyPreview(rawPreview) {
   return cleaned.slice(0, 99).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";
 }
 
-export function invitationBody({ message, snapshot, replyPreview, ws, global, isCustomGroup, roomTitle }, _hostId) {
+function sanitizeSnippet(raw, maxLen = 96) {
+  const flat = typeof raw === "string" ? raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  if (!flat) return "";
+  if (flat.length <= maxLen) return flat;
+  return flat.slice(0, Math.max(1, maxLen - 1)).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";
+}
+
+function safeDigestSpeaker(item, ws = "") {
+  if (isAnonymousMessage(item)) return anonymousAliasOf(item, ws);
+  if (!item?.fromId || item.fromId === "owner") return "机主";
+  return cleanLegacyParticipantName(item.from || "成员", { historicalFallback: false });
+}
+
+export function formatMissedSkipNotice(missed, ws = "") {
+  const count = Number(missed?.count || 0);
+  if (!Number.isFinite(count) || count <= 0) return "";
+  const firstId = typeof missed?.firstMessageId === "string" ? missed.firstMessageId.trim() : "";
+  const header = firstId
+    ? `【补读提醒】你免打扰/被跳过期间，本群另有 ${count} 条讨论未读（自 ${firstId} 起），接话前请先用 exo-room history 读取群记录补看。`
+    : `【补读提醒】你免打扰/被跳过期间，本群另有 ${count} 条讨论未读，接话前请先用 exo-room history 读取群记录补看。`;
+  const items = Array.isArray(missed?.items) ? missed.items : [];
+  if (count > 3 || !items.length) return header;
+  const maxDigestLen = 360;
+  for (const perLineMax of [96, 68, 44]) {
+    const digestLines = items.slice(0, 3).map((item) => {
+      const who = safeDigestSpeaker(item, ws);
+      const body = sanitizeSnippet(item?.text || (item?.hasAttachments ? "[附件消息]" : ""), perLineMax) || "[消息]";
+      return `· ${who}：${body}`;
+    });
+    const block = digestLines.join("\n");
+    if (block.length <= maxDigestLen) {
+      return `${header}\n${block}`;
+    }
+  }
+  return header;
+}
+
+export function catchupReminderBody({ missed, ws, global, isCustomGroup, roomTitle }) {
   const cleanRoomTitle = typeof roomTitle === "string" ? roomTitle.replace(/[\r\n\t]+/g, " ").trim() : "";
   const heading = global
     ? "总群"
     : (isCustomGroup
       ? (cleanRoomTitle || "自建群")
       : (cleanRoomTitle || (ws ? basename(ws) : "项目群")));
-  const readableSender = (!message?.fromId || message.fromId === "owner")
-    ? "机主"
-    : cleanLegacyParticipantName(message.from || "成员", { historicalFallback: false });
+  const notice = formatMissedSkipNotice(missed, ws);
+  return [`【@你】机主 在「${heading}」提醒你补读跳过期间的群讨论：`, notice].filter(Boolean).join("\n");
+}
+
+export function invitationBody({ message, snapshot, replyPreview, ws, global, isCustomGroup, roomTitle, missedSkipped }, _hostId) {
+  const cleanRoomTitle = typeof roomTitle === "string" ? roomTitle.replace(/[\r\n\t]+/g, " ").trim() : "";
+  const heading = global
+    ? "总群"
+    : (isCustomGroup
+      ? (cleanRoomTitle || "自建群")
+      : (cleanRoomTitle || (ws ? basename(ws) : "项目群")));
+  const readableSender = isAnonymousMessage(message)
+    ? anonymousAliasOf(message, ws)
+    : ((!message?.fromId || message.fromId === "owner")
+      ? "机主"
+      : cleanLegacyParticipantName(message.from || "成员", { historicalFallback: false }));
   const cleanPreview = sanitizeReplyPreview(replyPreview);
   const isJoin = message?.kind === "join";
+  const isBroadcast = !isJoin && message?.broadcast === true;
   const isReply = !isJoin && Boolean(message?.replyTo || cleanPreview);
+  const targetCount = Array.isArray(message?.targets) ? message.targets.length : 0;
   const opener = isJoin
     ? `${readableSender} 邀请你加入「${heading}」：`
-    : (isReply
-      ? `${readableSender} 在「${heading}」回复你：`
-      : `${readableSender} 在「${heading}」给你发来消息：`);
+    : (isBroadcast
+      ? `【全员消息】${readableSender} 在「${heading}」向全群发言：`
+      : (isReply
+        ? (targetCount > 1
+          ? `【@你】${readableSender} 在「${heading}」点名向你等 ${targetCount} 人回复：`
+          : `【@你】${readableSender} 在「${heading}」回复你：`)
+        : (targetCount > 1
+          ? `【@你】${readableSender} 在「${heading}」点名向你等 ${targetCount} 人发来消息：`
+          : `【@你】${readableSender} 在「${heading}」点名向你发来消息：`)));
 
   const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
   const attachLine = attachments.length
-    ? "附件：" + attachments.map(a => `${a.name || "文件"}（${a.kind === "image" ? "图片" : "文件"}）`).join("、")
+    ? "附件：" + attachments.map(a => {
+      const kindLabel = a?.kind === "image" ? "图片" : "文件";
+      const cleanName = typeof a?.name === "string" && a.name.trim() ? a.name.trim() : "文件";
+      const localPath = typeof a?.path === "string" ? a.path.replace(/[\r\n\t\u0000-\u001f]+/g, " ").trim() : "";
+      if (localPath) return `${cleanName}（${kindLabel}，本机路径：${localPath}）`;
+      const safeUrl = typeof a?.url === "string" ? a.url.replace(/[\r\n\t\u0000-\u001f]+/g, " ").trim() : "";
+      if (safeUrl) return `${cleanName}（${kindLabel}，访问路径：${safeUrl}）`;
+      return `${cleanName}（${kindLabel}）`;
+    }).join("、")
     : "";
   const detailText = typeof message?.detail === "string" && message.detail.trim()
     ? message.detail.trim()
@@ -88,12 +154,24 @@ export function invitationBody({ message, snapshot, replyPreview, ws, global, is
     ? snapshot.trim()
     : "";
 
+  const missedNotice = !isJoin && missedSkipped?.count > 0
+    ? formatMissedSkipNotice(missedSkipped, ws)
+    : "";
+
+  const longDetailLine = detailText.length > 240
+    ? (message?.id && ws
+      ? `另附技术明细，取完整原件与明细：'${JSON.stringify({ workspaceDir: ws, messageId: message.id })}' | node scripts/exo-room.mjs history`
+      : "另附技术明细，在原群消息中可查看全文。")
+    : "";
+
   const lines = [
     opener,
     String(message?.text || ""),
     ...(cleanPreview ? [`回复上文：${cleanPreview}`] : []),
     ...(attachLine ? [attachLine] : []),
-    ...(detailText ? ["补充技术明细：", detailText] : []),
+    ...(longDetailLine ? [longDetailLine] :
+      detailText ? ["补充技术明细：", detailText] : []),
+    ...(missedNotice ? [missedNotice] : []),
     ...(snapshotText ? ["【本群接班资料，作为上下文读取】", snapshotText] : []),
   ];
   return lines.join("\n");
@@ -122,17 +200,21 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
   // The addressed DSH thread can belong to a different native directory.
   // Its native identity must not replace or broaden access to the selected room.
   const physical=p.hostId==="dsh" ? p.nativeDir || p.workspaceDir : virtual?(p.workspaceDir || ""):ws;
-  const allowNoPhysical = virtual && (p.hostId === "antigravity" || p.hostId === "codex");
+  const allowNoPhysical = virtual && (p.hostId === "antigravity" || p.hostId === "codex" || p.hostId === "api-observer");
   if ((!physical && !allowNoPhysical) || !allowed(physical || "",p.hostId) || (!virtual && ws!==physical && !allowed(ws,p.hostId)))
     return rejected("当前策略或项目范围不允许投递。");
-  const body=invitationBody({...input,scriptPath},p.hostId);
-  const key="room-"+hash([request,p.id]);
+  const body = typeof input.customBody === "string" && input.customBody.trim()
+    ? input.customBody.trim()
+    : invitationBody({...input,scriptPath},p.hostId);
+  const key = typeof input.customIdempotencyKey === "string" && input.customIdempotencyKey.trim()
+    ? input.customIdempotencyKey.trim()
+    : "room-"+hash([request,p.id]);
   const structuredMeta = {
     roomId: ws,
-    roomMessageId: message.id,
-    ...(message.replyTo ? { replyTo: message.replyTo } : {}),
-    ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
-    ...(typeof message.detail === "string" && message.detail.trim() ? { detail: message.detail } : {}),
+    ...(message?.id ? { roomMessageId: message.id } : {}),
+    ...(message?.replyTo ? { replyTo: message.replyTo } : {}),
+    ...(Array.isArray(message?.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
+    ...(typeof message?.detail === "string" && message.detail.trim() ? { detail: message.detail } : {}),
   };
   if (p.hostId==="codex") {
     const codexApi = getCodex();
@@ -182,11 +264,24 @@ export async function dispatchRoom(p, input, { allowed, getRelay, getCodex, scri
   const r=await getRelay().sendToSession({targetHostId:p.hostId,targetSessionId:p.sid,
     workspaceDir:physical,fromHost:"project-room",mode:"existing",idempotencyKey:key,title:"项目群通知",
     ...structuredMeta,
+    ...(p.hostId==="api-observer" && message?.kind ? { roomMessageKind: message.kind } : {}),
     ...(p.hostId==="antigravity"?{wake:"existing"}:{}),message:body});
-  if (r?.ok===false && !r.deliveryId && (r.blockedByPolicy || ["host_rpc_failed","session_controller_unavailable","inbox_unavailable","room_session_unavailable"].includes(r.reason)))
+  if (r?.ok===false && !r.deliveryId && (r.blockedByPolicy || ["host_rpc_failed","session_controller_unavailable","inbox_unavailable","room_session_unavailable","api_observer_unavailable","session_not_found"].includes(r.reason)))
     return rejected("目标宿主未接受投递。可在恢复后重新确认邀请。");
   if (!r?.ok || r.targetSessionId!==p.sid || (r.targetHostId && r.targetHostId!==p.hostId) || !r.deliveryId) return unknown();
   if (p.hostId==="dsh") return dshReceipt(r,p);
+  if (p.hostId==="api-observer") {
+    const status = r.state === "replied"
+      ? "已回复"
+      : (r.state === "in_progress" ? "处理中" : (r.readConfirmed ? "已读" : "已送达"));
+    return {
+      status,
+      readConfirmed: r.readConfirmed === true,
+      deliveryId: r.deliveryId,
+      at: new Date().toISOString(),
+      ...(r.reply ? { reply: r.reply } : {}),
+    };
+  }
   // An accepted wake can still be queued. The original session may also
   // have pulled the letter while the wake command was running.
   const d=r.delivery || r;

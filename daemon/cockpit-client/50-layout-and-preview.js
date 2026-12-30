@@ -17,12 +17,13 @@ function shouldUseRelativeFramePath() {
   return Boolean(getSameOrigin());
 }
 
-function buildRoomsEmbeddedUrl(workspaceDir) {
+function buildRoomsEmbeddedUrl(workspaceDir, thoughtId) {
   var base = shouldUseRelativeFramePath() ? "/rooms" : (state.daemonOrigin ? (state.daemonOrigin + "/rooms") : "/rooms");
   var params = ["embedded=1", "theme=" + encodeURIComponent(state.theme)];
   var ws = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
   if (ws) params.push("workspaceDir=" + encodeURIComponent(ws));
-  return base + "?" + params.join("&");
+  var tid = typeof thoughtId === "string" ? thoughtId.trim() : "";
+  return base + "?" + params.join("&") + (tid ? ("#thought=" + encodeURIComponent(tid)) : "");
 }
 
 function postSseStatusToFrame(frame) {
@@ -60,18 +61,46 @@ function postRoomSelectToFrame(workspaceDir) {
   } catch (e) {}
 }
 
-function ensureRoomsFrameLoaded(workspaceDir) {
+function postThoughtSelectToFrame(topicId) {
+  var tid = String(topicId || "").trim();
+  if (!tid) return;
+  var frame = $("roomsEmbeddedFrame");
+  if (!frame || !frame.contentWindow || !state.roomsFrameLoaded) {
+    state.pendingThoughtTopicId = tid;
+    return;
+  }
+  var nextHash = "#thought=" + encodeURIComponent(tid);
+  try {
+    if (frame.contentWindow.location && frame.contentWindow.location.hash !== nextHash) {
+      frame.contentWindow.location.hash = nextHash;
+    }
+  } catch (e) {}
+  try {
+    frame.contentWindow.postMessage({ type: "exo:openThought", topicId: tid, hash: nextHash }, getRoomsTargetOrigin());
+  } catch (e) {}
+}
+
+function openThoughtTopic(topicId) {
+  var tid = String(topicId || "").trim();
+  if (!tid) return;
+  switchView("rooms", { thoughtId: tid });
+}
+
+function ensureRoomsFrameLoaded(workspaceDir, thoughtId) {
   var frame = $("roomsEmbeddedFrame");
   var fallback = $("roomsFallback");
   if (!frame) return;
   var targetWs = typeof workspaceDir === "string" ? workspaceDir.trim() : "";
+  var targetThought = typeof thoughtId === "string" ? thoughtId.trim() : "";
   if (!state.roomsFrameLoaded) {
     if (targetWs) state.pendingRoomSelectWs = targetWs;
+    if (targetThought) state.pendingThoughtTopicId = targetThought;
     if (!shouldUseRelativeFramePath() && !state.daemonOrigin) {
       if (fallback) fallback.classList.remove("hidden");
       return;
     }
-    var url = buildRoomsEmbeddedUrl(targetWs || getTargetWorkspaceDir());
+    var effectiveThought = targetThought || state.pendingThoughtTopicId || "";
+    var url = buildRoomsEmbeddedUrl(targetWs || (effectiveThought ? "" : getTargetWorkspaceDir()), effectiveThought);
     if (frame.getAttribute("data-loaded-src") !== url) {
       if (fallback) fallback.classList.remove("hidden");
       frame.setAttribute("data-loaded-src", url);
@@ -80,7 +109,11 @@ function ensureRoomsFrameLoaded(workspaceDir) {
         if (fallback) fallback.classList.add("hidden");
         postThemeToRoomsFrame();
         postSseStatusToFrame(frame);
-        if (state.pendingRoomSelectWs) {
+        if (state.pendingThoughtTopicId) {
+          var queuedThought = state.pendingThoughtTopicId;
+          state.pendingThoughtTopicId = "";
+          postThoughtSelectToFrame(queuedThought);
+        } else if (state.pendingRoomSelectWs) {
           var queued = state.pendingRoomSelectWs;
           state.pendingRoomSelectWs = "";
           postRoomSelectToFrame(queued);
@@ -93,7 +126,11 @@ function ensureRoomsFrameLoaded(workspaceDir) {
   if (fallback) fallback.classList.add("hidden");
   postThemeToRoomsFrame();
   postSseStatusToFrame(frame);
-  if (targetWs) postRoomSelectToFrame(targetWs);
+  if (targetThought) {
+    postThoughtSelectToFrame(targetThought);
+  } else if (targetWs) {
+    postRoomSelectToFrame(targetWs);
+  }
 }
 
 function buildSwarmEmbeddedUrl() {
@@ -265,12 +302,13 @@ function syncLayoutCssVars() {
     root.style.setProperty("--exo-workbench-w", Math.max(200, Math.min(760, Number(state.workbenchWidth) || 308)) + "px");
   }
   var isNarrow = isNarrowDrawerViewport();
+  var isDrawerSidebar = isSidebarDrawerMode();
   var sb = $("sidebar");
-  if (sb) sb.classList.toggle("is-rail", Boolean(state.sidebarRail) && !isNarrow);
+  if (sb) sb.classList.toggle("is-rail", Boolean(state.sidebarRail) && !isDrawerSidebar);
   var leftRes = $("leftPaneResizer");
   if (leftRes) {
-    leftRes.classList.toggle("is-hidden", isEmbeddedHost() || isNarrow);
-    leftRes.classList.toggle("is-collapsed-edge", !state.sidebarOpen && !isEmbeddedHost() && !isNarrow);
+    leftRes.classList.toggle("is-hidden", isDrawerSidebar);
+    leftRes.classList.toggle("is-collapsed-edge", !state.sidebarOpen && !isDrawerSidebar);
     leftRes.title = !state.sidebarOpen
       ? "向右拖动或双击展开左侧导航"
       : "左右拖动调整侧栏宽度；双击切换 52px 图标轨";
@@ -549,9 +587,11 @@ function applyAdvancedPrefs() {
 function setSidebarOpen(open) {
   state.sidebarOpen = Boolean(open);
   var sb = $("sidebar");
+  var btn = $("sidebarToggleBtn");
   var scrim = $("drawerScrim");
+  var isDrawer = isSidebarDrawerMode();
   if (sb) {
-    if (isNarrowDrawerViewport()) {
+    if (isDrawer) {
       sb.classList.remove("collapsed");
       sb.classList.toggle("mobile-open", state.sidebarOpen);
     } else {
@@ -559,9 +599,13 @@ function setSidebarOpen(open) {
       sb.classList.toggle("collapsed", !state.sidebarOpen);
     }
   }
+  if (btn) {
+    btn.setAttribute("aria-expanded", state.sidebarOpen ? "true" : "false");
+    btn.classList.toggle("is-active", state.sidebarOpen && isDrawer);
+  }
   syncLayoutCssVars();
   if (scrim) {
-    var needSidebarScrim = state.sidebarOpen && isNarrowDrawerViewport() && !isSentinelViewport();
+    var needSidebarScrim = state.sidebarOpen && isDrawer;
     scrim.classList.toggle("open", needSidebarScrim || Boolean(state.peekMode && isNarrowDrawerViewport()));
   }
 }
@@ -621,7 +665,7 @@ function setActiveView(viewId, opts) {
   for (var k = 0; k < stabs.length; k += 1) {
     stabs[k].classList.toggle("is-active", stabs[k].getAttribute("data-sentinel-tab") === sentMap);
   }
-  if (isNarrowDrawerViewport() && state.sidebarOpen) setSidebarOpen(false);
+  if (isSidebarDrawerMode() && state.sidebarOpen) setSidebarOpen(false);
   if (next === "rooms") {
     var targetRoomDir = (opts && opts.workspaceDir) || state.roomsFrameTargetDir || getTargetWorkspaceDir() || "@all";
     state.roomsFrameTargetDir = targetRoomDir;
@@ -634,7 +678,7 @@ function setActiveView(viewId, opts) {
       });
       renderGlobalBadges();
     }
-    ensureRoomsFrameLoaded(opts && opts.workspaceDir);
+    ensureRoomsFrameLoaded(opts && opts.workspaceDir, opts && opts.thoughtId);
   }
   if (next === "swarm") ensureSwarmFrameLoaded();
   if (next === "preview") refreshActivePreviewSurface(false);
@@ -709,6 +753,7 @@ function openSidePeek(mode, opts) {
     state.selectedSessionId = nextSess;
     state.peekDraft = loadPeekDraftFor(nextHost, nextSess);
   }
+  if (mode && isSidebarDrawerMode() && state.sidebarOpen) setSidebarOpen(false);
   if (state.workbenchDrawerOpen) state.workbenchDrawerOpen = false;
   if (mode && !isNarrowDrawerViewport() && !isEmbeddedHost() && !state.workbenchCollapsed && state.workbenchCollapsedBeforePeek === null) {
     state.workbenchCollapsedBeforePeek = false;
@@ -741,7 +786,7 @@ function closeSidePeek() {
   renderSpaceTabsBar();
   renderSidePeek();
   if ($("drawerScrim")) {
-    $("drawerScrim").classList.toggle("open", state.sidebarOpen && isNarrowDrawerViewport());
+    $("drawerScrim").classList.toggle("open", state.sidebarOpen && isSidebarDrawerMode());
   }
 }
 
@@ -749,6 +794,9 @@ function openModal(id) {
   hideToast();
   var el = $(id);
   if (!el) return;
+  if (isSidebarDrawerMode() && state.sidebarOpen) {
+    setSidebarOpen(false);
+  }
   var openModals = document.querySelectorAll(".modal-backdrop.open");
   for (var mi = 0; mi < openModals.length; mi += 1) {
     if (openModals[mi] && openModals[mi].id && openModals[mi].id !== id) {

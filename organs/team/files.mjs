@@ -1,10 +1,14 @@
-import { constants, createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
-import { check, digest, same, text } from "./common.mjs";
+import { check, digest, same } from "./common.mjs";
+import { GALLERY_MANIFEST_NAME, hashFile, relativeName, snapRoot } from "../../core/participant-review/delivery.mjs";
+import {
+  evaluateRecord, receiptType, reconstructDeliveryRecord as rebuild, restoreRecord,
+} from "../../core/participant-review/records.mjs";
+export { inspectDelivery, inspectPreview, manifest } from "../../core/participant-review/delivery.mjs";
+export { evaluatePassValidity } from "../../core/participant-review/records.mjs";
 
-const snapRoot = ".workbench/preview/project-team/";
 const previewKinds = {
   ".html": "web",
   ".htm": "web",
@@ -23,61 +27,9 @@ const previewKinds = {
 const IMAGE_PREVIEW_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"]);
 const TEXT_ATTACHMENT_EXTS = new Set([".html", ".htm", ".md", ".markdown", ".txt", ".csv", ".tsv", ".svg"]);
 const MAX_GALLERY_ITEMS = 40;
-const GALLERY_MANIFEST_NAME = "gallery-manifest.json";
 const naturalSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-const reserved = /^(?:\.git|\.svn|\.hg|\.workbench|\.exoskeleton|\.ssh|\.aws|\.codex|\.env(?:\..*)?|\.npmrc|\.netrc|\.credentials|credentials\.json|id_rsa|id_ed25519|.*\.(?:key|pem|pfx))$/i;
-
-function relativeName(raw) {
-  const name = text(raw, "文件路径", 512).replaceAll("\\", "/");
-  const parts = name.split("/");
-  check(name === raw.replaceAll("\\", "/") && parts.every(p => p && p === p.trim() &&
-    !/[\x00-\x1f<>:"|?*]|[. ]$/.test(p) && !reserved.test(p) &&
-    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(p)), "文件必须是项目内的普通相对路径");
-  return name;
-}
-
-async function hashFile(ws, path) {
-  const full = resolve(ws, path);
-  const info = await lstat(full).catch(() => null);
-  check(info?.isFile() && info.size > 0 && info.nlink === 1 && same(await realpath(full), full) &&
-    !relative(ws, full).startsWith(".."), "文件缺失、为空或经由链接 " + path);
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(full)) hash.update(chunk);
-  const after = await lstat(full);
-  check(after.ino === info.ino && after.size === info.size && after.mtimeMs === info.mtimeMs, "读取期间文件发生变化 " + path);
-  return hash.digest("hex");
-}
-
-export async function manifest(ws, files) {
-  check(Array.isArray(files) && files.length > 0 && files.length <= 128, "需要 1 至 128 个实际交付文件");
-  const entries = [];
-  const seen = new Set();
-  for (const item of files) {
-    const path = relativeName(item);
-    const key = process.platform === "win32" ? path.toLowerCase() : path;
-    check(!seen.has(key), "交付清单有重复路径 " + path);
-    seen.add(key);
-    entries.push([path, await hashFile(ws, path)]);
-  }
-  return { files: entries.map(([path]) => path), sha256: digest(JSON.stringify(entries)) };
-}
 
 export const stamp = (version, sha256) => "<!-- exo-files-v1 " + version + " " + sha256 + " -->";
-export async function inspectDelivery(ws, meta, guide) {
-  if (!meta.deliveryVersion) return { integrity: "not-submitted" };
-  const expected = /(?:^|\n)<!-- exo-files-v1 ([A-Za-z0-9._-]+) ([0-9a-f]{64}) -->\s*$/.exec(guide || "");
-  const basisRef = /(?:^|\n)<!-- exo-basis ([0-9a-f]{24}) -->\r?\n/.exec(guide || "")?.[1];
-  try {
-    const current = await manifest(ws, meta.deliverables);
-    const matches = expected && expected[1] === meta.deliveryVersion && current.sha256 === expected[2];
-    const attached = /(?:^|\n)<!-- exo-preview ([a-zA-Z0-9._-]{1,100}) ([a-f0-9]{64}) -->\r?\n/.exec(guide || "");
-    return { integrity: !expected ? "unbound" : matches ? "matched" : "changed", sha256: current.sha256,
-      ...(attached ? { previewRef: { versionId: attached[1], sha256: attached[2] } } : {}),
-      basisRef, ...(expected ? { submittedSha256: expected[2] } : {}) };
-  } catch (e) {
-    return { integrity: "unavailable", reason: e.message };
-  }
-}
 
 async function ensureSnapshotDir(ws, filePath) {
   let dir = ws;
@@ -223,69 +175,8 @@ export async function snapshot(ws, input, kind, attachment, items) {
   };
 }
 
-export async function inspectPreview(ws, version) {
-  const { filePath } = version;
-  try {
-    if (filePath.startsWith(snapRoot)) {
-      const [sha256, ...rest] = filePath.slice(snapRoot.length).split("/");
-      check(/^[a-f0-9]{64}$/.test(sha256), "无效的快照路径");
-      const manifestRel = snapRoot + sha256 + "/" + GALLERY_MANIFEST_NAME;
-      const manifestFull = resolve(ws, manifestRel);
-      const manifestStat = await lstat(manifestFull).catch(() => null);
-      if (manifestStat?.isFile() && !manifestStat.isSymbolicLink()) {
-        check(same(await realpath(manifestFull), manifestFull) && !relative(ws, manifestFull).startsWith(".."),
-          "无效的图片集清单路径");
-        const parsed = JSON.parse(await readFile(manifestFull, "utf8"));
-        check(parsed?.kind === "images" && parsed?.sha256 === sha256 && Array.isArray(parsed.items) && parsed.items.length > 0,
-          "图片集快照清单格式无效");
-        const recomputedEntries = [];
-        let allSame = true;
-        let anyMissing = false;
-        let allMatched = true;
-        for (const it of parsed.items) {
-          const srcRel = relativeName(it.path);
-          const expectedSnap = snapRoot + sha256 + "/" + srcRel;
-          const actualSnapSha = await hashFile(ws, expectedSnap);
-          if (actualSnapSha !== it.sha256) allMatched = false;
-          recomputedEntries.push([srcRel, actualSnapSha, it.label || basename(srcRel)]);
-          const curSrc = await hashFile(ws, srcRel).catch(() => null);
-          if (curSrc === null) { anyMissing = true; allSame = false; }
-          else if (curSrc !== it.sha256) allSame = false;
-        }
-        const actualBundleSha = digest(JSON.stringify(recomputedEntries));
-        const matched = allMatched && actualBundleSha === sha256;
-        return {
-          ...version,
-          kind: "images",
-          sourceFile: parsed.items[0].path,
-          sha256,
-          itemCount: parsed.items.length,
-          integrity: matched ? "matched" : "changed",
-          sourceState: anyMissing ? "missing" : allSame ? "same" : "changed",
-        };
-      }
-      const sourceFile = relativeName(rest.join("/"));
-      const actual = await hashFile(ws, snapRoot + sha256 + "/" + sourceFile);
-      const current = await hashFile(ws, sourceFile).catch(() => null);
-      return { ...version, sourceFile, sha256, integrity: actual === sha256 ? "matched" : "changed",
-        sourceState: current === null ? "missing" : current === sha256 ? "same" : "changed" };
-    }
-    return { ...version, integrity: "unbound", sha256: await hashFile(ws, relativeName(filePath)) };
-  } catch (e) {
-    return { versionId: version.versionId, label: version.label, integrity: "unavailable", reason: e.message };
-  }
-}
-
 // Commit a compact, independent reference to the same project timeline. A change
 // to the mutable usage guide cannot replace the digest of an earlier delivery.
-const receiptType = "exo.project-delivery.v1";
-
-function samePreviewRef(a, b) {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  return a.versionId === b.versionId && a.sha256 === b.sha256;
-}
-
 /**
  * Persists a pre-submit binding credential BEFORE wb_submit moves the ticket to
  * in-review, closing the crash window where a moved ticket would appear unbound.
@@ -325,193 +216,13 @@ export function recordDelivery(api, t, info) {
   check(verifyRecord(api,t,info).integrity === "matched","交付原件已写，校验记录未确认，请先回读");
 }
 
-/**
- * Rebuilds a missing delivery binding credential when a pre-submit credential or
- * persisted submit record matches the intact on-disk deliverables and guide stamp.
- */
 export function reconstructDeliveryRecord(api, t, info, allEvents = null) {
-  if (!info || info.integrity !== "matched") return null;
-  const m = t?.meta;
-  if (!m?.deliveryVersion || !m?.deliveredAt || !m?.deliveredBy || !info.basisRef || !info.sha256) return null;
-  const events = Array.isArray(allEvents) ? allEvents : api.timeline.readAll();
-  const guideSha = digest(t.usageGuideMd);
-
-  // 1. Prefer matching pre-submit binding written immediately before wb_submit moved the column.
-  const preSubmit = events.findLast(e =>
-    e.data?.protocol === receiptType
-    && e.topic === t.ticketId
-    && e.data.createdAt === m.createdAt
-    && e.data.deliveryVersion === m.deliveryVersion
-    && e.data.phase === "pre-submit"
-    && !e.data.deliveredAt,
-  );
-  let trustedBasis = false;
-  if (preSubmit) {
-    const d = preSubmit.data;
-    trustedBasis = d.sha256 === info.sha256
-      && d.basisRef === info.basisRef
-      && d.guideSha256 === guideSha
-      && d.deliveredBy === m.deliveredBy
-      && samePreviewRef(d.previewRef, info.previewRef);
-  } else {
-    // 2. Fallback: verify persisted submit event / ticket-receipt / work-activity corroboration
-    // so an accidental loss of the binding index can self-heal without accepting forged guides.
-    const hasPersistedSubmit = events.some(e => {
-      const d = e?.data;
-      if (!d || e.topic !== t.ticketId) return false;
-      if (d.protocol === "exo.ticket-receipt.v1" && d.operation === "submit") {
-        return d.result?.deliveryVersion === m.deliveryVersion && d.result?.sha256 === info.sha256;
-      }
-      if (d.protocol === "exo.work-activity.v1" && d.operation === "submit") {
-        return d.result?.deliveryVersion === m.deliveryVersion;
-      }
-      if (e.kind === "ticket" && d.action === "submit" && d.deliveryVersion === m.deliveryVersion) {
-        return !d.deliveredBy || d.deliveredBy === m.deliveredBy;
-      }
-      return false;
-    });
-    trustedBasis = hasPersistedSubmit;
-  }
-  if (!trustedBasis) return null;
-
-  const rebuilt = {
-    protocol: receiptType,
-    ticketId: t.ticketId,
-    createdAt: m.createdAt,
-    deliveryVersion: m.deliveryVersion,
-    deliveredAt: m.deliveredAt,
-    deliveredBy: m.deliveredBy,
-    ...(info.previewRef ? { previewRef: info.previewRef } : {}),
-    basisRef: info.basisRef,
-    sha256: info.sha256,
-    guideSha256: guideSha,
-    reconstructed: true,
-  };
-  if (typeof api.timeline?.append === "function") {
-    try {
-      const appended = api.timeline.append({
-        actor: api.actor || m.deliveredBy,
-        kind: "ticket",
-        topic: t.ticketId,
-        summary: "从已持久交付重建 " + t.ticketId + " " + m.deliveryVersion + " 的交付绑定凭据",
-        data: rebuilt,
-      });
-      return { id: appended?.id, ...rebuilt };
-    } catch {
-      return rebuilt;
-    }
-  }
-  return rebuilt;
+  return restoreRecord(api, rebuild(api, t, info, allEvents));
 }
 
 export function verifyRecord(api, t, info) {
-  const allEvents = api.timeline.readAll();
-  const records = allEvents
-    .filter(e => e.data?.protocol === receiptType && e.topic === t.ticketId &&
-      e.data.createdAt === t.meta.createdAt && e.data.phase !== "pre-submit")
-    .map(e => ({ id: e.id, ...e.data }));
-  const m = t.meta;
-  let current = records.find(e => e.deliveryVersion === m.deliveryVersion && e.deliveredAt === m.deliveredAt);
-  let reconstructed = false;
-  if (info.integrity === "matched" && !current) {
-    const rebuilt = reconstructDeliveryRecord(api, t, info, allEvents);
-    if (rebuilt) {
-      current = rebuilt;
-      records.push(rebuilt);
-      reconstructed = true;
-    }
-  }
-  if (info.integrity === "matched") {
-    if (!current) info.integrity = "unbound";
-    else if (current.sha256 !== info.sha256 || current.basisRef !== info.basisRef ||
-      current.guideSha256 !== digest(t.usageGuideMd) || current.deliveredBy !== m.deliveredBy ||
-      !samePreviewRef(current.previewRef, info.previewRef))
-      info.integrity = "changed";
-  }
-  return { ...info, ...(reconstructed ? { reconstructed: true } : {}), deliveryHistory: records };
-}
-
-/**
- * Single source of truth for independent-pass validity shared by work.mjs
- * (pre-review pass gate) and resume.mjs (handover currentPass projection).
- */
-export function evaluatePassValidity({
-  column = "",
-  requireDone = false,
-  deliveryState = "",
-  deliveryVersion = "",
-  deliveredBy = "",
-  testedVersion = "",
-  verdict = "",
-  reviewerActor = "",
-  staleForCurrentVersion = false,
-  integrity = "",
-  directionCurrent = false,
-  requiredScope = [],
-  coveredScope = undefined,
-  uncoveredScope = [],
-  missingBlocks = [],
-  openBlockingCount = 0,
-  blueprintCheck = undefined,
-  requireBlueprintCheck = false,
-} = {}) {
-  const reasons = [];
-  const mustTest = Array.isArray(requiredScope) ? requiredScope.filter(Boolean) : [];
-  const covered = Array.isArray(coveredScope) ? coveredScope.filter(Boolean) : [];
-  const uncovered = Array.isArray(uncoveredScope) ? uncoveredScope.filter(Boolean) : [];
-  const missing = Array.isArray(missingBlocks) ? missingBlocks.filter(Boolean) : [];
-
-  const versionMatched = Boolean(deliveryVersion && testedVersion && testedVersion === deliveryVersion);
-  const stale = Boolean(
-    verdict
-    && (staleForCurrentVersion === true
-      || !versionMatched
-      || integrity !== "matched"
-      || !directionCurrent
-      || column === "in-progress"),
-  );
-
-  if (requireDone) {
-    if (column !== "done") reasons.push("工单尚未处于已完成列（done）");
-  } else {
-    if (column !== "in-review" || deliveryState !== "delivered") reasons.push("尚无待验成品");
-  }
-
-  if (verdict !== "pass") {
-    reasons.push("验收结论不是 pass");
-  }
-  if (!versionMatched || staleForCurrentVersion === true) {
-    reasons.push("测试版本与当前交付版本不符或已标记失效");
-  }
-  const cleanDeliveredBy = typeof deliveredBy === "string" ? deliveredBy.trim().toLowerCase() : "";
-  const cleanReviewer = typeof reviewerActor === "string" ? reviewerActor.trim().toLowerCase() : "";
-  if (!cleanDeliveredBy || !cleanReviewer || cleanDeliveredBy === cleanReviewer) {
-    reasons.push("需独立验收者，开发者不能自签");
-  }
-  if (openBlockingCount > 0) {
-    reasons.push("同版仍有未解除的初步阻塞，请先核对，或判失败后返工");
-  }
-  if (missing.length + uncovered.length > 0) {
-    reasons.push("尚有未覆盖范围，不可通过。uncoveredScope 只写本单未验。确属单外或另验的事项列入 outsideScope 并说明理由，不能移出本单要求。");
-  }
-  const omittedScope = mustTest.filter(k => !covered.includes(k));
-  if (omittedScope.length > 0) {
-    reasons.push("尚未逐项覆盖本单要求，请在 coveredScope 使用原名称并在报告说明证据 · " + omittedScope.join("、"));
-  }
-  if (requireBlueprintCheck && (typeof blueprintCheck !== "string" || blueprintCheck.trim().length < 10)) {
-    reasons.push("需提供蓝图核对证据");
-  }
-  if (integrity !== "matched") {
-    reasons.push("无法核对原件或成品已改变，拒绝通过");
-  }
-  if (!directionCurrent) {
-    reasons.push("此交付所依据的方向或蓝图已变化，请复核并重新交卷");
-  }
-
-  return {
-    valid: reasons.length === 0 && !stale,
-    stale,
-    reasons,
-    omittedScope,
-  };
+  const { result, rebuilt } = evaluateRecord(api, t, info);
+  if (rebuilt) result.deliveryHistory[result.deliveryHistory.length - 1] = restoreRecord(api, rebuilt);
+  if (info.integrity !== result.integrity) info.integrity = result.integrity;
+  return result;
 }

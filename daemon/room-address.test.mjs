@@ -114,7 +114,7 @@ group("明确点两人，带真实发件者与正文，首次和重放均不得�
     const body=req.text||req.message;
     assert.equal(req.roomMessageId,m.id);
     assert.ok(body.includes(m.text)&&body.includes(m.from));
-    assert.match(body,new RegExp(`^${m.from} 在「.+」给你发来消息：\\n`));
+    assert.match(body,new RegExp(`^【@你】${m.from} 在「.+」点名向你等 2 人发来消息：\\n`));
     assert.doesNotMatch(body,/\[外骨骼群聊|【机主群消息】|exo-room\.mjs/);
     assert.ok(!body.includes(m.id));
   }

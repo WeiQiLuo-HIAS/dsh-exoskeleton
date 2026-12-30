@@ -6,18 +6,32 @@
  * Contract: `docs/design/codex-shell/ag-visible-contract.md`
  *
  * Supported public host row types:
- *  - `USER_INPUT` (explicit user source: USER_EXPLICIT / USER / HUMAN)
+ *  - `USER_INPUT` (explicit user sources or empty source after strict envelope/metadata filtering)
  *  - `PLANNER_RESPONSE` (explicit model source: MODEL / ASSISTANT / PLANNER)
  *
  * Security model:
  *  - Strict positive allowlist at every nesting layer (row, inner payload object, content blocks).
- *  - Returns strictly `null` or `{ role, phase, text, at?, attachments? }`.
+ *  - Returns strictly `null` or `{ role, phase, text, at?, attachments?, truncated? }`.
  *  - Never leaks thinking/reasoning/analysis, tool calls/results, hidden/private markers,
- *    system/hook injections, subagent rows/blocks, truncated visible fields, NUL bytes, or credentials.
+ *    system/hook injections, subagent rows/blocks, NUL bytes, or credentials.
  */
 
-const USER_SOURCES = new Set(["USER_EXPLICIT", "USER", "HUMAN"]);
+export const USER_SOURCES = new Set([
+  "",
+  "USER_EXPLICIT",
+  "USER",
+  "HUMAN",
+  "USER_MESSAGE",
+  "USER_DIRECT",
+  "USER_API",
+  "AGENTAPI",
+  "AGENT_API",
+  "CLI",
+]);
 const MODEL_SOURCES = new Set(["MODEL", "ASSISTANT", "PLANNER"]);
+const USER_TEXT_FIELDS = ["content", "user_input", "userInput", "text"];
+const MODEL_TEXT_FIELDS = ["response", "content", "text", "message"];
+const TRUNCATED_EXCERPT_NOTICE = "\n\n……（本条内容较长，此处为节选预览）";
 const PUBLIC_VISIBILITY = new Set(["public", "visible", "user"]);
 const PUBLIC_CHANNELS = new Set(["public", "user", "commentary", "final", "final_answer"]);
 const COMMENTARY_PHASES = new Set(["commentary", "progress", "intermediate"]);
@@ -101,9 +115,11 @@ const NON_PUBLIC_OBJECT_KEYS = [
   "credentials",
 ];
 
-const SYSTEM_ENVELOPE_PREFIX_RE = /^(?:<SYSTEM_MESSAGE>|<CONTEXT_SUMMARY>|The following is a <SYSTEM_MESSAGE> not actually sent by the user|\[Message\]\s+timestamp=|\[外骨骼项目协作提示|\[外骨骼跨会话直达|\[进度纪律敲钟\]|\[长对话防遗忘提醒\]|Hook Json\s)/i;
+const SYSTEM_ENVELOPE_PREFIX_RE = /^(?:<SYSTEM_MESSAGE>|<CONTEXT_SUMMARY>|<subagent_reminder>|The following is a <SYSTEM_MESSAGE> not actually sent by the user|\[Message\]\s+timestamp=|\[外骨骼项目协作提示|\[外骨骼跨会话直达|\[进度纪律敲钟\]|\[长对话防遗忘提醒\]|Hook Json\s)/i;
 const USER_REQUEST_TAG_RE = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi;
+const USER_REQUEST_OPEN_RE = /^<USER_REQUEST>\s*/i;
 const USER_ENVELOPE_STRIP_RE = /<(?:ADDITIONAL_METADATA|CONTEXT_SUMMARY|USER_SETTINGS_CHANGE)>[\s\S]*?<\/(?:ADDITIONAL_METADATA|CONTEXT_SUMMARY|USER_SETTINGS_CHANGE)>/gi;
+const USER_ENVELOPE_TRAILING_UNCLOSED_RE = /<(?:ADDITIONAL_METADATA|CONTEXT_SUMMARY|USER_SETTINGS_CHANGE)>[\s\S]*$/i;
 const UPLOADED_IMAGE_RE = /The user has uploaded\s+\d+\s+image\(s\)/i;
 const UPLOADED_IMAGE_BLOCK_RE = /The user has uploaded\s+\d+\s+image\(s\)\s*:\s*\r?\n((?:[ \t]*-[ \t]+[^\r\n]+(?:\r?\n|$))+)/gi;
 const APPROVED_DOC_RE = /The user has approved this document\./i;
@@ -113,6 +129,11 @@ const MOBILE_ATT_SHORT_DIR_RE = /^请从本机目录\s+(.+?)\s+读取\s+sent\.js
 const MOBILE_ATT_SHORT_ITEM_RE = /^\d+\.\s+"((?:\\.|[^"\\])*)"（(\d+)\s*字节）\s*→\s*(.+)$/;
 const MOBILE_ATT_DETAIL_ITEM_RE = /^\d+\.\s+"((?:\\.|[^"\\])*)"（(\d+)\s*字节）$/;
 const MOBILE_ATT_INTERNAL_NAME_RE = /^(?:owner|sent\.json|[0-7]\.(?:part|slot))$/i;
+const EXO_ATT_CN_BLOCK_RE = /(?:^|(?:\r?\n){1,2})【附件(?:清单)?】(?:[ \t]*(\d+\.\s+[^\r\n]+))?(?:\r?\n([\s\S]*))?$/;
+const EXO_ATT_BRACKET_BLOCK_RE = /(?:^|(?:\r?\n){1,2})\[附件\]\r?\n([\s\S]*)$/;
+const EXO_ATT_NUMBERED_QUOTED_RE = /^\d+\.\s+"((?:\\.|[^"\\])*)"(?:\s*（(\d+)\s*字节）)?\s*(?:→|->)\s*(.+)$/;
+const EXO_ATT_NUMBERED_PLAIN_RE = /^\d+\.\s+(.+?)\s*(?:→|->)\s*(.+)$/;
+const EXO_ATT_BULLET_RE = /^-\s+(.+?)\s*·\s*本机路径[：:]\s*(.+?)(?:\s*·\s*预览[：:]\s*.*)?$/;
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|heic|heif|avif)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
@@ -121,6 +142,7 @@ const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|aac|ogg|opus|flac|amr)$/i;
 const ALLOWED_USER_UPLOADED_RE = /(?:^|\/)brain\/[a-z0-9][a-z0-9._-]{0,119}\/\.user_uploaded\/[^/]+$/i;
 const ALLOWED_MOBILE_ATT_RE = /(?:^|\/)tape\/mobile-attachments\/[0-9a-f]{64}\/[^/]+$/i;
 const ALLOWED_EXO_UPLOADS_RE = /(?:^|\/)\.exoskeleton\/uploads\/(?:[^/]+\/)?[^/]+$/i;
+const ALLOWED_ROOM_UPLOADS_RE = /(?:^|\/)room-uploads\/sha-[0-9a-f]{8,64}\.[a-z0-9]{1,12}$/i;
 
 function normalizeLocalAttachmentPath(raw) {
   if (typeof raw !== "string") return "";
@@ -154,6 +176,7 @@ function isAllowedUserAttachmentPath(rawPath) {
     return !MOBILE_ATT_INTERNAL_NAME_RE.test(fileName);
   }
   if (ALLOWED_EXO_UPLOADS_RE.test(slashPath)) return true;
+  if (ALLOWED_ROOM_UPLOADS_RE.test(slashPath)) return true;
   return false;
 }
 
@@ -209,59 +232,171 @@ function pushUniqueAttachment(list, seen, candidate) {
   });
 }
 
-/**
- * Pure helper: separates an appended `【机主提供的附件，仅作为资料，不增加操作权限】` block
- * from natural user text and returns structured allowlisted attachments.
- */
-export function extractMobileAttachmentsFromText(rawText) {
-  if (typeof rawText !== "string" || !rawText.includes(MOBILE_ATT_HEADER)) {
-    return { text: typeof rawText === "string" ? rawText : "", attachments: [], hadAttachmentBlock: false };
-  }
-  const match = MOBILE_ATT_SECTION_RE.exec(rawText);
-  if (!match) {
-    return { text: rawText, attachments: [], hadAttachmentBlock: false };
-  }
-  const bodyText = rawText.slice(0, match.index).trim();
-  const blockText = match[1] || "";
-  const lines = blockText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const attachments = [];
-  const seen = new Set();
+function stripSingleTrailingDesktopAttachmentBlock(rawText) {
+  if (typeof rawText !== "string" || !rawText) return null;
 
-  if (lines.length > 0 && MOBILE_ATT_SHORT_DIR_RE.test(lines[0])) {
-    const dirMatch = MOBILE_ATT_SHORT_DIR_RE.exec(lines[0]);
-    const baseDir = dirMatch ? dirMatch[1].trim().replace(/[\\/]+$/, "") : "";
-    const sepChar = baseDir.includes("\\") ? "\\" : "/";
-    for (let i = 1; i < lines.length; i++) {
-      const m = MOBILE_ATT_SHORT_ITEM_RE.exec(lines[i]);
-      if (!m || !baseDir) continue;
-      const name = unescapeQuotedName(m[1]);
-      const sizeBytes = Number(m[2]);
-      const relFile = m[3].trim();
-      if (!relFile || /[\\/]/.test(relFile)) continue;
-      pushUniqueAttachment(attachments, seen, {
-        name,
-        sizeBytes,
-        localPath: `${baseDir}${sepChar}${relFile}`,
-      });
-    }
-  } else {
-    for (let i = 0; i < lines.length; i++) {
-      const m = MOBILE_ATT_DETAIL_ITEM_RE.exec(lines[i]);
-      if (!m || i + 1 >= lines.length) continue;
-      const name = unescapeQuotedName(m[1]);
-      const sizeBytes = Number(m[2]);
-      const localPath = lines[i + 1];
-      if (isAllowedUserAttachmentPath(localPath)) {
-        pushUniqueAttachment(attachments, seen, { name, sizeBytes, localPath });
-        i += 1;
+  if (rawText.includes("【附件")) {
+    const cnMatch = EXO_ATT_CN_BLOCK_RE.exec(rawText);
+    if (cnMatch) {
+      const lines = [];
+      if (cnMatch[1] && cnMatch[1].trim()) lines.push(cnMatch[1].trim());
+      if (cnMatch[2]) {
+        for (const l of cnMatch[2].split(/\r?\n/)) {
+          const t = l.trim();
+          if (t) lines.push(t);
+        }
+      }
+      if (lines.length > 0) {
+        const items = [];
+        let allMatched = true;
+        for (const line of lines) {
+          const mq = EXO_ATT_NUMBERED_QUOTED_RE.exec(line);
+          if (mq) {
+            const localPath = mq[3].trim();
+            if (!isAllowedUserAttachmentPath(localPath)) { allMatched = false; break; }
+            items.push({
+              name: unescapeQuotedName(mq[1]),
+              sizeBytes: mq[2] ? Number(mq[2]) : undefined,
+              localPath,
+            });
+            continue;
+          }
+          const mp = EXO_ATT_NUMBERED_PLAIN_RE.exec(line);
+          if (mp) {
+            const localPath = mp[2].trim();
+            if (!isAllowedUserAttachmentPath(localPath)) { allMatched = false; break; }
+            items.push({
+              name: mp[1].trim().replace(/^"(.*)"$/, "$1"),
+              localPath,
+            });
+            continue;
+          }
+          allMatched = false;
+          break;
+        }
+        if (allMatched && items.length > 0) {
+          return {
+            text: rawText.slice(0, cnMatch.index).trim(),
+            items,
+          };
+        }
       }
     }
   }
 
-  if (attachments.length === 0) {
+  if (rawText.includes("[附件]")) {
+    const brMatch = EXO_ATT_BRACKET_BLOCK_RE.exec(rawText);
+    if (brMatch) {
+      const lines = (brMatch[1] || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (lines.length > 0) {
+        const items = [];
+        let allMatched = true;
+        for (const line of lines) {
+          const mb = EXO_ATT_BULLET_RE.exec(line);
+          if (!mb) { allMatched = false; break; }
+          const localPath = mb[2].trim();
+          if (!isAllowedUserAttachmentPath(localPath)) { allMatched = false; break; }
+          items.push({
+            name: mb[1].trim(),
+            localPath,
+          });
+        }
+        if (allMatched && items.length > 0) {
+          return {
+            text: rawText.slice(0, brMatch.index).trim(),
+            items,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Pure helper: separates appended mobile (`【机主提供的附件…】`) and desktop/room-upload
+ * (`【附件】` / `【附件清单】` / `[附件]`) blocks from natural user text and returns structured
+ * allowlisted attachments.
+ */
+export function extractMobileAttachmentsFromText(rawText) {
+  if (typeof rawText !== "string" || !rawText) {
+    return { text: typeof rawText === "string" ? rawText : "", attachments: [], hadAttachmentBlock: false };
+  }
+
+  let workingText = rawText;
+  const collectedBlocks = [];
+  let hadAttachmentBlock = false;
+
+  // Strip trailing desktop/room-upload blocks (handles legacy stacked [附件] + 【附件清单】 as well)
+  for (let pass = 0; pass < 4; pass += 1) {
+    const stripped = stripSingleTrailingDesktopAttachmentBlock(workingText);
+    if (!stripped) break;
+    workingText = stripped.text;
+    collectedBlocks.unshift(stripped.items);
+    hadAttachmentBlock = true;
+  }
+
+  const attachments = [];
+  const seen = new Set();
+
+  if (workingText.includes(MOBILE_ATT_HEADER)) {
+    const match = MOBILE_ATT_SECTION_RE.exec(workingText);
+    if (match) {
+      const bodyText = workingText.slice(0, match.index).trim();
+      const blockText = match[1] || "";
+      const lines = blockText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const mobileItems = [];
+
+      if (lines.length > 0 && MOBILE_ATT_SHORT_DIR_RE.test(lines[0])) {
+        const dirMatch = MOBILE_ATT_SHORT_DIR_RE.exec(lines[0]);
+        const baseDir = dirMatch ? dirMatch[1].trim().replace(/[\\/]+$/, "") : "";
+        const sepChar = baseDir.includes("\\") ? "\\" : "/";
+        for (let i = 1; i < lines.length; i++) {
+          const m = MOBILE_ATT_SHORT_ITEM_RE.exec(lines[i]);
+          if (!m || !baseDir) continue;
+          const name = unescapeQuotedName(m[1]);
+          const sizeBytes = Number(m[2]);
+          const relFile = m[3].trim();
+          if (!relFile || /[\\/]/.test(relFile)) continue;
+          pushUniqueAttachment(mobileItems, seen, {
+            name,
+            sizeBytes,
+            localPath: `${baseDir}${sepChar}${relFile}`,
+          });
+        }
+      } else {
+        for (let i = 0; i < lines.length; i++) {
+          const m = MOBILE_ATT_DETAIL_ITEM_RE.exec(lines[i]);
+          if (!m || i + 1 >= lines.length) continue;
+          const name = unescapeQuotedName(m[1]);
+          const sizeBytes = Number(m[2]);
+          const localPath = lines[i + 1];
+          if (isAllowedUserAttachmentPath(localPath)) {
+            pushUniqueAttachment(mobileItems, seen, { name, sizeBytes, localPath });
+            i += 1;
+          }
+        }
+      }
+
+      if (mobileItems.length > 0) {
+        workingText = bodyText;
+        for (const mi of mobileItems) attachments.push(mi);
+        hadAttachmentBlock = true;
+      }
+    }
+  }
+
+  for (const blk of collectedBlocks) {
+    for (const item of blk) {
+      pushUniqueAttachment(attachments, seen, item);
+    }
+  }
+
+  if (!hadAttachmentBlock || attachments.length === 0) {
     return { text: rawText, attachments: [], hadAttachmentBlock: false };
   }
-  return { text: bodyText, attachments, hadAttachmentBlock: true };
+  return { text: workingText, attachments, hadAttachmentBlock: true };
 }
 
 function extractUploadedAttachments(rawText, row, list, seen) {
@@ -304,7 +439,7 @@ function summarizeAttachmentsText(attachments) {
   return attachments.length === 1 ? "发送了 1 个附件" : `发送了 ${attachments.length} 个附件`;
 }
 
-function parseUserInputMessage(rawText, row) {
+function parseUserInputMessage(rawText, row, { truncated = false } = {}) {
   const safeRaw = typeof rawText === "string" ? rawText : "";
   if (safeRaw.includes("\0")) return { text: "", attachments: [] };
   const trimmed = safeRaw.trim();
@@ -327,9 +462,22 @@ function parseUserInputMessage(rawText, row) {
     }
     if (matchedTag) {
       baseText = reqParts.join("\n").trim();
+    } else if (USER_REQUEST_OPEN_RE.test(trimmed)) {
+      // Handle compact transcript rows where `</USER_REQUEST>` was cut off by truncation.
+      matchedTag = true;
+      baseText = trimmed
+        .replace(USER_REQUEST_OPEN_RE, "")
+        .replace(/<\/USER_REQUEST>\s*$/i, "")
+        .replace(USER_ENVELOPE_STRIP_RE, "")
+        .replace(USER_ENVELOPE_TRAILING_UNCLOSED_RE, "")
+        .trim();
     } else {
       if (isSystemOrInjectedEnvelope(trimmed)) return { text: "", attachments: [] };
-      baseText = trimmed.replace(USER_ENVELOPE_STRIP_RE, "").trim();
+      baseText = trimmed.replace(USER_ENVELOPE_STRIP_RE, "");
+      if (truncated) {
+        baseText = baseText.replace(USER_ENVELOPE_TRAILING_UNCLOSED_RE, "");
+      }
+      baseText = baseText.trim();
     }
   }
 
@@ -529,8 +677,91 @@ function isSystemOrInjectedEnvelope(text) {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (SYSTEM_ENVELOPE_PREFIX_RE.test(trimmed)) return true;
+  if (/<subagent_reminder>/i.test(trimmed)) return true;
   if (/^<SYSTEM_MESSAGE>[\s\S]*<\/SYSTEM_MESSAGE>$/i.test(trimmed)) return true;
   if (/^<CONTEXT_SUMMARY>[\s\S]*<\/CONTEXT_SUMMARY>$/i.test(trimmed)) return true;
+  return false;
+}
+
+function sliceUtf8Prefix(str, maxBytes) {
+  if (maxBytes <= 0 || !str) return "";
+  if (Buffer.byteLength(str, "utf8") <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    let end = mid;
+    if (end > 0 && end < str.length && /[\uD800-\uDBFF]/.test(str[end - 1])) end--;
+    if (Buffer.byteLength(str.slice(0, end), "utf8") <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  let cut = lo;
+  if (cut > 0 && cut < str.length && /[\uD800-\uDBFF]/.test(str[cut - 1])) cut--;
+  return str.slice(0, cut);
+}
+
+function sliceUtf8Suffix(str, maxBytes) {
+  if (maxBytes <= 0 || !str) return "";
+  if (Buffer.byteLength(str, "utf8") <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    let start = mid;
+    if (start > 0 && start < str.length && /[\uDC00-\uDFFF]/.test(str[start])) start++;
+    if (Buffer.byteLength(str.slice(start), "utf8") <= maxBytes) hi = mid;
+    else lo = mid + 1;
+  }
+  let cut = lo;
+  if (cut > 0 && cut < str.length && /[\uDC00-\uDFFF]/.test(str[cut])) cut++;
+  return str.slice(cut);
+}
+
+export function truncateVisibleTextByBytes(text, maxBytes) {
+  if (typeof text !== "string" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    return { text: typeof text === "string" ? text : "", truncated: false };
+  }
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  if (totalBytes <= maxBytes) return { text, truncated: false };
+  const notice = `\n\n……（正文约 ${Math.round(totalBytes / 1024)} KB，超出单条展示上限，已保留前后文，完整内容请在电脑原会话查看）……\n\n`;
+  const noticeBytes = Buffer.byteLength(notice, "utf8");
+  if (maxBytes <= noticeBytes + 64) {
+    const shortNotice = "\n……（正文已截断）";
+    const headOnly = sliceUtf8Prefix(text, Math.max(0, maxBytes - Buffer.byteLength(shortNotice, "utf8")));
+    return { text: (headOnly + shortNotice).trim(), truncated: true };
+  }
+  const avail = maxBytes - noticeBytes;
+  const headBudget = Math.floor(avail * 0.72);
+  const tailBudget = avail - headBudget;
+  const head = sliceUtf8Prefix(text, headBudget).trimEnd();
+  const tail = sliceUtf8Suffix(text, tailBudget).trimStart();
+  const merged = tail ? `${head}${notice}${tail}` : `${head}${notice.trimEnd()}`;
+  return { text: merged, truncated: true };
+}
+
+function appendTruncatedExcerptNotice(text) {
+  if (!text) return "";
+  if (text.includes("此处为节选预览") || text.includes("超出单条展示上限")) return text;
+  return `${text}${TRUNCATED_EXCERPT_NOTICE}`;
+}
+
+export function hasTruncatedVisibleField(row) {
+  if (!isPlainObject(row)) return false;
+  const type = typeof row.type === "string" ? row.type.trim().toUpperCase() : "";
+  if (type !== "USER_INPUT" && type !== "PLANNER_RESPONSE") return false;
+  const role = type === "USER_INPUT" ? "user" : "assistant";
+  if (isDisallowedMetadata(row, { role, isInnerNode: false })) return false;
+  const source = typeof row.source === "string" ? row.source.trim().toUpperCase() : "";
+  if (type === "USER_INPUT" ? !USER_SOURCES.has(source) : !MODEL_SOURCES.has(source)) return false;
+  const truncatedSet = collectTruncatedFields(row);
+  if (truncatedSet.size === 0) return false;
+  const candidates = type === "USER_INPUT" ? USER_TEXT_FIELDS : MODEL_TEXT_FIELDS;
+  for (const field of candidates) {
+    if (!Object.prototype.hasOwnProperty.call(row, field)) continue;
+    const raw = row[field];
+    if (raw === undefined || raw === null) continue;
+    return truncatedSet.has(field.toLowerCase());
+  }
   return false;
 }
 
@@ -559,21 +790,19 @@ function pickVisibleField(row, fieldCandidates, role, truncatedSet) {
     if (!Object.prototype.hasOwnProperty.call(row, field)) continue;
     const raw = row[field];
     if (raw === undefined || raw === null) continue;
-    if (truncatedSet.has(field.toLowerCase())) {
-      return { blocked: true, text: "" };
-    }
     if (isPlainObject(raw) && isDisallowedMetadata(raw, { role, isInnerNode: true })) {
-      return { blocked: true, text: "" };
+      return { blocked: true, text: "", truncated: false };
     }
+    const isTruncated = truncatedSet.has(field.toLowerCase());
     const text = extractStructuredText(raw, role, 0);
     if (typeof text === "string" && text.trim().length > 0) {
-      return { blocked: false, text: text.trim() };
+      return { blocked: false, text: text.trim(), truncated: isTruncated };
     }
   }
-  return { blocked: false, text: "" };
+  return { blocked: false, text: "", truncated: false };
 }
 
-export function agVisibleMessage(row) {
+export function agVisibleMessage(row, options = {}) {
   if (!isPlainObject(row)) return null;
 
   const type = typeof row.type === "string" ? row.type.trim().toUpperCase() : "";
@@ -585,24 +814,38 @@ export function agVisibleMessage(row) {
   const source = typeof row.source === "string" ? row.source.trim().toUpperCase() : "";
   const truncatedSet = collectTruncatedFields(row);
   const at = parseTimestamp(row);
+  const maxTextBytes = Number.isSafeInteger(options?.maxTextBytes) && options.maxTextBytes > 0
+    ? options.maxTextBytes
+    : 0;
 
   if (type === "USER_INPUT") {
     if (!USER_SOURCES.has(source)) return null;
     const picked = pickVisibleField(
       row,
-      ["content", "user_input", "userInput", "text"],
+      USER_TEXT_FIELDS,
       "user",
       truncatedSet,
     );
     if (picked.blocked) return null;
     const hasMediaArray = Array.isArray(row.media) && row.media.length > 0;
     if (!picked.text && !hasMediaArray) return null;
-    const parsed = parseUserInputMessage(picked.text, row);
+    const parsed = parseUserInputMessage(picked.text, row, { truncated: picked.truncated });
     if (!parsed.text || isSystemOrInjectedEnvelope(parsed.text)) return null;
+    let finalText = parsed.text;
+    let truncated = picked.truncated;
+    if (maxTextBytes > 0) {
+      const bounded = truncateVisibleTextByBytes(finalText, maxTextBytes);
+      finalText = bounded.text;
+      if (bounded.truncated) truncated = true;
+      else if (truncated) finalText = appendTruncatedExcerptNotice(finalText);
+    } else if (truncated) {
+      finalText = appendTruncatedExcerptNotice(finalText);
+    }
     return {
       role: "user",
       phase: "user",
-      text: parsed.text,
+      text: finalText,
+      ...(truncated ? { truncated: true } : {}),
       ...(parsed.attachments.length > 0 ? { attachments: parsed.attachments } : {}),
       ...(at ? { at } : {}),
     };
@@ -615,17 +858,29 @@ export function agVisibleMessage(row) {
 
   const picked = pickVisibleField(
     row,
-    ["response", "content", "text", "message"],
+    MODEL_TEXT_FIELDS,
     "assistant",
     truncatedSet,
   );
   if (picked.blocked || !picked.text) return null;
   if (isSystemOrInjectedEnvelope(picked.text)) return null;
 
+  let finalText = picked.text;
+  let truncated = picked.truncated;
+  if (maxTextBytes > 0) {
+    const bounded = truncateVisibleTextByBytes(finalText, maxTextBytes);
+    finalText = bounded.text;
+    if (bounded.truncated) truncated = true;
+    else if (truncated) finalText = appendTruncatedExcerptNotice(finalText);
+  } else if (truncated) {
+    finalText = appendTruncatedExcerptNotice(finalText);
+  }
+
   return {
     role: "assistant",
     phase,
-    text: picked.text,
+    text: finalText,
+    ...(truncated ? { truncated: true } : {}),
     ...(at ? { at } : {}),
   };
 }

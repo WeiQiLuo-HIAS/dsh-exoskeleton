@@ -1,8 +1,9 @@
 // Project-specific projection over the existing append-only timeline. There is no
 // second project database and no model, billing, or session creation here.
 import { cards, check, digest, only, text } from "./common.mjs";
+import { basis, eventView, projectDirections, scopedKey, teamProtocol as protocol } from "../../core/participant-review/directions.mjs";
 
-const protocol = "exo.project-team.v1";
+export { basis };
 const schema = {
   direction: ["key", "quote", "summary", "source", "replaces", "nodeId"],
   align: ["note"],
@@ -28,37 +29,10 @@ const projectPath = raw => {
   return process.platform === "win32" ? value.toLowerCase() : value;
 };
 const overlaps = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-const eventView = e => ({ id: e.id, actor: e.actor, at: e.recordedAt, ...e.data.team });
-const scopedKey = (nodeId, key) => JSON.stringify([nodeId || null, key]);
-
-// The change cursor is global for refresh. A deliverable depends only on the
-// project-wide decisions and the section's ancestors + declared dependencies.
-export function basis(team, state, nodeId) {
-  const graph = new Map(state.blueprint.nodes.map(n => [n.id, n]));
-  const relevant = new Set();
-  const pending = nodeId ? [nodeId] : [];
-  while (pending.length) {
-    const id = pending.pop();
-    if (!id || relevant.has(id)) continue;
-    relevant.add(id);
-    const node = graph.get(id);
-    if (node) pending.push(node.parentId, ...(node.dependsOn || []));
-  }
-  const ids = [...team.directions.values()].filter(d => !d.nodeId || relevant.has(d.nodeId))
-    .map(d => [d.id, d.at, d.key, d.nodeId, d.quote, d.summary]);
-  // Freeze the task definition and the referenced prototype, not the entire board
-  // revision. A new sibling or a review comment must not invalidate unrelated work.
-  const spec = [...relevant].sort().map(id => {
-    const n = graph.get(id);
-    return [id, n?.title, n?.summary, n?.form, n?.scenario, n?.capability, n?.parentId,
-      n?.previewVersionId, [...(n?.dependsOn || [])].sort()];
-  });
-  return digest(JSON.stringify([state.workspaceDir, nodeId, ids, state.blueprint.principles, spec])).slice(0, 24);
-}
 
 export function projectTeam(timeline, ws, now = Date.now()) {
-  const events = timeline.readAll().filter(e => e.data?.protocol === protocol && e.data.team);
-  const directions = new Map(), confirmed = new Map(), claims = new Map(), proposals = new Map();
+  const { events, directions } = projectDirections(timeline.readAll());
+  const confirmed = new Map(), claims = new Map(), proposals = new Map();
   const confirmedSessions = new Set();
   let latest, global;
   const sections = new Map();
@@ -66,7 +40,6 @@ export function projectTeam(timeline, ws, now = Date.now()) {
     const record = e.data.team;
     if (record.action === "direction") {
       latest = e;
-      directions.set(scopedKey(record.nodeId, record.key), eventView(e));
       if (record.nodeId) sections.set(record.nodeId, e.id);
       else global = e;
       confirmed.clear();

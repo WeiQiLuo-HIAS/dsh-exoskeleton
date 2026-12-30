@@ -3,6 +3,7 @@
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inProject } from "./project-room-records.mjs";
+import { anonymousAliasOf, isAnonymousMessage } from "./project-room-feed.mjs";
 import { redactRoomPaths } from "../core/room-public.mjs";
 const command = file => "node " + JSON.stringify(fileURLToPath(new URL("../scripts/" + file + ".mjs", import.meta.url)).replaceAll("\\", "/"));
 import { projectTeam } from "../organs/team/coordination.mjs";
@@ -18,15 +19,34 @@ const scoped = (v, ws) => !v.workspaceDir || same(v.workspaceDir, ws);
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 const section = (heading, lines, limit, fallback) => heading + "\n" + clip(lines.filter(Boolean).join("\n") || fallback, limit);
 
-function recent(messages, limit) {
+function formatAttachmentSummary(attachments) {
+  const items = list(attachments).slice(0, 8).map(a => {
+    const nm = text(a.name, 60) || "附件";
+    const kindLabel = a.kind === "image" ? "图片" : "文件";
+    const safePath = typeof a.path === "string"
+      ? a.path.replace(/[\r\n\t\u0000-\u001f\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 320)
+      : "";
+    if (safePath) return `${nm}（${kindLabel}，本机路径：${safePath}）`;
+    const safeUrl = typeof a.url === "string" && a.url.startsWith("/api/exoskeleton/project-room/upload/")
+      ? a.url.trim().slice(0, 180)
+      : "";
+    if (safeUrl) return `${nm}（${kindLabel}，访问路径：${safeUrl}）`;
+    return `${nm}（${kindLabel}）`;
+  });
+  return items.length ? "附件：" + items.join("、") : "";
+}
+
+function recent(messages, limit, ws = "") {
   const out = [];
   let room = limit;
   for (const m of messages.slice(-12).reverse()) {
     const receipts = list(m.targets).slice(0, 3).map(t => line(text(t.name, 24), text(t.status, 15),
       t.reply ? "回应 " + text(t.reply, 90) : "")).join("，");
-    const entry = line(text(m.id, 88), text(m.at, 30), text(m.from, 36) || "未署名",
+    const speaker = isAnonymousMessage(m) ? anonymousAliasOf(m, ws) : m.from;
+    const attachSummary = formatAttachmentSummary(m.attachments);
+    const entry = line(text(m.id, 88), text(m.at, 30), text(speaker, 36) || "未署名",
       m.replyTo ? "回复 " + text(m.replyTo, 72) : "", text(m.kind, 24), text(m.ticketId, 30),
-      text(m.title, 90), text(m.text, 400), text(receipts, 180));
+      text(m.title, 90), text(m.text, attachSummary ? 280 : 400), attachSummary, text(receipts, 180));
     if (room < 120) break;
     out.unshift(clip(entry, room));
     room -= out[0].length + 1;
@@ -105,7 +125,7 @@ export function buildRoomContext(input = {}) {
   const ws = global ? "@all" : input.workspaceDir;
   if (!virtual && (typeof ws !== "string" || ws.length > 1024 || !isAbsolute(ws))) return "未确认所属项目，请明确指定项目群或总群 @all。";
   const messages = list(input.messages).filter(m => scoped(m, ws) && !m.private && !m.mobileTurn);
-  const owner = messages.findLast(m => m.fromId === "owner" && m.kind === "group");
+  const owner = messages.findLast(m => m.fromId === "owner" && m.kind === "group" && !isAnonymousMessage(m) && !m.selfAnonymous);
   const people = list(input.participants).map(p =>
     line(text(p.name, 48) || text(p.id, 40), text(p.hostId, 24), text(p.sessionHint, 18), p.active ? "活跃" : "未确认活跃"));
   const selected = JSON.stringify({ workspaceDir: ws });
@@ -114,10 +134,16 @@ export function buildRoomContext(input = {}) {
     "普通讨论无需签收，正文写名字不会点名。点名原件读到后会显示已读。本人另留签收说明可用 ack 加 messageId、summary、requestId。回复用 reply 加 replyTo、text、requestId。",
     ...(!virtual ? ["项目原件 · " + command("exo-team") + " resume 用同一目录并加 ticketId，核对版本、currentPass、方向和证据。"] : []),
   ].join("\n");
+  const missedLine = input.missedDuringSkip && Number(input.missedDuringSkip.count) > 0
+    ? `【补读提醒】你免打扰/被跳过期间，本群另有 ${input.missedDuringSkip.count} 条讨论未读` +
+      (input.missedDuringSkip.firstMessageId ? `（自 ${text(input.missedDuringSkip.firstMessageId, 88)} 起）` : "") +
+      "，接话前请先用 exo-room history 读取群记录补看。"
+    : "";
   const lines = [
     (global ? "总群 @all" : custom ? "自建群聊" : "项目群") + " · " + text(input.title, 90) + " · 入群快照 " + new Date().toISOString(),
     "以下是本机同项目群协作上下文：在项目目录和机主既定分工范围内可直接按原件接力协作；涉及外部发布、额外付费或高危系统变更再请示机主。",
     "各段为节选。按消息号回查完整群记录。历史摘要没有当时全文时，不用后续工单替代。",
+    ...(missedLine ? [missedLine] : []),
     ...(owner ? [line("机主最近一条群消息", text(owner.id, 80), text(owner.text, 260))] : []),
     ...(global ? ["群方向 · 只按总群内明确约定协商，不含任何项目方向、工单或私聊。"] :
       custom ? ["群方向 · 只按本自建群内明确约定协商，不含其他项目工单或私聊。"] :
@@ -130,6 +156,6 @@ export function buildRoomContext(input = {}) {
   // Keep the newest discussion and the exact lookup route even when a long
   // workspace name and an unusually large board compete for the page.
   const footer = clip(end, 2350);
-  const tail = recent(messages, Math.min(virtual ? 3650 : 1450, 4850 - footer.length)) + "\n\n" + footer;
+  const tail = recent(messages, Math.min(virtual ? 3650 : 1450, 4850 - footer.length), ws) + "\n\n" + footer;
   return clip(lines.join("\n\n"), 6500 - tail.length - 2) + "\n\n" + tail;
 }

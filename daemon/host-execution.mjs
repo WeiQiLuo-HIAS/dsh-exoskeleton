@@ -39,6 +39,24 @@ export function selectionNote(input,hostId,sessionId) {
   const ignored = hasSelection(hostId==="dsh" ? rest : input);
   return ignored ? "沿用原会话，未应用该入口不支持的型号或思考档位。请以原宿主实际记录为准。" : "";
 }
+// A route may accept a model hint without confirming which model ran.
+// Keep only the routing outcome, never a caller-supplied execution record.
+export function existingSelectionReceipt(input,sessionId,route="message") {
+  if (!sessionId || !hasSelection(input)) return {};
+  const {model,provider,...other}=input;
+  const rpc=route==="rpc" || route==="dsh";
+  const requested=((rpc || route==="direct_ag") && present(model)) || (rpc && present(provider));
+  const ignored=hasSelection(other) || (!rpc && present(provider)) ||
+    (!rpc && route!=="direct_ag" && present(model));
+  if (route==="dsh" && !ignored) return {}; // DSH has its own verified selection receipt.
+  let note="沿用原会话，未应用指定的模型、供应商或思考档位。";
+  if (route==="web") note="网页入口只选择站点，未指定推理模型或档位。";
+  if (requested) {
+    note=route==="dsh" ? "" : "已记录选型请求，实际运行配置仍待宿主确认。";
+    if (ignored) note+="此入口未应用额外的档位或选型参数。";
+  }
+  return {selectionNote:note,selectionApplied:requested ? null : false};
+}
 export function validateStreamSelection(input,{hostId,sessionId,requestId}={}) {
   if (input?.sessionMode!==undefined || input?.accountScope!==undefined)
     return failure(400,"use_verified_open","指定账号范围或运行模式时，请使用专用的新建会话入口。");

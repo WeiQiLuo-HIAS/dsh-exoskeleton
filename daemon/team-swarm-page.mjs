@@ -5,16 +5,20 @@
  * matching Exoskeleton Warm Paper-White / Deep Ink / Forest Teal tokens.
  */
 import { renderCockpitTokenStyles } from "./cockpit-styles-tokens.mjs";
+import { renderUiErrorHumanizerClientSnippet } from "./ui-error-humanizer.mjs";
 
-export function renderTeamSwarmPage() {
+export function renderTeamSwarmPage(opts = {}) {
   const tokenCss = renderCockpitTokenStyles();
+  const buildId = typeof opts?.buildId === "string" ? opts.buildId.trim().replace(/[^a-z0-9._-]/gi, "") : "";
+  const buildAttr = buildId ? ` data-ui-build-id="${buildId}"` : "";
+  const buildBoot = buildId ? `<script>window.__EXO_UI_BUILD_ID__=${JSON.stringify(buildId)};</script>\n` : "";
   return `<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light"${buildAttr}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>外骨骼 · 多人协作</title>
-<style>
+${buildBoot}<style>
 ${tokenCss}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overflow:hidden;background:var(--exo-bg-canvas);color:var(--exo-ink-primary);font:14px/1.55 "PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
@@ -130,6 +134,38 @@ input:focus,select:focus,textarea:focus{border-color:var(--exo-brand-accent);box
 .composer-row{display:flex;gap:8px;align-items:flex-end}
 .composer-row textarea{flex:1 1 auto;min-height:44px;max-height:180px;resize:vertical;line-height:1.5}
 .composer-hint{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--exo-ink-tertiary)}
+.swarm-attach-btn{width:38px;height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--exo-ink-secondary)}
+.swarm-attach-btn:hover:not(:disabled){color:var(--exo-brand-accent)}
+.swarm-attach-btn svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.swarm-attach-bar,.msg-attach-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.swarm-attach-bar{padding:2px 0}
+.msg-attach-bar{margin-top:4px}
+.swarm-att-chip{display:inline-flex;align-items:center;gap:4px;max-width:240px;padding:3px 6px 3px 4px;border-radius:8px;background:var(--exo-bg-canvas);border:1px solid var(--exo-border-subtle);font-size:12px;color:var(--exo-ink-primary)}
+.swarm-att-chip:hover{border-color:var(--exo-brand-accent);background:var(--exo-bg-surface-hover)}
+.swarm-att-chip.is-uploading{padding:4px 9px;color:var(--exo-ink-tertiary)}
+.swarm-att-main{border:0;background:transparent;padding:0;display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:200px;color:inherit;text-align:left}
+.swarm-att-main:hover{background:transparent;border-color:transparent}
+.swarm-att-thumb{width:26px;height:26px;border-radius:5px;object-fit:cover;background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);flex-shrink:0;display:block}
+.swarm-att-ext{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:24px;padding:0 5px;border-radius:5px;background:var(--exo-ok-soft);color:var(--exo-ok);font-family:var(--exo-font-mono,monospace);font-size:10px;font-weight:700;text-transform:uppercase;flex-shrink:0}
+.swarm-att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:144px}
+.swarm-att-rm{border:0;background:transparent;padding:0 4px;font-size:14px;line-height:1;color:var(--exo-ink-tertiary);border-radius:4px}
+.swarm-att-rm:hover:not(:disabled){background:var(--exo-alert-soft);color:var(--exo-alert)}
+.swarm-drop-overlay{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:20px;background:color-mix(in srgb,var(--exo-bg-canvas) 76%,transparent);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);pointer-events:none}
+.swarm-drop-card{width:min(400px,88vw);padding:26px 22px;border-radius:14px;background:var(--exo-bg-surface);border:2px dashed var(--exo-brand-accent);box-shadow:0 16px 42px rgba(0,0,0,.16);text-align:center;display:grid;gap:7px;justify-items:center}
+.swarm-drop-title{font-size:15.5px;font-weight:700;color:var(--exo-ink-primary)}
+.swarm-drop-sub{font-size:12.5px;color:var(--exo-ink-secondary)}
+dialog.att-preview-dlg{width:min(860px,94vw);max-height:88vh;padding:16px}
+.att-preview-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.att-preview-title-wrap{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 auto;flex-wrap:wrap}
+.att-preview-title-wrap h3{margin:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.att-preview-meta{font-size:12px;color:var(--exo-ink-tertiary)}
+.att-preview-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.att-preview-body{max-height:72vh;overflow:auto;display:grid;gap:8px}
+.att-preview-img{display:block;max-width:100%;max-height:68vh;margin:0 auto;border-radius:10px;object-fit:contain;background:var(--exo-bg-canvas);border:1px solid var(--exo-border-hairline)}
+.att-preview-pdf{width:100%;height:min(68vh,600px);border:1px solid var(--exo-border-hairline);border-radius:10px;background:var(--exo-bg-canvas)}
+.att-preview-code{margin:0;padding:12px 14px;border-radius:10px;background:var(--exo-bg-canvas);border:1px solid var(--exo-border-hairline);font-family:var(--exo-font-mono,monospace);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:66vh;overflow:auto}
+.att-preview-fallback{padding:16px;border-radius:10px;background:var(--exo-bg-canvas);border:1px solid var(--exo-border-hairline);display:grid;gap:8px;font-size:13px;color:var(--exo-ink-secondary)}
+.att-preview-path{padding:6px 9px;border-radius:7px;background:var(--exo-bg-subtle);font-family:var(--exo-font-mono,monospace);font-size:11.5px;color:var(--exo-ink-primary);word-break:break-all}
 
 /* Right board pane (Tasks + GitHub PR Review) */
 .board-pane{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--exo-bg-surface);border-left:1px solid var(--exo-border-hairline)}
@@ -246,12 +282,15 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
 
     <form class="composer hidden" id="composerForm">
       <div class="mention-strip" id="mentionStrip"></div>
+      <div class="swarm-attach-bar hidden" id="swarmAttachBar" aria-label="待发送附件"></div>
       <div class="composer-row">
-        <textarea id="msgInput" rows="2" placeholder="人类自由讨论不会触发任何 AI；想叫谁干活或看上下文，点上方 @AI 或直接输入 @别名，按 Enter 发送"></textarea>
+        <input type="file" id="swarmAttachInput" class="hidden" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.md,.markdown,.txt,.log,.json,.csv,.tsv,.xml,.cdxml,.cdx,.yml,.yaml,.toml,.ini,.tex,.bib,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.java,.go,.rs,.c,.cpp,.cc,.h,.hpp,.cs,.rb,.php,.sh,.ps1,.bat,.sql,.html,.htm,.css,.scss,.less,.svg,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.rtf,.zip">
+        <button type="button" class="swarm-attach-btn" id="swarmAttachBtn" title="添加附件（支持全窗拖拽文件或 Ctrl+V 贴图）" aria-label="添加附件"><svg viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+        <textarea id="msgInput" rows="2" placeholder="人类自由讨论不会触发任何 AI；想叫谁干活或看上下文，点上方 @AI 或直接输入 @别名；也可拖拽文件或 Ctrl+V 贴图"></textarea>
         <button type="submit" class="primary" id="sendMsgBtn">发送</button>
       </div>
       <div class="composer-hint">
-        <span id="composerTip">不带 @ 时零 AI 消耗 · Enter 发送 / Shift+Enter 换行</span>
+        <span id="composerTip">不带 @ 时零 AI 消耗 · 支持全窗拖拽与 Ctrl+V 贴图 · Enter 发送 / Shift+Enter 换行</span>
         <span id="wakeSummaryTip"></span>
       </div>
     </form>
@@ -414,7 +453,31 @@ dialog::backdrop{background:var(--exo-bg-scrim)}
   </form>
 </dialog>
 
-<script>(${teamSwarmClient.toString()})();</script>
+<!-- Dialog: In-Place Attachment Preview -->
+<dialog id="swarmAttPreviewDlg" class="att-preview-dlg" aria-labelledby="swarmAttPreviewTitle">
+  <div class="att-preview-head">
+    <div class="att-preview-title-wrap">
+      <h3 id="swarmAttPreviewTitle">附件预览</h3>
+      <span id="swarmAttPreviewMeta" class="att-preview-meta"></span>
+    </div>
+    <div class="att-preview-actions">
+      <button type="button" class="sm hidden" id="swarmAttCopyPathBtn" title="复制附件本机路径">复制路径</button>
+      <a class="btn-link hidden" id="swarmAttDownloadBtn" href="#" download>下载</a>
+      <button type="button" class="sm ghost" id="swarmAttCloseBtn">关闭</button>
+    </div>
+  </div>
+  <div id="swarmAttPreviewBody" class="att-preview-body" aria-live="polite"></div>
+</dialog>
+
+<!-- Full-Window Drag-and-Drop Overlay -->
+<div class="swarm-drop-overlay hidden" id="swarmDropOverlay" aria-hidden="true">
+  <div class="swarm-drop-card">
+    <div class="swarm-drop-title">松手添加附件</div>
+    <div class="swarm-drop-sub">支持图片、PDF、文档与代码（自动添入当前协作群输入框）</div>
+  </div>
+</div>
+
+<script>${renderUiErrorHumanizerClientSnippet()}(${teamSwarmClient.toString()})();</script>
 </body>
 </html>`;
 }
@@ -430,6 +493,10 @@ function teamSwarmClient() {
   };
 
   const DRAFT_KEY = "exo.teamSwarm.drafts.v1";
+  const SWARM_RELOAD_BUILD_KEY = "exo_swarm_reloaded_build";
+  const SWARM_RELOAD_TS_KEY = "exo_swarm_reloaded_ts";
+  const SWARM_RELOAD_ROOM_KEY = "exo_swarm_reload_room";
+  const SWARM_DRAFT_CLIENT_ID = "exo-swarm-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
   const MODE_LABEL = { local: "单机演练", cloud_e2ee: "加密中继", qq_bridge: "QQ 群保底" };
   const TASK_STATUS_LABEL = { open: "待开工", doing: "进行中", review: "待验收", done: "已完成", dropped: "已放弃" };
   const HOST_LABEL = { antigravity: "Antigravity", codex: "Codex", dsh: "DSH", "web-ai": "网页 AI" };
@@ -456,10 +523,454 @@ function teamSwarmClient() {
   let snapshot = null;
   let boardTab = "tasks";
   let sse = null;
+  let sseReconnectTimer = null;
+  let sseReconnectAttempt = 0;
   let syncTimer = null;
   let parentHeartbeatTimer = null;
   let parentPongTimeout = null;
   let lastParentSseAt = 0;
+  let isComposing = false;
+  let pendingRemoteDraft = null;
+  let draftPushTimer = null;
+  let draftMetaByRoom = {};
+  let autoReloadTimer = null;
+  let pendingAutoReloadBuildId = "";
+
+  // Shared local upload & in-place preview attachments (reuses /api/exoskeleton/project-room/upload)
+  const SWARM_UPLOAD_ENDPOINT = "/api/exoskeleton/project-room/upload";
+  const SWARM_MAX_ATTACHMENTS = 6;
+  const SWARM_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+  const SWARM_TEXT_EXTS = new Set([
+    "md", "markdown", "txt", "log", "json", "csv", "tsv", "xml", "cdxml",
+    "yml", "yaml", "toml", "ini", "env", "tex", "bib", "js", "mjs", "cjs",
+    "ts", "tsx", "jsx", "py", "java", "go", "rs", "c", "cpp", "cc",
+    "h", "hpp", "cs", "rb", "php", "sh", "ps1", "bat", "sql",
+    "html", "htm", "css", "scss", "less", "svg",
+  ]);
+  const pendingAttachmentsByRoom = new Map();
+  const uploadingCountByRoom = new Map();
+  let attPreviewSeq = 0;
+  let currentPreviewAtt = null;
+  let dragDepth = 0;
+
+  function isSafeUploadUrl(u) {
+    return typeof u === "string" && u.startsWith("/api/exoskeleton/project-room/upload/") && !u.includes("..");
+  }
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  function getAttExt(att) {
+    const src = String(att?.name || att?.url || att?.path || "").split(/[?#]/)[0];
+    const idx = src.lastIndexOf(".");
+    return idx >= 0 && idx < src.length - 1 ? src.slice(idx + 1).toLowerCase().slice(0, 10) : "";
+  }
+  function isImageAtt(att) {
+    if (!att) return false;
+    if (att.kind === "image") return true;
+    const mime = String(att.mime || "").toLowerCase();
+    if (["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) return true;
+    return ["png", "jpg", "jpeg", "webp", "gif"].includes(getAttExt(att));
+  }
+  function isPdfAtt(att) {
+    if (!att) return false;
+    return String(att.mime || "").toLowerCase().startsWith("application/pdf") || getAttExt(att) === "pdf";
+  }
+  function isTextAtt(att) {
+    if (!att || isImageAtt(att) || isPdfAtt(att)) return false;
+    const mime = String(att.mime || "").toLowerCase();
+    if (mime.startsWith("text/") || mime.startsWith("application/json") || mime.startsWith("application/xml")) return true;
+    return SWARM_TEXT_EXTS.has(getAttExt(att));
+  }
+  function getRoomAtts(rid = activeRoomId) {
+    return rid ? (pendingAttachmentsByRoom.get(rid) || []) : [];
+  }
+  function setRoomAtts(rid, list) {
+    if (!rid) return;
+    if (Array.isArray(list) && list.length) pendingAttachmentsByRoom.set(rid, list.slice());
+    else pendingAttachmentsByRoom.delete(rid);
+  }
+  function getRoomUploading(rid = activeRoomId) {
+    return rid ? (uploadingCountByRoom.get(rid) || 0) : 0;
+  }
+  function deltaRoomUploading(rid, delta) {
+    if (!rid) return;
+    const next = Math.max(0, (uploadingCountByRoom.get(rid) || 0) + delta);
+    if (next > 0) uploadingCountByRoom.set(rid, next);
+    else uploadingCountByRoom.delete(rid);
+  }
+  function readFileBase64(file) {
+    if (!file) return Promise.reject(new Error("附件无效"));
+    if (typeof file.dataBase64 === "string" && file.dataBase64) return Promise.resolve(file.dataBase64);
+    if (typeof FileReader === "function") {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.onload = () => {
+          const raw = typeof reader.result === "string" ? reader.result : "";
+          const comma = raw.indexOf(",");
+          resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+    if (typeof file.arrayBuffer === "function") {
+      return file.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return typeof btoa === "function" ? btoa(bin) : "";
+      });
+    }
+    return Promise.reject(new Error("当前环境不支持读取文件"));
+  }
+  function createAttachmentChipNode(att, opts = {}) {
+    const chip = el("span", null, "swarm-att-chip");
+    const main = el("button", null, "swarm-att-main");
+    main.type = "button";
+    main.title = (att.name || "附件") + (att.size ? (" (" + formatBytes(att.size) + ")") : "") + " · 点击原位预览";
+    if (isImageAtt(att) && isSafeUploadUrl(att.url)) {
+      const img = document.createElement("img");
+      img.className = "swarm-att-thumb";
+      img.src = att.url;
+      img.alt = att.name || "图片";
+      main.appendChild(img);
+    } else {
+      main.appendChild(el("span", (getAttExt(att) || "FILE").slice(0, 6).toUpperCase(), "swarm-att-ext"));
+    }
+    main.appendChild(el("span", att.name || "附件", "swarm-att-name"));
+    main.addEventListener("click", () => { void openSwarmAttachmentPreview(att); });
+    chip.appendChild(main);
+    if (typeof opts.onRemove === "function") {
+      const rm = el("button", "×", "swarm-att-rm");
+      rm.type = "button";
+      rm.title = "移除附件";
+      rm.setAttribute("aria-label", "移除附件 " + (att.name || ""));
+      rm.addEventListener("click", () => opts.onRemove());
+      chip.appendChild(rm);
+    }
+    return chip;
+  }
+  function renderSwarmAttachBar() {
+    const bar = $("swarmAttachBar");
+    if (!bar) return;
+    bar.textContent = "";
+    const curAtts = getRoomAtts(activeRoomId);
+    const uploading = getRoomUploading(activeRoomId);
+    if (!curAtts.length && !uploading) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    curAtts.forEach((att, idx) => {
+      bar.appendChild(createAttachmentChipNode(att, {
+        onRemove: () => {
+          const next = getRoomAtts(activeRoomId).filter((_, i) => i !== idx);
+          setRoomAtts(activeRoomId, next);
+          renderSwarmAttachBar();
+        },
+      }));
+    });
+    if (uploading > 0) {
+      bar.appendChild(el("span", "正在上传 " + uploading + " 个附件…", "swarm-att-chip is-uploading"));
+    }
+  }
+  async function uploadSwarmFiles(fileList) {
+    if (!activeRoomId) {
+      showToast("请先选择或新建一个协作群，再添加附件", "warn");
+      return [];
+    }
+    const targetRoomId = activeRoomId;
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return [];
+    const left = SWARM_MAX_ATTACHMENTS - getRoomAtts(targetRoomId).length - getRoomUploading(targetRoomId);
+    if (left <= 0) {
+      showToast("单条消息最多附带 " + SWARM_MAX_ATTACHMENTS + " 个附件", "warn");
+      return [];
+    }
+    const batch = files.slice(0, left);
+    if (files.length > batch.length) {
+      showToast("已达单条 " + SWARM_MAX_ATTACHMENTS + " 个附件上限，多余文件未上传", "warn");
+    }
+    const uploaded = [];
+    for (const file of batch) {
+      const sz = Number(file.size);
+      if (Number.isFinite(sz) && sz === 0) {
+        showToast("「" + (file.name || "附件") + "」为空文件，未上传", "warn");
+        continue;
+      }
+      if (Number.isFinite(sz) && sz > SWARM_MAX_UPLOAD_BYTES) {
+        showToast("「" + (file.name || "附件") + "」超过 20MB 上限，未上传", "warn");
+        continue;
+      }
+      deltaRoomUploading(targetRoomId, 1);
+      if (activeRoomId === targetRoomId) renderSwarmAttachBar();
+      try {
+        const dataBase64 = await readFileBase64(file);
+        const mime = String(file.type || "").trim();
+        const extGuess = mime.includes("png") ? ".png"
+          : (mime.includes("jpeg") || mime.includes("jpg") ? ".jpg"
+          : (mime.includes("webp") ? ".webp"
+          : (mime.includes("gif") ? ".gif"
+          : (mime.includes("pdf") ? ".pdf" : ""))));
+        const name = String(file.name || "").trim()
+          || ("贴图-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "") + (extGuess || ".png"));
+        const res = await fetch(SWARM_UPLOAD_ENDPOINT, {
+          method: "POST",
+          mode: "same-origin",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, mime, dataBase64 }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok !== true || !data.attachment) {
+          throw new Error(data?.error || "附件上传失败");
+        }
+        const a = data.attachment;
+        const att = { id: a.id, sha256: a.sha256 || "", name: a.name, kind: a.kind, mime: a.mime, size: a.size, path: a.path, url: a.url };
+        uploaded.push(att);
+        setRoomAtts(targetRoomId, [...getRoomAtts(targetRoomId), att]);
+      } catch (e) {
+        showToast("附件上传失败：" + (e?.message || "请稍后重试"), "err");
+      } finally {
+        deltaRoomUploading(targetRoomId, -1);
+        if (activeRoomId === targetRoomId) renderSwarmAttachBar();
+      }
+    }
+    if (uploaded.length && activeRoomId === targetRoomId) {
+      showToast("已添加 " + uploaded.length + " 个附件");
+    }
+    return uploaded;
+  }
+  function formatSwarmAttachmentsBlock(atts) {
+    if (!Array.isArray(atts) || !atts.length) return "";
+    return atts.map((a) => {
+      const segs = ["[附件：" + String(a.name || "附件") + "]"];
+      if (a.path) segs.push("本机路径：" + String(a.path));
+      if (a.url) segs.push("预览：" + String(a.url));
+      return segs.join(" · ");
+    }).join("\n");
+  }
+  function extractMessageAttachments(ev) {
+    const out = [];
+    const seen = new Set();
+    const pushUnique = (att) => {
+      if (!att || typeof att !== "object") return;
+      const key = String(att.url || att.path || att.name || "");
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(att);
+    };
+    if (Array.isArray(ev?.payload?.attachments)) {
+      for (const a of ev.payload.attachments) pushUnique(a);
+    }
+    const rawText = String(ev?.payload?.text || "");
+    const lines = rawText.split(/\r?\n/);
+    const visibleLines = [];
+    for (const line of lines) {
+      const m = line.match(/^\[附件：([^\]]+)\](?:\s*·\s*本机路径：([^\n·]+?))?(?:\s*·\s*预览：(\/api\/exoskeleton\/project-room\/upload\/[a-z0-9._-]+))?\s*$/i);
+      if (m && m[3] && isSafeUploadUrl(m[3])) {
+        const parsedName = m[1].trim();
+        const parsedPath = (m[2] || "").trim();
+        const parsedUrl = m[3].trim();
+        const ext = getAttExt({ name: parsedName, url: parsedUrl });
+        pushUnique({
+          id: "",
+          name: parsedName,
+          kind: ["png", "jpg", "jpeg", "webp", "gif"].includes(ext) ? "image" : "file",
+          mime: ext === "pdf" ? "application/pdf" : "",
+          size: 0,
+          path: parsedPath,
+          url: parsedUrl,
+        });
+      } else {
+        visibleLines.push(line);
+      }
+    }
+    const displayText = visibleLines.join("\n").trim();
+    return { displayText, attachments: out };
+  }
+  async function openSwarmAttachmentPreview(att) {
+    const dlg = $("swarmAttPreviewDlg");
+    const body = $("swarmAttPreviewBody");
+    if (!dlg || !body || !att) return;
+    const req = ++attPreviewSeq;
+    currentPreviewAtt = att;
+    const name = String(att.name || "附件");
+    const safeUrl = isSafeUploadUrl(att.url) ? att.url : "";
+    $("swarmAttPreviewTitle").textContent = name;
+    const metaParts = [];
+    if (att.size) metaParts.push(formatBytes(att.size));
+    if (att.mime && att.mime !== "application/octet-stream") metaParts.push(String(att.mime).split(";")[0]);
+    $("swarmAttPreviewMeta").textContent = metaParts.join(" · ");
+    $("swarmAttCopyPathBtn").classList.toggle("hidden", !att.path);
+    const dlBtn = $("swarmAttDownloadBtn");
+    if (safeUrl) {
+      dlBtn.classList.remove("hidden");
+      dlBtn.href = safeUrl + (safeUrl.includes("?") ? "&" : "?") + "download=1&name=" + encodeURIComponent(name);
+      dlBtn.setAttribute("download", name);
+    } else {
+      dlBtn.classList.add("hidden");
+      dlBtn.href = "#";
+    }
+    body.textContent = "";
+    if (!dlg.open) dlg.showModal();
+
+    const showFallback = () => {
+      const box = el("div", null, "att-preview-fallback");
+      box.appendChild(el("div", "该文件格式暂不支持网页直览，可点击右上角「下载」或「复制路径」直接查看或交给 AI 读取。"));
+      if (att.path) box.appendChild(el("div", String(att.path), "att-preview-path"));
+      body.replaceChildren(box);
+    };
+
+    if (isImageAtt(att) && safeUrl) {
+      const img = document.createElement("img");
+      img.className = "att-preview-img";
+      img.src = safeUrl;
+      img.alt = name;
+      img.onerror = () => { if (req === attPreviewSeq) showFallback(); };
+      body.replaceChildren(img);
+      return;
+    }
+    if (isPdfAtt(att) && safeUrl) {
+      const frame = document.createElement("iframe");
+      frame.className = "att-preview-pdf";
+      frame.src = safeUrl;
+      frame.title = name;
+      body.replaceChildren(frame);
+      return;
+    }
+    if (isTextAtt(att) && safeUrl) {
+      body.textContent = "正在读取文件内容…";
+      try {
+        const res = await fetch(safeUrl, { credentials: "same-origin" });
+        if (!res.ok) throw new Error("read_failed");
+        const txt = await res.text();
+        if (req !== attPreviewSeq) return;
+        const pre = el("pre", txt.length > 200000 ? (txt.slice(0, 200000) + "\n\n…（文件较长，已截断，请点击右上角下载全文）") : txt, "att-preview-code");
+        body.replaceChildren(pre);
+      } catch {
+        if (req === attPreviewSeq) showFallback();
+      }
+      return;
+    }
+    showFallback();
+  }
+  function hasDraggedFiles(ev) {
+    const dt = ev && ev.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    if (dt.types && Array.from(dt.types).includes("Files")) return true;
+    if (dt.items && Array.from(dt.items).some((it) => it && it.kind === "file")) return true;
+    return false;
+  }
+  function extractPasteFiles(ev) {
+    const cd = ev && ev.clipboardData;
+    if (!cd) return [];
+    if (cd.files && cd.files.length > 0) return Array.from(cd.files).filter(Boolean);
+    const out = [];
+    if (cd.items) {
+      for (const it of Array.from(cd.items)) {
+        if (it && it.kind === "file" && typeof it.getAsFile === "function") {
+          const f = it.getAsFile();
+          if (f) out.push(f);
+        }
+      }
+    }
+    return out;
+  }
+  function setSwarmDropOverlay(show) {
+    const mask = $("swarmDropOverlay");
+    if (!mask) return;
+    mask.classList.toggle("hidden", !show);
+    mask.setAttribute("aria-hidden", show ? "false" : "true");
+  }
+
+  function readSessionStr(key) {
+    try { return (typeof sessionStorage !== "undefined" && sessionStorage) ? (sessionStorage.getItem(key) || "") : ""; } catch { return ""; }
+  }
+  function writeSessionStr(key, val) {
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage) {
+        if (val == null || val === "") sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, String(val));
+      }
+    } catch {}
+  }
+  function getSwarmPageBuildId() {
+    if (typeof window.__EXO_UI_BUILD_ID__ === "string" && window.__EXO_UI_BUILD_ID__.trim()) return window.__EXO_UI_BUILD_ID__.trim();
+    try {
+      if (document.documentElement && typeof document.documentElement.getAttribute === "function") {
+        return String(document.documentElement.getAttribute("data-ui-build-id") || "").trim();
+      }
+    } catch {}
+    return "";
+  }
+  function hasOpenSwarmDialog() {
+    try {
+      const dialogs = document.querySelectorAll("dialog");
+      for (const d of dialogs) { if (d && d.open) return true; }
+    } catch {}
+    return false;
+  }
+  function shouldDeferSwarmReload() {
+    return isComposing || hasOpenSwarmDialog();
+  }
+  function canAutoReloadSwarmBuild(nextBuildId) {
+    const clean = String(nextBuildId || "").trim();
+    if (!clean) return false;
+    const cur = getSwarmPageBuildId();
+    if (cur && clean === cur) return false;
+    const prevBuild = readSessionStr(SWARM_RELOAD_BUILD_KEY);
+    if (prevBuild && prevBuild === clean) return false;
+    const prevTs = Number(readSessionStr(SWARM_RELOAD_TS_KEY) || "0");
+    if (prevTs > 0 && Date.now() - prevTs < 1500) return false;
+    return true;
+  }
+  function executeSwarmAutoReload(nextBuildId) {
+    const clean = String(nextBuildId || "").trim();
+    if (!clean) return;
+    if (!canAutoReloadSwarmBuild(clean)) return;
+    if (shouldDeferSwarmReload()) {
+      pendingAutoReloadBuildId = clean;
+      return;
+    }
+    pendingAutoReloadBuildId = "";
+    if (activeRoomId) {
+      saveDraft(activeRoomId, $("msgInput").value);
+      void pushSwarmDraft(activeRoomId);
+      writeSessionStr(SWARM_RELOAD_ROOM_KEY, activeRoomId);
+    }
+    writeSessionStr(SWARM_RELOAD_BUILD_KEY, clean);
+    writeSessionStr(SWARM_RELOAD_TS_KEY, String(Date.now()));
+    try { location.reload(); } catch {
+      if ($("swarmUiUpdateBtn")) $("swarmUiUpdateBtn").classList.remove("hidden");
+    }
+  }
+  function scheduleSwarmAutoReload(nextBuildId) {
+    const clean = String(nextBuildId || "").trim();
+    if (!clean) return;
+    if (!canAutoReloadSwarmBuild(clean)) return;
+    if (activeRoomId) saveDraft(activeRoomId, $("msgInput").value);
+    if (shouldDeferSwarmReload()) {
+      pendingAutoReloadBuildId = clean;
+      return;
+    }
+    clearTimeout(autoReloadTimer);
+    autoReloadTimer = setTimeout(() => {
+      autoReloadTimer = null;
+      executeSwarmAutoReload(clean);
+    }, 250);
+  }
+  function flushPendingSwarmReload() {
+    if (!pendingAutoReloadBuildId || shouldDeferSwarmReload()) return;
+    const nextId = pendingAutoReloadBuildId;
+    pendingAutoReloadBuildId = "";
+    scheduleSwarmAutoReload(nextId);
+  }
 
   function isSameOriginEmbedded() {
     if (q.get("embedded") !== "1" || !window.parent || window.parent === window) return false;
@@ -511,6 +1022,7 @@ function teamSwarmClient() {
     activePromptOpts = null;
     if (dlg && dlg.open) dlg.close();
     if (resolve) resolve(result);
+    flushPendingSwarmReload();
   }
 
   function openPromptDialog(opts = {}) {
@@ -642,7 +1154,11 @@ function teamSwarmClient() {
 
   function showToast(text, kind = "ok") {
     const bar = $("toastBar");
-    $("toastText").textContent = text;
+    const displayText = typeof humanizeUiError === "function" ? humanizeUiError(text) : String(text || "");
+    if (displayText && text && displayText !== String(text).trim() && typeof console !== "undefined" && typeof console.warn === "function") {
+      try { console.warn("[exoskeleton-swarm] raw notice:", text); } catch {}
+    }
+    $("toastText").textContent = displayText;
     bar.className = "toast-bar show " + (kind === "err" ? "err" : (kind === "warn" ? "" : "ok"));
     clearTimeout(bar._t);
     bar._t = setTimeout(() => { bar.className = "toast-bar"; }, 4500);
@@ -674,20 +1190,123 @@ function teamSwarmClient() {
     hint.classList.toggle("hidden", !isMachineHostname(me.displayName));
   }
 
+  function swarmScopeKey(roomId) {
+    return roomId ? ("swarm:" + String(roomId)) : "";
+  }
+  function getSwarmDraftMeta(roomId) {
+    const rec = draftMetaByRoom[roomId];
+    return (rec && typeof rec === "object") ? rec : { updatedAt: 0, clearedAt: 0, dirty: false };
+  }
   function loadDraft(roomId) {
     try {
       const map = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
-      return typeof map[roomId] === "string" ? map[roomId] : "";
+      const entry = map[roomId];
+      if (typeof entry === "string") return entry;
+      if (entry && typeof entry === "object") {
+        draftMetaByRoom[roomId] = {
+          updatedAt: Number(entry.updatedAt) || 0,
+          clearedAt: Number(entry.clearedAt) || 0,
+          dirty: Boolean(entry.dirty),
+        };
+        return typeof entry.text === "string" ? entry.text : "";
+      }
+      return "";
     } catch { return ""; }
   }
-  function saveDraft(roomId, text) {
+  function saveDraft(roomId, text, extra) {
     if (!roomId) return;
+    const prev = getSwarmDraftMeta(roomId);
+    const val = String(text || "");
+    const nextTs = (extra && typeof extra.ts === "number")
+      ? extra.ts
+      : Math.max(Date.now(), Math.max(prev.updatedAt || 0, prev.clearedAt || 0) + 1);
+    const dirty = extra && typeof extra.dirty === "boolean" ? extra.dirty : true;
+    const rec = {
+      text: val,
+      updatedAt: val ? nextTs : 0,
+      clearedAt: val ? 0 : nextTs,
+      dirty,
+    };
+    draftMetaByRoom[roomId] = { updatedAt: rec.updatedAt, clearedAt: rec.clearedAt, dirty: rec.dirty };
     try {
       const map = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
-      if (text) map[roomId] = text;
+      if (val || dirty) map[roomId] = rec;
       else delete map[roomId];
       localStorage.setItem(DRAFT_KEY, JSON.stringify(map));
     } catch {}
+  }
+  async function pushSwarmDraft(roomId) {
+    const key = swarmScopeKey(roomId);
+    if (!key) return;
+    const meta = getSwarmDraftMeta(roomId);
+    if (!meta.dirty) return;
+    const text = loadDraft(roomId);
+    const ts = Math.max(meta.updatedAt || 0, meta.clearedAt || 0) || Date.now();
+    try {
+      const url = text
+        ? "/api/exoskeleton/drafts"
+        : ("/api/exoskeleton/drafts?scopeKey=" + encodeURIComponent(key) + "&updatedAt=" + encodeURIComponent(String(ts)) + "&clientId=" + encodeURIComponent(SWARM_DRAFT_CLIENT_ID));
+      const res = await fetch(url, {
+        method: text ? "PUT" : "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(text
+          ? { scopeKey: key, text, updatedAt: ts, clientId: SWARM_DRAFT_CLIENT_ID }
+          : { scopeKey: key, updatedAt: ts, clientId: SWARM_DRAFT_CLIENT_ID }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res && res.ok && data && data.ok !== false) {
+        const latest = getSwarmDraftMeta(roomId);
+        if (Math.max(latest.updatedAt || 0, latest.clearedAt || 0) <= ts) {
+          saveDraft(roomId, text, { ts, dirty: false });
+        }
+      }
+    } catch {}
+  }
+  async function reconcileSwarmDraft(roomId) {
+    const key = swarmScopeKey(roomId);
+    if (!key) return;
+    try {
+      const res = await fetch("/api/exoskeleton/drafts?scopeKey=" + encodeURIComponent(key));
+      const data = await res.json().catch(() => null);
+      if (!res || !res.ok || !data || data.ok === false || activeRoomId !== roomId) return;
+      const local = getSwarmDraftMeta(roomId);
+      const localTs = Math.max(local.updatedAt || 0, local.clearedAt || 0);
+      const remote = data.draft || null;
+      const remoteTs = remote ? (Number(remote.updatedAt) || 0) : 0;
+      const remoteCleared = Number(data.clearedAt) || 0;
+      if (remote && remoteTs > localTs) {
+        if (isComposing) { pendingRemoteDraft = { roomId, text: String(remote.text || ""), updatedAt: remoteTs, cleared: false }; return; }
+        saveDraft(roomId, String(remote.text || ""), { ts: remoteTs, dirty: false });
+        if ($("msgInput").value !== String(remote.text || "")) $("msgInput").value = String(remote.text || "");
+      } else if (!remote && remoteCleared > localTs && $("msgInput").value) {
+        if (isComposing) { pendingRemoteDraft = { roomId, text: "", updatedAt: remoteCleared, cleared: true }; return; }
+        saveDraft(roomId, "", { ts: remoteCleared, dirty: false });
+        $("msgInput").value = "";
+      } else if (localTs > 0 && (local.dirty || localTs > Math.max(remoteTs, remoteCleared))) {
+        await pushSwarmDraft(roomId);
+      }
+    } catch {}
+  }
+  function handleSwarmDraftSse(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.clientId && payload.clientId === SWARM_DRAFT_CLIENT_ID) return;
+    const scopeKey = String(payload.scopeKey || "");
+    if (!scopeKey.startsWith("swarm:")) return;
+    const roomId = scopeKey.slice("swarm:".length);
+    if (!roomId) return;
+    const incTs = Number(payload.updatedAt) || 0;
+    const local = getSwarmDraftMeta(roomId);
+    const localTs = Math.max(local.updatedAt || 0, local.clearedAt || 0);
+    if (payload.cleared ? (incTs < localTs) : (incTs <= localTs)) return;
+    const nextText = payload.cleared ? "" : String(payload.text || "");
+    if (roomId === activeRoomId && isComposing) {
+      pendingRemoteDraft = { roomId, text: nextText, updatedAt: incTs, cleared: Boolean(payload.cleared) };
+      return;
+    }
+    saveDraft(roomId, nextText, { ts: incTs, dirty: false });
+    if (roomId === activeRoomId && $("msgInput").value !== nextText) {
+      $("msgInput").value = nextText;
+    }
   }
 
   function fmtTime(iso) {
@@ -913,7 +1532,17 @@ function teamSwarmClient() {
           head.appendChild(el("span", "#" + ev.seq));
           col.appendChild(head);
 
-          col.appendChild(el("div", ev.payload?.text || "", "msg-bubble"));
+          const parsedMsg = extractMessageAttachments(ev);
+          if (parsedMsg.displayText || !parsedMsg.attachments.length) {
+            col.appendChild(el("div", parsedMsg.displayText || (ev.payload?.text || ""), "msg-bubble"));
+          }
+          if (parsedMsg.attachments.length) {
+            const attRow = el("div", null, "msg-attach-bar");
+            for (const att of parsedMsg.attachments) {
+              attRow.appendChild(createAttachmentChipNode(att));
+            }
+            col.appendChild(attRow);
+          }
 
           if (Array.isArray(ev.mentions) && ev.mentions.length) {
             const mrow = el("div", null, "msg-mentions");
@@ -976,6 +1605,7 @@ function teamSwarmClient() {
 
     syncBoardVisibility();
     renderBoard();
+    renderSwarmAttachBar();
   }
 
   function renderBoard() {
@@ -1120,7 +1750,10 @@ function teamSwarmClient() {
     if (keepSelection && activeRoomId && rooms.some((r) => r.roomId === activeRoomId)) {
       await selectRoom(activeRoomId, true);
     } else if (!activeRoomId && rooms.length) {
-      await selectRoom(rooms[0].roomId, false);
+      const savedRoom = readSessionStr(SWARM_RELOAD_ROOM_KEY);
+      if (savedRoom) writeSessionStr(SWARM_RELOAD_ROOM_KEY, "");
+      const initialRoom = (savedRoom && rooms.some((r) => r.roomId === savedRoom)) ? savedRoom : rooms[0].roomId;
+      await selectRoom(initialRoom, false);
     } else if (!rooms.length) {
       ++selectRoomSeq;
       activeRoomId = "";
@@ -1138,6 +1771,7 @@ function teamSwarmClient() {
     activeRoomId = roomId;
     if (switched) {
       $("msgInput").value = loadDraft(roomId);
+      void reconcileSwarmDraft(roomId);
     }
     renderRoomsList();
     try {
@@ -1176,6 +1810,9 @@ function teamSwarmClient() {
     if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
     if (eventName === "sse.open" || eventName === "sse.status" || eventName === "sse.pong") {
       setLivePillState(!(info && info.connected === false));
+      if (activeRoomId && !(info && info.connected === false)) {
+        void pushSwarmDraft(activeRoomId).then(() => reconcileSwarmDraft(activeRoomId));
+      }
       if (info && info.reconnect) scheduleSwarmSync({});
       return;
     }
@@ -1183,10 +1820,18 @@ function teamSwarmClient() {
       setLivePillState(false);
       return;
     }
-    if (eventName === "ui.updated") {
+    if (eventName === "draft.updated") {
+      handleSwarmDraftSse(info);
+      return;
+    }
+    if (eventName === "ui.updated" || eventName === "ui.hot_changed") {
       const targets = info && Array.isArray(info.targets) ? info.targets : null;
+      const kind = info && typeof info.kind === "string" ? info.kind.toLowerCase() : "";
+      if (kind === "catalog") return;
       if (!targets || !targets.length || targets.includes("swarm") || targets.includes("all")) {
-        if ($("swarmUiUpdateBtn")) $("swarmUiUpdateBtn").classList.remove("hidden");
+        const nextBuildId = info && typeof info.uiBuildId === "string" ? info.uiBuildId.trim() : "";
+        if (nextBuildId) scheduleSwarmAutoReload(nextBuildId);
+        else if ($("swarmUiUpdateBtn")) $("swarmUiUpdateBtn").classList.remove("hidden");
       }
       return;
     }
@@ -1226,21 +1871,42 @@ function teamSwarmClient() {
       return;
     }
     if (sse) { try { sse.close(); } catch {} }
+    if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
     if (typeof EventSource !== "function") return;
     sse = new EventSource("/api/exoskeleton/team-swarm/stream");
     let openedOnce = false;
     sse.onopen = () => {
+      sseReconnectAttempt = 0;
       handleSwarmSseEvent("sse.open", { connected: true, reconnect: openedOnce });
       openedOnce = true;
     };
     sse.onerror = () => {
       handleSwarmSseEvent("sse.error", { connected: false });
+      if (sse && sse.readyState === 2 && !document.hidden && !sseReconnectTimer) {
+        const delayMs = Math.min(6000, 1000 * Math.pow(2, Math.min(sseReconnectAttempt++, 3)));
+        sseReconnectTimer = setTimeout(() => {
+          sseReconnectTimer = null;
+          if (!document.hidden) connectSse();
+        }, delayMs);
+      }
     };
     sse.addEventListener("team_swarm", (ev) => {
       let info = null;
       try { info = JSON.parse(ev.data); } catch {}
       handleSwarmSseEvent("team_swarm", info || {});
     });
+    sse.addEventListener("draft.updated", (ev) => {
+      let info = null;
+      try { info = JSON.parse(ev.data); } catch {}
+      handleSwarmSseEvent("draft.updated", info || {});
+    });
+    const onSwarmUiEvent = (name) => (ev) => {
+      let info = null;
+      try { info = JSON.parse(ev.data); } catch {}
+      handleSwarmSseEvent(name, info || {});
+    };
+    sse.addEventListener("ui.updated", onSwarmUiEvent("ui.updated"));
+    sse.addEventListener("ui.hot_changed", onSwarmUiEvent("ui.hot_changed"));
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -1249,7 +1915,11 @@ function teamSwarmClient() {
     }
   });
   window.addEventListener("beforeunload", () => {
+    if (activeRoomId) saveDraft(activeRoomId, $("msgInput").value);
     if (sse) { try { sse.close(); } catch {} sse = null; }
+    if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+    if (autoReloadTimer) { clearTimeout(autoReloadTimer); autoReloadTimer = null; }
+    if (draftPushTimer) { clearTimeout(draftPushTimer); draftPushTimer = null; }
     if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
     if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
     if (parentHeartbeatTimer) { clearTimeout(parentHeartbeatTimer); parentHeartbeatTimer = null; }
@@ -1260,7 +1930,11 @@ function teamSwarmClient() {
     btn.addEventListener("click", () => {
       const dlg = $(btn.getAttribute("data-close-dlg"));
       if (dlg && dlg.open) dlg.close();
+      flushPendingSwarmReload();
     });
+  });
+  document.querySelectorAll("dialog").forEach((dlg) => {
+    dlg.addEventListener("close", () => flushPendingSwarmReload());
   });
 
   function openCreateDialog() {
@@ -1609,7 +2283,28 @@ function teamSwarmClient() {
     } catch (e) { showToast(e.message, "err"); }
   });
 
-  $("msgInput").addEventListener("input", () => saveDraft(activeRoomId, $("msgInput").value));
+  $("msgInput").addEventListener("compositionstart", () => { isComposing = true; });
+  $("msgInput").addEventListener("compositionend", () => {
+    isComposing = false;
+    if (pendingRemoteDraft && pendingRemoteDraft.roomId === activeRoomId) {
+      const p = pendingRemoteDraft;
+      pendingRemoteDraft = null;
+      saveDraft(activeRoomId, p.text, { ts: p.updatedAt, dirty: false });
+      $("msgInput").value = p.text;
+    } else if (activeRoomId) {
+      saveDraft(activeRoomId, $("msgInput").value);
+      clearTimeout(draftPushTimer);
+      draftPushTimer = setTimeout(() => { draftPushTimer = null; void pushSwarmDraft(activeRoomId); }, 120);
+    }
+    flushPendingSwarmReload();
+  });
+  $("msgInput").addEventListener("input", () => {
+    if (!activeRoomId) return;
+    saveDraft(activeRoomId, $("msgInput").value);
+    if (isComposing) return;
+    clearTimeout(draftPushTimer);
+    draftPushTimer = setTimeout(() => { draftPushTimer = null; void pushSwarmDraft(activeRoomId); }, 140);
+  });
   $("msgInput").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
@@ -1617,15 +2312,128 @@ function teamSwarmClient() {
     }
   });
 
+  if ($("swarmAttCloseBtn")) {
+    $("swarmAttCloseBtn").addEventListener("click", () => {
+      attPreviewSeq++;
+      currentPreviewAtt = null;
+      const dlg = $("swarmAttPreviewDlg");
+      if (dlg && dlg.open) dlg.close();
+      if ($("swarmAttPreviewBody")) $("swarmAttPreviewBody").textContent = "";
+      flushPendingSwarmReload();
+    });
+  }
+  if ($("swarmAttCopyPathBtn")) {
+    $("swarmAttCopyPathBtn").addEventListener("click", async () => {
+      const p = currentPreviewAtt?.path || "";
+      if (!p) return;
+      try {
+        await navigator.clipboard.writeText(p);
+        showToast("已复制附件本机路径");
+      } catch {
+        void openPromptDialog({
+          title: "复制附件本机路径",
+          description: "复制下方本机路径：",
+          defaultValue: p,
+          readOnly: true,
+          copyOnly: true,
+          rows: 2,
+        });
+      }
+    });
+  }
+  if ($("swarmAttachBtn")) {
+    $("swarmAttachBtn").addEventListener("click", () => {
+      if ($("swarmAttachInput")) $("swarmAttachInput").click();
+    });
+  }
+  if ($("swarmAttachInput")) {
+    $("swarmAttachInput").addEventListener("change", (ev) => {
+      const inp = ev.target || $("swarmAttachInput");
+      if (inp && inp.files && inp.files.length) void uploadSwarmFiles(inp.files);
+      if (inp) inp.value = "";
+    });
+  }
+
+  // Full-window drag-and-drop guard + upload for Team Swarm
+  window.addEventListener("dragenter", (ev) => {
+    if (!hasDraggedFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth += 1;
+    setSwarmDropOverlay(true);
+  });
+  window.addEventListener("dragover", (ev) => {
+    if (hasDraggedFiles(ev)) {
+      ev.preventDefault();
+      if (ev.dataTransfer) { try { ev.dataTransfer.dropEffect = "copy"; } catch {} }
+      setSwarmDropOverlay(true);
+      return;
+    }
+    const tag = String(ev.target?.tagName || "").toUpperCase();
+    if (tag !== "INPUT" && tag !== "TEXTAREA") ev.preventDefault();
+  });
+  window.addEventListener("dragleave", (ev) => {
+    if (dragDepth <= 0) return;
+    dragDepth -= 1;
+    if (dragDepth <= 0 || !ev.relatedTarget) {
+      dragDepth = 0;
+      setSwarmDropOverlay(false);
+    }
+  });
+  window.addEventListener("drop", (ev) => {
+    const isFileDrop = hasDraggedFiles(ev);
+    if (!isFileDrop && dragDepth <= 0) {
+      const tag = String(ev.target?.tagName || "").toUpperCase();
+      if (tag !== "INPUT" && tag !== "TEXTAREA") ev.preventDefault();
+      return;
+    }
+    ev.preventDefault();
+    dragDepth = 0;
+    setSwarmDropOverlay(false);
+    const files = ev.dataTransfer?.files;
+    if (files && files.length) void uploadSwarmFiles(files);
+  });
+  window.addEventListener("dragend", () => { dragDepth = 0; setSwarmDropOverlay(false); });
+  window.addEventListener("blur", () => { dragDepth = 0; setSwarmDropOverlay(false); });
+
+  // Ctrl+V paste image/file into Team Swarm composer
+  document.addEventListener("paste", (ev) => {
+    if (hasOpenSwarmDialog() || !activeRoomId) return;
+    const files = extractPasteFiles(ev);
+    if (!files.length) return;
+    const active = document.activeElement;
+    const tag = String(active?.tagName || "").toUpperCase();
+    const inOtherInput = active && active.id !== "msgInput" && (tag === "INPUT" || tag === "TEXTAREA");
+    if (inOtherInput) return;
+    ev.preventDefault();
+    void uploadSwarmFiles(files);
+  });
+
   $("composerForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const text = $("msgInput").value.trim();
-    if (!text || !activeRoomId) return;
+    if (!activeRoomId) return;
+    if (getRoomUploading(activeRoomId) > 0) {
+      showToast("附件仍在上传中，请稍候…", "warn");
+      return;
+    }
+    const sentRoomId = activeRoomId;
+    const sentAttachments = getRoomAtts(sentRoomId).slice();
+    const rawText = $("msgInput").value.trim();
+    const baseText = rawText || (sentAttachments.length ? "请查看附带的附件" : "");
+    if (!baseText) return;
+    const attBlock = formatSwarmAttachmentsBlock(sentAttachments);
+    const finalText = attBlock ? (baseText + "\n" + attBlock) : baseText;
     $("sendMsgBtn").disabled = true;
     try {
-      const res = await api({ action: "send", roomId: activeRoomId, text });
+      const sendPayload = { action: "send", roomId: sentRoomId, text: finalText };
+      if (sentAttachments.length) sendPayload.attachments = sentAttachments;
+      const res = await api(sendPayload);
+      clearTimeout(draftPushTimer);
+      draftPushTimer = null;
       $("msgInput").value = "";
-      saveDraft(activeRoomId, "");
+      setRoomAtts(sentRoomId, []);
+      renderSwarmAttachBar();
+      saveDraft(sentRoomId, "");
+      void pushSwarmDraft(sentRoomId);
       snapshot = res.snapshot || snapshot;
       renderActiveRoom();
     } catch (e) {

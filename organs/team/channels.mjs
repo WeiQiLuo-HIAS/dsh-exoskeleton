@@ -5,8 +5,8 @@ import { forParticipant } from "./room-address.mjs";
 export const channelReads = ["room_history", "room_context", "report_devices", "report_status"];
 export const channelWrites = ["room_send", "room_ack", "room_status", "report", "report_cancel"];
 const fields = {
-  room_history: ["global", "groupId", "cursor", "messageId", "sentRequestId"], room_context: ["global", "groupId"],
-  room_send: ["global", "groupId", "notify", "text", "replyTo", "requestId", "needsHuman", "milestone",
+  room_history: ["global", "groupId", "cursor", "messageId", "sentRequestId", "threadId", "participantsOnly"], room_context: ["global", "groupId"],
+  room_send: ["global", "groupId", "notify", "text", "detail", "replyTo", "requestId", "needsHuman", "milestone",
     "threadId", "refMessageId", "refVersionId", "placement", "nextWork",
     "autoReplyTarget", "keepWorking", "done", "attachments", "mentionTargets"],
   room_ack: ["global", "groupId", "messageId", "summary", "requestId"],
@@ -27,10 +27,10 @@ const identityKeys = ["actor","actorHost","fromHost","hostId","sessionId","actor
   "targetSessionId","targetHostId","asHost","workspaceDir","projectDir"];
 // The shared only() tolerates extra metadata. Validate selectors before that
 // metadata is stripped, since a default history read can open an entire page.
-const selectors = ["groupId","global","sentRequestId","messageId","cursor","requestId","replyTo",
+const selectors = ["detail","participantsOnly","groupId","global","sentRequestId","messageId","cursor","requestId","replyTo",
   "refMessageId","refVersionId","threadId","placement","notify",
   "autoReplyTarget","keepWorking","done","attachments","mentionTargets"];
-const protocolFields = {groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
+const protocolFields = {detail:"roomDetail",participantsOnly:"participantsOnly",threadId:"threadHistory",groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
 export function checkRoomIntent(action, params) {
   const has = key => Object.hasOwn(params,key);
   check(!identityKeys.some(has), "身份与项目由原会话入口提供，不能覆盖。");
@@ -60,7 +60,11 @@ export function checkRoomIntent(action, params) {
     "请使用自建群 groupId，不能与总群混用。");
   if (action==="room_history") check(["sentRequestId","messageId","cursor"].filter(has).length<=1,
     "sentRequestId、messageId 和 cursor 只能选一项。");
-  for (const key of ["sentRequestId","messageId","cursor","replyTo","refMessageId"]) {
+  if (has("participantsOnly")) check(params.participantsOnly === true &&
+    !["threadId","messageId","sentRequestId","cursor"].some(has), "只查成员时请勿混用消息筛选。");
+  if (action==="room_history" && has("threadId"))
+    check(!has("messageId") && !has("sentRequestId"), "按讨论串查阅时请勿混用单条原件号。");
+  for (const key of ["sentRequestId","messageId","cursor","replyTo","refMessageId","threadId"]) {
     if (has(key)) check(typeof params[key]==="string" && params[key].trim() && !params[key].includes("\0"), "无效的 "+key);
   }
   if (has("notify")) {
@@ -73,11 +77,18 @@ export function checkRoomIntent(action, params) {
 // a post in the default room or a read receipt already written by an old core.
 export async function verifyRoomProtocol(action, params, getHelp) {
   checkRoomIntent(action,params);
-  const required=Object.keys(protocolFields).filter(key=>Object.hasOwn(params,key));
+  const required=Object.keys(protocolFields).filter(key=>Object.hasOwn(params,key) &&
+    (key!=="threadId" || action==="room_history") && (key!=="detail" || String(params.detail??"").trim()));
   if (!required.length) return;
   const protocol=(await getHelp())?.roomProtocol;
   for (const key of required) check(protocol?.[protocolFields[key]]===true,
+    key==="detail"?"当前项目通道未确认支持技术明细。正文和明细尚未送出，请先更新中枢。":
     "当前中枢未声明支持 "+key+"，本次未操作。请核对中枢版本。");
+}
+
+export function confirmRoomDetail(params,message) {
+  if(typeof params.detail==="string" && params.detail.trim())
+    check(message?.detail===params.detail,"群消息已有回执，技术明细未核对一致。请用 sentRequestId 查原号，勿重发。");
 }
 
 function checkAddressShape(notify) {
@@ -131,6 +142,7 @@ export async function participantChannel(api, action, params, { room, report }) 
         "当前没有可直接点名的同伴。请核对群成员及宿主目录。普通讨论不会唤醒，无需签收。"}}};
     }
     if (action==="room_send") {
+      confirmRoomDetail(args,result.message);
       const n=result.message?.targets?.length??0;
       const waiting=Array.isArray(result.waitingHostTargets) && result.waitingHostTargets.length > 0;
       return {room:{...result,deliveryMode:n?"addressed":"shared",recipientCount:n,

@@ -5,11 +5,40 @@ import { inProject, roomRecords } from "./project-room-records.mjs";
 export const uid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 export const validRoomAddress = (hostId,sid) => typeof sid === "string" && (hostId === "dsh"
   ? /^[a-zA-Z0-9_.:@-]{1,120}$/.test(sid) && !/^(?:ws:|strm_)/.test(sid)
-  : ["antigravity","codex"].includes(hostId) && uid.test(sid));
+  : ["antigravity","codex","api-observer"].includes(hostId) && uid.test(sid));
 export const hash = v => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export const keyOf = (host, sid) => "p-" + hash([host, sid || ""]).slice(0,22);
 export const protocol = "exo.project-room.v1";
-export const hostName = host => ({codex:"Codex",antigravity:"反重力",dsh:"DSH",shellmind:"ShellMind",human:"机主",owner:"机主"})[host] || host || "参与者";
+export const ANONYMOUS_ID_RE = /^anon-\d{4}$/;
+export const isAnonymousId = id => typeof id === "string" && ANONYMOUS_ID_RE.test(id);
+export const isAnonymousMessage = m => Boolean(
+  m && typeof m === "object" && (m.anonymous === true || isAnonymousId(m.fromId) || isAnonymousId(m.anonymousId)),
+);
+export function roomAnonymousIdentity(ws, salt = "") {
+  const raw = typeof ws === "string" ? ws.trim() : "";
+  const norm = (raw === "@all" || /^group-[a-z0-9]{4,32}$/i.test(raw))
+    ? raw
+    : (raw ? raw.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : "@all");
+  const digestHex = hash(["room-anon-v1", String(salt || ""), norm]);
+  const code = String((Number.parseInt(digestHex.slice(0, 8), 16) % 9000) + 1000);
+  return {
+    anonymousId: `anon-${code}`,
+    anonymousAlias: `同伴 ${code}`,
+  };
+}
+export function anonymousIdOf(m, fallbackWs = "", salt = "") {
+  if (isAnonymousId(m?.anonymousId)) return m.anonymousId;
+  if (isAnonymousId(m?.fromId)) return m.fromId;
+  return roomAnonymousIdentity(fallbackWs, salt).anonymousId;
+}
+export function anonymousAliasOf(m, fallbackWs = "", salt = "") {
+  const alias = clean(m?.anonymousAlias || "");
+  if (alias && !/(?:机主|老板|管理员|owner|admin|human|匿名)/i.test(alias)) return alias;
+  const id = isAnonymousId(m?.anonymousId) ? m.anonymousId : (isAnonymousId(m?.fromId) ? m.fromId : "");
+  if (id) return `同伴 ${id.slice(5)}`;
+  return roomAnonymousIdentity(fallbackWs, salt).anonymousAlias;
+}
+export const hostName = host => ({codex:"Codex",antigravity:"反重力",dsh:"DSH","api-observer":"API 观察员",shellmind:"ShellMind",human:"机主",owner:"机主"})[host] || host || "参与者";
 const activeAt = at => !!at && Date.now() - Date.parse(at) < 15*60*1000;
 const short = sid => sid ? sid.slice(0,8) + "…" + sid.slice(-4) : "";
 const clean = s => typeof s === "string" ? s.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() : "";
@@ -186,7 +215,7 @@ export function makePeople() {
       p.title = cleanedTitle;
     }
     p.name = formatReadableMemberName({ hostId, title: p.title, projectName: p.projectName });
-    p.canSend = p.canSend === true || hostId === "codex" || hostId === "antigravity";
+    p.canSend = p.canSend === true || hostId === "codex" || hostId === "antigravity" || hostId === "api-observer";
     map.set(id,p);
     return p;
   };
@@ -267,7 +296,12 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayN
     if (people?.map?.has(id)) return people.map.get(id).name;
     return sid ? `${hostName(host)}（历史会话）` : hostName(host);
   };
-  const push = m => { if (m?.id && m.text && !index.has(m.id)) { feed.push(m); index.set(m.id,m); } };
+  const push = m => {
+    if (m?.id && (m.text || (Array.isArray(m.attachments) && m.attachments.length)) && !index.has(m.id)) {
+      feed.push(m);
+      index.set(m.id, m);
+    }
+  };
   for (const e of events) {
     const d=e.data||{},t=d.team,f=d.finding, sid=d.participantSessionId||d.fromSessionId;
     if (d.protocol===protocol) continue;
@@ -329,7 +363,15 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayN
       mergeReceipt(slot,{status:"已回复",readConfirmed:true,at:m.at,reply:m.text});
     }
     // Dynamic readable identity projection for historical & live room messages.
-    if (m.fromId) {
+    if (isAnonymousMessage(m)) {
+      const anonId = anonymousIdOf(m, workspaceDir);
+      const anonAlias = anonymousAliasOf(m, workspaceDir);
+      m.fromId = anonId;
+      m.from = anonAlias;
+      m.anonymous = true;
+      m.anonymousId = anonId;
+      m.anonymousAlias = anonAlias;
+    } else if (m.fromId) {
       m.from = resolveDisplay(m.fromId, m.from);
     } else if (m.from) {
       m.from = cleanLegacyParticipantName(m.from, { historicalFallback: true });
@@ -337,7 +379,9 @@ export function makeFeed({events,letters,people,roomEvents,workspaceDir,displayN
     if (Array.isArray(m.targets)) {
       for (const t of m.targets) {
         if (!t || typeof t !== "object") continue;
-        if (t.id && t.id.startsWith("p-")) {
+        if (isAnonymousId(t.id)) {
+          t.name = anonymousAliasOf({ anonymousId: t.id, anonymousAlias: t.name }, workspaceDir);
+        } else if (t.id && t.id.startsWith("p-")) {
           t.name = resolveDisplay(t.id, t.name);
         } else if (t.name) {
           t.name = cleanLegacyParticipantName(t.name, { historicalFallback: true });

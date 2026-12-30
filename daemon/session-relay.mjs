@@ -14,7 +14,7 @@ import { dshPublicRecord } from "../loader/dsh-visible-history.js";
 import { createSessionOpener } from "./session-open.mjs";
 import { createMobileTurns } from "./mobile-turns.mjs";
 import { roomDshResult } from "./project-room-dsh.mjs";
-import { validateHostSelection, requestedExecution, publicExecution, uncertainCreation, confirmedNewReply, explicitHostReply } from "./host-execution.mjs";
+import { validateHostSelection, requestedExecution, publicExecution, uncertainCreation, confirmedNewReply, explicitHostReply, existingSelectionReceipt, hasSelection } from "./host-execution.mjs";
 import { validateDshIntent, confirmedDsh, dshEvidence, dshAttempt, rejectDsh, dshFailure } from "./dsh-delivery.mjs";
 import { beginWake, explainWake, probeReceiver, requestWake, DIRECT_BODY_LIMIT } from "./session-wake.mjs";
 import { describeCodexReturn, installedCodex, queueCodex, insertProjectCodex, replyPermit } from "./codex-return.mjs";
@@ -366,6 +366,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   const getAntigravityApi = typeof opts.getAntigravityApi === "function" ? opts.getAntigravityApi : () => null;
   const resolveCodexMobile = () => (typeof opts.getCodexMobile === "function" ? opts.getCodexMobile() : opts.codexMobile) || null;
   const resolveBrowserWebAi = () => (typeof opts.getBrowserWebAi === "function" ? opts.getBrowserWebAi() : opts.browserWebAi) || null;
+  const resolveApiObserver = () => (typeof opts.getApiObserver === "function" ? opts.getApiObserver() : opts.apiObserver) || null;
   const handoffInbox = opts.handoffInbox || null;
   const evaluatePolicy = typeof opts.evaluatePolicy === "function" ? opts.evaluatePolicy : null;
   const emitEvent = typeof opts.emitEvent === "function" ? opts.emitEvent : () => {};
@@ -510,6 +511,12 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         const sid = clean(s.id || s.sessionId, 120);
         const ws = clean(s.workspaceDir || s.cwd, 400);
         const projectName = ws ? resolveHumanProjectName(ws, { exoHome }) : "";
+        const phase = clean(s.phase, 40);
+        const statusText = clean(s.statusText, 120);
+        const toolName = clean(s.toolName, 80);
+        const stepIndex = typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex) ? Math.floor(s.stepIndex) : null;
+        const phaseSince = clean(s.phaseSince, 60);
+        const latestError = clean(s.latestError, 240);
         return {
           ...s,
           id: sid || s.id,
@@ -523,6 +530,12 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           }),
           ...(projectName ? { projectName } : {}),
           runState: clean(s.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE",
+          ...(phase ? { phase } : {}),
+          ...(statusText ? { statusText } : {}),
+          ...(toolName ? { toolName } : {}),
+          ...(stepIndex !== null ? { stepIndex } : {}),
+          ...(phaseSince ? { phaseSince } : {}),
+          ...(latestError ? { latestError } : {}),
           ...(s.updatedAt || s.updateTime ? { updatedAt: clean(s.updatedAt || s.updateTime, 60) } : {}),
         };
       });
@@ -596,6 +609,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
             workspaceDir: ws,
             ...(projectName ? { projectName } : {}),
             runState: clean(s.runState || "RUN_STATE_UNKNOWN", 40),
+            ...(clean(s.phase, 40) ? { phase: clean(s.phase, 40) } : {}),
+            ...(clean(s.statusText, 120) ? { statusText: clean(s.statusText, 120) } : {}),
+            ...(clean(s.toolName, 80) ? { toolName: clean(s.toolName, 80) } : {}),
+            ...(typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex) ? { stepIndex: Math.floor(s.stepIndex) } : {}),
+            ...(clean(s.phaseSince, 60) ? { phaseSince: clean(s.phaseSince, 60) } : {}),
             ...(s.updatedAt ? { updatedAt: clean(s.updatedAt, 60) } : {}),
             source: "codex_local",
             ...(roomLookup ? {
@@ -637,6 +655,58 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       }
     }
 
+    // 1.7. Open standalone OpenAI/compatible API observer sessions (isolated codex.exe app-server)
+    const apiObserver = resolveApiObserver();
+    if (
+      (!filterHost || filterHost === "api-observer")
+      && !seenHosts.has("api-observer")
+      && apiObserver
+      && typeof apiObserver.listSessions === "function"
+    ) {
+      seenHosts.add("api-observer");
+      let obsHost = null;
+      try {
+        obsHost = apiObserver.listSessions({ ...(workspaceDir ? { workspaceDir } : {}) });
+      } catch {}
+      const rawObsSessions = Array.isArray(obsHost?.sessions) ? obsHost.sessions : (Array.isArray(obsHost) ? obsHost : []);
+      const obsSessions = rawObsSessions
+        .filter((s) => s && typeof s === "object")
+        .filter((s) => !filterWs || !s.workspaceDir || normWs(s.workspaceDir) === filterWs)
+        .map((s) => {
+          const sid = clean(s.id || s.sessionId, 120);
+          const ws = clean(s.workspaceDir || s.cwd, 400);
+          const projectName = ws ? resolveHumanProjectName(ws, { exoHome }) : "";
+          return {
+            ...s,
+            id: sid,
+            sessionId: sid,
+            hostId: "api-observer",
+            title: clean(s.title || s.name, 140) || `API 观察员 · ${clean(s.model || "API", 60)}`,
+            workspaceDir: ws,
+            ...(projectName ? { projectName } : {}),
+            runState: clean(s.runState || "RUN_STATE_IDLE", 40) || "RUN_STATE_IDLE",
+            source: "api_observer",
+          };
+        })
+        .filter((s) => s.id);
+      if (obsSessions.length > 0 || filterHost === "api-observer") {
+        hosts.push({
+          hostId: "api-observer",
+          hostName: "API 观察员",
+          online: Boolean(obsHost?.codexAvailable !== false),
+          callable: obsSessions.length > 0,
+          sessionCount: obsSessions.length,
+          supportsCreateLive: false,
+          supportsVerifiedOpen: false,
+          supportsExistingDirect: obsSessions.length > 0,
+          supportsExistingHookInject: false,
+          source: "api_observer",
+          models: Array.isArray(obsHost?.models) ? obsHost.models : [],
+          sessions: obsSessions,
+        });
+      }
+    }
+
     // 2. Every connected Harness declaring `session.list` RPC endpoint (DSH & any 3rd-party bridge)
     for (const shell of shells) {
       if (seenHosts.has(shell.hostId)) continue;
@@ -674,6 +744,11 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
                   workspaceDir: ws,
                   ...(projectName ? { projectName } : {}),
                   runState: clean(s.runState || (s.running ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE"), 40),
+                  ...(clean(s.phase, 40) ? { phase: clean(s.phase, 40) } : {}),
+                  ...(clean(s.statusText, 120) ? { statusText: clean(s.statusText, 120) } : {}),
+                  ...(clean(s.toolName, 80) ? { toolName: clean(s.toolName, 80) } : {}),
+                  ...(typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex) ? { stepIndex: Math.floor(s.stepIndex) } : {}),
+                  ...(clean(s.phaseSince, 60) ? { phaseSince: clean(s.phaseSince, 60) } : {}),
                   ...(s.model ? { model: clean(typeof s.model === "string" ? s.model : (s.model.model || s.model.id), 100) } : {}),
                   ...(s.roleId ? { roleId: clean(s.roleId, 60) } : {}),
                   ...(s.updatedAt ? { updatedAt: clean(s.updatedAt, 60) } : {}),
@@ -818,7 +893,13 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
     if (tape.locked) return storeProblem();
     const runSend = async () => {
       try {
-        return await sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+        const result = await sendOnce(body, ticketLink, replyTo, projectDispatch, seatPlanId, phone, replyMeta);
+        if (!result.ok) return result;
+        const row=result.delivery;
+        const replayHint=result.idempotent && (body.sessionId || body.targetSessionId || body.conversationId) && hasSelection(body);
+        const note=row?.selectionNote || (replayHint ? "本次只回查原投递，未按本次选型重新执行。" : "");
+        return note ? {...result,selectionNote:note,selectionApplied:row?.selectionApplied ?? null,
+          message:[result.message,note].filter(Boolean).join(" ")} : result;
       } catch (e) {
         if (e?.isDeliveryStoreWriteError) return transientWriteFailure(e);
         throw e;
@@ -1197,6 +1278,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           const roomReceipt=roomTurn ? roomDshResult(d,{sessionId:targetSessionId,workspaceDir,deliveryId}) : undefined;
           const replyText=newAg ? confirmedNewReply(d,deliveryId,d.sessionId) : roomTurn ? roomReceipt.reply : phone ? phoneReply && d.reply : explicitHostReply(d);
           const rec = {
+            ...existingSelectionReceipt(body,targetSessionId,isDsh ? "dsh" : "rpc"),
             ...(phone ? {mobileTurn:phone.token,mobileDirect:Boolean(phoneReply)} : {}),
             deliveryId,
             ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1360,6 +1442,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
             ? codexRes.deliveryStatus : codexRes.wakeState === "waiting_host" ? "waiting_host"
             : codexRes.queued===true ? "queued_codex" : "unconfirmed"));
       const rec = {
+        ...existingSelectionReceipt(body,targetSessionId),
         deliveryId: actualDeliveryId,
         ...(replyMeta?.handoffNoteId ? {handoffNoteId:replyMeta.handoffNoteId} : {}),
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1447,6 +1530,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         };
       }
       const rec = {
+        ...existingSelectionReceipt(body,targetSessionId,"web"),
         deliveryId,
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
         fromHost,
@@ -1486,6 +1570,135 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
         ...(rec.reply ? { reply: rec.reply } : {}),
         delivery: rec,
         message: `已向网页 AI (${webRes.providerId || "web-ai"}) 发送并收到回复。`,
+      };
+    }
+
+    // Path 1.7: Direct delivery to an isolated OpenAI/compatible API observer session
+    const apiObserver = resolveApiObserver();
+    if (
+      effectiveHostId === "api-observer"
+      && !sendRpcEp
+      && !projectDispatch
+      && !replyTo
+      && !ticketLink
+      && body.queueOnly !== true
+      && apiObserver
+      && typeof apiObserver.sendMessage === "function"
+    ) {
+      if (!targetSessionId || mode === "new") {
+        return {
+          ok: false,
+          status: 422,
+          reason: "api_observer_create_unsupported",
+          targetHostId: "api-observer",
+          error: "请先通过 API 观察员启动接口创建观察员会话，再指定 sessionId 发送消息。",
+        };
+      }
+      if (opts.allowWake && opts.allowWake()?.allowed !== true) {
+        return {
+          ok: false,
+          status: 403,
+          reason: "paused",
+          targetHostId: "api-observer",
+          targetSessionId,
+          error: "已暂停执行，未向 API 观察员发送消息。",
+        };
+      }
+      let obsRes;
+      try {
+        obsRes = await apiObserver.sendMessage({
+          sessionId: targetSessionId,
+          text: message,
+          fromHost,
+          ...(fromSessionId ? { fromSessionId } : {}),
+          ...(workspaceDir ? { workspaceDir } : {}),
+          ...(body.roomId ? { roomId: body.roomId } : {}),
+          ...(body.roomMessageId ? { roomMessageId: body.roomMessageId } : {}),
+          ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+          ...(body.roomMessageKind ? { roomMessageKind: body.roomMessageKind } : {}),
+          waitForReply: body.waitForReply === true,
+          timeoutMs,
+          requestId: idemKey || deliveryId,
+          deliveryId,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          status: 503,
+          reason: "api_observer_send_error",
+          targetHostId: "api-observer",
+          targetSessionId,
+          error: err instanceof Error ? err.message : "向 API 观察员发送消息失败",
+        };
+      }
+      if (!obsRes || obsRes.ok !== true) {
+        return {
+          ok: false,
+          status: Number.isInteger(obsRes?.status) ? obsRes.status : 400,
+          reason: obsRes?.reason || "api_observer_send_failed",
+          targetHostId: "api-observer",
+          targetSessionId,
+          error: obsRes?.error || "向 API 观察员发送未确认成功。",
+        };
+      }
+      const isReplied = obsRes.state === "replied" || (obsRes.completed === true && typeof obsRes.reply === "string" && obsRes.reply.trim().length > 0);
+      const isAckOnly = obsRes.state === "acknowledged";
+      const deliveryStatus = isReplied ? "replied" : "sent_live";
+      const ackStatus = isReplied ? "done" : (isAckOnly ? "acknowledged" : "in_progress");
+      const rec = {
+        ...existingSelectionReceipt(body, targetSessionId, "api-observer"),
+        deliveryId,
+        ...(idemKey ? { idempotencyKey: idemKey } : {}),
+        fromHost,
+        ...(fromSessionId ? { fromSessionId } : {}),
+        targetHostId: "api-observer",
+        targetSessionId,
+        ...(obsRes.workspaceDir || workspaceDir ? { workspaceDir: obsRes.workspaceDir || workspaceDir } : {}),
+        ...(title ? { title } : {}),
+        ...(obsRes.model ? { model: obsRes.model } : {}),
+        message,
+        messageLength: message.length,
+        messageSha256,
+        contentVersion: 1,
+        intentFingerprint,
+        ...(artifactVersion ? { artifactVersion } : {}),
+        deliveryStatus,
+        transportStatus: deliveryStatus,
+        ackStatus,
+        ackedAt: nowIso,
+        ackUpdatedAt: nowIso,
+        ackedBy: "api-observer",
+        ackedSessionId: targetSessionId,
+        deliveredToSessionId: targetSessionId,
+        ackEvidence: isReplied
+          ? "API 观察员已完成回复"
+          : (isAckOnly ? "API 观察员已确认入群" : "API 观察员已接单并开始独立思考"),
+        confirmedTarget: true,
+        ...(obsRes.reply ? { reply: String(obsRes.reply) } : {}),
+        createdAt: nowIso,
+        deliveredAt: nowIso,
+        touchedTargetFiles: false,
+      };
+      deliveries.push(rec);
+      save();
+      emitEvent("session.message_sent", rec);
+      return {
+        ok: true,
+        idempotent: false,
+        deliveryId,
+        deliveryStatus,
+        transportStatus: deliveryStatus,
+        ackStatus,
+        readConfirmed: true,
+        state: obsRes.state || (isReplied ? "replied" : "in_progress"),
+        completed: isReplied || isAckOnly,
+        targetHostId: "api-observer",
+        targetSessionId,
+        ...(rec.reply ? { reply: rec.reply } : {}),
+        delivery: rec,
+        message: isReplied
+          ? "API 观察员已完成回复。"
+          : (isAckOnly ? "API 观察员已确认入群通知。" : "已送入 API 观察员后台处理，完成后将自动回写。"),
       };
     }
 
@@ -1541,6 +1754,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       const formattedTitle = title || `来自 ${fromHost} 的跨会话消息`;
       const copyableSummary = `【跨软件消息 · ${formattedTitle}】\n发件方：${fromHost}${fromSessionId ? ` (${fromSessionId})` : ""}\n${message}`;
       const rec = {
+        ...existingSelectionReceipt(body,targetSessionId,isDirectMobileAg ? "direct_ag" : "message"),
         ...(phone ? {mobileTurn:phone.token} : {}),
         deliveryId,
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
@@ -1707,6 +1921,7 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
       };
     }
     const rec = {
+      ...existingSelectionReceipt(body,targetSessionId),
       ...(phone ? {mobileTurn:phone.token} : {}),
       deliveryId,
       ...(idemKey ? { idempotencyKey: idemKey } : {}),

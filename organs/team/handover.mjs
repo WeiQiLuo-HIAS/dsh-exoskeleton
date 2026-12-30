@@ -1,23 +1,13 @@
 import { cards, digest } from "./common.mjs";
 import { basis } from "./coordination.mjs";
 import { reviewState } from "./review-state.mjs";
+import { blocking, currentFinding as current, reports } from "../../core/participant-review/pass.mjs";
 
-export const findingType = "exo.project-finding.v1";
+export { blocking, reports };
+export { findingType } from "../../core/participant-review/pass.mjs";
 const short = (s, size = 180) => String(s ?? "").slice(0, size);
-const current = (entry, card) => card.column !== "in-progress" && entry.ticketId === card.ticketId && entry.createdAt === card.createdAt &&
-  entry.testedVersion === card.deliveryVersion;
 const lastOf = c => c.column !== "in-progress" && c.deliveryVersion && c.lastVerification?.testedVersion === c.deliveryVersion && !c.lastVerification?.staleForCurrentVersion
   ? c.lastVerification : null;
-
-export function reports(api, ticketId) {
-  return api.timeline.readAll().filter(e => e.data?.protocol === findingType && (!ticketId || e.topic === ticketId))
-    .map(e => ({ ...e.data.finding, id: e.id, at: e.recordedAt, actor: e.actor }));
-}
-
-export function blocking(facts, card) {
-  const list = facts.filter(f => current(f, card));
-  return list.filter(f => f.stage === "blocked" && !list.some(x => x.resolves === f.id && x.stage === "resolved" && x.actor === f.actor));
-}
 
 function inspectCard(api, s, item, facts, letters, claims, receipts) {
   const last = lastOf(item);

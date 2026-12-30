@@ -1813,6 +1813,22 @@ function readOptionalNumberField(payload, ...keys) {
   return null;
 }
 
+function readOptionalBooleanField(payload, ...keys) {
+  for (const k of keys) {
+    if (typeof payload?.[k] === "boolean") {
+      return payload[k];
+    }
+  }
+  return null;
+}
+
+function readOptionalToolName(payload) {
+  const raw = readOptionalStringField(payload, "toolName", "tool_name")
+    || (payload?.toolCall && typeof payload.toolCall === "object" && typeof payload.toolCall.name === "string" ? payload.toolCall.name.trim() : "")
+    || (payload?.tool_call && typeof payload.tool_call === "object" && typeof payload.tool_call.name === "string" ? payload.tool_call.name.trim() : "");
+  return raw ? raw.slice(0, 80) : "";
+}
+
 async function handleSessionStart(exoHome, runtimeFilePath, payload) {
   const history = resolveHistoryTelemetry(payload, exoHome);
   // Strictly isolate subagents and identity-conflicting payloads from ALL root-session actions
@@ -1836,6 +1852,12 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
   if (runtime?.alive) {
     parts.push("外骨骼本机中枢已在线，可用 `exo_memory` 读写我的记忆、`exo_exec` 直连手机与预览、`exo_bus(op=sessions/send_session)` 跨软件收发会话消息。");
     const modelName = readOptionalStringField(payload, "modelName", "model_name");
+    const fullyIdle = readOptionalBooleanField(payload, "fullyIdle", "fully_idle");
+    const stepIdx = readOptionalNumberField(payload, "stepIdx", "step_idx", "stepIndex", "step_index");
+    const invocationNum = readOptionalNumberField(payload, "invocationNum", "invocation_num");
+    const toolName = readOptionalToolName(payload);
+    const terminationReason = readOptionalStringField(payload, "terminationReason", "termination_reason");
+    const errText = typeof payload?.error === "string" ? payload.error.trim().slice(0, 240) : "";
     const agyChannel = readMemoryOnlyAgyChannel();
     const telemetryCwd = history.telemetryCwd;
     if (agyChannel || history.historyRef || history.historyNotice) {
@@ -1843,7 +1865,13 @@ async function handleSessionStart(exoHome, runtimeFilePath, payload) {
         source: "antigravity",
         hookEvent: "SessionStart",
         ...(effectiveConvId ? { conversationId: effectiveConvId } : {}),
+        ...(typeof fullyIdle === "boolean" ? { fullyIdle } : {}),
+        ...(stepIdx !== null ? { stepIdx: Math.floor(stepIdx) } : {}),
+        ...(invocationNum !== null ? { invocationNum: Math.floor(invocationNum) } : {}),
         ...(modelName ? { modelName } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(terminationReason ? { terminationReason } : {}),
+        ...(errText ? { hasError: true, error: errText } : {}),
         ...(telemetryCwd ? { cwd: telemetryCwd } : {}),
         ...(agyChannel ? { agyChannel } : {}),
         ...(history.historyRef ? { historyRef: history.historyRef } : (history.historyNotice ? { historyNotice: history.historyNotice } : {})),
@@ -2044,9 +2072,12 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
 
   const envConvId = (process.env.ANTIGRAVITY_CONVERSATION_ID || "").trim();
   const modelName = readOptionalStringField(payload, "modelName", "model_name");
+  const fullyIdle = readOptionalBooleanField(payload, "fullyIdle", "fully_idle");
+  const stepIdx = readOptionalNumberField(payload, "stepIdx", "step_idx", "stepIndex", "step_index");
   const invocationNum = readOptionalNumberField(payload, "invocationNum", "invocation_num");
+  const toolName = readOptionalToolName(payload);
   const terminationReason = readOptionalStringField(payload, "terminationReason", "termination_reason");
-  const errText = typeof payload?.error === "string" ? payload.error.trim() : "";
+  const errText = typeof payload?.error === "string" ? payload.error.trim().slice(0, 240) : "";
 
   const history = resolveHistoryTelemetry(payload, exoHome);
   const isolatedNonRoot = history.isSubagent || history.identityConflict;
@@ -2062,21 +2093,27 @@ async function handleTelemetryEvent(eventName, payload, exoHome, runtimeFilePath
     const stepCandidate =
       latest?.stepIndex !== null && latest?.stepIndex !== undefined
         ? latest.stepIndex + 1
-        : (invocationNum !== null ? invocationNum + 1 : null);
+        : (stepIdx !== null ? Math.floor(stepIdx) + 1 : (invocationNum !== null ? Math.floor(invocationNum) + 1 : null));
 
     const detailParts = [];
     if (modelName) detailParts.push(modelName);
     if (telemetryCwd) detailParts.push(basename(telemetryCwd));
     const title =
       eventName === "Stop"
-        ? `反重力回合结束${terminationReason ? ` (${terminationReason})` : ""}`
+        ? (fullyIdle === false
+          ? "反重力回合暂歇 · 后台任务运行中"
+          : `反重力回合结束${terminationReason ? ` (${terminationReason})` : ""}`)
         : `反重力推理心跳${invocationNum !== null ? ` · 第 ${invocationNum + 1} 轮` : ""}`;
 
     body = {
       source: "antigravity",
       hookEvent: eventName,
+      ...(typeof fullyIdle === "boolean" ? { fullyIdle } : {}),
+      ...(stepIdx !== null ? { stepIdx: Math.floor(stepIdx) } : {}),
+      ...(invocationNum !== null ? { invocationNum: Math.floor(invocationNum) } : {}),
+      ...(toolName ? { toolName } : {}),
       ...(terminationReason ? { terminationReason } : {}),
-      ...(errText ? { hasError: true } : {}),
+      ...(errText ? { hasError: true, error: errText } : {}),
       ...(effectiveConvId ? { conversationId: effectiveConvId } : {}),
       ...(modelName ? { modelName } : {}),
       ...(telemetryCwd ? { cwd: telemetryCwd } : {}),

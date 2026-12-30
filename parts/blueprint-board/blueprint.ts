@@ -1,16 +1,8 @@
-import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
-import {
-  WORKBENCH_DIR_NAME,
-  resolveBlueprintPath,
-  resolvePreviewIndexPath,
-  type TimelineEvent,
-  type TimelineReaderWriter,
-} from "../../core/contracts.ts";
+import type { TimelineEvent, TimelineReaderWriter } from "../../core/contracts.ts";
+import { BlueprintReader } from "../../core/blueprint-reader.ts";
 import { adoptDraftIntoStore, collectClosedDraftIds, discardDraftInTimeline, listOpenDraftsForTopic, unadoptDraftInStore } from "./blueprint-drafts.ts";
 import {
   NODE_FIELDS,
-  readJson,
   sanitizeStringList,
   validateNode,
   type AdoptDraftInput,
@@ -48,51 +40,8 @@ export {
  * Living sectioned design blueprint (overview, principles, sections, notes).
  * Progress is never stored here: `.workbench/tickets/` directories remain the single status source.
  */
-export class BlueprintStore {
-  readonly workspaceDir: string;
-  readonly blueprintPath: string;
-  readonly previewPath: string;
-  private readonly backupGuard: RotatingBackupGuard;
-
-  constructor(source: string | BlueprintStoreOptions = process.cwd()) {
-    const opts: BlueprintStoreOptions =
-      typeof source === "string"
-        ? source.endsWith(".json")
-          ? { blueprintPath: source }
-          : { workspaceDir: source }
-        : source;
-    const explicit = opts.blueprintPath ?? opts.filePath;
-    const workspace = opts.workspaceDir ?? opts.root;
-    const resolvedExplicit = explicit ? resolve(explicit) : undefined;
-    const inferredWorkspace = resolvedExplicit
-      ? (basename(dirname(resolvedExplicit)) === WORKBENCH_DIR_NAME
-          ? dirname(dirname(resolvedExplicit))
-          : dirname(resolvedExplicit))
-      : process.cwd();
-    this.workspaceDir = resolve(workspace ?? inferredWorkspace);
-    this.blueprintPath = resolvedExplicit ?? resolveBlueprintPath(this.workspaceDir);
-    this.previewPath = resolvePreviewIndexPath(this.workspaceDir);
-    this.backupGuard = createRotatingBackupGuard({ maxBackups: 8 });
-  }
-
-  /** Read living blueprint truth. A missing file is a valid empty blueprint. */
-  load(): Blueprint {
-    if (!existsSync(this.blueprintPath)) return { version: 1, updatedAt: "", nodes: [] };
-    const raw = readJson(this.blueprintPath);
-    const obj = raw && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-    const nodes = (Array.isArray(raw) ? raw : obj.nodes) as unknown;
-    const bp: Blueprint = {
-      version: typeof obj.version === "number" ? obj.version : 1,
-      updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : "",
-      nodes: Array.isArray(nodes) ? nodes.map(validateNode) : [],
-    };
-    if (typeof obj.title === "string" && obj.title.trim()) bp.title = obj.title.trim();
-    if (typeof obj.overview === "string" && obj.overview.trim()) bp.overview = obj.overview.trim();
-    const principles = sanitizeStringList(obj.principles);
-    if (principles) bp.principles = principles;
-    if (typeof obj.previewVersionId === "string" && obj.previewVersionId.trim()) bp.previewVersionId = obj.previewVersionId.trim();
-    return bp;
-  }
+export class BlueprintStore extends BlueprintReader {
+  private readonly backupGuard: RotatingBackupGuard = createRotatingBackupGuard({ maxBackups: 8 });
 
   private save(next: Blueprint, options?: { allowRegression?: boolean; reason?: string }): Blueprint {
     this.backupGuard.writeJsonGuarded(this.blueprintPath, next, options);
@@ -101,10 +50,6 @@ export class BlueprintStore {
 
   listBackups(target: "blueprint" | "preview" = "blueprint"): BackupRecord[] {
     return this.backupGuard.listBackups(target === "preview" ? this.previewPath : this.blueprintPath);
-  }
-
-  getNode(nodeId: string): BlueprintNode | undefined {
-    return this.load().nodes.find((node) => node.id === nodeId);
   }
 
   setOverview(input: SetOverviewInput): Blueprint {
@@ -264,36 +209,6 @@ export class BlueprintStore {
 
   discardDraft(timeline: TimelineReaderWriter, draftId: string, actor = "human"): { discarded: true; draftId: string; event: TimelineEvent } {
     return discardDraftInTimeline(timeline, draftId, actor);
-  }
-
-  loadPreview(): PreviewState {
-    if (!existsSync(this.previewPath)) return { currentVersionId: null, approvedVersionId: null, versions: [] };
-    const raw = (readJson(this.previewPath) ?? {}) as Partial<PreviewState>;
-    return {
-      currentVersionId: typeof raw.currentVersionId === "string" ? raw.currentVersionId : null,
-      approvedVersionId: typeof raw.approvedVersionId === "string" ? raw.approvedVersionId : null,
-      versions: Array.isArray(raw.versions) ? raw.versions : [],
-    };
-  }
-
-  /** Read preview state filtered to entries whose local target file/dir exists on disk. */
-  loadLivePreview(): PreviewState {
-    const raw = this.loadPreview();
-    const liveVersions = raw.versions.filter((v) => {
-      const rawPath = typeof v?.filePath === "string" ? v.filePath.trim() : "";
-      if (!rawPath) return false;
-      if (/^https?:\/\//i.test(rawPath)) return true;
-      const target = isAbsolute(rawPath) ? resolve(rawPath) : resolve(this.workspaceDir, rawPath);
-      return existsSync(target);
-    });
-    const liveIds = new Set(liveVersions.map((v) => v.versionId));
-    const currentVersionId = raw.currentVersionId && liveIds.has(raw.currentVersionId)
-      ? raw.currentVersionId
-      : (liveVersions.at(-1)?.versionId ?? null);
-    const approvedVersionId = raw.approvedVersionId && liveIds.has(raw.approvedVersionId)
-      ? raw.approvedVersionId
-      : null;
-    return { currentVersionId, approvedVersionId, versions: liveVersions };
   }
 
   /** Register, switch, or approve a prototype preview version. */

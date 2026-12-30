@@ -114,23 +114,29 @@ export async function submitBlackboxReview(
   const uncoveredScope = cleanStringList(input.uncoveredScope) ?? (review.missingBlocks.length > 0 ? [...review.missingBlocks] : undefined);
   const operations = cleanStringList(input.operations);
   if (shouldMove && uncoveredScope?.length) throw new Error("尚有未覆盖范围，不可通过。");
+  let restoreAfterPass: (() => void) | undefined;
   if (shouldMove && meta?.executionMode === "participants") {
     // Direct wb_review and project-team must gate the same delivery before any
     // review file, board column, finalize hook or downstream task is touched.
-    const { checkParticipantPass } = await import("../../organs/team/participation.mjs");
-    const { BlueprintStore } = await import("../blueprint-board/blueprint.ts");
-    const board = new BlueprintStore({ workspaceDir });
+    const { checkParticipantPass } = await import("../../core/participant-review/pass.mjs");
+    const { restoreRecord } = await import("../../core/participant-review/records.mjs");
+    const { readTicketSource, ticketReference } = await import("../../core/participant-review/ticket.mjs");
+    const { BlueprintReader } = await import("../../core/blueprint-reader.ts");
+    const board = new BlueprintReader({ workspaceDir });
     const guidePath = join(sourceDir, "usage-guide.md");
     const usageGuideMd = readFileSync(guidePath, "utf8");
-    await checkParticipantPass({
-      workspaceDir, board, timeline: input.timeline, ticketId, meta, usageGuideMd, actor,
+    const currentRef = () => ticketReference(workspaceDir, readTicketSource(sourceDir, ticketId, "in-review"));
+    const ticketRef = currentRef();
+    const recovered = await checkParticipantPass({
+      workspaceDir, board, timeline: input.timeline, ticketId, ticketRef, meta, usageGuideMd, actor,
       testedVersion: input.testedVersion?.trim(), environment, operations, coveredScope, blueprintCheck,
     });
     // Manifest and preview inspection yield to other writers.
     if (JSON.stringify(readTicketMeta(sourceDir)) !== JSON.stringify(meta) ||
-        readFileSync(guidePath, "utf8") !== usageGuideMd) {
+        readFileSync(guidePath, "utf8") !== usageGuideMd || (recovered && currentRef() !== ticketRef)) {
       throw new Error("核对期间工单或使用说明已变更，请重新读取当前交付。");
     }
+    if (recovered) restoreAfterPass = () => restoreRecord({ actor, timeline: input.timeline }, recovered);
   }
 
   const markdown = formatReviewMarkdown(review);
@@ -197,6 +203,7 @@ export async function submitBlackboxReview(
     rmSync(join(doneDir, MERGE_PENDING), { force: true });
     merged = hookOutcome.merged;
     mergeDetail = hookOutcome.mergeDetail;
+    restoreAfterPass?.();
   }
 
   let unlockedNextTickets: string[] = [];

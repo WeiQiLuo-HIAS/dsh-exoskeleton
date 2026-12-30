@@ -1,6 +1,6 @@
 {
-  "version": 63,
-  "updatedAt": "2026-12-22T13:52:28.962Z",
+  "version": 147,
+  "updatedAt": "2026-12-29T04:46:45.061Z",
   "nodes": [
     {
       "id": "sandbox-faithful-overlay",
@@ -221,6 +221,488 @@
       "title": "8. 产品愿景讨论稿 0.1：一个外骨骼，剩下的全靠许愿",
       "summary": "确立「不必学会每一个 AI，也能享受它们各自的长处」的顶层产品愿景：以「照上次的来，这次换成……」为终极体验标尺（继承风格偏好与工具习惯、严格忘掉旧日期/旧名单/一次性许可/旧复核结论），区分已安装/已连接/可调用/已交付四态与停下/远端取消/本地恢复边界，独立复核必须独立看原文，将目标取舍、资源费用边界与最终判断三件事牢牢留给人。",
       "previewVersionId": "exoskeleton-wish-vision-mxyrjexy-73276f"
+    },
+    {
+      "id": "codex-shell-bootstrap",
+      "title": "Codex 插件壳 · 用外骨骼开发和验收外骨骼",
+      "parentId": "exo-unified-brain-hand-bus",
+      "summary": "本轮先打通 Codex 插件壳。以此工作区为准，开发、成品、验收、返工按同一工单与版本回读。接手模型即使没有聊天记录，也应从蓝图找回目标、约束与未决项，从对应沙盘看见可操作的预期行为，并核对最新版交付与验收证据。现阶段用 Codex 自带记忆和压缩，独立记忆系统推迟。开发者自测与独立签收分开，未接通的宿主不冒充可用。 两端共用同一套协作规则。机主可在任一端定方向，智能体协商角色和交接，开发与验收按交付版本独立。",
+      "previewVersionId": "preview-42a8b941f60b355a7d102c47",
+      "dependsOn": [
+        "project-agent-cooperation"
+      ]
+    },
+    {
+      "id": "codex-shell-bootstrap-plan",
+      "title": "开发规划 · 第一个真实任务就是交付 Codex 壳",
+      "parentId": "codex-shell-bootstrap",
+      "summary": "目标：一位没有本次聊天历史的接手者，只知道项目目录，就能恢复已决定的方向、设计例外、相关沙盘、未决草稿与待验版本。按顺序交付工作区定位与只读接班、蓝图和版本预览、工单与独立验收、跨宿主留信与会话状态、安装自检。用这条路径交付本壳。暂不开发外置记忆、手机改版或其他业务。源码入口 docs/design/codex-shell/plan.md。",
+      "previewVersionId": "preview-4f4185843dbf49572bf99560"
+    },
+    {
+      "id": "codex-shell-bootstrap-design",
+      "title": "设计 · 一个项目中的意图、演示、交付与证据",
+      "parentId": "codex-shell-bootstrap",
+      "summary": "蓝图给人和新模型看目标、约束、改变理由；沙盘给出可以亲手试的行为。原件存放在工作区，壳从中枢读取，按章节、工单和版本关联。沿用 wb_plan / wb_ticket / wb_submit / wb_review，共用既有状态。只读入口和写入分开。不得拿沙盘当验收、让提交者自签、把已排队当已读、把缺少原生接收能力当开窗成功。细节见 docs/design/codex-shell/design.md。",
+      "previewVersionId": "preview-49fc6fa7fe16948cf80c841e"
+    },
+    {
+      "id": "codex-shell-bootstrap-build",
+      "title": "施工与验收 · 从无上下文恢复到同版本复验",
+      "parentId": "codex-shell-bootstrap",
+      "summary": "先保存当前改动基线，复用旧壳写蓝图，再接入窄范围工具和回读。隔离中枢、临时工程和两个独立进程验证从空上下文接班、跨项目拒写、错误与重试、成品变更、退回与重新提交。真实项目只交付实际文件。独立验收人从正常入口实测指定版本并留证，现阶段不代签或代发。施工步骤和回退见 docs/design/codex-shell/build.md。",
+      "previewVersionId": "preview-9fa5298bf2976e78ccfea579"
+    },
+    {
+      "id": "project-agent-cooperation",
+      "title": "机主定方向，参与工作的智能体自行协商分工",
+      "parentId": "exo-unified-brain-hand-bus",
+      "summary": "同一项目只认一份当前生效的机主决定。无论由哪个入口转录，所有参与者在接手、提交和验收时核对同一版本。机主无需跨端传话或排班。各端可提议、反提议、认领、交接和交叉实测。职责随任务变化，无固定主从与厂商分工。方向变更后保留旧证据，未对齐的新动作不得生效。开放问题只在确实需要机主取舍时提出。此机制先由 Codex 和基米共用，独立记忆工程暂缓。",
+      "previewVersionId": "preview-d3280ec3f00464127a0fc674"
+    },
+    {
+      "id": "project-agent-cooperation-antigravity",
+      "title": "反重力入口 · 接班和方向提醒",
+      "parentId": "project-agent-cooperation",
+      "summary": "复用公共 project-team。反重力入口固定真实来源和可获得的会话号。确认项目后读取方向和提议，必要时提示，未知项目保持安静。只读材料不扩大授权。用独立进程验证身份、项目、提醒去重及失败降级。"
+    },
+    {
+      "id": "project-team-start",
+      "title": "双端协作 · 从一个窗口开始",
+      "parentId": "project-agent-cooperation",
+      "summary": "用户从任一端定方向。开发者先按项目接班，核对真实宿主、收件和提醒状态。附本机安装、检查与停止方法。",
+      "previewVersionId": "preview-f91048c90fcf1cf1b4387d44"
+    },
+    {
+      "id": "project-team-protocol",
+      "title": "双端协作 · 公共项目接口",
+      "parentId": "project-agent-cooperation",
+      "summary": "同一套入口读取当前方向，协商与认领，交付和独立验收。附双方调用参数、冲突处理及身份边界。",
+      "previewVersionId": "preview-d57d8fe34df09acbbfaa702f"
+    },
+    {
+      "id": "project-exact-wake",
+      "title": "原会话后台投递与签收",
+      "parentId": "project-agent-cooperation",
+      "summary": "只用宿主公开的按需接口。明确区分已投递、宿主接受、原会话响应和实测通过。正常入口不接管前台，不改敲定的会话。两个以上请求不会重复触发同一投递。测试不可用、拒绝、丢答和原会话验收。",
+      "previewVersionId": "preview-15a9879a66f0a16e932a9503"
+    },
+    {
+      "id": "project-usability-audit",
+      "title": "按真实使用任务验收外骨骼与 ShellMind",
+      "parentId": "project-agent-cooperation",
+      "summary": "按能否从正常入口完成、人使用是否顺手、智能体能否独立复核分别统计。保留所有绕路和修复前后证据，缺真机或缺独立证据的明确列出，不使用机主前台。",
+      "previewVersionId": "preview-4f2c55ca0be3df45e2c97291"
+    },
+    {
+      "id": "project-continuity",
+      "title": "接班时核对当前版本、实测发现和下一步",
+      "parentId": "project-agent-cooperation",
+      "summary": "真实任务反馈指出旧会话看不见协作、新会话不了解阻塞。让接班一次读懂当前事实与证据，提交可附原会话邀请，接收者可先写发现再正式独立复核，保留历史版本。保持消息、交卷、初步发现和独立验收区别。",
+      "previewVersionId": "preview-e6fb96095b497fd62550e6d4"
+    },
+    {
+      "id": "project-return-delivery",
+      "title": "由基米把结果回给原发件人",
+      "parentId": "project-agent-cooperation",
+      "summary": "实际协作结果须能由收件端沿获准原信送回。保留身份、版本、单次投递和明确的原生恢复边界，绝不代签、改窗口或反复启动。",
+      "previewVersionId": "preview-3a62dac47b9a173bda5ae7f1"
+    },
+    {
+      "id": "project-collaboration-view",
+      "title": "机主查看双端协作进度",
+      "parentId": "project-agent-cooperation",
+      "summary": "让机主从原项目进入，区分已排队、已签收、实际工作、交付与验收，能直接核对原件与旧结论，不用安排分工和充当传话人。",
+      "previewVersionId": "preview-3293ad42c6b7cfa45907a698"
+    },
+    {
+      "id": "project-usb-participant",
+      "title": "从已配对的手机跟进本项目原会话",
+      "parentId": "project-agent-cooperation",
+      "summary": "在明确项目和已签收邀请上建立临时 USB 入口。手机无需改配对和常用助手即可查看本单，明确获准时只发一封新请求，按原号收回目标本人提供的简短结果。保留消息、签收、完成和验收的区别。关闭映射，不改变系统设置。",
+      "previewVersionId": "preview-e6fa171d4ad8885e1aeb9e66"
+    },
+    {
+      "id": "project-message-choice",
+      "title": "发起工作插入原会话，回信可选且默认排队",
+      "parentId": "project-agent-cooperation",
+      "summary": "普通发信及附工单的邀请必须请求插入目标原会话，回信允许选择插入，默认进原生队列。准确展示仅留信、命令受理、插入、已读、完成和复核。保持原发件者许可、目标、费用边界和防重复。",
+      "previewVersionId": "preview-44c1bb32b07c080c680a2e3e"
+    },
+    {
+      "id": "project-remote-codex",
+      "title": "手机经公网直接与指定 Codex 原会话对话",
+      "parentId": "project-agent-cooperation",
+      "summary": "离机前先恢复现有公网加密中转，指定原线程真实投递并按本条回读，机主无需复制转述。禁止新开替代会话、冒充完成或更改安全设置。",
+      "previewVersionId": "preview-74f008074539b19ee74238ac"
+    },
+    {
+      "id": "project-group-room",
+      "title": "总群和项目群，跨端会话入群即接班",
+      "parentId": "project-agent-cooperation",
+      "summary": "机主在任一设备看见项目的真实交流全文和每位收件状态。总群汇集近期活动参与者，项目群分开，允许邀请闲置会话。入群递交同群接班材料，提供历史翻阅、点名、回复与本人签收。",
+      "previewVersionId": "preview-16aab9a9200883728d703bd5",
+      "notes": [
+        {
+          "id": "N-recovered-ev-922",
+          "text": "2026-12-26 机主确认的产品方向 · 多个原会话组成常驻团队。机主在手机、任一原会话或项目群用日常语言说一次目标、取舍或改口。项目内相关成员主动获得最新决定，自己协商分工、质疑、动手、独立验证，结果和依据回到原处。机主可以只看群，也能随时进入任一成员原会话接着谈。协作当时就发生在项目群里，能逐条核对谁说了什么、交给谁、谁实际读到，不强迫答复。未确认要明确保留。新加入的成员拿到同群必要背景、当前方向、分歧、证据和下一步，毋须机主重新讲述。手机本地助手也是平等成员，独立处理手机上的事。总群、各项目群和原会话保留各自范围，不把所有私聊自动公开。不要求机主背指令、挑工具、点名传话或预分角色。\n验收建议 · 两个项目同时进行，从手机提出一件事，两个不同软件的原会话自行协调。中途在另一端修改范围，接着让新成员入群并复述当前约束，最终从群里核对原件、实际签收和独立验收。切换不丢原会话、位置、草稿或目标。样稿仅供讨论，机主尚未拍板具体布局。",
+          "author": "codex",
+          "at": "2026-12-26T02:53:44.5710000Z"
+        }
+      ]
+    },
+    {
+      "id": "project-pocket-delivery",
+      "title": "随身外骨骼 · 主动汇报与签名覆盖更新",
+      "parentId": "project-agent-cooperation",
+      "summary": "让机主离开电脑后通过现有配对链路收到真实进度，能下载同签新版并保留数据覆盖安装。首次升级和后续更新分别验收，复测限虚拟机。",
+      "previewVersionId": "preview-5a9393bf58673e923cbfc4ed"
+    },
+    {
+      "id": "project-long-collaboration",
+      "title": "长开发接班 · 方向变化、工作范围和送验原件",
+      "parentId": "project-agent-cooperation",
+      "summary": "双端实测反馈中方向过期需快速定位未读，收窄工作范围不能中断原有认领，派单时与本次送验原型需明确区分。",
+      "previewVersionId": "preview-72ec63e04d09def6bdecc3a7"
+    },
+    {
+      "id": "project-mixed-input",
+      "title": "快捷窗与手机 · 混合附件完整交付",
+      "parentId": "project-agent-cooperation",
+      "summary": "图片、PDF、长文本拖到侧栏或直接放入快捷窗，提交给用户选择的模型或原会话。受控验收，不能静默降级、改投或截断。",
+      "previewVersionId": "preview-1e5b09e67065977a0c9ac2a9"
+    },
+    {
+      "id": "project-artifact-save",
+      "title": "保存成品时保护人刚刚改过的内容",
+      "parentId": "project-agent-cooperation",
+      "summary": "已登记的普通文本在保存时重新核对版本、摘要与原件。冲突不覆盖，同号重试不重复写。双端工具及接班都能看到真实结果。",
+      "previewVersionId": "preview-25e9148b4e56b9109993f0c0"
+    },
+    {
+      "id": "project-seat-delivery",
+      "title": "作战室向协商好的原会话交付分工",
+      "parentId": "project-agent-cooperation",
+      "summary": "将本机席位与真实收件原会话绑定，默认观察，按授权一次发起，持原编号查签收、开工和独立验收。",
+      "previewVersionId": "preview-c596396f0f80e00b270538e6"
+    },
+    {
+      "id": "project-native-visible-history",
+      "title": "切换原会话后恢复其可见消息和进度",
+      "parentId": "project-agent-cooperation",
+      "summary": "反重力与 DSH 按所选项目和会话读取可见记录，保留手机选择与群聊边界。无来源时说明缺失，错目标不显示，不以摘要或回执代答复。",
+      "previewVersionId": "preview-a37874f2f9ae36448e193179"
+    },
+    {
+      "id": "project-ag-visible-source",
+      "title": "反重力插件交付可见记录来源与读取规则",
+      "parentId": "project-agent-cooperation",
+      "summary": "由原反重力开发会话按书面协议实现正式来源绑定与纯解析器，更新插件技能，独立验收后才同步安装。",
+      "previewVersionId": "preview-baed95546964ca93a4f5934e"
+    },
+    {
+      "id": "project-busy-resume",
+      "title": "高负载时保持接手可用，按原号查写入结果",
+      "parentId": "project-agent-cooperation",
+      "summary": "手机和多项目同时在工作时减少全项目重读。查清超时发生阶段，保留原请求号只读查询。",
+      "previewVersionId": "preview-270ace3fea3f0a1902fd87f3"
+    },
+    {
+      "id": "project-mobile-turns",
+      "title": "手机端按原投递查收指定会话的答复",
+      "parentId": "project-agent-cooperation",
+      "summary": "让反重力、DSH 与 Codex 单聊共用按号查收。先保存本次请求，正在处理、明确签收与正式回复分别显示。网络中断、同号不同设备和切换原会话不重复投递。按本单设计在独立环境核验。",
+      "previewVersionId": "preview-91caf61f763cd2c31afb1386",
+      "notes": [
+        {
+          "id": "N-recovered-ev-923",
+          "text": "2026-12-26 机主调整当前优先级 · 先专注 ShellMind 手机端的远程控制体验。机主离开电脑后无法依靠现场查看或操作补救。桌面端可以暂时保留现状，手机远控与桌面工作台分开讨论。先前确认的多智能体协作形态作为产品背景保留，不能用完成群聊或桌面改版代替手机远控可用。\n本轮建议专门以离机使用验收 · 在手机上找到并持续控制指定电脑的原会话，看到真实历史、当前进度、待办和结果，知道一条指令交给了谁、是否被执行，能插话、停止、换会话再回来。暂时断网、切换设备、收到迟到回复和应用重新打开都不应错投、重发或假报成功。具体交互以手机独立样稿讨论，未视作机主定稿。",
+          "author": "codex",
+          "at": "2026-12-26T02:57:17.1060000Z"
+        },
+        {
+          "id": "N-recovered-ev-924",
+          "text": "机主纠偏（紧接前条，2026-12-26）· 远程控制是本轮优先优化的体验，手机端本身同时有独立的 Agent。ShellMind 在不配电脑、电脑关机时，仍应能独立对话、使用手机上的工具和资料、在本机办事。连接电脑后有两种并存的选择，一是在手机原对话内请另一位成员协助，二是本人直接切入电脑上指定的原会话。向手机助手发言不默认转给电脑，直接进入电脑原会话也不必让手机助手转述。手机和电脑侧各保留自己的会话、工作和状态。手机助手可作为团队里的平等成员。不能用遥控器主界面替代手机助手，也不能让独立助手挡住直接远控。此条修正优先于前一条的任何相反解读。",
+          "author": "codex",
+          "at": "2026-12-26T03:04:47.5210000Z"
+        }
+      ]
+    },
+    {
+      "id": "project-preview-labels",
+      "title": "同一份沙盘按本次交付命名",
+      "parentId": "project-agent-cooperation",
+      "summary": "修复交付同一原件附本次说明时自动编号冲突。首版历史、不同验收标题和全局预览保持隔离。隔离复验后再按原请求处理本次实际交付。",
+      "previewVersionId": "preview-336c7f6637d81657214957d4"
+    },
+    {
+      "id": "project-history-availability",
+      "title": "让人和智能体都能核对原会话记录来源",
+      "parentId": "project-agent-cooperation",
+      "summary": "保留原生记录与项目往来的选择边界。已装载宿主缺少来源、心跳与记录可用性分开说明，不依据猜测读目录或启动模型。",
+      "previewVersionId": "preview-ea19a071cdeba2fa46815484"
+    },
+    {
+      "id": "project-update-offer",
+      "title": "从配对的手机汇报直接领取同签更新",
+      "parentId": "project-agent-cooperation",
+      "summary": "让机主在移动中直接从指定电脑的进度汇报核对版本、下载、续传和覆盖安装。系统确认、回执和实际装入的结果分开呈现。",
+      "previewVersionId": "preview-69a47066429b729d85f8c343"
+    },
+    {
+      "id": "project-room-handoff",
+      "title": "入群带原件，逐人核对投递和签收",
+      "parentId": "project-agent-cooperation",
+      "summary": "按同名项目的冷接班实测补齐 QQ 式群原件、跨目录读取、全群名单核对和邀请失败后的恢复。保持私聊和各群隔离，防止代签。",
+      "previewVersionId": "preview-092253389a4eec2c1ed9b325"
+    },
+    {
+      "id": "project-ag-history-handoff",
+      "title": "反重力原会话的可见记录与手机接班",
+      "parentId": "project-agent-cooperation",
+      "summary": "接手反重力插件在真实工作中的来源缺失现象。仅在原有合规生命周期内兼容已有字段，增加三种无内容的状态提示和旧会话手机回信说明。禁止扩大读取范围。仅对反重力插件交付独立验收，中枢另单。",
+      "previewVersionId": "preview-e1131b521d9a7290f2ac1044"
+    },
+    {
+      "id": "project-room-conversation",
+      "title": "从群发言人与收件人打开原会话",
+      "parentId": "project-agent-cooperation",
+      "summary": "机主点选群成员后，后台核对所属群和实际会话，只读打开当前能确认的上下文。返回原群保留草稿和位置。不能从别的项目推导、唤醒或代签。",
+      "previewVersionId": "preview-68d223d853798ad0cd505aad"
+    },
+    {
+      "id": "project-phone-answer-alert",
+      "title": "离开聊天页也能查收正式回信",
+      "parentId": "project-agent-cooperation",
+      "summary": "随现有手机连接按原编号只读查已发消息的结果。新答复提供留痕和系统入口，回到原会话核对，无权及断开时仍可稍后检查。",
+      "previewVersionId": "preview-e0ac591e32f8f9213fce1a72"
+    },
+    {
+      "id": "project-report-followup",
+      "title": "离线手机的原汇报可接续同签更新",
+      "parentId": "project-agent-cooperation",
+      "summary": "同一原会话在旧版待送进展之后，向已明确指定的同一台手机留下一条含已核验正式版本的后续进展。保留原件，真实配对后才投递，机主确认安装。",
+      "previewVersionId": "preview-d66abe3a034c4a5d5ca81554"
+    },
+    {
+      "id": "project-legacy-catchup",
+      "title": "旧会话从空信箱按项目指纹接班",
+      "parentId": "project-agent-cooperation",
+      "summary": "让仅有四项工具的旧窗口用原生只读入口自己找到项目接班方式，给出明确项目时一次取回方向、未读和行动。保留真实身份和旧列举限制。",
+      "previewVersionId": "preview-24a661544cbf527a5fed6861"
+    },
+    {
+      "id": "project-host-execution",
+      "title": "模型和档位是否真的执行，回执应说清楚",
+      "parentId": "project-agent-cooperation",
+      "summary": "让通用反重力新会话和旧窗口只在有独立证据时说明实际型号、档位、签收和答复。显式但不支持的选型不启动任务。",
+      "previewVersionId": "preview-24f0399b6004ee8dead47366"
+    },
+    {
+      "id": "project-transport-fidelity",
+      "title": "转发途中不丢宿主和选型，未回信不报完成",
+      "parentId": "project-agent-cooperation",
+      "summary": "手机长连接和宿主借用只提交明确支持的请求。选定会话、材料或型号不降级，状态提示与正式答复分开。",
+      "previewVersionId": "preview-5a27dcae2acb829f735ee9c5"
+    },
+    {
+      "id": "project-dsh-selection",
+      "title": "DSH 指定会话及选型核对",
+      "parentId": "project-agent-cooperation",
+      "summary": "对明确提供的 DSH 宿主、会话、供应商和模型核对到底。选择失败不发任务，不更换原设置，不能因同名模糊匹配改投。",
+      "previewVersionId": "preview-342f0c62df5749dbcc5e23e5"
+    },
+    {
+      "id": "project-active-ag-history",
+      "title": "反重力活跃原会话的公开上下文来源",
+      "parentId": "project-agent-cooperation",
+      "summary": "在既有工具调用前接入严格限量的来源元数据。保留宿主原决策、收件和签收语义，不增权限，不采集命令或对话。此工单验插件端，中枢另验。",
+      "previewVersionId": "preview-cf546bd324e1e05d42274988"
+    },
+    {
+      "id": "project-active-ag-binding",
+      "title": "中枢对活跃原会话的来源登记",
+      "parentId": "project-agent-cooperation",
+      "summary": "只接收既有宿主正确的五字段来源登记，核对原会话、绑定与项目，避免改变普通遥测和用量。单独记录现场与合成结果。",
+      "previewVersionId": "preview-cf546bd324e1e05d42274988-3e02ba01e339aa4721d36dbd"
+    },
+    {
+      "id": "project-native-catchup",
+      "title": "Codex 0.8.0 原生接班与插件交付",
+      "parentId": "project-agent-cooperation",
+      "summary": "新壳按项目指纹直接读取接班摘要，旧壳保留同一份只读语义。验收真实工具声明、调用差异、分发与安装边界。",
+      "previewVersionId": "preview-2f295c33eb38213e0042a6d1"
+    },
+    {
+      "id": "project-running-package",
+      "title": "电脑区分手机上报的版本和正在运行的包",
+      "parentId": "project-agent-cooperation",
+      "summary": "在不改变安装权限的情况下，核对原配对手机正运行的单 APK、发布渠道和最近回报。修复轮询先到时无法保留版本提示的问题。",
+      "previewVersionId": "preview-fd5795b5d50159190d1bd4f4"
+    },
+    {
+      "id": "project-phone-package",
+      "title": "手机运行新版本后回传本应用包摘要",
+      "parentId": "project-agent-cooperation",
+      "summary": "只在配对、明确能力、当前仍为同一台电脑时，核实正在运行的单 APK，发送最小字段。不得读取下载缓存、其他安装记录、系统设置或用户文件。移动端和中枢分开验。",
+      "previewVersionId": "preview-fd5795b5d50159190d1bd4f4-7edb852bc31280c30d24fc51"
+    },
+    {
+      "id": "project-test-runners",
+      "title": "正式回归不会漏掉原生测试文件",
+      "parentId": "project-agent-cooperation",
+      "summary": "保留两个已有运行入口。解决十三份测试注册框架不一致与一份来源路径过期，保留原有断言和独立清理。",
+      "previewVersionId": "preview-7be24abe687ee1a665c6201d"
+    },
+    {
+      "id": "project-independent-assist",
+      "title": "原会话按项目方向发起一次独立试做",
+      "parentId": "project-agent-cooperation",
+      "summary": "通过正式本机入口将限定问题交给独立反重力实例，能核对原会话、选型、档位和公开结果。禁止来信自动启动或重复消耗。",
+      "previewVersionId": "preview-47dc73cdbd60de601e78caec"
+    },
+    {
+      "id": "project-room-directory",
+      "title": "补全总群与项目群会话目录、允许本人补签旧件",
+      "parentId": "project-agent-cooperation",
+      "summary": "修复跨页漏人和失活后本人的旧收件丢失，改善群聊名单与项目选择的可见性。",
+      "previewVersionId": "preview-2d70558860cc1cc69c28f067"
+    },
+    {
+      "id": "project-room-address",
+      "title": "由参与者在项目群内按本人身份直接点名",
+      "parentId": "project-agent-cooperation",
+      "summary": "支持原开发会话用同一项目群与明确选择的同伴沟通。保留共享讨论与逐人实收，禁止借机主名义发言和自动反向唤醒。",
+      "previewVersionId": "preview-982ec12dc5fa55402a308125"
+    },
+    {
+      "id": "project-test-host-isolation",
+      "title": "让跨软件测试隔离外层会话和桥地址",
+      "parentId": "project-agent-cooperation",
+      "summary": "修复反重力原开发会话复现的测试夹具变量继承。保持生产身份拒绝和测试负例。",
+      "previewVersionId": "preview-8e419bc4c4f220ca815a443f"
+    },
+    {
+      "id": "project-source-receipt",
+      "title": "对手机与桌面分仓交付提供本机逐文件复核",
+      "parentId": "project-agent-cooperation",
+      "summary": "由原会话本机明确选择工程文件登记交付清单，验收方直接对另一份工作区查验。清单不包含绝对地址或文件正文。",
+      "previewVersionId": "preview-9ccfa421be96a1e02647a4de"
+    },
+    {
+      "id": "project-review-status",
+      "title": "接班时明确新版待复验和旧版判定",
+      "parentId": "project-agent-cooperation",
+      "summary": "旧失败保留在原验收版本。返工重新送验后，新老壳都能直接看到本版状态、旧结论和下一步，保持独立验收口径。",
+      "previewVersionId": "preview-7eb37a08f40170f7f7fc197f"
+    },
+    {
+      "id": "project-claim-help",
+      "title": "认领同级路径时提示先取新再放旧",
+      "parentId": "project-agent-cooperation",
+      "summary": "保留收窄和冲突规则，提示另行认领互不交叠的新路径，确认成功后方可释放旧件，交叠情形另行协商。",
+      "previewVersionId": "preview-c93b1b529e7dcd754ff2b46e"
+    },
+    {
+      "id": "project-phone-room-roster",
+      "title": "手机版群成员搜索与缺失名单保护",
+      "parentId": "project-agent-cooperation",
+      "summary": "群员多时支持跨条件筛选和手工选人。目录不完整时保留草稿，只允许明确选择已确认的人。",
+      "previewVersionId": "preview-c1c4e37aea80464da12e2303"
+    },
+    {
+      "id": "project-session-activity",
+      "title": "原会话没有完整历史时，补上本会话实际项目工作",
+      "parentId": "project-agent-cooperation",
+      "summary": "按可核对的会话和项目来源投影实名工作记录。展示当前会话做了什么，绝不推断其他会话或替代宿主原生历史。",
+      "previewVersionId": "preview-460f8ff40bdf0015e04601ed"
+    },
+    {
+      "id": "project-peer-attention",
+      "title": "避免短时间连续点名，主动展示待本人查收的原件",
+      "parentId": "project-agent-cooperation",
+      "summary": "新请求可插入，普通回复不反向叫醒，短时间已有未签收点名时明确前件和再次选择。",
+      "previewVersionId": "preview-a229623a35967ebe652d94b3"
+    },
+    {
+      "id": "project-recipient-binding",
+      "title": "按机主确认时的收件对象投递",
+      "parentId": "project-agent-cooperation",
+      "summary": "针对同名项目换目录和过期名单，邀请、全体和单独点名都在投递前核对收件人标记。原请求重查不再发送。",
+      "previewVersionId": "preview-040c3ef8f9f55133f62137d5"
+    },
+    {
+      "id": "project-session-align",
+      "title": "同一宿主的会话分别确认方向",
+      "parentId": "project-agent-cooperation",
+      "summary": "按会话核对方向重放。避免已有回执造成第二个会话加入成功的错觉，保留旧规则及认领提示。",
+      "previewVersionId": "preview-1f012978e7255e89877be681"
+    },
+    {
+      "id": "project-assist-entry",
+      "title": "Codex 原会话调用独立试做与查回",
+      "parentId": "project-agent-cooperation",
+      "summary": "新壳原生工具与旧壳可发现的本机入口共用一次试做。复验授权预览、独立模型、同号回查与正式安装。",
+      "previewVersionId": "preview-c6b11e6e24a33544a294fce6"
+    },
+    {
+      "id": "project-phone-install-once",
+      "title": "在手机上选择一次同签系统自更新",
+      "parentId": "project-agent-cooperation",
+      "summary": "机主针对实际下载的一个版本主动选择。由系统核定是否需要确认，保留手动安装和升级后原配对核对。",
+      "previewVersionId": "preview-731a0013f4b0802d3562397e"
+    },
+    {
+      "id": "ui-design-constitution-v2",
+      "title": "桌面唯一干净主界面与惯常用词规范",
+      "summary": "1. 顶栏恒定单行 44px 永不折行，Windows 窗控 4 键物理锁最右端，反重力侧栏自动隐藏窗控。\n2. 左栏独家承载唯一全局导航（全部项目 / 群聊 / 项目 / 已连接 / 本机软件 / 设置），彻底消除重复导航与首页废话横幅；全部功能收纳在顶栏「全部功能」与搜索中一个不丢。\n3. 暖纸白 / 深墨夜柔和色阶 + 森林青主色克制（首屏实心主按钮 <= 2），前台全用免学习人类惯常用词，禁用工程黑话与自造词。\n4. 唯一真值原则：规则代码真源位于 scripts/verify-ui-design-gate.mjs，桌面、浏览器与反重力原生 Sidecar 共用中枢唯一前端真源。"
+    },
+    {
+      "id": "overnight-qa-and-elegance-plan",
+      "title": "通宵全功能人机实测、直连重构与双仓瘦身终版交付",
+      "summary": "本轮全量实测、架构直连重构与双仓代码瘦身已完成并全部核验上线：\n\n1. 手机端独立随身大脑与视觉操控（ShellMind v4.3.6 / versionCode 49）：\n   - 统一主屏与后台副屏视觉识字与触控底座 UnifiedScreenEngine：无障碍节点稀疏或为 0（微信、小程序、WebView 等）自动走截帧 + 本机离线中文 LocalOcrEngine 返回精确像素中心坐标，配合 Shizuku 触控完成点击、滑动与大段文本粘贴；副屏拉起小程序卡在开屏加载页时自动标出并切主屏视觉接管；支付密码界面严格拦截。\n   - 保持独立随身大脑定位，+ 面板第一排固定保留本地拍照识图、相册选图、后台小屏办事与记备忘，电脑外骨骼能力独立并列。\n   - 代码瘦身：移除 1,345 行不可达老界面代码；MainActivity.java 拆出 7 个独立控制器净减 5,511 行（总计由 18,558 行降至 11,702 行）；ExoRemoteClient.java 拆出 4 个领域子客户端净减 3,388 行（降至 4,581 行），98 处核心网络静默空 catch 全部清零；引入有界线程池 AppExecutors。\n   - 全量单测 46 套件 389/389 全绿；通用包（46.12 MiB）与 ARM64 轻包（11.43 MiB）已完成同签双轨发布并通过阿里云公网 E2EE 实测校验。\n\n2. 桌面中枢直连重构与全场景精修（Exoskeleton v0.7.0 / 外骨骼.exe）：\n   - 手机看/控反重力原会话改为两条直线：读历史按 sessionId 直读本机 transcript.jsonl 唯一真值（支持无工作区与任意项目上下文实时返回完整对话与翻页）；发消息通过官方 sidecar（project-inbox/receiver.mjs）直调 ANTIGRAVITY_AGENTAPI_EXE 执行 agentapi send-message --as-user 原文直达唤醒。\n   - 桌面前端 14 场景与 6 视口规范全面达标（36/36 门禁全绿、0 禁用词、0 脚本报错、0 HTTP 4xx）：统一 /rooms、/team、/peek 暖纸白与深墨夜视觉体系，全部功能抽屉、方案目录大纲、预览最新载入与坏版过滤、历史免 Git 一键无参备份与防穿模、记忆搜索实时计数、本机软件全中文栈、设置免打扰真开关与离线教具净化全部实测通过。\n   - Agent 12 域能力全面打通：manifest 精简至 6KB 内且含完整 5 条偏好规则、review_dispatch 真 dryRun 零外发预检、review_compare 支持顶层 previewBindings 与 MCP 定案、recall_recipe 全局偏好默认继承、check-slop 扩充词库与建议、同步升级本机 chemsmith 插件至 0.9.2。\n   - 代码瘦身：彻底删除 3 份 1.02MB 静态 app.html 副本（约 3.00 MB / 13,000+ 行），离线走轻量回退页；提炼 4 个零依赖共享底座迁移 44 个模块，修完 12 处 Windows 路径大小写隐患与定时器/SSE 清理；server.mjs 由 3,659 行拆为 1,541 行 + 6 个高内聚子模块；cockpit-script 9,200 行字符串拆为 11 个可独立语法校验的静态 .js 模块。\n   - 全仓验证：typecheck、check:parts、全量 186 套件单测与 3 处回归修复全绿；离线桌面客户端 外骨骼.exe（239.3 MB）已重打并通过 desktop-smoke 5/5 阶段验收。"
+    },
+    {
+      "id": "project-harness-v2-selfhost",
+      "title": "多 Agent 群聊与手机能力 · 自举开发及两端交接",
+      "parentId": "project-agent-cooperation",
+      "summary": "本轮用外骨骼管理五份分工、证据与返工。反重力负责总契约与主入口联调，Codex 按五份原信开发，独立验收须核对具体版本。实际遇到的产品障碍要定位、留证并同反重力讨论。",
+      "scenario": "机主离开电脑后仍能参与一两件重要的事。群内连续讨论按需展开，证据可回查，处置意见精准指向机主看到的版本。",
+      "capability": "项目群核对分工与投递，大群测试活跃参与者、上下文与真实已读。手机仓交付走跨仓清单，运行事实与签收、独立验收分别登记。",
+      "notes": [
+        {
+          "id": "N-my4camr2-d90b",
+          "text": "五张分工单已在运行。低档 Luna 已实际试过 F1/F2/F3/F4，F5 浏览器试用同步进行。首轮核对记录：F1 用 label 拼蓝图且空描述，原校验正确拦截，需给可用示例。F2 取帧结果和新鲜度相互矛盾仍就绪已修，JDK 原生时钟缺失改用项目正式单测库，原先串行测试误标为并发已改为双线程复验。F3 漏掉群聊未读、重名列表难选已修，历史回执新鲜度和重复搜索提示仍在改。F4 原样例把旧版比较做成空标题，需真实可操作的版本与明确回复入口。大群首条原件已签收，历史里为点名、非全员广播，切勿把入群数当作已读人数。原件与复查过程均在 qa-artifacts/harness-v2 各功能子目录。未接主入口、未上真机，未代反重力验收。",
+          "author": "codex",
+          "at": "2026-12-26T11:32:05.678Z"
+        },
+        {
+          "id": "N-my4d2agg-olec",
+          "text": "T-0068 暂不交卷。低档模型在专用虚拟机用新编号复现混排 PDF，文字页为 PAPER 01489，正式 OCR 与底层独立 OCR 都是 SCAN O1489，两个断言失败。90731 对照通过。已核对原始流程，确认为本机识别误差，产品也未标扫描来源与易混字符。准备补页码、保留原文和可见疑点，复测前导零和真实字母。不用全局替换，不把模型误认或未接网计通过。T-0066、0069、0070 已提交，回信仅排队。",
+          "author": "codex",
+          "at": "2026-12-26T11:53:36.112Z"
+        },
+        {
+          "id": "N-my4dadtv-7rvh",
+          "text": "四份分工已交卷，T-0068 在专用模拟器复读，保留前导零误读和单独核对警告。下一步用隔离宿主把已交模块按真实契约串起来，覆盖手机断电脑后继续工作、回到上次会话、权限和识别疑点，以及桌面同群回执和旧版插话。只用合成材料，不改主入口、不向真实群发消息。正式主入口仍按原分工由反重力接线并独立复核。",
+          "author": "codex",
+          "at": "2026-12-26T11:59:53.731Z"
+        },
+        {
+          "id": "N-my4e190x-ickq",
+          "text": "T-0071 交叉盲测回看。一名试用员能点文件翻页，但把两次读法的冲突当作已确认字母 O。T-0068 重新施工，在原 F3 反馈中标记页码、疑点位数及字符类型，保留原文。T-0069 原 F4 四文件范围内补 UnifiedSessionDrawerController 的会话标签，连同审批说明修正，避免把 desktop 和内部动作名直接显示给用户。两单更新独立清单，生产入口仍归反重力。",
+          "author": "codex",
+          "at": "2026-12-26T12:20:47.217Z"
+        }
+      ]
+    },
+    {
+      "id": "swarm-thinking",
+      "title": "蜂群思维 · 从原话发起到同帖结论",
+      "parentId": "project-harness-v2-selfhost",
+      "summary": "按人机协同五问设计。普通人直接说事，Agent 复用选中材料和议题。按需邀请既有会话与不同模型、档位，支持匿名、独立首答、交流、查证和收束。人能插话、改方向、停止、找回。执行委托另接原任务，无需重填。",
+      "scenario": "从私聊或群聊发起一题，经过两端实操，首场自举讨论下一阶段的统一知识资产设计。",
+      "capability": "同一议题供桌面、手机、插件与独立临时席位调用。显示实际选择、结果依据和未完成项，按需进入蓝图、任务与知识卡。"
     }
   ],
   "title": "外骨骼（Exoskeleton + Exocortex）全景架构与双端自举蓝图",

@@ -145,7 +145,7 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
   <!-- 1. Strict Single-Row 44px Topbar (Zero Wrap Across 1440 / 1280 / 820 / 420) -->
   <header class="topbar" id="topbar">
     <div class="topbar-left">
-      <button type="button" class="icon-btn" id="sidebarToggleBtn" title="展开或收起左侧导航">
+      <button type="button" class="icon-btn" id="sidebarToggleBtn" aria-controls="sidebar" aria-expanded="${isEmbedded ? "false" : "true"}" title="展开或收起左侧导航">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
       <button type="button" class="brand-chip" id="brandHomeBtn" title="回到全部项目">
@@ -159,6 +159,17 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <option value="">加载项目中…</option>
         </select>
         <span class="ws-global-badge hidden" id="wsGlobalBadge" title="待确认事项总数">0</span>
+      </div>
+      <div class="narrow-nav-wrap" id="narrowNavWrap" title="切换页面">
+        <select class="narrow-view-select" id="narrowViewSelect" aria-label="切换工作台页面">
+          <option value="home">总览</option>
+          <option value="live_session">会话</option>
+          <option value="blueprint">方案</option>
+          <option value="preview">预览</option>
+          <option value="collab">工作流</option>
+          <option value="rooms">群聊</option>
+          <option value="connect">更多</option>
+        </select>
       </div>
     </div>
 
@@ -237,10 +248,10 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
               <span class="nav-item-label">多人协作</span>
             </span>
           </button>
-          <button type="button" class="nav-item" id="navCollabItem" data-view="collab" title="查看主脑派活、工人干活与独立验收实时态势">
+          <button type="button" class="nav-item" id="navCollabItem" data-view="collab" title="查看已保存的工作流、运行轮次、拍板节点与多 AI 协同动态">
             <span class="nav-item-left">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 10.9 15.7 7.1M8.3 13.1l7.4 3.8"/></svg>
-              <span class="nav-item-label">工作流态势</span>
+              <span class="nav-item-label">工作流</span>
             </span>
             <span class="nav-count hidden" id="navCollabBadge">0</span>
           </button>
@@ -309,11 +320,30 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
       <!-- Current Project Active Modules Bar (Zero Duplication with Left Global Nav) -->
       <div class="space-tabs-bar" id="spaceTabsBar" aria-label="当前项目工作模块"></div>
 
+      <!-- Multi-Harness Split Stage Shell: Primary Stage + Optional Side-by-Side Split Pane -->
+      <div class="stage-split-shell" id="stageSplitShell">
+        <div class="stage-primary-pane" id="stagePrimaryPane">
+
       <!-- View 1: All Projects Overview (Clean, Zero Redundant Banner) -->
       <section class="stage-view is-active" id="viewHome" data-stage-view="home" aria-label="全部项目">
         <div class="stage-container">
+          <div class="home-quick-composer" id="homeQuickComposer" aria-label="一句话发起入口">
+            <div class="home-quick-row">
+              <input type="file" id="homeQuickFileInput" class="hidden" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.md,.markdown,.txt,.log,.json,.csv,.tsv,.xml,.cdxml,.cdx,.yml,.yaml,.toml,.ini,.tex,.bib,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.java,.go,.rs,.c,.cpp,.cc,.h,.hpp,.cs,.rb,.php,.sh,.ps1,.bat,.sql,.html,.htm,.css,.scss,.less,.svg,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.rtf,.zip" />
+              <button type="button" class="icon-btn composer-attach-btn" id="homeQuickAttachBtn" title="添加附件（支持拖拽文件或 Ctrl+V 贴图）" aria-label="添加附件">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+              <input type="text" class="home-quick-input" id="homeQuickInput" placeholder="一句话说想办的事，回车直达电脑主脑；也可拖拽或贴图添附件…" autocomplete="off" aria-label="一句话说想办的事" />
+              <button type="button" class="home-quick-chip" id="homeQuickMultiBrainToggle" aria-pressed="false" title="开启后走统一议题讨论，可自选模型与匿名首轮">多脑讨论</button>
+              <button type="button" class="btn-mini primary" id="homeQuickSendBtn">发送</button>
+            </div>
+            <div class="composer-attach-bar hidden" id="homeQuickAttachBar" aria-label="首页待发送附件"></div>
+            <div class="home-quick-thought-panel hidden" id="homeQuickThoughtPanel" aria-label="多脑讨论选项"></div>
+            <div class="home-quick-result hidden" id="homeQuickResultStrip" aria-live="polite"></div>
+          </div>
           <div id="homeQuietStrip" class="quiet-confirm-strip hidden" aria-hidden="true"></div>
           <div id="pendingDecisionsCard" class="decision-stack hidden" aria-live="polite"></div>
+          <section id="homeTopicTasksBox" class="topic-section hidden" aria-label="自由话题与待查看成果"></section>
           <div id="desktopDiscoverBox" class="hidden"></div>
           <section id="workspacesOverviewBox"></section>
           <section id="extWidgetsHost" class="hidden" aria-label="已挂载扩展小部件"></section>
@@ -425,7 +455,8 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
             <iframe id="previewFrame" class="preview-iframe" title="效果预览"></iframe>
             <div class="preview-fallback" id="previewFallback" style="display:none">
               <div style="font-size:14px;font-weight:560;color:var(--exo-ink-primary)">当前项目暂无可展示的预览内容</div>
-              <div style="font-size:12.5px;max-width:400px">生成网页原型、图表、文档预览，或挂载自定义扩展后，将直接在此处展示。</div>
+              <div style="font-size:12.5px;max-width:420px">生成网页原型、图表、文档预览，或挂载自定义扩展后，将直接在此处展示。</div>
+              <div class="recent-previews-box hidden" id="recentPreviewsBox" aria-label="其他项目刚推送的预览"></div>
               <div style="display:inline-flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center">
                 <button type="button" class="btn-secondary" data-jump-view="vault">管理历史版本与扩展</button>
                 <button type="button" class="btn-mini wide-popout-hint" data-open-wide="preview">&#8599; 宽屏打开</button>
@@ -435,8 +466,8 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
         </div>
       </section>
 
-      <!-- View 4: Multi-AI Collaboration Progress -->
-      <section class="stage-view" id="viewCollab" data-stage-view="collab" aria-label="多 AI 协同">
+      <!-- View 4: Workflows & Multi-AI Collaboration Progress -->
+      <section class="stage-view" id="viewCollab" data-stage-view="collab" aria-label="工作流与多 AI 协同">
         <div class="stage-container" id="collabContent"></div>
       </section>
 
@@ -620,6 +651,17 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           </div>
         </div>
       </section>
+      <!-- View 11: Multi-Harness Live Session Stage (Antigravity / Codex / DSH Direct Full Chat) -->
+      <section class="stage-view is-flush" id="viewLiveSession" data-stage-view="live_session" aria-label="实时会话">
+        <div class="live-session-stage" id="liveSessionStage"></div>
+      </section>
+
+        </div><!-- /.stage-primary-pane -->
+
+        <!-- Optional Side-by-Side Split Divider & Secondary Live Pane -->
+        <div class="split-divider hidden" id="splitPaneDivider" role="separator" aria-orientation="vertical" title="左右拖动调整分屏比例；双击恢复等宽"></div>
+        <aside class="stage-split-pane hidden" id="stageSplitPane" aria-label="右侧分屏"></aside>
+      </div><!-- /.stage-split-shell -->
     </main>
 
     <!-- Draggable Split Resizer: Center Stage <-> Right Panel -->
@@ -1053,6 +1095,38 @@ ${bridgeScriptTag ? `${bridgeScriptTag}\n` : ""}<style>${renderCockpitStyles()}<
           <button type="button" class="btn-primary" id="inputPromptConfirmBtn">确认</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal 9: In-Place Attachment Preview Dialog (Image / PDF / Code & Text / Download & Copy Path) -->
+  <div class="modal-backdrop" id="attachmentPreviewModal" role="dialog" aria-modal="true" aria-labelledby="attPreviewTitle">
+    <div class="modal-card att-preview-modal-card">
+      <div class="modal-head">
+        <div class="att-preview-head-info">
+          <span id="attPreviewTitle" class="att-preview-title">附件预览</span>
+          <span id="attPreviewMeta" class="att-preview-meta"></span>
+        </div>
+        <div class="att-preview-head-actions">
+          <button type="button" class="btn-mini hidden" id="attPreviewCopyPathBtn" title="复制该附件的本机绝对路径">复制路径</button>
+          <a class="btn-mini hidden" id="attPreviewDownloadBtn" href="#" download>下载</a>
+          <button type="button" class="icon-btn" id="attPreviewCloseBtn" data-close-modal="attachmentPreviewModal" title="关闭">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body att-preview-body" id="attPreviewBody" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <!-- Full-Window Drag-and-Drop Overlay (pointer-events: none so embedded iframes remain directly droppable) -->
+  <div class="global-drop-overlay hidden" id="globalDropOverlay" aria-hidden="true">
+    <div class="global-drop-card">
+      <div class="global-drop-icon" aria-hidden="true">
+        <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+      </div>
+      <div class="global-drop-title">松手添加附件</div>
+      <div class="global-drop-sub">支持图片、PDF、文档与代码</div>
+      <div class="global-drop-target" id="globalDropTargetHint">将添加到当前活跃输入区</div>
     </div>
   </div>
 

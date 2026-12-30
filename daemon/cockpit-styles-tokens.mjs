@@ -96,12 +96,23 @@ export function renderCockpitTokenStyles() {
     --exo-role-master-bg: rgba(189, 95, 62, 0.06);
     --exo-role-master-border: rgba(189, 95, 62, 0.22);
 
+    /* 6.5 Multi-Harness Live Session & Rich Reader Surfaces */
+    --exo-bubble-user-bg: #EBF4F0;
+    --exo-bubble-user-border: rgba(30, 107, 82, 0.16);
+    --exo-bubble-user-ink: #17332A;
+    --exo-relay-bg: #F3F1EC;
+    --exo-relay-border: rgba(28, 27, 24, 0.10);
+    --exo-relay-accent: #5A67B8;
+    --exo-code-head-bg: #EAE7E0;
+    --exo-table-head-bg: #F3F1EC;
+    --exo-math-bg: rgba(28, 27, 24, 0.035);
+
     /* 7. Layered Soft Shadows */
     --exo-shadow-xs:
-      0 1px 2px rgba(28, 27, 24, 0.04);
+      0 1px 2px rgba(28, 27, 24, 0.03);
     --exo-shadow-sm:
-      0 1px 2px rgba(28, 27, 24, 0.04),
-      0 4px 12px -2px rgba(28, 27, 24, 0.05);
+      0 1px 2px rgba(28, 27, 24, 0.03),
+      0 4px 12px -3px rgba(28, 27, 24, 0.045);
     --exo-shadow-md:
       0 2px 4px rgba(28, 27, 24, 0.04),
       0 10px 24px -6px rgba(28, 27, 24, 0.08);
@@ -273,6 +284,17 @@ export function renderCockpitTokenStyles() {
     --exo-role-master: #E49A7B;
     --exo-role-master-bg: rgba(224, 134, 102, 0.085);
     --exo-role-master-border: rgba(224, 134, 102, 0.26);
+
+    /* 6.5 Multi-Harness Live Session & Rich Reader Surfaces (Dark) */
+    --exo-bubble-user-bg: rgba(44, 140, 109, 0.16);
+    --exo-bubble-user-border: rgba(89, 196, 150, 0.24);
+    --exo-bubble-user-ink: #EAF4EF;
+    --exo-relay-bg: #1F221E;
+    --exo-relay-border: rgba(240, 239, 234, 0.11);
+    --exo-relay-accent: #8C98FF;
+    --exo-code-head-bg: #1B1D19;
+    --exo-table-head-bg: #20231F;
+    --exo-math-bg: rgba(240, 239, 234, 0.045);
 
     /* 7. Dark Composite Shadows */
     --exo-shadow-xs:

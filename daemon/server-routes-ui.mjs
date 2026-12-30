@@ -2,16 +2,30 @@
  * Core UI, health, vendor asset, team progress & project-room routes
  * extracted from `daemon/server.mjs` (`daemon/server-routes-ui.mjs`).
  */
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { COCKPIT_CLIENT_FILES } from "./cockpit-script.mjs";
+import { computeFilesSignature, createHotModuleLoader, isHotReloadableDir } from "./live-hot-loader.mjs";
 import { computeLiveUiBuildId, mountLiveShellRoutes } from "./live-shell-route.mjs";
 import { renderCornerDecisionHtml, renderPeekHtml } from "./peek-ui.mjs";
+import {
+  ROOM_UPLOAD_IMAGE_EXTS,
+  ROOM_UPLOAD_JSON_LIMIT_BYTES,
+  ROOM_UPLOAD_MAX_BYTES,
+  ROOM_UPLOAD_MIME_BY_EXT,
+  ROOM_UPLOAD_TEXT_EXTS,
+  SAFE_UPLOAD_FILE_RE,
+  inferRoomUploadExt,
+  matchesRoomImageMagic,
+  storeRoomAttachmentBuffer,
+} from "./project-room.mjs";
 import { renderProjectRoom } from "./project-room-page.mjs";
 import { renderStandaloneHtml, UI_SOURCE_FILES } from "./standalone-ui.mjs";
 import { renderTeamPage } from "./team-page.mjs";
 import { renderTeamSwarmPage } from "./team-swarm-page.mjs";
+import { mountUiDraftRoutes } from "./ui-draft-store.mjs";
 import {
   API_PREFIX,
   VENDOR_MIME,
@@ -25,80 +39,112 @@ import {
 } from "./server-helpers.mjs";
 
 const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
+const EXTRA_WATCHED_SOURCE_FILES = Object.freeze([
+  "capability-registry.mjs",
+  "team-page-client.mjs",
+  "peek-attachments.mjs",
+]);
+const ALL_WATCHED_SOURCE_FILES = Object.freeze([
+  ...UI_SOURCE_FILES,
+  ...EXTRA_WATCHED_SOURCE_FILES,
+]);
 const WATCHED_UI_BASENAMES = new Set(
-  UI_SOURCE_FILES.map((rel) => String(rel).replace(/\\/g, "/").split("/").pop()),
+  ALL_WATCHED_SOURCE_FILES.map((rel) => String(rel).replace(/\\/g, "/").split("/").pop()),
 );
 
-function mtimeSignature(relFiles) {
-  let sig = "";
+function hashSourceFiles(baseDir, relFiles) {
+  const h = createHash("sha256");
   for (const rel of relFiles) {
+    h.update(String(rel));
+    h.update("\0");
     try {
-      sig += `${rel}:${Math.trunc(statSync(join(DAEMON_DIR, rel)).mtimeMs)}|`;
+      h.update(readFileSync(join(baseDir, String(rel))));
     } catch {
-      sig += `${rel}:0|`;
+      h.update("missing");
     }
+    h.update("\0");
   }
-  return sig;
+  return h.digest("hex");
 }
 
-function createHotModuleRenderer(entryRel, exportName, fallbackFn, depFiles = [entryRel]) {
-  const fullPath = join(DAEMON_DIR, entryRel);
-  let lastSig = mtimeSignature(depFiles);
-  let currentFn = fallbackFn;
-  let pendingLoad = null;
+function createUiRenderers(baseDir, hotReloadEnabled) {
+  const resolvedBase = resolve(baseDir || DAEMON_DIR);
+  const externalSourceDir = !isSameFsPath(resolvedBase, DAEMON_DIR);
+  const loaderEnabled = hotReloadEnabled || externalSourceDir;
 
-  async function refreshIfNeeded() {
-    const nextSig = mtimeSignature(depFiles);
-    if (nextSig === lastSig) return currentFn;
-    if (pendingLoad) return pendingLoad;
-    pendingLoad = (async () => {
-      try {
-        const modUrl = `${pathToFileURL(fullPath).href}?v=${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const mod = await import(modUrl);
-        if (typeof mod?.[exportName] === "function") {
-          currentFn = mod[exportName];
-          lastSig = nextSig;
-        }
-      } catch {
-        // Keep last known good renderer on transient mid-save syntax error.
-      } finally {
-        pendingLoad = null;
-      }
-      return currentFn;
-    })();
-    return pendingLoad;
-  }
+  const hotStandaloneRenderer = createHotModuleLoader({
+    baseDir: resolvedBase,
+    entryRel: "standalone-ui.mjs",
+    depFiles: [
+      "standalone-ui.mjs",
+      "cockpit-styles-tokens.mjs",
+      "cockpit-styles.mjs",
+      "cockpit-script.mjs",
+      "cockpit-script-views.mjs",
+    ],
+    clientScriptFiles: COCKPIT_CLIENT_FILES,
+    fallback: renderStandaloneHtml,
+    enabled: loaderEnabled,
+    loadInitialFromBaseDir: externalSourceDir,
+    extract: (mod) => (typeof mod?.renderStandaloneHtml === "function" ? mod.renderStandaloneHtml : null),
+  });
+  const hotProjectRoomRenderer = createHotModuleLoader({
+    baseDir: resolvedBase,
+    entryRel: "project-room-page.mjs",
+    depFiles: ["project-room-page.mjs", "mobile-report-panel.mjs", "cockpit-styles-tokens.mjs"],
+    fallback: renderProjectRoom,
+    enabled: loaderEnabled,
+    loadInitialFromBaseDir: externalSourceDir,
+    extract: (mod) => (typeof mod?.renderProjectRoom === "function" ? mod.renderProjectRoom : null),
+  });
+  const hotTeamRenderer = createHotModuleLoader({
+    baseDir: resolvedBase,
+    entryRel: "team-page.mjs",
+    depFiles: ["team-page.mjs", "team-page-client.mjs", "cockpit-styles-tokens.mjs"],
+    fallback: renderTeamPage,
+    enabled: loaderEnabled,
+    loadInitialFromBaseDir: externalSourceDir,
+    extract: (mod) => (typeof mod?.renderTeamPage === "function" ? mod.renderTeamPage : null),
+  });
+  const hotTeamSwarmRenderer = createHotModuleLoader({
+    baseDir: resolvedBase,
+    entryRel: "team-swarm-page.mjs",
+    depFiles: ["team-swarm-page.mjs", "cockpit-styles-tokens.mjs"],
+    fallback: renderTeamSwarmPage,
+    enabled: loaderEnabled,
+    loadInitialFromBaseDir: externalSourceDir,
+    extract: (mod) => (typeof mod?.renderTeamSwarmPage === "function" ? mod.renderTeamSwarmPage : null),
+  });
+  const hotPeekRenderer = createHotModuleLoader({
+    baseDir: resolvedBase,
+    entryRel: "peek-ui.mjs",
+    depFiles: ["peek-ui.mjs", "peek-attachments.mjs", "cockpit-styles-tokens.mjs"],
+    fallback: { renderPeekHtml, renderCornerDecisionHtml },
+    enabled: loaderEnabled,
+    loadInitialFromBaseDir: externalSourceDir,
+    extract: (mod) => (
+      typeof mod?.renderPeekHtml === "function" && typeof mod?.renderCornerDecisionHtml === "function"
+        ? { renderPeekHtml: mod.renderPeekHtml, renderCornerDecisionHtml: mod.renderCornerDecisionHtml }
+        : null
+    ),
+  });
 
   return {
-    getSync: () => currentFn,
-    getLatest: refreshIfNeeded,
+    hotStandaloneRenderer,
+    hotProjectRoomRenderer,
+    hotTeamRenderer,
+    hotTeamSwarmRenderer,
+    hotPeekRenderer,
   };
 }
 
-const hotStandaloneRenderer = createHotModuleRenderer(
-  "standalone-ui.mjs",
-  "renderStandaloneHtml",
-  renderStandaloneHtml,
-  ["standalone-ui.mjs", "cockpit-styles-tokens.mjs", "cockpit-styles.mjs", "cockpit-script.mjs", "cockpit-script-views.mjs"],
-);
-const hotProjectRoomRenderer = createHotModuleRenderer(
-  "project-room-page.mjs",
-  "renderProjectRoom",
-  renderProjectRoom,
-  ["project-room-page.mjs", "mobile-report-panel.mjs", "cockpit-styles-tokens.mjs"],
-);
-const hotTeamRenderer = createHotModuleRenderer(
-  "team-page.mjs",
-  "renderTeamPage",
-  renderTeamPage,
-  ["team-page.mjs"],
-);
-const hotTeamSwarmRenderer = createHotModuleRenderer(
-  "team-swarm-page.mjs",
-  "renderTeamSwarmPage",
-  renderTeamSwarmPage,
-  ["team-swarm-page.mjs", "cockpit-styles-tokens.mjs"],
-);
+const defaultProjectRoomRenderer = createHotModuleLoader({
+  baseDir: DAEMON_DIR,
+  entryRel: "project-room-page.mjs",
+  depFiles: ["project-room-page.mjs", "mobile-report-panel.mjs", "cockpit-styles-tokens.mjs"],
+  fallback: renderProjectRoom,
+  extract: (mod) => (typeof mod?.renderProjectRoom === "function" ? mod.renderProjectRoom : null),
+});
 
 const FAVICON_SVG = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#1F6F5B"/><path d="M9 11h14v3H12.5v3.5h9v3h-9V24H23v3H9V11z" fill="#F7F7F5"/></svg>',
@@ -114,9 +160,13 @@ const STRICT_PAGE_CSP =
  */
 export function mountCoreUiRoutes(webServer, ctx) {
   const {
+    exoHome = "",
     version,
     uiBuildId,
     startedAtMs,
+    sourceDir: explicitSourceDir,
+    hotReload: explicitHotReload,
+    watchDebounceMs: explicitWatchDebounceMs,
     getHost,
     getPort,
     getOrigin,
@@ -127,22 +177,94 @@ export function mountCoreUiRoutes(webServer, ctx) {
     listWorkspaces,
     resolveWorkspaceEntrySync,
     emitDaemonEvent,
+    onUiBuildIdChanged,
+    refreshCapabilityRegistry,
   } = ctx;
 
+  const sourceDir = typeof explicitSourceDir === "string" && explicitSourceDir.trim()
+    ? resolve(explicitSourceDir.trim())
+    : DAEMON_DIR;
+  const externalSourceDir = !isSameFsPath(sourceDir, DAEMON_DIR);
+  const hotReloadEnabled = typeof explicitHotReload === "boolean"
+    ? explicitHotReload
+    : isHotReloadableDir(sourceDir);
+  const watchDebounceMs = Math.max(30, Number(explicitWatchDebounceMs) || 220);
+
+  const {
+    hotStandaloneRenderer,
+    hotProjectRoomRenderer,
+    hotTeamRenderer,
+    hotTeamSwarmRenderer,
+    hotPeekRenderer,
+  } = createUiRenderers(sourceDir, hotReloadEnabled);
+
   const disposers = [];
-  let cachedLiveBuildId = String(uiBuildId || "").trim() || computeLiveUiBuildId();
-  let cachedLiveSig = mtimeSignature(UI_SOURCE_FILES);
+  const initialExtraDigest = hotReloadEnabled
+    ? hashSourceFiles(sourceDir, EXTRA_WATCHED_SOURCE_FILES)
+    : "";
+  let cachedLiveBuildId = (!externalSourceDir && String(uiBuildId || "").trim())
+    || computeLiveUiBuildId({ sourceDir });
+  let lastEmittedBuildId = cachedLiveBuildId;
+  let cachedLiveSig = hotReloadEnabled
+    ? computeFilesSignature(sourceDir, ALL_WATCHED_SOURCE_FILES).sig
+    : "";
+
   const getLiveUiBuildId = () => {
-    const nextSig = mtimeSignature(UI_SOURCE_FILES);
+    if (!hotReloadEnabled) return cachedLiveBuildId;
+    const nextSig = computeFilesSignature(sourceDir, ALL_WATCHED_SOURCE_FILES).sig;
     if (nextSig !== cachedLiveSig) {
       cachedLiveSig = nextSig;
-      cachedLiveBuildId = computeLiveUiBuildId();
+      const baseBuildId = computeLiveUiBuildId({ sourceDir });
+      const extraDigest = hashSourceFiles(sourceDir, EXTRA_WATCHED_SOURCE_FILES);
+      cachedLiveBuildId = extraDigest === initialExtraDigest
+        ? baseBuildId
+        : createHash("sha256").update(`${baseBuildId}\0${extraDigest}`).digest("hex").slice(0, 8);
     }
     return cachedLiveBuildId;
   };
 
-  // Watch UI source files on disk so frontend edits hot-apply without restarting the daemon.
-  if (typeof emitDaemonEvent === "function" && process.env.EXO_DISABLE_UI_WATCH !== "1") {
+  // Preserve last known good HTML per render key so transient mid-save syntax errors in
+  // cockpit-client/*.js or UI templates never break or white-screen active pages.
+  const lastGoodHtmlCache = new Map();
+  const rememberGoodHtml = (key, html) => {
+    if (typeof html === "string" && html.length > 0) {
+      if (lastGoodHtmlCache.size > 32 && !lastGoodHtmlCache.has(key)) {
+        const oldest = lastGoodHtmlCache.keys().next().value;
+        if (oldest !== undefined) lastGoodHtmlCache.delete(oldest);
+      }
+      lastGoodHtmlCache.set(key, html);
+    }
+  };
+
+  async function renderStandaloneHtmlSafe(meta, res = null) {
+    const cacheKey = `standalone:${meta.embeddedHost || "web"}:${meta.workspaceDir || ""}`;
+    const renderFn = await hotStandaloneRenderer.getLatest();
+    if (!hotStandaloneRenderer.isClientHealthy()) {
+      const fallbackHtml = lastGoodHtmlCache.get(cacheKey);
+      if (fallbackHtml) {
+        res?.setHeader?.("x-exoskeleton-hot-fallback", "1");
+        return fallbackHtml;
+      }
+    }
+    try {
+      const html = String(renderFn(meta));
+      if (hotStandaloneRenderer.isClientHealthy()) {
+        rememberGoodHtml(cacheKey, html);
+      }
+      return html;
+    } catch {
+      const fallbackHtml = lastGoodHtmlCache.get(cacheKey);
+      if (fallbackHtml) {
+        res?.setHeader?.("x-exoskeleton-hot-fallback", "1");
+        return fallbackHtml;
+      }
+      return String(renderStandaloneHtml(meta));
+    }
+  }
+
+  // Watch UI & capability copy source files on disk so dev edits hot-apply without restarting the daemon.
+  // Disabled automatically in packaged/production builds (`hotReloadEnabled === false`) for zero overhead.
+  if (hotReloadEnabled && typeof emitDaemonEvent === "function" && process.env.EXO_DISABLE_UI_WATCH !== "1") {
     let watchTimer = null;
     const changedFiles = new Set();
     const resolveUiUpdateTargets = (files) => {
@@ -155,15 +277,22 @@ export function mountCoreUiRoutes(webServer, ctx) {
           targets.add("rooms");
         } else if (f === "team-swarm-page.mjs") {
           targets.add("swarm");
-        } else if (f === "team-page.mjs") {
+        } else if (f === "team-page.mjs" || f === "team-page-client.mjs") {
           targets.add("team");
-        } else if (f === "peek-ui.mjs") {
+        } else if (f === "peek-ui.mjs" || f === "peek-attachments.mjs") {
           targets.add("peek");
         } else {
           targets.add("cockpit");
         }
       }
       return targets.has("all") ? ["all"] : [...targets];
+    };
+    const resolveHotChangeKind = (files) => {
+      const hasCatalog = files.includes("capability-registry.mjs");
+      const hasUi = files.some((f) => f && f !== "capability-registry.mjs");
+      if (hasCatalog && hasUi) return "all";
+      if (hasCatalog) return "catalog";
+      return "ui";
     };
     const onUiFileEvent = (_eventType, fileName) => {
       const base = fileName ? String(fileName).replace(/\\/g, "/").split("/").pop() : "";
@@ -174,27 +303,36 @@ export function mountCoreUiRoutes(webServer, ctx) {
         watchTimer = null;
         const files = [...changedFiles];
         changedFiles.clear();
-        const prevBuildId = cachedLiveBuildId;
         const nextBuildId = getLiveUiBuildId();
         await Promise.all([
           hotStandaloneRenderer.getLatest(),
           hotProjectRoomRenderer.getLatest(),
           hotTeamRenderer.getLatest(),
           hotTeamSwarmRenderer.getLatest(),
+          hotPeekRenderer.getLatest(),
+          typeof refreshCapabilityRegistry === "function"
+            ? Promise.resolve(refreshCapabilityRegistry()).catch(() => null)
+            : Promise.resolve(null),
         ]);
-        if (nextBuildId && nextBuildId !== prevBuildId) {
-          emitDaemonEvent("ui.updated", {
+        if (nextBuildId && nextBuildId !== lastEmittedBuildId) {
+          lastEmittedBuildId = nextBuildId;
+          try { onUiBuildIdChanged?.(nextBuildId); } catch { /* ignore */ }
+          const payload = {
             uiBuildId: nextBuildId,
             file: files[files.length - 1] || base || "",
             files,
             targets: resolveUiUpdateTargets(files),
+            kind: resolveHotChangeKind(files),
             at: new Date().toISOString(),
-          });
+          };
+          emitDaemonEvent("ui.updated", payload);
+          emitDaemonEvent("ui.hot_changed", payload);
         }
-      }, 220);
+      }, watchDebounceMs);
       watchTimer.unref?.();
     };
-    for (const watchDir of [DAEMON_DIR, join(DAEMON_DIR, "cockpit-client")]) {
+    for (const watchDir of [sourceDir, join(sourceDir, "cockpit-client")]) {
+      if (!existsSync(watchDir)) continue;
       try {
         const w = watch(watchDir, { persistent: false }, onUiFileEvent);
         w.on?.("error", () => {});
@@ -246,14 +384,13 @@ export function mountCoreUiRoutes(webServer, ctx) {
       const qWs = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("workspaceDir")?.trim() || "";
       if (qWs) uiWorkspaceDir = resolveWorkspaceEntrySync({ workspaceDir: qWs }).workspaceDir;
     } catch { /* keep active workspace on invalid UI query */ }
-    const renderFn = await hotStandaloneRenderer.getLatest();
-    const html = renderFn({
+    const html = await renderStandaloneHtmlSafe({
       version,
       buildId: getLiveUiBuildId(),
       apiPrefix: API_PREFIX,
       workspaceDir: uiWorkspaceDir,
       port: getPort(),
-    });
+    }, res);
     sendHtml(res, 200, html);
   };
 
@@ -286,6 +423,7 @@ export function mountCoreUiRoutes(webServer, ctx) {
     apiPrefix: API_PREFIX,
     checkAccess: checkLocalDaemonAccess,
     renderHtml: (meta) => hotStandaloneRenderer.getSync()(meta),
+    renderHtmlAsync: (meta) => renderStandaloneHtmlSafe(meta),
     getBuildId: () => getLiveUiBuildId(),
     getPort,
     getOrigin,
@@ -294,6 +432,13 @@ export function mountCoreUiRoutes(webServer, ctx) {
     sendJson,
   });
   disposers.push(() => liveShell.dispose());
+
+  const uiDrafts = mountUiDraftRoutes(webServer, {
+    exoHome,
+    emitEvent: emitDaemonEvent,
+    checkAccess: checkLocalDaemonAccess,
+  });
+  disposers.push(() => uiDrafts.dispose());
 
   disposers.push(
     webServer.register({
@@ -335,7 +480,15 @@ export function mountCoreUiRoutes(webServer, ctx) {
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderTeamFn = await hotTeamRenderer.getLatest();
-        sendHtml(res, 200, renderTeamFn(allWs.length === 0 ? { defaultWorkspaceDir: resolvedWs } : undefined));
+        const teamCacheKey = `team:${allWs.length === 0 ? resolvedWs : ""}`;
+        let teamHtml;
+        try {
+          teamHtml = String(renderTeamFn(allWs.length === 0 ? { defaultWorkspaceDir: resolvedWs } : undefined));
+          rememberGoodHtml(teamCacheKey, teamHtml);
+        } catch {
+          teamHtml = lastGoodHtmlCache.get(teamCacheKey) || renderTeamPage(allWs.length === 0 ? { defaultWorkspaceDir: resolvedWs } : undefined);
+        }
+        sendHtml(res, 200, teamHtml);
       },
     }),
   );
@@ -357,7 +510,15 @@ export function mountCoreUiRoutes(webServer, ctx) {
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderSwarmFn = await hotTeamSwarmRenderer.getLatest();
-        sendHtml(res, 200, renderSwarmFn());
+        const swarmBuildId = getLiveUiBuildId();
+        let swarmHtml;
+        try {
+          swarmHtml = String(renderSwarmFn({ buildId: swarmBuildId }));
+          rememberGoodHtml("swarm", swarmHtml);
+        } catch {
+          swarmHtml = lastGoodHtmlCache.get("swarm") || renderTeamSwarmPage({ buildId: swarmBuildId });
+        }
+        sendHtml(res, 200, swarmHtml);
       },
     }),
   );
@@ -367,7 +528,7 @@ export function mountCoreUiRoutes(webServer, ctx) {
       kind: "exact",
       path: "/peek",
       auth: "anonymous",
-      handler: (req, res) => {
+      handler: async (req, res) => {
         const gate = checkLocalDaemonAccess(req);
         if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
         if ((req.method || "GET").toUpperCase() !== "GET") {
@@ -375,7 +536,15 @@ export function mountCoreUiRoutes(webServer, ctx) {
           sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
           return;
         }
-        sendHtml(res, 200, renderPeekHtml({ version, apiPrefix: API_PREFIX }));
+        const peekMod = await hotPeekRenderer.getLatest();
+        let html;
+        try {
+          html = String(peekMod.renderPeekHtml({ version, apiPrefix: API_PREFIX }));
+          rememberGoodHtml("peek", html);
+        } catch {
+          html = lastGoodHtmlCache.get("peek") || renderPeekHtml({ version, apiPrefix: API_PREFIX });
+        }
+        sendHtml(res, 200, html);
       },
     }),
   );
@@ -385,7 +554,7 @@ export function mountCoreUiRoutes(webServer, ctx) {
       kind: "exact",
       path: "/corner-decision",
       auth: "anonymous",
-      handler: (req, res) => {
+      handler: async (req, res) => {
         const gate = checkLocalDaemonAccess(req);
         if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
         if ((req.method || "GET").toUpperCase() !== "GET") {
@@ -393,7 +562,15 @@ export function mountCoreUiRoutes(webServer, ctx) {
           sendJson(res, 405, { ok: false, error: `Method ${req.method} not allowed` });
           return;
         }
-        sendHtml(res, 200, renderCornerDecisionHtml({ version, apiPrefix: API_PREFIX }));
+        const peekMod = await hotPeekRenderer.getLatest();
+        let html;
+        try {
+          html = String(peekMod.renderCornerDecisionHtml({ version, apiPrefix: API_PREFIX }));
+          rememberGoodHtml("corner-decision", html);
+        } catch {
+          html = lastGoodHtmlCache.get("corner-decision") || renderCornerDecisionHtml({ version, apiPrefix: API_PREFIX });
+        }
+        sendHtml(res, 200, html);
       },
     }),
   );
@@ -430,6 +607,10 @@ export function mountCoreUiRoutes(webServer, ctx) {
 
   return {
     liveShell,
+    uiDrafts,
+    getLiveUiBuildId,
+    hotReloadEnabled,
+    hotProjectRoomRenderer,
     dispose() {
       for (const fn of disposers.splice(0)) {
         try { fn(); } catch { /* ignore */ }
@@ -438,40 +619,24 @@ export function mountCoreUiRoutes(webServer, ctx) {
   };
 }
 
-const ROOM_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const ROOM_PAGE_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-const ROOM_UPLOAD_MIME_BY_EXT = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".md": "text/markdown; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".csv": "text/csv; charset=utf-8",
-  ".cdxml": "application/xml; charset=utf-8",
-  ".cdx": "application/octet-stream",
-};
-const ROOM_UPLOAD_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
-function matchesImageMagic(buf, ext) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
-  if (ext === ".png") return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
-  if (ext === ".jpg" || ext === ".jpeg") return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  if (ext === ".gif") return buf.length >= 6 && (buf.subarray(0, 6).toString("ascii") === "GIF87a" || buf.subarray(0, 6).toString("ascii") === "GIF89a");
-  if (ext === ".webp") return buf.length >= 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP";
-  return false;
+  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+function buildContentDisposition(mode, fallbackFileName, requestedName = "") {
+  const cleanReq = typeof requestedName === "string"
+    ? requestedName.replace(/[\x00-\x1f\x7f\\/"]/g, "_").trim().slice(0, 140)
+    : "";
+  const chosen = cleanReq || fallbackFileName;
+  const asciiFallback = chosen.replace(/[^\x20-\x7e]/g, "_").replace(/["\\;]/g, "_") || fallbackFileName;
+  const utf8Part = chosen !== asciiFallback ? `; filename*=UTF-8''${encodeURIComponent(chosen)}` : "";
+  return `${mode}; filename="${asciiFallback}"${utf8Part}`;
 }
-const SAFE_UPLOAD_FILE_RE = /^[a-z0-9_-]{8,64}\.[a-z0-9]{1,8}$/i;
 
 /**
  * Mount `/rooms` page, `/api/exoskeleton/project-room` JSON endpoint, and
  * loopback-only room image/file attachment upload & read routes.
  */
-export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
+export function mountProjectRoomRoutes(webServer, { group, exoHome = "", hotProjectRoomRenderer = defaultProjectRoomRenderer }) {
   const disposers = [];
   const uploadDir = exoHome ? join(exoHome, "room-uploads") : "";
 
@@ -496,63 +661,34 @@ export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
           }
           let body;
           try {
-            body = await readJsonBody(req, 15 * 1024 * 1024);
+            body = await readJsonBody(req, ROOM_UPLOAD_JSON_LIMIT_BYTES);
           } catch {
-            return sendJson(res, 400, { ok: false, error: "无法读取附件内容（单文件上限 10MB）。" });
+            return sendJson(res, 400, { ok: false, error: "无法读取附件内容（单文件上限 20MB）。" });
           }
           const rawName = typeof body?.name === "string" ? body.name.replace(/[\x00-\x1f\\/]/g, "_").trim().slice(0, 140) : "";
           const rawMime = typeof body?.mime === "string" ? body.mime.trim().toLowerCase() : "";
           const rawB64 = typeof body?.dataBase64 === "string" ? body.dataBase64.replace(/^data:[^;]+;base64,/i, "").trim() : "";
           if (!rawB64) return sendJson(res, 400, { ok: false, error: "附件内容为空。" });
-          let ext = extname(rawName).toLowerCase();
-          if (!ext || !ROOM_UPLOAD_MIME_BY_EXT[ext]) {
-            if (rawMime.includes("png")) ext = ".png";
-            else if (rawMime.includes("jpeg") || rawMime.includes("jpg")) ext = ".jpg";
-            else if (rawMime.includes("webp")) ext = ".webp";
-            else if (rawMime.includes("gif")) ext = ".gif";
-            else if (rawMime.includes("pdf")) ext = ".pdf";
-            else if (rawMime.includes("json")) ext = ".json";
-            else if (rawMime.includes("markdown")) ext = ".md";
-            else if (rawMime.includes("text/plain")) ext = ".txt";
-          }
-          if (!ext || !ROOM_UPLOAD_MIME_BY_EXT[ext]) {
-            return sendJson(res, 415, { ok: false, error: "暂不支持该文件格式（支持 png/jpg/webp/gif/pdf/md/txt/json/csv/cdxml/cdx）。" });
+          const ext = inferRoomUploadExt(rawName, rawMime);
+          if (!ext || !Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, ext)) {
+            return sendJson(res, 415, { ok: false, error: "暂不支持该文件格式（支持常见图片、PDF、Markdown、TXT、JSON、代码、CDXML、Office 文档及压缩包）。" });
           }
           const buf = Buffer.from(rawB64, "base64");
           if (!buf.length || buf.length > ROOM_UPLOAD_MAX_BYTES) {
-            return sendJson(res, 413, { ok: false, error: "单文件大小须在 1 字节至 10MB 之间。" });
+            return sendJson(res, 413, { ok: false, error: "单文件大小须在 1 字节至 20MB 之间。" });
           }
-          const contentSha = createHash("sha256").update(buf).digest("hex");
-          const id = `att-${contentSha.slice(0, 16)}`;
-          const safeFile = `sha-${contentSha.slice(0, 24)}${ext}`;
-          const filePath = join(uploadDir, safeFile);
-          try {
-            mkdirSync(uploadDir, { recursive: true, mode: 0o700 });
-            if (!existsSync(filePath)) {
-              try {
-                writeFileSync(filePath, buf, { flag: "wx", mode: 0o600 });
-              } catch (e) {
-                if (e?.code !== "EEXIST") throw e;
-              }
-            }
-          } catch {
-            return sendJson(res, 500, { ok: false, error: "保存附件失败，请检查本机磁盘权限。" });
+          const stored = storeRoomAttachmentBuffer({
+            exoHome,
+            buf,
+            name: rawName || (`贴图${ext}`),
+            ext,
+          });
+          if (!stored.ok) {
+            return sendJson(res, stored.status || 500, { ok: false, error: stored.error });
           }
-          const displayName = rawName || (`贴图${ext}`);
-          const realImage = ROOM_UPLOAD_IMAGE_EXTS.has(ext) && matchesImageMagic(buf, ext);
-          const kind = realImage ? "image" : "file";
           return sendJson(res, 200, {
             ok: true,
-            attachment: {
-              id,
-              sha256: contentSha,
-              name: displayName,
-              kind,
-              mime: realImage ? ROOM_UPLOAD_MIME_BY_EXT[ext] : "application/octet-stream",
-              size: buf.length,
-              path: filePath,
-              url: `/api/exoskeleton/project-room/upload/${safeFile}`,
-            },
+            attachment: stored.attachment,
           });
         },
       }),
@@ -570,26 +706,49 @@ export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
             res.setHeader("Allow", "GET");
             return sendJson(res, 405, { ok: false, error: "只支持读取附件。" });
           }
-          const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+          const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+          const pathname = parsedUrl.pathname;
           const fileName = pathname.slice("/api/exoskeleton/project-room/upload/".length);
           if (!SAFE_UPLOAD_FILE_RE.test(fileName)) {
             return sendJson(res, 400, { ok: false, error: "附件名称无效。" });
           }
           const ext = extname(fileName).toLowerCase();
-          const mime = ROOM_UPLOAD_MIME_BY_EXT[ext];
-          if (!mime) return sendJson(res, 404, { ok: false, error: "附件不存在。" });
+          if (!Object.hasOwn(ROOM_UPLOAD_MIME_BY_EXT, ext)) {
+            return sendJson(res, 404, { ok: false, error: "附件不存在。" });
+          }
           const targetPath = join(uploadDir, fileName);
           if (!existsSync(targetPath)) return sendJson(res, 404, { ok: false, error: "附件不存在。" });
           try {
             const buf = readFileSync(targetPath);
+            const wantDownload = parsedUrl.searchParams.get("download") === "1";
+            const requestedName = parsedUrl.searchParams.get("name") || "";
+            let contentType = ROOM_UPLOAD_MIME_BY_EXT[ext] || "application/octet-stream";
+            let canInline = false;
+            if (ROOM_UPLOAD_IMAGE_EXTS.has(ext)) {
+              if (matchesRoomImageMagic(buf, ext)) {
+                canInline = !wantDownload;
+              } else {
+                contentType = "application/octet-stream";
+                canInline = false;
+              }
+            } else if (ext === ".pdf") {
+              contentType = "application/pdf";
+              canInline = !wantDownload;
+            } else if (ROOM_UPLOAD_TEXT_EXTS.has(ext)) {
+              contentType = "text/plain; charset=utf-8";
+              canInline = !wantDownload;
+            } else {
+              canInline = false;
+            }
             res.statusCode = 200;
-            res.setHeader("Content-Type", mime);
+            res.setHeader("Content-Type", contentType);
             res.setHeader("Content-Length", String(buf.length));
             res.setHeader("Cache-Control", "private, max-age=3600");
             res.setHeader("X-Content-Type-Options", "nosniff");
-            if (!ROOM_UPLOAD_IMAGE_EXTS.has(ext) && ext !== ".pdf") {
-              res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
-            }
+            res.setHeader(
+              "Content-Disposition",
+              buildContentDisposition(canInline ? "inline" : "attachment", fileName, requestedName),
+            );
             res.end(buf);
           } catch {
             return sendJson(res, 500, { ok: false, error: "读取附件失败。" });
@@ -599,6 +758,7 @@ export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
     );
   }
 
+  let lastGoodRoomHtml = "";
   disposers.push(
     webServer.register({
       kind: "exact",
@@ -615,7 +775,14 @@ export function mountProjectRoomRoutes(webServer, { group, exoHome = "" }) {
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Content-Security-Policy", ROOM_PAGE_CSP);
         const renderRoomFn = await hotProjectRoomRenderer.getLatest();
-        return sendHtml(res, 200, renderRoomFn());
+        let html;
+        try {
+          html = String(renderRoomFn());
+          lastGoodRoomHtml = html;
+        } catch {
+          html = lastGoodRoomHtml || renderProjectRoom();
+        }
+        return sendHtml(res, 200, html);
       },
     }),
   );

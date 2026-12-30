@@ -98,14 +98,14 @@ export const tools = [
   ),
   tool(
     "exo_receipt",
-    "按 deliveryId 和收件会话 targetSessionId 查发出的信或本会话收到的回信。readConfirmed 只表示已读。拿到 replyDeliveryId 后用 exo_inbox({deliveryId:replyDeliveryId}) 读回信，验收另查工单。",
+    "按 deliveryId 和收件会话 targetSessionId 查发出的信或本会话收到的回信。targetSessionId 不能代替调用者身份。readConfirmed 只表示已读。拿到 replyDeliveryId 后用 exo_inbox({deliveryId:replyDeliveryId}) 读回信，验收另查工单。",
     { deliveryId: str, targetSessionId: str },
     ["deliveryId", "targetSessionId"],
     readOnly,
   ),
   tool(
     "exo_inbox",
-    "查询当前会话的信件指针，或按 deliveryId 直取完整原文与签收证据。读回信时传原回执中的 replyDeliveryId。签收用 project-team.ack。",
+    "查询当前会话的信件指针，或按 deliveryId 直取完整原文与签收证据。共享入口仅显示宿主级信件，定向来信用原会话的 exo-team.mjs inbox。读回信时传原回执中的 replyDeliveryId。签收用 project-team.ack。",
     { deliveryId: { type: "string" } },
     [],
     readOnly,
@@ -288,15 +288,19 @@ async function confirmRoomRoute(action, params, help) {
   if (has("roomId")) throw new Error("project-team 自建群请用 args.groupId，未打开默认群。");
   if (has("args") || has("payload") || (action==="room_history" && has("requestId")))
     throw new Error("群参数放在一层 args。按本人原请求号查询请传 sentRequestId。");
-  const fields={groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
+  const fields={...(action==="room_send"&&String(params.detail??"").trim()?{detail:"roomDetail"}:{}),
+    ...(action==="room_history"?{threadId:"threadHistory",participantsOnly:"participantsOnly"}:{}),groupId:"customGroupId",sentRequestId:"sentRequestId",notify:"projectAddresses"};
   const keys=Object.keys(fields).filter(has);
   if (!keys.length) return;
   const protocol=(await help())?.roomProtocol;
   for(const k of keys) if(protocol?.[fields[k]]!==true)
-    throw new Error("中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
+    throw new Error(k==="detail"?"当前项目通道未确认支持技术明细。正文和明细尚未送出，请先更新中枢。":
+      "中枢未声明支持 "+k+"，未读取或发送群消息。请核对当前中枢版本。");
 }
 
 function confirmSentOriginal(action, params, data) {
+  if (action==="room_send" && typeof params.detail==="string" && params.detail.trim() && data?.room?.message?.detail!==params.detail)
+    throw new Error("群消息已有回执，技术明细未核对一致。请用 sentRequestId 查原号，勿重发。");
   if (action!=="room_history" || !params.sentRequestId) return;
   const page=data?.room;
   if (page?.sentRequestId!==params.sentRequestId || page.messages?.length!==1 || page.messages[0]?.self!==true)
@@ -336,6 +340,13 @@ async function projectCall(api, ws, action, args, bind = true) {
   }
   return r.data;
 }
+
+const sharedInboxHint = "共享入口缺少会话身份。请在原会话用 exo_inbox({}) 所列 projectAccess.client（exo-team.mjs）运行 inbox，"
+  + "以 UTF-8 JSON 标准输入传 workspaceDir 和原 deliveryId。";
+const sharedReceiptHint = '共享入口缺少会话身份。请在原会话运行 node "' + fileURLToPath(new URL("./client.mjs", import.meta.url))
+  + '" exo_receipt，以 UTF-8 JSON 标准输入传原 deliveryId 和 targetSessionId。';
+const sessionMail = d => Boolean((d?.targetHostId === "codex" && d.targetSessionId)
+  || (d?.fromHost === "codex" && (d.fromSessionId || d.allowReply)));
 
 const timestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value));
 function receiptDiagnostic(d, readConfirmed) {
@@ -448,19 +459,20 @@ export async function call(name, a = {}, api, signal) {
   if (name === "exo_open" || name === "exo_open_status") return openSession(name, a, ws, spec, api);
 
   const base = "/api/exoskeleton/sessions/";
+  const self = process.env.CODEX_THREAD_ID?.trim() || "";
   if (name === "exo_inbox") {
     const did = typeof a.deliveryId === "string" ? a.deliveryId.trim() : "";
-    const sender = process.env.CODEX_THREAD_ID?.trim();
-    const query = new URLSearchParams({forHost:"codex",...(sender ? {forSessionId:sender} : {}),...(did ? {deliveryId:did} : {})});
+    const query = new URLSearchParams({forHost:"codex",...(self ? {forSessionId:self} : {}),...(did ? {deliveryId:did} : {})});
     const qs = "delivery?" + query;
     const result = await api(base + qs);
-    const belongs = d => (d?.fromHost === "codex" &&
-      (d.fromSessionId ? d.fromSessionId===sender : !d.allowReply && !sender)) || (d?.targetHostId === "codex" &&
-      (!d.targetSessionId || d.targetSessionId === process.env.CODEX_THREAD_ID));
-    if (did) check(result.delivery?.deliveryId === did && belongs(result.delivery), "没有与 Codex 相关的这条投递");
+    const belongs = d => (d?.targetHostId === "codex" && (!d.targetSessionId || d.targetSessionId === self))
+      || (d?.fromHost === "codex" && (d.fromSessionId ? d.fromSessionId === self : !self && !sessionMail(d)));
+    if (did) check(result.delivery?.deliveryId === did && belongs(result.delivery),
+      !self && sessionMail(result.delivery) ? sharedInboxHint : "该投递与当前 Codex 会话不匹配，请在原会话核对投递编号。");
     else if (result.pointers) {
       result.pointers = result.pointers.filter(belongs);
       result.count = result.pointers.length;
+      if (!self) result.sessionHint = "共享入口仅列宿主级信件。定向来信用原会话的 projectAccess.client inbox。";
     }
     return result;
   }
@@ -473,11 +485,11 @@ export async function call(name, a = {}, api, signal) {
     const message = a.message.trim();
     check(message.length <= 16000, "正文超过 16000，请先精简或附文件路径");
     const key = "codex-" + digest(JSON.stringify([ws, sid, a.requestId]));
-    if (a.allowReply === true) check(uuid.test(process.env.CODEX_THREAD_ID || ""),
+    if (a.allowReply === true) check(uuid.test(self),
       "请求回信需从原 Codex 会话发起。");
     const sent = await api(base + "send", {
       fromHost: "codex",
-      ...(process.env.CODEX_THREAD_ID ? { fromSessionId: process.env.CODEX_THREAD_ID } : {}),
+      ...(self ? { fromSessionId: self } : {}),
       workspaceDir: ws,
       targetHostId: "antigravity",
       targetSessionId: sid,
@@ -488,7 +500,7 @@ export async function call(name, a = {}, api, signal) {
     });
     id = sent.deliveryId;
     check(sent.targetSessionId === sid && id, "未确认目标，不自动重发");
-    check(sent.delivery?.message === message && (sent.delivery.fromSessionId || "") === (process.env.CODEX_THREAD_ID || ""),
+    check(sent.delivery?.message === message && (sent.delivery.fromSessionId || "") === self,
       "发件会话、正文或请求编号冲突，检查投递 " + id);
   }
   check(id.length <= 100, "投递编号过长");
@@ -498,7 +510,7 @@ export async function call(name, a = {}, api, signal) {
   } catch (e) {
     throw Error("尚未核实 " + id + "，请查询回执。" + e.message);
   }
-  const self = process.env.CODEX_THREAD_ID?.trim();
+  if (name === "exo_receipt" && !self && d?.deliveryId === id && sessionMail(d)) throw Error(sharedReceiptHint);
   if (name === "exo_receipt" && d?.deliveryId === id && d.targetHostId === "codex" &&
       self && d.targetSessionId === self && sid === self) {
     const confirmed = ["acknowledged","in_progress","done"].includes(d.ackStatus) &&
@@ -510,8 +522,11 @@ export async function call(name, a = {}, api, signal) {
       ...(d.replyTo ? {replyTo:d.replyTo} : {}), ...receiptDiagnostic(d, confirmed),
       readOriginal: {tool:"exo_inbox", arguments:{deliveryId:id}} };
   }
-  check(d?.deliveryId === id && d.fromHost === "codex" && d.targetHostId === "antigravity" && d.targetSessionId === sid, "回执不匹配 " + id + "。请核对原收件会话。若是给本会话的回信，请用 exo_inbox 并传 deliveryId。");
-  if (d.allowReply || d.fromSessionId) check(d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID, "请在原发件会话核对回执");
+  // project-team can send between Codex sessions. exo_send still targets Antigravity only.
+  const sameHostReceipt = name === "exo_receipt" && d?.targetHostId === "codex" && !!self && d.fromSessionId === self;
+  check(d?.deliveryId === id && d.fromHost === "codex" && d.targetSessionId === sid &&
+    (d.targetHostId === "antigravity" || sameHostReceipt), "回执不匹配 " + id + "。请核对原收件会话。若是给本会话的回信，请用 exo_inbox 并传 deliveryId。");
+  if (d.allowReply || d.fromSessionId) check(d.fromSessionId && d.fromSessionId === self, "请在原发件会话核对回执");
   if (ws) check(same(d.workspaceDir, ws) && d.message === a.message.trim(), "回执内容不一致 " + id);
   const ackSt = String(d.ackStatus || "").toLowerCase();
   const readConfirmed = !!(["acknowledged", "in_progress", "done"].includes(ackSt) &&
@@ -524,7 +539,7 @@ export async function call(name, a = {}, api, signal) {
     deliveryStatus: d.deliveryStatus,
     handoffNoteId: d.handoffNoteId,
     ...(d.allowReply ? { allowReply: true } : {}),
-    ...(d.replyDeliveryId && d.fromSessionId && d.fromSessionId === process.env.CODEX_THREAD_ID
+    ...(d.replyDeliveryId && d.fromSessionId && d.fromSessionId === self
       ? { replyDeliveryId: d.replyDeliveryId, readReply:{tool:"exo_inbox", arguments:{deliveryId:d.replyDeliveryId}} } : {}),
     ...receiptDiagnostic(d, readConfirmed),
   };
@@ -638,7 +653,8 @@ export async function serve(options = {}) {
         const requested = m.params?.protocolVersion;
         ready = true;
         reply({ result: { protocolVersion: supported.includes(requested) ? requested : supported[0],
-          capabilities: { tools: {} }, serverInfo: { name: "exo-codex", version }, instructions } });
+          capabilities: { tools: {}, experimental: { "exoskeleton/roomProtocol": { preflight: 1 } } },
+          serverInfo: { name: "exo-codex", version }, instructions } });
       } else if (m.method === "ping") reply({ result: {} });
       else if (!ready) error(-32002, "请先初始化");
       else if (m.method === "tools/list") reply({ result: { tools } });

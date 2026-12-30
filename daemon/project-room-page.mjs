@@ -1,6 +1,8 @@
 /** Local, same-origin project room & member direct view for the owner. No external resources. */
 import { renderCockpitTokenStyles } from "./cockpit-styles-tokens.mjs";
 import { reportMarkup, reportStyles, mobileReportClient } from "./mobile-report-panel.mjs";
+import { thoughtViewHtml } from "./thought-view.mjs";
+import { renderUiErrorHumanizerClientSnippet } from "./ui-error-humanizer.mjs";
 
 export function renderProjectRoom() {
   return `<!doctype html>
@@ -25,6 +27,7 @@ html[data-theme="light"]{
   --btn:var(--exo-action-primary-ink,#FFFFFF);
   --host-ag:var(--exo-role-host,#4653C4);--host-ag-bg:var(--exo-role-host-soft,rgba(70,83,196,.09));
   --host-codex:var(--exo-role-fast,#1D7B6E);--host-codex-bg:var(--exo-role-fast-soft,rgba(29,123,110,.09));
+  --host-api:#0F766E;--host-api-bg:rgba(15,118,110,.10);--host-api-ring:rgba(180,105,14,.30);
   --host-dsh:var(--exo-role-critic,#834794);--host-dsh-bg:var(--exo-role-critic-soft,rgba(131,71,148,.09));
   --host-mobile:var(--exo-role-mobile,#BD5F3E);--host-mobile-bg:var(--exo-role-mobile-soft,rgba(189,95,62,.09));
   --shadow:var(--exo-shadow-sm);
@@ -41,6 +44,7 @@ html[data-theme="light"]{
     --exo-role-fast:#54C9B8;--exo-role-fast-soft:rgba(84,201,184,.12);
     --exo-role-critic:#CB92DE;--exo-role-critic-soft:rgba(203,146,222,.12);
     --exo-role-mobile:#EC9374;--exo-role-mobile-soft:rgba(236,147,116,.12);
+    --host-api:#5EEAD4;--host-api-bg:rgba(45,212,191,.13);--host-api-ring:rgba(232,171,84,.34);
     --shadow:0 4px 18px rgba(0,0,0,.36);
   }
 }
@@ -61,6 +65,7 @@ html[data-theme="dark"]{
   --btn:var(--exo-action-primary-ink,#FFFFFF);
   --host-ag:var(--exo-role-host,#8C98FF);--host-ag-bg:var(--exo-role-host-soft,rgba(140,152,255,.13));
   --host-codex:var(--exo-role-fast,#54C9B8);--host-codex-bg:var(--exo-role-fast-soft,rgba(84,201,184,.12));
+  --host-api:#5EEAD4;--host-api-bg:rgba(45,212,191,.13);--host-api-ring:rgba(232,171,84,.34);
   --host-dsh:var(--exo-role-critic,#CB92DE);--host-dsh-bg:var(--exo-role-critic-soft,rgba(203,146,222,.12));
   --host-mobile:var(--exo-role-mobile,#EC9374);--host-mobile-bg:var(--exo-role-mobile-soft,rgba(236,147,116,.12));
   --shadow:var(--exo-shadow-md);
@@ -166,6 +171,7 @@ details.tech-detail>summary:hover{background:var(--pale);color:var(--main);borde
 .host-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px;flex-shrink:0}
 .host-ag .host-dot{background:var(--host-ag)}
 .host-codex .host-dot{background:var(--host-codex)}
+.host-api .host-dot{background:var(--host-api)}
 .host-dsh .host-dot{background:var(--host-dsh)}
 .host-mobile .host-dot{background:var(--host-mobile)}
 .member-btn{width:100%;border:1px solid transparent;background:transparent;border-radius:10px;padding:7px 9px;text-align:left;display:grid;grid-template-columns:30px minmax(0,1fr);gap:9px;align-items:center}
@@ -174,8 +180,14 @@ details.tech-detail>summary:hover{background:var(--pale);color:var(--main);borde
 .m-avatar{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-weight:700;font-size:12px;flex-shrink:0;position:relative;background:var(--soft);color:var(--ink)}
 .m-avatar.host-ag{background:var(--host-ag-bg);color:var(--host-ag)}
 .m-avatar.host-codex{background:var(--host-codex-bg);color:var(--host-codex)}
+.m-avatar.host-api{background:var(--host-api-bg);color:var(--host-api);box-shadow:inset 0 0 0 1px var(--host-api-ring)}
 .m-avatar.host-dsh{background:var(--host-dsh-bg);color:var(--host-dsh)}
 .m-avatar.host-mobile{background:var(--host-mobile-bg);color:var(--host-mobile)}
+.direct-avatar-btn{width:36px;height:36px;border-radius:11px;border:1px solid var(--line);padding:0;font-size:13.5px;transition:opacity .15s,border-color .15s,transform .12s}
+.direct-avatar-btn:hover:not(:disabled){border-color:var(--main);transform:scale(1.03)}
+.m-avatar.is-muted,.avatar-btn.is-muted{opacity:.58;filter:saturate(.45);border:1.5px dashed var(--warn)}
+.avatar-mute-tag{position:absolute;right:-4px;bottom:-4px;min-width:15px;height:15px;padding:0 3px;border-radius:999px;background:var(--warn);color:var(--btn);font-size:9.5px;font-weight:700;line-height:15px;text-align:center;border:1.5px solid var(--paper);pointer-events:none}
+.avatar-btn{position:relative}
 .status-dot{width:8px;height:8px;border-radius:50%;position:absolute;right:-2px;bottom:-2px;border:1.5px solid var(--paper);background:var(--line-strong)}
 .status-dot.on{background:var(--main)}
 .side-foot{padding:8px 12px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);flex-shrink:0}
@@ -192,6 +204,8 @@ details.tech-detail>summary:hover{background:var(--pale);color:var(--main);borde
 .compact-btn{padding:4px 10px;font-size:12.5px;line-height:1.35;border-radius:8px;white-space:nowrap;flex-shrink:0}
 .invite-btn{border-color:var(--line-strong);color:var(--main);background:var(--pale);font-weight:600}
 .invite-btn:hover:not(:disabled){background:var(--main);color:var(--btn)}
+.api-obs-room-btn{border-color:var(--host-api-ring);color:var(--host-api);background:var(--host-api-bg);font-weight:600}
+.api-obs-room-btn:hover:not(:disabled){background:var(--host-api);color:var(--btn);border-color:var(--host-api)}
 .ui-update-btn{border-color:var(--warn);color:var(--warn);background:var(--warm);font-weight:600}
 .ui-update-btn:hover:not(:disabled){background:var(--warn);color:var(--btn);border-color:var(--warn)}
 .live-reply-more{margin-top:2px}
@@ -207,14 +221,49 @@ details.tech-detail>summary:hover{background:var(--pale);color:var(--main);borde
 .menu-item.danger-btn{color:var(--warn);border-top:1px solid var(--line);margin-top:3px;padding-top:8px;border-radius:0 0 7px 7px}
 .menu-item.danger-btn:hover:not(:disabled){background:var(--warm);color:var(--warn)}
 .menu-meta{padding:4px 10px 3px;border-top:1px solid var(--line);margin-top:2px;font-size:11.5px;color:var(--muted);white-space:nowrap}
-#notice{font-size:13px;padding:7px 16px;color:var(--warn);background:var(--warm);border-bottom:1px solid var(--line);flex-shrink:0}
+#notice{font-size:13px;padding:7px 16px;color:var(--warn);background:var(--warm);border-bottom:1px solid var(--line);flex-shrink:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #notice:empty{display:none}
+.notice-action-btn{padding:2px 10px;font-size:12px;border-radius:999px;background:var(--paper);color:var(--main);border:1px solid var(--line-strong);font-weight:600;white-space:nowrap}
+.notice-action-btn:hover:not(:disabled){background:var(--main);color:var(--btn);border-color:var(--main)}
+.exclude-btn.is-active,.quick-mute-btn.is-active{background:var(--warm);color:var(--warn);border-color:var(--warn);font-weight:600}
+.quick-mute-btn{display:none}
+.exclude-popup{position:absolute;left:14px;bottom:calc(100% + 4px);width:min(320px,calc(100% - 28px));max-height:260px;overflow-y:auto;background:var(--paper);border:1px solid var(--line-strong);border-radius:11px;box-shadow:var(--exo-shadow-lg,var(--shadow));padding:6px;display:grid;gap:3px;z-index:48;scrollbar-width:thin}
+.exclude-popup.from-header{position:fixed;left:auto;right:10px;top:48px;bottom:auto;width:min(310px,calc(100vw - 20px));z-index:115}
+.exclude-popup-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 5px;border-bottom:1px solid var(--line);font-size:11.5px;color:var(--muted)}
+.exclude-row{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:8px;font-size:12.5px;color:var(--ink);cursor:pointer}
+.exclude-row:hover{background:var(--pale)}
+.exclude-row.is-muted-row{opacity:.78}
+.exclude-row input[type=checkbox]{width:15px;height:15px;accent-color:var(--warn);flex-shrink:0}
+.exclude-mute-toggle{padding:1px 7px;font-size:11px;border-radius:999px;background:var(--soft);color:var(--muted);border:1px solid var(--line);white-space:nowrap;flex-shrink:0}
+.exclude-mute-toggle.is-muted{background:var(--warm);color:var(--warn);border-color:transparent;font-weight:600}
+.avatar-ctx-menu{position:fixed;margin:0;inset:auto;right:auto;bottom:auto;min-width:196px;max-width:250px;z-index:2147483000;padding:5px}
+.avatar-ctx-menu:popover-open{display:grid}
+.avatar-ctx-head{padding:5px 10px 6px;border-bottom:1px solid var(--line);margin-bottom:3px;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--muted)}
+.avatar-ctx-head strong{color:var(--ink);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.member-row-avatar{width:30px;height:30px;border-radius:9px;border:1px solid transparent;padding:0;flex-shrink:0;display:grid;place-items:center;font-weight:700;font-size:12px;position:relative;background:var(--soft);color:var(--ink)}
+.direct-hint-note{font-size:12px;color:var(--muted);padding:6px 10px;border-radius:8px;background:var(--paper);border:1px dashed var(--line-strong)}
+.member-tech-loc{margin-top:2px}
+.member-tech-loc>summary{font-size:11.5px;padding:2px 8px;border-radius:999px}
+.member-tech-grid{margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);display:grid;gap:6px;font-size:12px}
+.member-tech-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.member-tech-row span:first-child{color:var(--muted);flex-shrink:0}
+.member-tech-row code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--ink);word-break:break-all}
 .catchup-bar{padding:10px 18px;background:var(--pale);border-bottom:1px solid var(--line-strong);display:grid;gap:6px;flex-shrink:0}
 .catchup-item{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;padding:6px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font-size:13px}
 .catchup-item:hover:not(:disabled){border-color:var(--main);background:var(--soft)}
 article.msg.needs-human{border-left:3.5px solid var(--warn);padding-left:12px;background:var(--warm);border-radius:0 10px 10px 0;margin:6px 0}
 article.msg.flash-highlight{background:var(--pale);border-radius:10px;padding-inline:10px;transition:background .6s ease}
-#feed{overflow-y:auto;overflow-x:hidden;flex:1 1 auto;min-height:0;padding:14px 20px 18px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
+.feed-wrap{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+#feed{overflow-y:auto;overflow-x:hidden;overflow-anchor:none;flex:1 1 auto;min-height:0;padding:14px 20px 18px;scrollbar-width:thin;overscroll-behavior:contain;background:var(--bg)}
+.new-msg-pill{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;border-radius:999px;background:var(--main);color:var(--btn);border:0;padding:6px 15px;font-size:12.5px;font-weight:600;box-shadow:var(--exo-shadow-md,var(--shadow));white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+.new-msg-pill:hover:not(:disabled){opacity:.94;background:var(--main);color:var(--btn);border-color:transparent}
+details.fulltext-fold{margin-top:4px}
+details.fulltext-fold>summary{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;color:var(--main);background:var(--pale);border:1px solid var(--line-strong);border-radius:999px;padding:2px 11px;list-style:none}
+details.fulltext-fold>summary::-webkit-details-marker{display:none}
+details.fulltext-fold>summary:hover{background:var(--main);color:var(--btn);border-color:var(--main)}
+details.fulltext-fold[open]>summary{background:var(--soft);color:var(--muted);border-color:var(--line)}
+details.fulltext-fold[open]>summary:hover{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+#thoughtPanel #thPlan[data-auto-dispatch="1"]{display:none!important}
 #earlier{margin:2px auto 12px;display:block}
 #empty{text-align:center;padding:8vh 12px;display:grid;gap:10px;justify-items:center}
 #empty:empty{display:none}
@@ -226,19 +275,110 @@ article.msg:last-child{border-bottom:0}
 .avatar-btn{width:36px;height:36px;padding:0;border-radius:11px;border:1px solid transparent;flex-shrink:0;display:grid;place-items:center;font-weight:750;font-size:13.5px;background:var(--pale);color:var(--main)}
 .avatar-btn.host-ag{background:var(--host-ag-bg);color:var(--host-ag)}
 .avatar-btn.host-codex{background:var(--host-codex-bg);color:var(--host-codex)}
+.avatar-btn.host-api{background:var(--host-api-bg);color:var(--host-api);box-shadow:inset 0 0 0 1px var(--host-api-ring)}
 .avatar-btn.host-dsh{background:var(--host-dsh-bg);color:var(--host-dsh)}
 .avatar-btn.host-mobile{background:var(--host-mobile-bg);color:var(--host-mobile)}
 .mine .avatar-btn{background:var(--main);color:var(--btn)}
+.mine.is-self-anon .avatar-btn{background:var(--soft);color:var(--ink);border-color:var(--line-strong)}
 .msg-author{background:none;border:0;padding:0;font-weight:700;font-size:14px;color:var(--ink)}
 .msg-author:hover:not(:disabled){background:none;text-decoration:underline;color:var(--main)}
+.self-anon-tag{font-size:11.5px;color:var(--muted);opacity:.72;font-weight:400;white-space:nowrap}
 .host-pill{font-size:11px;padding:1px 6px;border-radius:6px;font-weight:600;background:var(--soft);color:var(--muted)}
 .host-pill.host-ag{background:var(--host-ag-bg);color:var(--host-ag)}
 .host-pill.host-codex{background:var(--host-codex-bg);color:var(--host-codex)}
+.host-pill.host-api{background:var(--host-api-bg);color:var(--host-api)}
 .host-pill.host-dsh{background:var(--host-dsh-bg);color:var(--host-dsh)}
 .host-pill.host-mobile{background:var(--host-mobile-bg);color:var(--host-mobile)}
 .title{font-weight:650;margin-top:5px;font-size:14px}
 .body{font-size:14.5px;white-space:pre-wrap;line-height:1.72;margin:6px 0 8px}
+.body.rt-body{white-space:normal;word-break:break-word}
 .mine .body{padding:9px 13px;border-radius:6px 13px 13px 13px;background:var(--pale);display:table;max-width:100%}
+.mine .body.rt-body{display:inline-block;max-width:100%}
+.rt-p{margin:0 0 7px;line-height:1.72}
+.rt-p:last-child{margin-bottom:0}
+.rt-h{margin:10px 0 6px;line-height:1.38;font-weight:720;color:var(--ink)}
+.rt-h:first-child{margin-top:0}
+.rt-h1{font-size:18px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+.rt-h2{font-size:16.5px;padding-bottom:3px;border-bottom:1px solid var(--line)}
+.rt-h3{font-size:15.5px}
+.rt-h4{font-size:14.5px}
+.rt-h5,.rt-h6{font-size:13.5px;color:var(--muted)}
+.rt-hr{border:0;border-top:1px solid var(--line-strong);margin:10px 0}
+.rt-inline-code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.88em;padding:1px 5px;border-radius:5px;background:var(--soft);border:1px solid var(--line);color:var(--ink);word-break:break-word}
+.mine .rt-inline-code{background:var(--paper)}
+.rt-code-block{margin:8px 0;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:hidden;max-width:100%}
+.rt-code-block:last-child{margin-bottom:0}
+.rt-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 10px;background:var(--soft);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--muted)}
+.rt-code-lang{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-weight:600;text-transform:lowercase}
+.rt-code-copy{padding:1px 8px;font-size:11px;border-radius:6px;border:1px solid var(--line);background:var(--paper);color:var(--muted)}
+.rt-code-copy:hover:not(:disabled){color:var(--main);border-color:var(--main);background:var(--pale)}
+.rt-code-pre{margin:0;padding:10px 12px;overflow-x:auto;font:12.5px/1.58 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ink);white-space:pre;tab-size:2}
+.rt-quote{margin:8px 0;padding:6px 12px;border-left:3px solid var(--line-strong);background:var(--soft);border-radius:0 8px 8px 0;color:var(--muted)}
+.rt-quote:last-child{margin-bottom:0}
+.rt-alert{margin:8px 0;padding:8px 12px;border-radius:9px;border:1px solid var(--line);border-left-width:3.5px;background:var(--soft);display:grid;gap:4px}
+.rt-alert:last-child{margin-bottom:0}
+.rt-alert-title{font-size:12px;font-weight:720;letter-spacing:.02em}
+.rt-alert-note{border-left-color:var(--main);background:var(--pale)}
+.rt-alert-note .rt-alert-title{color:var(--main)}
+.rt-alert-tip{border-left-color:var(--host-codex);background:var(--host-codex-bg)}
+.rt-alert-tip .rt-alert-title{color:var(--host-codex)}
+.rt-alert-important{border-left-color:var(--host-ag);background:var(--host-ag-bg)}
+.rt-alert-important .rt-alert-title{color:var(--host-ag)}
+.rt-alert-warning{border-left-color:var(--warn);background:var(--warm)}
+.rt-alert-warning .rt-alert-title{color:var(--warn)}
+.rt-alert-caution{border-left-color:var(--danger,#b83a2d);background:var(--warm)}
+.rt-alert-caution .rt-alert-title{color:var(--danger,#b83a2d)}
+.rt-list{margin:6px 0 8px;padding-left:20px;display:grid;gap:3px}
+.rt-list:last-child{margin-bottom:0}
+.rt-list .rt-list{margin:4px 0 2px}
+.rt-task-list{list-style:none;padding-left:4px}
+.rt-task-item{display:flex;align-items:flex-start;gap:7px}
+.rt-task-body{min-width:0;flex:1 1 auto}
+.rt-task-item.is-done>.rt-task-body{color:var(--muted)}
+.rt-check{width:14px;height:14px;margin-top:4px;border-radius:4px;border:1.5px solid var(--line-strong);background:var(--paper);flex-shrink:0;position:relative;display:inline-block}
+.rt-check.is-done{background:var(--main);border-color:var(--main)}
+.rt-check.is-done::after{content:"";position:absolute;left:3.5px;top:1px;width:4px;height:7.5px;border:solid var(--btn);border-width:0 1.8px 1.8px 0;transform:rotate(42deg)}
+.rt-table-wrap{margin:8px 0;overflow-x:auto;border:1px solid var(--line);border-radius:9px;background:var(--paper);max-width:100%}
+.rt-table-wrap:last-child{margin-bottom:0}
+.rt-table{width:100%;border-collapse:collapse;font-size:13.2px;line-height:1.55}
+.rt-table th,.rt-table td{padding:6px 10px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);vertical-align:top;text-align:left}
+.rt-table th:last-child,.rt-table td:last-child{border-right:0}
+.rt-table tr:last-child td{border-bottom:0}
+.rt-table thead th{background:var(--soft);font-weight:680;color:var(--ink);white-space:nowrap}
+.rt-link{color:var(--main);text-decoration:underline;text-underline-offset:2px}
+.rt-link:hover{opacity:.82}
+.rt-file-ref{display:inline-flex;align-items:center;padding:0 6px;border-radius:5px;background:var(--soft);border:1px solid var(--line);font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.86em;color:var(--main)}
+.rt-img-ref{display:inline-flex;align-items:center;padding:0 6px;border-radius:5px;background:var(--soft);border:1px solid var(--line);font-size:.86em;color:var(--muted)}
+.rt-abbr{border-bottom:1px dashed var(--main);cursor:help;padding-bottom:1px;color:inherit}
+.rt-mark{background:var(--warm);color:var(--ink);padding:0 3px;border-radius:4px}
+.rt-math-block{margin:8px 0;padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--soft);text-align:center;overflow-x:auto;font-family:"Cambria Math","STIX Two Math","Times New Roman",Georgia,serif;font-size:15.5px;line-height:1.65;color:var(--ink);display:grid;gap:6px;justify-items:center}
+.mine .rt-math-block{background:var(--paper)}
+.rt-math-block:last-child{margin-bottom:0}
+.rt-math-line{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:2px}
+.rt-math-inline{font-family:"Cambria Math","STIX Two Math","Times New Roman",Georgia,serif;font-size:1.03em;padding:0 1px;color:var(--ink)}
+.rt-frac{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;margin:0 .2em;line-height:1.18;font-size:.94em}
+.rt-frac.is-inline{font-size:.86em;margin:0 .14em}
+.rt-frac-num{display:block;padding:0 4px 2px;border-bottom:1px solid currentColor;text-align:center}
+.rt-frac-den{display:block;padding:2px 4px 0;text-align:center}
+.rt-sqrt{display:inline-flex;align-items:baseline}
+.rt-sqrt-rad{font-size:1.08em;line-height:1;margin-right:1px}
+.rt-sqrt-body{border-top:1px solid currentColor;padding:0 2px;line-height:1.25}
+.rt-math-rm{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-style:normal;font-size:.93em}
+.rt-math-bf{font-weight:720}
+.rt-math-it{font-style:italic}
+.rt-math-tt{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em}
+.rt-math-overline{text-decoration:overline}
+.rt-math-box{border:1px solid currentColor;padding:1px 5px;border-radius:4px;display:inline-block}
+.rt-math-cancel{text-decoration:line-through}
+.rt-cases{display:inline-flex;align-items:center;gap:5px;vertical-align:middle}
+.rt-cases-brace{font-size:2.1em;line-height:1;font-weight:300;transform:scaleY(1.1)}
+.rt-cases-rows{display:grid;gap:3px;text-align:left}
+.rt-arrow-stack{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;margin:0 4px;line-height:1.05}
+.rt-arrow-top,.rt-arrow-bot{font-size:.72em;color:var(--muted);padding:0 3px}
+.rt-arrow-mid{font-size:1.05em;line-height:.95}
+.rt-math-block sub,.rt-math-block sup,.rt-math-inline sub,.rt-math-inline sup,.rt-body sub,.rt-body sup{font-size:.74em;line-height:0;position:relative;vertical-align:baseline}
+.rt-body sup{top:-.44em}
+.rt-body sub{bottom:-.22em}
 .quote-box{display:flex;align-items:center;gap:8px;padding:5px 10px;border-left:3px solid var(--line-strong);background:var(--soft);border-radius:0 7px 7px 0;margin-top:6px;font-size:12.5px;color:var(--muted)}
 .quote-thumb{width:28px;height:28px;border-radius:5px;object-fit:cover;flex-shrink:0;border:1px solid var(--line);background:var(--paper)}
 .quote-text{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis}
@@ -247,13 +387,89 @@ article.msg:last-child{border-bottom:0}
 
 /* Message attachments */
 .msg-attachments{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 4px;align-items:flex-start}
-.msg-img-link{display:inline-grid;gap:3px;text-decoration:none;border:1px solid var(--line);border-radius:10px;padding:4px;background:var(--paper);max-width:min(360px,100%)}
-.msg-img-link:hover{border-color:var(--main)}
+.msg-img-card{display:inline-grid;gap:4px;border:1px solid var(--line);border-radius:11px;padding:5px;background:var(--paper);max-width:min(360px,100%);color:var(--ink)}
+.msg-img-card:hover{border-color:var(--main);background:var(--soft)}
+.msg-img-link{display:block;text-decoration:none;border:0;border-radius:8px;padding:0;background:transparent;width:100%;text-align:left;color:var(--ink)}
+.msg-img-link:hover:not(:disabled){background:transparent;color:var(--ink)}
 .msg-img-preview{display:block;max-height:220px;max-width:100%;border-radius:8px;object-fit:contain;background:var(--soft)}
-.msg-img-cap{font-size:11.5px;color:var(--muted);padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
-.msg-file-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--ink);font-size:12.5px;text-decoration:none;max-width:100%}
-.msg-file-chip:hover{background:var(--pale);border-color:var(--main);color:var(--main)}
-.msg-file-ext{font-size:10.5px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--paper);border:1px solid var(--line);color:var(--main);text-transform:uppercase;flex-shrink:0}
+.msg-img-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px;min-width:0}
+.msg-img-info{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
+.msg-img-cap{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+.msg-img-size{font-size:11px;color:var(--muted);opacity:.85;white-space:nowrap;flex-shrink:0}
+.msg-img-thought{padding:1px 7px;font-size:11px;line-height:1.45;border-radius:999px;border:1px solid var(--line-strong);background:var(--pale);color:var(--main);font-weight:600;white-space:nowrap;flex-shrink:0}
+.msg-img-thought:hover:not(:disabled){background:var(--main);color:var(--btn);border-color:var(--main)}
+.msg-head-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.msg-head-actions .ask-thought{color:var(--main);font-weight:600}
+.msg-file-chip{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border-radius:9px;border:1px solid var(--line);background:var(--soft);color:var(--ink);font-size:12.5px;text-decoration:none;max-width:100%;text-align:left}
+.msg-file-chip:hover:not(:disabled){background:var(--pale);border-color:var(--main);color:var(--main)}
+.msg-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.msg-file-hint{font-size:11px;color:var(--main);opacity:.85;white-space:nowrap;flex-shrink:0}
+.msg-file-ext{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;background:var(--paper);border:1px solid var(--line);color:var(--main);text-transform:uppercase;flex-shrink:0}
+
+/* Full-window drag-and-drop overlay */
+.room-drop-overlay{position:fixed;inset:0;z-index:95;display:grid;place-items:center;padding:24px;background:var(--exo-bg-scrim,rgba(28,27,24,.30));backdrop-filter:blur(4px);pointer-events:none}
+.room-drop-card{border:2px dashed var(--main);background:var(--paper);color:var(--ink);border-radius:18px;padding:26px 32px;box-shadow:var(--exo-shadow-lg,var(--shadow));text-align:center;display:grid;gap:10px;justify-items:center;max-width:min(460px,92vw)}
+.room-drop-icon{width:46px;height:46px;border-radius:14px;background:var(--pale);color:var(--main);display:grid;place-items:center}
+.room-drop-title{font-size:16px;font-weight:700;color:var(--ink)}
+.room-drop-sub{font-size:12.5px;color:var(--muted);line-height:1.55}
+
+/* In-place attachment viewer modal */
+dialog#attachmentViewerDialog{width:min(940px,95vw);max-height:92dvh;padding:0;overflow:hidden;border-radius:16px;border:1px solid var(--line-strong);background:var(--paper);color:var(--ink);box-shadow:var(--exo-shadow-lg,var(--shadow))}
+.att-viewer-shell{display:flex;flex-direction:column;max-height:92dvh;min-height:min(320px,70dvh)}
+.att-viewer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--paper);flex-shrink:0}
+.att-viewer-title-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto}
+.att-viewer-title-box{display:grid;gap:1px;min-width:0}
+.att-viewer-title-box h3{font-size:14.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-viewer-meta{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-viewer-body{flex:1 1 auto;min-height:220px;overflow:auto;background:var(--bg);padding:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+.att-viewer-body.is-zoomed-wrap{align-items:flex-start;justify-content:flex-start}
+.att-viewer-body.is-doc-wrap{align-items:stretch;justify-content:flex-start}
+.att-viewer-stage{position:relative;display:inline-block;max-width:100%;user-select:none;line-height:0}
+.att-viewer-stage.is-selecting{cursor:crosshair}
+.att-viewer-stage.is-selecting .att-viewer-img{cursor:crosshair;pointer-events:none}
+.att-region-rect{position:absolute;border:2px solid var(--main);background:var(--pale);border-radius:4px;pointer-events:none;box-shadow:0 0 0 1px var(--paper)}
+.att-region-pill{position:absolute;left:4px;top:4px;font-size:11px;line-height:1.3;padding:1px 6px;border-radius:999px;background:var(--main);color:var(--btn);white-space:nowrap;pointer-events:none}
+.att-viewer-btn.is-active{background:var(--pale);color:var(--main);border-color:var(--main);font-weight:600}
+.thread-filter-bar{padding:7px 16px;background:var(--pale);border-bottom:1px solid var(--line-strong);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex-shrink:0}
+.thread-filter-meta{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 200px;font-size:12.5px;color:var(--main)}
+.thread-filter-meta strong{white-space:nowrap}
+.thread-filter-title{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.thread-filter-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0}
+.thread-pick-btn{padding:2px 9px;font-size:11.5px;border-radius:999px;background:var(--paper);color:var(--main);border:1px solid var(--line-strong);font-weight:600;white-space:nowrap}
+.thread-pick-btn:hover:not(:disabled){background:var(--main);color:var(--btn);border-color:var(--main)}
+.msg-provenance-row{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-top:5px}
+details.provenance-fold{max-width:100%}
+details.provenance-fold>summary{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 9px;list-style:none}
+details.provenance-fold>summary::-webkit-details-marker{display:none}
+details.provenance-fold>summary:hover{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.provenance-card-list{margin-top:6px;padding:8px 11px;border-radius:9px;background:var(--soft);border:1px solid var(--line);display:grid;gap:8px;font-size:12.5px}
+.provenance-anchor-box{display:grid;gap:5px;padding-bottom:7px;border-bottom:1px solid var(--line)}
+.provenance-anchor-box:last-child{padding-bottom:0;border-bottom:0}
+.provenance-quote{padding:4px 8px;border-left:2.5px solid var(--line-strong);background:var(--paper);border-radius:0 6px 6px 0;font-size:12px;color:var(--muted);white-space:pre-wrap}
+.provenance-note-row{display:grid;gap:2px;padding:5px 8px;border-radius:7px;background:var(--paper);border:1px solid var(--line);font-size:12px}
+.provenance-note-row.is-correction{border-left:3px solid var(--main)}
+.provenance-note-row.is-dispute{border-left:3px solid var(--warn)}
+.provenance-note-row.is-req{border-left:3px solid var(--host-ag)}
+.stale-cite-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--warm);color:var(--warn);border:1px solid var(--line-strong);white-space:nowrap}
+.stale-cite-badge:hover:not(:disabled){background:var(--warn);color:var(--btn);border-color:var(--warn)}
+.dialog-field select,.dialog-field textarea{width:100%;padding:7px 9px;font-size:13.5px}
+.dialog-field textarea{min-height:74px;height:auto;resize:vertical;margin:0}
+.att-viewer-img{display:block;max-width:100%;max-height:66dvh;border-radius:10px;object-fit:contain;background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow);cursor:zoom-in}
+.att-viewer-img.is-zoomed{max-width:none;max-height:none;cursor:zoom-out}
+.att-viewer-trunc-note{padding:7px 11px;border-radius:9px;background:var(--warm);color:var(--warn);font-size:12.5px;line-height:1.5;border:1px solid var(--line)}
+.att-viewer-code{margin:0;padding:14px 16px;border-radius:11px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font:12.5px/1.62 ui-monospace,"Cascadia Mono",Consolas,monospace;white-space:pre;overflow:auto;max-height:66dvh;tab-size:2;width:100%}
+.att-viewer-code.is-wrap{white-space:pre-wrap;word-break:break-word}
+.att-viewer-pdf{width:100%;height:min(70dvh,680px);border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.att-viewer-file-card{display:grid;gap:10px;justify-items:center;text-align:center;padding:24px 20px;border-radius:14px;background:var(--paper);border:1px solid var(--line);max-width:min(520px,100%);width:100%}
+.att-viewer-big-ext{font-size:15px;font-weight:750;padding:8px 16px;border-radius:11px;background:var(--pale);color:var(--main);border:1px solid var(--line-strong);text-transform:uppercase}
+.att-viewer-path-box{width:100%;padding:8px 10px;border-radius:8px;background:var(--soft);border:1px solid var(--line);font:12px/1.45 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--muted);word-break:break-all;text-align:left}
+.att-viewer-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);background:var(--paper);flex-shrink:0}
+.att-viewer-status{font-size:12px;color:var(--muted);min-width:0;flex:1 1 160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-viewer-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.att-viewer-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 11px;border-radius:8px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font-size:12.5px;text-decoration:none;white-space:nowrap}
+.att-viewer-btn:hover:not(:disabled){background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.att-viewer-btn.primary{background:var(--main);color:var(--btn);border-color:var(--main);font-weight:600}
+.att-viewer-btn.primary:hover:not(:disabled){opacity:.92;background:var(--main);color:var(--btn)}
 
 /* Compact read-receipt summary line (read allowed without reply) */
 .msg-footer{position:relative;display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-top:4px;min-height:24px}
@@ -263,6 +479,7 @@ article.msg:last-child{border-bottom:0}
 article.msg:hover .msg-quiet-actions,article.msg:focus-within .msg-quiet-actions{opacity:1}
 .msg-quiet-actions .link{font-size:12px;color:var(--muted);padding:2px 6px}
 .msg-quiet-actions .link:hover:not(:disabled){color:var(--main)}
+@media(max-width:520px){.msg-head-actions .ask-thought{min-height:28px}.msg-footer{flex-wrap:wrap;gap:2px}.msg-footer .msg-footer-main{flex-basis:100%}.msg-quiet-actions{opacity:1;margin-left:auto;flex-wrap:wrap;max-width:100%}}
 .chip{display:inline-flex;align-items:center;gap:4px;border-radius:7px;font-size:12px;line-height:1.35;padding:2px 7px;color:var(--main);background:var(--pale);border:1px solid transparent}
 .chip.replied{background:var(--main);color:var(--btn)}
 .chip.read-only{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
@@ -329,9 +546,12 @@ details.receipt-details>summary:hover{background:var(--soft);color:var(--main)}
 .unknown-mention-bar button{padding:2px 9px;font-size:12px;border-radius:7px;white-space:nowrap}
 .composer-attachments{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none;-ms-overflow-style:none}
 .composer-attachments::-webkit-scrollbar{display:none;width:0;height:0}
-.att-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 7px 3px 4px;border-radius:8px;background:var(--soft);border:1px solid var(--line);font-size:12px;color:var(--ink);white-space:nowrap;flex-shrink:0;max-width:220px}
+.att-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 5px 2px 3px;border-radius:8px;background:var(--soft);border:1px solid var(--line);font-size:12px;color:var(--ink);white-space:nowrap;flex-shrink:0;max-width:260px}
+.att-chip-preview{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:1px 4px;border-radius:6px;color:inherit;font:inherit;min-width:0;max-width:220px}
+.att-chip-preview:hover:not(:disabled){background:var(--pale);color:var(--main)}
 .att-thumb{width:28px;height:28px;border-radius:5px;object-fit:cover;background:var(--paper);border:1px solid var(--line);flex-shrink:0}
 .att-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:136px}
+.att-chip-size{font-size:11px;color:var(--muted);flex-shrink:0}
 .att-chip-rm{border:0;background:transparent;color:var(--muted);padding:0 4px;font-size:13px;line-height:1;border-radius:4px}
 .att-chip-rm:hover:not(:disabled){background:var(--warm);color:var(--warn)}
 .active-mentions-bar{display:flex;align-items:center;gap:5px;overflow-x:auto;min-height:24px;padding:0 0 5px;scrollbar-width:none;-ms-overflow-style:none}
@@ -354,17 +574,23 @@ textarea{width:100%;display:block;resize:none;height:44px;min-height:40px;max-he
 .tool-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;font-size:12.5px;color:var(--muted);background:var(--soft);border:1px solid var(--line);border-radius:8px;white-space:nowrap;flex-shrink:0}
 .tool-btn:hover:not(:disabled){background:var(--pale);color:var(--main);border-color:var(--line-strong)}
 .tool-btn svg{display:block;flex-shrink:0}
+.anon-active-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-size:11.5px;line-height:1.4;color:var(--muted);background:var(--soft);border:1px solid var(--line-strong);border-radius:999px;white-space:nowrap;flex-shrink:0}
+.anon-active-pill:hover:not(:disabled){background:var(--pale);color:var(--main);border-color:var(--main)}
 #count{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 #count.is-over{color:var(--warn);font-weight:600}
 .send-split{position:relative;display:inline-flex;align-items:stretch;flex-shrink:0}
 .send-main{border-radius:9px 0 0 9px;padding:5px 12px;font-size:13px;white-space:nowrap;max-width:210px;overflow:hidden;text-overflow:ellipsis}
 .send-chevron{border-radius:0 9px 9px 0;border-left:1px solid rgba(255,255,255,.34);padding:5px 9px;font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;opacity:1;cursor:pointer}
-.send-mode-menu{bottom:calc(100% + 6px);right:0;min-width:250px;z-index:50}
+.send-mode-menu{bottom:calc(100% + 6px);right:0;min-width:264px;z-index:50}
 .send-mode-item{display:grid;gap:2px;text-align:left;width:100%;border:0;background:transparent;border-radius:8px;padding:7px 10px;color:var(--ink)}
 .send-mode-item:hover:not(:disabled){background:var(--pale);color:var(--main)}
 .send-mode-item[aria-checked="true"]{background:var(--pale);color:var(--main)}
 .send-mode-item strong{font-size:13px;font-weight:650}
 .send-mode-item small{font-size:11.5px;color:var(--muted)}
+.send-mode-sep{height:1px;background:var(--line);margin:3px 4px}
+.send-mode-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.send-mode-pill{font-size:11px;padding:1px 6px;border-radius:999px;background:var(--soft);color:var(--muted);border:1px solid var(--line);white-space:nowrap;flex-shrink:0}
+.send-mode-item[aria-checked="true"] .send-mode-pill{background:var(--main);color:var(--btn);border-color:var(--main)}
 .primary{background:var(--main);color:var(--btn);border-color:var(--main);font-weight:600}
 .primary:hover:not(:disabled){opacity:.9;background:var(--main);color:var(--btn)}
 
@@ -388,6 +614,19 @@ dialog .person{padding:11px 0;border-bottom:1px solid var(--line);display:flex;a
 dialog .person:last-child{border-bottom:0}
 dialog input[type=checkbox]{width:19px;height:19px;accent-color:var(--main)}
 dialog .primary{margin-top:12px}
+dialog#apiObserverDialog .dialog-field{margin:8px 0}
+dialog#apiObserverDialog .dialog-field input[type=password],
+dialog#apiObserverDialog .dialog-field input[type=text],
+dialog#apiObserverDialog .dialog-field select{width:100%;padding:7px 10px;font-size:13.5px}
+.api-obs-dlg-status{margin:8px 0;padding:7px 10px;border-radius:8px;font-size:12.5px;background:var(--soft);color:var(--muted);border:1px solid var(--line)}
+.api-obs-dlg-status.is-ok{background:var(--pale);color:var(--main);border-color:var(--line-strong)}
+.api-obs-dlg-status.is-err{background:var(--warm);color:var(--warn);border-color:var(--warn)}
+.api-obs-dlg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}
+.api-obs-dlg-grid .dialog-field{margin:0}
+.api-obs-dlg-grid .api-obs-dlg-full{grid-column:1/-1}
+.api-obs-dlg-foot{margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.api-obs-dlg-foot .primary{margin-top:0}
+@media(max-width:520px){.api-obs-dlg-grid{grid-template-columns:1fr}}
 .ctx-preview{margin:10px 0 12px;padding:12px 13px;border-radius:11px;border:1px solid var(--line-strong);background:var(--pale);display:grid;gap:7px}
 .ctx-preview h4{font-size:13.5px;color:var(--main)}
 .ctx-excerpt{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:12.5px;line-height:1.6;white-space:pre-wrap;max-height:160px;overflow:auto;color:var(--ink)}
@@ -433,6 +672,30 @@ dialog .primary{margin-top:12px}
   .avatar-btn{width:30px;height:30px;font-size:12px}
   .body{font-size:14px}
   .send-main{max-width:140px;padding:5px 9px;font-size:12.5px}
+}
+@media(max-width:480px){
+  body>header{min-height:42px;padding:4px 8px;gap:6px;border-bottom:1px solid var(--line)}
+  body>header h1{font-size:15px}
+  body>header nav{gap:4px}
+  body>header nav button,body>header nav .nav-link{padding:3px 7px;font-size:12px;border-color:transparent;background:transparent}
+  main{height:calc(100dvh - 42px);border:0;border-radius:0;box-shadow:none}
+  .side-top{padding:5px 8px;gap:6px;border-bottom:1px solid var(--line)}
+  .heading{min-height:40px;padding:4px 8px;gap:5px;flex-wrap:nowrap}
+  .heading-main{gap:5px;min-width:0;flex:1 1 auto}
+  .heading-main h2{font-size:14px;font-weight:700}
+  .header-count-pill{max-width:62px;padding:1px 6px;font-size:11px;border:0;background:var(--soft)}
+  .heading-actions{gap:4px;flex-shrink:0}
+  .heading-actions .compact-btn{padding:4px 7px;font-size:11.5px;border-color:transparent;background:var(--soft);border-radius:7px}
+  .heading-actions .invite-btn{background:var(--pale);border-color:transparent}
+  .quick-mute-btn{display:inline-flex;align-items:center}
+  .narrow-hide{display:none!important}
+  #feed{padding:8px 10px 14px}
+  #composer{padding:0 8px 8px}
+  .composer-resizer{margin:0 -8px 2px;height:6px}
+  .composer-tools{gap:4px}
+  #count{display:none}
+  .tool-btn{padding:4px 7px;font-size:12px;border-color:transparent}
+  .new-msg-pill{bottom:10px;padding:5px 13px;font-size:12px}
 }
 ${reportStyles}
 </style></head><body>
@@ -493,12 +756,15 @@ ${reportStyles}
         </div>
         <div class="heading-actions">
           <button id="roomUiUpdateBtn" type="button" class="compact-btn ui-update-btn" hidden title="界面已有新版，点击平滑刷新">界面已有新版 · 点击刷新</button>
+          <button id="quickMuteExcludeBtn" type="button" class="compact-btn quick-mute-btn" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="excludePopup" title="快捷排除某人或切换成员静音">静音/排除</button>
+          <button id="inviteApiObserverBtn" type="button" class="api-obs-room-btn compact-btn" hidden title="用独立 API 额度拉起本地代码观察员加入当前群聊">+ API 观察员</button>
           <button id="invite" type="button" class="invite-btn compact-btn" disabled>拉人进群</button>
           <div class="menu-wrap">
-            <button id="roomMenuBtn" type="button" class="compact-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="roomMenu">群设置 ⋯</button>
+            <button id="roomMenuBtn" type="button" class="compact-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="roomMenu"><span class="narrow-hide">群设置 </span>⋯</button>
             <div id="roomMenu" class="popover-menu header-menu" role="menu" hidden>
               <button id="members" type="button" class="menu-item" role="menuitem" disabled>成员列表</button>
               <button id="catchupBtn" type="button" class="menu-item" role="menuitem" disabled title="按需提炼最多 3 句关键进展，点击直达原话">三句速览</button>
+              ${thoughtViewHtml()}
               <button id="topCreateGroupBtn" type="button" class="menu-item" role="menuitem">+ 新建群聊</button>
               <button id="renameGroupBtn" type="button" class="menu-item" role="menuitem" hidden>改名</button>
               <button id="embeddedReportBtn" type="button" class="menu-item" role="menuitem" aria-haspopup="dialog" aria-controls="reportPanel">手机汇报</button>
@@ -512,10 +778,14 @@ ${reportStyles}
       <div id="catchupBar" class="catchup-bar" hidden aria-label="群聊三句速览"></div>
       <div id="workStatusBar" class="work-status-bar" hidden aria-live="polite" aria-label="成员中长程任务进度声明"></div>
       <div id="notice" role="status" aria-live="polite"></div>
-      <div id="feed" role="region" aria-label="群聊记录" tabindex="0">
-        <button id="earlier" type="button" hidden>查看更早消息</button>
-        <div id="list"></div>
-        <div id="empty" class="sub"></div>
+      <div id="threadFilterBar" class="thread-filter-bar" hidden aria-label="当前轻量线索过滤栏"></div>
+      <div class="feed-wrap">
+        <div id="feed" role="region" aria-label="群聊记录" tabindex="0">
+          <button id="earlier" type="button" hidden>查看更早消息</button>
+          <div id="list"></div>
+          <div id="empty" class="sub"></div>
+        </div>
+        <button id="newMessagesPill" type="button" class="new-msg-pill" hidden aria-live="polite"></button>
       </div>
       <form id="composer" hidden>
         <div id="composerResizer" class="composer-resizer" role="separator" aria-orientation="horizontal" title="上下拖动调节输入区高度；双击恢复自动高度"></div>
@@ -545,14 +815,17 @@ ${reportStyles}
         <textarea id="text" rows="1" aria-describedby="count" aria-label="群消息" placeholder="发消息，打 @ 选人，支持贴图/拖文件"></textarea>
         <div class="composer-foot">
           <div class="composer-tools">
-            <input id="attachInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.md,.txt,.json,.csv,.cdxml,.cdx">
-            <button id="attachBtn" type="button" class="tool-btn" title="添加图片或文件（也支持直接粘贴截图或拖拽文件）"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.5 7.6 13.4a3.5 3.5 0 0 1-5-5l6.4-6.4a2.3 2.3 0 0 1 3.3 3.3L6 11.6a1.1 1.1 0 1 1-1.6-1.6l5.4-5.4"/></svg><span>附件</span></button>
+            <input id="attachInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,.svg,.pdf,.md,.markdown,.txt,.json,.jsonl,.csv,.tsv,.log,.yaml,.yml,.toml,.ini,.xml,.cdxml,.cdx,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.css,.html,.sql,.sh,.ps1,.bat,.c,.cpp,.h,.go,.rs,.java,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.zip,.7z,.tar,.gz,.mol,.sdf,.cif,.xyz,.tex,.bib">
+            <button id="attachBtn" type="button" class="tool-btn" title="添加图片或文件（支持全窗口拖入文件或直接 Ctrl+V 粘贴）"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7.5 7.6 13.4a3.5 3.5 0 0 1-5-5l6.4-6.4a2.3 2.3 0 0 1 3.3 3.3L6 11.6a1.1 1.1 0 1 1-1.6-1.6l5.4-5.4"/></svg><span>附件</span></button>
             <button id="pick" type="button" class="tool-btn" title="点名群成员">@</button>
+            <button id="excludeBtn" type="button" class="tool-btn exclude-btn" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="excludePopup" title="本次全群发临时排除特定成员（发完自动恢复）">排除某人</button>
+            <button id="anonBadgeBtn" type="button" class="anon-active-pill" hidden title="当前已开启匿名发言（向 AI 隐藏机主身份），点击立即关闭">匿名中 ×</button>
             <span class="small" id="count" aria-live="polite"></span>
           </div>
+          <div id="excludePopup" class="exclude-popup" role="dialog" aria-label="本次全群发临时排除成员" hidden></div>
           <div class="send-split">
             <button id="send" class="primary send-main" type="submit">通知全群 AI</button>
-            <button id="sendSplitBtn" class="primary send-chevron" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="sendModeMenu" title="切换发送模式（通知全群 AI / 不叫醒 AI）">▾</button>
+            <button id="sendSplitBtn" class="primary send-chevron" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="sendModeMenu" title="切换发送模式（通知全群 AI / 不叫醒 AI / 匿名发言）">▾</button>
             <div id="sendModeMenu" class="popover-menu send-mode-menu" role="menu" hidden>
               <button id="modeOptAll" type="button" class="send-mode-item" role="menuitemradio" aria-checked="true">
                 <strong>通知全群 AI</strong>
@@ -561,6 +834,14 @@ ${reportStyles}
               <button id="modeOptSilent" type="button" class="send-mode-item" role="menuitemradio" aria-checked="false">
                 <strong>不叫醒 AI（人聊 / 留备忘）</strong>
                 <small>只发给人看或记在群里，不唤醒任何 AI，不耗额度</small>
+              </button>
+              <div class="send-mode-sep" role="separator"></div>
+              <button id="modeOptAnonymous" type="button" class="send-mode-item send-mode-toggle" role="menuitemcheckbox" aria-checked="false">
+                <span class="send-mode-row">
+                  <strong>匿名发言（向 AI 隐藏机主身份）</strong>
+                  <span id="modeOptAnonymousState" class="send-mode-pill">已关闭</span>
+                </span>
+                <small>以普通群友代号参与讨论，可与全群 / 点名 / 不叫醒自由组合</small>
               </button>
             </div>
           </div>
@@ -571,7 +852,7 @@ ${reportStyles}
       <div class="heading flex spread">
         <div class="flex grow">
           <button id="backToRoom" type="button">返回群聊</button>
-          <span id="directAvatar" class="m-avatar"></span>
+          <button id="directAvatar" type="button" class="m-avatar direct-avatar-btn" title="点击切换免打扰 · 右键打开更多操作"></button>
           <div class="grow">
             <h2 id="directTitle">成员原会话</h2>
             <small id="directSub"></small>
@@ -585,6 +866,16 @@ ${reportStyles}
     </div>
   </section>
 </main>
+<div id="avatarContextMenu" class="popover-menu avatar-ctx-menu" role="menu" popover="auto" hidden></div>
+<div id="roomDropOverlay" class="room-drop-overlay" hidden aria-hidden="true">
+  <div class="room-drop-card">
+    <div class="room-drop-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16.5v2A2.5 2.5 0 0 1 17.5 21h-11A2.5 2.5 0 0 1 4 18.5v-2"/></svg>
+    </div>
+    <div id="roomDropTitle" class="room-drop-title">松手即可添加到本群附件</div>
+    <div id="roomDropSub" class="room-drop-sub">支持图片、PDF、文档与代码文件（单文件上限 20MB，最多 8 个）</div>
+  </div>
+</div>
 <dialog id="dialog" aria-labelledby="caption">
   <div class="flex spread"><h2 id="caption"></h2><button id="cancel" type="button">取消</button></div>
   <p id="explain" class="small"></p>
@@ -593,8 +884,92 @@ ${reportStyles}
   <div id="people"></div>
   <button class="primary" id="confirm" type="button">确认</button>
 </dialog>
+<dialog id="attachmentViewerDialog" aria-labelledby="attViewerTitle">
+  <div class="att-viewer-shell">
+    <div class="att-viewer-head">
+      <div class="att-viewer-title-wrap">
+        <span id="attViewerExt" class="msg-file-ext">FILE</span>
+        <div class="att-viewer-title-box">
+          <h3 id="attViewerTitle">附件查看</h3>
+          <span id="attViewerMeta" class="att-viewer-meta"></span>
+        </div>
+      </div>
+      <button id="attViewerClose" type="button" class="compact-btn">关闭</button>
+    </div>
+    <div id="attViewerBody" class="att-viewer-body"></div>
+    <div class="att-viewer-foot">
+      <span id="attViewerStatus" class="att-viewer-status" role="status" aria-live="polite"></span>
+      <div id="attViewerActions" class="att-viewer-actions"></div>
+    </div>
+  </div>
+</dialog>
+<dialog id="apiObserverDialog" aria-labelledby="apiObsDlgHeading">
+  <div class="flex spread">
+    <h2 id="apiObsDlgHeading">拉入 API 观察员</h2>
+    <button id="apiObsDlgClose" type="button">关闭</button>
+  </div>
+  <p class="small">填入 OpenAI 或兼容接口密钥后，会用独立隔离配置拉起本机 Codex 观察员，自带完整项目读代码能力，只扣 API 额度。</p>
+  <div id="apiObsDlgStatus" class="api-obs-dlg-status" hidden></div>
+  <datalist id="apiObsDlgWsList"></datalist>
+  <div id="apiObsDlgPickSection" hidden>
+    <div class="dialog-field">
+      <label for="apiObsDlgProfile">选择已保存的 API 配置</label>
+      <select id="apiObsDlgProfile"></select>
+    </div>
+    <div class="dialog-field">
+      <label for="apiObsDlgWs">观察员要读取的项目目录</label>
+      <input id="apiObsDlgWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
+    </div>
+    <div class="dialog-field">
+      <label for="apiObsDlgTitle">群内昵称（可选）</label>
+      <input id="apiObsDlgTitle" type="text" placeholder="留空则使用配置默认名称">
+    </div>
+  </div>
+  <div id="apiObsDlgCreateSection" hidden>
+    <div class="api-obs-dlg-grid">
+      <div class="dialog-field">
+        <label for="apiObsDlgNewName">配置名称</label>
+        <input id="apiObsDlgNewName" type="text" value="GPT API 观察员" placeholder="GPT API 观察员">
+      </div>
+      <div class="dialog-field">
+        <label for="apiObsDlgNewKey">API 密钥</label>
+        <input id="apiObsDlgNewKey" type="password" autocomplete="new-password" placeholder="粘贴 OpenAI 或兼容接口密钥">
+      </div>
+      <div class="dialog-field">
+        <label for="apiObsDlgNewBaseUrl">接口地址（可选）</label>
+        <input id="apiObsDlgNewBaseUrl" type="text" value="" placeholder="留空默认 OpenAI 官方接口，也可填兼容中转地址">
+      </div>
+      <div class="dialog-field">
+        <label for="apiObsDlgNewModel">模型名</label>
+        <input id="apiObsDlgNewModel" type="text" value="gpt-5.4-mini" placeholder="gpt-5.4-mini">
+      </div>
+      <div class="dialog-field api-obs-dlg-full">
+        <label for="apiObsDlgNewWs">观察员要读取的项目目录</label>
+        <input id="apiObsDlgNewWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
+      </div>
+      <div class="dialog-field api-obs-dlg-full">
+        <label for="apiObsDlgNewSandbox">权限模式</label>
+        <select id="apiObsDlgNewSandbox">
+          <option value="read-only">只读看代码（推荐观察员）</option>
+          <option value="workspace-write">可协助改文件</option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div class="api-obs-dlg-foot">
+    <div class="flex">
+      <button id="apiObsDlgSwitchNew" type="button" class="link small" hidden>+ 现场新增一条密钥配置</button>
+      <button id="apiObsDlgSwitchPick" type="button" class="link small" hidden>返回选择已有配置</button>
+    </div>
+    <div class="dialog-actions">
+      <button id="apiObsDlgCancel" type="button">取消</button>
+      <button id="apiObsDlgSubmit" type="button" class="primary">拉入本群</button>
+    </div>
+  </div>
+</dialog>
 ${reportMarkup}
-<script>(${projectRoomClient.toString()})();(${mobileReportClient.toString()})();</script></body></html>`;
+<script src="/api/exoskeleton/drafts/client.js"></script>
+<script>${renderUiErrorHumanizerClientSnippet()}(${projectRoomClient.toString()})();(${mobileReportClient.toString()})();</script></body></html>`;
 }
 
 // Keep this function self-contained. The desktop page embeds it without module loading.
@@ -621,13 +996,202 @@ function projectRoomClient() {
   const DRAFT_STORE_KEY = "exo.room.drafts.v1";
   const DRAFT_ROOM_PREFIX = "exo.room.draft.v3:";
   const COMPOSER_HEIGHT_KEY = "exo.room.composerHeight.v2";
+  const HOT_RELOADED_BUILD_KEY = "exo_rooms_reloaded_build";
+  const HOT_RESTORE_KEY = "exo_rooms_hot_restore";
+  const roomDraftScopeKey = targetWs => {
+    const k = normWsKey(targetWs);
+    return k ? ("room:" + k) : "";
+  };
+  const remoteDraftSync = (typeof window !== "undefined" && window.ExoDraftSync && typeof window.ExoDraftSync.create === "function")
+    ? window.ExoDraftSync.create({
+        endpoint: "/api/exoskeleton/drafts",
+        clientPrefix: "exo-room",
+        debounceMs: 150,
+        storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+      })
+    : null;
+  let activeDraftBinding = null;
+  let sseWasDisconnected = false;
+  let dispatchingMetaSync = false;
+  let localDraftRevision = 0;
+  const remoteDraftStateByRoom = new Map();
+  function noteRemoteDraftState(scopeKeyOrWs, payload) {
+    if (!payload || typeof payload !== "object") return;
+    const rawKey = String(scopeKeyOrWs || payload.scopeKey || "").trim();
+    const k = rawKey.startsWith("room:") ? rawKey.slice(5) : normWsKey(rawKey);
+    if (!k) return;
+    const prev = remoteDraftStateByRoom.get(k) || { revision: 0, updatedAt: 0, text: "" };
+    const nextRev = Number.isInteger(Number(payload.revision)) && Number(payload.revision) >= 0
+      ? Math.max(prev.revision, Number(payload.revision))
+      : prev.revision;
+    const nextTs = Number.isFinite(Number(payload.updatedAt)) && Number(payload.updatedAt) > 0
+      ? Math.max(prev.updatedAt, Number(payload.updatedAt))
+      : prev.updatedAt;
+    remoteDraftStateByRoom.set(k, {
+      revision: nextRev,
+      updatedAt: nextTs,
+      text: payload.cleared ? "" : (typeof payload.text === "string" ? payload.text : prev.text),
+      cleared: payload.cleared === true,
+    });
+  }
+  async function clearRemoteDraftIfRevisionMatches(targetWs, sentSnap) {
+    if (!remoteDraftSync) return;
+    const clearedScope = roomDraftScopeKey(targetWs);
+    if (!clearedScope) return;
+    const k = normWsKey(targetWs);
+    const latestTracked = remoteDraftStateByRoom.get(k);
+    if (latestTracked && sentSnap.sentRemoteRev > 0 && latestTracked.revision > sentSnap.sentRemoteRev) {
+      return;
+    }
+    if (latestTracked && sentSnap.sentRemoteUpdatedAt > 0 && latestTracked.updatedAt > sentSnap.sentRemoteUpdatedAt && latestTracked.text && latestTracked.text !== sentSnap.sentRawText) {
+      return;
+    }
+    try {
+      const checkRes = await fetch("/api/exoskeleton/drafts?scopeKey=" + encodeURIComponent(clearedScope), {
+        method: "GET",
+        cache: "no-store",
+        signal: buildRequestSignal(5000, null),
+      });
+      if (checkRes && checkRes.ok) {
+        const checkData = await checkRes.json().catch(() => null);
+        const srvDraft = checkData?.draft || null;
+        if (srvDraft) {
+          noteRemoteDraftState(clearedScope, srvDraft);
+          const srvRev = Number(srvDraft.revision) || 0;
+          const srvTs = Number(srvDraft.updatedAt) || 0;
+          const srvText = String(srvDraft.text || "");
+          // Never clobber newer text typed from another window (Antigravity / Codex / standalone)
+          if (sentSnap.sentRemoteRev > 0 && srvRev > sentSnap.sentRemoteRev && srvText !== sentSnap.sentRawText) {
+            return;
+          }
+          if (sentSnap.sentRemoteRev === 0 && srvText && srvText !== sentSnap.sentRawText && srvTs > sentSnap.sentAtMs) {
+            return;
+          }
+          if (srvText && srvText !== sentSnap.sentRawText) {
+            return;
+          }
+          const delTs = Math.max(srvTs, sentSnap.sentRemoteUpdatedAt || 0, sentSnap.sentAtMs || 0);
+          await fetch("/api/exoskeleton/drafts?scopeKey=" + encodeURIComponent(clearedScope) + "&updatedAt=" + encodeURIComponent(String(delTs)) + "&clientId=" + encodeURIComponent(remoteDraftSync.clientId || ""), {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scopeKey: clearedScope, updatedAt: delTs, clientId: remoteDraftSync.clientId || "" }),
+            cache: "no-store",
+            signal: buildRequestSignal(5000, null),
+          }).catch(() => {});
+          return;
+        }
+      }
+    } catch { /* fallback to local sync clear below only when unchanged */ }
+    if (sameWs(ws, targetWs) && localDraftRevision === sentSnap.sentLocalRev) {
+      void remoteDraftSync.clearScope(clearedScope);
+    }
+  }
+  function notifyRemoteDraftMetaChange() {
+    if (!remoteDraftSync || !activeDraftBinding || !$("text") || !$("text").value || dispatchingMetaSync) return;
+    dispatchingMetaSync = true;
+    try {
+      if (typeof Event === "function") {
+        try { $("text").dispatchEvent?.(new Event("input")); } catch { $("text").dispatchEvent?.("input", {}); }
+      } else {
+        $("text").dispatchEvent?.("input", {});
+      }
+    } catch { /* ignore */ } finally {
+      dispatchingMetaSync = false;
+    }
+  }
+  function bindRemoteDraftForCurrentRoom() {
+    if (activeDraftBinding) {
+      try { activeDraftBinding.dispose(); } catch { /* ignore */ }
+      activeDraftBinding = null;
+    }
+    if (!remoteDraftSync || !ws || !$("text")) return;
+    const boundWs = ws;
+    const scopeKey = roomDraftScopeKey(boundWs);
+    if (!scopeKey) return;
+    activeDraftBinding = remoteDraftSync.bindInput({
+      scopeKey,
+      input: $("text"),
+      getMeta: () => ({
+        ...(reply?.id ? { replyId: reply.id } : {}),
+        anonymous: Boolean(anonymousMode),
+        mode: $("mode")?.value || defaultSendMode,
+      }),
+      onApply: (nextText, payload) => {
+        noteRemoteDraftState(scopeKey, payload);
+        if (!sameWs(ws, boundWs)) return;
+        const textVal = payload?.cleared ? "" : String(nextText || "");
+        const meta = payload?.meta && typeof payload.meta === "object" ? payload.meta : null;
+        if (payload?.cleared) {
+          localDraftRevision += 1;
+          if ($("text").value !== "") $("text").value = "";
+          reply = null;
+          replySilent = false;
+          manualTargets = [];
+          boundMentions = [];
+          textBoundMentionIds.clear();
+          autoInsertedMentionTags.clear();
+          targets = [];
+          selectedRefs = undefined;
+          hideUnknownMentionNotice();
+          closeMentionPopup();
+          autoGrowTextarea();
+          draftDirtyRooms.delete(normWsKey(boundWs));
+          writeRoomDraftToStorage(boundWs, anonymousMode ? {
+            text: "", targets: [], manualTargets: [], boundMentions: [],
+            selectedRefs: undefined, reply: null, replySilent: false,
+            defaultSendMode, anonymousMode: true, attachments: [], mode: defaultSendMode,
+          } : null);
+          notifyParentDraftDirty();
+          composer();
+          return;
+        }
+        let changed = false;
+        if ($("text").value !== textVal) {
+          localDraftRevision += 1;
+          $("text").value = textVal;
+          changed = true;
+        }
+        if (meta && typeof meta.anonymous === "boolean" && anonymousMode !== meta.anonymous) {
+          anonymousMode = meta.anonymous;
+          changed = true;
+        }
+        if (meta && (meta.mode === "silent" || meta.mode === "all") && defaultSendMode !== meta.mode) {
+          defaultSendMode = meta.mode;
+          if ($("mode") && !targets.length) $("mode").value = meta.mode;
+          changed = true;
+        }
+        if (meta && typeof meta.replyId === "string" && meta.replyId && (!reply || reply.id !== meta.replyId)) {
+          const foundMsg = messages.find(m => m.id === meta.replyId);
+          if (foundMsg) {
+            reply = foundMsg;
+            changed = true;
+          }
+        }
+        if (changed || payload?.localInit) {
+          autoGrowTextarea();
+          syncCurrentDraftSnapshot(true);
+          composer();
+        }
+      },
+    });
+  }
   const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/g;
   const visibleText = s => String(s || "").replace(ZERO_WIDTH_RE, "").trim();
   const MIN_COMPOSER_H = 40;
   const MAX_COMPOSER_H = 260;
   const DEFAULT_COMPOSER_H = 44;
-  const MAX_ATTACHMENTS = 6;
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  const MAX_ATTACHMENTS = 8;
+  const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+  const TEXT_PREVIEW_MAX_CHARS = 120000;
+  const TEXT_PREVIEW_EXTS = new Set([
+    "md", "markdown", "txt", "json", "jsonl", "csv", "tsv", "log",
+    "yaml", "yml", "toml", "ini", "cfg", "conf", "env",
+    "xml", "cdxml", "svg", "html", "htm", "css", "scss", "less",
+    "js", "mjs", "cjs", "ts", "tsx", "jsx",
+    "py", "sh", "ps1", "bat", "cmd", "sql",
+    "c", "cc", "cpp", "h", "hpp", "cs", "go", "rs", "java", "kt", "rb", "php", "r",
+    "tex", "bib", "mol", "sdf", "smi", "smiles", "xyz", "cif",
+  ]);
   const normWsKey = p => {
     const s = typeof p === "string" ? p.trim() : "";
     if (!s || s === "@all") return s;
@@ -673,12 +1237,13 @@ function projectRoomClient() {
       reply: v.reply && typeof v.reply === "object" ? v.reply : null,
       replySilent: Boolean(v.replySilent),
       defaultSendMode: v.defaultSendMode === "silent" ? "silent" : "all",
+      anonymousMode: Boolean(v.anonymousMode),
       attachments: Array.isArray(v.attachments) ? v.attachments : [],
       mode: typeof v.mode === "string" ? v.mode : "all",
     };
   }
   function isNonEmptyDraft(v) {
-    return Boolean(v && (v.text || v.reply || (Array.isArray(v.targets) && v.targets.length) || (Array.isArray(v.attachments) && v.attachments.length)));
+    return Boolean(v && (v.text || v.reply || v.anonymousMode === true || (Array.isArray(v.targets) && v.targets.length) || (Array.isArray(v.attachments) && v.attachments.length)));
   }
   function readRoomDraft(targetWs) {
     const k = normWsKey(targetWs);
@@ -752,6 +1317,7 @@ function projectRoomClient() {
       reply,
       replySilent,
       defaultSendMode,
+      anonymousMode,
       attachments: curAtts.slice(),
       mode: $("mode").value,
     };
@@ -777,10 +1343,10 @@ function projectRoomClient() {
   function notifyParentDraftDirty() {
     if (!isEmbedded || !window.parent || window.parent === window) return;
     try {
-      const dialogOpen = Boolean($("dialog")?.open);
+      const dialogOpen = Boolean($("dialog")?.open || $("attachmentViewerDialog")?.open);
       const reportOpen = Boolean($("reportPanel") && !$("reportPanel").hidden && $("reportPanel").open !== false);
       const hasDraft = Boolean(visibleText($("text")?.value)) || getRoomAttachments(ws).length > 0 || getRoomUploadingCount(ws) > 0 ||
-        document.activeElement === $("text") || dialogOpen || reportOpen;
+        document.activeElement === $("text") || dialogOpen || reportOpen || $("thoughtPanel")?.open === true;
       if (hasDraft === lastReportedDraftDirty) return;
       lastReportedDraftDirty = hasDraft;
       window.parent.postMessage({ type: "exo:roomDraftDirty", dirty: hasDraft }, url.origin || "*");
@@ -789,10 +1355,26 @@ function projectRoomClient() {
   let groups = [], overviewDirectory = [], mobileDevices = [];
   let ws = "", room = null, messages = [], cursor = null, era = 0, pending = false, pendingBlocking = false, busy = false;
   let readAbortController = null;
-  let targets = [], manualTargets = [], boundMentions = [], selectedRefs, reply = null, replySilent = false, defaultSendMode = "all";
+  let targets = [], manualTargets = [], boundMentions = [], selectedRefs, reply = null, replySilent = false, defaultSendMode = "all", anonymousMode = false;
+  let pendingHotReloadBuildId = "", hotReloadTimer = null, hotReloadTriggeredBuildId = "";
+  let pendingHotRestore = null;
+  try {
+    const rawHotRestore = window.sessionStorage?.getItem(HOT_RESTORE_KEY);
+    if (rawHotRestore) {
+      window.sessionStorage.removeItem(HOT_RESTORE_KEY);
+      const parsedRestore = JSON.parse(rawHotRestore);
+      if (parsedRestore && typeof parsedRestore === "object" && typeof parsedRestore.ws === "string" &&
+          (!parsedRestore.at || (Date.now() - Number(parsedRestore.at)) <= 60000)) {
+        pendingHotRestore = parsedRestore;
+      }
+    }
+  } catch { /* sessionStorage optional */ }
   let userPinnedComposerHeight = 0;
   let isImeComposing = false, lastCompositionEndMs = 0;
   let allowUnknownMentionBroadcastForText = "";
+  const tempExcludedIds = new Set();
+  let activeThread = null;
+  let threadPickMode = false;
   const textBoundMentionIds = new Set();
   const autoInsertedMentionTags = new Set();
   const mentionState = { open: false, query: "", start: -1, end: -1, activeIdx: 0, items: [] };
@@ -809,6 +1391,40 @@ function projectRoomClient() {
   const expandedLiveMoreByRoom = new Map();
   let lastRoomSnapshotSig = "";
   let loadedOlderPrefix = false;
+  let autoFollowBottom = true;
+  let lastFeedScrollTop = 0;
+  let programmaticScrollUntil = 0;
+  let unreadNewMsgCount = 0;
+  const FEED_BOTTOM_THRESHOLD = 48;
+  function updateNewMessagesPill() {
+    const pill = $("newMessagesPill");
+    if (!pill) return;
+    if (unreadNewMsgCount > 0 && !autoFollowBottom) {
+      pill.textContent = "有 " + unreadNewMsgCount + " 条新消息 ↓";
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+      pill.textContent = "";
+    }
+  }
+  function clearNewMessagesPill() {
+    unreadNewMsgCount = 0;
+    updateNewMessagesPill();
+  }
+  function isFeedAtBottom(feed, threshold = FEED_BOTTOM_THRESHOLD) {
+    if (!feed) return true;
+    return (feed.scrollHeight - feed.scrollTop - feed.clientHeight) <= threshold;
+  }
+  function adjustFeedScrollTop(feed, nextTop) {
+    if (!feed) return;
+    programmaticScrollUntil = Date.now() + 120;
+    feed.scrollTop = Math.max(0, Number(nextTop) || 0);
+    lastFeedScrollTop = feed.scrollTop;
+  }
+  function scrollFeedToBottom(feed) {
+    if (!feed) return;
+    adjustFeedScrollTop(feed, feed.scrollHeight);
+  }
   function roomOpenSet(map, key) {
     const k = String(key || "");
     if (!map.has(k)) map.set(k, new Set());
@@ -845,7 +1461,7 @@ function projectRoomClient() {
       : row;
     const nextRect = target.getBoundingClientRect();
     const delta = (nextRect.top - feedRect.top) - anchor.top;
-    if (Math.abs(delta) > 0.5) feed.scrollTop += delta;
+    if (Math.abs(delta) > 0.5) adjustFeedScrollTop(feed, feed.scrollTop + delta);
     return true;
   }
   function syncDomOpenStatesToMemory() {
@@ -901,11 +1517,52 @@ function projectRoomClient() {
       applyTheme(isDark ? "light" : "dark");
     };
   }
+  function closeExcludePopup() {
+    if ($("excludePopup")) {
+      $("excludePopup").hidden = true;
+      $("excludePopup").classList?.remove?.("from-header");
+    }
+    if ($("excludeBtn")) $("excludeBtn").setAttribute("aria-expanded", "false");
+    if ($("quickMuteExcludeBtn")) $("quickMuteExcludeBtn").setAttribute("aria-expanded", "false");
+  }
+  let avatarMenuPrevParent = null;
+  function closeAvatarContextMenu() {
+    const menu = $("avatarContextMenu");
+    if (!menu) return;
+    if (typeof menu.hidePopover === "function") {
+      try {
+        if (menu.matches?.(":popover-open")) menu.hidePopover();
+      } catch { /* ignore */ }
+    }
+    if (avatarMenuPrevParent && menu.parentNode && menu.parentNode !== avatarMenuPrevParent) {
+      try { avatarMenuPrevParent.append(menu); } catch { /* ignore */ }
+    }
+    avatarMenuPrevParent = null;
+    menu.hidden = true;
+    menu.replaceChildren();
+  }
+  if ($("avatarContextMenu")) {
+    $("avatarContextMenu").addEventListener?.("toggle", ev => {
+      if (ev?.newState === "closed") {
+        const menu = $("avatarContextMenu");
+        if (menu) {
+          if (avatarMenuPrevParent && menu.parentNode && menu.parentNode !== avatarMenuPrevParent) {
+            try { avatarMenuPrevParent.append(menu); } catch { /* ignore */ }
+          }
+          avatarMenuPrevParent = null;
+          menu.hidden = true;
+          menu.replaceChildren();
+        }
+      }
+    });
+  }
   function closeAllPopovers() {
     if ($("roomMenu")) $("roomMenu").hidden = true;
     if ($("roomMenuBtn")) $("roomMenuBtn").setAttribute("aria-expanded", "false");
     if ($("sendModeMenu")) $("sendModeMenu").hidden = true;
     if ($("sendSplitBtn")) $("sendSplitBtn").setAttribute("aria-expanded", "false");
+    closeExcludePopup();
+    closeAvatarContextMenu();
   }
   if ($("embeddedReportBtn")) {
     $("embeddedReportBtn").onclick = () => { closeAllPopovers(); $("openReport")?.click(); };
@@ -942,6 +1599,7 @@ function projectRoomClient() {
       closeAllPopovers();
       syncCurrentDraftSnapshot();
       composer();
+      notifyRemoteDraftMetaChange();
     };
   }
   if ($("modeOptSilent")) {
@@ -959,6 +1617,27 @@ function projectRoomClient() {
       closeAllPopovers();
       syncCurrentDraftSnapshot();
       composer();
+      notifyRemoteDraftMetaChange();
+    };
+  }
+  if ($("modeOptAnonymous")) {
+    $("modeOptAnonymous").onclick = e => {
+      e?.stopPropagation?.();
+      anonymousMode = !anonymousMode;
+      closeAllPopovers();
+      syncCurrentDraftSnapshot();
+      composer();
+      notifyRemoteDraftMetaChange();
+    };
+  }
+  if ($("anonBadgeBtn")) {
+    $("anonBadgeBtn").onclick = e => {
+      e?.stopPropagation?.();
+      if (busy) return;
+      anonymousMode = false;
+      syncCurrentDraftSnapshot();
+      composer();
+      notifyRemoteDraftMetaChange();
     };
   }
   if ($("summary")) {
@@ -972,6 +1651,8 @@ function projectRoomClient() {
       const target = e?.target;
       const inRoomMenu = target && ($("roomMenu")?.contains?.(target) || $("roomMenuBtn")?.contains?.(target));
       const inSendMenu = target && ($("sendModeMenu")?.contains?.(target) || $("sendSplitBtn")?.contains?.(target));
+      const inExcludeMenu = target && ($("excludePopup")?.contains?.(target) || $("excludeBtn")?.contains?.(target) || $("quickMuteExcludeBtn")?.contains?.(target));
+      const inAvatarMenu = target && $("avatarContextMenu")?.contains?.(target);
       const inMentionZone = target && ($("mentionPopup")?.contains?.(target) || $("pick")?.contains?.(target) || $("unknownMentionPick")?.contains?.(target) || $("text")?.contains?.(target));
       if (!inRoomMenu && $("roomMenu") && !$("roomMenu").hidden) {
         $("roomMenu").hidden = true;
@@ -980,6 +1661,12 @@ function projectRoomClient() {
       if (!inSendMenu && $("sendModeMenu") && !$("sendModeMenu").hidden) {
         $("sendModeMenu").hidden = true;
         $("sendSplitBtn")?.setAttribute("aria-expanded", "false");
+      }
+      if (!inExcludeMenu && $("excludePopup") && !$("excludePopup").hidden) {
+        closeExcludePopup();
+      }
+      if (!inAvatarMenu && $("avatarContextMenu") && !$("avatarContextMenu").hidden) {
+        closeAvatarContextMenu();
       }
       if (!inMentionZone && mentionState.open) {
         closeMentionPopup();
@@ -993,15 +1680,82 @@ function projectRoomClient() {
     });
   }
 
-  const HOST_ORDER = ["antigravity", "codex", "dsh", "mobile"];
+  const HOST_ORDER = ["antigravity", "codex", "api-observer", "dsh", "mobile"];
   const HOST_META = {
     antigravity: { label: "Antigravity（反重力）", short: "反重力", abbr: "反", cls: "host-ag" },
     codex: { label: "Codex", short: "Codex", abbr: "Cx", cls: "host-codex" },
+    "api-observer": { label: "API 观察员", short: "API观察员", abbr: "观", cls: "host-api" },
     dsh: { label: "DSH", short: "DSH", abbr: "DS", cls: "host-dsh" },
     mobile: { label: "手机（ShellMind）", short: "手机", abbr: "机", cls: "host-mobile" },
   };
   const hostInfo = hostId => HOST_META[hostId] || { label: hostId || "其他成员", short: hostId || "成员", abbr: "员", cls: "" };
-  const notify = text => { $("notice").textContent = text || ""; };
+  let noticeIsConnectionError = false;
+  const notify = (text, actionOpts = null) => {
+    const el = $("notice");
+    if (!el) return;
+    const displayText = text ? (typeof humanizeUiError === "function" ? humanizeUiError(text) : String(text)) : "";
+    if (displayText && text && displayText !== String(text).trim() && typeof console !== "undefined" && typeof console.warn === "function") {
+      try { console.warn("[exoskeleton-room] raw notice:", text); } catch { /* ignore */ }
+    }
+    noticeIsConnectionError = Boolean(displayText && actionOpts?.isConnectionError === true);
+    if (!actionOpts || !actionOpts.actionLabel || typeof actionOpts.onAction !== "function") {
+      el.textContent = displayText;
+      return;
+    }
+    el.replaceChildren();
+    if (displayText) el.append(make("span", displayText));
+    const actBtn = button(actionOpts.actionLabel, () => {
+      void actionOpts.onAction();
+    }, "notice-action-btn");
+    el.append(actBtn);
+  };
+  function clearConnectionErrorNotice() {
+    if (noticeIsConnectionError) {
+      noticeIsConnectionError = false;
+      notify("");
+    }
+  }
+  function isTransientNetworkError(e) {
+    if (!e) return false;
+    const name = String(e.name || "");
+    const msg = String(e.message || e || "");
+    if (name === "TimeoutError" || name === "AbortError") return true;
+    return /signal timed out|timed?\s*out|failed to fetch|networkerror|load failed|fetch failed|econnrefused|econnreset|err_network|network request failed|aborted/i.test(msg);
+  }
+  function humanizeNetworkError(e, fallback = "请求暂时未完成，请稍后重试。") {
+    if (!e) return fallback;
+    if (isTransientNetworkError(e)) return "与本机中枢连接暂时中断，可点击重连";
+    const msg = String(e.message || "").trim();
+    if (!msg) return fallback;
+    if (/^(?:typeerror|syntaxerror|error):/i.test(msg) && /fetch|network|json|timeout|abort/i.test(msg)) {
+      return "与本机中枢连接暂时中断，可点击重连";
+    }
+    return typeof humanizeUiError === "function" ? humanizeUiError(msg, fallback) : msg;
+  }
+  let postSendRetryTimer = null;
+  function reconnectToHub() {
+    clearConnectionErrorNotice();
+    if (sseSource) {
+      try { sseSource.close(); } catch { /* ignore */ }
+      sseSource = null;
+    }
+    connectRoomSse();
+    void loadMobileDevices();
+    void loadCodexBackgroundReceive();
+    if (!initialized || !groups.length) {
+      void initialize();
+      return;
+    }
+    if (ws) void read(false, "", false, true);
+    else void initialize();
+  }
+  function showConnectionLostNotice() {
+    notify("与本机中枢连接暂时中断，可点击重连", {
+      actionLabel: "重新连接",
+      onAction: reconnectToHub,
+      isConnectionError: true,
+    });
+  }
   const clock = t => t && Number.isFinite(Date.parse(t)) ?
     new Date(t).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1018,7 +1772,14 @@ function projectRoomClient() {
     return UUID_RE.test(s) || /^[0-9a-f]{6,10}(?:\.\.\.|…)[0-9a-f]{4,8}$/i.test(s) ||
       /^(?:p-[0-9a-f]{22}|group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})$/i.test(s);
   };
+  const isAnonId = id => /^anon-\d{4}$/.test(String(id || ""));
+  const isSelfAnonMessage = m => Boolean(m && (m.selfAnonymous === true || (m.self === true && (m.anonymous === true || isAnonId(m.fromId)))));
+  const isPublicCloakMessage = m => Boolean(m && !isSelfAnonMessage(m) && (isAnonId(m.fromId) || m.anonymous === true));
   function humanSenderName(rawName, fromId) {
+    if (isAnonId(fromId)) {
+      const cleanedAnon = cleanExposedUuid(rawName || "");
+      return cleanedAnon || ("同伴 " + String(fromId).slice(5));
+    }
     if (fromId === "owner") return "机主";
     if (fromId === "system") return "系统";
     let participant = null;
@@ -1118,19 +1879,75 @@ function projectRoomClient() {
     return externalSignal;
   }
 
+  const READ_ONLY_ROOM_ACTIONS = new Set([
+    "projects", "history", "context", "conversation",
+    "thread_view", "thread_list", "claim_list", "claim_affected", "requirement_snapshot", "draft_get",
+  ]);
+  function waitWithSignal(ms, externalSignal) {
+    return new Promise((resolve, reject) => {
+      if (externalSignal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (externalSignal && onAbort) externalSignal.removeEventListener?.("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (externalSignal) externalSignal.addEventListener?.("abort", onAbort, { once: true });
+    });
+  }
+
   async function request(body, externalSignal = null) {
     const timeoutMs = body.action === "send" || body.action === "join" ? 90000 : 20000;
-    const res = await fetch("/api/exoskeleton/project-room", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      cache: "no-store", redirect: "error",
-      signal: buildRequestSignal(timeoutMs, externalSignal),
-    });
-    const data = await res.json();
-    if (data.workspaceDir && body.workspaceDir && !sameWs(data.workspaceDir, body.workspaceDir))
-      throw Error("项目不一致，未显示这批内容。");
-    if ((!res.ok || data.ok !== true) && !data.partial)
-      throw Object.assign(Error(data.error || "未收到有效回执。"), { reason: data.reason });
-    return data;
+    const retryDelays = READ_ONLY_ROOM_ACTIONS.has(body?.action) ? [250, 600] : [];
+    const maxAttempts = 1 + retryDelays.length;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let res;
+      try {
+        res = await fetch("/api/exoskeleton/project-room", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+          cache: "no-store", redirect: "error",
+          signal: buildRequestSignal(timeoutMs, externalSignal),
+        });
+      } catch (e) {
+        if (externalSignal?.aborted) throw e;
+        if (attempt < retryDelays.length && isTransientNetworkError(e)) {
+          await waitWithSignal(retryDelays[attempt], externalSignal);
+          continue;
+        }
+        if (isTransientNetworkError(e)) {
+          throw Object.assign(Error("与本机中枢连接暂时中断，可点击重连"), {
+            isConnectionLost: true,
+            originalName: e?.name || "",
+          });
+        }
+        throw e;
+      }
+      let data;
+      try {
+        data = await res.json();
+      } catch {
+        if (attempt < retryDelays.length) {
+          await waitWithSignal(retryDelays[attempt], externalSignal);
+          continue;
+        }
+        throw Object.assign(Error("与本机中枢连接暂时中断，可点击重连"), { isConnectionLost: true });
+      }
+      if (data.workspaceDir && body.workspaceDir && !sameWs(data.workspaceDir, body.workspaceDir))
+        throw Error("项目不一致，未显示这批内容。");
+      if ((!res.ok || data.ok !== true) && !data.partial)
+        throw Object.assign(Error(data.error || "未收到有效回执。"), { reason: data.reason, status: res.status });
+      clearConnectionErrorNotice();
+      return data;
+    }
   }
 
   async function loadMobileDevices() {
@@ -1327,7 +2144,12 @@ function projectRoomClient() {
       group.append(head);
       if (!list.length) {
         if (!filter) {
-          group.append(make("small", hostId === "mobile" ? "暂未连接已验证手机，可点顶栏「手机汇报」查看。" : "当前未发现该软件会话。", "small"));
+          const emptyHostHint = hostId === "mobile"
+            ? "暂未连接已验证手机，可点顶栏「手机汇报」查看。"
+            : (hostId === "api-observer"
+              ? "暂未拉入 API 观察员，点顶部「+ API 观察员」即可用独立额度拉起。"
+              : "当前未发现该软件会话。");
+          group.append(make("small", emptyHostHint, "small"));
         } else {
           continue;
         }
@@ -1338,10 +2160,18 @@ function projectRoomClient() {
           closeMobileSidebar();
           openDirectView(m);
         }, "member-btn");
+        const liveSide = resolveLiveMember(m);
         row.disabled = busy;
         row.setAttribute("aria-current", String(directTarget?.id === m.id));
+        if (m.hostId !== "mobile") {
+          row.oncontextmenu = e => openAvatarContextMenu(e, liveSide, { source: "sidebar" });
+        }
         const av = make("span", avatarText(m.name, m.hostId), "m-avatar " + info.cls);
-        av.append(make("span", null, "status-dot" + (m.active ? " on" : "")));
+        if (liveSide?.muted) {
+          updateAvatarMuteAppearance(av, avatarText(m.name, m.hostId), info.cls, true);
+        } else {
+          av.append(make("span", null, "status-dot" + (m.active ? " on" : "")));
+        }
         const meta = make("div", null, "room-meta");
         const line1 = make("div", null, "room-line");
         line1.append(make("span", cleanExposedUuid(m.name) || label(m), "room-name"));
@@ -1510,6 +2340,22 @@ function projectRoomClient() {
     return base + "（#" + (idxNum >= 0 ? idxNum + 1 : 1) + "）";
   }
 
+  // Share the same address book and duplicate-name disambiguation as @.
+  // Names are for preview only; the service resolves selected ids against this room.
+  function thoughtRoster(data) {
+    const eligible = (data.participants || []).filter(p => p.canSend && p.id && p.hostId);
+    return {roomId:data.workspaceDir, members:eligible.map(p=>({
+      hostId:p.hostId, participantId:p.id, name:uniqueMentionLabel(p,eligible),
+    }))};
+  }
+  window.thoughtRoomRoster = () => room && ws && sameWs(room.workspaceDir, ws) ? thoughtRoster(room) : null;
+  window.thoughtRoomMembers = async roomId => {
+    // A deep link may not have opened the source room. Ask for its directory only.
+    const data=await request({action:"history",workspaceDir:roomId,participantsOnly:true});
+    if(!data.participantsOnly || !sameWs(data.workspaceDir,roomId)) throw Error("暂时无法核对原群成员。");
+    return thoughtRoster(data);
+  };
+
   function startReplyTo(m) {
     if (busy || !m) return;
     const nextAuthor = resolveReplyAuthor(m);
@@ -1558,6 +2404,7 @@ function projectRoomClient() {
     syncAddressingState();
     syncCurrentDraftSnapshot();
     composer();
+    notifyRemoteDraftMetaChange();
     $("text").focus();
   }
 
@@ -1570,6 +2417,839 @@ function projectRoomClient() {
 
   function isSafeUploadUrl(u) {
     return typeof u === "string" && u.startsWith("/api/exoskeleton/project-room/upload/") && !u.includes("..");
+  }
+
+  function attachmentExtOf(att) {
+    const rawName = String(att?.name || att?.url || att?.path || "").split(/[?#]/)[0];
+    const dot = rawName.lastIndexOf(".");
+    if (dot < 0 || dot === rawName.length - 1) return "";
+    return rawName.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10);
+  }
+
+  function isPdfAttachment(att) {
+    const ext = attachmentExtOf(att);
+    const mime = String(att?.mime || "").toLowerCase();
+    return ext === "pdf" || mime === "application/pdf";
+  }
+
+  function isTextPreviewableAttachment(att) {
+    if (!att || att.kind === "image" || isPdfAttachment(att)) return false;
+    const ext = attachmentExtOf(att);
+    if (ext && TEXT_PREVIEW_EXTS.has(ext)) return true;
+    const mime = String(att.mime || "").toLowerCase();
+    return mime.startsWith("text/") || mime.includes("json") || mime.includes("xml") || mime.includes("yaml") || mime.includes("javascript");
+  }
+
+  function buildAttachmentDownloadUrl(att) {
+    if (!isSafeUploadUrl(att?.url)) return "";
+    const name = typeof att?.name === "string" && att.name.trim() ? att.name.trim() : "";
+    return att.url + "?download=1" + (name ? ("&name=" + encodeURIComponent(name)) : "");
+  }
+
+  function extractUploadShaFromUrl(u) {
+    if (!isSafeUploadUrl(u)) return "";
+    const tail = u.slice("/api/exoskeleton/project-room/upload/".length);
+    const m = /^sha-([a-f0-9]{16,64})\./i.exec(tail);
+    return m ? m[1].toLowerCase() : "";
+  }
+
+  function inferThoughtMime(att) {
+    if (typeof att?.mime === "string" && att.mime.trim()) return att.mime.split(";")[0].trim();
+    const ext = attachmentExtOf(att);
+    const map = {
+      png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", bmp: "image/bmp",
+      pdf: "application/pdf", md: "text/markdown", txt: "text/plain", json: "application/json", csv: "text/csv",
+      cdxml: "application/xml", xml: "application/xml",
+    };
+    return map[ext] || (att?.kind === "image" ? "image/png" : "application/octet-stream");
+  }
+
+  function normalizeThoughtRegion(region) {
+    if (!region || typeof region !== "object") return null;
+    const x = Number(region.x);
+    const y = Number(region.y);
+    const width = Number(region.width ?? region.w);
+    const height = Number(region.height ?? region.h);
+    if (![x, y, width, height].every(Number.isFinite)) return null;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > 1.0001 || y + height > 1.0001) return null;
+    const round4 = n => Math.round(n * 10000) / 10000;
+    return {
+      x: Math.max(0, Math.min(1, round4(x))),
+      y: Math.max(0, Math.min(1, round4(y))),
+      width: Math.max(0.0001, Math.min(1, round4(width))),
+      height: Math.max(0.0001, Math.min(1, round4(height))),
+    };
+  }
+
+  // Strictly aligns with Thought attachment ref contract: never leaks native local `path`.
+  function buildThoughtAttachmentPayload(att, { messageId = "", region = null, anchorId = "", index = null } = {}) {
+    if (!att || typeof att !== "object" || !isSafeUploadUrl(att.url)) return null;
+    const sha256 = (typeof att.sha256 === "string" && att.sha256.trim())
+      ? att.sha256.trim()
+      : extractUploadShaFromUrl(att.url);
+    const mime = inferThoughtMime(att);
+    const normRegion = normalizeThoughtRegion(region);
+    const size = Number.isFinite(Number(att.size)) && Number(att.size) >= 0 ? Math.floor(Number(att.size)) : 0;
+    const rawIndex = (index !== undefined && index !== null) ? index : att.index;
+    const attIndex = (typeof rawIndex === "number" && Number.isInteger(rawIndex) && rawIndex >= 0) ? rawIndex : null;
+    return {
+      id: String(att.id || ("att-" + (sha256 || "item").slice(0, 16))),
+      url: att.url,
+      sha256,
+      name: String(att.name || "附件"),
+      mime,
+      kind: att.kind === "image" || mime.startsWith("image/") ? "image" : "file",
+      size,
+      ...(attIndex !== null ? { index: attIndex } : {}),
+      ...(normRegion ? { region: normRegion } : {}),
+      ...(messageId ? { messageId: String(messageId) } : {}),
+      ...(anchorId ? { anchorId: String(anchorId) } : {}),
+    };
+  }
+
+  function openThoughtWithPayload({ question = "", messageId = "", versionId = "", attachments = [] } = {}) {
+    if (typeof window.openThoughtTopic !== "function") return;
+    syncCurrentDraftSnapshot(false);
+    const cleanAtts = (Array.isArray(attachments) ? attachments : []).filter(Boolean);
+    const source = {
+      clientKind: "room",
+      roomId: ws,
+      ...(messageId ? { messageId: String(messageId) } : {}),
+      ...(versionId ? { versionId: String(versionId) } : {}),
+      ...(cleanAtts.length ? { attachments: cleanAtts } : {}),
+    };
+    window.openThoughtTopic("", String(question || ""), source);
+  }
+
+  function openImageRegionClaimDialog(att, region, { messageId = "", index = null } = {}) {
+    const norm = normalizeThoughtRegion(region);
+    if (!att || !norm || !ws || !room || busy) return;
+    const sha256 = (typeof att.sha256 === "string" && att.sha256.trim())
+      ? att.sha256.trim()
+      : (extractUploadShaFromUrl(att.url) || String(att.id || "img"));
+    const coordLabel = "选区 (" + Math.round(norm.x * 100) + "%, " + Math.round(norm.y * 100) + "%, " +
+      Math.round(norm.width * 100) + "% x " + Math.round(norm.height * 100) + "%)";
+    modal(
+      "记为原图精确标注",
+      "该标注会绑定原图版本指纹与框选坐标，后续换新图时绝不张冠李戴。" + coordLabel,
+      "保存标注",
+      null,
+    );
+    const typeField = make("div", null, "dialog-field");
+    typeField.append(make("label", "记录方式"));
+    const typeSel = make("select");
+    typeSel.add(new Option("仅记为原图框选标注", "anchor"));
+    typeSel.add(new Option("记为原图框选并附提异议（dispute）", "dispute"));
+    typeSel.add(new Option("记为原图框选并附补证据（evidence）", "evidence"));
+    typeField.append(typeSel);
+
+    const textField = make("div", null, "dialog-field");
+    textField.append(make("label", "标注或异议说明"));
+    const noteBox = make("textarea");
+    noteBox.placeholder = "例如：这块反应条件字号偏小或箭头位置需要核对";
+    const hint = make("small", "", "small");
+    textField.append(noteBox, hint);
+    $("people").append(typeField, textField);
+
+    $("confirm").onclick = async () => {
+      const desc = noteBox.value.trim();
+      if (!desc) {
+        hint.textContent = "请填写简短的标注或异议说明。";
+        noteBox.focus();
+        return;
+      }
+      $("confirm").disabled = true;
+      busy = true; composer();
+      try {
+        const created = await request({
+          action: "claim_create",
+          workspaceDir: ws,
+          kind: "image_region",
+          ...(messageId ? { messageId } : {}),
+          attachmentId: String(att.id || ("att-" + sha256.slice(0, 16))),
+          ...(typeof index === "number" && Number.isInteger(index) && index >= 0 ? { attachmentIndex: index } : {}),
+          fileName: String(att.name || "图片.png"),
+          sha256,
+          ...(isSafeUploadUrl(att.url) ? { url: att.url } : {}),
+          mime: inferThoughtMime(att),
+          ...(Number.isFinite(Number(att.size)) ? { size: Math.floor(Number(att.size)) } : {}),
+          region: norm,
+          caption: desc,
+        });
+        const modeVal = typeSel.value;
+        if ((modeVal === "dispute" || modeVal === "evidence") && created?.anchorId) {
+          await request({
+            action: "claim_note",
+            workspaceDir: ws,
+            anchorId: created.anchorId,
+            type: modeVal,
+            text: desc,
+            ...(messageId ? { sourceMessageId: messageId } : {}),
+          });
+        }
+        $("dialog").close();
+        busy = false;
+        await read(false, "已保存原图框选标注（版本已锁定）。", false, false);
+      } catch (e) {
+        busy = false; composer();
+        hint.textContent = "保存失败：" + e.message;
+      } finally {
+        $("confirm").disabled = false;
+      }
+    };
+    noteBox.focus();
+  }
+
+  function openClaimNoteDialog(m) {
+    if (!m?.id || !ws || !room || busy) return;
+    let selectedQuote = "";
+    try {
+      const sel = String(getSelection?.()?.toString() || "").trim();
+      if (sel && sel.length >= 2 && String(m.text || "").includes(sel)) {
+        selectedQuote = sel.slice(0, 400);
+      }
+    } catch { /* ignore */ }
+    const defaultQuote = selectedQuote || String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    modal(
+      "原句标注 / 证据 / 异议 / 更正",
+      "所有附注均保留原句不变，按类型留痕；仅原作者或机主可提交更正说明。",
+      "保存附注",
+      null,
+    );
+
+    const quoteField = make("div", null, "dialog-field");
+    quoteField.append(make("label", "引用原句（锁定在本条消息）"));
+    const quoteInput = make("input");
+    quoteInput.type = "text";
+    quoteInput.value = defaultQuote;
+    quoteInput.maxLength = 600;
+    quoteField.append(quoteInput);
+
+    const typeField = make("div", null, "dialog-field");
+    typeField.append(make("label", "附注类型"));
+    const typeSel = make("select");
+    typeSel.add(new Option("补证据（evidence）", "evidence"));
+    typeSel.add(new Option("提异议 / 反例（dispute）", "dispute"));
+    typeSel.add(new Option("原作者更正说明（correction）", "correction"));
+    typeSel.add(new Option("机主登记要求变更（requirement_change）", "requirement_change"));
+    typeField.append(typeSel);
+
+    const textField = make("div", null, "dialog-field");
+    textField.append(make("label", "说明内容"));
+    const noteBox = make("textarea");
+    noteBox.placeholder = "例如：实测日志已证实软件有提示 / 本人复查后更正此处表述";
+    const hint = make("small", "", "small");
+    textField.append(noteBox, hint);
+
+    $("people").append(quoteField, typeField, textField);
+
+    $("confirm").onclick = async () => {
+      const quoteText = quoteInput.value.trim();
+      const noteText = noteBox.value.trim();
+      const noteType = typeSel.value || "evidence";
+      if (!quoteText) {
+        hint.textContent = "引用原句不能为空。";
+        quoteInput.focus();
+        return;
+      }
+      if (!noteText) {
+        hint.textContent = "请填写说明内容。";
+        noteBox.focus();
+        return;
+      }
+      $("confirm").disabled = true;
+      busy = true; composer();
+      try {
+        const existing = (Array.isArray(m.claimAnchors) ? m.claimAnchors : [])
+          .find(a => a && a.kind === "message_quote" && a.quote === quoteText);
+        let anchorId = existing?.anchorId || "";
+        if (!anchorId) {
+          const created = await request({
+            action: "claim_create",
+            workspaceDir: ws,
+            kind: "message_quote",
+            messageId: m.id,
+            quote: quoteText,
+            ...(noteType === "requirement_change" ? { isRequirement: true } : {}),
+          });
+          anchorId = created.anchorId;
+        }
+        await request({
+          action: "claim_note",
+          workspaceDir: ws,
+          anchorId,
+          type: noteType,
+          text: noteText,
+          sourceMessageId: m.id,
+        });
+        $("dialog").close();
+        busy = false;
+        await read(false, "已记录原句附注（原话保持不变）。", false, false);
+      } catch (e) {
+        busy = false; composer();
+        hint.textContent = "提交失败：" + e.message;
+      } finally {
+        $("confirm").disabled = false;
+      }
+    };
+    noteBox.focus();
+  }
+
+  function openStaleCitationsDialog(m) {
+    const staleList = Array.isArray(m?.staleCitations) ? m.staleCitations : [];
+    if (!staleList.length || !ws || busy) return;
+    modal(
+      "依据有更新（" + staleList.length + " 处）",
+      "以下原句在被本条引用后有了新更正、异议或证据；不会自动改写原消息，确认核对后可点「已核对知晓」。",
+      "",
+    );
+    const typeLabel = {
+      evidence: "补证据",
+      dispute: "异议/反例",
+      correction: "原作者更正",
+      requirement_change: "要求变更",
+    };
+    for (const c of staleList) {
+      const box = make("div", null, "provenance-anchor-box");
+      const top = make("div", null, "flex spread");
+      top.append(
+        make("strong", (c.sectionKey ? ("小节 " + c.sectionKey + " · ") : "") + (c.badge || "依据有更新")),
+        button("已核对知晓", async () => {
+          if (busy) return;
+          busy = true; composer();
+          try {
+            await request({
+              action: "claim_ack",
+              workspaceDir: ws,
+              citationId: c.citationId,
+              reviewedUpToSeq: c.currentNoteSeq,
+              reviewNote: "已在群聊页原位核对变更差异",
+            });
+            $("dialog").close();
+            busy = false;
+            await read(false, "已确认知晓该依据更新（原消息内容保持不变）。", false, false);
+          } catch (e) {
+            busy = false; composer();
+            notify("确认失败：" + e.message);
+          }
+        }, "thread-pick-btn"),
+      );
+      box.append(top);
+      const q = c.anchor?.quote || c.anchor?.caption || c.anchor?.excerpt || "";
+      if (q) box.append(make("div", "原句：" + q, "provenance-quote"));
+      for (const u of Array.isArray(c.updates) ? c.updates : []) {
+        const cls = u.type === "correction" ? " is-correction"
+          : u.type === "dispute" ? " is-dispute"
+          : u.type === "requirement_change" ? " is-req" : "";
+        const row = make("div", null, "provenance-note-row" + cls);
+        row.append(
+          make("strong", (typeLabel[u.type] || u.type) + " · " + (u.actorName || "成员")),
+          make("span", u.text || ""),
+        );
+        box.append(row);
+      }
+      $("people").append(box);
+    }
+  }
+
+  async function openAnchorAffectedDialog(anchorId) {
+    if (!anchorId || !ws || busy) return;
+    modal("受影响引用反查", "正在从该原句反查受影响的汇总、消息与任务…", "");
+    try {
+      const res = await request({ action: "claim_affected", workspaceDir: ws, anchorId });
+      $("people").replaceChildren();
+      const list = Array.isArray(res?.affected) ? res.affected : [];
+      if (!list.length) {
+        $("people").append(make("p", "暂未登记引用这条原句的下游汇总或任务。"));
+        return;
+      }
+      for (const item of list) {
+        const row = make("div", null, "provenance-note-row" + (item.stale ? " is-dispute" : ""));
+        const top = make("div", null, "flex spread");
+        top.append(
+          make("strong", (item.consumerLabel || item.consumerId) + (item.sectionKey ? (" · " + item.sectionKey) : "")),
+          make("span", item.stale ? (item.badge || "依据有更新") : "已核对同步", item.stale ? "badge warn" : "badge ok"),
+        );
+        row.append(top);
+        $("people").append(row);
+      }
+    } catch (e) {
+      $("people").replaceChildren(make("p", "反查失败：" + e.message));
+    }
+  }
+
+  async function openThreadView(rootMessageId, { keepPickMode = false, silent = false } = {}) {
+    if (!rootMessageId || !ws || !room) return;
+    try {
+      const res = await request({ action: "thread_view", workspaceDir: ws, rootMessageId });
+      if (!res?.ok) throw Error(res?.error || "无法打开线索视图");
+      activeThread = {
+        rootMessageId: res.rootMessageId,
+        threadId: res.threadId,
+        title: res.title || "",
+        messageIds: new Set(Array.isArray(res.messageIds) ? res.messageIds : []),
+        origins: res.origins || {},
+        messages: Array.isArray(res.messages) ? res.messages : [],
+        error: "",
+      };
+      if (!keepPickMode) threadPickMode = false;
+      render();
+      if (!silent) notify("已切换到轻量线索视图（共 " + activeThread.messageIds.size + " 条，零唤醒）。");
+    } catch (e) {
+      const errMsg = humanizeNetworkError(e, "无法打开线索视图");
+      if (activeThread && activeThread.rootMessageId === rootMessageId) {
+        activeThread = { ...activeThread, error: errMsg };
+        renderThreadFilterBar();
+      }
+      if (!silent) {
+        notify("打开线索视图失败：" + errMsg, {
+          actionLabel: "重试",
+          onAction: () => openThreadView(rootMessageId, { keepPickMode }),
+        });
+      }
+    }
+  }
+
+  function exitThreadView() {
+    if (!activeThread && !threadPickMode) return;
+    activeThread = null;
+    threadPickMode = false;
+    render();
+  }
+
+  async function includeMessageInActiveThread(messageId) {
+    if (!activeThread || !messageId || !ws || busy) return;
+    busy = true; composer();
+    try {
+      await request({
+        action: "thread_include",
+        workspaceDir: ws,
+        rootMessageId: activeThread.rootMessageId,
+        messageId,
+      });
+      await openThreadView(activeThread.rootMessageId, { keepPickMode: true, silent: true });
+      notify("已把该消息放进当前线索（零重发、零唤醒）。");
+    } catch (e) {
+      notify("收入线索失败：" + e.message);
+    } finally {
+      busy = false; composer();
+    }
+  }
+
+  async function excludeMessageFromActiveThread(messageId) {
+    if (!activeThread || !messageId || messageId === activeThread.rootMessageId || !ws || busy) return;
+    busy = true; composer();
+    try {
+      await request({
+        action: "thread_exclude",
+        workspaceDir: ws,
+        rootMessageId: activeThread.rootMessageId,
+        messageId,
+      });
+      await openThreadView(activeThread.rootMessageId, { keepPickMode: threadPickMode, silent: true });
+      notify("已从当前线索移出该消息（原消息保留在群聊中）。");
+    } catch (e) {
+      notify("移出线索失败：" + e.message);
+    } finally {
+      busy = false; composer();
+    }
+  }
+
+  function renderThreadFilterBar() {
+    const bar = $("threadFilterBar");
+    if (!bar) return;
+    if (!activeThread) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    bar.hidden = false;
+    bar.replaceChildren();
+    const meta = make("div", null, "thread-filter-meta");
+    const rootMsg = messages.find(x => x.id === activeThread.rootMessageId) || activeThread.messages?.[0];
+    const preview = activeThread.title || String(rootMsg?.text || "").replace(/\s+/g, " ").trim().slice(0, 42);
+    meta.append(
+      make("strong", threadPickMode
+        ? ("挑选旁路消息放进本线 · 已含 " + activeThread.messageIds.size + " 条")
+        : ("仅看本线 · 共 " + activeThread.messageIds.size + " 条")),
+      ...(preview ? [make("span", "「" + preview + "」", "thread-filter-title")] : []),
+      ...(activeThread.error ? [make("span", "更新失败：" + activeThread.error, "badge warn")] : []),
+    );
+    const acts = make("div", null, "thread-filter-actions");
+    if (activeThread.error) {
+      acts.append(button("重试", () => void openThreadView(activeThread.rootMessageId, { keepPickMode: threadPickMode }), "compact-btn"));
+    }
+    acts.append(
+      button(threadPickMode ? "完成挑选，只看本线" : "把旁边消息也放进来", () => {
+        threadPickMode = !threadPickMode;
+        render();
+      }, "compact-btn" + (threadPickMode ? " primary" : "")),
+      button("返回全群", () => exitThreadView(), "compact-btn"),
+    );
+    bar.append(meta, acts);
+  }
+
+  async function copyPlainText(str) {
+    const val = String(str || "");
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = make("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body?.append?.(ta);
+      ta.select?.();
+      const ok = Boolean(document.execCommand?.("copy"));
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  let attViewerSeq = 0;
+  function closeAttachmentViewer() {
+    const dlg = $("attachmentViewerDialog");
+    if (!dlg) return;
+    attViewerSeq += 1;
+    const body = $("attViewerBody");
+    if (body) body.replaceChildren();
+    if (dlg.open) dlg.close();
+  }
+
+  function openAttachmentViewer(att, viewerCtx = {}) {
+    if (!att || typeof att !== "object") return;
+    const dlg = $("attachmentViewerDialog");
+    const body = $("attViewerBody");
+    const actions = $("attViewerActions");
+    const statusEl = $("attViewerStatus");
+    const titleEl = $("attViewerTitle");
+    const metaEl = $("attViewerMeta");
+    const extEl = $("attViewerExt");
+    const safeUrl = isSafeUploadUrl(att.url) ? att.url : "";
+    const attName = String(att.name || "附件");
+    const ext = attachmentExtOf(att);
+    const badgeText = (ext || (att.kind === "image" ? "IMG" : "FILE")).toUpperCase().slice(0, 6);
+    if (!dlg || !body || !actions) {
+      if (safeUrl && typeof window.open === "function") window.open(safeUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const seq = ++attViewerSeq;
+    if (extEl) extEl.textContent = badgeText;
+    if (titleEl) {
+      titleEl.textContent = attName;
+      titleEl.title = attName;
+    }
+    const metaParts = [];
+    if (att.kind === "image") metaParts.push("图片");
+    else if (isPdfAttachment(att)) metaParts.push("PDF 文档");
+    else if (isTextPreviewableAttachment(att)) metaParts.push("文本 / 代码文件");
+    else metaParts.push("文件附件");
+    if (att.size) metaParts.push(formatBytes(att.size));
+    if (att.mime) metaParts.push(String(att.mime).split(";")[0].trim());
+    if (metaEl) metaEl.textContent = metaParts.join(" · ");
+    if (statusEl) statusEl.textContent = att.path ? ("本机路径：" + att.path) : "";
+
+    body.className = "att-viewer-body";
+    body.replaceChildren();
+    actions.replaceChildren();
+
+    const dlUrl = buildAttachmentDownloadUrl(att);
+    const appendCommonActions = (extraLeading = []) => {
+      actions.replaceChildren();
+      for (const node of extraLeading) actions.append(node);
+      if (att.path) {
+        const copyPathBtn = button("复制本机路径", async () => {
+          const ok = await copyPlainText(att.path);
+          if (statusEl) statusEl.textContent = ok ? "已复制本机路径" : "当前环境暂无法写入剪贴板，请手动选中上方路径复制";
+        }, "att-viewer-btn");
+        actions.append(copyPathBtn);
+      }
+      if (safeUrl) {
+        const openTab = make("a", "新标签打开", "att-viewer-btn");
+        openTab.href = safeUrl;
+        openTab.target = "_blank";
+        openTab.rel = "noopener noreferrer";
+        actions.append(openTab);
+        const dlLink = make("a", "下载保存", "att-viewer-btn primary");
+        dlLink.href = dlUrl || safeUrl;
+        dlLink.setAttribute("download", attName);
+        actions.append(dlLink);
+      }
+    };
+
+    if (att.kind === "image" && safeUrl) {
+      let zoomed = false;
+      let selectingRegion = false;
+      let dragStart = null;
+      let selectedRegion = null;
+      const stage = make("div", null, "att-viewer-stage");
+      const img = make("img", null, "att-viewer-img");
+      img.src = safeUrl;
+      img.alt = attName;
+      const rectEl = make("div", null, "att-region-rect");
+      rectEl.hidden = true;
+      const pillEl = make("span", "", "att-region-pill");
+      rectEl.append(pillEl);
+      stage.append(img, rectEl);
+
+      const zoomBtn = button("放大 1:1", null, "att-viewer-btn");
+      const selectBtn = button("框选区域", null, "att-viewer-btn");
+      const thoughtRegionBtn = button("带选区一起想想", () => {
+        if (!selectedRegion) return;
+        const attRef = buildThoughtAttachmentPayload(att, {
+          messageId: viewerCtx.messageId || "",
+          region: selectedRegion,
+          index: viewerCtx.index,
+        });
+        if (!attRef) return;
+        closeAttachmentViewer();
+        openThoughtWithPayload({
+          question: "",
+          messageId: viewerCtx.messageId || "",
+          versionId: viewerCtx.versionId || "",
+          attachments: [attRef],
+        });
+      }, "att-viewer-btn primary");
+      const claimRegionBtn = button("记为精确标注/提异议", () => {
+        if (!selectedRegion) return;
+        const regCopy = { ...selectedRegion };
+        closeAttachmentViewer();
+        openImageRegionClaimDialog(att, regCopy, { messageId: viewerCtx.messageId || "", index: viewerCtx.index });
+      }, "att-viewer-btn");
+      const wholeThoughtBtn = button("带原图一起想想", () => {
+        const attRef = buildThoughtAttachmentPayload(att, {
+          messageId: viewerCtx.messageId || "",
+          index: viewerCtx.index,
+        });
+        if (!attRef) return;
+        closeAttachmentViewer();
+        openThoughtWithPayload({
+          question: "",
+          messageId: viewerCtx.messageId || "",
+          versionId: viewerCtx.versionId || "",
+          attachments: [attRef],
+        });
+      }, "att-viewer-btn");
+
+      const refreshImageActions = () => {
+        const leading = [zoomBtn, selectBtn];
+        if (selectedRegion) {
+          if (typeof window.openThoughtTopic === "function") leading.push(thoughtRegionBtn);
+          if (room && ws) leading.push(claimRegionBtn);
+        } else if (typeof window.openThoughtTopic === "function" && viewerCtx.messageId) {
+          leading.push(wholeThoughtBtn);
+        }
+        appendCommonActions(leading);
+      };
+
+      const renderRegionBox = (reg) => {
+        if (!reg) {
+          rectEl.hidden = true;
+          return;
+        }
+        rectEl.hidden = false;
+        rectEl.style.left = (reg.x * 100).toFixed(2) + "%";
+        rectEl.style.top = (reg.y * 100).toFixed(2) + "%";
+        rectEl.style.width = (reg.width * 100).toFixed(2) + "%";
+        rectEl.style.height = (reg.height * 100).toFixed(2) + "%";
+        pillEl.textContent = Math.round(reg.width * 100) + "% x " + Math.round(reg.height * 100) + "%";
+      };
+
+      const normPointFromEvent = (ev) => {
+        const r = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : null;
+        const w = Number(r?.width) || 400;
+        const h = Number(r?.height) || 300;
+        const left = Number(r?.left) || 0;
+        const top = Number(r?.top) || 0;
+        const cx = Number(ev?.clientX);
+        const cy = Number(ev?.clientY);
+        if (!Number.isFinite(cx) || !Number.isFinite(cy) || w <= 0 || h <= 0) return null;
+        return {
+          x: Math.max(0, Math.min(1, (cx - left) / w)),
+          y: Math.max(0, Math.min(1, (cy - top) / h)),
+        };
+      };
+
+      const onDragStart = (ev) => {
+        if (!selectingRegion) return;
+        const pt = normPointFromEvent(ev);
+        if (!pt) return;
+        ev?.preventDefault?.();
+        dragStart = pt;
+        selectedRegion = null;
+        renderRegionBox(null);
+      };
+      const onDragMove = (ev) => {
+        if (!selectingRegion || !dragStart) return;
+        const pt = normPointFromEvent(ev);
+        if (!pt) return;
+        const rx = Math.min(dragStart.x, pt.x);
+        const ry = Math.min(dragStart.y, pt.y);
+        const rw = Math.abs(pt.x - dragStart.x);
+        const rh = Math.abs(pt.y - dragStart.y);
+        if (rw >= 0.01 && rh >= 0.01) {
+          renderRegionBox(normalizeThoughtRegion({ x: rx, y: ry, width: rw, height: rh }));
+        }
+      };
+      const onDragEnd = (ev) => {
+        if (!selectingRegion || !dragStart) return;
+        const pt = normPointFromEvent(ev) || dragStart;
+        const rx = Math.min(dragStart.x, pt.x);
+        const ry = Math.min(dragStart.y, pt.y);
+        const rw = Math.abs(pt.x - dragStart.x);
+        const rh = Math.abs(pt.y - dragStart.y);
+        dragStart = null;
+        if (rw >= 0.01 && rh >= 0.01) {
+          selectedRegion = normalizeThoughtRegion({ x: rx, y: ry, width: rw, height: rh });
+          renderRegionBox(selectedRegion);
+          if (statusEl && selectedRegion) {
+            statusEl.textContent = "已框选区域（" + Math.round(selectedRegion.x * 100) + "%, " +
+              Math.round(selectedRegion.y * 100) + "%, " + Math.round(selectedRegion.width * 100) + "% x " +
+              Math.round(selectedRegion.height * 100) + "%），可带选区一起想想或记为精确标注";
+          }
+        } else {
+          selectedRegion = null;
+          renderRegionBox(null);
+        }
+        refreshImageActions();
+      };
+
+      stage.addEventListener?.("mousedown", onDragStart);
+      stage.addEventListener?.("mousemove", onDragMove);
+      stage.addEventListener?.("mouseup", onDragEnd);
+      stage.addEventListener?.("pointerdown", onDragStart);
+      stage.addEventListener?.("pointermove", onDragMove);
+      stage.addEventListener?.("pointerup", onDragEnd);
+
+      const toggleZoom = () => {
+        if (selectingRegion) return;
+        zoomed = !zoomed;
+        img.classList.toggle("is-zoomed", zoomed);
+        body.classList.toggle("is-zoomed-wrap", zoomed);
+        zoomBtn.textContent = zoomed ? "适应窗口" : "放大 1:1";
+      };
+      img.onclick = toggleZoom;
+      zoomBtn.onclick = () => {
+        if (selectingRegion) {
+          selectingRegion = false;
+          stage.classList.remove("is-selecting");
+          selectBtn.classList.remove("is-active");
+          selectBtn.textContent = "框选区域";
+        }
+        toggleZoom();
+      };
+      selectBtn.onclick = () => {
+        selectingRegion = !selectingRegion;
+        stage.classList.toggle("is-selecting", selectingRegion);
+        selectBtn.classList.toggle("is-active", selectingRegion);
+        selectBtn.textContent = selectingRegion ? "退出框选" : "框选区域";
+        if (selectingRegion) {
+          if (zoomed) {
+            zoomed = false;
+            img.classList.remove("is-zoomed");
+            body.classList.remove("is-zoomed-wrap");
+            zoomBtn.textContent = "放大 1:1";
+          }
+          if (statusEl) statusEl.textContent = "请在图片上按住鼠标拖动框选需要讨论的区域";
+        } else {
+          dragStart = null;
+          selectedRegion = null;
+          renderRegionBox(null);
+          if (statusEl) statusEl.textContent = att.path ? ("本机路径：" + att.path) : "";
+        }
+        refreshImageActions();
+      };
+      body.append(stage);
+      refreshImageActions();
+    } else if (isPdfAttachment(att) && safeUrl) {
+      body.classList.add("is-doc-wrap");
+      const frame = make("iframe", null, "att-viewer-pdf");
+      frame.src = safeUrl;
+      frame.title = attName;
+      body.append(frame);
+      appendCommonActions();
+    } else if (isTextPreviewableAttachment(att) && safeUrl) {
+      body.classList.add("is-doc-wrap");
+      const loading = make("div", "正在加载文本内容…", "small");
+      body.append(loading);
+      appendCommonActions();
+      void (async () => {
+        try {
+          const res = await fetch(safeUrl, {
+            mode: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.timeout(15000),
+          });
+          if (seq !== attViewerSeq) return;
+          if (!res.ok) throw Error("读取失败（HTTP " + res.status + "）");
+          const rawText = await res.text();
+          if (seq !== attViewerSeq) return;
+          const truncated = rawText.length > TEXT_PREVIEW_MAX_CHARS;
+          const displayText = truncated ? rawText.slice(0, TEXT_PREVIEW_MAX_CHARS) : rawText;
+          body.replaceChildren();
+          if (truncated) {
+            body.append(make(
+              "div",
+              "文件较长（共 " + rawText.length.toLocaleString() + " 字），已展示前 " + TEXT_PREVIEW_MAX_CHARS.toLocaleString() + " 字；完整内容请点击下方「下载保存」或「复制本机路径」。",
+              "att-viewer-trunc-note",
+            ));
+          }
+          const pre = make("pre", displayText, "att-viewer-code");
+          body.append(pre);
+          let wrapped = false;
+          const wrapBtn = button("自动换行", () => {
+            wrapped = !wrapped;
+            pre.classList.toggle("is-wrap", wrapped);
+            wrapBtn.textContent = wrapped ? "取消换行" : "自动换行";
+          }, "att-viewer-btn");
+          const copyTextBtn = button("复制原文", async () => {
+            const ok = await copyPlainText(displayText);
+            if (statusEl) statusEl.textContent = ok ? (truncated ? "已复制前段展示内容" : "已复制文件原文") : "当前环境暂无法写入剪贴板";
+          }, "att-viewer-btn");
+          appendCommonActions([wrapBtn, copyTextBtn]);
+        } catch (err) {
+          if (seq !== attViewerSeq) return;
+          body.replaceChildren(make("div", "无法直接预览文本内容：" + (err?.message || "请尝试下载保存"), "att-viewer-trunc-note"));
+        }
+      })();
+    } else {
+      const card = make("div", null, "att-viewer-file-card");
+      card.append(
+        make("span", badgeText, "att-viewer-big-ext"),
+        make("strong", attName),
+        make("small", metaParts.join(" · "), "small"),
+        make("p", safeUrl ? "该文件格式暂不支持网页内嵌阅读，可直接点击下方「下载保存」或复制本机路径打开。" : "该附件仅记录了本机路径，可点击下方「复制本机路径」在本机直接打开。", "small"),
+      );
+      if (att.path) card.append(make("div", att.path, "att-viewer-path-box"));
+      body.append(card);
+      appendCommonActions();
+    }
+
+    if (!dlg.open) dlg.showModal();
+    notifyParentDraftDirty();
+  }
+
+  if ($("attViewerClose")) $("attViewerClose").onclick = () => closeAttachmentViewer();
+  if ($("attachmentViewerDialog")) {
+    $("attachmentViewerDialog").addEventListener?.("click", e => {
+      if (e?.target === $("attachmentViewerDialog")) closeAttachmentViewer();
+    });
+    $("attachmentViewerDialog").addEventListener?.("close", () => {
+      attViewerSeq += 1;
+      const body = $("attViewerBody");
+      if (body) body.replaceChildren();
+      notifyParentDraftDirty();
+      flushDeferredLiveSync();
+      flushPendingHotReload();
+    });
   }
 
   function readFileAsBase64(file) {
@@ -1611,18 +3291,23 @@ function projectRoomClient() {
     for (let i = 0; i < curAtts.length; i++) {
       const att = curAtts[i];
       const chip = make("span", null, "att-chip");
+      const previewBtn = make("button", null, "att-chip-preview");
+      previewBtn.type = "button";
+      previewBtn.title = (att.name || "附件") + (att.size ? " (" + formatBytes(att.size) + ")" : "") + " · 点击先预览";
+      previewBtn.onclick = () => openAttachmentViewer(att, { index: i });
       if (att.kind === "image" && isSafeUploadUrl(att.url)) {
         const img = make("img", null, "att-thumb");
         img.src = att.url;
         img.alt = att.name || "图片";
-        chip.append(img);
+        previewBtn.append(img);
       } else {
-        const ext = String(att.name || "").split(".").pop()?.slice(0, 6) || "FILE";
-        chip.append(make("span", ext, "msg-file-ext"));
+        const ext = (attachmentExtOf(att) || "FILE").toUpperCase().slice(0, 6);
+        previewBtn.append(make("span", ext, "msg-file-ext"));
       }
       const nameEl = make("span", att.name || "附件", "att-chip-name");
-      nameEl.title = (att.name || "附件") + (att.size ? " (" + formatBytes(att.size) + ")" : "");
-      chip.append(nameEl);
+      previewBtn.append(nameEl);
+      if (att.size) previewBtn.append(make("span", formatBytes(att.size), "att-chip-size"));
+      chip.append(previewBtn);
       const rmBtn = button("×", () => {
         const nextList = getRoomAttachments(curWs).filter((_, idx) => idx !== i);
         setRoomAttachments(curWs, nextList);
@@ -1660,7 +3345,7 @@ function projectRoomClient() {
         continue;
       }
       if (Number(file.size) > MAX_UPLOAD_BYTES) {
-        if (sameWs(ws, originWs)) notify("「" + (file.name || "附件") + "」超过 10MB 上限，未上传。");
+        if (sameWs(ws, originWs)) notify("「" + (file.name || "附件") + "」超过 20MB 上限，未上传。");
         continue;
       }
       deltaRoomUploadingCount(originWs, 1);
@@ -1670,13 +3355,14 @@ function projectRoomClient() {
         const extGuess = file.type?.includes("png") ? ".png"
           : file.type?.includes("jpeg") ? ".jpg"
           : file.type?.includes("webp") ? ".webp"
-          : file.type?.includes("gif") ? ".gif" : "";
+          : file.type?.includes("gif") ? ".gif"
+          : file.type?.includes("pdf") ? ".pdf" : "";
         const name = file.name || ("截图-" + new Date().toTimeString().slice(0, 8).replace(/:/g, "") + (extGuess || ".png"));
         const res = await fetch("/api/exoskeleton/project-room/upload", {
           method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, mime: file.type || "", dataBase64 }),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(45000),
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || data.ok !== true || !data.attachment) {
@@ -1694,6 +3380,7 @@ function projectRoomClient() {
       } finally {
         deltaRoomUploadingCount(originWs, -1);
         if (sameWs(ws, originWs)) composer();
+        flushPendingHotReload();
       }
     }
   }
@@ -2215,50 +3902,325 @@ function projectRoomClient() {
     }
   }
 
+  function activeTempExcludedIds() {
+    if (!room || !Array.isArray(room.participants)) return [];
+    const valid = new Set(room.participants.filter(p => p && !p.muted).map(p => p.id));
+    for (const id of [...tempExcludedIds]) {
+      if (!valid.has(id)) tempExcludedIds.delete(id);
+    }
+    return [...tempExcludedIds];
+  }
+
+  function renderExcludePopup(fromHeader = false) {
+    const pop = $("excludePopup");
+    if (!pop) return;
+    pop.classList?.toggle?.("from-header", Boolean(fromHeader));
+    pop.replaceChildren();
+    const parts = Array.isArray(room?.participants) ? room.participants : [];
+    const head = make("div", null, "exclude-popup-head");
+    head.append(make("span", fromHeader ? "本次排除或永久静音成员" : "本次全群发临时排除（发完自动清）"));
+    const clearBtn = button("清空", () => {
+      tempExcludedIds.clear();
+      renderExcludePopup(fromHeader);
+      composer();
+    }, "link small");
+    clearBtn.disabled = tempExcludedIds.size === 0;
+    head.append(clearBtn);
+    pop.append(head);
+    for (const p of parts) {
+      const row = make("label", null, "exclude-row" + (p.muted ? " is-muted-row" : ""));
+      const cb = make("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(p.muted || tempExcludedIds.has(p.id));
+      cb.disabled = Boolean(p.muted || busy);
+      cb.onchange = () => {
+        if (cb.checked) tempExcludedIds.add(p.id);
+        else tempExcludedIds.delete(p.id);
+        renderExcludePopup(fromHeader);
+        composer();
+      };
+      const nameSpan = make("span", shortMemberName(p), "grow");
+      row.append(cb, nameSpan);
+      if (!p.muted && tempExcludedIds.has(p.id)) row.append(make("span", "本次排除", "badge warn"));
+      const muteToggle = button(p.muted ? "已静音" : "静音", ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        closeExcludePopup();
+        void toggleMemberMute(p);
+      }, "exclude-mute-toggle" + (p.muted ? " is-muted" : ""));
+      muteToggle.disabled = busy;
+      muteToggle.title = p.muted ? "点击取消该成员免打扰" : "点击设为免打扰（全群发自动跳过）";
+      row.append(muteToggle);
+      pop.append(row);
+    }
+  }
+
+  function toggleExcludePopup(fromHeader = false) {
+    const pop = $("excludePopup");
+    if (!pop || busy || !room) return;
+    const wasSameSourceOpen = !pop.hidden && Boolean(pop.classList?.contains?.("from-header")) === Boolean(fromHeader);
+    closeAllPopovers();
+    if (!wasSameSourceOpen) {
+      renderExcludePopup(fromHeader);
+      pop.hidden = false;
+      if ($("excludeBtn")) $("excludeBtn").setAttribute("aria-expanded", String(!fromHeader));
+      if ($("quickMuteExcludeBtn")) $("quickMuteExcludeBtn").setAttribute("aria-expanded", String(fromHeader));
+    }
+  }
+
+  if ($("excludeBtn")) {
+    $("excludeBtn").onmousedown = e => { e?.preventDefault?.(); e?.stopPropagation?.(); };
+    $("excludeBtn").onclick = e => {
+      e?.stopPropagation?.();
+      toggleExcludePopup(false);
+    };
+  }
+  if ($("quickMuteExcludeBtn")) {
+    $("quickMuteExcludeBtn").onmousedown = e => { e?.preventDefault?.(); e?.stopPropagation?.(); };
+    $("quickMuteExcludeBtn").onclick = e => {
+      e?.stopPropagation?.();
+      if (!room || busy) return;
+      if ((room.participants?.length || 0) > 0) toggleExcludePopup(true);
+      else openMembersDialog();
+    };
+  }
+
+  function resolveLiveMember(member) {
+    if (!member || !member.id) return member;
+    return (room?.participants || []).find(p => p && p.id === member.id) || member;
+  }
+
+  function updateAvatarMuteAppearance(el, textLabel, hostCls, muted) {
+    if (!el) return;
+    el.className = el.className
+      .split(/\s+/)
+      .filter(c => c && c !== "is-muted" && !c.startsWith("host-"))
+      .concat(hostCls ? [hostCls] : [])
+      .concat(muted ? ["is-muted"] : [])
+      .join(" ");
+    el.replaceChildren(document.createTextNode(textLabel || ""));
+    if (muted) {
+      el.append(make("span", "静", "avatar-mute-tag"));
+    }
+  }
+
+  async function copyMemberLocation(member, convOverride = null) {
+    const live = resolveLiveMember(member);
+    if (!live) return;
+    const info = hostInfo(live.hostId);
+    const sid = convOverride?.sessionId || live.sessionHint || live.id || "";
+    const dir = convOverride?.workspaceDir || live.workspaceDir || "";
+    const text = [info.short, convOverride?.title || live.name, sid ? ("sessionId=" + sid) : "", dir ? ("dir=" + dir) : ""].filter(Boolean).join(" | ");
+    const ok = await copyPlainText(text);
+    notify(ok ? ("已复制 " + shortMemberName(live) + " 的原会话定位信息。") : "浏览器未允许写入剪贴板，请手动选中复制。");
+  }
+
+  function confirmKickMember(member) {
+    const live = resolveLiveMember(member);
+    if (!live || !room || busy) return;
+    modal(
+      "确认移出群聊",
+      "确定将「" + shortMemberName(live) + "」移出当前群聊吗？移出后可随时通过「拉人进群」重新拉回。",
+      "确认移出",
+      async () => {
+        $("dialog").close();
+        await kickMember(live);
+      },
+    );
+  }
+
+  function openAvatarContextMenu(e, member, { source = "feed", messageId = "" } = {}) {
+    if (!member || !member.id || member.id === "owner" || member.id === "system" || isAnonId(member.id) || member.hostId === "mobile") {
+      return;
+    }
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    const menu = $("avatarContextMenu");
+    if (!menu) return;
+    const live = resolveLiveMember(member);
+    const inCurrent = Boolean((room?.participants || []).some(p => p && p.id === live.id));
+    closeAllPopovers();
+    menu.replaceChildren();
+
+    const head = make("div", null, "avatar-ctx-head");
+    head.append(make("strong", shortMemberName(live)));
+    if (live.muted) head.append(make("span", "已静音", "badge warn"));
+    else if (live.active) head.append(make("span", "活跃", "badge ok"));
+    menu.append(head);
+
+    const addItem = (labelText, fn, cls = "") => {
+      const btn = make("button", labelText, "menu-item" + (cls ? (" " + cls) : ""));
+      btn.type = "button";
+      btn.setAttribute("role", "menuitem");
+      btn.disabled = busy;
+      btn.onclick = ev => {
+        ev?.stopPropagation?.();
+        closeAvatarContextMenu();
+        void fn();
+      };
+      menu.append(btn);
+    };
+
+    if (inCurrent && live.canSend) {
+      addItem("@Ta 点名说话", () => {
+        if ($("dialog")?.open) $("dialog").close();
+        showChatView();
+        insertMentionIntoComposer(live, true);
+      });
+    }
+    if (inCurrent) {
+      addItem(live.muted ? "取消免打扰" : "设为免打扰（静音）", () => toggleMemberMute(live));
+      const missedCnt = Number(live.missedSkippedCount || 0);
+      if (missedCnt > 0 && live.canSend) {
+        addItem("发一条补读提醒（" + missedCnt + " 条）", () => sendCatchupRemind(live, missedCnt));
+      }
+    }
+    if (source !== "direct") {
+      addItem("查看原会话定位", () => {
+        if ($("dialog")?.open) $("dialog").close();
+        void openDirectView(live, messageId ? { messageId } : {});
+      });
+    }
+    const conv = directTarget?.id === live.id ? directState?.result?.conversation : null;
+    if (conv?.sessionId || live.sessionHint || live.workspaceDir) {
+      addItem("复制会话定位", () => copyMemberLocation(live, conv));
+    }
+    if (inCurrent) {
+      addItem("移出群聊", () => confirmKickMember(live), "danger-btn");
+    }
+
+    menu.hidden = false;
+    // Promote #avatarContextMenu into the browser's top-layer above any active <dialog>.showModal().
+    // Prefer native Popover API (LIFO top-layer stacking); fall back to in-dialog mounting when unavailable.
+    let promotedViaPopover = false;
+    if (typeof menu.showPopover === "function") {
+      try {
+        if (menu.matches?.(":popover-open")) menu.hidePopover();
+        menu.showPopover();
+        promotedViaPopover = true;
+      } catch {
+        promotedViaPopover = false;
+      }
+    }
+    if (!promotedViaPopover) {
+      const activeDialog = [$("dialog"), $("attachmentViewerDialog"), $("thoughtPanel"), $("reportPanel")]
+        .find(d => d && d.open && typeof d.append === "function");
+      if (activeDialog && menu.parentNode !== activeDialog) {
+        avatarMenuPrevParent = menu.parentNode || document.body;
+        try { activeDialog.append(menu); } catch { avatarMenuPrevParent = null; }
+      }
+    }
+    const vw = Number(window.innerWidth) || 1024;
+    const vh = Number(window.innerHeight) || 720;
+    const rect = typeof menu.getBoundingClientRect === "function" ? menu.getBoundingClientRect() : null;
+    const menuW = (rect && Number(rect.width) > 40) ? rect.width : 216;
+    const menuH = (rect && Number(rect.height) > 40) ? rect.height : 230;
+    const rawX = Number(e?.clientX);
+    const rawY = Number(e?.clientY);
+    const x = Number.isFinite(rawX) ? Math.max(8, Math.min(rawX, vw - menuW - 8)) : 24;
+    const y = Number.isFinite(rawY) ? Math.max(8, Math.min(rawY, vh - menuH - 8)) : 24;
+    menu.style.left = Math.round(x) + "px";
+    menu.style.top = Math.round(y) + "px";
+  }
+
+  async function sendCatchupRemind(member, expectedCount = 0) {
+    const live = resolveLiveMember(member);
+    if (!room || !ws || !live || busy) return;
+    busy = true; composer();
+    try {
+      const res = await request({
+        action: "catchup_remind",
+        workspaceDir: ws,
+        participantId: live.id,
+        requestId: crypto.randomUUID(),
+      });
+      busy = false;
+      const cnt = Number(res?.missedCount ?? expectedCount) || 0;
+      const tip = res?.reminded === false
+        ? (shortMemberName(live) + " 目前已无未补读的跳过消息。")
+        : ("已向 " + shortMemberName(live) + " 发送补读提醒（共 " + cnt + " 条跳过消息）。");
+      notify(tip);
+      composer();
+    } catch (e) {
+      busy = false; composer();
+      notify("发送补读提醒失败：" + e.message);
+    }
+  }
+
   async function openDirectView(member, opts = {}) {
     if (!member) return;
-    directTarget = member;
-    directState = { loading: member.hostId !== "mobile", result: null, error: "", messageId: opts.messageId || "" };
+    const live = resolveLiveMember(member);
+    directTarget = live;
+    directState = { loading: live.hostId !== "mobile", result: null, error: "", messageId: opts.messageId || "", unmuteNotice: null };
     $("chatView").hidden = true;
     $("directView").hidden = false;
-    const info = hostInfo(member.hostId);
+    const info = hostInfo(live.hostId);
     $("viewBadge").textContent = "单聊原会话 · " + info.short;
-    $("directAvatar").className = "m-avatar " + info.cls;
-    $("directAvatar").textContent = avatarText(member.name, member.hostId);
-    $("directTitle").textContent = humanSenderName(member.name, member.id);
-    $("directSub").textContent = [info.label, member.active ? "当前活跃" : "当前闲置", member.projectName || baseDirName(member.workspaceDir)].filter(Boolean).join(" · ");
+    syncDirectHeader();
     showGroups();
     renderDirectView();
-    if (member.hostId === "mobile") return;
+    if (live.hostId === "mobile") return;
 
     const seq = ++directSeq;
-    const inCurrent = room?.participants?.some(p => p.id === member.id);
-    const lookupWs = inCurrent ? ws : (member.roomIds?.find(id => id !== "@all") || member.roomIds?.[0] || "");
-    if (!lookupWs || !/^p-[a-f0-9]{22}$/.test(member.id)) {
-      const isCand = !!room?.candidates?.some(c => c.id === member.id);
-      directState = { loading: false, result: null, error: "", idleCandidate: isCand, historicalOnly: !isCand };
+    const inCurrent = room?.participants?.some(p => p.id === live.id);
+    const lookupWs = inCurrent ? ws : (live.roomIds?.find(id => id !== "@all") || live.roomIds?.[0] || "");
+    if (!lookupWs || !/^p-[a-f0-9]{22}$/.test(live.id)) {
+      const isCand = !!room?.candidates?.some(c => c.id === live.id);
+      directState = { loading: false, result: null, error: "", idleCandidate: isCand, historicalOnly: !isCand, unmuteNotice: null };
       renderDirectView();
       return;
     }
     try {
-      const payload = { action: "conversation", workspaceDir: lookupWs, participantId: member.id };
+      const payload = { action: "conversation", workspaceDir: lookupWs, participantId: live.id };
       if (opts.messageId && lookupWs === ws) payload.messageId = opts.messageId;
       const result = await request(payload);
-      if (seq !== directSeq || directTarget?.id !== member.id) return;
-      directState = { loading: false, result, error: "", lookupWs };
+      if (seq !== directSeq || directTarget?.id !== live.id) return;
+      directState = { loading: false, result, error: "", lookupWs, unmuteNotice: directState?.unmuteNotice || null };
       renderDirectView();
     } catch (e) {
-      if (seq !== directSeq || directTarget?.id !== member.id) return;
-      directState = { loading: false, result: null, error: e.message || "暂时无法核对原会话定位。", lookupWs };
+      if (seq !== directSeq || directTarget?.id !== live.id) return;
+      directState = { loading: false, result: null, error: e.message || "暂时无法核对原会话定位。", lookupWs, unmuteNotice: directState?.unmuteNotice || null };
       renderDirectView();
     }
+  }
+
+  function syncDirectHeader() {
+    if (!directTarget) return;
+    const m = resolveLiveMember(directTarget);
+    directTarget = m;
+    const info = hostInfo(m.hostId);
+    const inCurrent = Boolean((room?.participants || []).some(p => p && p.id === m.id));
+    const av = $("directAvatar");
+    if (av) {
+      const baseCls = "m-avatar direct-avatar-btn";
+      av.className = baseCls;
+      updateAvatarMuteAppearance(av, avatarText(m.name, m.hostId), info.cls, Boolean(inCurrent && m.muted));
+      av.disabled = Boolean(busy || !inCurrent || m.hostId === "mobile");
+      av.title = m.hostId === "mobile"
+        ? "手机设备"
+        : (inCurrent
+          ? (m.muted ? "已静音 · 点击取消免打扰 · 右键打开更多操作" : "点击切换免打扰 · 右键打开更多操作")
+          : "该成员暂未加入当前群");
+      av.onclick = () => {
+        if (inCurrent && m.hostId !== "mobile" && !busy) void toggleMemberMute(m);
+      };
+      av.oncontextmenu = e => openAvatarContextMenu(e, m, { source: "direct" });
+    }
+    $("directTitle").textContent = humanSenderName(m.name, m.id);
+    $("directSub").textContent = [
+      info.label,
+      m.active ? "当前活跃" : "当前闲置",
+      inCurrent && m.muted ? "已静音（免打扰中）" : "",
+      m.projectName || baseDirName(m.workspaceDir),
+    ].filter(Boolean).join(" · ");
   }
 
   function renderDirectView() {
     const body = $("directBody");
     body.replaceChildren();
+    if (!directTarget) return;
+    syncDirectHeader();
     const m = directTarget;
-    if (!m) return;
     const info = hostInfo(m.hostId);
 
     if (m.hostId === "mobile") {
@@ -2321,44 +4283,87 @@ function projectRoomClient() {
     const grid = make("div", null, "direct-grid");
     const kv = (k, v, mono = false) => {
       const d = make("div", null, "kv");
-      d.append(make("small", k), make("strong", v || "未提供", mono ? "mono" : ""));
+      d.append(make("small", k), make("strong", v || "暂未提供", mono ? "mono" : ""));
       return d;
     };
     const resolvedDir = conv?.workspaceDir || m.workspaceDir || "";
     const resolvedSid = conv?.sessionId || m.sessionHint || "";
+    const inCurrent = room?.participants?.some(p => p.id === m.id);
+    const humanName = humanSenderName(conv?.title || m.name, m.id);
+    const readableProject = cleanTitleText(m.projectName || "", resolvedDir);
+    const statusParts = [];
+    if (m.busy) statusParts.push("正在处理中");
+    else if (m.liveState === "waiting") statusParts.push("等待你指示");
+    else if (m.active) statusParts.push("当前在线活跃");
+    else statusParts.push("当前闲置");
+    if (inCurrent && m.muted) statusParts.push("已设免打扰");
+    else if (m.canSend) statusParts.push("可 @ 点名");
+    else statusParts.push("仅展示记录");
+    const related = messages.filter(msg => msg.fromId === m.id || (msg.targets || []).some(t => t.id === m.id));
+    const latestOwn = related.slice().reverse().find(msg => msg.fromId === m.id && visibleText(msg.text));
+    const latestAny = related.length ? related[related.length - 1] : null;
+    let recentSummary = "";
+    if (m.activityText && !isUuidHint(m.activityText)) {
+      recentSummary = cleanExposedUuid(m.activityText);
+    } else if (latestOwn) {
+      const snip = String(latestOwn.text || "").replace(/\s+/g, " ").trim().slice(0, 46);
+      recentSummary = "最近发言" + (clock(latestOwn.at) ? "（" + clock(latestOwn.at) + "）" : "") + "：" + snip + (String(latestOwn.text || "").length > 46 ? "…" : "");
+    } else if (latestAny) {
+      recentSummary = "最近参与" + (clock(latestAny.at) ? "（" + clock(latestAny.at) + "）" : "") + "：已在本群留下回执";
+    } else if (m.lastActiveAt && clock(m.lastActiveAt)) {
+      recentSummary = "最近活跃于 " + clock(m.lastActiveAt);
+    } else {
+      recentSummary = "本群暂无近期发言或回执记录";
+    }
     grid.append(
+      kv("成员名称", humanName + (readableProject && readableProject !== humanName ? (" · " + readableProject) : "")),
       kv("所属软件", info.label),
-      kv("在线与收件能力", (m.active ? "活跃" : "闲置") + " · " + (m.canSend ? "支持直接提醒与 @ 点名" : "当前仅展示记录")),
-      kv("原会话标识", resolvedSid, true),
-      kv("原会话工作区目录", resolvedDir || "尚未定位"),
+      kv("当前在线状态", statusParts.join(" · ")),
+      kv("最近活动摘要", recentSummary),
     );
     card.append(grid);
 
+    if (resolvedSid || resolvedDir || m.id) {
+      const techLoc = make("details", null, "tech-detail member-tech-loc");
+      techLoc.append(make("summary", "技术定位"));
+      const techGrid = make("div", null, "member-tech-grid");
+      if (resolvedSid) {
+        const r1 = make("div", null, "member-tech-row");
+        r1.append(make("span", "会话标识"), make("code", resolvedSid));
+        techGrid.append(r1);
+      }
+      if (resolvedDir) {
+        const r2 = make("div", null, "member-tech-row");
+        r2.append(make("span", "工作区目录"), make("code", resolvedDir));
+        techGrid.append(r2);
+      }
+      const copyRow = make("div", null, "flex");
+      copyRow.append(button("复制技术定位", () => void copyMemberLocation(m, conv), "link small"));
+      techGrid.append(copyRow);
+      techLoc.append(techGrid);
+      card.append(techLoc);
+    }
+
     const actions = make("div", null, "flex");
-    const inCurrent = room?.participants?.some(p => p.id === m.id);
     const asCandidate = room?.candidates?.find(p => p.id === m.id);
-    if (inCurrent && m.canSend) {
-      actions.append(button("在当前群 @Ta 点名说话", () => {
-        showChatView();
-        insertMentionIntoComposer(room.participants.find(p => p.id === m.id), true);
-      }, "primary"));
-    } else if (asCandidate && room) {
+    if (directState?.unmuteNotice && directState.unmuteNotice.missedCount > 0) {
+      const uBar = make("div", null, "direct-info flex spread");
+      uBar.append(
+        make("span", "已取消 " + shortMemberName(m) + " 的免打扰（期间跳过了 " + directState.unmuteNotice.missedCount + " 条消息）"),
+        button("发补读提醒", () => {
+          const cnt = directState.unmuteNotice.missedCount;
+          directState.unmuteNotice = null;
+          renderDirectView();
+          void sendCatchupRemind(m, cnt);
+        }, "notice-action-btn"),
+      );
+      card.append(uBar);
+    }
+    if (!inCurrent && asCandidate && room) {
       actions.append(button("拉 Ta 进当前群（自动同步上下文）", () => {
         showChatView();
         void openInviteConfirmWithContext(asCandidate, false);
       }, "primary"));
-    }
-    if (resolvedSid) {
-      actions.append(button("复制会话定位", async () => {
-        const text = [info.short, conv?.title || m.name, "sessionId=" + resolvedSid, resolvedDir ? "dir=" + resolvedDir : ""].filter(Boolean).join(" | ");
-        try {
-          await navigator.clipboard.writeText(text);
-          notify("已复制原会话定位信息。");
-          showChatView();
-        } catch {
-          notify("浏览器未允许写入剪贴板，可直接选中上方会话标识复制。");
-        }
-      }));
     }
     if (resolvedDir && groups.some(g => sameWs(g.workspaceDir, resolvedDir))) {
       if (isEmbedded && window.parent && window.parent !== window) {
@@ -2377,14 +4382,16 @@ function projectRoomClient() {
       if (isEmbedded) { teamLink.target = "_blank"; teamLink.rel = "noopener noreferrer"; }
       actions.append(teamLink);
     }
-    card.append(actions);
+    if (actions.childNodes.length) card.append(actions);
+    if (inCurrent) {
+      card.append(make("div", "快捷操作：点顶部头像可一键切换免打扰，右键头像可 @Ta、发补读提醒、复制会话定位或移出群聊。", "direct-hint-note"));
+    }
     card.append(make("small", "说明：查看成员单聊上下文属于纯只读核对，不会向该原会话发信，也不会替对方标记已读。"));
     body.append(card);
 
     // Recent room interactions & read receipts for this member
     const activity = make("div", null, "direct-card");
     activity.append(make("strong", "在本群的最近活动与已读回执（" + (room ? groupTitle(room) : "未选群") + "）"));
-    const related = messages.filter(msg => msg.fromId === m.id || (msg.targets || []).some(t => t.id === m.id));
     if (!related.length) {
       activity.append(make("small", "当前群聊记录中暂未看到这位成员的发言或点名回执。"));
     } else {
@@ -2453,8 +4460,12 @@ function projectRoomClient() {
     if ($("attachBtn")) $("attachBtn").disabled = busy || !room || curAtts.length >= MAX_ATTACHMENTS;
     if ($("sendSplitBtn")) $("sendSplitBtn").disabled = false;
     if ($("mode")) $("mode").disabled = busy;
+    const n = room?.participants?.length || 0;
     const warning = directoryWarning();
-    const hint = warning || room?.directoryNote || "";
+    const zeroMemberGuide = (room && n === 0)
+      ? "当前群内暂无常驻成员；可直接点消息右上角或图片下方的「一起想想」发起独立核对（无需先拉人进群）。"
+      : "";
+    const hint = warning || zeroMemberGuide || room?.directoryNote || "";
     $("directoryNotice").hidden = !hint;
     $("directoryNotice").classList.toggle("info", !warning);
     $("retryDirectory").hidden = !warning;
@@ -2467,6 +4478,11 @@ function projectRoomClient() {
     if (!warning && range && !range.value) range.value = defaultSendMode;
     $("cancelReply").disabled = busy;
     const candCount = room?.candidates?.length || 0;
+    if ($("inviteApiObserverBtn")) {
+      const canInviteApiObs = Boolean(room && ws && ws !== "@all");
+      $("inviteApiObserverBtn").hidden = !canInviteApiObs;
+      $("inviteApiObserverBtn").disabled = !canInviteApiObs || busy || blockedByPending;
+    }
     $("invite").disabled = !room || busy || blockedByPending;
     $("invite").textContent = candCount > 0 ? "拉人进群 (" + candCount + ")" : "拉人进群";
     $("members").disabled = !room || busy;
@@ -2501,15 +4517,49 @@ function projectRoomClient() {
     const stale = targets.length && (selected.length !== targets.length ||
       selected.some(p => p.recipientRef !== selectedRefs?.[p.id]) || (!selectedRefs && hasRecipientRefs()));
     const mode = range ? range.value : defaultSendMode;
-    const n = room?.participants?.length || 0;
     const mutedCount = (room?.participants || []).filter(p => p.muted).length;
+    const excludedIds = mode === "all" ? activeTempExcludedIds() : [];
+    const excludedCount = excludedIds.length;
+    const nonMutedCount = Math.max(0, n - mutedCount);
+    const willNotifyCount = Math.max(0, nonMutedCount - excludedCount);
+    if ($("excludeBtn")) {
+      const showExclude = Boolean(room && mode === "all" && nonMutedCount >= 2);
+      $("excludeBtn").hidden = !showExclude;
+      $("excludeBtn").disabled = busy;
+      $("excludeBtn").classList.toggle("is-active", excludedCount > 0);
+      $("excludeBtn").textContent = excludedCount > 0 ? ("已排除 " + excludedCount + " 人") : "排除某人";
+      if (!showExclude && !$("excludePopup")?.classList?.contains?.("from-header")) closeExcludePopup();
+    }
+    if ($("quickMuteExcludeBtn")) {
+      const showQuick = Boolean(room && n > 0);
+      const badgeTotal = excludedCount + mutedCount;
+      $("quickMuteExcludeBtn").hidden = !showQuick;
+      $("quickMuteExcludeBtn").disabled = busy;
+      $("quickMuteExcludeBtn").classList.toggle("is-active", badgeTotal > 0);
+      $("quickMuteExcludeBtn").textContent = excludedCount > 0
+        ? ("排除 " + excludedCount)
+        : (mutedCount > 0 ? ("静音 " + mutedCount) : "静音/排除");
+      if (!showQuick && $("excludePopup")?.classList?.contains?.("from-header")) closeExcludePopup();
+    }
     if ($("audience")) {
       $("audience").textContent = !mode ? "" : mode === "silent" ? "仅人聊/留备忘，不叫醒 AI" :
-        mode === "all" ? (n ? ("全群 " + n + " 人" + (mutedCount > 0 ? "（跳过 " + mutedCount + " 静音）" : "")) : "暂无成员") :
+        mode === "all" ? (n ? ("全群 " + n + " 人" +
+          (excludedCount > 0 ? ("（本次排除 " + excludedCount + " 人" + (mutedCount > 0 ? "，静音 " + mutedCount + " 人" : "") + "）") :
+            (mutedCount > 0 ? "（跳过 " + mutedCount + " 静音）" : ""))) : "暂无成员") :
         selected.map(shortMemberName).join("、");
     }
     if ($("modeOptAll")) $("modeOptAll").setAttribute("aria-checked", String(mode === "all" || (mode === "target" && defaultSendMode === "all")));
     if ($("modeOptSilent")) $("modeOptSilent").setAttribute("aria-checked", String(mode === "silent"));
+    if ($("modeOptAnonymous")) $("modeOptAnonymous").setAttribute("aria-checked", String(anonymousMode));
+    if ($("modeOptAnonymousState")) $("modeOptAnonymousState").textContent = anonymousMode ? "已开启" : "已关闭";
+    if ($("anonBadgeBtn")) {
+      $("anonBadgeBtn").hidden = !anonymousMode;
+      $("anonBadgeBtn").disabled = busy;
+      const aliasHint = typeof room?.ownerAnonymousAlias === "string" && room.ownerAnonymousAlias
+        ? ("「" + room.ownerAnonymousAlias + "」")
+        : "普通群友代号";
+      $("anonBadgeBtn").title = "当前将以" + aliasHint + "匿名发言（向 AI 隐藏机主身份），点击立即关闭";
+    }
     const textLen = $("text").value.length;
     const overflow = textLen - 6000;
     if ($("count")) {
@@ -2525,26 +4575,37 @@ function projectRoomClient() {
       } else if (mode === "silent") {
         $("count").textContent = "仅人聊/留备忘，不叫醒 AI";
       } else if (mode === "all" && n > 0) {
-        $("count").textContent = mutedCount > 0 ? ("全群 " + n + " 人（自动跳过 " + mutedCount + " 静音）") : ("全群 " + n + " 人 · Enter 发送");
+        if (excludedCount > 0) {
+          $("count").textContent = "通知其余 " + willNotifyCount + " 人（本次排除 " + excludedCount + " 人" +
+            (mutedCount > 0 ? "，另有 " + mutedCount + " 静音" : "") + "）";
+        } else {
+          $("count").textContent = mutedCount > 0 ? ("全群 " + n + " 人（自动跳过 " + mutedCount + " 静音）") : ("全群 " + n + " 人 · Enter 发送");
+        }
+      } else if (mode === "all" && n === 0) {
+        $("count").textContent = "暂无常驻成员 · 点消息或图片「一起想想」免拉群核对";
       } else {
         $("count").textContent = "Enter 发送 · Shift+Enter 换行";
       }
     }
-    let sendLabel = "通知全群 AI";
+    let sendLabel = anonymousMode ? "匿名通知全群 AI" : "通知全群 AI";
     if (busy) sendLabel = "发送中…";
     else if (curUploading > 0) sendLabel = "上传中…";
     else if (!mode) sendLabel = "请先刷新";
-    else if (mode === "silent") sendLabel = "仅留群不叫醒";
+    else if (mode === "silent") sendLabel = anonymousMode ? "匿名留群" : "仅留群不叫醒";
     else if (mode === "target") {
       if (selected.length === 1) {
         const nm = uniqueMentionLabel(selected[0]);
-        sendLabel = "发给 @" + (nm.length > 10 ? nm.slice(0, 9) + "…" : nm) + " (1人)";
+        sendLabel = (anonymousMode ? "匿名发给 @" : "发给 @") + (nm.length > 9 ? nm.slice(0, 8) + "…" : nm) + " (1人)";
       } else if (selected.length > 1) {
         const nm = uniqueMentionLabel(selected[0]);
-        sendLabel = "发给 @" + (nm.length > 8 ? nm.slice(0, 7) + "…" : nm) + " (" + selected.length + "人)";
-      } else sendLabel = "点名发送";
+        sendLabel = (anonymousMode ? "匿名发给 @" : "发给 @") + (nm.length > 7 ? nm.slice(0, 6) + "…" : nm) + " (" + selected.length + "人)";
+      } else sendLabel = anonymousMode ? "匿名点名发送" : "点名发送";
+    } else if (excludedCount > 0) {
+      sendLabel = willNotifyCount > 0
+        ? ((anonymousMode ? "匿名通知其余 " : "通知其余 ") + willNotifyCount + " 人")
+        : (anonymousMode ? "匿名仅留群" : "全员已排除（仅留群）");
     } else {
-      sendLabel = "通知全群 AI";
+      sendLabel = anonymousMode ? "匿名通知全群 AI" : "通知全群 AI";
     }
     $("send").textContent = sendLabel;
     const hasContent = Boolean(visibleText($("text").value)) || curAtts.length > 0;
@@ -2641,26 +4702,1548 @@ function projectRoomClient() {
     return text.length > 220 && text.split(/\r?\n/).length > 8;
   }
 
-  function extractConclusionPreview(rawText) {
+  // ---- Zero-dependency safe DOM rich-text & LaTeX formula renderer ----
+  // Security guarantees:
+  // - Pure DOM node construction only; all user text goes through createTextNode/textContent.
+  // - Only http:/https: URLs become clickable <a> links (checked via URL.protocol).
+  // - Never embeds Extended_Pictographic characters in HTML source.
+  const RT_CHAR_HARR = String.fromCharCode(0x2194);
+  const RT_CHAR_VARR = String.fromCharCode(0x2195);
+  const RT_CHAR_NWARR = String.fromCharCode(0x2196);
+  const RT_CHAR_NEARR = String.fromCharCode(0x2197);
+  const RT_CHAR_SEARR = String.fromCharCode(0x2198);
+  const RT_CHAR_SWARR = String.fromCharCode(0x2199);
+  const RT_CHAR_HOOKL = String.fromCharCode(0x21a9);
+  const RT_CHAR_HOOKR = String.fromCharCode(0x21aa);
+  const RT_CHAR_COPY = String.fromCharCode(0x00a9);
+  const RT_CHAR_REG = String.fromCharCode(0x00ae);
+  const RT_CHAR_TM = String.fromCharCode(0x2122);
+
+  const RT_HTML_ENTITIES = {
+    nbsp: "\u00a0", lt: "<", gt: ">", amp: "&", quot: '"', apos: "'",
+    times: "×", middot: "·", sdot: "·", divide: "÷", plusmn: "±", deg: "°",
+    rarr: "→", larr: "←", harr: RT_CHAR_HARR, rArr: "⇒", lArr: "⇐", hArr: "⇔",
+    le: "≤", ge: "≥", ne: "≠", asymp: "≈", approx: "≈", equiv: "≡", infin: "∞",
+    alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", zeta: "ζ",
+    eta: "η", theta: "θ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", micro: "μ",
+    nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ", tau: "τ", upsilon: "υ",
+    phi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+    Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+    Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+    ndash: "–", mdash: "—", hellip: "…", bull: "•", prime: "′", Prime: "″",
+    copy: RT_CHAR_COPY, reg: RT_CHAR_REG, trade: RT_CHAR_TM,
+  };
+
+  function decodeHtmlEntities(str) {
+    const s = String(str || "");
+    if (!s.includes("&")) return s;
+    return s.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,12}));/g, (m, hex, dec, name) => {
+      if (hex || dec) {
+        const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+        if (Number.isInteger(cp) && cp >= 0x20 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+          try { return String.fromCodePoint(cp); } catch { return m; }
+        }
+        return m;
+      }
+      return Object.prototype.hasOwnProperty.call(RT_HTML_ENTITIES, name) ? RT_HTML_ENTITIES[name] : m;
+    });
+  }
+
+  function tryParseSafeHttpUrl(rawHref) {
+    const s = String(rawHref || "").trim();
+    if (!s || /\s/.test(s)) return "";
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+    } catch { /* ignore */ }
+    return "";
+  }
+
+  const RT_LATEX_SYMBOLS = {
+    alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε",
+    zeta: "ζ", eta: "η", theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ",
+    lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", varpi: "ϖ", rho: "ρ",
+    varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "ϕ",
+    varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+    Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+    Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+    times: "×", cdot: "·", cdotp: "·", div: "÷", pm: "±", mp: "∓", ast: "∗",
+    star: "⋆", circ: "∘", bullet: "•", oplus: "⊕", ominus: "⊖", otimes: "⊗", odot: "⊙", oslash: "⊘",
+    dagger: "†", ddagger: "‡",
+    approx: "≈", equiv: "≡", neq: "≠", ne: "≠", leq: "≤", le: "≤", geq: "≥", ge: "≥",
+    leqslant: "⩽", geqslant: "⩾", lesssim: "≲", gtrsim: "≳", doteq: "≐", triangleq: "≜",
+    ll: "≪", gg: "≫", sim: "∼", simeq: "≃", cong: "≅", propto: "∝",
+    infty: "∞", partial: "∂", nabla: "∇", sum: "∑", prod: "∏",
+    int: "∫", iint: "∬", oint: "∮",
+    in: "∈", notin: "∉", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇",
+    subsetneq: "⊊", supsetneq: "⊋", setminus: "∖",
+    cup: "∪", cap: "∩", emptyset: "∅", varnothing: "∅",
+    forall: "∀", exists: "∃", neg: "¬", lnot: "¬", land: "∧", wedge: "∧", lor: "∨", vee: "∨",
+    therefore: "∴", because: "∵", angle: "∠", perp: "⊥", bot: "⊥", top: "⊤", parallel: "∥",
+    triangle: "△", bigtriangleup: "△", triangledown: "▽", bigtriangledown: "▽",
+    square: "□", Box: "□", diamond: "◇", Diamond: "◇", lozenge: "◊", checkmark: "✓",
+    degree: "°", textdegree: "°", celsius: "℃", AA: "Å", angstrom: "Å", micro: "μ",
+    permil: "‰", perthousand: "‰", hbar: "ℏ", ell: "ℓ", Re: "ℜ", Im: "ℑ",
+    dots: "…", ldots: "…", cdots: "⋯", vdots: "⋮", ddots: "⋱", prime: "′",
+    to: "→", rightarrow: "→", longrightarrow: "→", leftarrow: "←", gets: "←", longleftarrow: "←",
+    leftrightarrow: RT_CHAR_HARR, longleftrightarrow: RT_CHAR_HARR,
+    Rightarrow: "⇒", implies: "⇒", Longrightarrow: "⇒", Leftarrow: "⇐", Longleftarrow: "⇐",
+    Leftrightarrow: "⇔", iff: "⇔", Longleftrightarrow: "⇔",
+    rightleftharpoons: "⇌", leftrightharpoons: "⇋", leftharpoons: "⇌",
+    rightharpoonup: "⇀", rightharpoondown: "⇁", leftharpoonup: "↼", leftharpoondown: "↽",
+    hookrightarrow: RT_CHAR_HOOKR, hookleftarrow: RT_CHAR_HOOKL, twoheadrightarrow: "↠", twoheadleftarrow: "↞",
+    rightsquigarrow: "⇝", leadsto: "⇝", nrightarrow: "↛", nleftarrow: "↚", nRightarrow: "⇏", nLeftrightarrow: "⇎",
+    uparrow: "↑", downarrow: "↓", updownarrow: RT_CHAR_VARR, Uparrow: "⇑", Downarrow: "⇓", Updownarrow: "⇕",
+    nearrow: RT_CHAR_NEARR, searrow: RT_CHAR_SEARR, nwarrow: RT_CHAR_NWARR, swarrow: RT_CHAR_SWARR, mapsto: "↦", longmapsto: "↦",
+    langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉",
+    vert: "|", mid: "|", Vert: "∥", backslash: "\\",
+    quad: "\u2003", qquad: "\u2003\u2003", enspace: "\u2002", thinspace: "\u2009",
+  };
+  const RT_LATEX_FUNCS = new Set([
+    "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+    "sinh", "cosh", "tanh", "log", "ln", "lg", "exp", "lim", "limsup", "liminf",
+    "sup", "inf", "max", "min", "arg", "det", "dim", "ker", "deg", "gcd", "Pr", "mod",
+  ]);
+  const RT_MATHBB_MAP = { R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", E: "𝔼", P: "ℙ" };
+  const RT_SIZE_PREFIXES = new Set([
+    "left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr",
+    "biggl", "biggr", "Biggl", "Biggr", "displaystyle", "textstyle", "scriptstyle",
+    "scriptscriptstyle", "limits", "nolimits", "middle",
+  ]);
+  const RT_COMBINING_ACCENTS = {
+    hat: "\u0302", widehat: "\u0302", tilde: "\u0303", widetilde: "\u0303",
+    vec: "\u20d7", dot: "\u0307", ddot: "\u0308", acute: "\u0301", grave: "\u0300", check: "\u030c",
+  };
+
+  function skipMathSpaces(s, i) {
+    while (i < s.length && (s[i] === " " || s[i] === "\t" || s[i] === "\r" || s[i] === "\n")) i++;
+    return i;
+  }
+
+  function readBracedArg(s, i) {
+    i = skipMathSpaces(s, i);
+    if (i >= s.length) return { content: "", next: i, braced: false };
+    if (s[i] === "{") {
+      let depth = 1;
+      let j = i + 1;
+      while (j < s.length && depth > 0) {
+        if (s[j] === "\\") { j += 2; continue; }
+        if (s[j] === "{") depth++;
+        else if (s[j] === "}") depth--;
+        j++;
+      }
+      const end = depth === 0 ? j - 1 : j;
+      return { content: s.slice(i + 1, end), next: j, braced: true };
+    }
+    if (s[i] === "\\") {
+      const m = /^\\(?:[a-zA-Z]+|[^a-zA-Z])/.exec(s.slice(i));
+      if (m) return { content: m[0], next: i + m[0].length, braced: false };
+    }
+    return { content: s[i], next: i + 1, braced: false };
+  }
+
+  function readOptionalBracketArg(s, i) {
+    i = skipMathSpaces(s, i);
+    if (i >= s.length || s[i] !== "[") return null;
+    let depth = 1;
+    let j = i + 1;
+    while (j < s.length && depth > 0) {
+      if (s[j] === "\\") { j += 2; continue; }
+      if (s[j] === "[") depth++;
+      else if (s[j] === "]") depth--;
+      j++;
+    }
+    if (depth !== 0) return null;
+    return { content: s.slice(i + 1, j - 1), next: j };
+  }
+
+  function renderChemFormula(raw, target) {
+    const src = String(raw || "").trim();
+    const wrap = make("span", null, "rt-math-rm");
+    let i = 0;
+    let prevWasAtom = false;
+    while (i < src.length) {
+      if (src.startsWith("<=>", i) || src.startsWith("<=>>", i)) {
+        const len = src.startsWith("<=>>", i) ? 4 : 3;
+        wrap.append(document.createTextNode(" ⇌ "));
+        i += len; prevWasAtom = false; continue;
+      }
+      if (src.startsWith("<->", i)) {
+        wrap.append(document.createTextNode(" " + RT_CHAR_HARR + " "));
+        i += 3; prevWasAtom = false; continue;
+      }
+      if (src.startsWith("->", i)) {
+        wrap.append(document.createTextNode(" → "));
+        i += 2; prevWasAtom = false; continue;
+      }
+      if (src.startsWith("<-", i)) {
+        wrap.append(document.createTextNode(" ← "));
+        i += 2; prevWasAtom = false; continue;
+      }
+      if (src[i] === "\\") {
+        const cm = /^\\([a-zA-Z]+)/.exec(src.slice(i));
+        if (cm && Object.prototype.hasOwnProperty.call(RT_LATEX_SYMBOLS, cm[1])) {
+          wrap.append(document.createTextNode(RT_LATEX_SYMBOLS[cm[1]]));
+          i += cm[0].length; prevWasAtom = false; continue;
+        }
+      }
+      if (src[i] === "^" || src[i] === "_") {
+        const isSup = src[i] === "^";
+        const arg = readBracedArg(src, i + 1);
+        const tag = make(isSup ? "sup" : "sub");
+        let val = arg.content;
+        if (isSup && !arg.braced) {
+          let k = arg.next;
+          while (k < src.length && /[0-9+\-]/.test(src[k])) { val += src[k]; k++; }
+          arg.next = k;
+        }
+        if (val.includes("\\")) {
+          renderLatexNodes(val, tag, false, 1);
+        } else {
+          tag.textContent = val;
+        }
+        wrap.append(tag);
+        i = arg.next;
+        prevWasAtom = false;
+        continue;
+      }
+      if (/[A-Za-z)\]}]/.test(src[i])) {
+        wrap.append(document.createTextNode(src[i]));
+        prevWasAtom = true;
+        i++;
+        continue;
+      }
+      if (/[0-9]/.test(src[i]) && prevWasAtom) {
+        let j = i;
+        while (j < src.length && /[0-9.]/.test(src[j])) j++;
+        const sub = make("sub", src.slice(i, j));
+        wrap.append(sub);
+        i = j;
+        prevWasAtom = false;
+        continue;
+      }
+      if ((src[i] === "+" || src[i] === "-") && prevWasAtom && (i + 1 >= src.length || /[\s,;.)\]]/.test(src[i + 1]))) {
+        wrap.append(make("sup", src[i] === "-" ? "−" : "+"));
+        i++;
+        prevWasAtom = false;
+        continue;
+      }
+      if (src[i] === " " || src[i] === "\t") {
+        wrap.append(document.createTextNode(" "));
+        while (i < src.length && (src[i] === " " || src[i] === "\t")) i++;
+        prevWasAtom = false;
+        continue;
+      }
+      wrap.append(document.createTextNode(src[i]));
+      prevWasAtom = false;
+      i++;
+    }
+    target.append(wrap);
+  }
+
+  function renderPhysicalUnit(raw, target) {
+    const src = String(raw || "").trim();
+    const wrap = make("span", null, "rt-math-rm");
+    let i = 0;
+    while (i < src.length) {
+      const sci = /^([0-9]+(?:\.[0-9]+)?)[eE]([+\-]?[0-9]+)/.exec(src.slice(i));
+      if (sci) {
+        wrap.append(document.createTextNode(sci[1] + "×10"), make("sup", sci[2]));
+        i += sci[0].length;
+        continue;
+      }
+      if (src[i] === "^") {
+        const arg = readBracedArg(src, i + 1);
+        let val = arg.content;
+        if (!arg.braced) {
+          let k = arg.next;
+          while (k < src.length && /[0-9+\-]/.test(src[k])) { val += src[k]; k++; }
+          arg.next = k;
+        }
+        wrap.append(make("sup", val));
+        i = arg.next;
+        continue;
+      }
+      if (src.startsWith("//", i)) {
+        wrap.append(document.createTextNode("/"));
+        i += 2; continue;
+      }
+      if (src[i] === "*") {
+        wrap.append(document.createTextNode("·"));
+        i++; continue;
+      }
+      wrap.append(document.createTextNode(src[i]));
+      i++;
+    }
+    target.append(wrap);
+  }
+
+  function renderLatexNodes(tex, target, isDisplay, depth = 0) {
+    const s = String(tex || "");
+    if (depth > 22) {
+      target.append(document.createTextNode(s));
+      return;
+    }
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\r" || ch === "\n" || ch === " " || ch === "\t") {
+        i++;
+        continue;
+      }
+      if (ch === "~") {
+        target.append(document.createTextNode("\u00a0"));
+        i++; continue;
+      }
+      if (ch === "&") {
+        target.append(document.createTextNode(" "));
+        i++; continue;
+      }
+      if (ch === "{" || ch === "}") {
+        if (ch === "{") {
+          const grp = readBracedArg(s, i);
+          renderLatexNodes(grp.content, target, isDisplay, depth + 1);
+          i = grp.next;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (ch === "_" || ch === "^") {
+        const isSup = ch === "^";
+        const arg = readBracedArg(s, i + 1);
+        i = arg.next;
+        const trimmed = arg.content.trim();
+        if (isSup && (trimmed === "\\circ" || trimmed === "\\degree")) {
+          target.append(document.createTextNode("°"));
+          continue;
+        }
+        const subSup = make(isSup ? "sup" : "sub");
+        renderLatexNodes(arg.content, subSup, false, depth + 1);
+        target.append(subSup);
+        continue;
+      }
+      if (ch === "\\") {
+        if (i + 1 >= s.length) { i++; continue; }
+        const nxt = s[i + 1];
+        if (nxt === "\\") {
+          target.append(make("br"));
+          i += 2; continue;
+        }
+        if (nxt === "," || nxt === ":" || nxt === ";" || nxt === " ") {
+          target.append(document.createTextNode(nxt === "," ? "\u2009" : " "));
+          i += 2; continue;
+        }
+        if (nxt === "!") { i += 2; continue; }
+        if ("%{}_#&$".includes(nxt)) {
+          target.append(document.createTextNode(nxt));
+          i += 2; continue;
+        }
+        const cmdMatch = /^\\([a-zA-Z]+)/.exec(s.slice(i));
+        if (!cmdMatch) {
+          target.append(document.createTextNode(nxt));
+          i += 2; continue;
+        }
+        const cmd = cmdMatch[1];
+        i += cmdMatch[0].length;
+
+        if (RT_SIZE_PREFIXES.has(cmd)) {
+          const after = skipMathSpaces(s, i);
+          if ((cmd === "left" || cmd === "right") && s[after] === ".") {
+            i = after + 1;
+          }
+          continue;
+        }
+        if (cmd === "label" || cmd === "phantom" || cmd === "hphantom" || cmd === "vphantom" || cmd === "hspace" || cmd === "vspace") {
+          const skipArg = readBracedArg(s, i);
+          i = skipArg.next;
+          continue;
+        }
+        if (cmd === "tag") {
+          const tagArg = readBracedArg(s, i);
+          i = tagArg.next;
+          const tagSpan = make("span", " (" + tagArg.content.trim() + ")", "rt-math-rm");
+          target.append(tagSpan);
+          continue;
+        }
+        if (cmd === "color") {
+          const colorName = readBracedArg(s, i);
+          i = colorName.next;
+          continue;
+        }
+        if (cmd === "textcolor" || cmd === "colorbox") {
+          const cArg = readBracedArg(s, i);
+          const bodyArg = readBracedArg(s, cArg.next);
+          i = bodyArg.next;
+          renderLatexNodes(bodyArg.content, target, isDisplay, depth + 1);
+          continue;
+        }
+        if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac" || cmd === "cfrac") {
+          const numArg = readBracedArg(s, i);
+          const denArg = readBracedArg(s, numArg.next);
+          i = denArg.next;
+          const fracEl = make("span", null, "rt-frac" + (isDisplay || cmd === "dfrac" || cmd === "cfrac" ? "" : " is-inline"));
+          const numEl = make("span", null, "rt-frac-num");
+          const denEl = make("span", null, "rt-frac-den");
+          renderLatexNodes(numArg.content, numEl, false, depth + 1);
+          renderLatexNodes(denArg.content, denEl, false, depth + 1);
+          fracEl.append(numEl, denEl);
+          target.append(fracEl);
+          continue;
+        }
+        if (cmd === "sqrt") {
+          const optIdx = readOptionalBracketArg(s, i);
+          if (optIdx) i = optIdx.next;
+          const bodyArg = readBracedArg(s, i);
+          i = bodyArg.next;
+          const wrap = make("span", null, "rt-sqrt");
+          if (optIdx && optIdx.content.trim()) {
+            const sup = make("sup");
+            renderLatexNodes(optIdx.content, sup, false, depth + 1);
+            wrap.append(sup);
+          }
+          const bodySpan = make("span", null, "rt-sqrt-body");
+          renderLatexNodes(bodyArg.content, bodySpan, false, depth + 1);
+          wrap.append(make("span", "√", "rt-sqrt-rad"), bodySpan);
+          target.append(wrap);
+          continue;
+        }
+        if (cmd === "text" || cmd === "textrm" || cmd === "mathrm" || cmd === "operatorname" || cmd === "textup" || cmd === "mbox" || cmd === "hbox") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const span = make("span", null, "rt-math-rm");
+          if (cmd === "text" || cmd === "textrm" || cmd === "mbox" || cmd === "hbox") {
+            span.textContent = arg.content.replace(/\\([%_{}#&$])/g, "$1");
+          } else {
+            renderLatexNodes(arg.content, span, false, depth + 1);
+          }
+          target.append(span);
+          continue;
+        }
+        if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "bm" || cmd === "textbf") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const span = make("span", null, cmd === "textbf" ? "rt-math-rm rt-math-bf" : "rt-math-bf");
+          if (cmd === "textbf") span.textContent = arg.content;
+          else renderLatexNodes(arg.content, span, false, depth + 1);
+          target.append(span);
+          continue;
+        }
+        if (cmd === "mathit" || cmd === "textit") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const span = make("span", null, "rt-math-it");
+          renderLatexNodes(arg.content, span, false, depth + 1);
+          target.append(span);
+          continue;
+        }
+        if (cmd === "texttt" || cmd === "mathtt") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          target.append(make("span", arg.content, "rt-math-tt"));
+          continue;
+        }
+        if (cmd === "mathbb") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const mapped = arg.content.replace(/[A-Z]/g, c => RT_MATHBB_MAP[c] || c);
+          target.append(make("span", mapped, "rt-math-bf"));
+          continue;
+        }
+        if (cmd === "mathcal" || cmd === "mathscr" || cmd === "mathfrak") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          target.append(make("span", arg.content, "rt-math-it"));
+          continue;
+        }
+        if (cmd === "ce") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          renderChemFormula(arg.content, target);
+          continue;
+        }
+        if (cmd === "pu" || cmd === "si") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          renderPhysicalUnit(arg.content, target);
+          continue;
+        }
+        if (cmd === "SI") {
+          const valArg = readBracedArg(s, i);
+          const unitArg = readBracedArg(s, valArg.next);
+          i = unitArg.next;
+          renderLatexNodes(valArg.content, target, false, depth + 1);
+          target.append(document.createTextNode("\u2009"));
+          renderPhysicalUnit(unitArg.content, target);
+          continue;
+        }
+        if (cmd === "textsuperscript" || cmd === "textsubscript") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const el = make(cmd === "textsuperscript" ? "sup" : "sub");
+          renderLatexNodes(arg.content, el, false, depth + 1);
+          target.append(el);
+          continue;
+        }
+        if (cmd === "overset" || cmd === "stackrel" || cmd === "underset") {
+          const firstArg = readBracedArg(s, i);
+          const secondArg = readBracedArg(s, firstArg.next);
+          i = secondArg.next;
+          const stack = make("span", null, "rt-arrow-stack");
+          if (cmd === "underset") {
+            const midEl = make("span", null, "rt-arrow-mid");
+            renderLatexNodes(secondArg.content, midEl, false, depth + 1);
+            const botEl = make("span", null, "rt-arrow-bot");
+            renderLatexNodes(firstArg.content, botEl, false, depth + 1);
+            stack.append(midEl, botEl);
+          } else {
+            const topEl = make("span", null, "rt-arrow-top");
+            renderLatexNodes(firstArg.content, topEl, false, depth + 1);
+            const midEl = make("span", null, "rt-arrow-mid");
+            renderLatexNodes(secondArg.content, midEl, false, depth + 1);
+            stack.append(topEl, midEl);
+          }
+          target.append(stack);
+          continue;
+        }
+        if (cmd === "substack") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const parts = arg.content.split(/\\\\/).map(x => x.trim()).filter(Boolean);
+          for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+            if (pIdx > 0) target.append(document.createTextNode(", "));
+            renderLatexNodes(parts[pIdx], target, false, depth + 1);
+          }
+          continue;
+        }
+        if (cmd === "bar" || cmd === "overline") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const span = make("span", null, "rt-math-overline");
+          renderLatexNodes(arg.content, span, false, depth + 1);
+          target.append(span);
+          continue;
+        }
+        if (cmd === "underline") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const u = make("u");
+          renderLatexNodes(arg.content, u, false, depth + 1);
+          target.append(u);
+          continue;
+        }
+        if (cmd === "boxed") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const box = make("span", null, "rt-math-box");
+          renderLatexNodes(arg.content, box, isDisplay, depth + 1);
+          target.append(box);
+          continue;
+        }
+        if (cmd === "cancel" || cmd === "bcancel" || cmd === "xcancel") {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const cEl = make("span", null, "rt-math-cancel");
+          renderLatexNodes(arg.content, cEl, false, depth + 1);
+          target.append(cEl);
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(RT_COMBINING_ACCENTS, cmd)) {
+          const arg = readBracedArg(s, i);
+          i = arg.next;
+          const accent = RT_COMBINING_ACCENTS[cmd];
+          const plain = arg.content.trim();
+          if (plain.length === 1) {
+            target.append(document.createTextNode(plain + accent));
+          } else {
+            const sp = make("span");
+            renderLatexNodes(arg.content, sp, false, depth + 1);
+            sp.append(document.createTextNode(accent));
+            target.append(sp);
+          }
+          continue;
+        }
+        if (cmd === "xrightarrow" || cmd === "xleftarrow" || cmd === "xleftrightarrow" || cmd === "xrightleftharpoons" ||
+            cmd === "xlongequal" || cmd === "xRightarrow" || cmd === "xLeftarrow" || cmd === "xLeftrightarrow" ||
+            cmd === "xhookrightarrow" || cmd === "xhookleftarrow") {
+          const botOpt = readOptionalBracketArg(s, i);
+          if (botOpt) i = botOpt.next;
+          const nextNonSpace = skipMathSpaces(s, i);
+          let topContent = "";
+          if (nextNonSpace < s.length && s[nextNonSpace] === "{") {
+            const topArg = readBracedArg(s, nextNonSpace);
+            topContent = topArg.content;
+            i = topArg.next;
+          }
+          const glyphMap = {
+            xrightarrow: "→",
+            xleftarrow: "←",
+            xleftrightarrow: RT_CHAR_HARR,
+            xrightleftharpoons: "⇌",
+            xlongequal: "=",
+            xRightarrow: "⇒",
+            xLeftarrow: "⇐",
+            xLeftrightarrow: "⇔",
+            xhookrightarrow: RT_CHAR_HOOKR,
+            xhookleftarrow: RT_CHAR_HOOKL,
+          };
+          const glyph = glyphMap[cmd] || "→";
+          const hasTop = Boolean(topContent.trim());
+          const hasBot = Boolean(botOpt && botOpt.content.trim());
+          if (!hasTop && !hasBot) {
+            target.append(document.createTextNode(" " + glyph + " "));
+            continue;
+          }
+          const stack = make("span", null, "rt-arrow-stack");
+          if (hasTop) {
+            const topEl = make("span", null, "rt-arrow-top");
+            renderLatexNodes(topContent, topEl, false, depth + 1);
+            stack.append(topEl);
+          }
+          stack.append(make("span", glyph, "rt-arrow-mid"));
+          if (hasBot) {
+            const botEl = make("span", null, "rt-arrow-bot");
+            renderLatexNodes(botOpt.content, botEl, false, depth + 1);
+            stack.append(botEl);
+          }
+          target.append(stack);
+          continue;
+        }
+        if (cmd === "begin") {
+          const envArg = readBracedArg(s, i);
+          const envName = envArg.content.trim();
+          const endToken = "\\end{" + envName + "}";
+          const endPos = s.indexOf(endToken, envArg.next);
+          if (endPos >= 0) {
+            const inner = s.slice(envArg.next, endPos);
+            i = endPos + endToken.length;
+            const rows = inner.split(/\\\\(?:\[[^\]]*\])?/).map(r => r.trim()).filter(Boolean);
+            if (envName === "cases") {
+              const casesWrap = make("span", null, "rt-cases");
+              const rowsBox = make("span", null, "rt-cases-rows");
+              for (const r of rows) {
+                const rowEl = make("span");
+                const cols = r.split("&");
+                for (let cIdx = 0; cIdx < cols.length; cIdx++) {
+                  if (cIdx > 0) rowEl.append(document.createTextNode(", \u2003"));
+                  renderLatexNodes(cols[cIdx], rowEl, false, depth + 1);
+                }
+                rowsBox.append(rowEl);
+              }
+              casesWrap.append(make("span", "{", "rt-cases-brace"), rowsBox);
+              target.append(casesWrap);
+            } else {
+              for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+                if (rIdx > 0) target.append(make("br"));
+                renderLatexNodes(rows[rIdx].replace(/&/g, " "), target, isDisplay, depth + 1);
+              }
+            }
+            continue;
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(RT_LATEX_SYMBOLS, cmd)) {
+          const sym = RT_LATEX_SYMBOLS[cmd];
+          const spacedOps = "×÷±∓≈≡≠≤≥≪≫∼≃≅∝∈∉⊂⊆⊃⊇∪∩→←⇒⇐⇔⇌↦" + RT_CHAR_HARR;
+          const pad = spacedOps.includes(sym) ? (" " + sym + " ") : sym;
+          target.append(document.createTextNode(pad));
+          continue;
+        }
+        if (RT_LATEX_FUNCS.has(cmd)) {
+          target.append(make("span", cmd, "rt-math-rm"));
+          continue;
+        }
+        // Unknown command: strip leading backslash gently if followed by braced content, else render name
+        target.append(document.createTextNode(cmd));
+        continue;
+      }
+
+      if (ch === "+" || ch === "=" || ch === "<" || ch === ">") {
+        target.append(document.createTextNode(" " + ch + " "));
+        i++; continue;
+      }
+      if (ch === "-") {
+        target.append(document.createTextNode("−"));
+        i++; continue;
+      }
+      // Run of ordinary chars
+      let j = i + 1;
+      while (j < s.length && !"\\_{}^~&+=-<> \t\r\n".includes(s[j])) j++;
+      target.append(document.createTextNode(s.slice(i, j)));
+      i = j;
+    }
+  }
+
+  function renderLatexToDom(tex, isDisplay) {
+    const raw = String(tex || "").trim();
+    if (!isDisplay) {
+      const span = make("span", null, "rt-math-inline");
+      renderLatexNodes(raw, span, false, 0);
+      return span;
+    }
+    const box = make("div", null, "rt-math-block");
+    const envMatch = /^\\begin\{(equation\*?|align\*?|aligned|gather\*?|multline\*?|split)\}([\s\S]*?)\\end\{\1\}$/.exec(raw);
+    const body = envMatch ? envMatch[2].trim() : raw;
+    const isMultiLine = Boolean(envMatch && envMatch[1] !== "equation" && envMatch[1] !== "equation*") ||
+      (!/^\\begin\{cases\}/.test(body) && /\\\\/.test(body));
+    if (isMultiLine && !/\\begin\{cases\}/.test(body)) {
+      const lines = body.split(/\\\\(?:\[[^\]]*\])?/).map(l => l.trim()).filter(Boolean);
+      for (const ln of lines) {
+        const lineEl = make("div", null, "rt-math-line");
+        renderLatexNodes(ln.replace(/&/g, " "), lineEl, true, 0);
+        box.append(lineEl);
+      }
+    } else {
+      const lineEl = make("div", null, "rt-math-line");
+      renderLatexNodes(body, lineEl, true, 0);
+      box.append(lineEl);
+    }
+    return box;
+  }
+
+  function findClosingInlineDollar(s, openIdx) {
+    if (openIdx + 1 >= s.length) return -1;
+    // Do not open inline math if $ is immediately followed by whitespace or another $
+    if (/\s/.test(s[openIdx + 1]) || s[openIdx + 1] === "$") return -1;
+    const afterOpen = s.slice(openIdx + 1);
+    // Protect shell env variables like $HOME, $PATH, $EXOSKELETON_HOME (not math)
+    if (/^[A-Z_][A-Z0-9_]{2,}(?=$|[\s,.;:!?/\\)\]}，。；：、])/.test(afterOpen)) return -1;
+    // Protect standalone prices like "$100，" or "$5 to $10" from pairing with a later $ on the same line
+    if (/^[0-9][0-9,.]*(?=$|[，。；：、！？]|[,.;!?](?:\s|$)|\s+(?:to|and|or|per|for|vs|–|-|USD|RMB|CNY)\b)/i.test(afterOpen)) {
+      return -1;
+    }
+    let braceDepth = 0;
+    for (let j = openIdx + 1; j < s.length; j++) {
+      const c = s[j];
+      if (c === "\\") { j++; continue; }
+      if (c === "\n") return -1;
+      if (c === "{") { braceDepth++; continue; }
+      if (c === "}") { if (braceDepth > 0) braceDepth--; continue; }
+      if (braceDepth === 0) {
+        // Inline math cannot cross backticks (inline code) or CJK clause/sentence punctuation outside \text{...}
+        if (c === "`" || "，。；！？、".includes(c)) return -1;
+      }
+      if (c === "$") {
+        if (j === openIdx + 1) return -1;
+        if (/\s/.test(s[j - 1])) return -1;
+        // Closing $ immediately followed by a digit (e.g. "$5 to $10") is currency, not math
+        if (j + 1 < s.length && /[0-9]/.test(s[j + 1])) return -1;
+        if (braceDepth !== 0) return -1;
+        const inner = s.slice(openIdx + 1, j);
+        // Currency range protection: e.g. "$5 to $10" / "$100 and $200"
+        if (/^[0-9][0-9,.]*\s+(?:to|and|or|per|for|vs|–|-)\b/i.test(inner) && !/[\\_^{}=×]/.test(inner)) {
+          return -1;
+        }
+        return j;
+      }
+    }
+    return -1;
+  }
+
+  const RT_ALLOWED_INLINE_TAGS = new Set(["sub", "sup", "b", "strong", "i", "em", "u", "s", "del", "code", "mark", "span"]);
+
+  function parseSafeTagAttrs(attrStr) {
+    const out = {};
+    const re = /\b(abbr|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    let m;
+    while ((m = re.exec(attrStr || "")) !== null) {
+      out[m[1].toLowerCase()] = decodeHtmlEntities(m[2] !== undefined ? m[2] : (m[3] || ""));
+    }
+    return out;
+  }
+
+  function findMatchingCloseTag(s, startPos, tagName) {
+    const lowerTag = tagName.toLowerCase();
+    const re = new RegExp("<(/?)" + lowerTag + "(?:\\s[^>]*)?>", "gi");
+    re.lastIndex = startPos;
+    let depth = 1;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      if (m[1] === "/") {
+        depth--;
+        if (depth === 0) return { closeStart: m.index, closeEnd: re.lastIndex };
+      } else if (!m[0].endsWith("/>")) {
+        depth++;
+      }
+    }
+    return null;
+  }
+
+  function findBalancedParenEnd(s, openParenIdx) {
+    let depth = 1;
+    let j = openParenIdx + 1;
+    while (j < s.length && depth > 0) {
+      if (s[j] === "\\") { j += 2; continue; }
+      if (s[j] === "(") depth++;
+      else if (s[j] === ")") depth--;
+      j++;
+    }
+    return depth === 0 ? j - 1 : -1;
+  }
+
+  function basenameFromFileUrl(rawDest) {
+    const stripped = String(rawDest || "").replace(/^file:\x2f\x2f+/i, "").split(/[?#]/)[0];
+    try {
+      const dec = decodeURIComponent(stripped);
+      const parts = dec.split(/[\\/]/).filter(Boolean);
+      return parts[parts.length - 1] || dec || "文件";
+    } catch {
+      const parts = stripped.split(/[\\/]/).filter(Boolean);
+      return parts[parts.length - 1] || "文件";
+    }
+  }
+
+  function renderInlineNodes(text, target, depth = 0) {
+    const s = String(text || "");
+    if (!s) return;
+    if (depth > 14) {
+      target.append(document.createTextNode(decodeHtmlEntities(s)));
+      return;
+    }
+    let pos = 0;
+    let plainBuf = "";
+    const flushPlain = () => {
+      if (!plainBuf) return;
+      target.append(document.createTextNode(decodeHtmlEntities(plainBuf)));
+      plainBuf = "";
+    };
+
+    while (pos < s.length) {
+      const ch = s[pos];
+
+      // 1. HTML comment <!-- ... -->
+      if (ch === "<" && s.startsWith("<!--", pos)) {
+        const endC = s.indexOf("-->", pos + 4);
+        if (endC >= 0) {
+          flushPlain();
+          pos = endC + 3;
+          continue;
+        }
+      }
+
+      // 2. Inline code `...` (never parses LaTeX / Markdown / HTML inside)
+      if (ch === "`") {
+        let ticks = 1;
+        while (pos + ticks < s.length && s[pos + ticks] === "`") ticks++;
+        const marker = s.slice(pos, pos + ticks);
+        const closeIdx = s.indexOf(marker, pos + ticks);
+        if (closeIdx >= 0) {
+          flushPlain();
+          let codeStr = s.slice(pos + ticks, closeIdx);
+          if (codeStr.length >= 2 && codeStr.startsWith(" ") && codeStr.endsWith(" ") && /[^ ]/.test(codeStr)) {
+            codeStr = codeStr.slice(1, -1);
+          }
+          target.append(make("code", codeStr, "rt-inline-code"));
+          pos = closeIdx + ticks;
+          continue;
+        }
+      }
+
+      // 3. Backslash escapes, inline \( ... \) LaTeX, and bare scientific LaTeX macros (never touches file paths)
+      if (ch === "\\" && pos + 1 < s.length) {
+        const nxt = s[pos + 1];
+        if (nxt === "(") {
+          const endM = s.indexOf("\\)", pos + 2);
+          if (endM >= 0) {
+            flushPlain();
+            target.append(renderLatexToDom(s.slice(pos + 2, endM), false));
+            pos = endM + 2;
+            continue;
+          }
+        }
+        const prevCh = pos > 0 ? s[pos - 1] : "";
+        if (!/[A-Za-z0-9:\\/]/.test(prevCh)) {
+          const bareMacro = /^\\(ddagger|dagger|xrightarrow|xleftarrow|xleftrightarrow|xrightleftharpoons|xlongequal|rightleftharpoons|leftrightharpoons|longrightarrow|longleftarrow|longleftrightarrow)(?![A-Za-z])/.exec(s.slice(pos));
+          if (bareMacro) {
+            const cmdName = bareMacro[1];
+            let macroEnd = pos + bareMacro[0].length;
+            if (cmdName.startsWith("x")) {
+              const botOpt = readOptionalBracketArg(s, macroEnd);
+              if (botOpt) macroEnd = botOpt.next;
+              const ns = skipMathSpaces(s, macroEnd);
+              if (ns < s.length && s[ns] === "{") {
+                const topA = readBracedArg(s, ns);
+                macroEnd = topA.next;
+              }
+            }
+            flushPlain();
+            target.append(renderLatexToDom(s.slice(pos, macroEnd), false));
+            pos = macroEnd;
+            continue;
+          }
+        }
+        if ("$*_`[]()#~|<>\\!-+.".includes(nxt)) {
+          plainBuf += nxt;
+          pos += 2;
+          continue;
+        }
+      }
+
+      // 4. Inline $...$ LaTeX (protects $100, $5 to $10, $HOME)
+      if (ch === "$") {
+        const closeDollar = findClosingInlineDollar(s, pos);
+        if (closeDollar > pos + 1) {
+          flushPlain();
+          target.append(renderLatexToDom(s.slice(pos + 1, closeDollar), false));
+          pos = closeDollar + 1;
+          continue;
+        }
+      }
+
+      // 5. Image markdown ![alt](url) -> clean reference pill (no external image load)
+      if (ch === "!" && s[pos + 1] === "[") {
+        const closeBracket = s.indexOf("]", pos + 2);
+        if (closeBracket >= 0 && s[closeBracket + 1] === "(") {
+          const closeParen = findBalancedParenEnd(s, closeBracket + 1);
+          if (closeParen > closeBracket + 1) {
+            flushPlain();
+            const altText = s.slice(pos + 2, closeBracket).trim();
+            target.append(make("span", altText ? ("[图：" + altText + "]") : "[图片]", "rt-img-ref"));
+            pos = closeParen + 1;
+            continue;
+          }
+        }
+      }
+
+      // 6. Markdown links [label](dest)
+      if (ch === "[") {
+        const closeBracket = s.indexOf("]", pos + 1);
+        if (closeBracket > pos + 1 && s[closeBracket + 1] === "(") {
+          const closeParen = findBalancedParenEnd(s, closeBracket + 1);
+          if (closeParen > closeBracket + 1) {
+            const labelRaw = s.slice(pos + 1, closeBracket);
+            const destRaw = s.slice(closeBracket + 2, closeParen).trim().replace(/^<|>$/g, "");
+            const safeHttp = tryParseSafeHttpUrl(destRaw);
+            flushPlain();
+            if (safeHttp) {
+              const a = make("a", null, "rt-link");
+              a.href = safeHttp;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              renderInlineNodes(labelRaw, a, depth + 1);
+              target.append(a);
+            } else if (/^file:\x2f\x2f/i.test(destRaw)) {
+              const displayName = labelRaw.trim() || basenameFromFileUrl(destRaw);
+              const fSpan = make("span", displayName, "rt-file-ref");
+              fSpan.title = basenameFromFileUrl(destRaw);
+              target.append(fSpan);
+            } else {
+              // Unsafe scheme (e.g. javascript:, data:) -> plain text only, never clickable
+              renderInlineNodes(labelRaw, target, depth + 1);
+            }
+            pos = closeParen + 1;
+            continue;
+          }
+        }
+      }
+
+      // 7. Auto-link angle-bracket URLs or safe whitelisted HTML tags
+      if (ch === "<") {
+        const autoLink = /^<(https?:\x2f\x2f[^\s<>]+)>/i.exec(s.slice(pos));
+        if (autoLink) {
+          const safeHttp = tryParseSafeHttpUrl(autoLink[1]);
+          if (safeHttp) {
+            flushPlain();
+            const a = make("a", safeHttp, "rt-link");
+            a.href = safeHttp;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            target.append(a);
+            pos += autoLink[0].length;
+            continue;
+          }
+        }
+        const brMatch = /^<br\s*\/?>/i.exec(s.slice(pos));
+        if (brMatch) {
+          flushPlain();
+          target.append(make("br"));
+          pos += brMatch[0].length;
+          continue;
+        }
+        const hrMatch = /^<hr\s*\/?>/i.exec(s.slice(pos));
+        if (hrMatch) {
+          flushPlain();
+          target.append(make("hr", null, "rt-hr"));
+          pos += hrMatch[0].length;
+          continue;
+        }
+        const openTag = /^<([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*)?>/.exec(s.slice(pos));
+        if (openTag) {
+          const tagName = openTag[1].toLowerCase();
+          if (RT_ALLOWED_INLINE_TAGS.has(tagName) && !openTag[0].endsWith("/>")) {
+            const closeInfo = findMatchingCloseTag(s, pos + openTag[0].length, tagName);
+            if (closeInfo) {
+              flushPlain();
+              const inner = s.slice(pos + openTag[0].length, closeInfo.closeStart);
+              if (tagName === "code") {
+                target.append(make("code", decodeHtmlEntities(inner), "rt-inline-code"));
+              } else if (tagName === "span") {
+                const attrs = parseSafeTagAttrs(openTag[2] || "");
+                const sp = make("span");
+                if (attrs.title) sp.title = attrs.title;
+                if (attrs.abbr) sp.setAttribute("data-abbr", attrs.abbr);
+                if (attrs.title || attrs.abbr) sp.className = "rt-abbr";
+                renderInlineNodes(inner, sp, depth + 1);
+                target.append(sp);
+              } else {
+                const tagMap = { b: "strong", i: "em", s: "del" };
+                const el = make(tagMap[tagName] || tagName, null, tagName === "mark" ? "rt-mark" : "");
+                renderInlineNodes(inner, el, depth + 1);
+                target.append(el);
+              }
+              pos = closeInfo.closeEnd;
+              continue;
+            }
+          }
+        }
+      }
+
+      // 8. Bold+Italic ***...***
+      if (ch === "*" && s.startsWith("***", pos) && pos + 3 < s.length && !/\s/.test(s[pos + 3])) {
+        const endBI = s.indexOf("***", pos + 3);
+        if (endBI > pos + 3 && !/\s/.test(s[endBI - 1])) {
+          flushPlain();
+          const st = make("strong");
+          const em = make("em");
+          renderInlineNodes(s.slice(pos + 3, endBI), em, depth + 1);
+          st.append(em);
+          target.append(st);
+          pos = endBI + 3;
+          continue;
+        }
+      }
+
+      // 9. Bold **...** or word-boundary __...__
+      if ((ch === "*" && s[pos + 1] === "*") || (ch === "_" && s[pos + 1] === "_" && (pos === 0 || !/[A-Za-z0-9_]/.test(s[pos - 1])))) {
+        const delim = ch + ch;
+        if (pos + 2 < s.length && !/\s/.test(s[pos + 2])) {
+          let endB = s.indexOf(delim, pos + 2);
+          while (endB >= 0 && ch === "_" && endB + 2 < s.length && /[A-Za-z0-9_]/.test(s[endB + 2])) {
+            endB = s.indexOf(delim, endB + 2);
+          }
+          if (endB > pos + 2 && !/\s/.test(s[endB - 1])) {
+            flushPlain();
+            const st = make("strong");
+            renderInlineNodes(s.slice(pos + 2, endB), st, depth + 1);
+            target.append(st);
+            pos = endB + 2;
+            continue;
+          }
+        }
+      }
+
+      // 10. Strikethrough ~~...~~
+      if (ch === "~" && s[pos + 1] === "~" && pos + 2 < s.length && !/\s/.test(s[pos + 2])) {
+        const endS = s.indexOf("~~", pos + 2);
+        if (endS > pos + 2 && !/\s/.test(s[endS - 1])) {
+          flushPlain();
+          const del = make("del");
+          renderInlineNodes(s.slice(pos + 2, endS), del, depth + 1);
+          target.append(del);
+          pos = endS + 2;
+          continue;
+        }
+      }
+
+      // 11. Italic *...* or safe word-boundary _..._ (never triggers on foo_bar_baz)
+      if ((ch === "*" && s[pos + 1] !== "*") || (ch === "_" && s[pos + 1] !== "_" && (pos === 0 || !/[A-Za-z0-9_]/.test(s[pos - 1])))) {
+        if (pos + 1 < s.length && !/\s/.test(s[pos + 1])) {
+          let endI = -1;
+          for (let k = pos + 1; k < s.length; k++) {
+            if (s[k] === "\\") { k++; continue; }
+            if (s[k] === ch && s[k + 1] !== ch && !/\s/.test(s[k - 1])) {
+              if (ch === "_" && k + 1 < s.length && /[A-Za-z0-9_]/.test(s[k + 1])) continue;
+              endI = k;
+              break;
+            }
+          }
+          if (endI > pos + 1) {
+            flushPlain();
+            const em = make("em");
+            renderInlineNodes(s.slice(pos + 1, endI), em, depth + 1);
+            target.append(em);
+            pos = endI + 1;
+            continue;
+          }
+        }
+      }
+
+      plainBuf += ch;
+      pos++;
+    }
+    flushPlain();
+  }
+
+  function splitTableCells(line) {
+    const trimmed = String(line || "").trim().replace(/^\|/, "").replace(/\|$/, "");
+    const cells = [];
+    let cur = "";
+    let inBackticks = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      const c = trimmed[i];
+      if (c === "\\" && trimmed[i + 1] === "|") {
+        cur += "|"; i++; continue;
+      }
+      if (c === "`") {
+        let ticks = 1;
+        while (i + ticks < trimmed.length && trimmed[i + ticks] === "`") ticks++;
+        if (inBackticks === 0) inBackticks = ticks;
+        else if (inBackticks === ticks) inBackticks = 0;
+        cur += trimmed.slice(i, i + ticks);
+        i += ticks - 1;
+        continue;
+      }
+      if (c === "|" && inBackticks === 0) {
+        cells.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += c;
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function parseTableAlignRow(line) {
+    const trimmed = String(line || "").replace(/\u3000/g, " ").trim();
+    if (!trimmed || !trimmed.includes("-")) return null;
+    if (!trimmed.includes("|")) return null;
+    const rawCells = splitTableCells(trimmed);
+    if (!rawCells.length) return null;
+    if (rawCells.length === 1 && !/^\|.*\|$/.test(trimmed)) return null;
+    const aligns = [];
+    for (const rawCell of rawCells) {
+      const cell = rawCell.trim();
+      if (!/^:?-+:?$/.test(cell)) return null;
+      const left = cell.startsWith(":");
+      const right = cell.endsWith(":");
+      if (left && right) aligns.push("center");
+      else if (right) aligns.push("right");
+      else aligns.push("left");
+    }
+    return aligns;
+  }
+
+  function parseListLine(line) {
+    const m = /^(\s*)([-*+]|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (!m) return null;
+    const indent = m[1].replace(/\t/g, "  ").length;
+    const ordered = Boolean(m[3]);
+    const startNum = ordered ? parseInt(m[3], 10) : 1;
+    let body = m[4];
+    let task = null;
+    const taskM = /^\[([ xX])\]\s+(.*)$/.exec(body);
+    if (taskM) {
+      task = taskM[1].toLowerCase() === "x";
+      body = taskM[2];
+    }
+    return { indent, ordered, startNum, task, body };
+  }
+
+  function isBlockStartAt(lines, idx) {
+    const ln = lines[idx];
+    if (!ln || !ln.trim()) return true;
+    if (/^\s{0,3}(`{3,}|~{3,})/.test(ln)) return true;
+    if (/^\s*(?:\$\$|\\\[|\\begin\{(?:equation\*?|align\*?|aligned|gather\*?|multline\*?|cases|split|matrix|pmatrix|bmatrix)\})/.test(ln)) return true;
+    if (/^\s*#{1,6}\s+/.test(ln)) return true;
+    if (/^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}|<hr\s*\/?>)\s*$/i.test(ln)) return true;
+    if (/^\s*>/.test(ln)) return true;
+    if (parseListLine(ln)) return true;
+    if (idx + 1 < lines.length && ln.includes("|") && parseTableAlignRow(lines[idx + 1])) return true;
+    return false;
+  }
+
+  const RT_ALERT_LABELS = {
+    note: "说明",
+    tip: "建议",
+    important: "重要",
+    warning: "注意",
+    caution: "警告",
+  };
+
+  function renderRichBlocks(rawText, container, depth = 0) {
+    const lines = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    if (depth > 8) {
+      container.append(make("p", String(rawText || ""), "rt-p"));
+      return;
+    }
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      // 1. Standalone HTML comment block <!-- ... -->
+      if (/^\s*<!--/.test(line)) {
+        let j = i;
+        while (j < lines.length && !lines[j].includes("-->")) j++;
+        if (j < lines.length && /^\s*<!--[\s\S]*-->\s*$/.test(lines.slice(i, j + 1).join("\n"))) {
+          i = j + 1;
+          continue;
+        }
+      }
+
+      // 2. Fenced code block (```, ````, ~~~)
+      const fenceM = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fenceM) {
+        const fenceChar = fenceM[1][0];
+        const fenceLen = fenceM[1].length;
+        const lang = fenceM[2].trim().split(/\s+/)[0] || "";
+        const closeRe = new RegExp("^\\s{0,3}" + fenceChar + "{" + fenceLen + ",}\\s*$");
+        const codeLines = [];
+        let j = i + 1;
+        while (j < lines.length && !closeRe.test(lines[j])) {
+          codeLines.push(lines[j]);
+          j++;
+        }
+        const codeText = codeLines.join("\n");
+        const block = make("div", null, "rt-code-block");
+        const head = make("div", null, "rt-code-head");
+        head.append(make("span", lang || "code", "rt-code-lang"));
+        const copyBtn = button("复制代码", async () => {
+          const ok = await copyPlainText(codeText);
+          copyBtn.textContent = ok ? "已复制" : "复制失败";
+          setTimeout(() => { copyBtn.textContent = "复制代码"; }, 1400);
+        }, "rt-code-copy");
+        head.append(copyBtn);
+        const pre = make("pre", null, "rt-code-pre");
+        pre.append(make("code", codeText));
+        block.append(head, pre);
+        container.append(block);
+        i = j < lines.length ? j + 1 : lines.length;
+        continue;
+      }
+
+      // 3. Block LaTeX: $$...$$, \[...\], \begin{env}...\end{env}
+      const trimmed = line.trim();
+      if (trimmed.startsWith("$$")) {
+        if (trimmed.length >= 4 && trimmed.endsWith("$$")) {
+          container.append(renderLatexToDom(trimmed.slice(2, -2), true));
+          i++; continue;
+        }
+        const mathLines = [trimmed.slice(2)];
+        let j = i + 1;
+        while (j < lines.length) {
+          const t = lines[j].trim();
+          const endIdx = t.indexOf("$$");
+          if (endIdx >= 0) {
+            if (endIdx > 0) mathLines.push(t.slice(0, endIdx));
+            j++;
+            break;
+          }
+          mathLines.push(lines[j]);
+          j++;
+        }
+        container.append(renderLatexToDom(mathLines.join("\n"), true));
+        i = j; continue;
+      }
+      if (trimmed.startsWith("\\[")) {
+        const sameEnd = trimmed.indexOf("\\]", 2);
+        if (sameEnd >= 0) {
+          container.append(renderLatexToDom(trimmed.slice(2, sameEnd), true));
+          i++; continue;
+        }
+        const mathLines = [trimmed.slice(2)];
+        let j = i + 1;
+        while (j < lines.length) {
+          const endIdx = lines[j].indexOf("\\]");
+          if (endIdx >= 0) {
+            mathLines.push(lines[j].slice(0, endIdx));
+            j++;
+            break;
+          }
+          mathLines.push(lines[j]);
+          j++;
+        }
+        container.append(renderLatexToDom(mathLines.join("\n"), true));
+        i = j; continue;
+      }
+      const beginM = /^\\begin\{(equation\*?|align\*?|aligned|gather\*?|multline\*?|cases|split|matrix|pmatrix|bmatrix)\}/.exec(trimmed);
+      if (beginM) {
+        const endTok = "\\end{" + beginM[1] + "}";
+        const mathLines = [trimmed];
+        let j = i + 1;
+        if (!trimmed.includes(endTok)) {
+          while (j < lines.length) {
+            mathLines.push(lines[j]);
+            if (lines[j].includes(endTok)) { j++; break; }
+            j++;
+          }
+        }
+        container.append(renderLatexToDom(mathLines.join("\n"), true));
+        i = j; continue;
+      }
+
+      // 4. Horizontal rule
+      if (/^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}|<hr\s*\/?>)\s*$/i.test(line)) {
+        container.append(make("hr", null, "rt-hr"));
+        i++; continue;
+      }
+
+      // 5. Headings # .. ######
+      const hMatch = /^\s*(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        const hEl = make("h" + lvl, null, "rt-h rt-h" + lvl);
+        renderInlineNodes(hMatch[2], hEl, 0);
+        container.append(hEl);
+        i++; continue;
+      }
+
+      // 6. Blockquotes & GitHub Alerts (> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION])
+      if (/^\s*>/.test(line)) {
+        const qLines = [];
+        let j = i;
+        while (j < lines.length && /^\s*>/.test(lines[j])) {
+          qLines.push(lines[j].replace(/^\s*>\s?/, ""));
+          j++;
+        }
+        const alertM = qLines.length ? /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(qLines[0].trim()) : null;
+        if (alertM) {
+          const kind = alertM[1].toLowerCase();
+          const box = make("div", null, "rt-alert rt-alert-" + kind);
+          box.append(make("div", RT_ALERT_LABELS[kind] || alertM[1].toUpperCase(), "rt-alert-title"));
+          const bodyBox = make("div", null, "rt-alert-body");
+          renderRichBlocks(qLines.slice(1).join("\n"), bodyBox, depth + 1);
+          box.append(bodyBox);
+          container.append(box);
+        } else {
+          const bq = make("blockquote", null, "rt-quote");
+          renderRichBlocks(qLines.join("\n"), bq, depth + 1);
+          container.append(bq);
+        }
+        i = j; continue;
+      }
+
+      // 7. GFM Markdown table
+      if (i + 1 < lines.length && line.includes("|")) {
+        const aligns = parseTableAlignRow(lines[i + 1]);
+        if (aligns && aligns.length) {
+          const headerCells = splitTableCells(line);
+          const wrap = make("div", null, "rt-table-wrap");
+          const table = make("table", null, "rt-table");
+          const thead = make("thead");
+          const headRow = make("tr");
+          for (let c = 0; c < headerCells.length; c++) {
+            const th = make("th");
+            if (aligns[c] && aligns[c] !== "left") th.style.textAlign = aligns[c];
+            renderInlineNodes(headerCells[c], th, 0);
+            headRow.append(th);
+          }
+          thead.append(headRow);
+          const tbody = make("tbody");
+          let j = i + 2;
+          while (j < lines.length && lines[j].trim() && lines[j].includes("|")) {
+            const rowCells = splitTableCells(lines[j]);
+            const tr = make("tr");
+            const cols = Math.max(headerCells.length, rowCells.length);
+            for (let c = 0; c < cols; c++) {
+              const td = make("td");
+              if (aligns[c] && aligns[c] !== "left") td.style.textAlign = aligns[c];
+              renderInlineNodes(rowCells[c] || "", td, 0);
+              tr.append(td);
+            }
+            tbody.append(tr);
+            j++;
+          }
+          table.append(thead, tbody);
+          wrap.append(table);
+          container.append(wrap);
+          i = j; continue;
+        }
+      }
+
+      // 8. Ordered / Unordered nested lists & task checkboxes
+      const firstItem = parseListLine(line);
+      if (firstItem) {
+        const listItems = [];
+        let j = i;
+        while (j < lines.length) {
+          const parsed = parseListLine(lines[j]);
+          if (parsed) {
+            listItems.push(parsed);
+            j++;
+          } else if (lines[j].trim() && /^\s{2,}/.test(lines[j]) && !isBlockStartAt(lines, j) && listItems.length) {
+            listItems[listItems.length - 1].body += "\n" + lines[j].trim();
+            j++;
+          } else {
+            break;
+          }
+        }
+        const buildListDom = (startIdx, minIndent) => {
+          const first = listItems[startIdx];
+          const isTaskList = first.task !== null;
+          const listEl = make(first.ordered ? "ol" : "ul", null, "rt-list" + (isTaskList ? " rt-task-list" : ""));
+          if (first.ordered && first.startNum > 1) listEl.setAttribute("start", String(first.startNum));
+          let k = startIdx;
+          while (k < listItems.length) {
+            const item = listItems[k];
+            if (item.indent < minIndent) break;
+            if (item.indent > minIndent) {
+              const prevLi = listEl.children[listEl.children.length - 1];
+              const sub = buildListDom(k, item.indent);
+              if (prevLi) prevLi.append(sub.el);
+              else listEl.append(sub.el);
+              k = sub.next;
+              continue;
+            }
+            if (item.ordered !== first.ordered) break;
+            const li = make("li", null, item.task !== null ? ("rt-task-item" + (item.task ? " is-done" : "")) : "");
+            if (item.task !== null) {
+              const box = make("span", null, "rt-check" + (item.task ? " is-done" : ""));
+              box.setAttribute("aria-hidden", "true");
+              const bodySpan = make("span", null, "rt-task-body");
+              const segs = item.body.split("\n");
+              for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+                if (sIdx > 0) bodySpan.append(make("br"));
+                renderInlineNodes(segs[sIdx], bodySpan, 0);
+              }
+              li.append(box, bodySpan);
+            } else {
+              const segs = item.body.split("\n");
+              for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+                if (sIdx > 0) li.append(make("br"));
+                renderInlineNodes(segs[sIdx], li, 0);
+              }
+            }
+            listEl.append(li);
+            k++;
+          }
+          return { el: listEl, next: k };
+        };
+        let cursorIdx = 0;
+        while (cursorIdx < listItems.length) {
+          const built = buildListDom(cursorIdx, listItems[cursorIdx].indent);
+          container.append(built.el);
+          cursorIdx = built.next;
+        }
+        i = j; continue;
+      }
+
+      // 9. Ordinary paragraph (preserve single newlines as <br>)
+      const paraLines = [line];
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() && !isBlockStartAt(lines, j)) {
+        paraLines.push(lines[j]);
+        j++;
+      }
+      const p = make("p", null, "rt-p");
+      for (let pIdx = 0; pIdx < paraLines.length; pIdx++) {
+        if (pIdx > 0) p.append(make("br"));
+        renderInlineNodes(paraLines[pIdx], p, 0);
+      }
+      container.append(p);
+      i = j;
+    }
+  }
+
+  function renderRichMessageBody(rawText, cls = "body") {
     const text = String(rawText || "");
-    const lines = text.split(/\r?\n/);
+    const el = make("div", null, cls + " rt-body");
+    try {
+      renderRichBlocks(text, el, 0);
+      if (!el.childNodes.length && text) {
+        el.append(document.createTextNode(text));
+      }
+    } catch {
+      el.replaceChildren(document.createTextNode(text));
+    }
+    return el;
+  }
+
+  function safeTruncateRichLine(line, maxLen) {
+    const s = String(line || "");
+    if (s.length <= maxLen) return s;
+    let cut = maxLen;
+    // Never slice inside an inline $...$, `...`, HTML tag <...>, or Markdown link [...](...)
+    let inCode = false;
+    let inMath = false;
+    let inTag = false;
+    let lastSafe = 0;
+    for (let i = 0; i < Math.min(s.length, maxLen + 48); i++) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) { i++; continue; }
+      if (!inMath && ch === "`") { inCode = !inCode; if (!inCode && i <= maxLen) lastSafe = i + 1; continue; }
+      if (inCode) continue;
+      if (ch === "$" && s[i + 1] !== "$") {
+        if (!inMath && findClosingInlineDollar(s, i) > i) { inMath = true; continue; }
+        if (inMath) { inMath = false; if (i <= maxLen) lastSafe = i + 1; continue; }
+      }
+      if (!inMath && ch === "<" && /^<\/?[a-zA-Z]/.test(s.slice(i))) { inTag = true; continue; }
+      if (inTag && ch === ">") { inTag = false; if (i <= maxLen) lastSafe = i + 1; continue; }
+      if (!inCode && !inMath && !inTag && i <= maxLen) lastSafe = i + 1;
+    }
+    if (inCode || inMath || inTag) cut = lastSafe > 24 ? lastSafe : cut;
+    else cut = lastSafe > 0 ? lastSafe : cut;
+    // Avoid dangling unclosed inline HTML tag pair or opening tag fragment in truncated line
+    let slice = s.slice(0, cut).replace(/<[^>]*$/, "");
+    const openRe = /<(sub|sup|b|strong|i|em|u|s|del|code|mark|span)\b[^>]*>/gi;
+    let mTag;
+    let lastUnclosedPos = -1;
+    while ((mTag = openRe.exec(slice)) !== null) {
+      const rest = slice.slice(openRe.lastIndex);
+      const closeRe = new RegExp("</" + mTag[1] + "\\s*>", "i");
+      if (!closeRe.test(rest)) {
+        lastUnclosedPos = mTag.index;
+        break;
+      }
+    }
+    if (lastUnclosedPos > 16) slice = slice.slice(0, lastUnclosedPos);
+    return slice.trimEnd() + "…";
+  }
+
+  function extractConclusionPreview(rawText) {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lines = text.split("\n");
     const picked = [];
     let chars = 0;
+    let endedWithTable = false;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (!picked.length && !line.trim()) continue;
-      if (/^\s*```/.test(line)) {
+      if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) {
         if (picked.length > 0) break;
-        return text.slice(0, 190) + "…";
+        return "（含代码块内容）";
+      }
+      // Keep GFM Markdown table header + separator + top rows intact so preview never emits raw `| col1 | col2 |`
+      if (i + 1 < lines.length && line.includes("|") && parseTableAlignRow(lines[i + 1])) {
+        if (picked.length > 0 && chars > 120) break;
+        picked.push(line, lines[i + 1]);
+        chars += line.length + lines[i + 1].length + 2;
+        let j = i + 2;
+        let bodyRows = 0;
+        while (j < lines.length && lines[j].trim() && lines[j].includes("|") && bodyRows < 2) {
+          picked.push(lines[j]);
+          chars += lines[j].length + 1;
+          j++;
+          bodyRows++;
+        }
+        endedWithTable = true;
+        break;
+      }
+      // Keep multi-line display math blocks intact instead of slicing mid-formula
+      const trimmed = line.trim();
+      if (trimmed.startsWith("$$") && !(trimmed.length >= 4 && trimmed.endsWith("$$"))) {
+        let j = i + 1;
+        while (j < lines.length && !lines[j].includes("$$")) j++;
+        if (j < lines.length) {
+          const block = lines.slice(i, j + 1).join("\n");
+          if (picked.length > 0 && chars + block.length > 260) break;
+          picked.push(block);
+          chars += block.length + 1;
+          i = j;
+          if (chars > 180) break;
+          continue;
+        }
       }
       if (picked.length >= 4 || (picked.length > 0 && chars + line.length > 220)) break;
       picked.push(line);
       chars += line.length + 1;
     }
     const joined = picked.join("\n").trim();
-    if (!joined) return text.slice(0, 190) + "…";
-    if (joined.length > 220) return joined.slice(0, 210) + "…";
-    return joined + "…";
+    if (!joined) return safeTruncateRichLine(text, 190);
+    if (!endedWithTable && joined.length > 240) return safeTruncateRichLine(joined, 210);
+    if (joined.length >= text.trim().length) return joined;
+    if (endedWithTable || /(?:\$\$|\\\]|\\end\{[^}]+\})\s*$/.test(joined)) return joined + "\n…";
+    return joined + " …";
   }
 
   function processFoldSig(items) {
@@ -2695,9 +6278,13 @@ function projectRoomClient() {
   }
 
   function messageRenderSig(m, latestTargetedId) {
-    const isMine = Boolean(m.self || m.fromId === "owner");
-    const from = isMine ? "机主" : humanSenderName(m.from, m.fromId);
+    const isSelfAnon = isSelfAnonMessage(m);
+    const isMine = Boolean(m.self || m.fromId === "owner" || isSelfAnon);
+    const from = isSelfAnon
+      ? (cleanExposedUuid(m.anonymousAlias || m.from || "") || humanSenderName(m.from, m.fromId))
+      : (isMine ? "机主" : humanSenderName(m.from, m.fromId));
     const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
+    const senderMuted = Boolean(!isMine && !isSelfAnon && senderMember && resolveLiveMember(senderMember)?.muted);
     const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
     const people = Array.isArray(m.targets) ? m.targets : [];
     const linked = m.replyTo ? messages.find(x => x.id === m.replyTo) : null;
@@ -2708,7 +6295,9 @@ function projectRoomClient() {
     const liveParts = people.length
       ? people.map(t => {
           const p = (room?.participants || []).find(x => x.id === t.id);
-          return p ? [p.id, p.active, p.busy, p.liveState, p.activityText, p.typicalReplySec] : [t.id];
+          return p
+            ? [p.id, p.active, p.busy, p.runState, p.phase, p.liveState, p.statusText, p.activityText, p.toolName, p.typicalReplySec]
+            : [t.id];
         })
       : [];
     const hasWaitingHost = people.some(t => t && (t.status === "等待原会话接入" || t.deliveryState === "waiting_host"));
@@ -2717,10 +6306,17 @@ function projectRoomClient() {
       ? Boolean((room?.activeWork || []).some(w => w.participantId === m.fromId && w.messageId === m.id))
       : false;
     return JSON.stringify([
-      m.id, m.at, m.kind, m.from, authorLabel, m.fromId, m.title, m.text, m.detail || "", m.replyTo,
+      m.id, m.at, m.kind, m.from, authorLabel, m.fromId, isSelfAnon, senderMuted, m.title, m.text, m.detail || "", m.replyTo,
       linked ? [linkedFrom, String(linked.text || "").slice(0, 96), linkedImg?.url || ""] : null,
       m.needsHuman, m.milestone, m.broadcast,
       m.attachments || null,
+      m.claimAnchors || null,
+      m.staleCitations || null,
+      m.threadSummary || null,
+      (room?.participants?.length || 0) === 0,
+      typeof activeThread !== "undefined" && activeThread
+        ? [activeThread.rootMessageId, activeThread.messageIds.has(m.id), typeof threadPickMode !== "undefined" && threadPickMode]
+        : null,
       m.nextWork || null, activeWorkHit,
       people.map(t => [t.id, humanSenderName(t.name, t.id), t.status, t.deliveryState, t.readConfirmed, t.at, t.ackSummary, t.reply, t.error]),
       m.id === latestTargetedId, liveParts, bgSig,
@@ -2735,41 +6331,92 @@ function projectRoomClient() {
       row.append(make("span", txt, "system-pill"));
       return row;
     }
-    const isMine = m.self || m.fromId === "owner";
-    const row = make("article", null, "msg" + (isMine ? " mine" : "") + (m.needsHuman ? " needs-human" : ""));
+    const isSelfAnon = isSelfAnonMessage(m);
+    const isPublicCloak = isPublicCloakMessage(m);
+    const isAnyAnon = isSelfAnon || isPublicCloak;
+    const isMine = Boolean(m.self || m.fromId === "owner" || isSelfAnon);
+    const row = make("article", null, "msg" + (isMine ? " mine" : "") + (isSelfAnon ? " is-self-anon" : "") + (m.needsHuman ? " needs-human" : ""));
     row.dataset.msgId = m.id || "";
-    const from = isMine ? "机主" : humanSenderName(m.from, m.fromId);
-    const senderMember = !isMine ? findMemberById(m.fromId, "", from) : null;
+    const from = isAnyAnon
+      ? (cleanExposedUuid(m.anonymousAlias || m.from || "") || humanSenderName(m.from, m.fromId))
+      : (isMine ? "机主" : humanSenderName(m.from, m.fromId));
+    const senderMember = (!isMine && !isAnyAnon) ? findMemberById(m.fromId, "", from) : null;
     const authorLabel = resolveMessageAuthorLabel(isMine, senderMember, from);
     const senderHost = senderMember?.hostId || "";
     const senderInfo = hostInfo(senderHost);
 
-    const avBtn = button(isMine ? "我" : avatarText(from, senderHost), () => {
-      if (senderMember) void openDirectView(senderMember, { messageId: m.id });
-    }, "avatar-btn " + (isMine ? "" : senderInfo.cls));
-    avBtn.disabled = isMine || !senderMember;
-    avBtn.title = isMine ? "机主本人" : "查看 " + authorLabel + " 原会话上下文";
+    const senderLive = senderMember ? resolveLiveMember(senderMember) : null;
+    const senderMuted = Boolean(!isMine && !isAnyAnon && senderLive?.muted);
+    const avBtn = button(isPublicCloak ? "匿" : (isSelfAnon ? avatarText(from, "") : (isMine ? "我" : avatarText(from, senderHost))), () => {
+      if (!isAnyAnon && senderLive) void openDirectView(senderLive, { messageId: m.id });
+    }, "avatar-btn " + (isMine || isAnyAnon ? "" : senderInfo.cls));
+    if (senderMuted) {
+      updateAvatarMuteAppearance(avBtn, avatarText(from, senderHost), senderInfo.cls, true);
+    }
+    avBtn.disabled = isMine || isAnyAnon || !senderLive;
+    avBtn.title = isSelfAnon
+      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏机主身份）")
+      : (isPublicCloak
+        ? ("公共匿名席发言（群内成员、机主及外部盲审共用）")
+        : (isMine ? "机主本人" : ("查看 " + authorLabel + " 原会话上下文 · 右键头像快捷操作" + (senderMuted ? "（已静音）" : ""))));
+    if (!isMine && !isAnyAnon && senderLive) {
+      avBtn.oncontextmenu = e => openAvatarContextMenu(e, senderLive, { source: "feed", messageId: m.id });
+    }
 
     const card = make("div", null, "grow");
     const header = make("div", null, "flex");
     const nameBtn = button(authorLabel, () => {
-      if (senderMember) void openDirectView(senderMember, { messageId: m.id });
+      if (!isAnyAnon && senderMember) void openDirectView(senderMember, { messageId: m.id });
     }, "msg-author");
-    nameBtn.disabled = isMine || !senderMember;
-    nameBtn.title = isMine ? "机主本人" : (authorLabel + (senderHost ? (" · " + senderInfo.label) : ""));
+    nameBtn.disabled = isMine || isAnyAnon || !senderMember;
+    nameBtn.title = isSelfAnon
+      ? ("你以「" + authorLabel + "」匿名发言（已对 AI 隐藏机主身份）")
+      : (isPublicCloak
+        ? ("公共匿名席发言（全员共用匿名马甲）")
+        : (isMine ? "机主本人" : (authorLabel + (senderHost ? (" · " + senderInfo.label) : ""))));
     header.append(nameBtn);
-    if (!isMine && senderHost && from.toLowerCase() !== senderInfo.short.toLowerCase()) {
+    if (isSelfAnon) {
+      header.append(make("span", "你（已对 AI 匿名）", "self-anon-tag"));
+    } else if (isPublicCloak) {
+      header.append(make("span", "公共匿名席", "self-anon-tag"));
+    } else if (!isMine && senderHost && from.toLowerCase() !== senderInfo.short.toLowerCase()) {
       header.append(make("span", senderInfo.short, "host-pill " + senderInfo.cls));
     }
     if (m.needsHuman) header.append(make("span", "待你指示", "badge warn"));
     else if (m.milestone) header.append(make("span", "里程碑", "badge ok"));
+    const msgAttachments = Array.isArray(m.attachments) ? m.attachments : [];
+    const isAttachmentOnlyPlaceholder = msgAttachments.length > 0 && /^\[发送了\s*\d+\s*个附件：[^\]]*\]$/.test(String(m.text || "").trim());
+    const msgVersionId = m.refVersionId || m.record?.version || "";
+    const hasZeroMembers = (room?.participants?.length || 0) === 0;
+
     header.append(make("small", clock(m.at)), make("span", null, "grow"));
+    const headActions = make("span", null, "msg-head-actions");
     if (m.needsHuman && !isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
-      header.append(button("回复指示", () => startReplyTo(m), "side-action-btn"));
+      headActions.append(button("回复指示", () => startReplyTo(m), "side-action-btn"));
     } else if (!isMine && senderMember && room?.participants?.some(p => p.id === senderMember.id && p.canSend)) {
-      header.append(button("@Ta", () => insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true), "link small"));
+      headActions.append(button("@Ta", () => insertMentionIntoComposer(room.participants.find(p => p.id === senderMember.id), true), "link small"));
     }
-    header.append(button("回复", () => startReplyTo(m), "link small"));
+    headActions.append(button("回复", () => startReplyTo(m), "link small"));
+    if (m.id && (visibleText(m.text) || msgAttachments.length) && typeof window.openThoughtTopic === "function") {
+      const roomId = ws;
+      const thoughtAttachments = msgAttachments
+        .map((a, attIdx) => buildThoughtAttachmentPayload(a, { messageId: m.id, index: attIdx }))
+        .filter(Boolean);
+      const ask = button(hasZeroMembers ? "一起想想（免拉群）" : "一起想想", () => {
+        if (ws !== roomId) return;
+        openThoughtWithPayload({
+          question: isAttachmentOnlyPlaceholder ? "" : (m.text || ""),
+          messageId: m.id,
+          versionId: msgVersionId ? String(msgVersionId) : "",
+          attachments: thoughtAttachments,
+        });
+      }, "link small ask-thought");
+      ask.setAttribute("aria-haspopup", "dialog");
+      ask.setAttribute("aria-controls", "thoughtPanel");
+      ask.title = "无需先拉群成员，直接带本条内容与原附件发起独立核对/讨论";
+      headActions.append(ask);
+    }
+    header.append(headActions);
     card.append(header);
 
     if (m.replyTo) {
@@ -2796,27 +6443,30 @@ function projectRoomClient() {
       card.append(qBox);
     }
     if (m.title && m.title !== m.text) card.append(make("div", m.title, "title"));
-    const msgAttachments = Array.isArray(m.attachments) ? m.attachments : [];
-    const isAttachmentOnlyPlaceholder = msgAttachments.length > 0 && /^\[发送了\s*\d+\s*个附件：[^\]]*\]$/.test(String(m.text || "").trim());
     if (!isAttachmentOnlyPlaceholder) {
       const rawText = String(m.text || "");
-      const original = make("div", rawText, "body");
+      const original = renderRichMessageBody(rawText, "body");
       if (shouldCollapseLongBody(rawText)) {
-        const more = make("details");
+        const previewEl = renderRichMessageBody(extractConclusionPreview(rawText), "body rt-preview");
+        const more = make("details", null, "fulltext-fold");
         more.dataset.fulltext = m.id;
         const fullSet = roomOpenSet(expandedFullTextByRoom, ws);
         if (fullSet.has(m.id)) more.open = true;
+        const sumEl = make("summary", more.open ? "收起完整原文" : ("展开完整原文 · " + rawText.length + " 字"));
+        previewEl.hidden = more.open;
         more.ontoggle = () => {
           if (!more.isConnected) return;
           if (more.open) fullSet.add(m.id);
           else fullSet.delete(m.id);
+          previewEl.hidden = more.open;
+          sumEl.textContent = more.open ? "收起完整原文" : ("展开完整原文 · " + rawText.length + " 字");
         };
-        more.append(make("summary", "展开完整原文 · " + rawText.length + " 字"), original);
-        card.append(make("div", extractConclusionPreview(rawText), "body"), more);
+        more.append(sumEl, original);
+        card.append(previewEl, more);
       } else card.append(original);
     }
 
-    if (typeof m.detail === "string" && m.detail.trim()) {
+    if (typeof m.detail === "string" && m.detail.trim() && m.detail.trim() !== String(m.text || "").trim()) {
       const detailText = m.detail.trim();
       const techDetails = make("details", null, "tech-detail");
       techDetails.dataset.techDetail = m.id;
@@ -2834,43 +6484,134 @@ function projectRoomClient() {
       card.append(techDetails);
     }
 
-    // Inline clickable image previews & file chips for message attachments
+    // Inline clickable image previews & file chips for message attachments (open in-place viewer modal)
     if (msgAttachments.length > 0) {
       const attWrap = make("div", null, "msg-attachments");
-      for (const att of msgAttachments) {
+      for (let attIdx = 0; attIdx < msgAttachments.length; attIdx++) {
+        const att = msgAttachments[attIdx];
         if (!att || typeof att !== "object") continue;
         const safeUrl = isSafeUploadUrl(att.url) ? att.url : "";
         const attName = String(att.name || "附件");
         if (att.kind === "image" && safeUrl) {
-          const link = make("a", null, "msg-img-link");
-          link.href = safeUrl;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          link.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "") + " · 点击新窗口查看原图";
+          const imgCard = make("div", null, "msg-img-card");
+          const cardBtn = make("button", null, "msg-img-link");
+          cardBtn.type = "button";
+          cardBtn.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "") + " · 点击原位查看大图或框选";
+          cardBtn.onclick = () => openAttachmentViewer(att, { messageId: m.id, versionId: msgVersionId, index: attIdx });
           const img = make("img", null, "msg-img-preview");
           img.src = safeUrl;
           img.alt = attName;
           img.loading = "lazy";
-          link.append(img, make("span", attName, "msg-img-cap"));
-          attWrap.append(link);
-        } else {
-          const ext = attName.includes(".") ? attName.split(".").pop().slice(0, 6) : "FILE";
-          const chip = safeUrl ? make("a", null, "msg-file-chip") : make("span", null, "msg-file-chip");
-          if (safeUrl) {
-            chip.href = safeUrl;
-            chip.target = "_blank";
-            chip.rel = "noopener noreferrer";
+          cardBtn.append(img);
+          const metaRow = make("div", null, "msg-img-meta");
+          const infoSpan = make("span", null, "msg-img-info");
+          infoSpan.append(make("span", attName, "msg-img-cap"));
+          if (att.size) infoSpan.append(make("span", formatBytes(att.size), "msg-img-size"));
+          metaRow.append(infoSpan);
+          if (m.id && typeof window.openThoughtTopic === "function") {
+            const roomId = ws;
+            const quickThoughtBtn = button("用此图一起想想", ev => {
+              ev?.stopPropagation?.();
+              if (ws !== roomId) return;
+              const attRef = buildThoughtAttachmentPayload(att, { messageId: m.id, index: attIdx });
+              if (!attRef) return;
+              openThoughtWithPayload({
+                question: "",
+                messageId: m.id,
+                versionId: msgVersionId ? String(msgVersionId) : "",
+                attachments: [attRef],
+              });
+            }, "msg-img-thought");
+            quickThoughtBtn.title = "直接带这张原图发起「一起想想」独立核对（无需先拉群）";
+            metaRow.append(quickThoughtBtn);
           }
-          chip.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "");
+          imgCard.append(cardBtn, metaRow);
+          attWrap.append(imgCard);
+        } else {
+          const ext = (attachmentExtOf(att) || "FILE").toUpperCase().slice(0, 6);
+          const chip = make("button", null, "msg-file-chip");
+          chip.type = "button";
+          chip.title = attName + (att.size ? " (" + formatBytes(att.size) + ")" : "") + " · 点击原位查看";
+          chip.onclick = () => openAttachmentViewer(att, { messageId: m.id, versionId: msgVersionId, index: attIdx });
           chip.append(
             make("span", ext, "msg-file-ext"),
-            make("span", attName),
+            make("span", attName, "msg-file-name"),
             ...(att.size ? [make("small", formatBytes(att.size))] : []),
+            make("span", safeUrl ? "查看" : "路径", "msg-file-hint"),
           );
           attWrap.append(chip);
         }
       }
       if (attWrap.childNodes.length) card.append(attWrap);
+    }
+
+    // Subtle inline provenance & citation-update indicators (never overwrites original text)
+    const claimAnchors = Array.isArray(m.claimAnchors) ? m.claimAnchors : [];
+    const staleCitations = Array.isArray(m.staleCitations) ? m.staleCitations : [];
+    if (claimAnchors.length > 0 || staleCitations.length > 0) {
+      const provRow = make("div", null, "msg-provenance-row");
+      if (staleCitations.length > 0) {
+        const staleBtn = button(
+          staleCitations.length > 1 ? ("依据有更新 (" + staleCitations.length + ")") : "依据有更新",
+          () => openStaleCitationsDialog(m),
+          "stale-cite-badge",
+        );
+        staleBtn.title = "这条消息引用的原句已有更正或新证据，点击原位查看差异";
+        provRow.append(staleBtn);
+      }
+      if (claimAnchors.length > 0) {
+        const hasCorrected = claimAnchors.some(a => a.corrected);
+        const evCnt = claimAnchors.reduce((s, a) => s + (Number(a.evidenceCount) || 0), 0);
+        const disCnt = claimAnchors.reduce((s, a) => s + (Number(a.disputeCount) || 0), 0);
+        const reqCnt = claimAnchors.reduce((s, a) => s + (Number(a.requirementChangeCount) || 0), 0);
+        const imgRegCnt = claimAnchors.filter(a => a.kind === "image_region").length;
+        const summaryParts = [];
+        if (hasCorrected) summaryParts.push("作者已更正");
+        if (evCnt > 0) summaryParts.push(evCnt + " 条证据");
+        if (disCnt > 0) summaryParts.push(disCnt + " 条异议");
+        if (reqCnt > 0) summaryParts.push(reqCnt + " 条要求变更");
+        if (imgRegCnt > 0 && !summaryParts.length) summaryParts.push(imgRegCnt + " 处原图框选");
+        if (!summaryParts.length) summaryParts.push(claimAnchors.length + " 处精确标注");
+        const fold = make("details", null, "provenance-fold");
+        fold.append(make("summary", summaryParts.join(" · ")));
+        const cardList = make("div", null, "provenance-card-list");
+        const noteLabel = {
+          evidence: "补证据",
+          dispute: "异议/反例",
+          correction: "原作者更正",
+          requirement_change: "要求变更",
+        };
+        for (const anc of claimAnchors) {
+          const abox = make("div", null, "provenance-anchor-box");
+          const head = make("div", null, "flex spread");
+          const kindTxt = anc.kind === "image_region"
+            ? ("原图框选" + (anc.region ? (" (" + Math.round(anc.region.x * 100) + "%, " + Math.round(anc.region.y * 100) + "%)") : ""))
+            : "原句引用";
+          head.append(
+            make("strong", kindTxt + (anc.corrected ? " · 作者已更正" : "")),
+            button("查受影响结论", () => void openAnchorAffectedDialog(anc.anchorId), "link small"),
+          );
+          abox.append(head);
+          if (anc.quote || anc.caption) {
+            abox.append(make("div", anc.quote || anc.caption, "provenance-quote"));
+          }
+          for (const n of Array.isArray(anc.notes) ? anc.notes : []) {
+            const nCls = n.type === "correction" ? " is-correction"
+              : n.type === "dispute" ? " is-dispute"
+              : n.type === "requirement_change" ? " is-req" : "";
+            const nrow = make("div", null, "provenance-note-row" + nCls);
+            nrow.append(
+              make("strong", (noteLabel[n.type] || n.type) + " · " + (n.actorName || "成员") + (n.at ? (" · " + clock(n.at)) : "")),
+              make("span", n.text || ""),
+            );
+            abox.append(nrow);
+          }
+          cardList.append(abox);
+        }
+        fold.append(cardList);
+        provRow.append(fold);
+      }
+      card.append(provRow);
     }
 
     if (m.nextWork && m.nextWork.scope && m.nextWork.scope !== "done") {
@@ -2970,6 +6711,28 @@ function projectRoomClient() {
       footerMain.append(details);
     }
 
+    if (m.id && m.kind !== "system") {
+      if (activeThread && threadPickMode) {
+        if (activeThread.messageIds.has(m.id)) {
+          quietActions.append(make("span", "已在本线", "badge ok"));
+        } else {
+          quietActions.append(button("+ 放进本线", () => void includeMessageInActiveThread(m.id), "thread-pick-btn"));
+        }
+      } else if (activeThread && m.id !== activeThread.rootMessageId) {
+        quietActions.append(button("移出本线", () => void excludeMessageFromActiveThread(m.id), "link small"));
+      } else if (!activeThread) {
+        const thBtn = button(
+          m.threadSummary?.messageCount > 1 ? ("接着聊 (" + m.threadSummary.messageCount + ")") : "接着聊",
+          () => void openThreadView(m.id),
+          "link small",
+        );
+        thBtn.title = "仅看这条消息相关的轻量线索（不建新群、零唤醒）";
+        quietActions.append(thBtn);
+      }
+      const markBtn = button("标注", () => openClaimNoteDialog(m), "link small");
+      markBtn.title = "对本条原句记证据、提异议或更正（原句保持不变）";
+      quietActions.append(markBtn);
+    }
     quietActions.append(button("复制", async () => {
       const here = ws;
       try {
@@ -3020,10 +6783,16 @@ function projectRoomClient() {
               ? "对方正在忙 · 已发群里，尚未送进对方会话"
               : "已发群里，尚未送进对方会话";
           } else if (isWorking) {
-            const act = liveP?.activityText || "正在运行处理任务";
+            const rawAct = (liveP?.activityText && liveP.activityText !== "待命中")
+              ? liveP.activityText
+              : ((liveP?.statusText && liveP.statusText !== "待命中") ? liveP.statusText : "正在深度思考");
+            const act = rawAct;
+            const selfDescriptive = /^(?:正在|后台|模型|\[)/.test(act);
             whatText = isUnconfirmed
               ? ("正在忙（" + act + "），交接待确认")
-              : isQueued ? ("正在忙（" + act + "），你的消息已排队") : ("正在干活：" + act);
+              : isQueued
+                ? ("正在忙（" + act + "），你的消息已排队")
+                : (selfDescriptive ? act : ("正在干活：" + act));
           } else if (isUnconfirmed) {
             whatText = "交接待确认（已发出未收回包，不重复投递）";
           } else if (isQueued) {
@@ -3136,7 +6905,7 @@ function projectRoomClient() {
     } catch (e) {
       bar.replaceChildren();
       const head = make("div", null, "flex spread");
-      head.append(make("small", "速览生成失败：" + e.message), button("关闭", () => { bar.hidden = true; }, "link small"));
+      head.append(make("small", "速览生成失败：" + humanizeNetworkError(e, "请稍后重试")), button("关闭", () => { bar.hidden = true; }, "link small"));
       bar.append(head);
     }
   }
@@ -3153,6 +6922,21 @@ function projectRoomClient() {
       if (fk && !existingFoldByKey.has(fk)) existingFoldByKey.set(fk, child);
     }
     const latestTargetedId = findLatestTargetedId();
+    const visibleMessages = (activeThread && !threadPickMode)
+      ? (() => {
+          const liveMap = new Map(messages.map(m => [m.id, m]));
+          const ordered = [];
+          const seen = new Set();
+          for (const tm of activeThread.messages || []) {
+            const pick = liveMap.get(tm.id) || tm;
+            if (pick?.id && !seen.has(pick.id)) { seen.add(pick.id); ordered.push(pick); }
+          }
+          for (const m of messages) {
+            if (activeThread.messageIds.has(m.id) && !seen.has(m.id)) { seen.add(m.id); ordered.push(m); }
+          }
+          return ordered;
+        })()
+      : messages;
     const segments = [];
     let pendingNoise = [];
     const flushNoise = () => {
@@ -3161,8 +6945,8 @@ function projectRoomClient() {
       segments.push({ type: "fold", key, items: pendingNoise });
       pendingNoise = [];
     };
-    for (const m of messages) {
-      if (isProcessNoiseMessage(m)) {
+    for (const m of visibleMessages) {
+      if (!activeThread && isProcessNoiseMessage(m)) {
         pendingNoise.push(m);
       } else {
         flushNoise();
@@ -3238,14 +7022,22 @@ function projectRoomClient() {
       (mutedCnt > 0 ? "，" + mutedCnt + " 位已静音" : "") + "），点击管理成员";
     $("clock").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     lastSyncAt = Date.now();
+    renderThreadFilterBar();
     renderActiveWorkBar();
     showGroups();
     if (directTarget) renderDirectView();
     scheduleLiveClockTick();
   }
 
-  async function read(older = false, message = "", quiet = false, refreshProjects = false, forceBottom = false) {
+  async function read(older = false, message = "", quiet = false, refreshProjects = false, forceBottom = false, opts = {}) {
+    const postSendSync = Boolean(opts?.postSendSync);
     if (!ws || busy) return;
+    if ($("thoughtPanel")?.open) {
+      // Deep links should not mark a hidden room's messages as read.
+      sseDirty = true;
+      if (refreshProjects) sseDirtyProjects = true;
+      return;
+    }
     if (pending) {
       if (quiet) return;
       try { readAbortController?.abort(); } catch { /* ignore */ }
@@ -3258,7 +7050,7 @@ function projectRoomClient() {
     pending = true;
     pendingBlocking = !(quiet && room);
     if (!quiet) notify(message);
-    const feed = $("feed"), bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    const feed = $("feed");
     composer();
     try {
       if (refreshProjects) {
@@ -3275,6 +7067,7 @@ function projectRoomClient() {
       const data = await request({ action: "history", workspaceDir: ws, ...(older ? { cursor } : {}) }, reqSignal);
       if (seq !== era || reqSignal?.aborted) return;
       if (!sameWs(data.workspaceDir, ws) || !Array.isArray(data.messages)) throw Error("无法核对当前群聊。");
+      clearConnectionErrorNotice();
       // A receipt can change after the open message has rolled off the latest page.
       // On room events refresh just that visible original, never poll the backlog.
       let receiptChanged = false;
@@ -3295,10 +7088,15 @@ function projectRoomClient() {
         }
       }
       const oldHeight = feed.scrollHeight;
+      const prevScrollTop = feed.scrollTop;
       const hadPrevMessages = messages.length > 0;
+      const prevMsgIds = hadPrevMessages ? new Set(messages.map(m => m.id)) : new Set();
       const anchor = hadPrevMessages ? captureReadAnchor(feed) : null;
-      const hasOpenFullText = Boolean(feed.querySelector("details[data-fulltext][open]"));
-      const wasNearBottom = bottom < 50;
+      const hasOpenDetails = Boolean(feed.querySelector("details[data-fulltext][open], details[data-receipt][open]"));
+      const hasTextSelection = Boolean(typeof getSelection === "function" && String(getSelection()?.toString() || "").trim());
+      const atBottomNow = isFeedAtBottom(feed, FEED_BOTTOM_THRESHOLD);
+      const canAutoFollow = autoFollowBottom && atBottomNow && !hasOpenDetails && !hasTextSelection;
+      let addedTailCount = 0;
       if (older) {
         if (data.directoryWarning || data.directoryComplete === false)
           room = { ...room, directoryComplete: false, directoryWarning: data.directoryWarning };
@@ -3348,26 +7146,86 @@ function projectRoomClient() {
             messages = [...prefix, ...tailMessages];
             loadedOlderPrefix = true;
           }
+          addedTailCount = tailMessages.filter(m => m?.id && !prevMsgIds.has(m.id) && !isProcessNoiseMessage(m)).length;
         } else {
           messages = data.messages;
           cursor = data.nextCursor;
         }
         contextCache.delete(ws);
       }
+      if (activeThread && ws && !older) {
+        try {
+          const refreshedThread = await request({ action: "thread_view", workspaceDir: ws, rootMessageId: activeThread.rootMessageId }, reqSignal);
+          if (seq === era && !reqSignal?.aborted) {
+            if (refreshedThread?.ok) {
+              activeThread = {
+                rootMessageId: refreshedThread.rootMessageId,
+                threadId: refreshedThread.threadId,
+                title: refreshedThread.title || "",
+                messageIds: new Set(Array.isArray(refreshedThread.messageIds) ? refreshedThread.messageIds : []),
+                origins: refreshedThread.origins || {},
+                messages: Array.isArray(refreshedThread.messages) ? refreshedThread.messages : [],
+                error: "",
+              };
+            } else {
+              activeThread = { ...activeThread, error: refreshedThread?.error || "线索刷新失败" };
+            }
+          }
+        } catch (threadErr) {
+          if (seq === era && !reqSignal?.aborted && threadErr?.name !== "AbortError") {
+            activeThread = { ...activeThread, error: humanizeNetworkError(threadErr, "线索刷新失败") };
+          }
+        }
+      }
       render(); composer();
-      if (older) {
-        if (!restoreReadAnchor(feed, anchor)) feed.scrollTop += feed.scrollHeight - oldHeight;
+      if (!older && pendingHotRestore && sameWs(pendingHotRestore.ws, ws)) {
+        const restore = pendingHotRestore;
+        pendingHotRestore = null;
+        autoFollowBottom = Boolean(restore.autoFollowBottom);
+        if (autoFollowBottom) {
+          clearNewMessagesPill();
+          scrollFeedToBottom(feed);
+        } else if (!restore.anchor || !restoreReadAnchor(feed, restore.anchor)) {
+          adjustFeedScrollTop(feed, restore.scrollTop);
+        }
+      } else if (older) {
+        if (!restoreReadAnchor(feed, anchor)) adjustFeedScrollTop(feed, feed.scrollTop + (feed.scrollHeight - oldHeight));
       } else if (!hadPrevMessages || forceBottom) {
-        feed.scrollTop = feed.scrollHeight;
-      } else if (wasNearBottom && !hasOpenFullText) {
-        feed.scrollTop = feed.scrollHeight;
+        autoFollowBottom = true;
+        clearNewMessagesPill();
+        scrollFeedToBottom(feed);
+      } else if (canAutoFollow) {
+        clearNewMessagesPill();
+        scrollFeedToBottom(feed);
       } else {
-        restoreReadAnchor(feed, anchor);
+        autoFollowBottom = false;
+        if (!restoreReadAnchor(feed, anchor)) adjustFeedScrollTop(feed, prevScrollTop);
+        if (addedTailCount > 0) {
+          unreadNewMsgCount += addedTailCount;
+          updateNewMessagesPill();
+        }
       }
     } catch (e) {
-      if (seq !== era || reqSignal?.aborted || e?.name === "AbortError") return;
-      notify([message, "刷新失败。" + e.message].filter(Boolean).join(" "));
-      if (!room) $("empty").textContent = "尚未取得本群消息，请刷新。";
+      if (seq !== era || reqSignal?.aborted) return;
+      // Never taint a just-succeeded send with a transient background reconciliation failure.
+      if (postSendSync) {
+        if (postSendRetryTimer) clearTimeout(postSendRetryTimer);
+        postSendRetryTimer = setTimeout(() => {
+          postSendRetryTimer = null;
+          if (ws && !busy && !pending) void read(false, "", true, true, false);
+        }, 2500);
+        return;
+      }
+      if (e?.isConnectionLost || isTransientNetworkError(e)) {
+        showConnectionLostNotice();
+      } else {
+        notify([message, humanizeNetworkError(e, "暂时无法读取最新群消息，请点击重连。")].filter(Boolean).join(" "), {
+          actionLabel: "重新连接",
+          onAction: reconnectToHub,
+          isConnectionError: true,
+        });
+      }
+      if (!room) $("empty").textContent = "尚未取得本群消息，请点击上方「重新连接」。";
     } finally {
       if (readAbortController === ac) readAbortController = null;
       if (seq === era) { pending = false; pendingBlocking = false; composer(); flushDeferredLiveSync(); }
@@ -3384,6 +7242,10 @@ function projectRoomClient() {
     ws = matchedGroup ? matchedGroup.workspaceDir : "";
     const saved = ws ? readRoomDraft(ws) : null;
     targets = saved?.targets || [];
+    tempExcludedIds.clear();
+    activeThread = null;
+    threadPickMode = false;
+    closeAllPopovers();
     manualTargets = Array.isArray(saved?.manualTargets) ? saved.manualTargets.slice() : [];
     boundMentions = Array.isArray(saved?.boundMentions) ? saved.boundMentions.slice() : [];
     textBoundMentionIds.clear();
@@ -3392,7 +7254,9 @@ function projectRoomClient() {
     selectedRefs = saved?.selectedRefs;
     reply = saved?.reply || null;
     replySilent = Boolean(saved?.replySilent);
-    defaultSendMode = saved?.defaultSendMode === "silent" ? "silent" : "all";
+    const hotRoomMatch = pendingHotRestore && sameWs(pendingHotRestore.ws, ws) ? pendingHotRestore : null;
+    defaultSendMode = saved?.defaultSendMode === "silent" ? "silent" : (hotRoomMatch?.defaultSendMode === "silent" ? "silent" : "all");
+    anonymousMode = Boolean(saved?.anonymousMode || hotRoomMatch?.anonymousMode);
     if (ws && !pendingAttachmentsByRoom.has(normWsKey(ws)) && Array.isArray(saved?.attachments) && saved.attachments.length) {
       setRoomAttachments(ws, saved.attachments);
     }
@@ -3402,7 +7266,8 @@ function projectRoomClient() {
     $("text").value = saved?.text || "";
     if ($("mode")) $("mode").value = saved?.mode || defaultSendMode;
     autoGrowTextarea();
-    room = null; messages = []; cursor = null; lastRoomSnapshotSig = ""; loadedOlderPrefix = false; notify("");
+    bindRemoteDraftForCurrentRoom();
+    room = null; messages = []; cursor = null; lastRoomSnapshotSig = ""; loadedOlderPrefix = false; autoFollowBottom = true; lastFeedScrollTop = 0; clearNewMessagesPill(); notify("");
     if ($("dialog").open) $("dialog").close();
     $("list").replaceChildren();
     if ($("catchupBar")) { $("catchupBar").hidden = true; $("catchupBar").replaceChildren(); }
@@ -3414,7 +7279,8 @@ function projectRoomClient() {
     $("viewBadge").textContent = ws === "@all" ? "全部活跃大群" : isCustomWs(ws) ? "自建群聊" : (ws ? "项目群聊" : "群聊与原会话双视图");
     if (ws) url.searchParams.set("workspaceDir", ws);
     else url.searchParams.delete("workspaceDir");
-    history.replaceState(null, "", url);
+    url.hash = location.hash || "";
+    history.replaceState(history.state, "", url);
     syncTopLinks();
     showGroups(); composer();
     if (ws) void read();
@@ -3594,6 +7460,16 @@ function projectRoomClient() {
     }
     busy = true; ++era; composer(); showGroups();
     const body = { ...action, workspaceDir: ws };
+    const sentWsKey = normWsKey(body.workspaceDir);
+    const trackedRemoteBeforeSend = remoteDraftStateByRoom.get(sentWsKey) || null;
+    const sentDraftSnap = {
+      sentWs: body.workspaceDir,
+      sentRawText: $("text") ? String($("text").value || "") : "",
+      sentLocalRev: localDraftRevision,
+      sentRemoteRev: Number(trackedRemoteBeforeSend?.revision) || 0,
+      sentRemoteUpdatedAt: Number(trackedRemoteBeforeSend?.updatedAt) || 0,
+      sentAtMs: Date.now(),
+    };
     const ids = body.targets?.slice().sort();
     const key = JSON.stringify(!ids ? body : { ...body, targets: ids,
       ...(body.recipientRefs ? { recipientRefs: Object.fromEntries(ids.map(id => [id, body.recipientRefs[id]])) } : {}) });
@@ -3609,21 +7485,54 @@ function projectRoomClient() {
       attempts.delete(key);
       succeeded = true;
       if (action.action === "send") {
-        $("text").value = "";
-        reply = null;
-        replySilent = false;
-        manualTargets = [];
-        boundMentions = [];
-        textBoundMentionIds.clear();
-        autoInsertedMentionTags.clear();
-        targets = [];
-        selectedRefs = undefined;
-        setRoomAttachments(body.workspaceDir, []);
+        const latestRemote = remoteDraftStateByRoom.get(sentWsKey) || null;
+        const remoteAdvanced = Boolean(
+          latestRemote
+          && sentDraftSnap.sentRemoteRev > 0
+          && latestRemote.revision > sentDraftSnap.sentRemoteRev
+          && latestRemote.text
+          && latestRemote.text !== sentDraftSnap.sentRawText,
+        );
+        const draftUnchangedSinceSend = sameWs(ws, sentDraftSnap.sentWs)
+          && localDraftRevision === sentDraftSnap.sentLocalRev
+          && !remoteAdvanced
+          && $("text").value === sentDraftSnap.sentRawText;
+        tempExcludedIds.clear();
+        closeExcludePopup();
         hideUnknownMentionNotice();
         closeMentionPopup();
-        autoGrowTextarea();
-        draftDirtyRooms.delete(normWsKey(body.workspaceDir));
-        writeRoomDraftToStorage(body.workspaceDir, null);
+        if (draftUnchangedSinceSend) {
+          $("text").value = "";
+          reply = null;
+          replySilent = false;
+          manualTargets = [];
+          boundMentions = [];
+          textBoundMentionIds.clear();
+          autoInsertedMentionTags.clear();
+          targets = [];
+          selectedRefs = undefined;
+          setRoomAttachments(body.workspaceDir, []);
+          autoGrowTextarea();
+          draftDirtyRooms.delete(sentWsKey);
+          void clearRemoteDraftIfRevisionMatches(body.workspaceDir, sentDraftSnap);
+          if (anonymousMode) {
+            writeRoomDraftToStorage(body.workspaceDir, {
+              text: "",
+              targets: [],
+              manualTargets: [],
+              boundMentions: [],
+              selectedRefs: undefined,
+              reply: null,
+              replySilent: false,
+              defaultSendMode,
+              anonymousMode: true,
+              attachments: [],
+              mode: defaultSendMode,
+            });
+          } else {
+            writeRoomDraftToStorage(body.workspaceDir, null);
+          }
+        }
         notifyParentDraftDirty();
       }
       feedback = result.partial ? (action.action === "join" && message.targets?.[0]?.retryAllowed ?
@@ -3631,21 +7540,24 @@ function projectRoomClient() {
         "已记录拉人并同步本群上下文，对方是否已读签收请查看回执。" : "已发布到「" + groupTitle(room) + "」。";
       if (result.error) feedback += " " + result.error;
       if (!messages.some(x => x.id === message.id)) messages.push(message);
-      render(); $("feed").scrollTop = $("feed").scrollHeight;
+      autoFollowBottom = true;
+      clearNewMessagesPill();
+      render(); scrollFeedToBottom($("feed"));
       notify(feedback);
     } catch (e) {
       if (e.reason === "roster_changed" || e.reason === "directory_incomplete") {
         attempts.delete(key);
         feedback = e.reason === "directory_incomplete" ? "未取得完整名单，未投递。草稿已保留。" : e.message + " 草稿已保留。";
-      } else feedback = "操作尚未确认。" + e.message + " 请先刷新核对，原样重试会保留请求号。";
+      } else feedback = "操作尚未确认。" + humanizeNetworkError(e, "请先刷新核对。") + " 请先刷新核对，原样重试会保留请求号。";
     } finally {
       busy = false; composer(); showGroups();
       if (succeeded) {
-        // Fast non-blocking background reconciliation so composer stays immediately usable while async delivery progresses.
-        void read(false, feedback, true, true, true);
+        // Decoupled non-blocking background sync: a transient refresh timeout never taints a confirmed send.
+        void read(false, feedback, true, true, false, { postSendSync: true });
       } else {
-        await read(false, feedback, false, true, true);
+        await read(false, feedback, false, true, false);
       }
+      flushPendingHotReload();
     }
   }
 
@@ -3676,16 +7588,26 @@ function projectRoomClient() {
     const data = {
       action: "send",
       text: cleanText,
+      ...(anonymousMode ? { anonymous: true } : {}),
       ...(cleanAttachments.length ? { attachments: cleanAttachments } : {}),
       ...(reply ? { replyTo: reply.id, ...(lockedVer ? { refMessageId: reply.id, refVersionId: lockedVer } : {}) } : {}),
     };
     if (mode === "silent") { void write(data); return; }
-    const people = mode === "all" ? room.participants : recipients(targets);
-    if (mode === "all") data.broadcast = true;
+    const excludedIds = mode === "all" ? activeTempExcludedIds() : [];
+    const excludedSet = new Set(excludedIds);
+    const people = mode === "all"
+      ? (excludedIds.length ? room.participants.filter(p => !excludedSet.has(p.id)) : room.participants)
+      : recipients(targets);
+    if (mode === "all") {
+      data.broadcast = true;
+      if (excludedIds.length) data.excludeParticipantIds = excludedIds;
+    }
     data.targets = people.map(p => p.id);
-    const pinned = pinRecipients(people);
-    if (!pinned) return;
-    Object.assign(data, pinned);
+    if (people.length) {
+      const pinned = pinRecipients(people);
+      if (!pinned) return;
+      Object.assign(data, pinned);
+    }
     void write(data);
   };
 
@@ -3707,6 +7629,8 @@ function projectRoomClient() {
     };
   }
   $("text").oninput = () => {
+    if (dispatchingMetaSync) return;
+    localDraftRevision += 1;
     pickInsertedSpan = null;
     hideUnknownMentionNotice();
     autoGrowTextarea();
@@ -3770,13 +7694,14 @@ function projectRoomClient() {
   $("text").addEventListener?.("compositionend", () => {
     isImeComposing = false;
     lastCompositionEndMs = Date.now();
+    flushPendingHotReload();
   });
   window.addEventListener?.("beforeunload", () => syncCurrentDraftSnapshot(false));
 
-  // Native clipboard image paste (Ctrl+V) & file drag-and-drop & attach button
-  const handleComposerPaste = e => {
+  // Native clipboard image/file paste (Ctrl+V), full-window file drag-and-drop, and attach button
+  const extractClipboardFiles = e => {
     const dt = e?.clipboardData;
-    if (!dt) return;
+    if (!dt) return [];
     const files = [];
     if (dt.items && dt.items.length) {
       for (const item of Array.from(dt.items)) {
@@ -3788,12 +7713,106 @@ function projectRoomClient() {
     } else if (dt.files && dt.files.length) {
       files.push(...Array.from(dt.files));
     }
+    return files;
+  };
+  const handleComposerPaste = e => {
+    if (e?._exoHandledPaste) return;
+    const files = extractClipboardFiles(e);
     if (!files.length) return;
-    const plain = typeof dt.getData === "function" ? dt.getData("text/plain") : "";
+    if (e && typeof e === "object") e._exoHandledPaste = true;
+    const plain = typeof e?.clipboardData?.getData === "function" ? e.clipboardData.getData("text/plain") : "";
     if (!plain) e.preventDefault?.();
     void uploadRoomFiles(files);
   };
   $("text").addEventListener?.("paste", handleComposerPaste);
+  document.addEventListener?.("paste", e => {
+    if (e?._exoHandledPaste || directTarget || !ws || !room || busy) return;
+    if ($("dialog")?.open || $("reportPanel")?.open || $("thoughtPanel")?.open || $("attachmentViewerDialog")?.open) return;
+    const active = document.activeElement;
+    if (active && active !== $("text") && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    const files = extractClipboardFiles(e);
+    if (!files.length) return;
+    if (e && typeof e === "object") e._exoHandledPaste = true;
+    e.preventDefault?.();
+    void uploadRoomFiles(files);
+  });
+
+  const isFileDragEvent = e => {
+    const dt = e?.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    const types = Array.from(dt.types || []);
+    return types.includes("Files");
+  };
+  let windowDragDepth = 0;
+  const showRoomDropOverlay = () => {
+    const overlay = $("roomDropOverlay");
+    if (!overlay) return;
+    const canAccept = Boolean(ws && room && !directTarget && !busy);
+    if ($("roomDropTitle")) {
+      $("roomDropTitle").textContent = canAccept ? "松手即可添加到本群附件" : "请先切换到具体群聊后再松手添加附件";
+    }
+    if ($("roomDropSub")) {
+      $("roomDropSub").textContent = canAccept
+        ? "支持图片、PDF、文档与代码文件（单文件上限 20MB，最多 8 个）"
+        : "已拦截文件拖入，避免浏览器默认打开导致离开当前页面";
+    }
+    overlay.hidden = false;
+    overlay.setAttribute("aria-hidden", "false");
+  };
+  const hideRoomDropOverlay = () => {
+    windowDragDepth = 0;
+    const overlay = $("roomDropOverlay");
+    if (overlay) {
+      overlay.hidden = true;
+      overlay.setAttribute("aria-hidden", "true");
+    }
+    $("composer")?.classList?.remove?.("is-dragover");
+  };
+
+  // Full-window dragenter/dragover/dragleave/drop: prevents Electron/browser navigation anywhere in /rooms
+  document.addEventListener?.("dragenter", e => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault?.();
+    windowDragDepth += 1;
+    showRoomDropOverlay();
+  });
+  document.addEventListener?.("dragover", e => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault?.();
+    try { if (e.dataTransfer) e.dataTransfer.dropEffect = (ws && room && !directTarget && !busy) ? "copy" : "none"; } catch { /* ignore */ }
+    showRoomDropOverlay();
+  });
+  document.addEventListener?.("dragleave", e => {
+    if (!isFileDragEvent(e) && windowDragDepth <= 0) return;
+    windowDragDepth = Math.max(0, windowDragDepth - 1);
+    if (windowDragDepth === 0 || !e?.relatedTarget) {
+      hideRoomDropOverlay();
+    }
+  });
+  document.addEventListener?.("drop", e => {
+    const files = e?.dataTransfer?.files;
+    const hasFiles = Boolean((files && files.length) || isFileDragEvent(e));
+    if (hasFiles) e.preventDefault?.();
+    hideRoomDropOverlay();
+    if (!files || !files.length) return;
+    if (directTarget || !ws || !room) {
+      notify("请先进入具体群聊后再拖入附件。");
+      return;
+    }
+    void uploadRoomFiles(files);
+  });
+  document.addEventListener?.("dragend", () => hideRoomDropOverlay());
+  window.addEventListener?.("blur", () => hideRoomDropOverlay());
+  window.addEventListener?.("dragover", e => {
+    if (isFileDragEvent(e)) e.preventDefault?.();
+  });
+  window.addEventListener?.("drop", e => {
+    if (isFileDragEvent(e)) e.preventDefault?.();
+    hideRoomDropOverlay();
+  });
+
+  // Preserve composer-level drop listener (stops propagation to prevent duplicate upload in browsers)
   $("composer").addEventListener?.("dragover", e => {
     const types = Array.from(e?.dataTransfer?.types || []);
     if (!types.length || types.includes("Files")) {
@@ -3808,7 +7827,8 @@ function projectRoomClient() {
   });
   $("composer").addEventListener?.("drop", e => {
     e.preventDefault?.();
-    $("composer").classList.remove("is-dragover");
+    e.stopPropagation?.();
+    hideRoomDropOverlay();
     const files = e?.dataTransfer?.files;
     if (files && files.length) void uploadRoomFiles(files);
   });
@@ -3906,16 +7926,31 @@ function projectRoomClient() {
   };
   $("filter").oninput = showGroups;
   async function toggleMemberMute(p) {
-    if (!room || !ws || busy) return;
-    const nextMuted = !p.muted;
+    const live = resolveLiveMember(p);
+    if (!room || !ws || !live || busy) return;
+    const nextMuted = !live.muted;
     busy = true; composer();
     try {
-      await request({ action: "mute_member", workspaceDir: ws, participantId: p.id, muted: nextMuted });
+      const res = await request({ action: "mute_member", workspaceDir: ws, participantId: live.id, muted: nextMuted });
       busy = false;
+      const missedCount = !nextMuted ? (Number(res?.missedCount) || 0) : 0;
       const tip = nextMuted
-        ? "已将 " + shortMemberName(p) + " 设为免打扰（全群发自动跳过，显式 @ 点名仍可送达）。"
-        : "已取消 " + shortMemberName(p) + " 的免打扰。";
-      await read(false, tip, false, true);
+        ? "已将 " + shortMemberName(live) + " 设为免打扰（全群发自动跳过，显式 @ 点名仍可送达）。"
+        : (missedCount > 0
+          ? "已取消 " + shortMemberName(live) + " 的免打扰（期间跳过了 " + missedCount + " 条消息）"
+          : "已取消 " + shortMemberName(live) + " 的免打扰。");
+      if (directTarget && directTarget.id === live.id && directState) {
+        directState.unmuteNotice = missedCount > 0 ? { missedCount, firstMissedMessageId: res?.firstMissedMessageId || "" } : null;
+      }
+      await read(false, "", false, true);
+      if (missedCount > 0) {
+        notify(tip, {
+          actionLabel: "发补读提醒",
+          onAction: () => sendCatchupRemind(live, missedCount),
+        });
+      } else {
+        notify(tip);
+      }
       if ($("dialog").open) openMembersDialog();
     } catch (e) {
       busy = false; composer();
@@ -3950,6 +7985,10 @@ function projectRoomClient() {
     for (const p of room.participants || []) {
       const info = hostInfo(p.hostId);
       const row = make("div", null, "person");
+      const av = button(avatarText(p.name, p.hostId), () => void toggleMemberMute(p), "member-row-avatar " + info.cls);
+      updateAvatarMuteAppearance(av, avatarText(p.name, p.hostId), info.cls, Boolean(p.muted));
+      av.title = (p.muted ? "已静音 · 点击取消免打扰" : "点击设为免打扰") + " · 右键更多操作";
+      av.oncontextmenu = e => openAvatarContextMenu(e, p, { source: "members" });
       const box = make("div", null, "grow");
       const top = make("div", null, "flex");
       top.append(make("span", info.short, "host-pill " + info.cls), make("strong", label(p)));
@@ -3962,10 +8001,20 @@ function projectRoomClient() {
         button(p.muted ? "已静音" : "免打扰", () => void toggleMemberMute(p), "small muted-btn" + (p.muted ? " is-muted" : "")),
         button("移出群聊", () => void kickMember(p), "small danger-btn"),
       );
-      row.append(box, actions);
+      row.append(av, box, actions);
       $("people").append(row);
     }
     if (!room.participants?.length) $("people").append(make("p", "还没有已登记的成员，可点击「拉人进群」邀请。"));
+    const cloakSeat = room.sharedCloakSeat;
+    const cloakAlias = cloakSeat?.alias || room.ownerAnonymousAlias || "";
+    const cloakRow = make("div", null, "person");
+    const cloakAv = make("span", "匿", "member-row-avatar");
+    const cloakBox = make("div", null, "grow");
+    const cloakTop = make("div", null, "flex");
+    cloakTop.append(make("span", "常驻席位", "host-pill"), make("strong", "公共匿名席" + (cloakAlias ? (" · " + cloakAlias) : "")));
+    cloakBox.append(cloakTop, make("div", cloakSeat?.description || "群内所有成员、机主及外部盲审模型均可临时匿名发言，适合跳出原人设提出反向质疑。", "small"));
+    cloakRow.append(cloakAv, cloakBox, make("span", "全员共用", "chip neutral"));
+    $("people").append(cloakRow);
     for (const p of room.pendingInvitations || []) {
       const row = make("div", null, "person");
       row.append(make("div", label(p), "grow"), make("span", "邀请待核实 · 未列入群发", "chip pending"),
@@ -4182,6 +8231,206 @@ function projectRoomClient() {
   };
   $("invite").onclick = () => { closeAllPopovers(); choose(true); };
   $("cancel").onclick = () => $("dialog").close();
+
+  /* ===== API Observer Room Invite Dialog ===== */
+  let apiObsDlgMode = "pick"; // pick | create
+  let apiObsDlgProfiles = [];
+  let apiObsDlgBusy = false;
+
+  function redactApiSecret(raw) {
+    return String(raw == null ? "" : raw).replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-***");
+  }
+
+  function setApiObsDlgStatus(text, tone = "") {
+    const el = $("apiObsDlgStatus");
+    if (!el) return;
+    const msg = text ? redactApiSecret(typeof humanizeUiError === "function" ? humanizeUiError(text) : text) : "";
+    el.textContent = msg;
+    el.hidden = !msg;
+    el.className = "api-obs-dlg-status" + (tone === "ok" ? " is-ok" : tone === "err" ? " is-err" : "");
+  }
+
+  function defaultProjectDirForApiObs() {
+    if (ws && ws !== "@all" && !isCustomWs(ws)) return ws;
+    const firstProj = (groups || []).find(g => g && g.workspaceDir && g.workspaceDir !== "@all" && !isCustomGroup(g));
+    return firstProj ? firstProj.workspaceDir : "";
+  }
+
+  function syncApiObsDlgMode(mode) {
+    apiObsDlgMode = mode === "create" ? "create" : "pick";
+    const isCreate = apiObsDlgMode === "create";
+    if ($("apiObsDlgPickSection")) $("apiObsDlgPickSection").hidden = isCreate;
+    if ($("apiObsDlgCreateSection")) $("apiObsDlgCreateSection").hidden = !isCreate;
+    if ($("apiObsDlgSwitchNew")) $("apiObsDlgSwitchNew").hidden = isCreate;
+    if ($("apiObsDlgSwitchPick")) $("apiObsDlgSwitchPick").hidden = !isCreate || apiObsDlgProfiles.length === 0;
+    if ($("apiObsDlgSubmit")) {
+      $("apiObsDlgSubmit").textContent = apiObsDlgBusy
+        ? "正在拉入本群…"
+        : (isCreate ? "保存并拉入本群" : "拉入本群");
+      $("apiObsDlgSubmit").disabled = apiObsDlgBusy;
+    }
+  }
+
+  function populateApiObsDlgWorkspaceOptions() {
+    const listEl = $("apiObsDlgWsList");
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const seen = new Set();
+    for (const g of groups || []) {
+      if (!g || !g.workspaceDir || g.workspaceDir === "@all" || isCustomGroup(g)) continue;
+      const dir = String(g.workspaceDir).trim();
+      if (!dir || seen.has(dir.toLowerCase())) continue;
+      seen.add(dir.toLowerCase());
+      const opt = document.createElement("option");
+      opt.value = dir;
+      listEl.append(opt);
+    }
+  }
+
+  async function openApiObserverDialog() {
+    const dlg = $("apiObserverDialog");
+    if (!dlg || !room || !ws || ws === "@all") return;
+    closeAllPopovers();
+    apiObsDlgBusy = false;
+    apiObsDlgProfiles = [];
+    populateApiObsDlgWorkspaceOptions();
+    const defWs = defaultProjectDirForApiObs();
+    if ($("apiObsDlgWs")) $("apiObsDlgWs").value = defWs;
+    if ($("apiObsDlgNewWs")) $("apiObsDlgNewWs").value = defWs;
+    if ($("apiObsDlgTitle")) $("apiObsDlgTitle").value = "";
+    if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
+    setApiObsDlgStatus("正在读取已保存的 API 观察员配置…");
+    if ($("apiObsDlgPickSection")) $("apiObsDlgPickSection").hidden = true;
+    if ($("apiObsDlgCreateSection")) $("apiObsDlgCreateSection").hidden = true;
+    if ($("apiObsDlgSubmit")) $("apiObsDlgSubmit").disabled = true;
+    if (!dlg.open) dlg.showModal();
+    notifyParentDraftDirty();
+    try {
+      const res = await fetch("/api/workbench-v2/api-observers");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        throw Error(data.error || "暂时无法读取观察员配置");
+      }
+      apiObsDlgProfiles = Array.isArray(data.profiles) ? data.profiles.filter(Boolean) : [];
+      const sel = $("apiObsDlgProfile");
+      if (sel) {
+        sel.replaceChildren();
+        for (const p of apiObsDlgProfiles) {
+          const hint = p.apiKeyHint ? (" · " + p.apiKeyHint) : "";
+          const perm = p.sandbox === "workspace-write" ? "可改文件" : "只读";
+          sel.add(new Option((p.name || "API 观察员") + "（" + (p.model || "gpt-5.4-mini") + " · " + perm + hint + "）", p.id));
+        }
+      }
+      if (data.codexAvailable === false) {
+        setApiObsDlgStatus("未检测到本机 Codex 引擎，拉起观察员前请先确认本机已安装 Codex。", "err");
+      } else if (apiObsDlgProfiles.length > 0) {
+        setApiObsDlgStatus("本机引擎已就绪，选择一个已保存配置即可拉入当前群聊。", "ok");
+      } else {
+        setApiObsDlgStatus("尚未保存密钥配置，直接在下方填写即可一键保存并拉入本群。");
+      }
+      syncApiObsDlgMode(apiObsDlgProfiles.length > 0 ? "pick" : "create");
+    } catch (e) {
+      setApiObsDlgStatus(humanizeNetworkError(e, "读取观察员配置失败，可直接填写后重试。"), "err");
+      syncApiObsDlgMode("create");
+    }
+  }
+
+  async function submitApiObserverDialog() {
+    if (apiObsDlgBusy || !ws || ws === "@all") return;
+    const dlg = $("apiObserverDialog");
+    apiObsDlgBusy = true;
+    syncApiObsDlgMode(apiObsDlgMode);
+    try {
+      let profileId = "";
+      let targetWs = "";
+      let customTitle = "";
+      if (apiObsDlgMode === "create") {
+        const name = String($("apiObsDlgNewName")?.value || "").trim() || "GPT API 观察员";
+        const apiKey = String($("apiObsDlgNewKey")?.value || "").trim();
+        const baseUrl = String($("apiObsDlgNewBaseUrl")?.value || "").trim();
+        const model = String($("apiObsDlgNewModel")?.value || "").trim() || "gpt-5.4-mini";
+        const sandbox = String($("apiObsDlgNewSandbox")?.value || "read-only");
+        targetWs = String($("apiObsDlgNewWs")?.value || "").trim() || defaultProjectDirForApiObs();
+        if (!apiKey) {
+          setApiObsDlgStatus("请先填写接口密钥。", "err");
+          apiObsDlgBusy = false;
+          syncApiObsDlgMode("create");
+          return;
+        }
+        if (!targetWs) {
+          setApiObsDlgStatus("请填写观察员要读取的项目目录。", "err");
+          apiObsDlgBusy = false;
+          syncApiObsDlgMode("create");
+          return;
+        }
+        setApiObsDlgStatus("正在保存配置…");
+        const saveRes = await fetch("/api/workbench-v2/api-observers/profiles", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name, apiKey, baseUrl: baseUrl || undefined, model, sandbox }),
+        });
+        const saveData = await saveRes.json().catch(() => ({}));
+        if (!saveRes.ok || saveData.ok === false || !saveData.profile?.id) {
+          throw Error(saveData.error || "保存观察员配置失败");
+        }
+        if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
+        profileId = saveData.profile.id;
+        customTitle = name;
+      } else {
+        profileId = String($("apiObsDlgProfile")?.value || "").trim();
+        targetWs = String($("apiObsDlgWs")?.value || "").trim() || defaultProjectDirForApiObs();
+        customTitle = String($("apiObsDlgTitle")?.value || "").trim();
+        if (!profileId) {
+          setApiObsDlgStatus("请先选择一个已保存的配置。", "err");
+          apiObsDlgBusy = false;
+          syncApiObsDlgMode("pick");
+          return;
+        }
+        if (!targetWs) {
+          setApiObsDlgStatus("请填写观察员要读取的项目目录。", "err");
+          apiObsDlgBusy = false;
+          syncApiObsDlgMode("pick");
+          return;
+        }
+      }
+      setApiObsDlgStatus("正在启动本机观察员并加入本群…");
+      const launchRes = await fetch("/api/workbench-v2/api-observers/launch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          profileId,
+          workspaceDir: targetWs,
+          roomId: ws,
+          title: customTitle || undefined,
+        }),
+      });
+      const launchData = await launchRes.json().catch(() => ({}));
+      if (!launchRes.ok || launchData.ok === false) {
+        throw Error(launchData.error || "启动观察员失败");
+      }
+      if (dlg?.open) dlg.close();
+      await read(false, "", false, true);
+      notify("API 观察员已入群，直接 @ 它即可看代码并回复");
+    } catch (e) {
+      setApiObsDlgStatus(humanizeNetworkError(e, "拉入观察员未完成，请检查密钥与本机引擎后重试。"), "err");
+    } finally {
+      apiObsDlgBusy = false;
+      syncApiObsDlgMode(apiObsDlgMode);
+    }
+  }
+
+  if ($("inviteApiObserverBtn")) $("inviteApiObserverBtn").onclick = () => { void openApiObserverDialog(); };
+  if ($("apiObsDlgClose")) $("apiObsDlgClose").onclick = () => { $("apiObserverDialog")?.close(); };
+  if ($("apiObsDlgCancel")) $("apiObsDlgCancel").onclick = () => { $("apiObserverDialog")?.close(); };
+  if ($("apiObsDlgSwitchNew")) $("apiObsDlgSwitchNew").onclick = () => { syncApiObsDlgMode("create"); };
+  if ($("apiObsDlgSwitchPick")) $("apiObsDlgSwitchPick").onclick = () => { syncApiObsDlgMode("pick"); };
+  if ($("apiObsDlgSubmit")) $("apiObsDlgSubmit").onclick = () => { void submitApiObserverDialog(); };
+  if ($("apiObserverDialog")) {
+    $("apiObserverDialog").onclose = () => {
+      if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
+      notifyParentDraftDirty();
+    };
+  }
   if ($("replyModeToggle")) {
     $("replyModeToggle").onclick = () => {
       if (!reply || busy) return;
@@ -4203,8 +8452,43 @@ function projectRoomClient() {
     replySilent = false;
     syncCurrentDraftSnapshot();
     composer();
+    notifyRemoteDraftMetaChange();
   };
   $("earlier").onclick = () => read(true);
+  if ($("newMessagesPill")) {
+    $("newMessagesPill").onclick = () => {
+      autoFollowBottom = true;
+      clearNewMessagesPill();
+      scrollFeedToBottom($("feed"));
+    };
+  }
+  if ($("feed")) {
+    $("feed").addEventListener?.("wheel", ev => {
+      if (Number(ev?.deltaY) < 0) autoFollowBottom = false;
+    }, { passive: true });
+    $("feed").addEventListener?.("touchmove", () => {
+      const feed = $("feed");
+      if (feed && !isFeedAtBottom(feed, FEED_BOTTOM_THRESHOLD)) autoFollowBottom = false;
+    }, { passive: true });
+    $("feed").addEventListener?.("scroll", () => {
+      closeAvatarContextMenu();
+      const feed = $("feed");
+      if (!feed) return;
+      if (Date.now() < programmaticScrollUntil) {
+        lastFeedScrollTop = feed.scrollTop;
+        return;
+      }
+      if (feed.scrollTop < lastFeedScrollTop - 1) {
+        autoFollowBottom = false;
+      } else if (isFeedAtBottom(feed, FEED_BOTTOM_THRESHOLD)) {
+        autoFollowBottom = true;
+        if (unreadNewMsgCount > 0) clearNewMessagesPill();
+      } else {
+        autoFollowBottom = false;
+      }
+      lastFeedScrollTop = feed.scrollTop;
+    }, { passive: true });
+  }
   $("refresh").onclick = () => {
     closeAllPopovers();
     void loadMobileDevices();
@@ -4229,13 +8513,83 @@ function projectRoomClient() {
     }
   }
 
+  function getLastReloadedBuildId() {
+    try { return String(window.sessionStorage?.getItem(HOT_RELOADED_BUILD_KEY) || "").trim(); } catch { return ""; }
+  }
+  function shouldDeferHotReload() {
+    return Boolean(
+      busy
+      || getRoomUploadingCount(ws) > 0
+      || isImeComposing
+      || $("dialog")?.open
+      || $("attachmentViewerDialog")?.open
+      || $("thoughtPanel")?.open
+      || $("reportPanel")?.open
+    );
+  }
+  function executeAutoHotReload(buildId) {
+    const cleanBuild = String(buildId || "").trim();
+    if (cleanBuild && (cleanBuild === hotReloadTriggeredBuildId || cleanBuild === getLastReloadedBuildId())) {
+      return;
+    }
+    if (cleanBuild) hotReloadTriggeredBuildId = cleanBuild;
+    pendingHotReloadBuildId = "";
+    if (hotReloadTimer) { clearTimeout(hotReloadTimer); hotReloadTimer = null; }
+    try { syncCurrentDraftSnapshot(false); } catch { /* ignore */ }
+    try { if (remoteDraftSync) void remoteDraftSync.flushDirty(); } catch { /* ignore */ }
+    try {
+      const feed = $("feed");
+      const anchor = feed ? captureReadAnchor(feed) : null;
+      const restore = {
+        ws,
+        at: Date.now(),
+        autoFollowBottom: Boolean(autoFollowBottom),
+        scrollTop: feed ? (Number(feed.scrollTop) || 0) : 0,
+        anchor: anchor ? { msgId: anchor.msgId, kind: anchor.kind, top: anchor.top } : null,
+        anonymousMode: Boolean(anonymousMode),
+        defaultSendMode,
+      };
+      window.sessionStorage?.setItem(HOT_RESTORE_KEY, JSON.stringify(restore));
+      if (cleanBuild) window.sessionStorage?.setItem(HOT_RELOADED_BUILD_KEY, cleanBuild);
+    } catch { /* sessionStorage optional */ }
+    try {
+      if (typeof location !== "undefined" && typeof location.reload === "function") {
+        location.reload();
+      }
+    } catch { /* ignore */ }
+  }
+  function scheduleAutoHotReload(payload) {
+    const nextBuildId = String(payload?.uiBuildId || payload?.buildId || "").trim();
+    const pageBuildId = String(document.documentElement?.getAttribute?.("data-ui-build") || "").trim();
+    if (nextBuildId && (nextBuildId === pageBuildId || nextBuildId === getLastReloadedBuildId() || nextBuildId === hotReloadTriggeredBuildId)) {
+      return;
+    }
+    const effectiveBuildId = nextBuildId || String(payload?.at || "hot-update");
+    pendingHotReloadBuildId = effectiveBuildId;
+    if (shouldDeferHotReload()) return;
+    if (hotReloadTimer) clearTimeout(hotReloadTimer);
+    hotReloadTimer = setTimeout(() => {
+      hotReloadTimer = null;
+      if (!pendingHotReloadBuildId || shouldDeferHotReload()) return;
+      executeAutoHotReload(pendingHotReloadBuildId);
+    }, 250);
+  }
+  function flushPendingHotReload() {
+    if (!pendingHotReloadBuildId || shouldDeferHotReload()) return;
+    if (hotReloadTimer) clearTimeout(hotReloadTimer);
+    hotReloadTimer = setTimeout(() => {
+      hotReloadTimer = null;
+      if (!pendingHotReloadBuildId || shouldDeferHotReload()) return;
+      executeAutoHotReload(pendingHotReloadBuildId);
+    }, 120);
+  }
   function showRoomUiUpdateBanner() {
     const btn = $("roomUiUpdateBtn");
     if (btn) btn.hidden = false;
   }
   if ($("roomUiUpdateBtn")) {
     $("roomUiUpdateBtn").onclick = () => {
-      try { location.reload(); } catch { /* ignore */ }
+      executeAutoHotReload(pendingHotReloadBuildId || ("manual-" + Date.now()));
     };
   }
 
@@ -4246,7 +8600,7 @@ function projectRoomClient() {
     sseTimer = setTimeout(() => {
       sseTimer = null;
       if (!sseDirty) return;
-      if (!ws || busy || pending || $("dialog").open || $("reportPanel")?.open) return;
+      if (!ws || busy || pending || $("dialog").open || $("attachmentViewerDialog")?.open || $("reportPanel")?.open || $("thoughtPanel")?.open) return;
       const needProjects = sseDirtyProjects;
       sseDirty = false;
       sseDirtyProjects = false;
@@ -4254,28 +8608,59 @@ function projectRoomClient() {
     }, 180);
   }
   function flushDeferredLiveSync() {
-    if (sseDirty && ws && !busy && !pending && !$("dialog").open && !$("reportPanel")?.open) {
+    if (sseDirty && ws && !busy && !pending && !$("dialog").open && !$("attachmentViewerDialog")?.open && !$("reportPanel")?.open && !$("thoughtPanel")?.open) {
       scheduleLiveSync(sseDirtyProjects);
     }
   }
-  if ($("dialog")) $("dialog").addEventListener?.("close", flushDeferredLiveSync);
+  if ($("dialog")) $("dialog").addEventListener?.("close", () => { flushDeferredLiveSync(); flushPendingHotReload(); });
+  window.addEventListener?.("thought-panel-change", () => {
+    notifyParentDraftDirty();
+    if (!$("thoughtPanel")?.open) { flushDeferredLiveSync(); flushPendingHotReload(); }
+  });
+  if ($("thoughtPanel")?.open) notifyParentDraftDirty();
   if ($("reportPanel")) {
     $("reportPanel").addEventListener?.("close", () => {
       notifyParentDraftDirty();
       flushDeferredLiveSync();
+      flushPendingHotReload();
     });
   }
 
+  function signalThought(detail) {
+    if (typeof CustomEvent === "function") window.dispatchEvent?.(new CustomEvent("thought-updated", {detail}));
+  }
   function handleRoomSseEvent(eventName, payload) {
     if (!eventName) return;
     lastParentSseAt = Date.now();
     if (parentPongTimeout) { clearTimeout(parentPongTimeout); parentPongTimeout = null; }
+    if (eventName === "thought.updated") {
+      signalThought({topicId:payload?.topicId || payload?.data?.topicId});
+      return;
+    }
+    if (eventName === "draft.updated") {
+      noteRemoteDraftState(payload?.scopeKey || payload?.workspaceDir, payload);
+      if (remoteDraftSync) remoteDraftSync.handleSseEvent(payload);
+      return;
+    }
     if (eventName === "sse.open" || eventName === "sse.status" || eventName === "sse.pong") {
-      if ($("refresh")) $("refresh").textContent = (payload && payload.connected === false) ? "重连中…" : "实时同步";
+      const isConnected = payload?.connected !== false;
+      signalThought({connected:isConnected, reconnect:!!payload?.reconnect || !!payload?.visible});
+      if ($("refresh")) $("refresh").textContent = !isConnected ? "重连中…" : "实时同步";
+      if (!isConnected) {
+        sseWasDisconnected = true;
+      } else {
+        clearConnectionErrorNotice();
+        if (payload?.reconnect || sseWasDisconnected) {
+          sseWasDisconnected = false;
+          if (remoteDraftSync) void remoteDraftSync.handleReconnect();
+        }
+      }
       if (payload && payload.reconnect) scheduleLiveSync(true);
       return;
     }
     if (eventName === "sse.error") {
+      sseWasDisconnected = true;
+      signalThought({connected:false});
       if ($("refresh")) $("refresh").textContent = "重连中…";
       return;
     }
@@ -4294,10 +8679,10 @@ function projectRoomClient() {
       scheduleLiveSync(false);
       return;
     }
-    if (eventName === "ui.updated") {
+    if (eventName === "ui.updated" || eventName === "ui.hot_changed") {
       const targets = payload && Array.isArray(payload.targets) ? payload.targets : null;
       if (!targets || !targets.length || targets.includes("rooms") || targets.includes("all")) {
-        showRoomUiUpdateBanner();
+        scheduleAutoHotReload(payload);
       }
     }
   }
@@ -4309,6 +8694,7 @@ function projectRoomClient() {
       if (parentPongTimeout) clearTimeout(parentPongTimeout);
       parentPongTimeout = setTimeout(() => {
         parentPongTimeout = null;
+        signalThought({connected:false});
         if (!document.hidden && ws && !busy && !pending && !$("dialog").open && !$("reportPanel")?.open) {
           scheduleLiveSync(false);
         }
@@ -4352,8 +8738,8 @@ function projectRoomClient() {
         handleRoomSseEvent(name, parsed);
       });
       for (const evName of [
-        "room.updated", "room.needs_human", "session.message_sent", "session.message_queued",
-        "session.message_injected", "session.delivery_acked", "shell.updated", "state.changed", "ui.updated",
+        "thought.updated", "draft.updated", "room.updated", "room.needs_human", "session.message_sent", "session.message_queued",
+        "session.message_injected", "session.delivery_acked", "shell.updated", "state.changed", "ui.updated", "ui.hot_changed",
       ]) bindSse(evName);
     } catch { /* EventSource optional */ }
   }
@@ -4361,11 +8747,12 @@ function projectRoomClient() {
   // Event-driven sync when returning to tab (no polling timers)
   document.addEventListener("visibilitychange", () => {
     const feed = $("feed");
+    if (!document.hidden && $("thoughtPanel")?.open) signalThought({});
     if (!document.hidden && isSameOriginEmbedded() && Date.now() - lastParentSseAt > 15000) {
       pingParentSse();
     }
     if (!document.hidden && !directTarget && room && !pending && !busy && Date.now() - lastSyncAt > 15000 &&
-        messages.length === room.messages?.length && !$("dialog").open && !$("reportPanel").open &&
+        messages.length === room.messages?.length && !$("dialog").open && !$("attachmentViewerDialog")?.open && !$("reportPanel").open &&
         !feed.querySelector("details[open]") && !getSelection()?.toString() &&
         !($("text").value || reply || targets.length) && feed.scrollHeight - feed.clientHeight - feed.scrollTop < 40) {
       void read(false, "", true, false);
@@ -4406,7 +8793,11 @@ function projectRoomClient() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "exo:theme" && (msg.theme === "light" || msg.theme === "dark")) {
         applyTheme(msg.theme);
+      } else if (msg.type === "exo:openThought" && isSameOriginEmbedded() && ev.source === window.parent &&
+                 ev.origin === url.origin && typeof msg.topicId === "string" && msg.topicId.trim()) {
+        window.openThoughtTopic?.(msg.topicId.trim());
       } else if (msg.type === "exo:selectRoom") {
+        if ($("thoughtPanel")?.open && ev.source === window.parent && isSameOriginEmbedded()) $("thoughtPanel").close();
         selectRoomFromHost(msg.workspaceDir || "@all");
       } else if (msg.type === "exo:sse" && typeof msg.event === "string") {
         handleRoomSseEvent(msg.event, msg.data);
@@ -4440,17 +8831,57 @@ function projectRoomClient() {
       void loadMobileDevices();
       void loadCodexBackgroundReceive();
     } catch (e) {
-      if (seq === era) notify("读取群聊列表失败。" + e.message + " 请刷新。");
+      if (seq === era) {
+        if (e?.isConnectionLost || isTransientNetworkError(e)) showConnectionLostNotice();
+        else notify("读取群聊列表失败：" + humanizeNetworkError(e, "请点击重新连接。"), {
+          actionLabel: "重新连接",
+          onAction: reconnectToHub,
+          isConnectionError: true,
+        });
+      }
     } finally {
       if (seq === era) { pending = false; pendingBlocking = false; composer(); flushDeferredLiveSync(); }
     }
   }
+
+  // Eliminate redundant second confirmation step on 「一起想想」 follow-up questions so follow-ups dispatch directly.
+  let thoughtAutoDispatchObserver = null;
+  (function setupDirectThoughtFollowUp() {
+    const planEl = $("thPlan");
+    if (!planEl || typeof MutationObserver !== "function") return;
+    const tryAutoConfirmFollowUp = () => {
+      if (planEl.hidden) {
+        planEl.removeAttribute?.("data-auto-dispatch");
+        return;
+      }
+      const heading = planEl.querySelector?.("strong");
+      if (!heading || heading.textContent !== "请原回答者补看") {
+        planEl.removeAttribute?.("data-auto-dispatch");
+        return;
+      }
+      const confirmBtn = Array.from(planEl.querySelectorAll?.("button.cta") || [])
+        .find(b => b && b.textContent === "确认发送" && !b.disabled);
+      if (!confirmBtn || confirmBtn.dataset?.autoConfirmed === "1") return;
+      confirmBtn.dataset.autoConfirmed = "1";
+      planEl.setAttribute?.("data-auto-dispatch", "1");
+      setTimeout(() => {
+        if (confirmBtn.isConnected && !confirmBtn.disabled) confirmBtn.click();
+      }, 0);
+    };
+    thoughtAutoDispatchObserver = new MutationObserver(tryAutoConfirmFollowUp);
+    thoughtAutoDispatchObserver.observe(planEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  })();
+
   initialize();
   connectRoomSse();
   window.addEventListener?.("beforeunload", () => {
+    try { thoughtAutoDispatchObserver?.disconnect?.(); thoughtAutoDispatchObserver = null; } catch { /* ignore */ }
+    try { activeDraftBinding?.dispose?.(); activeDraftBinding = null; } catch { /* ignore */ }
     try { readAbortController?.abort(); } catch { /* ignore */ }
     if (sseSource) { try { sseSource.close(); } catch { /* ignore */ } sseSource = null; }
     if (sseTimer && typeof clearTimeout === "function") clearTimeout(sseTimer);
+    if (postSendRetryTimer && typeof clearTimeout === "function") clearTimeout(postSendRetryTimer);
+    if (hotReloadTimer && typeof clearTimeout === "function") clearTimeout(hotReloadTimer);
     if (parentPongTimeout && typeof clearTimeout === "function") clearTimeout(parentPongTimeout);
     if (parentHeartbeatTimer && typeof clearTimeout === "function") clearTimeout(parentHeartbeatTimer);
     if (liveClockTimer && typeof clearTimeout === "function") clearTimeout(liveClockTimer);

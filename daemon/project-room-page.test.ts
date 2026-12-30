@@ -1850,7 +1850,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(authorOf(5)).toBe("机主");
   });
 
-  it("D4: reuses parent SSE when same-origin embedded, cancels stale reads via AbortController, auto-renews recipientRefs, flushes on reportPanel close, shows >4 live overflow, and uses polite update banner without forced reload", async () => {
+  it("D4: reuses parent SSE when same-origin embedded, cancels stale reads via AbortController, auto-renews recipientRefs, flushes on reportPanel close, shows >4 live overflow, and auto-reloads seamlessly on ui.updated", async () => {
     const wsA = "group-d4-room-a";
     const wsB = "group-d4-room-b";
     const now = new Date().toISOString();
@@ -1988,15 +1988,18 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     // After roster refresh rotated refA1 -> refA2, send button stays unlocked (auto-renewed!)
     expect(domEmb.byId.get("send")!.disabled).toBe(false);
 
-    // Polite ui.updated banner: ignore unrelated target ["swarm"], show banner for ["rooms"], NEVER auto-reload!
+    // Seamless auto hot-reload: ignore unrelated target ["swarm"], auto-reload once for ["rooms"], never loop on same buildId
     domEmb.dispatchMessage({ type: "exo:sse", event: "ui.updated", data: { uiBuildId: "next1111", targets: ["swarm"] } });
     expect(domEmb.byId.get("roomUiUpdateBtn")!.hidden).toBe(true);
-    domEmb.dispatchMessage({ type: "exo:sse", event: "ui.updated", data: { uiBuildId: "next2222", targets: ["rooms"] } });
-    expect(domEmb.byId.get("roomUiUpdateBtn")!.hidden).toBe(false);
-    domEmb.doc.dispatchEvent("focusout");
-    await new Promise((r) => setTimeout(r, 320));
+    await new Promise((r) => setTimeout(r, 300));
     expect(reloadCount).toBe(0);
-    domEmb.byId.get("roomUiUpdateBtn")!.click();
+    domEmb.dispatchMessage({ type: "exo:sse", event: "ui.updated", data: { uiBuildId: "next2222", targets: ["rooms"] } });
+    expect(domEmb.byId.get("roomUiUpdateBtn")!.hidden).toBe(true);
+    await new Promise((r) => setTimeout(r, 320));
+    expect(reloadCount).toBe(1);
+    // Repeated event with the same buildId must NOT trigger another reload
+    domEmb.dispatchMessage({ type: "exo:sse", event: "ui.hot_changed", data: { uiBuildId: "next2222", targets: ["rooms"] } });
+    await new Promise((r) => setTimeout(r, 320));
     expect(reloadCount).toBe(1);
 
     // Switch to slow wsB then immediately switch back to wsA -> AbortController cancels wsB cleanly with zero error notice
@@ -2028,5 +2031,203 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(esConstructed).toBe(1);
     domStandalone.dispatchBeforeUnload();
     expect(esClosed).toBe(1);
+  });
+
+  it("renders rich Markdown, LaTeX math/chem formulas, safe whitelisted HTML, prices, tables, alerts, long-body collapse, and blocks XSS safely", async () => {
+    const ws = "group-richtext01";
+    const richMsgText = [
+      "## 实验配比结论",
+      "",
+      "$$N = \\frac{m_{\\text{糖烯}}}{25.63}$$",
+      "",
+      "称量结果：$1.31 \\times N\\text{ mg}$，条件 $25^\\circ\\text{C}$，平衡 $\\ce{2 H2O <=> H3O+ + OH-}$，浓度 $\\pu{1.5e-3 mol*L^-1}$，且 \\(\\alpha \\approx \\beta\\)。",
+      "",
+      "价格与变量保护：$100，区间 $5 to $10，转义 \\$200，路径 $HOME，标识符 foo_bar_baz，比较 a < b && c > d，泛型 List<String>，行内代码 `$$x^2$$`。",
+      "",
+      "化学与缩写：H<sub>2</sub>O 与 Ca<sup>2+</sup>，以及 <span abbr=\"PALS\" title=\"Positron Annihilation Lifetime Spectroscopy｜正电子湮灭寿命谱\">PALS</span>。<!-- 隐藏注释 --> 实体：&times; &rarr; &deg; &#x2192;",
+      "",
+      "格式：**粗体**、*斜体*、***粗斜体***、~~删除线~~、![核磁图](https://example.com/nmr.png)、[外部文档](https://example.com/doc)、[project-room-page.mjs](file:///C:/repo/daemon/project-room-page.mjs#L10-L20)、[恶意链接](javascript:alert(1))。",
+      "",
+      "> [!WARNING]",
+      "> 注意控温，避免副反应。",
+      "",
+      "- [x] 已完成 **收率** 核对",
+      "- [ ] 待复测 $C_V$ 参数",
+      "",
+      "| 项目 | 数值 | 说明 |",
+      "| :--- | ---: | :---: |",
+      "| **糖烯** | $25.63$ | `OK`<br>H<sub>2</sub>O |",
+      "",
+      "```python",
+      "def calc():",
+      "    return r'\\frac{1}{2}'",
+      "```",
+      "",
+      "安全测试：<script>alert(1)</script> <img src=x onerror=alert(1)> <svg onload=alert(1)>",
+    ].join("\n");
+
+    const longFormulaMsg = [
+      "核心公式与说明如下：",
+      "$$",
+      "C_V = \\frac{m_{\\text{糖烯}}}{M \\cdot V}",
+      "$$",
+      "后续说明包含较多实验细节，用于验证长文本自动折叠预览时在 210 字截断边界附近遇到 <span abbr=\"TEM\" title=\"Transmission Electron Microscopy｜透射电镜\">TEM</span> 与 $1.31 \\times N\\text{ mg}$ 绝不把公式或 HTML 标签拦腰截断成半截源码。" +
+        "第一段补充说明记录反应温度、溶剂体积、催化剂用量、加料顺序与搅拌时间等常规实验参数，便于后续复核与团队核对原始数据来源；" +
+        "第二段补充说明继续记录薄层色谱监测点、淬灭条件、柱层析洗脱剂比例与核磁氢谱碳谱核验结论，确保整条消息长度明确超过三百六十个字符阈值从而稳定进入长文折叠预览与展开完整原文两条渲染分支。",
+    ].join("\n");
+    expect(longFormulaMsg.length).toBeGreaterThan(360);
+
+    const dom = createDomSandbox(
+      async (reqUrl, init) => {
+        const ok = (data: any) => ({ ok: true, status: 200, json: async () => data });
+        if (reqUrl === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (reqUrl === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (body.action === "projects") {
+          return ok({ ok: true, projects: [{ workspaceDir: ws, title: "富文本测试群", isCustomGroup: true, active: true }], directory: [] });
+        }
+        if (body.action === "history") {
+          return ok({
+            ok: true,
+            workspaceDir: ws,
+            title: "富文本测试群",
+            isCustomGroup: true,
+            participants: [],
+            candidates: [],
+            messages: [
+              { id: "m-rich-1", at: new Date().toISOString(), kind: "group", from: "Codex", fromId: "p-1", text: richMsgText, targets: [] },
+              { id: "m-long-2", at: new Date().toISOString(), kind: "group", from: "Codex", fromId: "p-1", text: longFormulaMsg, targets: [] },
+            ],
+          });
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+      `http://127.0.0.1:18956/rooms?workspaceDir=${encodeURIComponent(ws)}`,
+    );
+    await dom.flush();
+
+    const articles = dom.byId.get("list")!.querySelectorAll("article");
+    expect(articles.length).toBe(2);
+
+    // 1. Rich message DOM verification (inside expanded full body <details> since >360 chars)
+    const richDetails = articles[0].querySelector("details");
+    expect(richDetails).toBeTruthy();
+    const richBody = richDetails!.querySelector(".body")!;
+    expect(richBody).toBeTruthy();
+
+    // Block math stacked fraction: N = m_{糖烯} / 25.63
+    const mathBlock = richBody.querySelector(".rt-math-block");
+    expect(mathBlock).toBeTruthy();
+    const frac = mathBlock!.querySelector(".rt-frac");
+    expect(frac).toBeTruthy();
+    expect(frac!.querySelector(".rt-frac-num")!.textContent).toContain("糖烯");
+    expect(frac!.querySelector(".rt-frac-num")!.querySelector("sub")!.textContent).toBe("糖烯");
+    expect(frac!.querySelector(".rt-frac-den")!.textContent.trim()).toBe("25.63");
+    expect(mathBlock!.textContent).not.toContain("\\frac");
+    expect(mathBlock!.textContent).not.toContain("\\text");
+    expect(mathBlock!.textContent).not.toContain("$$");
+
+    // Inline math & chem & physical unit macros
+    const inlineMaths = richBody.querySelectorAll(".rt-math-inline");
+    expect(inlineMaths.length).toBeGreaterThanOrEqual(5);
+    const allInlineMathText = inlineMaths.map((n) => n.textContent).join(" | ");
+    expect(allInlineMathText).toContain("1.31 × N mg");
+    expect(allInlineMathText).toContain("25°C");
+    expect(allInlineMathText).toContain("⇌");
+    expect(allInlineMathText).toContain("1.5×10-3");
+    expect(allInlineMathText).toContain("α ≈ β");
+    expect(allInlineMathText).not.toContain("\\times");
+    expect(allInlineMathText).not.toContain("\\ce");
+    expect(allInlineMathText).not.toContain("\\pu");
+
+    // Prices, shell vars, snake_case, generics, comparisons, and inline code preserved intact
+    const fullText = richBody.textContent;
+    expect(fullText).toContain("$100");
+    expect(fullText).toContain("$5 to $10");
+    expect(fullText).toContain("$200");
+    expect(fullText).toContain("$HOME");
+    expect(fullText).toContain("foo_bar_baz");
+    expect(fullText).toContain("a < b && c > d");
+    expect(fullText).toContain("List<String>");
+    expect(fullText).not.toContain("隐藏注释");
+    const inlineCodes = richBody.querySelectorAll(".rt-inline-code");
+    expect(inlineCodes.some((c) => c.textContent === "$$x^2$$")).toBe(true);
+
+    // Fenced code block preserves raw LaTeX and has working copy button
+    const codeBlock = richBody.querySelector(".rt-code-block")!;
+    expect(codeBlock).toBeTruthy();
+    expect(codeBlock.querySelector(".rt-code-lang")!.textContent).toBe("python");
+    expect(codeBlock.querySelector("code")!.textContent).toContain("\\frac{1}{2}");
+    codeBlock.querySelector(".rt-code-copy")!.click();
+    await dom.flush();
+    expect(dom.copied[dom.copied.length - 1]).toContain("def calc():");
+
+    // Headings, bold/italic/del, GitHub alert, task list, table
+    expect(richBody.querySelector("h2")!.textContent).toBe("实验配比结论");
+    expect(richBody.querySelectorAll("strong").some((n) => n.textContent === "粗体")).toBe(true);
+    expect(richBody.querySelectorAll("del").some((n) => n.textContent === "删除线")).toBe(true);
+    const alertBox = richBody.querySelector(".rt-alert-warning");
+    expect(alertBox).toBeTruthy();
+    expect(alertBox!.textContent).toContain("注意");
+    expect(alertBox!.textContent).toContain("注意控温");
+    const checks = richBody.querySelectorAll(".rt-check");
+    expect(checks.length).toBe(2);
+    expect(checks.filter((c) => c.classList.contains("is-done")).length).toBe(1);
+
+    const table = richBody.querySelector("table")!;
+    expect(table).toBeTruthy();
+    expect(table.classList.contains("rt-table")).toBe(true);
+    expect(table.querySelector("thead")!.querySelectorAll("th").length).toBe(3);
+    expect(table.querySelector("tbody")!.querySelector("strong")!.textContent).toBe("糖烯");
+    expect(table.querySelector("tbody")!.querySelector(".rt-math-inline")!.textContent).toContain("25.63");
+    expect(table.querySelector("tbody")!.querySelector("sub")!.textContent).toBe("2");
+
+    // Whitelisted HTML (sub/sup/abbr span) & entities
+    const abbrSpan = richBody.querySelector(".rt-abbr")!;
+    expect(abbrSpan).toBeTruthy();
+    expect(abbrSpan.textContent).toBe("PALS");
+    expect(abbrSpan.title).toContain("正电子湮灭寿命谱");
+    expect(abbrSpan.getAttribute("data-abbr")).toBe("PALS");
+    expect(richBody.querySelectorAll("sub").some((n) => n.textContent === "2")).toBe(true);
+    expect(richBody.querySelectorAll("sup").some((n) => n.textContent === "2+")).toBe(true);
+    expect(fullText).toContain("× → ° →");
+
+    // Links: safe http(s) link allowed with rel/target, file:/// shows basename only, javascript: blocked, image markdown cleaned
+    const links = richBody.querySelectorAll(".rt-link").filter((n) => n.tagName === "A");
+    expect(links.length).toBe(1);
+    expect(links[0].href).toBe("https://example.com/doc");
+    expect(links[0].getAttribute("target") || (links[0] as any).target).toBe("_blank");
+    expect((links[0] as any).rel).toBe("noopener noreferrer");
+    expect(richBody.querySelector(".rt-file-ref")!.textContent).toBe("project-room-page.mjs");
+    expect(richBody.querySelector(".rt-img-ref")!.textContent).toBe("[图：核磁图]");
+    expect(richBody.querySelectorAll("a").every((a) => !String(a.href || "").startsWith("javascript:"))).toBe(true);
+
+    // XSS immunity: zero <script>, <img>, <svg>, <iframe> elements injected in rendered DOM
+    const allTags = new Set<string>();
+    const walkTags = (node: any) => {
+      allTags.add(node.tagName);
+      for (const ch of node.children || []) walkTags(ch);
+    };
+    walkTags(richBody);
+    expect(allTags.has("SCRIPT")).toBe(false);
+    expect(allTags.has("IMG")).toBe(false);
+    expect(allTags.has("SVG")).toBe(false);
+    expect(allTags.has("IFRAME")).toBe(false);
+    expect(fullText).toContain("<script>alert(1)</script>");
+
+    // Copy button on message still copies the raw original m.text verbatim
+    const copyMsgBtn = articles[0].querySelectorAll("button").find((b) => b.textContent === "复制")!;
+    expect(copyMsgBtn).toBeTruthy();
+    copyMsgBtn.click();
+    await dom.flush();
+    expect(dom.copied[dom.copied.length - 1]).toBe(richMsgText);
+
+    // 2. Long formula message collapse preview: renders block formula cleanly without slicing mid-formula or mid-tag
+    const longPreview = articles[1].querySelector(".rt-preview")!;
+    expect(longPreview).toBeTruthy();
+    expect(longPreview.querySelector(".rt-math-block")).toBeTruthy();
+    expect(longPreview.querySelector(".rt-frac")).toBeTruthy();
+    expect(longPreview.textContent).not.toContain("$$");
+    expect(longPreview.textContent).not.toContain("<span");
   });
 });

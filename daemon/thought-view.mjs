@@ -1,0 +1,881 @@
+import { thoughtMaterialControls } from "./thought-view-materials.mjs";
+/** Embeddable owner view. All dynamic text is rendered as text, never executable markup. */
+export function thoughtViewHtml() {
+  return `<button type="button" class="menu-item" id="thoughtOpen" aria-haspopup="dialog" aria-controls="thoughtPanel" role="menuitem">一起想想</button>
+<style>
+#thoughtPanel{--tp:var(--paper,#fff);--ti:var(--ink,#20231f);--tm:var(--muted,#575d55);--ta:var(--main,#176949);--tl:var(--line,#dde2da);--ts:var(--soft,#f3f5f2);--pad:clamp(14px,4vw,30px);
+  padding:0;border:1px solid var(--tl);border-radius:18px;background:var(--tp);color:var(--ti);width:min(680px,96vw);height:min(820px,92dvh);max-width:none;max-height:none;overflow:hidden;box-shadow:0 18px 70px #10161232;font:14px/1.65 var(--exo-font-sans,system-ui,sans-serif);overflow-wrap:anywhere}
+#thoughtPanel[open]{display:flex;flex-direction:column}#thoughtPanel::backdrop{background:#0c191670}
+#thoughtPanel *{box-sizing:border-box;min-width:0}#thoughtPanel [hidden]{display:none!important}
+#thoughtPanel :is(button,input,select,textarea){padding:7px 10px;border:1px solid var(--tl);border-radius:9px;background:var(--tp);font:inherit;color:inherit}
+#thoughtPanel :is(button,summary,label){cursor:pointer}#thoughtPanel button:disabled{opacity:.54;cursor:default}
+#thoughtPanel :is(button,summary):hover:not(:disabled){background:var(--ts);color:var(--ta)}
+#thoughtPanel :focus-visible{outline:2px solid var(--ta);outline-offset:1px}
+#thoughtPanel :is(textarea,input[type=search]){display:block;width:100%;resize:vertical}
+#thoughtPanel textarea{height:auto;margin:6px 0;max-height:22dvh}#thoughtPanel input[type=checkbox]{accent-color:var(--ta);width:16px;height:16px;margin:0}
+#thoughtPanel .tr,#thoughtPanel label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#thoughtPanel .fill{flex:1}#thoughtPanel .plain{border-color:transparent;background:none;padding:5px;color:var(--ta)}
+#thoughtPanel button.cta:not(:disabled){background:var(--ta);color:var(--btn,#fff);border-color:transparent}
+#thoughtPanel .edge{padding:10px var(--pad);flex:none}#thoughtPanel .top{border-bottom:1px solid var(--tl)}
+#thoughtPanel .bottom{border-top:1px solid var(--tl);padding-bottom:max(12px,env(safe-area-inset-bottom))}
+#thoughtPanel .pane{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:16px var(--pad)}
+#thoughtPanel .hint,#thoughtPanel small{font-size:13px;color:var(--tm)}
+#thoughtPanel .paper{white-space:pre-wrap;font-size:15px;margin:3px 0 8px;line-height:1.75;unicode-bidi:plaintext}
+#thoughtPanel .question{font-size:clamp(17px,3vw,21px);font-weight:650;line-height:1.55}
+#thoughtPanel .summary{background:var(--pale,#eef6f1);border-radius:12px;padding:12px 16px;margin:14px 0}
+#thoughtPanel .summary strong,#thoughtPanel summary{color:var(--ta)}#thoughtPanel summary{padding:6px 0}
+#thoughtPanel .branch{margin:0 0 8px 6px;padding-left:14px;border-left:2px solid var(--tl)}
+#thoughtPanel .item{border-top:1px solid var(--tl);padding:12px 0 6px}
+#thoughtPanel .option{padding:10px;border-radius:12px;background:var(--ts);margin:8px 0}
+#thoughtPanel .option :is(select,input){max-width:100%}#thoughtPanel .option input{width:100%}
+#thoughtPanel .row{display:block;width:100%;text-align:left;border:none;border-bottom:1px solid var(--tl);padding:12px 2px;border-radius:0}
+#thoughtPanel .row small{display:block}#thoughtPanel .space{margin-top:12px}
+#thoughtPanel :is(#thNotice,#thConnection,.materialNotice){color:var(--warn,#965419);max-height:15dvh;overflow:auto}
+#thoughtPanel .tr:not(:has(:is(#thIncognito,#thAnonymous):checked)) + .privacy{display:none}
+#thoughtPanel .condition{background:var(--ts);border-radius:5px;padding:2px 6px}
+#thoughtPanel .reviewChoices{max-height:28dvh;overflow:auto;overscroll-behavior:contain}
+#thoughtPanel .reviewChoices label{align-items:flex-start;flex-wrap:nowrap;padding:6px 3px;border-top:1px solid var(--tl)}
+#thoughtPanel .reviewChoices input{flex:none;margin-top:4px}
+#thoughtPanel .reviewChoices span{white-space:pre-wrap;unicode-bidi:plaintext}
+#thoughtPanel .attachment{display:flex;align-items:center;gap:9px;padding:4px 0;flex-wrap:nowrap}
+#thoughtPanel .attachment input{flex:none}
+#thoughtPanel .attachment a{color:var(--ta);text-decoration:underline}
+#thoughtPanel .attachment img{display:block;width:58px;height:44px;object-fit:contain;border:1px solid var(--tl);border-radius:6px;cursor:zoom-in}
+#thoughtPanel .focusRegion{display:block;position:relative;width:fit-content;max-width:100%;line-height:0}
+#thoughtPanel a.focusRegion{cursor:zoom-in}
+#thoughtPanel .focusRegion img{display:block;width:auto;height:auto;max-width:100%;max-height:42dvh}
+#thoughtPanel .focusRegion span{position:absolute;outline:2px solid #cf4f1b;box-shadow:inset 0 0 0 1px white}
+#thoughtPanel .attachment button{flex:none}
+#thoughtPanel .repeatFile{border-top:1px solid var(--tl);padding:6px 0}
+#thoughtPanel .repeatFile input{width:16px}
+#thoughtPanel .regionEditor .focusRegion{cursor:crosshair;touch-action:none;user-select:none;margin:6px auto}
+#thoughtPanel .regionEditor .focusRegion img{width:100%;max-height:none}
+#thoughtPanel .row.withCover{display:flex;align-items:center;gap:12px}
+#thoughtPanel .row .focusRegion{max-width:68px;flex:none}
+#thoughtPanel .row .focusRegion img{max-height:52px}
+#thoughtPanel .materialPeek .focusRegion img{max-height:20dvh}
+#thoughtPanel .materialPeek{max-height:24dvh;overflow:auto;overscroll-behavior:contain}
+#thoughtPanel .materialPeek[data-follow-up]{max-height:clamp(88px,92dvh - 264px,48dvh);overscroll-behavior-y:auto}
+#thoughtPanel .materialPeek .paper{font-size:14px}
+#thoughtPanel #thPlan{margin:12px 0}
+#thoughtPanel:has(#thPlan:not([hidden])) :is(.startRound,#thCompose){display:none}
+#thoughtPanel .bottom{max-height:45dvh;overflow:auto}
+#thoughtPanel .postActions{display:flex;gap:6px;flex:none;margin-left:auto}
+@media(max-width:520px){#thoughtPanel{width:100vw;height:100dvh;border-radius:0;border:0}
+#thoughtPanel :is(input,select,textarea){font-size:16px}#thoughtPanel button{padding:7px 9px}
+#thoughtPanel .tr{gap:6px}#thoughtPanel .pane{padding-top:12px}#thoughtPanel .tr label{flex-basis:auto;min-height:36px}}
+</style>
+<dialog id="thoughtPanel" aria-labelledby="thTitle">
+<div class="tr edge top"><button type="button" id="thBack" class="plain" hidden>‹ 全部</button>
+<strong id="thTitle" class="fill">一起想想</strong><button type="button" id="thRefresh" class="plain">刷新</button>
+<button type="button" id="thClose" class="plain" aria-label="关闭讨论">关闭</button></div>
+<div class="edge hint" id="thConnection" role="status" hidden>实时更新中断，可点刷新查看。连接恢复后自动接上。</div>
+<div class="pane" id="thPane">
+<div id="thHome"><label for="thQuestion" class="question">想和大家聊什么？</label>
+<div class="hint" id="thOrigin" hidden></div>
+<textarea id="thQuestion" rows="3" placeholder="写下问题，也可以粘贴原图或文件。"></textarea>
+<div id="thSourceFiles"></div>
+<button type="button" class="plain" id="thAddSource">＋ 图片或文件</button>
+<div id="thSetup"></div><div class="tr"><label class="fill"><input type="checkbox" id="thIncognito">匿名讨论</label>
+<button type="button" id="thCreate">只发帖</button><button type="button" id="thPair" class="cta">请两位独立想想</button></div>
+<small class="privacy">系统隐藏署名，正文中自己写的姓名仍会显示。</small>
+<div class="space tr"><strong class="fill">已有讨论</strong><input class="fill" type="search" id="thFind" placeholder="查找讨论" aria-label="查找讨论"></div>
+<div id="thTopics"></div></div>
+<div id="thReader" hidden><div id="thIssue"></div><div id="thResult" class="summary" hidden></div>
+<div id="thAudience"></div><div id="thActions" class="tr"></div>
+<div id="thPlan" class="option" aria-live="polite" hidden></div><div id="thPosts" class="space"></div>
+<details id="thCloseout" hidden><summary>写下结论</summary>
+<textarea rows="3" id="thSummary" aria-label="本次结论" placeholder="我们决定怎么做，为什么？"></textarea>
+<textarea rows="1" id="thUnresolved" aria-label="待核事项" placeholder="待核事项（可选，每行一条）"></textarea>
+<div id="thLate" role="status"></div><div class="tr"><small id="thCutoff" class="fill"></small>
+<button type="button" id="thReviewed" hidden>已看过新增内容</button>
+<button type="button" class="cta" id="thPublish">保存结论</button></div></details></div>
+<details id="thOptions"><summary id="thPick">自选同事或模型</summary>
+<div id="thPeers" hidden></div>
+<div class="hint" id="thHelp">可多次选择同一个模型，让它从不同角度思考。开始讨论将使用所选模型的额度。</div>
+<div id="thSeats"></div><div class="tr"><button class="plain" id="thMore" type="button">＋ 添加模型</button>
+<label id="thBlindLabel"><input type="checkbox" id="thBlind">首轮独立作答</label>
+<button type="button" class="cta" id="thInvite" hidden>添加到本帖</button></div></details>
+<div id="thPreview" class="hint" hidden></div>
+</div>
+<div id="thNotice" role="status" class="edge" hidden></div>
+<div id="thCompose" class="edge bottom" hidden><button class="plain" type="button" id="thQuote" hidden></button>
+<textarea rows="2" aria-label="补充意见" id="thText" placeholder="补充条件、提问或提出不同看法"></textarea>
+<div id="thPostFiles"></div><div class="tr"><button type="button" class="plain" id="thAddPost">＋ 图片或文件</button>
+<label><input type="checkbox" id="thAnonymous">匿名发言</label>
+<label id="thFactLabel" hidden title="独立复核时也会读到这条条件"><input type="checkbox" id="thFact">补充条件</label><span class="fill"></span>
+<div class="postActions"><button type="button" class="cta" id="thSend">发表</button>
+<button type="button" class="cta" id="thAskAgain" hidden>请他再答</button></div></div>
+<small class="privacy">匿名只隐藏署名，正文中的姓名仍会显示。</small></div>
+</dialog><script data-thought-client>(${thoughtClient.toString()})(${thoughtMaterialControls.toString()});</script>`;
+}
+
+function thoughtClient(materialControls) {
+  const $ = id => document.getElementById(id);
+  const panel = $("thoughtPanel"), pane = $("thPane"), options = $("thOptions"), input = $("thText");
+  document.body.append(panel); // May have been placed in a collapsed menu or sidebar.
+  const el = (tag, value="", cls="") => {
+    const item=document.createElement(tag); item.className=cls; item.textContent=String(value ?? ""); return item;
+  };
+  const button = (label, action, cls="plain") => {
+    const b=el("button",label,cls); b.type="button"; b.onclick=action; return b;
+  };
+  const status = s => ({open:"讨论帖",discussing:"讨论中",concluding:"整理结论中",concluded:"已有结论",paused:"已暂停",stopped:"已停止",
+    ready:"就绪",waiting:"等待中",pending:"待开始",running:"思考中",failed:"未完成",invited:"已邀请",answered:"已回答",done:"已完成",posted:"已发言",idle:"空闲",passed:"暂不发言"})[s] || "待确认";
+  const notice = message => { $("thNotice").textContent=message; $("thNotice").hidden=!message; };
+  const drafts=new Map(), attempts=new Map(), picks=new Set(), expanded=new Set(), questions=new Map();
+  let current="", topic=null, source=null, topics=[], models=[], generation=0, refreshSeq=0, quote=null, busy=false, dirty=false;
+  let sourceKey="", loading=0, syncPending=false, offline=false, roster=null;
+  const chosen=new Set(), preview=$("thPreview");
+  const questionBox=$("thQuestion"), fact=$("thFact");
+  const closings=new Map(), closeout=$("thCloseout"), summary=$("thSummary"), unresolved=$("thUnresolved");
+  let review=null, activePlan=null, followUps=new Map(), waitingReply=null;
+  // A voluntary change of focus or reading position wins over a pending jump.
+  const leaveReply=()=>{waitingReply=null;};
+  pane.onwheel=pane.ontouchmove=panel.onkeydown=panel.oninput=leaveReply;
+  panel.onfocusin=e=>{if(e.target.matches?.("input,textarea,select")) leaveReply();};
+  panel.onpointerdown=e=>{if(!busy||e.target!==waitingReply?.trigger) leaveReply();};
+  const fileScope=()=>current?"post:"+current:"question:"+sourceKey;
+  const files=materialControls({$,el,button,notice,scope:fileScope,
+    canEdit:()=>panel.open&&!busy&&(!current||!!topic),refresh:counts});
+  function editQuestion(value,origin) {
+    const key=origin ? JSON.stringify(origin) : "";
+    if(key!==sourceKey) {
+      if(questionBox.value) questions.set(sourceKey,{value:questionBox.value,anonymous:$("thIncognito").checked});
+      else questions.delete(sourceKey);
+      $("thSeats").replaceChildren(); $("thBlind").checked=false; options.open=false;
+      $("thIncognito").checked=questions.get(key)?.anonymous || false;
+    }
+    questionBox.value=key===sourceKey ? (key && questionBox.value || value) : (questions.get(key)?.value ?? value);
+    source=origin; sourceKey=key; files.seed(origin?.attachments,origin?.messageId);
+    $("thOrigin").hidden=origin?.clientKind!=="room" || !origin?.messageId;
+    if(!$("thOrigin").hidden) $("thOrigin").textContent=value ?
+      "引用原群消息。讨论不会自动发回群聊。" :
+      files.has()?"已带入原件。可以直接发图，也可以补一句要求。":"没有带入附件。请添加原件或文字说明。";
+  }
+  async function api(action, args={}) {
+    const res=await fetch("/api/exoskeleton/thought",{method:"POST",cache:"no-store",redirect:"error",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...args}),signal:AbortSignal.timeout(45000)})
+      .catch(e=>{throw Error(e.name==="TimeoutError"?"等待本机中枢超时。":e.name==="TypeError"?"与本机中枢的连接中断。":e.message);});
+    const data=await res.json().catch(()=>{throw Error("暂时无法读取讨论，请稍后刷新核对。");});
+    if (!res.ok || data?.ok!==true) throw Object.assign(Error(data?.error || "没有收到有效结果"),{code:data?.errorCode});
+    return data;
+  }
+  function link(id) {
+    const url=new URL(location.href);
+    if(id || url.hash.startsWith("#thought=")) {
+      url.hash=id ? "thought="+encodeURIComponent(id) : "";
+      history.replaceState(history.state,"",url);
+    }
+  }
+  function showList() {
+    const q=$("thFind").value.trim().toLowerCase(), list=$("thTopics");
+    list.replaceChildren();
+    for (const item of topics) {
+      const title=item.title || item.question || "未命名讨论";
+      if(!title.toLowerCase().includes(q)) continue;
+      const cover=files.cover(item.cover);
+      const line=button("",()=>open(item.id),cover?"row withCover":"row");
+      const text=el("span",title,"fill"), date=new Date(item.updatedAt||item.createdAt||"");
+      const time=Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"";
+      if(cover) line.append(cover.image);
+      text.append(el("small",[status(item.state),cover?.label,time].filter(Boolean).join(" · ")));
+      line.append(text);list.append(line);
+    }
+    if(!list.childElementCount) list.append(el("p",q?"没有找到相符的讨论":"发起的讨论会留在这里。","hint"));
+  }
+  function replyTo(post) {
+    quote=post;
+    $("thQuote").hidden=!post;
+    $("thQuote").textContent=post ? "回复 #"+post.seq+" · "+(post.alias || "参与者")+"　×" : "";
+    replyActions();
+  }
+  function canAskAgain() {
+    return !!quote && !!topic && canAsk() && topic.posts.some(p=>p.seq===quote.seq&&p.canAskAgain===true);
+  }
+  function replyActions() {
+    const enabled=canAskAgain();
+    $("thAskAgain").hidden=!enabled;
+    $("thSend").textContent=enabled?"只跟帖":"发表";
+    $("thSend").className=enabled?"plain":"cta";
+    input.placeholder=enabled?"只跟帖不会请对方重新作答。请他再答会先跟帖，核对后再发送。":
+      quote?"发表只会跟帖，不会请对方重新作答":"补充条件、提问或提出不同看法";
+  }
+  // A cutoff is a point in the timeline, not a list of the texts sent to a model.
+  const floorList=seqs=>Array.isArray(seqs) && seqs.length && seqs.every(n=>Number.isSafeInteger(n)&&n>0)
+    ? seqs.map(n=>"#"+n).join("、") : "";
+  const canAsk=()=>topic.canManage&&!topic.blindPending&&!["discussing","concluding","paused","stopped"].includes(topic.state);
+  function directReply(parent,post) {
+    return parent && post && post.parentSeq===parent.seq && (post.kind==="fact"?parent.canFollowUp:
+      (post.kind==="post"||post.kind==="evidence")&&parent.followUpOptionalSeqs?.includes(post.seq));
+  }
+  function askFromReply(parent,post) {
+    return previewPlan("rethink",{reviewSeq:parent.seq,...(post.kind==="fact"?{}:{conditionSeqs:[post.seq]})});
+  }
+  function postNode(post, nested, previous, parent) {
+    const item=el("div","","item"), head=el("div","","tr");
+    head.append(el("strong",post.alias || "参与者"),el("small","#"+post.seq+(nested?"　回复 #"+post.parentSeq:""),"fill"));
+    if(post.kind==="fact") head.append(el("small","补充条件","condition"));
+    if(!$("thCompose").hidden) head.append(button("回复",()=>{
+      if(activePlan && busy) return;
+      discardPlan();replyTo(post);input.focus();
+    }));
+    item.append(head);
+    const basis=floorList(post.inputSeqs);
+    const method=post.reviewSeq?"补充回答":post.kind==="rethink"?"独立复核":post.kind==="challenge"?"独立审阅":
+      post.kind==="opinion"&&post.blindAnswer!==false?"独立首答":"讨论";
+    const textOnly=post.reviewSeq && Array.isArray(post.review?.materials) && post.review.materials.length===0;
+    if(basis || textOnly) item.append(el("div",method+(textOnly?" · 这次只发了文字":"")+
+      (basis?" · 实际带入的正文 "+basis:" · 未记录带入的楼层"),"hint"));
+    else if(post.kind==="rethink") item.append(el("div","本次独立复核未记录具体带入的楼层。","hint"));
+    item.append(el("div",post.text,"paper"));
+    files.list(item,post.attachments);
+    files.review(item,post.review,topic);
+    if(canAsk() && (post.canFollowUp||post.followUpOptionalSeqs?.length)) addFollowUp(item,post,previous);
+    if(canAsk() && directReply(parent,post)) {
+      const snapshot=topic;
+      item.append(button("只请原答者看这条",()=>{
+        if(snapshot!==topic) return;
+        void askFromReply(parent,post);
+      },"plain startRound"));
+    }
+    if(post.detail) {const d=el("details");d.append(el("summary","查看明细"),el("div",post.detail,"paper"));item.append(d);}
+    return item;
+  }
+  function timeline(posts,focusSeq) {
+    const root=$("thPosts"), branches=new Map(), parents=new Map(), rendered=new Map();
+    const bySeq=new Map(posts.map(p=>[p.seq,p]));
+    const previous=followUps;followUps=new Map();
+    if(waitingReply) {
+      const {reviewSeq,after}=waitingReply;
+      const reply=posts.find(p=>p.reviewSeq===reviewSeq && p.seq>after);
+      if(reply && !document.activeElement?.matches?.("input,textarea,select")) focusSeq=reply.seq;
+      if(reply || !(topic.progress?.action==="rethink" || topic.state==="discussing")) leaveReply();
+    }
+    root.replaceChildren();
+    for(const post of posts) {
+      if(post.kind==="question" || (post.kind==="conclusion" && post.seq===topic.conclusion?.seq)) continue;
+      const parent=parents.get(post.parentSeq);
+      if(parent) { branches.get(parent).children.push(post); parents.set(post.seq,parent); }
+      else { branches.set(post.seq,{post,children:[]}); parents.set(post.seq,post.seq); }
+    }
+    function bringIntoView(item) {
+      if(item) item.scrollIntoView?.({block:item.offsetHeight>pane.clientHeight?"start":"nearest"});
+    }
+    function append(container,post,branch) {
+      const item=postNode(post,!!branch,previous.get(post.seq),bySeq.get(post.parentSeq));
+      rendered.set(post.seq,item);
+      container.append(item);
+      const prior=rendered.get(post.reviewSeq);
+      if(prior) {
+        const text=Array.from(String(post.text||"").trim());
+        const sample=text.slice(0,32).join("")+(text.length>32?"…":"");
+        prior.append(button("已回复"+(sample?" · "+sample:"")+" · 查看 #"+post.seq,()=>{
+          if(branch){expanded.add(branch);container.open=true;}
+          bringIntoView(item);
+        }));
+      }
+    }
+    if(focusSeq&&parents.has(focusSeq)) expanded.add(parents.get(focusSeq));
+    for(const [seq,{post,children}] of branches) {
+      append(root,post);
+      if(!children.length) continue;
+      const fold=el("details","","branch");
+      fold.open=expanded.has(seq);
+      fold.ontoggle=()=>{if(fold.isConnected) fold.open?expanded.add(seq):expanded.delete(seq);};
+      fold.append(el("summary",children.length+" 条回复"));
+      for(const child of children) append(fold,child,seq);
+      root.append(fold);
+    }
+    if(focusSeq) bringIntoView(rendered.get(focusSeq));
+  }
+  function showPeers(list=window.thoughtRoomRoster?.()) {
+    chosen.clear(); roster=list;
+    const peers=$("thPeers"); peers.replaceChildren();
+    const roomId=(current ? topic?.origin : source)?.roomId;
+    peers.hidden=!roster?.members.length || (current && !roomId) || (!!roomId && roster?.roomId!==roomId);
+    if(peers.hidden) return;
+    peers.append(el("small","只邀请勾选的原群成员，不发群消息。"));
+    for(const member of roster.members) {
+      const line=el("label"), box=el("input"); box.type="checkbox";
+      box.onchange=()=>{if(box.checked)chosen.add(member);else chosen.delete(member);counts();};
+      line.append(box,el("span",member.name)); peers.append(line);
+    }
+  }
+  function selection() {
+    const colleagues=Array.from(chosen,({hostId,participantId})=>({kind:"existing_session",hostId,participantId}));
+    const boundRoom=current ? topic?.origin?.roomId : window.thoughtRoomRoster?.()?.roomId;
+    if(colleagues.length && boundRoom!==roster.roomId) throw Error("群聊已切换，请从原群重新选择同事。");
+    return colleagues.concat(Array.from($("thSeats").children,row=>{
+      const model=models[row.querySelector("select").value], perspective=row.querySelector("input").value.trim();
+      if(!model) throw Error("请选好每位参与者的模型，或移除空白行。");
+      return {host:model.host,model:model.model,effort:model.effort,...(perspective?{perspective}:{})};
+    }));
+  }
+  function counts() {
+    const n=$("thSeats").childElementCount + chosen.size;
+    const members=!$("thPeers").hidden || (topic?.origin?.roomId && topic.canManage && window.thoughtRoomMembers);
+    $("thPick").textContent=n ? "待邀请 "+n+" 位" : members ? "自选同事或模型" : "自选模型";
+    preview.hidden=!n || options.hidden;
+    const names=[...Array.from(chosen,m=>m.name),...Array.from($("thSeats").children,row=>{
+      const m=models[row.querySelector("select").value];
+      return m ? [m.label||m.model,m.effort].filter(Boolean).join(" · ") : "待选模型";
+    })];
+    preview.textContent=n ? (current?"添加后需手动开始讨论 · ":"开始后邀请 · ")+names.join("、") : "";
+    const withFiles=!current&&files.has();
+    $("thCreate").textContent=n ? withFiles?"发帖并核对材料":"开始讨论" : "只发帖";
+    $("thPair").textContent=withFiles?"发帖并核对两人的材料":"请两位独立想想";
+    $("thCreate").className=n?"cta":"plain"; $("thPair").hidden=!!n;
+    $("thBlindLabel").hidden=!!current || !n;
+    $("thInvite").hidden=!current || !n || !topic?.canManage;
+  }
+  function addSeat() {
+    const row=el("div","","option tr"), select=el("select","","fill"), groups=new Map();
+    select.onchange=counts;
+    select.setAttribute("aria-label","选择模型和档位");
+    select.append(new Option("选择模型和档位",""));
+    models.forEach((m,i)=>{
+      if(!groups.has(m.host)) {
+        const opt=el("optgroup"); opt.label=m.host; groups.set(m.host,opt);select.append(opt);
+      }
+      const effort=({low:"低",medium:"中",high:"高",xhigh:"极高",ultra:"超高",max:"最高"})[m.effort] || m.effort;
+      groups.get(m.host).append(new Option([m.label || m.model,effort].filter(Boolean).join(" · "),String(i)));
+    });
+    const perspective=el("input"); perspective.placeholder="视角（可选），如第一次使用的人"; perspective.setAttribute("aria-label","思考视角");
+    row.append(select,button("移除",()=>{row.remove();counts();}),perspective); $("thSeats").append(row); counts();
+  }
+  async function loadModels() {
+    if(models.length || $("thMore").disabled) return;
+    $("thMore").disabled=true; $("thMore").textContent="查看可用模型…";
+    try {
+      const data=await api("models"); models=data.models || [];
+      if(!models.length) notice("目前没有可用的模型。可以先发帖，稍后再邀请。");
+    }catch(e){notice(e.message);}
+    finally{$("thMore").disabled=false;$("thMore").textContent=models.length?"＋ 添加模型":"重新查看模型";}
+  }
+  // A live update can never advance a human's review point.
+  function lastFloor(){return topic?.posts.at(-1)?.seq || 0;}
+  function closingState() {
+    if(!topic?.canManage || closeout.hidden || !closeout.open) return;
+    if(!closings.has(current)) {
+      summary.value="";
+      unresolved.value=[...new Set([...(topic.conclusion?.unresolvedItems || []),
+        ...(topic.pendingVerifications || []).map(v=>v.summary)])].join("\n");
+      closings.set(current,{cutoff:lastFloor(),summary:"",unresolved:unresolved.value});
+    }
+    const draft=closings.get(current), late=topic.posts.filter(p=>p.seq>draft.cutoff);
+    $("thLate").replaceChildren();
+    if(late.length) {
+      $("thLate").append(el("strong","写结论时有新发言，请先核对。"));
+      for(const p of late) $("thLate").append(el("div","#"+p.seq+" · "+p.text,"paper"));
+    }
+    $("thCutoff").textContent="依据截至第 "+draft.cutoff+" 楼的讨论";
+    $("thReviewed").hidden=!late.length;
+    $("thPublish").disabled=!!late.length || !draft.cutoff;
+  }
+  closeout.ontoggle=closingState;
+  summary.oninput=unresolved.oninput=()=>{
+    const draft=closings.get(current);
+    if(draft) Object.assign(draft,{summary:summary.value,unresolved:unresolved.value});
+  };
+  $("thReviewed").onclick=()=>{
+    const draft=closings.get(current);
+    if(draft){draft.cutoff=lastFloor();closingState();}
+  };
+  $("thPublish").onclick=()=>{
+    const draft=closings.get(current);
+    if(!topic?.canManage || !draft || closeout.hidden || !closeout.open) return;
+    if(!summary.value.trim()) {notice("请写下结论。");summary.focus();return;}
+    if(draft.cutoff!==lastFloor())return closingState();
+    void write("conclude",{summary:summary.value.trim(),readUpToSeq:draft.cutoff,
+      unresolvedItems:unresolved.value.split("\n").map(s=>s.trim()).filter(Boolean)});
+  };
+  const hasMaterials=()=>!!topic?.posts.some(p=>p.attachments?.length);
+  const startRound=(action,args)=>hasMaterials()?previewPlan(action,args):write(action,args);
+  function planScope(t,reviewSeq) {
+    const answer=reviewSeq&&t.posts.find(p=>p.seq===reviewSeq);
+    return JSON.stringify([t.id,t.state,t.canManage,t.blindPending,t.revealed,t.updatedAt,t.posts.length,
+      t.seats.map(s=>s.id),t.rethinkBasis,answer?.canFollowUp,answer?.followUpOptionalSeqs]);
+  }
+  function discardPlan(reason="") {
+    if(!activePlan) return;
+    activePlan=null;$("thPlan").replaceChildren();$("thPlan").hidden=true;
+    if(reason) notice(reason);
+  }
+  async function previewPlan(action,args,scroll=0) {
+    if(!topic || !panel.open || loading || busy) {
+      if(panel.open) notice("正在更新讨论，请稍后再核对。");
+      return;
+    }
+    const target=$("thPlan"), plan={scope:planScope(topic,args.reviewSeq),action,args};
+    activePlan=plan;
+    const valid=()=>activePlan===plan && panel.open && !!topic && plan.scope===planScope(topic,args.reviewSeq);
+    notice("");target.hidden=false;
+    target.replaceChildren(el("small","正在核对材料和参与者…"),button("取消",()=>discardPlan(args.reviewSeq?"已跟帖，未请助手再答。":"")));
+    target.scrollIntoView?.({block:"nearest"});
+    try {
+      const {preview:data}=await api("preview",{topicId:current,mode:action,...args});
+      if(!valid()) return;
+      if(!data?.reviewRef || !data?.inputSeqs?.length || !data?.seats?.length)
+        throw Error("没有核对到本次的材料和参与者。");
+      const known=new Set(topic.posts.map(p=>p.seq));
+      if(!data.inputSeqs.every(seq=>known.has(seq)))
+        throw Error("讨论中有尚未显示的新发言，请刷新后核对。");
+      if(args.reviewSeq) {
+        const extra=args.conditionSeqs||[], delta=data.newInputSeqs||[];
+        const allowed=new Set([...extra,...topic.posts.filter(p=>p.kind==="fact"||p.kind==="direction").map(p=>p.seq)]);
+        const expected=new Set([1,args.reviewSeq,...delta]);
+        const repeats=args.repeatMaterials||[], old=(data.materials||[]).filter(a=>!delta.includes(a.seq));
+        if(data.seats.length!==1||!delta.length||!delta.every(n=>allowed.has(n))||!extra.every(n=>delta.includes(n))||
+           !data.inputSeqs.every(n=>expected.has(n))||![...expected].every(n=>data.inputSeqs.includes(n))||
+           old.length!==repeats.length||!repeats.every(r=>old.some(a=>a.seq===r.seq&&a.index===r.index)))
+          throw Error("补看的发言或附件与本次选择不一致，请重新核对。");
+      }
+      const heading=action==="conclude"?"整理结论前核对材料":action==="retry_report"?"补汇总前核对材料":
+        args.reviewSeq?"请原回答者补看":"将交给参与者的材料";
+      target.replaceChildren(el("strong",heading));
+      files.describe(target,data,topic,!!args.reviewSeq,(refs,top)=>{
+        if(!valid()||busy||loading) return false;
+        const next={...args};
+        if(refs.length) next.repeatMaterials=refs;
+        else delete next.repeatMaterials;
+        void previewPlan(action,next,top);
+        return true;
+      },scroll);
+      const row=el("div","","tr");
+      const confirm=button("确认发送",()=>{
+        if(!valid() || loading || busy) return;
+        if(args.reviewSeq) waitingReply={reviewSeq:args.reviewSeq,after:lastFloor(),trigger:confirm};
+        void write(action,{...args,reviewRef:data.reviewRef});
+      },"cta");
+      row.append(confirm,button("先不发",()=>{
+        if(!valid()||busy) return;
+        const hint=$("thCompose").hidden||$("thFactLabel").hidden?"":"可以直接发表新内容。每次复核都要带上时，请勾选“补充条件”。";
+        discardPlan("本次未发送，原帖已保留。"+hint);
+      }));target.append(row);
+      target.scrollIntoView?.({block:"nearest"});
+    } catch(e) {
+      if(!valid()) return;
+      discardPlan(e.message+(args.reviewSeq?" 发言已留在原帖，未请助手再答。":" 未发起调用，材料仍在原帖。"));
+    }
+  }
+  function conditionChoices(optionalSeqs,excluded=[],previous) {
+    const optional=new Set(Array.isArray(optionalSeqs)?optionalSeqs:[]);
+    const candidates=optional.size?topic.posts.filter(p=>optional.has(p.seq) && Number.isSafeInteger(p.seq) && p.seq>1 &&
+      !excluded.includes(p.seq) && (p.kind==="post"||p.kind==="evidence") && (typeof p.text==="string"&&p.text.trim()||p.attachments?.length)):[];
+    const reopen=!!previous?.section.open;
+    const selected=new Set(candidates.filter(p=>previous?.selected.has(p.seq)).map(p=>p.seq));
+    const section=el("details"), title=el("summary"), choices=el("div","","reviewChoices");
+    const plan=()=>selected.size?{conditionSeqs:[...selected].sort((a,b)=>a-b)}:{};
+    function mount(hint,valid,update) {
+      section.append(title,el("div",hint,"hint"),choices);
+      section.ontoggle=()=>{
+        if(!section.open || choices.childElementCount || !valid()) return;
+        for(const p of candidates) {
+          const row=el("label"), box=el("input");
+          box.type="checkbox"; box.checked=selected.has(p.seq);
+          box.onchange=()=>{
+            if(!valid()) return;
+            discardPlan();if(box.checked)selected.add(p.seq);else selected.delete(p.seq);update();
+          };
+          const files=p.attachments?.length?" · "+p.attachments.length+" 份附件":"";
+          row.append(box,el("span","#"+p.seq+" · "+(p.text||"原件")+files,"fill"));choices.append(row);
+        }
+      };
+      section.open=reopen;
+    }
+    return {section,title,selected,plan,mount,count:candidates.length};
+  }
+  function addFollowUp(item,post,previous) {
+    const optional=post.followUpOptionalSeqs;
+    const singleReply=optional?.length===1 && topic.posts.some(p=>p.seq===optional[0]&&directReply(post,p));
+    const draft=conditionChoices(singleReply?[]:optional,post.inputSeqs,previous);
+    const {section,title,count,selected,plan}=draft;
+    if(!count&&!post.canFollowUp) return;
+    followUps.set(post.seq,draft);
+    const valid=()=>followUps.get(post.seq)===draft;
+    const start=button("",()=>{
+      if(!valid() || (!post.canFollowUp&&!selected.size)) return;
+      void previewPlan("rethink",{reviewSeq:post.seq,...plan()});
+    },"plain startRound");
+    function update() {
+      title.textContent=selected.size?"补看发言 "+floorList(plan().conditionSeqs)
+        :post.canFollowUp?"还可带上 "+count+" 条发言":"选几条发言请他补看";
+      start.disabled=!post.canFollowUp&&!selected.size;
+      start.textContent=selected.size||!post.canFollowUp?"核对后请他补看":"请他补看新条件";
+    }
+    if(count) {
+      draft.mount("只请这份回答的作者补看。勾选的发言带上正文和附件，不带署名和明细。",valid,update);
+      item.append(section);
+    }
+    update();
+    (post.canFollowUp?item:section).append(start);
+  }
+  function addReview(fold,filter,previous) {
+    const basis=topic.rethinkBasis, defaults=floorList(basis?.inputSeqs);
+    const picker=conditionChoices(defaults && basis.inputSeqs.includes(1)?basis.optionalSeqs:[],basis?.inputSeqs,previous);
+    const {section,title,selected}=picker;
+    const plan=()=>({...filter(),...picker.plan()});
+    const draft={section,selected,plan};
+    review=draft;
+    const start=button("",()=>{
+      if(review!==draft || !panel.open) return;
+      if(loading){notice("正在更新讨论，请核对后再发起复核。");return;}
+      void startRound("rethink",plan());
+    },"plain startRound");
+    function update() {
+      const extra=floorList(plan().conditionSeqs);
+      title.textContent=extra?"本次复核另选了 "+extra:"为本次复核补充发言（可选）";
+      start.textContent=hasMaterials()?"核对材料并独立复核":extra?"带上所选发言，独立复核":"仅看原题与事实，独立复核";
+    }
+    if(picker.count) {
+      picker.mount("默认带入原题、题目要求和已标明的条件（正文 "+defaults+"）。勾选的发言只在本轮带入正文和附件，不含署名和明细。",()=>review===draft,update);
+      fold.append(section);
+    }
+    if(previous?.selected.size>selected.size) notice("有些发言已不能作为条件，请重新核对本轮选择。");
+    update();fold.append(start);
+    if(!hasMaterials()) fold.append(button("查看将发送的内容",()=>{
+      if(review===draft) void previewPlan("rethink",plan());
+    },"plain startRound"));
+  }
+  function showTopic(next,focusSeq) {
+    if(activePlan && activePlan.scope!==planScope(next,activePlan.args.reviewSeq)) discardPlan("讨论有更新，请重新核对材料。");
+    const first=!topic;
+    $("thAnonymous").disabled=!!next.anonymous;
+    if(next.anonymous || (!topic && !drafts.has(current))) $("thAnonymous").checked=!!next.anonymous;
+    topic=next;
+    const manager=topic.canManage===true;
+    const {posts=[],seats=[],state,conclusion}=topic, active=state==="discussing" || state==="concluding";
+    const paused=state==="stopped" || state==="paused";
+    $("thReader").hidden=false; $("thTitle").textContent=status(state);
+    const main=$("thIssue"), result=$("thResult"), audience=$("thAudience"), actions=$("thActions");
+    main.replaceChildren(el("div",topic.question || posts[0]?.text || topic.title,"paper question"));
+    files.list(main,posts[0]?.attachments);
+    if(topic.redlines) main.append(el("div",topic.redlines,"paper"));
+    if(topic.notice) main.append(el("div",topic.notice,"hint"));
+    if(topic.historyNotice) {
+      const history=el("details");
+      history.append(el("summary","查看此前经过"),el("div",topic.historyNotice,"hint"));main.append(history);
+    }
+    if(topic.blindPending) main.append(el("div","首轮独立作答。公开前，参与者看不到别人的首答。","hint"));
+    const inputs=floorList(topic.progress?.inputSeqs);
+    if(inputs) main.append(el("div","本轮已带入的正文 "+inputs,"hint"));
+    const stale=conclusion && (conclusion.stale ?? posts.some(p=>p.seq>conclusion.readUpToSeq && p.kind!=="conclusion"));
+    result.hidden=!conclusion?.summary;
+    if(!result.hidden) {
+      result.replaceChildren(el("strong",stale?"上次结论":"讨论结论"),el("div",conclusion.summary,"paper"));
+      files.review(result,posts.find(p=>p.seq===conclusion.seq)?.review,topic);
+      for(const item of conclusion.unresolvedItems || []) result.append(el("div","待核对 · "+item));
+      if(conclusion.hasNewInputAfterReview===true && Number.isInteger(conclusion.reviewedUpToSeq))
+        result.append(el("div","复核开始时，讨论到第 "+conclusion.reviewedUpToSeq+" 楼。汇报时又读到了后续补充。","hint"));
+      if(stale) result.append(el("small","有新发言未纳入这份结论，可按新条件再议。"));
+      else if(manager && state==="concluded" && (topic.returnAvailable ?? (topic.origin?.hostId && topic.origin?.sessionId))) {
+        const sent={read:"提问处已读",sent:"已送出，等对方阅读",queued:"已排队，等原会话接收",pending:"正在送回提问处"};
+        result.append(topic.delivery ? el("small",sent[topic.delivery] || "送达情况未确认，请回提问处核对。") : button("送回提问处",()=>write("return")));
+      }
+    }
+    const wasOpen=audience.firstChild?.open, previous=review;
+    review=null;
+    audience.replaceChildren(); actions.replaceChildren();
+    const filter=()=>picks.size ? {seatIds:[...picks]} : {};
+    if(seats.length) {
+      const fold=el("details"); fold.open=!!wasOpen;
+      const canReview=manager && !active && !paused && !topic.blindPending && seats.some(s=>s.kind!=="existing_session");
+      fold.append(el("summary",seats.length+" 位参与者"+(topic.anonymous?" · 匿名讨论":"")+(topic.blind?" · 首轮独立作答":"")+(canReview?" · 独立复核":"")));
+      if(manager && !active && !paused) fold.append(el("small","选中要继续发言或总结的成员。留空按默认安排。"));
+      for(const seat of seats) {
+        const label=el("label"), box=el("input");
+        box.type="checkbox"; box.checked=picks.has(seat.id);
+        box.onchange=()=>{discardPlan();if(box.checked)picks.add(seat.id);else picks.delete(seat.id);};
+        if(manager && !active && !paused) label.append(box);
+        const name=topic.revealed && seat.label ? seat.alias+" · "+seat.label : seat.alias;
+        label.append(el("span",name || "参与者","fill"),el("small",seat.submitted?"已交 · 待公开":status(seat.state))); fold.append(label);
+        if(seat.notice) fold.append(el("small",seat.notice));
+        if(seat.review && ["failed","stopped","passed"].includes(seat.state)) files.review(fold,seat.review,topic);
+      }
+      if(canReview) addReview(fold,filter,previous);
+      audience.append(fold);
+    }
+    options.hidden=!manager || active || paused;
+    if(first && manager) showPeers();
+    counts();
+    const retry=topic.reportContinuation;
+    if(manager && !active && state!=="stopped" && retry && state!=="concluded") {
+      if(retry.available===false) actions.append(el("small",retry.notice||"暂时不能单独补汇总。"));
+      else {
+        const reviewedUpToSeq=retry.reviewedUpToSeq, readUpToSeq=lastFloor();
+        const text=retry.hasNewInputAfterReview
+          ? "复核时读到第 "+reviewedUpToSeq+" 楼。汇总会补看至第 "+readUpToSeq+" 楼，新增条件未经原复核者确认。"
+          : "已有意见会保留，只请汇报者整理至第 "+readUpToSeq+" 楼。";
+        actions.append(el("small",text),button("只补汇总",()=>{
+          if(topic===next && !loading) void startRound("retry_report",{reviewedUpToSeq,readUpToSeq});
+        },"cta startRound"));
+      }
+    }
+    if(manager && active) actions.append(button("停止讨论",()=>write("stop"),""));
+    else if(manager && paused) actions.append(button("继续讨论",()=>write("resume"),""));
+    else if(manager) {
+      if(seats.length) actions.append(button(stale?"按新条件再议":posts.length>1?"再讨论一轮":"开始讨论",()=>startRound("run",filter()),"startRound"));
+      if(topic.blindPending) {
+        const submitted=topic.hasSealedAnswers || seats.some(s=>s.submitted);
+        if(submitted || topic.rounds>0 || seats.some(s=>["passed","failed","stopped"].includes(s.state)))
+          actions.append(button(submitted?"提前公开首答":"结束独立作答",()=>write("unseal")));
+      } else if(seats.some(s=>s.kind!=="existing_session"))
+        actions.append(button(retry?"重新复核并汇总":"整理结论",()=>startRound("conclude",filter()),"plain startRound"));
+    }
+    if(manager && state==="concluded" && topic.anonymous && !topic.revealed && seats.length)
+      actions.append(button("揭晓模型",()=>write("reveal")));
+    $("thCompose").hidden=paused;
+    replyActions();
+    $("thFactLabel").hidden=!manager;
+    if(!manager) $("thFact").checked=false;
+    files.render();
+    timeline(posts,focusSeq);
+    closeout.hidden=!manager || paused || active || !!topic.blindPending || (state==="concluded" && !closings.has(current));
+    closingState();
+  }
+  async function reload() {
+    if(!panel.open) return;
+    if(busy){dirty=true;return;}
+    const seq=++refreshSeq; loading=seq;
+    try {
+      const data=current ? await api("read",{topicId:current}) : await api("list");
+      if(seq!==refreshSeq || !panel.open) return;
+      if(!current) {topics=data.topics || []; showList();}
+      else if(data.topic?.id===current) showTopic(data.topic);
+      else notice("没有找到这条讨论。请返回全部讨论查看。");
+    }catch(e){
+      if(seq===refreshSeq) {
+        if(current && !topic) $("thTitle").textContent="暂时无法打开";
+        notice(e.message+" 可点刷新重试。");
+      }
+    }finally{
+      if(loading===seq) {
+        loading=0;
+        if(syncPending){syncPending=false;void reload();}
+      }
+    }
+  }
+  async function write(action,args={},previewAfterWrite=false) {
+    if(!panel.open) return;
+    if(busy){notice("上一项操作仍在进行，请稍等。");return;}
+    if(!args.reviewRef) discardPlan();
+    const locked=activePlan, draftKey=fileScope();
+    const modelReply=action==="post"&&canAskAgain();
+    let startPreview="",savedReply=0,accepted=false;
+    const origin=current, page=generation, questionKey=sourceKey, body={...(origin?{topicId:origin}:{}),...args};
+    busy=true; ++refreshSeq; loading=0; syncPending=false;
+    if(action==="create") $("thQuestion").readOnly=true;
+    if(action==="conclude" && args.summary) summary.readOnly=unresolved.readOnly=true;
+    const withConditions=action==="rethink" && args.conditionSeqs?.length;
+    const withFiles=!!(args.attachments?.length || args.reviewRef);
+    notice(withConditions?"正在确认能否带入所选发言…":"正在提交…");
+    try {
+      // An older daemon may accept rethink while silently ignoring conditionSeqs.
+      if(withConditions || withFiles) {
+        const support=await api("help").catch(()=>null);
+        if(page!==generation || !panel.open) return;
+        if(withFiles && support?.materials!==true) {
+          notice("当前中枢未确认能带上这些材料，未发送。材料已保留，请更新或重新连接后再试。");return;
+        }
+        if(withConditions && support?.conditionSeqs!==true) {
+          notice("未确认当前中枢支持带入所选发言，本次未发起复核。请更新或重新连接后再试。");return;
+        }
+        if((args.reviewRef && (!locked || locked!==activePlan || dirty)) ||
+           (withConditions && !args.reviewRef && (dirty || !review || JSON.stringify(review.plan())!==JSON.stringify(args)))) {
+          notice("讨论或选择已变化，本次未发起复核。请核对后再试。");return;
+        }
+        if(action==="create" && !sameSourceRoom()) throw Error("群聊已切换，请回原群重新核对材料。");
+        notice("正在提交…");
+      }
+      const key=JSON.stringify([action,body]);
+      const requestId=attempts.get(key) || "thought-"+crypto.randomUUID();
+      attempts.set(key,requestId);
+      const result=await api(action,{...body,requestId});
+      if(!result.topic?.id || (origin && result.topic.id!==origin)) throw Error("未核对到原讨论，请刷新查看。");
+      accepted=true;
+      attempts.delete(key);
+      if(action==="create" || action==="post") files.clear(draftKey);
+      if(action==="conclude" && args.summary) {
+        closings.delete(origin);
+        if(origin===current){closeout.open=false;summary.value="";unresolved.value="";}
+      }
+      if(action==="post"){
+        const saved=drafts.get(origin);
+        const matches=(value,q,f,a)=>(value.trim()||(args.attachments?.length?"附上原件。":""))===args.text &&
+          q?.seq===args.parentSeq && !!f===!!args.fact && a===args.anonymous;
+        if(saved && matches(saved.value,saved.quote,saved.fact,saved.anonymous)) drafts.delete(origin);
+        if(current===origin && matches(input.value,quote,fact.checked,$("thAnonymous").checked)){
+          input.value="";replyTo(null);fact.checked=false;
+        }
+      }
+      if(action==="create") {
+        const matches=value=>(value.trim()||(args.attachments?.length?"请看这份材料。":""))===args.question;
+        if(questions.has(questionKey) && matches(questions.get(questionKey).value)) questions.delete(questionKey);
+        if(questionKey===sourceKey && matches(questionBox.value)) {
+          questionBox.value="";source=null;sourceKey=""; $("thOrigin").hidden=true;
+        }
+      }
+      if(page!==generation || !panel.open) {dirty=true;return;}
+      notice("");discardPlan();
+      if(action==="create" || action==="invite"){
+        $("thSeats").replaceChildren(); $("thBlind").checked=false; options.open=false; showPeers(); counts();
+      }
+      if(action==="create"){
+        $("thIncognito").checked=false;
+        open(result.topic.id,"",result.topic);
+        if(previewAfterWrite) startPreview=result.topic.id;
+      }else {
+        if(action==="post"){
+          if(args.parentSeq) expanded.add(args.parentSeq);
+          if(modelReply) {
+            if(previewAfterWrite&&result.seq) savedReply=result.seq;
+            else notice("已跟帖，未请助手再答。");
+          }
+        }
+        if(["run","rethink","conclude","retry_report","stop"].includes(action)){picks.clear();review=null;followUps.clear();}
+        showTopic(result.topic,action==="post"&&args.parentSeq?result.seq:undefined);
+        if(action==="post" && !args.parentSeq) pane.scrollTop=pane.scrollHeight;
+      }
+    }catch(e){
+      if(page===generation && e.code==="new_posts"){notice("有新发言，结论草稿已保留。");dirty=true;}
+      else if(page===generation) notice(e.message+" 可刷新核对，按原内容重试会沿用同一次请求。");
+    }finally{
+      if(args.reviewSeq && !accepted) leaveReply();
+      busy=false; $("thQuestion").readOnly=false; summary.readOnly=unresolved.readOnly=false;
+      if(dirty){dirty=false;await reload();}
+      if(startPreview && current===startPreview && panel.open && topic && !topic.progress)
+        void previewPlan("run",{});
+      if(savedReply && page===generation && current===origin && panel.open && topic) {
+        // Resolve only the server-confirmed reply, even if a newer post arrived.
+        const parent=topic.posts.find(p=>p.seq===args.parentSeq), post=topic.posts.find(p=>p.seq===savedReply);
+        if(!loading && canAsk() && directReply(parent,post)) void askFromReply(parent,post);
+        else notice("已跟帖 #"+savedReply+"，未请助手再答。请从这条回复重新核对。");
+      }
+    }
+  }
+  function open(id="",question="",loaded=null,origin=undefined) {
+    if(id && id===current && panel.open && !loaded && (topic || loading)) return;
+    if(current && topic) drafts.set(current,{value:input.value,quote,anonymous:$("thAnonymous").checked,fact:fact.checked});
+    if(current!==id) {
+      picks.clear();expanded.clear();$("thSeats").replaceChildren();options.open=false;
+      $("thAudience").replaceChildren(); $("thBlind").checked=false;
+    }
+    leaveReply();discardPlan();current=id; ++generation; ++refreshSeq; topic=null; review=null; followUps.clear(); loading=0; syncPending=false; chosen.clear();
+    closeout.open=false;
+    summary.value=closings.get(id)?.summary || "";unresolved.value=closings.get(id)?.unresolved || "";
+    pane.scrollTop=0; notice(""); link(current);
+    $("thHome").hidden=!!current; $("thBack").hidden=!current;
+    $("thReader").hidden=true; $("thCompose").hidden=true;
+    $("thTitle").textContent=current?"正在打开…":"一起想想";
+    options.hidden=!!current;
+    if(current) {
+      $("thAudience").after(options); options.after(preview);
+      const saved=drafts.get(current);
+      input.value=saved?.value || ""; replyTo(saved?.quote); $("thAnonymous").checked=saved?.anonymous ?? !!loaded?.anonymous;
+      fact.checked=!!saved?.fact;
+    }else{
+      $("thSetup").append(options,preview);
+      if(origin!==undefined && (question || origin || sourceKey)) editQuestion(question,origin);
+      showPeers();
+    }
+    files.render();counts();
+    if(!panel.open) panel.showModal();
+    window.dispatchEvent(new Event("thought-panel-change"));
+    if(loaded) showTopic(loaded);
+    else void reload();
+    if(!current) $("thQuestion").focus();
+  }
+  function sameSourceRoom() {
+    if(!source?.roomId || !window.thoughtRoomRoster) return true;
+    return source.roomId===window.thoughtRoomRoster()?.roomId;
+  }
+  function pick(action) {
+    try {
+      const seats=selection();
+      if(action==="invite") return void write(action,{participants:seats});
+      const attachments=files.chosen();
+      const question=$("thQuestion").value.trim() || (attachments.length?"请看这份材料。":"");
+      if(!question) {notice("请先写下问题。");$("thQuestion").focus();return;}
+      const settings=action==="pair" ? {preset:"pair",autoRun:true,blindFirstRound:true}
+        : {participants:seats,autoRun:seats.length>0,blindFirstRound:!!seats.length && $("thBlind").checked};
+      if(attachments.length && !sameSourceRoom()) throw Error("群聊已切换，请回原群重新核对材料。");
+      const previewFirst=!!attachments.length && settings.autoRun;
+      if(previewFirst) settings.autoRun=false;
+      const origin=source ? {...source} : (roster?.roomId ? {clientKind:"room",roomId:roster.roomId} : null);
+      if(origin) delete origin.attachments;
+      void write("create",{...settings,question,anonymous:$("thIncognito").checked,...(origin?{origin}:{}),
+        ...(attachments.length?{attachments}:{})},previewFirst);
+    }catch(e){options.open=true;notice(e.message);}
+  }
+  function fromHash() {
+    if(location.hash.startsWith("#thought=")) open(new URLSearchParams(location.hash.slice(1)).get("thought") || "");
+    else if(current && panel.open) panel.close();
+  }
+  $("thMore").onclick=async()=>{
+    const page=generation;
+    if(!models.length) await loadModels();
+    if(page===generation && models.length && options.open) addSeat();
+  };
+  options.ontoggle=async()=>{
+    if(!options.open || !$("thPeers").hidden) return;
+    const page=generation, roomId=topic?.origin?.roomId;
+    if(roomId && topic.canManage && window.thoughtRoomMembers){
+      try {
+        const members=await window.thoughtRoomMembers(roomId);
+        if(page===generation && options.open && topic?.origin?.roomId===members.roomId) showPeers(members);
+      }catch{if(page===generation) notice("暂时无法核对原群成员，可以稍后重新展开或单独选择模型。");}
+    } else void loadModels();
+  };
+  $("thCreate").onclick=()=>pick("create"); $("thPair").onclick=()=>pick("pair");
+  $("thInvite").onclick=()=>pick("invite");
+  $("thFind").oninput=showList;
+  $("thQuote").onclick=()=>{replyTo(null);input.focus();};
+  function postReply(askAgain) {
+    if(!current || busy || activePlan || !topic || askAgain&&!canAskAgain()) return;
+    try {
+      const attachments=files.chosen();
+      const text=input.value.trim() || (attachments.length?"附上原件。":"");
+      if(!text){input.focus();return;}
+      void write("post",{text,anonymous:$("thAnonymous").checked,...(attachments.length?{attachments}:{}),
+        ...(topic.canManage && fact.checked ? {fact:true}:{}),...(quote?{parentSeq:quote.seq}:{})},askAgain);
+    } catch(e){notice(e.message);}
+  }
+  $("thSend").onclick=()=>postReply(false);
+  $("thAskAgain").onclick=()=>postReply(true);
+  input.onkeydown=e=>{if(!e.isComposing && e.key==="Enter" && (e.ctrlKey || e.metaKey)){e.preventDefault(); $("thSend").click();}};
+  $("thBack").onclick=()=>open();
+  // A native close event can be delivered a task later. Do not leave the old
+  // deep link in the address bar if the user refreshes immediately.
+  $("thClose").onclick=()=>{panel.close();link("");};
+  $("thRefresh").onclick=()=>{notice("");void reload();};
+  panel.onclose=()=>{if(!panel.open){leaveReply();link("");window.dispatchEvent(new Event("thought-panel-change"));}};
+  $("thoughtOpen").onclick=()=>{
+    const menu=$("thoughtOpen").closest('[role="menu"]');
+    if(menu) {menu.hidden=true; $("roomMenuBtn")?.setAttribute("aria-expanded","false");}
+    const roomId=window.thoughtRoomRoster?.()?.roomId;
+    open("","",null,roomId ? {clientKind:"room",roomId} : null);
+  };
+  function unlink() {
+    if(source && !files.has()) {
+      source=null;questions.delete(sourceKey);sourceKey="";$("thOrigin").hidden=true;
+      files.render();counts();
+    }
+  }
+  questionBox.onbeforeinput=()=>{
+    if(questionBox.value && questionBox.selectionStart===0 && questionBox.selectionEnd===questionBox.value.length) unlink();
+  };
+  questionBox.oninput=()=>{if(!questionBox.value.trim()) unlink();};
+  window.openThoughtTopic=(id,question,origin)=>open(id,question,null,origin || null);
+  window.addEventListener("thought-updated",e=>{
+    const {topicId,connected,reconnect}=e.detail || {};
+    if(connected!==undefined) {
+      const lost=offline; offline=!connected; $("thConnection").hidden=!offline;
+      if(offline || (!lost && !reconnect)) return;
+    }
+    if(!panel.open || (current && topicId && current!==topicId)) return;
+    if(loading){syncPending=true;return;}
+    void reload();
+  });
+  window.addEventListener("hashchange",fromHash); fromHash();
+}

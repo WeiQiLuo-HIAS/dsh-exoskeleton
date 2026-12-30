@@ -76,6 +76,19 @@ end(async () => {
   await rm(box, { recursive: true, force: true, maxRetries: 3 });
 });
 
+scenario("不指定项目也能在两端原会话的帮助里找到来信帖号入口",async()=>{
+  const script=fileURLToPath(new URL("../scripts/exo-thought.mjs",import.meta.url));
+  for(const caller of [ag,gpt]){
+    const help=await call(caller,null,"help");
+    const access=help.projectAccess?.thought;
+    assert.equal(access?.program,"node");
+    assert.deepEqual(access.args,[script,"list"]);
+    assert.deepEqual(access.locate,{args:[script,"locate"],stdinExample:{postRef:"正式第 12 帖"}});
+    assert.match(access.next,/按返回的 read/);
+    assert.equal(help.projectAccess.client,undefined);
+  }
+});
+
 scenario("C01 C09 D07 两个原生 stdio 壳协商初始化，仅显式目录取项目", async () => {
   const manifest = JSON.parse(await readFile(new URL("../shells/codex/plugin.json", import.meta.url), "utf8"));
   assert.ok(typeof manifest.version === "string" && manifest.version.trim());

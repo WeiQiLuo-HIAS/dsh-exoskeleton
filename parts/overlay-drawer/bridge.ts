@@ -1,6 +1,5 @@
 import type { RegisteredRoute } from "../../core/contracts.ts";
 import {
-  ALL_SSE_EVENTS,
   allowMethod as allow,
   checkLocalBridgeAccess,
   injectApiPrefixScript,
@@ -8,15 +7,14 @@ import {
   normalizeCursorBody,
   parseBridgeUrl as parseUrl,
   readBridgeJsonBody as readJsonBody,
-  safeJson as json,
   sendError,
   sendJson,
 } from "./access.ts";
+import { createEventStream } from "./events.ts";
 
 /** Browser bridge prefix shared by the overlay client and the host backend. */
 export const API_PREFIX = "/api/workbench-v2";
 
-type Listener = (event: string, payload: unknown, workspaceKey?: string) => void;
 type Req = any;
 type Res = any;
 type HostEventCtx = {
@@ -73,147 +71,8 @@ export function mountWebServerBridge(
   if (typeof webServer?.register !== "function") {
     throw new TypeError("mountWebServerBridge requires webServer.register");
   }
-  const clients = new Map<Res, { wsKey: string; isCoordinator: boolean }>();
-  const lastStateByWs = new Map<string, unknown>();
   const disposers: Array<() => void> = [];
-  let unsubscribe: (() => void) | void;
-  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  let stopped = false;
-
-  const heartbeatMs =
-    typeof deps.sseHeartbeatMs === "number" && Number.isFinite(deps.sseHeartbeatMs) && deps.sseHeartbeatMs > 0
-      ? Math.max(20, Math.floor(deps.sseHeartbeatMs))
-      : 22_000;
-
-  const isClientDead = (client: Res): boolean => Boolean(
-    !client
-    || client.destroyed === true
-    || client.writableEnded === true
-    || client.writableDestroyed === true
-    || client.socket?.destroyed === true
-    || client.socket?.writableEnded === true,
-  );
-
-  const stopHeartbeat = (): void => {
-    if (heartbeatTimer !== null) {
-      clearInterval(heartbeatTimer);
-      heartbeatTimer = null;
-    }
-  };
-
-  const isCoordinatorWatching = (wsKey: string): boolean => {
-    for (const c of clients.values()) {
-      if (c.isCoordinator && (!wsKey || !c.wsKey || c.wsKey === wsKey)) return true;
-    }
-    return false;
-  };
-
-  const computeOnline = (raw: unknown, wsKey: string): { coordinatorWatching: boolean; coordinatorOnline: boolean } => {
-    const rec = isRecord(raw) ? raw : {};
-    const watching = isCoordinatorWatching(wsKey);
-    const hasCoordId = typeof rec.coordinatorSessionId === "string" && rec.coordinatorSessionId.trim().length > 0;
-    let hasNative = hasCoordId && !String(rec.coordinatorSessionId).trim().startsWith("external:");
-    if (!hasCoordId && isRecord(rec.sessions)) {
-      hasNative = Object.entries(rec.sessions).some(([sid, b]) =>
-        isRecord(b) && b.roleId === "coordinator" && !sid.startsWith("external:"));
-    }
-    return { coordinatorWatching: watching, coordinatorOnline: watching || hasNative };
-  };
-
-  const notifyCount = () => {
-    let uiCount = 0;
-    for (const c of clients.values()) if (!c.isCoordinator) uiCount += 1;
-    try { deps.onClientsChanged?.(uiCount); } catch { /* ignore */ }
-  };
-
-  const dropClient = (client: Res): void => {
-    const prev = clients.get(client);
-    if (!clients.delete(client)) return;
-    if (clients.size === 0) stopHeartbeat();
-    notifyCount();
-    if (prev?.isCoordinator) broadcastPresence(prev.wsKey, lastStateByWs.get(prev.wsKey));
-  };
-
-  const safeWrite = (client: Res, frame: string): boolean => {
-    if (isClientDead(client)) {
-      dropClient(client);
-      return false;
-    }
-    try {
-      client.write?.(frame);
-      if (isClientDead(client)) {
-        dropClient(client);
-        return false;
-      }
-      return true;
-    } catch {
-      try { client.end?.(); } catch { /* ignore */ }
-      try { client.destroy?.(); } catch { /* ignore */ }
-      dropClient(client);
-      return false;
-    }
-  };
-
-  const ensureHeartbeat = (): void => {
-    if (heartbeatTimer !== null || stopped || clients.size === 0) return;
-    heartbeatTimer = setInterval(() => {
-      if (stopped || clients.size === 0) {
-        stopHeartbeat();
-        return;
-      }
-      for (const client of [...clients.keys()]) {
-        safeWrite(client, ": ping\n\n");
-      }
-    }, heartbeatMs);
-    heartbeatTimer.unref?.();
-  };
-
-  const broadcastPresence = (wsKey: string, stateRaw?: unknown): void => {
-    const { coordinatorWatching, coordinatorOnline } = computeOnline(stateRaw, wsKey);
-    const frame = `event: coordinator.presence\ndata: ${json({ event: "coordinator.presence", coordinatorWatching, coordinatorOnline })}\n\n`;
-    for (const [client, meta] of [...clients.entries()]) {
-      if (meta.isCoordinator) continue;
-      if (wsKey && meta.wsKey && wsKey !== meta.wsKey) continue;
-      safeWrite(client, frame);
-    }
-  };
-
-  const stop = (): void => {
-    if (stopped) return;
-    stopped = true;
-    stopHeartbeat();
-    deps.signal?.removeEventListener("abort", stop);
-    if (typeof unsubscribe === "function") unsubscribe();
-    unsubscribe = undefined;
-    for (const client of [...clients.keys()]) {
-      try { client.end?.(); } catch { /* ignore */ }
-    }
-    clients.clear();
-    notifyCount();
-  };
-  if (deps.signal?.aborted) stop();
-  else deps.signal?.addEventListener("abort", stop, { once: true });
-
-  const subscribe = (listener: Listener): (() => void) | void => {
-    if (deps.onEvent.length >= 2) {
-      const offs = ALL_SSE_EVENTS.map((name) => deps.onEvent(name, (payload: unknown) => listener(name, payload)));
-      return () => { for (const off of offs) if (typeof off === "function") (off as () => void)(); };
-    }
-    return deps.onEvent(listener);
-  };
-
-  const ensureEvents = (): void => {
-    if (unsubscribe || stopped) return;
-    unsubscribe = subscribe((event, payload, eventWsKey) => {
-      const name = event.replace(/[^a-zA-Z0-9_.-]/g, "") || "message";
-      const data = isRecord(payload) && typeof payload.event !== "string" ? { event: name, ...payload } : payload;
-      const frame = `event: ${name}\ndata: ${json(data)}\n\n`;
-      for (const [client, meta] of [...clients.entries()]) {
-        if (eventWsKey && meta.wsKey && eventWsKey !== meta.wsKey) continue;
-        safeWrite(client, frame);
-      }
-    });
-  };
+  const events = createEventStream(deps);
 
   const postRoute = (fn?: (body: Record<string, unknown>, req?: Req, url?: URL) => unknown | Promise<unknown>) =>
     async (req: Req, res: Res) => {
@@ -221,32 +80,6 @@ export function mountWebServerBridge(
       if (!fn) { sendError(res, 501, "Handler not configured"); return; }
       sendJson(res, 200, (await fn(await readJsonBody(req), req, parseUrl(req))) ?? { ok: true });
     };
-
-  const eventsHandler = (req: Req, res: Res): void => {
-    if (!allow(req, res, "GET")) return;
-    res.statusCode = 200;
-    res.setHeader?.("content-type", "text/event-stream; charset=utf-8");
-    res.setHeader?.("cache-control", "no-cache, no-transform");
-    res.setHeader?.("connection", "keep-alive");
-    if (stopped || isClientDead(res)) {
-      try { res.end?.(); } catch { /* ignore */ }
-      return;
-    }
-    const url = parseUrl(req);
-    const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
-    const isCoordinator = url.searchParams.get("role") === "coordinator";
-    clients.set(res, { wsKey, isCoordinator });
-    notifyCount();
-    if (!safeWrite(res, "retry: 1000\n\n")) return;
-    ensureEvents();
-    ensureHeartbeat();
-    if (isCoordinator) broadcastPresence(wsKey, lastStateByWs.get(wsKey));
-    const drop = (): void => { dropClient(res); };
-    req.on?.("close", drop);
-    res.on?.("close", drop);
-    res.on?.("finish", drop);
-    res.on?.("error", drop);
-  };
 
   const configHandler = async (req: Req, res: Res): Promise<void> => {
     const m = (req.method ?? "GET").toUpperCase();
@@ -267,8 +100,7 @@ export function mountWebServerBridge(
       const url = parseUrl(req);
       const wsKey = deps.resolveWorkspaceKey ? deps.resolveWorkspaceKey(url) : "";
       const raw = await deps.getState(req, url);
-      lastStateByWs.set(wsKey, raw);
-      const body = isRecord(raw) ? { ...raw, ...computeOnline(raw, wsKey) } : raw;
+      const body = events.recordState(wsKey, raw);
       // Disk truth: a page whose CLIENT_BUNDLE_HASH differs from this swaps itself in place.
       const clientHash = typeof deps.getClientBundleHash === "function" ? deps.getClientBundleHash() : "";
       if (isRecord(body) && clientHash) body.clientBundleHash = clientHash;
@@ -276,7 +108,7 @@ export function mountWebServerBridge(
     }, "exact"],
     ["/parts", async (req, res) => { if (allow(req, res, "GET")) sendJson(res, 200, await deps.listParts(req, parseUrl(req))); }, "exact"],
     ["/surface", postRoute(deps.handleSurface), "exact"],
-    ["/events", eventsHandler, "exact"],
+    ["/events", events.eventsHandler, "exact"],
     ["/parts/toggle", postRoute(deps.togglePart), "exact"],
     ["/config", configHandler, "exact"],
     ["/refresh-models", postRoute(deps.refreshModels), "exact"],
@@ -395,7 +227,7 @@ export function mountWebServerBridge(
   return {
     paths: entries.map(([suffix]) => `${API_PREFIX}${suffix}`),
     dispose: () => {
-      stop();
+      events.stop();
       for (const dispose of disposers) dispose();
       disposers.length = 0;
     },

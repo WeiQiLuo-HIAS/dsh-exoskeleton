@@ -117,20 +117,31 @@ scenario("暂停不发送，重复与并发保留原号，不以提醒成功冒�
 scenario("取回临时进度、可见正式答复、失败与认证异常均不重发", async ({ make, sent }) => {
   const first = await make().sendCodexMobile(input);
   for (const [status, answer, complete, partial] of [
-    ["pending", "中间进度", false, true], ["replied", "正式答复", true, false],
-    ["pending", "", false, false], ["failed", "", false, false],
+    ["pending", "", false, false], ["pending", "中间进度", false, true],
+    ["replied", "正式答复", true, false], ["pending", "", true, false], ["failed", "", true, false],
   ]) {
     const api = make({ read: async () => ({ state: status, partial, reply: answer }) });
     const r = await api.readCodexMobile({ ...selected, deliveryId: first.deliveryId });
     assert.equal(r.completed, complete);
     assert.equal(r.partial, partial);
     if (answer) assert.equal(r.reply, answer);
-    if (status === "failed") assert.equal(r.ok, false);
+    if (complete) {
+      assert.equal(r.ok, true);
+      assert.equal(r.deliveryStatus, "replied");
+      assert.equal(r.queued, false);
+      if (!answer) assert.equal(r.replyUnavailable, true);
+    }
   }
   const broken = make({ call: () => { throw Error("private"); } });
   assert.equal((await broken.historyCodexMobile(selected)).ok, false);
   assert.equal((await broken.sendCodexMobile(input)).ok, false);
   assert.equal(sent.length, 1);
+  const other = await make().sendCodexMobile({ ...input, requestId: "another-request" });
+  const failed = await make({ read: async () => ({ state: "failed" }) })
+    .readCodexMobile({ ...selected, deliveryId: other.deliveryId });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.completed, false);
+  assert.equal(sent.length, 2);
 });
 
 scenario("中断保留预占号，重启不自动再发，损坏的收据不能被重建覆盖", async ({ make, db, exoHome, sent }) => {

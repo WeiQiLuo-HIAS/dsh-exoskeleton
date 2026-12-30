@@ -17,7 +17,11 @@ import {
   resolveLoopbackCommandUrl,
   sendJson,
 } from "./server-helpers.mjs";
-import { validateExplicitWorkspacePath } from "./server-workspace-helpers.mjs";
+import {
+  collectRecentPreviews,
+  isInternalExcludedWorkspaceDir,
+  validateExplicitWorkspacePath,
+} from "./server-workspace-helpers.mjs";
 
 export function createShellRegistry(ctx) {
   const {
@@ -25,6 +29,7 @@ export function createShellRegistry(ctx) {
     legacyEndpointPath,
     startedAt,
     uiBuildId,
+    getUiBuildId,
     initialWorkspaceDir,
     isPidAlive,
     getHost,
@@ -75,8 +80,12 @@ export function createShellRegistry(ctx) {
     if (!origin || !apiBase || isClosed()) return;
     const snap = precomputedSnap || snapshotShells({ skipSync: true });
     const pool = getPool();
-    const workspaces = pool?.listWorkspaces?.() ?? [initialWorkspaceDir];
-    const activeWorkspaceDir = pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir;
+    const rawWorkspaces = pool?.listWorkspaces?.() ?? [initialWorkspaceDir];
+    const workspaces = rawWorkspaces.filter((d) => !isInternalExcludedWorkspaceDir(d));
+    const rawActive = pool?.getActiveWorkspaceDir?.() ?? initialWorkspaceDir;
+    const activeWorkspaceDir = isInternalExcludedWorkspaceDir(rawActive)
+      ? (workspaces[0] || "")
+      : rawActive;
     const stableShells = {};
     for (const [k, s] of Object.entries(snap.shells || {})) {
       if (!s || typeof s !== "object") continue;
@@ -91,6 +100,7 @@ export function createShellRegistry(ctx) {
         ...(s.callbackUrl ? { callbackUrl: s.callbackUrl } : {}),
       };
     }
+    const activeUiBuildId = typeof getUiBuildId === "function" ? (getUiBuildId() || uiBuildId) : uiBuildId;
     const runtimeSig = JSON.stringify({
       pid: process.pid,
       host: getHost(),
@@ -99,7 +109,7 @@ export function createShellRegistry(ctx) {
       apiBase,
       uiUrl: getUiUrl(),
       startedAt,
-      uiBuildId,
+      uiBuildId: activeUiBuildId,
       workspaces,
       activeWorkspaceDir,
       shells: stableShells,
@@ -115,7 +125,7 @@ export function createShellRegistry(ctx) {
       apiBase,
       uiUrl: getUiUrl(),
       startedAt,
-      uiBuildId,
+      uiBuildId: activeUiBuildId,
       workspaces,
       activeWorkspaceDir,
       shells: snap.shells,
@@ -399,6 +409,48 @@ export function mountShellAndWorkspaceRoutes(webServer, ctx) {
           return;
         }
         sendJson(res, 200, buildAdapterSpec({ version, origin: getOrigin(), apiBase: getApiBase(), uiUrl: getUiUrl() }));
+      },
+    }),
+  );
+
+  disposers.push(
+    webServer.register({
+      kind: "exact",
+      path: `${API_PREFIX}/previews/recent`,
+      auth: "anonymous",
+      handler: (req, res) => {
+        const gate = checkLocalDaemonAccess(req);
+        if (!gate.ok) { sendJson(res, gate.status, { ok: false, error: gate.error }); return; }
+        const method = (req.method || "GET").toUpperCase();
+        if (method !== "GET" && method !== "HEAD") {
+          res.setHeader("allow", "GET, HEAD");
+          sendJson(res, 405, { ok: false, error: `Method ${method} not allowed` });
+          return;
+        }
+        const parsed = new URL(req.url || `${API_PREFIX}/previews/recent`, "http://127.0.0.1");
+        const rawLimit = parsed.searchParams.get("limit");
+        const limit = rawLimit !== null && rawLimit.trim() !== "" ? Number(rawLimit) : 15;
+        const pool = getPool();
+        const activeWorkspaceDir = buildWorkspacesPayload().activeWorkspaceDir || "";
+        const items = collectRecentPreviews({
+          pool,
+          exoHome,
+          activeWorkspaceDir,
+          limit,
+        });
+        if (method === "HEAD") {
+          res.statusCode = 200;
+          res.setHeader("content-type", "application/json; charset=utf-8");
+          res.setHeader("cache-control", "no-store");
+          res.end();
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          count: items.length,
+          activeWorkspaceDir,
+          items,
+        });
       },
     }),
   );

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { healthFailure, transportError, transportTimedOut } from "./diagnostics.mjs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, join, isAbsolute, resolve, relative } from "node:path";
 
 export const root = "/api/workbench-v2";
@@ -30,8 +31,10 @@ export async function workspace(value) {
 }
 
 // One call pins one healthy daemon. A later tool call may discover a restarted core.
-export async function connect() {
-  const file = process.env.EXOSKELETON_RUNTIME_FILE ||
+export async function connect(options) {
+  const trial = options?.thoughtTrial === true;
+  const file = trial ? fileURLToPath(new URL("../../.workbench/thought-trial/runtime.json", import.meta.url))
+    : process.env.EXOSKELETON_RUNTIME_FILE ||
     join(process.env.EXOSKELETON_HOME || join(homedir(), ".exoskeleton"), "runtime.json");
   let runtime, url;
   try {
@@ -42,12 +45,18 @@ export async function connect() {
   }
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
       || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw healthFailure("invalid_origin");
+  if (trial && (runtime.thoughtTrial !== true || !Number.isSafeInteger(runtime.pid) ||
+      url.hostname !== "127.0.0.1" || !url.port || url.port === "18956")) throw healthFailure("invalid_runtime");
   const api = async (path, body, attempt = 0) => {
     const request = new URL(path, url.origin);
     check(request.origin === url.origin, "中枢目标不一致");
     let res, data;
     const health = path === "/health" && !body;
-    const signal = AbortSignal.timeout(path === "/health" ? (attempt ? 5000 : 3000) : body?.action === "resume" ? 24000 : 15000);
+    // Both catalog lookups run in parallel but the native hosts can take
+    // 20–25 s. A preset may consult them before persisting a create/invite.
+    const models = path === "/api/exoskeleton/thought" && (body?.action === "models" ||
+      (body?.preset === "pair" && ["create","invite"].includes(body?.action)));
+    const signal = AbortSignal.timeout(path === "/health" ? (attempt ? 5000 : 3000) : models ? 30000 : body?.action === "resume" ? 24000 : 15000);
     try {
       res = await fetch(request, {
         redirect: "error", signal,
@@ -77,11 +86,18 @@ export async function connect() {
       const message = error + (String(error).includes("written=") ? "" : "\n" + JSON.stringify(artifact));
       throw Object.assign(Error(message), {structuredContent:{ok:false,error:message,...artifact,artifact}});
     }
+    if (path === "/api/exoskeleton/thought" && (!res.ok || data?.ok !== true)) {
+      const rejected = res.status >= 400 && res.status < 500 && data?.ok === false;
+      throw Object.assign(Error(data?.error || "中枢未确认议题结果"), {
+        structuredContent: { ok:false, status:res.status, reason:rejected ? "rejected" : "unknown" },
+      });
+    }
     check(res.ok && data && data.ok !== false && !data.data?.isError,
       data?.error || data?.message || "中枢未确认 " + res.status);
     return data;
   };
   const h = await api("/health");
+  if (trial && h.thoughtTrial !== true) throw healthFailure("identity_mismatch");
   if ((runtime.pid && runtime.pid !== h.pid) || h.origin !== url.origin) throw healthFailure("identity_mismatch");
   return Object.assign(api, { origin: url.origin, pid: h.pid, version: h.version, projectTeam: h.projectTeam,
     bindings: join(dirname(file), "cache", "codex-project-hints") });

@@ -13,14 +13,25 @@ import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, st
 import { duringCatalogRead, duringRead } from "./mobile-workspace-read.mjs";
 import { readMobileTurn, sendMobileTurn, supportsMobileTurns } from "./mobile-turn-route.mjs";
 import { validateStreamSelection, explicitHostReply, selectionNote } from "./host-execution.mjs";
+import { isAuthorizedPreviewWorkspace } from "./mobile-file-share.mjs";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
 
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
+const isUnknownRunState = (v) => {
+  const up = cleanStr(v, 40).toUpperCase();
+  return up === "RUN_STATE_UNKNOWN" || up === "UNKNOWN";
+};
 
 const MAX_STREAM_VISIBLE_SESSIONS = 60;
 const DEFAULT_CODEX_STREAM_TIMEOUT_MS = 24_000;
 const MAX_CODEX_STREAM_TIMEOUT_MS = 40_000;
 const CODEX_PROGRESS_HEARTBEAT_MS = 6_000;
+const DEFAULT_REALTIME_COALESCE_MS = 160;
+const MAX_COALESCE_BUCKETS = 256;
+const CUSTOM_ROOM_ID_RE = /^group-[a-z0-9]{4,32}$/;
+const SAFE_REQ_ID_RE = /^[\w.:-]{1,120}$/;
+const INTERNAL_IDEMPOTENCY_PREFIX_RE = /^(?:phone-|room-|return-)/i;
+const UNIX_DEVICE_PREFIX_RE = /^\/(?:dev|proc|sys)(?:\/|$)/i;
 
 function parseSessionTs(raw) {
   const s = cleanStr(raw, 80);
@@ -111,10 +122,18 @@ export function createE2eeStreamHandlers(deps = {}) {
     invokeKernelToolForWorkspace,
     usbIgnite = null,
     mobileFileShare = null,
+    isWorkspaceAllowed = null,
+    realtimeCoalesceMs = DEFAULT_REALTIME_COALESCE_MS,
   } = deps;
 
   // Per-(deviceId, hostId) live conversation continuity for mobile full-duplex chat
   const liveSessionByDeviceHost = new Map();
+  const roomPushBuckets = new Map();
+  const previewPushBuckets = new Map();
+  const sessionPushBuckets = new Map();
+  const effectiveCoalesceMs = Number.isFinite(Number(realtimeCoalesceMs)) && Number(realtimeCoalesceMs) >= 0
+    ? Math.floor(Number(realtimeCoalesceMs))
+    : DEFAULT_REALTIME_COALESCE_MS;
   const store = deps.materialStore || createMaterialStore({ exoHome });
   const workspaceRows = deps.getAllStateSnapshots ? duringRead(deps.getAllStateSnapshots) : null;
   const displayCatalog = duringCatalogRead((hostId,workspaceDir) =>
@@ -183,12 +202,27 @@ export function createE2eeStreamHandlers(deps = {}) {
     const previews = Array.isArray(stateSnap?.previews?.versions) ? stateSnap.previews.versions : [];
     let messages = (isStandaloneSession || isCodex) ? [] : mapTimelineToMessages(stateSnap?.timelineTail, tailLimit);
     let historyInfo;
+    let freshRunState = "";
+    let freshStatusText = "";
+    let fallbackUnknownRunState = "";
+    const recordFreshRunState = (src) => {
+      const rs = cleanStr(src?.runState, 40);
+      if (!rs) return;
+      if (isUnknownRunState(rs)) {
+        fallbackUnknownRunState = "RUN_STATE_UNKNOWN";
+        return;
+      }
+      freshRunState = rs;
+      const st = cleanStr(src?.statusText, 120);
+      if (st) freshStatusText = st;
+    };
     if (paired && deviceId && sessionId && deps.sessionHistory && ["antigravity", "dsh"].includes(picked?.hostId)) {
       if (targetWs || picked?.hostId === "antigravity") {
         const actual = await selectedMobileHistory(deps.sessionHistory, { hostId: picked.hostId, sessionId, workspaceDir: targetWs });
         if (actual.ok) {
           messages = actual.messages.slice(-tailLimit);
           historyInfo = { scope: actual.scope || "unavailable", notice: actual.notice || "" };
+          recordFreshRunState(actual);
         } else if (!targetWs) {
           messages = [];
           historyInfo = { scope: "standalone", notice: "独立会话（未绑定工作区），可直接发送消息并唤醒原会话。" };
@@ -207,10 +241,16 @@ export function createE2eeStreamHandlers(deps = {}) {
       const history = await mobileCodexHistory(api, { deviceId, sessionId, workspaceDir: targetWs });
       if (history.ok) {
         messages.push(...history.messages.slice(-tailLimit));
+        recordFreshRunState(history);
       } else {
         const last = await mobileCodexTurn(api, { deviceId, sessionId, workspaceDir: targetWs, read: true, allowLast: true });
-        if (last.ok) messages.push({ id: last.deliveryId, role: "assistant", actor: "Codex", kind: "reply",
-          requestId: last.requestId, deliveryId: last.deliveryId, text: last.reply, completed: last.completed });
+        if (last.ok) {
+          if (cleanStr(last.reply, 20)) {
+            messages.push({ id: last.deliveryId, role: "assistant", actor: "Codex", kind: "reply",
+              requestId: last.requestId, deliveryId: last.deliveryId, text: last.reply, completed: last.completed });
+          }
+          recordFreshRunState(last);
+        }
       }
     }
 
@@ -219,6 +259,16 @@ export function createE2eeStreamHandlers(deps = {}) {
 
     const pickedHostObj = picked ? hosts.find((h) => h && h.hostId === picked.hostId) : null;
     const exposePickedSessionId = Boolean(sessionId) || (picked?.hostId !== "antigravity" && Boolean(pickedHostObj?.supportsExistingDirect));
+    const effectiveRunState = freshRunState || cleanStr(picked?.runState, 40) || fallbackUnknownRunState || "RUN_STATE_IDLE";
+    const matchedHostId = picked?.hostId || (isCodex ? "codex" : "");
+    const returnedSessions = visibleSessions
+      .filter((s) => !filterHost || s.hostId === filterHost)
+      .slice(0, MAX_STREAM_VISIBLE_SESSIONS)
+      .map((s) => (
+        freshRunState && sessionId && s && s.hostId === matchedHostId && (s.id === sessionId || s.sessionId === sessionId)
+          ? { ...s, runState: freshRunState }
+          : s
+      ));
 
     return {
       hostId: picked?.hostId || filterHost || defaultLiveHost?.hostId || hosts[0]?.hostId || "exoskeleton",
@@ -226,7 +276,8 @@ export function createE2eeStreamHandlers(deps = {}) {
       workspaceDir: activeWsDir,
       workspaceSummary,
       title: picked?.title || (activeWsDir ? activeWsDir.split(/[\\/]+/).filter(Boolean).pop() : "桌面外骨骼"),
-      runState: picked?.runState || "RUN_STATE_IDLE",
+      runState: effectiveRunState,
+      ...(freshRunState && freshStatusText ? { statusText: freshStatusText } : {}),
       hosts: hosts.map((h) => ({
         hostId: h.hostId,
         hostName: h.hostName,
@@ -238,7 +289,7 @@ export function createE2eeStreamHandlers(deps = {}) {
         models: Array.isArray(h.models) ? h.models.slice(0, 12) : [],
         sessionCount: Array.isArray(h.sessions) ? h.sessions.length : 0,
       })),
-      sessions: visibleSessions.filter(s => !filterHost || s.hostId === filterHost).slice(0, MAX_STREAM_VISIBLE_SESSIONS),
+      sessions: returnedSessions,
       workspaces: Array.isArray(wsPayload?.workspaces) ? wsPayload.workspaces : [],
       activeWorkspaceDir: wsPayload?.activeWorkspaceDir || activeWsDir,
       blueprintDraftCount: draftList.length,
@@ -490,8 +541,9 @@ export function createE2eeStreamHandlers(deps = {}) {
       ...(ok ? {} : { error: cleanStr(result?.error || "宿主发送失败", 300) }),
     });
 
-    if (note) detail.selectionNote=note;
-    if (tracked) return {...result,...(note ? {selectionNote:note} : {}),activatedLive:!result.queued && result.deliveryStatus==="sent_live",...(artifacts.length ? {artifacts} : {})};
+    const selectionFeedback=result?.selectionNote || note;
+    if (selectionFeedback) detail.selectionNote=selectionFeedback;
+    if (tracked) return {...result,...(selectionFeedback ? {selectionNote:selectionFeedback} : {}),activatedLive:!result.queued && result.deliveryStatus==="sent_live",...(artifacts.length ? {artifacts} : {})};
     return {
       ok,
       hostId: outHostId,
@@ -682,11 +734,399 @@ export function createE2eeStreamHandlers(deps = {}) {
     return { ok: false, error: `不支持的控制指令：${act || "(空)"}` };
   }
 
+  function resolveAuthorizedRoomScope(rawWsDir) {
+    const ws = cleanStr(rawWsDir, 400);
+    if (!ws) return "";
+    if (ws === "@all" || CUSTOM_ROOM_ID_RE.test(ws)) return ws;
+    if (ws.includes("\0") || /^\\\\/.test(ws) || /^\/\/[^/]/.test(ws) || UNIX_DEVICE_PREFIX_RE.test(ws)) return "";
+    if (ws.split(/[\\/]+/).includes("..")) return "";
+    if (typeof isWorkspaceAllowed === "function") {
+      try { return isWorkspaceAllowed(ws) ? ws : ""; } catch { return ""; }
+    }
+    if (typeof buildWorkspacesPayload === "function") {
+      try {
+        const wsPayload = buildWorkspacesPayload();
+        const list = Array.isArray(wsPayload?.workspaces) ? wsPayload.workspaces : [];
+        if (list.length > 0) {
+          const hit = list.find((w) => w?.workspaceDir && sameProject(w.workspaceDir, ws));
+          return hit ? cleanStr(hit.workspaceDir, 400) : "";
+        }
+      } catch {
+        return "";
+      }
+    }
+    return ws;
+  }
+
+  function sanitizePublicRequestId(payload) {
+    const explicit = cleanStr(payload?.requestId || payload?.clientRequestId || "", 120);
+    if (explicit && SAFE_REQ_ID_RE.test(explicit) && !INTERNAL_IDEMPOTENCY_PREFIX_RE.test(explicit)) {
+      return explicit;
+    }
+    const idem = cleanStr(payload?.idempotencyKey || "", 120);
+    if (idem && SAFE_REQ_ID_RE.test(idem) && !INTERNAL_IDEMPOTENCY_PREFIX_RE.test(idem)) {
+      return idem;
+    }
+    return "";
+  }
+
+  function pushToPairedOnlineClients(e2eeStream, syncPayload) {
+    if (!e2eeStream || typeof e2eeStream.pushDecisionSync !== "function") return 0;
+    if (typeof e2eeStream.getStatus === "function") {
+      let status;
+      try { status = e2eeStream.getStatus(); } catch { status = null; }
+      const devices = Array.isArray(status?.devices) ? status.devices : [];
+      if (devices.length === 0) return 0;
+      const hasPairCheck = typeof e2eeStream.isPairedDevice === "function";
+      let count = 0;
+      for (const dev of devices) {
+        const did = cleanStr(dev?.deviceId, 80);
+        if (!did || dev?.connected !== true) continue;
+        const pairedOk = hasPairCheck ? e2eeStream.isPairedDevice(did) === true : dev?.paired !== false;
+        if (!pairedOk) continue;
+        e2eeStream.pushDecisionSync(did, syncPayload);
+        count += 1;
+      }
+      return count;
+    }
+    e2eeStream.pushDecisionSync("*", syncPayload);
+    return 1;
+  }
+
+  function pruneIdleBuckets(map) {
+    if (map.size < MAX_COALESCE_BUCKETS) return;
+    for (const [k, b] of map.entries()) {
+      if (!b.timer) {
+        map.delete(k);
+        if (map.size < MAX_COALESCE_BUCKETS) break;
+      }
+    }
+  }
+
+  function mergeRoomFrame(prev, next) {
+    if (!prev) return next;
+    const prevSeq = Number.isSafeInteger(prev.roomSeq) ? prev.roomSeq : -1;
+    const nextSeq = Number.isSafeInteger(next.roomSeq) ? next.roomSeq : -1;
+    const highPriorityReasons = new Set(["send", "join", "needs_human"]);
+    const prevHigh = highPriorityReasons.has(prev.reason);
+    const nextHigh = highPriorityReasons.has(next.reason);
+    const bestSeq = Math.max(prevSeq, nextSeq);
+    const preferPrevMeta = prevHigh && !nextHigh && nextSeq <= prevSeq;
+    return {
+      action: "room.updated",
+      eventName: "room.updated",
+      workspaceDir: next.workspaceDir || prev.workspaceDir,
+      roomId: next.roomId || prev.roomId,
+      ...(bestSeq >= 0 ? { roomSeq: bestSeq } : {}),
+      ...(preferPrevMeta
+        ? (prev.messageId ? { messageId: prev.messageId } : (next.messageId ? { messageId: next.messageId } : {}))
+        : (next.messageId ? { messageId: next.messageId } : (prev.messageId ? { messageId: prev.messageId } : {}))),
+      ...(preferPrevMeta
+        ? (prev.from ? { from: prev.from } : (next.from ? { from: next.from } : {}))
+        : (next.from ? { from: next.from } : (prev.from ? { from: prev.from } : {}))),
+      at: next.at || prev.at,
+      reason: preferPrevMeta ? prev.reason : (next.reason || prev.reason),
+    };
+  }
+
+  function scheduleRoomPush(e2eeStream, scopeKeyStr, frame) {
+    if (effectiveCoalesceMs <= 0) {
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    const nowMs = Date.now();
+    let bucket = roomPushBuckets.get(scopeKeyStr);
+    if (!bucket) {
+      pruneIdleBuckets(roomPushBuckets);
+      bucket = { lastSentMs: 0, timer: null, pending: null, stream: e2eeStream };
+      roomPushBuckets.set(scopeKeyStr, bucket);
+    }
+    bucket.stream = e2eeStream;
+    const elapsed = nowMs - bucket.lastSentMs;
+    if (!bucket.timer && elapsed >= effectiveCoalesceMs) {
+      bucket.lastSentMs = nowMs;
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    bucket.pending = mergeRoomFrame(bucket.pending, frame);
+    if (!bucket.timer) {
+      const delay = Math.max(10, effectiveCoalesceMs - Math.max(0, elapsed));
+      bucket.timer = setTimeout(() => {
+        bucket.timer = null;
+        const toSend = bucket.pending;
+        bucket.pending = null;
+        if (!toSend) return;
+        bucket.lastSentMs = Date.now();
+        try { pushToPairedOnlineClients(bucket.stream, toSend); } catch { /* ignore */ }
+      }, delay);
+      bucket.timer.unref?.();
+    }
+  }
+
+  function scheduleSessionPush(e2eeStream, sessionKeyStr, frame) {
+    const sig = `${frame.eventName}|${frame.hostId || ""}|${frame.sessionId || ""}|${frame.deliveryId || ""}|${frame.requestId || ""}|${frame.state || ""}`;
+    if (effectiveCoalesceMs <= 0) {
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    const nowMs = Date.now();
+    let bucket = sessionPushBuckets.get(sessionKeyStr);
+    if (!bucket) {
+      pruneIdleBuckets(sessionPushBuckets);
+      bucket = { lastSentMs: 0, lastSig: "", lastWasReply: false, timer: null, pending: null, stream: e2eeStream };
+      sessionPushBuckets.set(sessionKeyStr, bucket);
+    }
+    bucket.stream = e2eeStream;
+    const elapsed = nowMs - bucket.lastSentMs;
+    const isReplyReady = frame.eventName === "session.reply_ready";
+    if (elapsed < effectiveCoalesceMs && sig === bucket.lastSig) {
+      return;
+    }
+    if (isReplyReady && (!bucket.lastWasReply || sig !== bucket.lastSig)) {
+      if (bucket.timer) { clearTimeout(bucket.timer); bucket.timer = null; }
+      bucket.pending = null;
+      bucket.lastSentMs = nowMs;
+      bucket.lastSig = sig;
+      bucket.lastWasReply = true;
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    if (!bucket.timer && elapsed >= effectiveCoalesceMs) {
+      bucket.lastSentMs = nowMs;
+      bucket.lastSig = sig;
+      bucket.lastWasReply = isReplyReady;
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    // Never let a lower-priority session.updated downgrade a pending session.reply_ready.
+    if (!bucket.pending || bucket.pending.eventName !== "session.reply_ready" || isReplyReady) {
+      bucket.pending = frame;
+    }
+    if (!bucket.timer) {
+      const delay = Math.max(10, effectiveCoalesceMs - Math.max(0, elapsed));
+      bucket.timer = setTimeout(() => {
+        bucket.timer = null;
+        const toSend = bucket.pending;
+        bucket.pending = null;
+        if (!toSend) return;
+        bucket.lastSentMs = Date.now();
+        bucket.lastSig = `${toSend.eventName}|${toSend.hostId || ""}|${toSend.sessionId || ""}|${toSend.deliveryId || ""}|${toSend.requestId || ""}|${toSend.state || ""}`;
+        bucket.lastWasReply = toSend.eventName === "session.reply_ready";
+        try { pushToPairedOnlineClients(bucket.stream, toSend); } catch { /* ignore */ }
+      }, delay);
+      bucket.timer.unref?.();
+    }
+  }
+
+  function resolveAuthorizedWorkspaceScope(rawWsDir) {
+    const ws = cleanStr(rawWsDir, 400);
+    if (!ws || ws === "@all" || CUSTOM_ROOM_ID_RE.test(ws)) return "";
+    const direct = resolveAuthorizedRoomScope(ws);
+    if (direct) return direct;
+    if (typeof isWorkspaceAllowed === "function") return "";
+    if (ws.includes("\0") || /^\\\\/.test(ws) || /^\/\/[^/]/.test(ws) || UNIX_DEVICE_PREFIX_RE.test(ws)) return "";
+    if (ws.split(/[\\/]+/).includes("..")) return "";
+    const mountedDirs = [];
+    if (typeof buildWorkspacesPayload === "function") {
+      try {
+        const wsPayload = buildWorkspacesPayload();
+        for (const w of Array.isArray(wsPayload?.workspaces) ? wsPayload.workspaces : []) {
+          if (typeof w?.workspaceDir === "string" && w.workspaceDir.trim()) {
+            mountedDirs.push(w.workspaceDir.trim());
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    const activeWs = cleanStr(getActiveWorkspaceDir?.() || "", 400);
+    if (activeWs) mountedDirs.push(activeWs);
+    return isAuthorizedPreviewWorkspace(ws, { workspaceDirs: mountedDirs, exoHome });
+  }
+
+  function mergePreviewFrame(prev, next) {
+    if (!prev) return next;
+    return {
+      action: "preview.updated",
+      eventName: "preview.updated",
+      workspaceDir: next.workspaceDir || prev.workspaceDir,
+      versionId: next.versionId || prev.versionId || "",
+      label: next.label || prev.label || "",
+      kind: next.kind || prev.kind || "",
+      at: next.at || prev.at,
+    };
+  }
+
+  function schedulePreviewPush(e2eeStream, scopeKeyStr, frame) {
+    if (effectiveCoalesceMs <= 0) {
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    const nowMs = Date.now();
+    let bucket = previewPushBuckets.get(scopeKeyStr);
+    if (!bucket) {
+      pruneIdleBuckets(previewPushBuckets);
+      bucket = { lastSentMs: 0, timer: null, pending: null, stream: e2eeStream };
+      previewPushBuckets.set(scopeKeyStr, bucket);
+    }
+    bucket.stream = e2eeStream;
+    const elapsed = nowMs - bucket.lastSentMs;
+    if (!bucket.timer && elapsed >= effectiveCoalesceMs) {
+      bucket.lastSentMs = nowMs;
+      pushToPairedOnlineClients(e2eeStream, frame);
+      return;
+    }
+    bucket.pending = mergePreviewFrame(bucket.pending, frame);
+    if (!bucket.timer) {
+      const delay = Math.max(10, effectiveCoalesceMs - Math.max(0, elapsed));
+      bucket.timer = setTimeout(() => {
+        bucket.timer = null;
+        const toSend = bucket.pending;
+        bucket.pending = null;
+        if (!toSend) return;
+        bucket.lastSentMs = Date.now();
+        try { pushToPairedOnlineClients(bucket.stream, toSend); } catch { /* ignore */ }
+      }, delay);
+      bucket.timer.unref?.();
+    }
+  }
+
+  function dispose() {
+    for (const bucket of roomPushBuckets.values()) {
+      if (bucket.timer) { clearTimeout(bucket.timer); bucket.timer = null; }
+      bucket.pending = null;
+    }
+    roomPushBuckets.clear();
+    for (const bucket of previewPushBuckets.values()) {
+      if (bucket.timer) { clearTimeout(bucket.timer); bucket.timer = null; }
+      bucket.pending = null;
+    }
+    previewPushBuckets.clear();
+    for (const bucket of sessionPushBuckets.values()) {
+      if (bucket.timer) { clearTimeout(bucket.timer); bucket.timer = null; }
+      bucket.pending = null;
+    }
+    sessionPushBuckets.clear();
+  }
+
   function forwardDaemonEventToStream(e2eeStream, eventName, payload) {
     if (!e2eeStream || !payload || typeof payload !== "object") return;
     // Keep project-scoped events scoped and global approvals strictly global (no active-workspace fallback).
     const explicitWsDir = cleanStr(payload.workspaceDir || "", 400);
     const fallbackWsDir = explicitWsDir || cleanStr(getActiveWorkspaceDir?.() || "", 400);
+    if (
+      eventName === "preview.registered"
+      || eventName === "preview.switched"
+      || eventName === "preview.updated"
+      || eventName === "preview.approved"
+    ) {
+      const hasExplicitWs = typeof payload.workspaceDir === "string" && payload.workspaceDir.length > 0;
+      const rawWs = hasExplicitWs ? payload.workspaceDir : cleanStr(getActiveWorkspaceDir?.() || "", 400);
+      const safeWs = resolveAuthorizedWorkspaceScope(rawWs);
+      if (!safeWs) return;
+      const versionId = cleanStr(
+        payload.versionId || payload.currentVersionId || payload.approvedVersionId || payload.preview?.versionId || "",
+        120,
+      );
+      const label = cleanStr(payload.label || payload.preview?.label || "", 160);
+      const kind = cleanStr(payload.kind || payload.preview?.kind || "", 32);
+      const at = cleanStr(payload.at || payload.registeredAt || payload.updatedAt, 60) || new Date().toISOString();
+      const frame = {
+        action: "preview.updated",
+        eventName: "preview.updated",
+        workspaceDir: safeWs,
+        versionId,
+        label,
+        kind,
+        at,
+      };
+      const key = safeWs.replace(/\\/g, "/").toLowerCase();
+      schedulePreviewPush(e2eeStream, key, frame);
+      return;
+    }
+    if (eventName === "room.updated" || eventName === "room.needs_human") {
+      const safeWs = resolveAuthorizedRoomScope(payload.roomId || payload.workspaceDir || "");
+      if (!safeWs) return;
+      const rawSeq = Number(payload.roomSeq);
+      const roomSeq = Number.isSafeInteger(rawSeq) && rawSeq >= 0 ? rawSeq : undefined;
+      const messageId = cleanStr(payload.messageId, 120);
+      const from = cleanStr(payload.from, 80);
+      const at = cleanStr(payload.at, 60) || new Date().toISOString();
+      const reason = eventName === "room.needs_human"
+        ? "needs_human"
+        : (cleanStr(payload.reason, 60) || "updated");
+      const frame = {
+        action: "room.updated",
+        eventName: "room.updated",
+        workspaceDir: safeWs,
+        roomId: safeWs,
+        ...(roomSeq !== undefined ? { roomSeq } : {}),
+        ...(messageId ? { messageId } : {}),
+        ...(from ? { from } : {}),
+        at,
+        reason,
+      };
+      const key = safeWs.replace(/\\/g, "/").toLowerCase();
+      scheduleRoomPush(e2eeStream, key, frame);
+      return;
+    }
+    if (
+      eventName === "session.updated"
+      || eventName === "session.reply_ready"
+      || eventName === "session.reply"
+      || eventName === "session.message_sent"
+      || eventName === "session.message_injected"
+      || eventName === "session.delivery_acked"
+      || eventName === "web_ai.message_replied"
+    ) {
+      if (
+        (eventName === "session.message_sent" || eventName === "session.message_injected" || eventName === "session.delivery_acked")
+        && cleanStr(payload.fromHost, 80) === "project-room"
+      ) {
+        return;
+      }
+      const hostId = cleanStr(
+        payload.hostId || payload.targetHostId || (eventName === "web_ai.message_replied" ? "web_ai" : ""),
+        80,
+      );
+      const sessionId = cleanStr(payload.sessionId || payload.targetSessionId || payload.conversationId || "", 120);
+      const deliveryId = cleanStr(payload.deliveryId || payload.replyDeliveryId || "", 120);
+      if (!hostId && !sessionId && !deliveryId) return;
+      const requestId = sanitizePublicRequestId(payload);
+      const hasReply = Boolean(
+        eventName === "session.reply_ready"
+        || eventName === "session.reply"
+        || eventName === "web_ai.message_replied"
+        || (eventName === "session.message_sent" && (
+          (typeof payload.reply === "string" && payload.reply.trim().length > 0)
+          || payload.deliveryStatus === "replied"
+          || Boolean(payload.replyTo)
+        )),
+      );
+      const normalizedEvent = hasReply ? "session.reply_ready" : "session.updated";
+      const state = cleanStr(
+        payload.state
+          || (hasReply ? "replied" : "")
+          || (eventName === "session.delivery_acked" ? payload.ackStatus : "")
+          || (eventName === "session.message_injected" ? (payload.ackStatus || payload.transportStatus || "injected") : "")
+          || payload.deliveryStatus
+          || payload.ackStatus
+          || "updated",
+        40,
+      ) || (hasReply ? "replied" : "updated");
+      const at = cleanStr(payload.at || payload.updatedAt || payload.createdAt, 60) || new Date().toISOString();
+      const frame = {
+        action: normalizedEvent,
+        eventName: normalizedEvent,
+        ...(hostId ? { hostId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(deliveryId ? { deliveryId } : {}),
+        ...(requestId ? { requestId } : {}),
+        state,
+        at,
+      };
+      const bucketKey = `${hostId || "_"}:${sessionId || deliveryId || "_"}`;
+      scheduleSessionPush(e2eeStream, bucketKey, frame);
+      return;
+    }
     if (eventName === "question.opened") {
       const qid = cleanStr(payload.questionId || payload.eventId || payload.id, 100);
       e2eeStream.pushDecisionSync("*", {
@@ -797,5 +1237,6 @@ export function createE2eeStreamHandlers(deps = {}) {
     onDecisionResolve,
     onControlAction,
     forwardDaemonEventToStream,
+    dispose,
   };
 }

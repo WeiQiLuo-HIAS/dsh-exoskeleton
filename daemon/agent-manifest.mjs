@@ -17,7 +17,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { BUILTIN_MATURITY_MANIFEST } from "./extension-slots.mjs";
-import { buildCapabilityCatalog, buildCompactAgentRoutingMap } from "./capability-registry.mjs";
+import {
+  buildCapabilityCatalog,
+  buildCompactAgentRoutingMap,
+  loadLatestCapabilityRegistry,
+} from "./capability-registry.mjs";
 import { listLocalSnapshots } from "./local-backup-snapshot.mjs";
 import { sendJson as sendJsonDefault } from "../core/shared-http.mjs";
 import {
@@ -2346,7 +2350,18 @@ export async function buildAgentManifest(deps = {}) {
     assetCardsSummary = readCachedCompactAssetSummary(deps.exoHome);
   }
 
-  const catalogResult = enrichCatalogWithTeamSwarm(buildCapabilityCatalog({
+  const capReg = await loadLatestCapabilityRegistry({
+    modulePath: deps.capabilityRegistryPath,
+    hotReload: deps.hotReload,
+  }).catch(() => ({ buildCapabilityCatalog, buildCompactAgentRoutingMap }));
+  const buildCatalogFn = typeof capReg?.buildCapabilityCatalog === "function"
+    ? capReg.buildCapabilityCatalog
+    : buildCapabilityCatalog;
+  const buildRoutingMapFn = typeof capReg?.buildCompactAgentRoutingMap === "function"
+    ? capReg.buildCompactAgentRoutingMap
+    : buildCompactAgentRoutingMap;
+
+  const catalogResult = enrichCatalogWithTeamSwarm(buildCatalogFn({
     getExtensions: () => ({
       extensions: capabilities.extensions,
       detectedEcosystems: Array.isArray(capabilities.detectedEcosystems) ? capabilities.detectedEcosystems : [],
@@ -2354,7 +2369,7 @@ export async function buildAgentManifest(deps = {}) {
     ...(webAiStatus ? { webAiStatus } : {}),
     ...(gitTargetWs ? { workspaceDir: gitTargetWs } : {}),
   }));
-  const compactRoutingMap = ensureTeamSwarmInRoutingMap(catalogResult.compactRoutingMap || buildCompactAgentRoutingMap({ extensions: capabilities.extensions }));
+  const compactRoutingMap = ensureTeamSwarmInRoutingMap(catalogResult.compactRoutingMap || buildRoutingMapFn({ extensions: capabilities.extensions }));
 
   const degradedSources = [];
   if (capabilities.status === "degraded") degradedSources.push("capabilities");

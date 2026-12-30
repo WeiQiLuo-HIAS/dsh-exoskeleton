@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { cleanStr as cleanStrShared } from "../core/shared-text-ws.mjs";
+import { recordPreviewWorkspace } from "./mobile-file-share.mjs";
 
 export const MAX_QUICK_PREVIEW_HTML_BYTES = 512 * 1024;
 export const MAX_TOC_RESPONSE_BYTES = 3000;
@@ -268,12 +269,22 @@ export async function executeEnhancedWbPlan({
   args = {},
   callCtx = {},
   surface = null,
+  exoHome = "",
 }) {
   if (!kernel || typeof kernel.handleTool !== "function") {
     throw new Error("当前工作区内核未就绪，无法执行 wb_plan");
   }
   const cleanArgs = args && typeof args === "object" && !Array.isArray(args) ? args : {};
   const action = cleanStr(cleanArgs.action, 40).toLowerCase();
+  const recordPreviewLedger = () => {
+    try {
+      const explicitExoHome = typeof exoHome === "string" ? exoHome.trim() : "";
+      if (!explicitExoHome && !process.env.EXOSKELETON_HOME && (process.env.VITEST || process.env.NODE_TEST_CONTEXT)) {
+        return;
+      }
+      if (workspaceDir) recordPreviewWorkspace(workspaceDir, explicitExoHome ? { exoHome: explicitExoHome } : undefined);
+    } catch { /* non-fatal ledger write */ }
+  };
 
   // 1. Strictly read-only lightweight table-of-contents
   if (action === "toc" || action === "list") {
@@ -345,6 +356,7 @@ export async function executeEnhancedWbPlan({
         : (typeof regRes?.totalVersions === "number"
           ? regRes.totalVersions
           : (Array.isArray(regRes?.versions) ? regRes.versions.length : 1));
+      recordPreviewLedger();
       return {
         ok: true,
         action: "register",
@@ -407,6 +419,7 @@ export async function executeEnhancedWbPlan({
         callCtx,
       );
       previewUrl = cleanStr(switchRes?.previewUrl || regRes?.previewUrl, 400);
+      recordPreviewLedger();
     }
 
     const parentId = cleanStr(cleanArgs.parentId, 80);
@@ -475,5 +488,12 @@ export async function executeEnhancedWbPlan({
 
   // 3. Simplified `commit` pass-through + all existing standard actions unchanged
   const normalized = action === "commit" ? normalizeCommitPlanArgs(cleanArgs) : cleanArgs;
-  return kernel.handleTool("wb_plan", normalized, callCtx);
+  const result = await kernel.handleTool("wb_plan", normalized, callCtx);
+  if (action === "preview" && result?.ok !== false) {
+    const previewOp = cleanStr(cleanArgs.op ?? cleanArgs.previewOp ?? "register", 40).toLowerCase();
+    if (previewOp === "register" || previewOp === "switch" || previewOp === "approve") {
+      recordPreviewLedger();
+    }
+  }
+  return result;
 }

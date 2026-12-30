@@ -2,23 +2,30 @@
  * Controlled paired-mobile session media registry (`daemon/mobile-session-media.mjs`).
  *
  * Maps session attachment paths discovered by trusted server-side history parsers into opaque,
- * per-process HMAC tokens (`sm_<32-hex>`). The phone never receives or submits raw host file
- * paths. On read, every token is re-verified with `lstat` + `realpath` against strict allowlisted
- * user-attachment directories (rejecting symlinks, junctions, hard links, traversal, and internal
- * metadata files) and bounded to <= 4 MiB.
+ * HMAC-SHA256 tokens (`sm_<32-hex>`). When a persistent `exoHome` is provided, the 32-byte HMAC
+ * key is stored atomically at `<exoHome>/.session-media-secret` (`0o600`) so tokens stay stable
+ * across daemon restarts while remaining irreversible and path-opaque. The phone never receives
+ * or submits raw host file paths. On read, every token is re-verified with `lstat` + `realpath`
+ * against strict allowlisted user-attachment directories (rejecting symlinks, junctions, hard
+ * links, traversal, and internal metadata files) and bounded to <= 4 MiB.
  *
  * Pure Node ESM, zero external dependencies.
  */
 import { createHmac, randomBytes } from "node:crypto";
+import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isPathWithin, sameWorkspace } from "../core/shared-text-ws.mjs";
 
 export const SESSION_MEDIA_MAX_BYTES = 4 * 1024 * 1024;
+const SESSION_MEDIA_SECRET_FILENAME = ".session-media-secret";
+const SECRET_HEX_RE = /^[0-9a-f]{64}$/i;
+const MAX_SECRET_FILE_BYTES = 256;
 const MAX_REGISTRY_ENTRIES = 4096;
 const TOKEN_RE = /^sm_[0-9a-f]{32}$/;
 const SAFE_SESSION_ID_RE = /^[a-z0-9][a-z0-9._-]{0,119}$/i;
 const SAFE_HASH_DIR_RE = /^[0-9a-f]{64}$/i;
+const SAFE_ROOM_UPLOAD_FILE_RE = /^sha-[0-9a-f]{8,64}\.[a-z0-9]{1,12}$/i;
 const ANTIGRAVITY_PRODUCTS = new Set(["antigravity", "antigravity-cli", "antigravity-ide"]);
 const ALLOWED_KINDS = new Set(["image", "pdf", "audio", "file"]);
 
@@ -186,11 +193,108 @@ function isAllowedRelativeLayout(kind, relParts, expectedSessionId) {
     return true;
   }
 
+  if (kind === "room-uploads") {
+    // <exoHome>/room-uploads/sha-<hex>.<ext>
+    if (relParts.length !== 1) return false;
+    return SAFE_ROOM_UPLOAD_FILE_RE.test(relParts[0]);
+  }
+
   return false;
 }
 
-export function createSessionMediaRegistry({ exoHome = "", geminiRoot = "", maxEntries = MAX_REGISTRY_ENTRIES } = {}) {
-  const secret = randomBytes(32);
+function readValidPersistedSecret(secretPath) {
+  let st;
+  try {
+    st = lstatSync(secretPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { status: "missing", secret: null };
+    return { status: "unusable", secret: null };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { status: "unsafe", secret: null };
+  }
+  if (st.size <= 0 || st.size > MAX_SECRET_FILE_BYTES) {
+    return { status: "corrupt", secret: null };
+  }
+  try {
+    const raw = readFileSync(secretPath, "utf8").trim();
+    if (!SECRET_HEX_RE.test(raw)) return { status: "corrupt", secret: null };
+    return { status: "ok", secret: Buffer.from(raw, "hex") };
+  } catch {
+    return { status: "unusable", secret: null };
+  }
+}
+
+function loadOrCreatePersistedSecret(exoHome) {
+  if (typeof exoHome !== "string" || !exoHome.trim()) return randomBytes(32);
+  const resolvedExoHome = resolve(exoHome.trim());
+  if (!isSafeLocalAbsolutePath(resolvedExoHome)) return randomBytes(32);
+
+  try {
+    mkdirSync(resolvedExoHome, { recursive: true, mode: 0o700 });
+    const homeStat = lstatSync(resolvedExoHome);
+    if (homeStat.isSymbolicLink() || !homeStat.isDirectory()) return randomBytes(32);
+  } catch {
+    return randomBytes(32);
+  }
+
+  const secretPath = join(resolvedExoHome, SESSION_MEDIA_SECRET_FILENAME);
+  const existing = readValidPersistedSecret(secretPath);
+  if (existing.status === "ok" && existing.secret) return existing.secret;
+  if (existing.status === "unsafe" || existing.status === "unusable") return randomBytes(32);
+
+  const candidate = randomBytes(32);
+  const payload = `${candidate.toString("hex")}\n`;
+  const tmpPath = join(
+    resolvedExoHome,
+    `${SESSION_MEDIA_SECRET_FILENAME}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+
+  try {
+    writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    if (existing.status === "missing") {
+      try {
+        // Atomic no-clobber publish: if a concurrent instance wins, linkSync fails with EEXIST.
+        linkSync(tmpPath, secretPath);
+        return candidate;
+      } catch (linkErr) {
+        if (linkErr && linkErr.code === "EEXIST") {
+          const raced = readValidPersistedSecret(secretPath);
+          if (raced.status === "ok" && raced.secret) return raced.secret;
+          return randomBytes(32);
+        }
+        // Fallback for filesystems that disallow hard links
+        const recheck = readValidPersistedSecret(secretPath);
+        if (recheck.status === "ok" && recheck.secret) return recheck.secret;
+        if (recheck.status !== "missing") return randomBytes(32);
+        renameSync(tmpPath, secretPath);
+        const afterRename = readValidPersistedSecret(secretPath);
+        return (afterRename.status === "ok" && afterRename.secret) ? afterRename.secret : candidate;
+      }
+    }
+
+    // Corrupt regular file: replace atomically via rename
+    renameSync(tmpPath, secretPath);
+    const replaced = readValidPersistedSecret(secretPath);
+    return (replaced.status === "ok" && replaced.secret) ? replaced.secret : candidate;
+  } catch {
+    const fallbackRead = readValidPersistedSecret(secretPath);
+    if (fallbackRead.status === "ok" && fallbackRead.secret) return fallbackRead.secret;
+    return randomBytes(32);
+  } finally {
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+  }
+}
+
+export function createSessionMediaRegistry({
+  exoHome = "",
+  geminiRoot = "",
+  maxEntries = MAX_REGISTRY_ENTRIES,
+  persistSecret = true,
+} = {}) {
+  const secret = (persistSecret !== false && typeof exoHome === "string" && exoHome.trim())
+    ? loadOrCreatePersistedSecret(exoHome)
+    : randomBytes(32);
   const entries = new Map();
   const limitEntries = Number.isInteger(maxEntries) && maxEntries > 0 ? Math.min(maxEntries, 16384) : MAX_REGISTRY_ENTRIES;
 
@@ -249,6 +353,11 @@ export function createSessionMediaRegistry({ exoHome = "", geminiRoot = "", maxE
         const upDir = await resolveRealDir(join(realExo, "uploads"));
         if (upDir && isPathWithin(realExo, upDir)) {
           roots.push({ kind: "exo-uploads", dir: upDir, rawDir: rawUpDir });
+        }
+        const rawRoomUpDir = resolve(join(exoHome, "room-uploads"));
+        const roomUpDir = await resolveRealDir(join(realExo, "room-uploads"));
+        if (roomUpDir && isPathWithin(realExo, roomUpDir)) {
+          roots.push({ kind: "room-uploads", dir: roomUpDir, rawDir: rawRoomUpDir });
         }
       }
     }

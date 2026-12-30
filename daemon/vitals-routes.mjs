@@ -1312,12 +1312,19 @@ export function mountVitalsRoutes(webServer, opts = {}) {
         }
         if (typeof opts.onTelemetry === "function") {
           try {
+            const rawStepIdx = finiteNonNeg(body.stepIdx ?? body.step_idx ?? body.stepIndex ?? body.step_index);
+            const rawInvNum = finiteNonNeg(body.invocationNum ?? body.invocation_num);
             opts.onTelemetry({
               source,
               step: step !== null ? Math.floor(step) : telemetry.stepCount,
               hookEvent: typeof body.hookEvent === "string" ? body.hookEvent.trim() : "",
+              fullyIdle: typeof body.fullyIdle === "boolean" ? body.fullyIdle : null,
+              stepIdx: rawStepIdx !== null ? Math.floor(rawStepIdx) : null,
+              invocationNum: rawInvNum !== null ? Math.floor(rawInvNum) : null,
+              toolName: typeof body.toolName === "string" ? body.toolName.trim().slice(0, 80) : "",
               terminationReason: typeof body.terminationReason === "string" ? body.terminationReason.trim() : "",
               hasError: body.hasError === true,
+              error: typeof body.error === "string" ? body.error.trim().slice(0, 240) : "",
               conversationId: typeof body.conversationId === "string" ? body.conversationId.trim() : "",
               modelName: typeof body.modelName === "string" ? body.modelName.trim() : "",
               cwd: typeof body.cwd === "string" ? body.cwd.trim() : "",
