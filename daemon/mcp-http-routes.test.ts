@@ -471,6 +471,16 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
     expect(sessionsCompact.isError).not.toBe(true);
     expect(sessionsCompact.structuredContent.compact).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(sessionsCompact.structuredContent), "utf8")).toBeLessThan(4096);
+    const sessionsQueried = await mcpCall("exo_bus", { op: "sessions", query: "not-matching-anything-xyz", limit: 5 });
+    expect(sessionsQueried.isError).not.toBe(true);
+    expect(sessionsQueried.structuredContent.compact).toBe(true);
+    expect(sessionsQueried.structuredContent.query).toBe("not-matching-anything-xyz");
+    expect(Array.isArray(sessionsQueried.structuredContent.sessions)).toBe(true);
+    expect(sessionsQueried.structuredContent.sessions.length).toBe(0);
+    for (const h of sessionsQueried.structuredContent.hosts || []) {
+      expect(h.models).toBeUndefined();
+    }
+    expect(Buffer.byteLength(JSON.stringify(sessionsQueried.structuredContent), "utf8")).toBeLessThan(1200);
     const sessionsFull = await mcpCall("exo_bus", { op: "sessions", full: true });
     expect(sessionsFull.isError).not.toBe(true);
     expect(sessionsFull.structuredContent.compact).toBeUndefined();

@@ -1,14 +1,14 @@
-# Exoskeleton (dsh-exoskeleton) — v0.8.1
+# Exoskeleton (dsh-exoskeleton) — v0.8.2
 
 [Download Windows Installer (v0.8.1)](https://github.com/WeiQiLuo-HIAS/dsh-exoskeleton/releases/latest) · [Live Interactive Demo](https://weiqiluo-hias.github.io/dsh-exoskeleton/) · [Android Companion: ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind) · [简体中文](README.md) · [AI Assistant Guide](AGENTS.md)
 
 **Exoskeleton** is a free, open-source local collaboration workbench that sits alongside the AI apps you already use (Antigravity, Codex, DSH, browser web AIs, and more). It does not replace your existing tools or force new habits. **If you run into any setup, pairing, or configuration question, just paste it along with this repo link to the AI you already have open and let it handle it for you.**
 
-![Exoskeleton Workbench v0.8.1 Preview: 6-item primary navigation, Task Board landing, and right-hand Side Peek ticket drawer](docs/assets/preview.png)
+![Exoskeleton Workbench v0.8.2 Preview: 6-item primary navigation, Task Board landing, History & third-party extension slots, and right-hand Side Peek ticket drawer](docs/assets/preview.png)
 
 ---
 
-## 1. What It Helps You Do (v0.8.1)
+## 1. What It Helps You Do (v0.8.2)
 
 1. **Clean modern desktop workspace — standalone app or native Antigravity side pane**  
    Install the standalone Windows app in two clicks (bundled runtime, edge quick-chat tab, system tray, and stacked non-overlapping alerts—no Node.js required), or open the identical unified interface inside Antigravity's native side pane or DSH's right sidebar. Navigation stays clean with 6 primary entries (**All Projects**, **Tasks**, **Workflows**, **AI Rooms**, **Team Swarm**, **Knowledge & Memory**), a 2-level collapsible tree for pinned rooms and project spaces (hover to reveal quick Task / Preview actions), Warm Paper / Deep Ink Night themes, a collapsible right inspector, and an OS-aware `Ctrl+K` / `⌘K` command palette with natural-language search. Resolved confirmations fade away automatically across devices so stale alerts never linger.

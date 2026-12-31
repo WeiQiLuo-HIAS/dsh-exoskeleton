@@ -7,6 +7,21 @@ description: 在任意反重力对话中直连本机独立外骨骼服务：打�
 
 本插件把反重力接入本机唯一运行的**外骨骼独立服务**（通过 `~/.exoskeleton/runtime.json` 自动发现或静默拉起），与本机其他 AI 软件及手机 ShellMind 共用同一份本地记忆、工作流、预览与任务进度。和普通用户对话时请全程使用日常大白话，不向用户堆砌内部术语。
 
+## 10 秒高频速查（普通业务会话直接照抄，无需翻长协议）
+
+1. **给本机另一个会话传一句话（2 步即成，绝不传 `full: true`）**：
+   - 第 1 步按关键词或 ID 前缀查目标：`exo_bus({ "op": "sessions", "query": "关键词或前8位ID" })`（返回精简命中项，含 `hostId` 与 `id`，不附冗余模型清单）；
+   - 第 2 步直接发送：`exo_bus({ "op": "send_session", "targetHostId": "antigravity", "targetSessionId": "<目标id>", "message": "正文", "wake": "existing", "idempotencyKey": "唯一请求号" })`（传了 `targetSessionId` 默认直达已有会话、绝不会新建窗口，无需额外传 `mode`；只传唯一 `targetSessionId` 时中枢也会自动匹配 `targetHostId`；对方即使正在忙 `RUN_STATE_RUNNING` 也会安全排入队列、不打断当前步骤；发给反重力已有会话经授权立即唤醒带 `wake: "existing"`，只留信才传 `"queue"`；即时传话唤醒用 `send_session`，仅留离线便笺才用 `handoff`）。
+2. **从当前私聊请同伴一起聊 & 单独停止共享**：
+   - 发起讨论：`node scripts/exo-thought.mjs discuss`（标准输入传 `{"to":"同伴名","from":"起点几字原话"}`）；回看长帖传 `{"tail":20,"budgetChars":4000}` 按 `next` 续读，找中途改口传 `{"find":"关键词"}`；
+   - **只停后续私聊共享（不误停整帖）**：`node scripts/exo-thought.mjs stop` 传 `{"scope":"sharing"}`（后端动作 `stop_sharing` / `dialogue_stop`；省略 `scope` 才会停掉整个帖子）。
+3. **第三方本地软件零改造热插拔与整页视图替换**：
+   - 挂入本机 Web/MCP 工具：`exo_organ({ "op": "register_extension", "id": "...", "name": "...", "hostKind": "local_web", "url": "http://127.0.0.1:<port>/", "healthUrl": "...", "slotTypes": ["stage_tab"], "replacesDefaultView": "vault", "persist": true })`；
+   - 一键整页替换或切回内置视图：`exo_organ({ "op": "replace_view", "view": "vault|memory|preview|blueprint|progress", "extensionId": "<id或空字符串恢复内置>" })`；实时探活：`exo_organ({ "op": "extension_health", "id": "<id>" })`。
+4. **手机配对新建电脑会话与 AI 自主台账卫生**：
+   - 手机远程新建电脑会话由中枢 `POST /api/exoskeleton/mobile/sessions/create`（E2EE `session.create`）承载；
+   - 对话里方案已变更或问题已解决时，负责该项目的 Agent 主动用 `wb_ticket(action="retire")`、`wb_plan(action="cleanup_drafts")`、`wb_plan(action="preview", op="prune")` 清理旧台账，不留给人类手工打钩。
+
 ## 铁律：直接走外骨骼工具，不绕道其他客户端
 
 - 需要连手机、查本地记忆、跑循环工作流、推预览或借其他在线软件能力时，直接调用 `exoskeleton-shell_bridge` 的工具。
@@ -19,8 +34,8 @@ description: 在任意反重力对话中直连本机独立外骨骼服务：打�
 | 打开外骨骼面板 | `open_exoskeleton({})` | 可选 `tab`：`overview` / `mobile` / `previews` / `vault`（界面对人类注意力保持克制，平时 0 噪音，有真实待决/分歧时自动浮现） |
 | 查记忆、翻历史、分层管理偏好或盲审 | `exo_memory({ "op": "search", "query": "..." })` | 全量支持 `search`（`blindReview: true` 屏蔽旧思路）、`probe`（只读钻取历史带行号）、`read`、`tree`、`propose`、`mark_stale`、`save_preference`（支持 1 字段直存 `{ op: "save_preference", rule: "..." }` 自动取标题并去重，自动呈现在 `project_resume` 与 `manifest` 中）/`list_preferences`/`revoke_preference`、`save_ephemeral`/`recall_recipe`（单次事实隔离与「照上次的来」安全复现）、`hygiene`/`handoff`、`sync` |
 | 查手机、配对、直出预览、改前快照撤回、恢复单项目或带条件防覆盖保存 | `exo_exec({ "op": "mobile_status" })` | 全量支持 `state`、`project_resume`（单项目现场一键恢复并带出活跃个人偏好，绝不串项目）、`mobile_status`、`mobile_pair`、`mobile`（优先 `bg_scroll_collect` 纯文本+离线识字）、`preview`（`previewOp="register"` 支持直传 `html`/`content` 字符串 <=512KB 自动落盘到 `.workbench/preview/` 并默认切换返回预览 URL，同时支持 `.workbench/previews/` 与 `.workbench/sandbox/`）、`undo`（`undoOp="list"|"snapshot"|"revert"` 直连免 Git 普通文件夹本地轻量备份与 Git 撤回）、`artifact_track`/`artifact_check`/`artifact_write`（SHA-256 人类手改防覆盖登记、核对与带条件写入） |
-| 查全知能力目录、资产盘点卡、跨软件列会话/发消息/借模型、外部 AI 交接包、公网 frp 双向中转与调度边界 | `exo_bus({ "op": "manifest" })` | 首次接入或不确定能力时先调 `manifest`（默认精简 <22KB，含活跃偏好与本机实时快照）；`assets` 查本机 AI 软件/项目/插件资产卡（默认紧凑，`refresh: true` 重扫）；`sessions` 默认紧凑输出 `<4KB`（传 `full: true` 看完整详单），可直接核对本机活跃对话时间与状态；全量支持 `status`、`capabilities`、`directory`、`borrow`、`send_session`/`session_status`/`read_delivery`/`ack_delivery`、`handoff_pack`/`handoff_ready`（一键去噪脱敏改动交接包与桌面浮岛完工推送）、`mobile_relay`/`frp_status`、`overview`、`snooze_question`、`policies`/`set_policy`/`check_policy`/`notify_policy`/`quiet_digest`、`sync`/`timeline`、`handoff`/`inbox`/`ack_handoff` |
-| 运行循环工作流、跨端项目协作、并发多方盲审、扩展插槽或热插拔器官 | `exo_organ({ "op": "list" })` | `list` 返回全部零件、核心工具、第三方扩展与内置能力诚实成熟度声明；`call` 统一调用 `project-team`（跨端方向换版、分工协商与同版独立验收）、`workflow-loop`、`war-room`、`adaptive-swarm` 与外部扩展工具；`review_dispatch` 并发盲审调度与自动反回音壁对照；`review_compare` 手动记录/查看分歧对照；`extensions`/`register_extension`/`unregister_extension` 热插拔自定义视图/工具；`adapter_spec` 读取完整自适配契约 |
+| 查全知能力目录、资产盘点卡、跨软件搜会话/传话/借模型、外部 AI 交接包、公网 frp 双向中转与调度边界 | `exo_bus({ "op": "manifest" })` | 首次接入或不确定能力时先调 `manifest`（默认精简 <22KB，含活跃偏好与本机实时快照）；`assets` 查本机 AI 软件/项目/插件资产卡（默认紧凑，`refresh: true` 重扫）；`sessions` 默认紧凑输出 `<4KB`，**找会话务必传 `query`（按标题/项目/ID 前缀过滤）而不是 `full: true`**；`send_session` 传唯一 `targetSessionId` 可自动匹配宿主（立即唤醒反重力已有会话带 `wake: "existing"` 与 `idempotencyKey`）；全量支持 `status`、`capabilities`、`directory`、`borrow`、`session_status`/`read_delivery`/`ack_delivery`、`handoff_pack`/`handoff_ready`、`mobile_relay`/`frp_status`、`overview`、`snooze_question`、`policies`/`set_policy`/`check_policy`/`notify_policy`/`quiet_digest`、`sync`/`timeline`、`handoff`/`inbox`/`ack_handoff` |
+| 运行循环工作流、跨端项目协作、并发多方盲审、扩展插槽与整页视图替换 | `exo_organ({ "op": "list" })` | `list` 返回全部零件、核心工具、第三方扩展与内置能力诚实成熟度声明；`call` 统一调用 `project-team`（跨端方向换版、分工协商与同版独立验收）、`workflow-loop`、`war-room`、`adaptive-swarm` 与外部扩展工具；`review_dispatch` 并发盲审调度与自动反回音壁对照；`review_compare` 手动记录/查看分歧对照；`extensions`/`register_extension`/`unregister_extension`/`replace_view`/`extension_health` 热插拔第三方本地工具、实时探活与整页替换 `vault`/`memory`/`preview`/`blueprint`/`progress` 并一键恢复内置；`adapter_spec` 读取完整自适配契约 |
 | 读写项目蓝图、沙盒预览与批注 | `exo_organ({ "op": "call", "organId": "wb_plan", "action": "toc", "workspaceDir": "<项目目录>" })` | 查目录优先用 `toc`/`list`（空查 `overview` 不传写字段时也自动安全只读返回 `<3KB` 摘要）；1 步写方案加预览用 `quick`（兼容顶层平铺 `title`/`content`/`previewHtml`/`draftNote`/`autoShow`）；也支持 `overview` / `commit` / `remove` / `draft` / `adopt_draft` / `discard_draft` / `unadopt_draft` / `annotate` / `preview`；完整示范见 `shells/BLUEPRINT_KIT.md` |
 | 拆工单、成品可达性交付、独立验收与防死循环自动返工 | `exo_organ({ "op": "call", "organId": "wb_ticket", "args": { "action": "dispatch", "nodeId": "...", "hold": true }, "workspaceDir": "<项目目录>" })` | 搭配 `wb_submit`（校验交付物真实落盘可达，防止仅接单误入验收）与 `wb_review`（物理拦截开发者自签 pass、支持自动返工并在重复无新证据时提前升级人类拍板） |
 | 改普通文件夹文件前留底备份（无需 Git） | `exo_exec({ "op": "undo", "undoOp": "snapshot", "filePath": "...", "note": "...", "workspaceDir": "<目录>" })` | 直接经 `exo_exec(op="undo")` 或 `POST /api/exoskeleton/undo/snapshot` 对普通文件夹（非 Git 目录）拍改前本地轻量快照，不污染原目录；配合 `undoOp="list"` / `GET /api/exoskeleton/undo/list` 与 `undoOp="revert"` / `POST /api/exoskeleton/undo/revert` 随时无损撤回（还原前自动再备份当前版本） |

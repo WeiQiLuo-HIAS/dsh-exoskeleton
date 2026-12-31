@@ -27,7 +27,8 @@
 | 同一类工作需要反复多轮微调（改图、精修、调参）且每轮要人眼确认 | **循环工作流与微调分支**：注册多轮闭环流程，支持从任意轮次拉出隔离分支试做，满意合回主线、不满意丢弃 | `workflow-loop`（`exo_organ`） |
 | 机主要离开电脑、在实验室或外出时仍想看进度、收原图、拍板或直接开电脑新会话 | **手机随身伴侣 ShellMind**：一次扫码配对，经局域网或 E2EE 加密公网直连；支持远程查看进度、收发高清附件、审批拍板以及从手机直接新建电脑 AI 会话 | 配对码 `/api/workbench-v2/mobile/pair-uri`、新建会话 `POST /api/exoskeleton/mobile/sessions/create` |
 | 机主想做多人跨电脑协作（如课题组同门一起带各自本机 AI 讨论） | **团队协作 E2EE 群**：每台电脑本地跑自己的 AI，经加密通道跨机同步群聊，平时纯聊天不耗额度 | 团队协作面板 / `team-swarm` |
-| 机主不满意某块内置视图（如历史版本/文件管理），或想接入自己/朋友开发的软件 | **开放接口与整页替换槽位**：保留全部 `/undo/*`、`/files/*` 等标准接口，并通过扩展注册直接整页替换内置页签（如 `replacesDefaultView: "vault"`） | `POST /api/exoskeleton/extensions/register`、`POST /api/exoskeleton/extensions/replace-view` |
+| 需要在本机不同对话之间快速传话，或把当前私聊里的某一段直接请同伴一起讨论并随时停共享 | **2 步跨会话传话 & 讨论原话（单路停止共享）**：先用 `exo_bus(sessions, query)` 秒搜目标会话再 `send_session(wake="existing")`；讨论原话用 `exo-thought.mjs discuss`/`transcript`/`stop`（传 `scope:"sharing"` 仅停共享不停整帖） | `exo_bus(sessions/send_session)`、`POST /api/exoskeleton/thought`（`stop_sharing` / `dialogue_stop`） |
+| 机主不满意某块内置视图（如历史版本/文件管理），或想接入自己/朋友开发的软件 | **开放接口与整页替换槽位**：保留全部 `/undo/*`、`/files/*` 等标准接口，通过扩展注册与实时探活直接整页替换内置页签（`vault` / `memory` / `preview` / `blueprint` / `progress`），离线自动降级并随时一键切回内置 | `exo_organ(register_extension / replace_view / extension_health)`、`POST /api/exoskeleton/extensions/register`、`POST /api/exoskeleton/extensions/replace-view`、`GET /api/exoskeleton/extensions/health` |
 | 机主明确提出给中文论文/答辩讲稿去 AI 味，或做房间/耳机音场循环调校 | **内置专项离线示范教具**：随包自带 2 套免联网示范与本地自检脚本，仅在机主有对应需求时按需调用 | `GET /api/exoskeleton/desktop/kits`、`GET /api/exoskeleton/desktop/kits/doc` |
 | 机主担心改动弄乱普通文件夹原件，或需要快速回退 | **无损轻量快照与一键撤回**：普通文件夹无需 Git 也能改前留快照、随时恢复上一步 | `GET /api/exoskeleton/undo/list`、`POST /api/exoskeleton/undo/snapshot`、`POST /api/exoskeleton/undo/revert` |
 
@@ -50,8 +51,9 @@
 ## 四、开放接口速查（供脚本与外部软件对接）
 
 - 完整机器可读能力清单：`GET /api/exoskeleton/agent/manifest`
-- 跨宿主会话目录与发消息：`GET /api/exoskeleton/sessions`、`POST /api/exoskeleton/sessions/send`
+- 跨宿主会话搜索与快速传话：`exo_bus({ op: "sessions", query })`、`exo_bus({ op: "send_session", targetSessionId, message, wake: "existing", idempotencyKey })`（`GET /api/exoskeleton/sessions`、`POST /api/exoskeleton/sessions/send`）
+- 讨论原话与单路停止共享：`POST /api/exoskeleton/thought`（`discuss`、`transcript`、`reply`、`stop_sharing` / `dialogue_stop`）
 - 手机配对新建电脑会话：`GET /api/exoskeleton/mobile/sessions`、`POST /api/exoskeleton/mobile/sessions/create`
 - 文件与版本撤回接口：`GET /api/exoskeleton/undo/list`、`POST /api/exoskeleton/undo/snapshot`、`POST /api/exoskeleton/undo/revert`、`GET /api/exoskeleton/mobile/files/recent`、`GET /api/exoskeleton/mobile/files/download`
-- 扩展注册与整页视图替换：`POST /api/exoskeleton/extensions/register`、`POST /api/exoskeleton/extensions/replace-view`
+- 扩展注册、探活与整页视图替换：`exo_organ(register_extension / replace_view / extension_health)`、`POST /api/exoskeleton/extensions/register`、`POST /api/exoskeleton/extensions/replace-view`、`GET /api/exoskeleton/extensions/health`
 - 随包离线专项示范教具（2 套：论文与答辩去 AI 味儿、房间或耳机音场循环调校）：`GET /api/exoskeleton/desktop/kits`

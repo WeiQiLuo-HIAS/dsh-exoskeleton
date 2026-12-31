@@ -22,6 +22,9 @@
   - `GET /api/exoskeleton/mobile/sessions` 按宿主诚实下发 `supportsCreateLive`、`models`、不支持原因及去重后的本机项目目录 `workspaces`。
   - 专用配对新建接口统一支持 Antigravity（原生 `ConversationService/CreateConversation`，可选项目与 5 档模型）与 DeepSeek Harness（`mode: "new"`，支持默认模型与精确供应商/模型选型），带设备隔离幂等保护防止弱网重复建窗，创建成功后立即刷新缓存并同步暴露 `receiptSupported`。
   - 同步放行 E2EE 加密通道、USB 直连通道与全双工 E2EE 流式通道（`session.create` / `session.create_ack`）。
+- **跨会话传话 2 步直达与精简检索**：
+  - `exo_bus(op="sessions")` 正式暴露 `query` / `keyword` / `limit` 筛选参数，带 `query` 查询时自动省略冗余模型表，命中结果压缩至 ~1 KB 以内，避免普通业务会话误用 `full: true` 触发超长落盘截断。
+  - `exo_bus(op="send_session")` 支持仅传唯一 `targetSessionId` 自动解析对应宿主，并在 `SKILL.md` / `AGENTS.md` / `docs/AGENT_GUIDE.md` 顶部提供 10 秒可照抄速查与在线演示页（`docs/demo/index.html`）v0.8.2 全功能互动同步。
 - **凭证自动保活与手机端会话列表展示修复**：
   - `scripts/exo-team.mjs` 与 `scripts/exo-room.mjs` 增加纯内存态 `agyChannel` 自动同步保活，解决重启桌面服务后反重力新建通道变灰问题；同时在通道失效时诚实回退，不报假绿。
   - 修复 `mobile-project-receiver.mjs` 合并会话时 `反重力 · 外骨骼` 占位名覆盖真实会话标题的问题，并在 `mobile-host-routes.mjs` 中自动清理纯本地磁盘路径摘要。

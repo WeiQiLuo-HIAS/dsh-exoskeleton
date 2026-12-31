@@ -106,7 +106,7 @@ export const MCP_HTTP_TOOLS = Object.freeze([
   },
   {
     name: "exo_bus",
-    description: "查询能力目录与本机快照(manifest，先查接入条件与当前在线状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，支持 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)、可借能力目录(directory)、跨宿主借力(borrow)、列出全机在线会话(sessions，默认紧凑 <4KB，传 full=true 看完整详情)、经授权给宿主会话发消息、查投递与签收，排队或注入均不代表已读(send_session/session_status/read_delivery/ack_delivery)、一键生成给外部AI查bug的去噪脱敏改动交接包与高价值完工交接信号(handoff_pack/handoff_ready)、公网E2EE电脑反控手机双向中转与frp隧道状态(mobile_relay/frp_status)、按需读取各工作区当前客观状态快照(overview，供AI需要汇总时调用)、待决项稍后再看(snooze_question)、读写调度规则/专注时段与费用边界(policies/set_policy/check_policy/notify_policy/quiet_digest)、读写共享时间线(sync/timeline)以及跨会话非侵入式交接便笺(handoff/inbox/ack_handoff)。只留便笺用 tryLiveWake=false。发件人用 handoff_status 加 noteId 或 idempotencyKey 只读回执。支持显式传 workspaceDir / sessionId。",
+    description: "查询能力目录与本机快照(manifest，先查接入条件与当前在线状态)、本机软件/项目/插件资产盘点卡(assets，默认紧凑，支持 refresh=true 重扫)、中枢健康状态(status)、能力明细(capabilities)、可借能力目录(directory)、跨宿主借力(borrow)、列出或按关键词筛选全机在线会话(sessions，找会话优先传 query/keyword，勿传 full=true)、经授权给宿主会话传话并唤醒对方、查投递与签收，排队或注入均不代表已读(send_session/session_status/read_delivery/ack_delivery；传 targetSessionId+wake=\"existing\" 默认直达已有会话不会新建窗口，目标正在忙也会安全排队不打断，唯一 targetSessionId 可自动匹配 targetHostId)、一键生成给外部AI查bug的去噪脱敏改动交接包与高价值完工交接信号(handoff_pack/handoff_ready)、公网E2EE电脑反控手机双向中转与frp隧道状态(mobile_relay/frp_status)、按需读取各工作区当前客观状态快照(overview，供AI需要汇总时调用)、待决项稍后再看(snooze_question)、读写调度规则/专注时段与费用边界(policies/set_policy/check_policy/notify_policy/quiet_digest)、读写共享时间线(sync/timeline)以及仅留离线交接便笺(handoff/inbox/ack_handoff；只留便笺用 tryLiveWake=false，即时传话唤醒请用 send_session)。发件人用 handoff_status 加 noteId 或 idempotencyKey 只读回执。支持显式传 workspaceDir / sessionId。",
     inputSchema: {
       type: "object",
       properties: {
@@ -115,8 +115,8 @@ export const MCP_HTTP_TOOLS = Object.freeze([
         action: { type: "string" }, args: { type: "object" }, dryRun: { type: "boolean" }, idempotent: { type: "boolean" },
         topic: { type: "string" }, message: { type: "string" }, to: { type: "string" },
         targetWorkspaceDir: { type: "string" }, targetSessionId: { type: "string" }, conversationId: { type: "string" }, targetRole: { type: "string" },
-        mode: { type: "string", enum: ["existing", "new", "auto"] }, model: { type: "string" }, provider: { type: "string" },
-        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 发往反重力已有会话时可选。queue 只留信。existing 经授权用目标会话 UUID 和稳定的 idempotencyKey 请求后台提示，可能消耗订阅。属于项目时传 workspaceDir 绝对目录。按原编号核对签收。" },
+        mode: { type: "string", enum: ["existing", "new", "auto"], description: "send_session 模式（传了 targetSessionId 时默认走已有会话不新建窗口，可省略）。" }, model: { type: "string" }, provider: { type: "string" },
+        wake: { type: "string", enum: ["existing", "queue"], description: "send_session 发往反重力已有会话时可选：existing 直接唤醒（需目标会话 UUID 和稳定 idempotencyKey，目标正在忙也会安全排入队列不打断当前步骤），queue 仅留信不唤醒。属于项目时传 workspaceDir 绝对目录。" },
         projectId: { type: "string" }, waitForReply: { type: "boolean" }, deliveryId: { type: "string" },
         forHost: { type: "string", description: "read_delivery 的收件或发件宿主筛选。" },
         forSessionId: { type: "string", description: "与 forHost 匹配同一侧的会话。列表仅看未签收项时传 includeAcked=false。" }, status: { type: "string" },
@@ -136,7 +136,10 @@ export const MCP_HTTP_TOOLS = Object.freeze([
         kind: { type: "string" }, consume: { type: "boolean" }, ticketId: { type: "string" },
         needDecision: { type: "boolean" }, options: { type: "array", items: { type: "string" } }, markRead: { type: "boolean" },
         refresh: { type: "boolean", description: "op=assets 时传 true 触发实时重扫。" },
-        full: { type: "boolean", description: "op=manifest / sessions / assets 时传 true 返回完整详单（默认返回紧凑摘要）。" },
+        query: { type: "string", description: "op=sessions 时按标题、项目名、宿主名、会话 ID 前缀或最近消息关键词筛选，避免拉全量撑爆输出。" },
+        keyword: { type: "string", description: "op=sessions 的 query 兼容别名。" },
+        limit: { type: "number", description: "op=sessions 最大返回会话条数（默认紧凑模式最多 20 条）。" },
+        full: { type: "boolean", description: "op=manifest / sessions / assets 时传 true 返回完整详单（默认返回紧凑摘要，找会话优先用 query 筛选而非 full=true）。" },
         workspaceDir: { type: "string" }, sessionId: { type: "string" },
       },
       required: ["op"],
@@ -309,10 +312,17 @@ function extractOrganArgs(args = {}) {
   return base;
 }
 
-export function buildCompactSessionsPayload(raw = {}) {
+export function buildCompactSessionsPayload(raw = {}, opts = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
   const rawSessions = Array.isArray(src.sessions) ? src.sessions : [];
   const rawHosts = Array.isArray(src.hosts) ? src.hosts : [];
+  const rawQuery = typeof opts.query === "string" && opts.query.trim()
+    ? opts.query.trim()
+    : (typeof opts.keyword === "string" ? opts.keyword.trim() : "");
+  const terms = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const explicitLimit = typeof opts.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
+    ? Math.min(200, Math.floor(opts.limit))
+    : 0;
   const trimStr = (v, max = 140) => {
     const s = typeof v === "string" ? v.trim() : "";
     return s.length > max ? `${s.slice(0, max - 1)}…` : s;
@@ -324,7 +334,15 @@ export function buildCompactSessionsPayload(raw = {}) {
     runState: trimStr(s?.runState || "RUN_STATE_IDLE", 32),
     workspaceDir: trimStr(s?.workspaceDir || s?.cwd, 180),
     updatedAt: trimStr(s?.updatedAt || s?.updateTime, 48),
+    ...(s?.lastMessagePreview ? { lastMessagePreview: trimStr(s.lastMessagePreview, 80) } : {}),
   });
+  const matchesQuery = (s) => {
+    if (terms.length === 0) return true;
+    const hay = [
+      s?.title, s?.projectName, s?.workspaceDir, s?.cwd, s?.id, s?.sessionId, s?.hostId, s?.hostName, s?.lastMessagePreview,
+    ].filter(Boolean).join(" ").toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  };
   const runStateRank = (runState) => {
     const upper = String(runState || "").trim().toUpperCase();
     if (upper === "RUN_STATE_RUNNING" || upper === "RUNNING" || upper === "WORKING" || upper === "BUSY") return 2;
@@ -338,10 +356,11 @@ export function buildCompactSessionsPayload(raw = {}) {
     const ms = Date.parse(s);
     return Number.isFinite(ms) ? ms : 0;
   };
+  const includeModels = terms.length === 0;
   const compactHosts = rawHosts.map((h) => {
     const dedupModels = [];
     const seenKeys = new Set();
-    if (Array.isArray(h?.models)) {
+    if (includeModels && Array.isArray(h?.models)) {
       for (const m of h.models) {
         const mid = trimStr(typeof m === "string" ? m : m?.id, 64);
         if (!mid) continue;
@@ -367,26 +386,30 @@ export function buildCompactSessionsPayload(raw = {}) {
       ...(dedupModels.length > 0 ? { models: dedupModels } : {}),
     };
   });
-  const allProjected = rawSessions.map(projectSession).sort((a, b) => {
+  const filteredRaw = terms.length > 0 ? rawSessions.filter(matchesQuery) : rawSessions;
+  const allProjected = filteredRaw.map(projectSession).sort((a, b) => {
     const rankDiff = runStateRank(b.runState) - runStateRank(a.runState);
     if (rankDiff !== 0) return rankDiff;
     const timeDiff = updatedAtMs(b.updatedAt) - updatedAtMs(a.updatedAt);
     if (timeDiff !== 0) return timeDiff;
     return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
   });
+  const cappedProjected = explicitLimit > 0 ? allProjected.slice(0, explicitLimit) : allProjected;
   const assemble = (sessions, hosts, truncated = false) => ({
     ok: src.ok !== false,
     compact: true,
     hostCount: compactHosts.length,
     sessionCount: allProjected.length,
+    totalSessionCount: rawSessions.length,
+    ...(rawQuery ? { query: rawQuery } : {}),
     hosts,
     sessions,
-    ...(truncated ? { truncated: true, returnedSessions: sessions.length } : {}),
+    ...(truncated || allProjected.length > sessions.length ? { truncated: true, returnedSessions: sessions.length } : {}),
   });
-  let out = assemble(allProjected, compactHosts, false);
+  let out = assemble(cappedProjected, compactHosts, false);
   if (Buffer.byteLength(JSON.stringify(out), "utf8") <= COMPACT_SESSIONS_MAX_BYTES) return out;
   for (const limit of [24, 16, 10, 6, 3]) {
-    out = assemble(allProjected.slice(0, limit), compactHosts, true);
+    out = assemble(cappedProjected.slice(0, limit), compactHosts, true);
     if (Buffer.byteLength(JSON.stringify(out), "utf8") <= COMPACT_SESSIONS_MAX_BYTES) return out;
   }
   const leanHosts = compactHosts.map((h) => ({
@@ -396,7 +419,7 @@ export function buildCompactSessionsPayload(raw = {}) {
     sessionCount: h.sessionCount,
     ...(h.models ? { models: h.models.slice(0, 6).map((m) => ({ id: m.id, ...(m.provider ? { provider: m.provider } : {}) })) } : {}),
   }));
-  return assemble(allProjected.slice(0, 3), leanHosts, true);
+  return assemble(cappedProjected.slice(0, 3), leanHosts, true);
 }
 
 export function mountMcpHttpRoutes(webServer, opts = {}) {
@@ -860,7 +883,32 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
         const r = await dispatchInternal("GET", `/api/exoskeleton/sessions${qs.toString() ? `?${qs.toString()}` : ""}`);
         const d = r.data || {};
         if (r.status >= 400 || d.ok === false) return errTool(d.error || "查询会话列表失败", { ...d, ok: false });
-        const out = args.full === true ? d : buildCompactSessionsPayload(d);
+        const rawQuery = typeof args.query === "string" && args.query.trim()
+          ? args.query.trim()
+          : (typeof args.keyword === "string" ? args.keyword.trim() : "");
+        const explicitLimit = typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
+          ? Math.min(200, Math.floor(args.limit))
+          : 0;
+        let out;
+        if (args.full === true) {
+          if (rawQuery || explicitLimit) {
+            const terms = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+            const list = Array.isArray(d.sessions) ? d.sessions : [];
+            const filtered = terms.length > 0
+              ? list.filter((s) => {
+                  const hay = [s?.title, s?.projectName, s?.workspaceDir, s?.cwd, s?.id, s?.sessionId, s?.hostId, s?.hostName, s?.lastMessagePreview]
+                    .filter(Boolean).join(" ").toLowerCase();
+                  return terms.every((t) => hay.includes(t));
+                })
+              : list;
+            const sliced = explicitLimit ? filtered.slice(0, explicitLimit) : filtered;
+            out = { ...d, ...(rawQuery ? { query: rawQuery } : {}), sessionCount: filtered.length, totalSessionCount: list.length, returnedSessions: sliced.length, sessions: sliced };
+          } else {
+            out = d;
+          }
+        } else {
+          out = buildCompactSessionsPayload(d, { query: rawQuery, limit: explicitLimit });
+        }
         return okTool(JSON.stringify(out, null, 2), out);
       }
       if (op === "send_session") {
@@ -868,6 +916,28 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
           ...args,
           fromHost: args.fromHost || args.actor || "mcp-http",
         };
+        const rawTargetSid = String(body.targetSessionId || body.sessionId || body.conversationId || "").trim();
+        const rawTargetHost = String(body.targetHostId || body.hostId || "").trim();
+        // Auto-resolve targetHostId when caller supplies a unique targetSessionId without specifying host
+        if (rawTargetSid && !rawTargetHost && body.mode !== "new") {
+          const lookup = await dispatchInternal("GET", "/api/exoskeleton/sessions");
+          const list = Array.isArray(lookup.data?.sessions) ? lookup.data.sessions : [];
+          const low = rawTargetSid.toLowerCase();
+          const exact = list.filter((s) => String(s?.id || s?.sessionId || "").trim().toLowerCase() === low);
+          const matched = exact.length > 0
+            ? exact
+            : (low.length >= 6 ? list.filter((s) => String(s?.id || s?.sessionId || "").trim().toLowerCase().startsWith(low)) : []);
+          if (matched.length === 1 && matched[0]?.hostId) {
+            body.targetHostId = String(matched[0].hostId).trim();
+            body.targetSessionId = String(matched[0].id || matched[0].sessionId || rawTargetSid).trim();
+          } else if (matched.length > 1) {
+            return errTool("目标会话前缀命中了多个会话，请指定完整 targetHostId 与 targetSessionId。", {
+              ok: false,
+              reason: "ambiguous_target_session",
+              candidates: matched.slice(0, 6).map((s) => ({ hostId: s.hostId, sessionId: s.id || s.sessionId, title: s.title || "" })),
+            });
+          }
+        }
         const r = await dispatchInternal("POST", "/api/exoskeleton/sessions/send", body);
         const d = r.data || {};
         if (r.status >= 400 || d.ok !== true || !d.deliveryId)

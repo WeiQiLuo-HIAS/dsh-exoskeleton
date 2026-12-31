@@ -389,14 +389,14 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
         },
         {
           op: "sessions",
-          summary: "列出全机各在线 AI 宿主及第三方桥接的真实会话与可借模型列表（默认紧凑输出 <4KB，传 full=true 返回完整详情）。",
-          userIntents: ["看看其他 AI 软件里都开着哪些会话", "查一下本机其他在线软件现在能借哪些模型"],
-          keyArgs: ["hostId", "workspaceDir", "full"],
+          summary: "列出全机各在线 AI 宿主及第三方桥接的真实会话与可借模型列表（支持 query/keyword 按标题/ID/项目名即时筛选与 limit 条数限制，默认紧凑输出 <4KB，优先用 query 找目标而非 full=true）。",
+          userIntents: ["看看其他 AI 软件里都开着哪些会话", "按关键词快速找到某个本机会话准备传话", "查一下本机其他在线软件现在能借哪些模型"],
+          keyArgs: ["hostId", "workspaceDir", "query", "keyword", "limit", "full"],
           httpRoute: "GET /api/exoskeleton/sessions",
         },
         {
           op: "send_session",
-          summary: "按用户授权向指定宿主发信。反重力原会话默认仅留信，wake=existing 请求后台提示需 UUID、工作区和幂等键，可能消耗订阅。排队、命令受理和已读分别核对。",
+          summary: "按用户授权向指定宿主会话发信（若只传唯一 targetSessionId 可自动匹配对应 targetHostId）。反重力原会话默认仅留信，经授权直接唤醒传 wake=existing 并附 UUID 与稳定 idempotencyKey。排队、命令受理和已读分别核对。",
           userIntents: ["借另一款在线软件里的指定模型跑一段分析", "给另一个正在跑的 AI 软件窗口带句话"],
           keyArgs: ["targetHostId", "targetSessionId", "mode", "model", "provider", "message", "waitForReply", "workspaceDir", "idempotencyKey", "wake"],
           httpRoute: "POST /api/exoskeleton/sessions/send",
