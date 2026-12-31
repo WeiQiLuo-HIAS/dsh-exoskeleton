@@ -25,8 +25,8 @@
 5. **One-click pre-edit backup without Git, zero-mod third-party extensions & Emergency Stop**  
    Whether you are editing a Git repository or an ordinary folder of manuscripts, slides, and spreadsheets, Exoskeleton creates lossless local snapshots before edits—completely **without Git** and without cluttering your folder. Restore any earlier state in one click (your current files are backed up first so even undo is reversible). Prefer your own local file manager, canvas, or research tool? Hot-plug any local web tool or MCP App into Exoskeleton with zero upstream code changes, replace built-in views like History & Files or Preview in one click, and restore the built-in view anytime.
 
-6. **Encrypted 5G mobile access to live PC sessions, remote new-session launch & Desktop Files**  
-   Pair with the open-source Android app [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind). On home Wi-Fi, hotspot, or USB it connects automatically; away on 4G/5G it uses end-to-end encryption to message live PC AI sessions, **start brand-new PC AI conversations right from your phone** (choosing workspace and model), send photos, and inspect full-resolution images. Open **Desktop Files** from the phone composer to browse recent PC images, PDFs (with built-in page viewer and offline caching of the latest 15 files), and documents.
+6. **Encrypted 5G mobile access to live PC sessions, remote new-session launch, inline `.md`/PDF reading & dual side drawers**  
+   Pair with the open-source Android app [ShellMind](https://github.com/WeiQiLuo-HIAS/ShellMind). On home Wi-Fi, hotspot, or USB it connects automatically; away on 4G/5G it uses end-to-end encryption to message live PC AI sessions, **start brand-new PC AI conversations right from your phone** (choosing workspace and model), send photos, and inspect full-resolution images. Desktop PDFs, Markdown (`.md`) notes, PPTX decks, and high-res images open directly from chat bubbles with inline feedback, and swiping left or right inside any chat slides out symmetric side drawers for instant session switching, Tasks, Desktop Reports, Offline Replies, and Desktop Files without leaving the conversation.
 
 ---
 
