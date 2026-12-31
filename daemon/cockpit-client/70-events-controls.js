@@ -152,7 +152,7 @@ function connectLocalAiFromApps(aiId, customDir) {
 }
 
 /* ===== OS-Aware Shortcuts, Right Inspector Toggle & Focus-Safe Keyboard Helpers ===== */
-var INSPECTOR_COLLAPSED_KEY = "exo_inspector_collapsed_v1";
+var INSPECTOR_COLLAPSED_KEY = "exo_inspector_collapsed_v4";
 
 function isMacPlatform() {
   try {
@@ -255,7 +255,32 @@ function isEditableKeyboardTarget(el) {
 
 /* ===== Direct UI Control Event Bindings ===== */
 function bindDirectControlEvents() {
-  if ($("sidebarToggleBtn")) $("sidebarToggleBtn").addEventListener("click", function () { setSidebarOpen(!state.sidebarOpen); });
+  var handleSidebarRailToggle = function () {
+    if (isSidebarDrawerMode()) {
+      setSidebarOpen(!state.sidebarOpen);
+    } else {
+      if (!state.sidebarOpen) {
+        state.sidebarOpen = true;
+        state.sidebarRail = false;
+        setSidebarOpen(true);
+      } else {
+        state.sidebarRail = !Boolean(state.sidebarRail);
+        if (!state.sidebarRail && state.sidebarWidth < 196) state.sidebarWidth = 232;
+        syncLayoutCssVars();
+      }
+      if (typeof saveGlobalSidebarPref === "function") saveGlobalSidebarPref();
+      persistCurrentSpaceLayout(true);
+    }
+  };
+  if ($("sidebarToggleBtn")) $("sidebarToggleBtn").addEventListener("click", handleSidebarRailToggle);
+  if ($("sidebarRailEdgeToggleBtn")) $("sidebarRailEdgeToggleBtn").addEventListener("click", function (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    handleSidebarRailToggle();
+  });
+  if ($("sidebarRailEdgeToggleBtn")) $("sidebarRailEdgeToggleBtn").addEventListener("mousedown", function (ev) {
+    ev.stopPropagation();
+  });
   if ($("brandHomeBtn")) $("brandHomeBtn").addEventListener("click", function () { setActiveView("home"); });
   if ($("homeQuickSendBtn")) $("homeQuickSendBtn").addEventListener("click", function () { submitHomeQuickInput(); });
   if ($("homeQuickAttachBtn")) $("homeQuickAttachBtn").addEventListener("click", function () {
@@ -274,14 +299,15 @@ function bindDirectControlEvents() {
     var cur = state.attPreviewCurrent;
     if (cur && cur.path) copyToClipboard(cur.path, "已复制附件本机路径");
   });
-  if ($("homeQuickMultiBrainToggle")) $("homeQuickMultiBrainToggle").addEventListener("click", function () {
+  if ($("homeQuickMultiBrainToggle")) $("homeQuickMultiBrainToggle").addEventListener("click", function (ev) {
+    ev.stopPropagation();
+    if (typeof openHomeRecipientPickerMenu === "function") {
+      openHomeRecipientPickerMenu($("homeQuickMultiBrainToggle"));
+      return;
+    }
     state.homeQuickMultiBrain = !state.homeQuickMultiBrain;
     renderHomeQuickResultStrip();
     if (state.homeQuickMultiBrain) refreshThoughtModels(false);
-    var hqInp = $("homeQuickInput");
-    if (hqInp && hqInp.value && typeof recordLocalInputDraft === "function") {
-      recordLocalInputDraft("home:quick", hqInp.value, getHomeQuickDraftMeta());
-    }
   });
   if ($("homeQuickInput")) {
     $("homeQuickInput").addEventListener("keydown", function (ev) {
@@ -342,7 +368,35 @@ function bindDirectControlEvents() {
   })();
   if ($("openPairQuickBtn")) $("openPairQuickBtn").addEventListener("click", function () { openModal("pairModal"); });
   if ($("openWebAiQuickBtn")) $("openWebAiQuickBtn").addEventListener("click", function () { openModal("webAiModal"); });
-  if ($("openCatalogBtn")) $("openCatalogBtn").addEventListener("click", function () { openModal("catalogModal"); });
+  if ($("openCatalogBtn")) $("openCatalogBtn").addEventListener("click", function () {
+    openModal("catalogModal");
+    setTimeout(function () { if ($("catalogSearchInput")) $("catalogSearchInput").focus(); }, 30);
+  });
+  if ($("openRecallBtn")) $("openRecallBtn").addEventListener("click", function () {
+    if (state.peekMode === "recall") {
+      closeSidePeek();
+    } else {
+      openSidePeek("recall");
+    }
+  });
+  if ($("pendingAttentionPill")) $("pendingAttentionPill").addEventListener("click", function () {
+    var wfWaiting = (state.workflowOverview && Array.isArray(state.workflowOverview.runs))
+      ? state.workflowOverview.runs.some(function (r) { return r && r.status === "waiting_human"; })
+      : false;
+    var gate = typeof getCurrentHomeGate === "function" ? getCurrentHomeGate() : { visible: false };
+    var readyUnread = (Array.isArray(state.handoffReadyItems) ? state.handoffReadyItems : []).some(function (it) { return it && it.acked !== true; });
+    if (gate.visible || readyUnread) {
+      setActiveView("home");
+      setTimeout(function () {
+        var el = $("pendingDecisionsCard");
+        if (el && !el.classList.contains("hidden") && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 40);
+    } else if (wfWaiting) {
+      setActiveView("collab");
+    } else {
+      setActiveView("rooms");
+    }
+  });
   if ($("openCreateSpaceBtn")) $("openCreateSpaceBtn").addEventListener("click", function () { openModal("createSpaceModal"); });
   if ($("workbenchAddBtn")) $("workbenchAddBtn").addEventListener("click", function () { openModal("catalogModal"); });
   if ($("topbarInspectorToggleBtn")) {
@@ -378,11 +432,15 @@ function bindDirectControlEvents() {
   if ($("catalogOpenWebAiBtn")) $("catalogOpenWebAiBtn").addEventListener("click", function () { closeModal("catalogModal"); openModal("webAiModal"); });
   if ($("catalogOpenVaultExtBtn")) $("catalogOpenVaultExtBtn").addEventListener("click", function () {
     closeModal("catalogModal");
-    setActiveView("vault");
-    var extSec = $("vaultExtensionsSection");
-    if (extSec) {
-      extSec.open = true;
-      try { extSec.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {}
+    if (typeof openVaultExtensionMountForm === "function") {
+      openVaultExtensionMountForm();
+    } else {
+      setActiveView("vault", { forceBuiltin: true });
+      var extSec = $("vaultExtensionsSection");
+      if (extSec) {
+        extSec.open = true;
+        try { extSec.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {}
+      }
     }
   });
   if ($("refreshWebAiStatusBtn")) $("refreshWebAiStatusBtn").addEventListener("click", function () { refreshWebAiStatus().then(function () { showToast("已刷新浏览器网页 AI 状态"); }); });
@@ -786,6 +844,18 @@ function bindDirectControlEvents() {
   });
 
   // Extension one-click mount form
+  var syncExtReplaceSelectState = function () {
+    var slotEl = $("extSlotSelect");
+    var repEl = $("extReplacesViewSelect");
+    if (!slotEl || !repEl) return;
+    var allowReplace = slotEl.value === "view";
+    repEl.disabled = !allowReplace;
+    if (!allowReplace) repEl.value = "";
+  };
+  if ($("extSlotSelect")) {
+    $("extSlotSelect").addEventListener("change", syncExtReplaceSelectState);
+    syncExtReplaceSelectState();
+  }
   if ($("extRegisterBtn")) $("extRegisterBtn").addEventListener("click", function () {
     if (state.extRegisterBusy) return;
     var id = $("extIdInput") ? $("extIdInput").value.trim() : "";
@@ -793,9 +863,29 @@ function bindDirectControlEvents() {
     var slot = $("extSlotSelect") ? $("extSlotSelect").value : "view";
     var hostKind = $("extHostKindSelect") ? $("extHostKindSelect").value : "local_web";
     var rawUrl = $("extUrlInput") ? $("extUrlInput").value.trim() : "";
-    var rep = $("extReplacesPreview") && $("extReplacesPreview").checked && slot === "view";
-    if (!id || !rawUrl) { showToast("请填写扩展标识与本机地址或单文件 HTML 路径"); return; }
+    var replacesView = ($("extReplacesViewSelect") && slot === "view") ? $("extReplacesViewSelect").value.trim() : "";
+    var scopeVal = $("extScopeSelect") ? $("extScopeSelect").value : "all";
+    var extraEndpoint = $("extEndpointInput") ? $("extEndpointInput").value.trim() : "";
+    var healthUrl = $("extHealthUrlInput") ? $("extHealthUrlInput").value.trim() : "";
+
+    if (!id) {
+      showToast("请填写扩展标识（字母、数字、点、短横线或下划线）");
+      if ($("extIdInput")) $("extIdInput").focus();
+      return;
+    }
+    if ((slot === "view" || slot === "panel_widget") && !rawUrl) {
+      showToast("请填写本机地址或单文件页面路径");
+      if ($("extUrlInput")) $("extUrlInput").focus();
+      return;
+    }
+    if ((slot === "organ" || slot === "tool") && !rawUrl && !extraEndpoint) {
+      showToast("请填写本机工具接口地址");
+      if ($("extUrlInput")) $("extUrlInput").focus();
+      return;
+    }
+
     var slotTypes = slot === "panel_widget" ? ["side_widget"] : ((slot === "organ" || slot === "tool") ? ["ai_tool"] : ["stage_tab"]);
+    if (extraEndpoint && slotTypes.indexOf("ai_tool") < 0) slotTypes.push("ai_tool");
     var body = { id: id, name: name || id, slot: slot, slotTypes: slotTypes, hostKind: hostKind, persist: true };
     if (hostKind === "micro_html") {
       body.htmlPath = rawUrl;
@@ -806,7 +896,18 @@ function bindDirectControlEvents() {
     } else {
       body.endpoint = rawUrl;
     }
-    if (rep) { body.replaces = "preview"; body.replacesDefaultView = "preview"; }
+    if (extraEndpoint && !body.endpoint) body.endpoint = extraEndpoint;
+    if (healthUrl) body.healthUrl = healthUrl;
+    if (scopeVal === "current") {
+      var curWsDir = getTargetWorkspaceDir();
+      if (curWsDir) body.boundWorkspaces = [curWsDir];
+    } else {
+      body.boundWorkspaces = [];
+    }
+    if (replacesView) {
+      body.replaces = replacesView;
+      body.replacesDefaultView = replacesView;
+    }
     state.extRegisterBusy = true;
     var btn = $("extRegisterBtn");
     if (btn) btn.disabled = true;
@@ -819,9 +920,13 @@ function bindDirectControlEvents() {
         if ($("extIdInput")) $("extIdInput").value = "";
         if ($("extNameInput")) $("extNameInput").value = "";
         if ($("extUrlInput")) $("extUrlInput").value = "";
-        showToast(res.data.message || "扩展已挂载");
+        if ($("extEndpointInput")) $("extEndpointInput").value = "";
+        if ($("extHealthUrlInput")) $("extHealthUrlInput").value = "";
+        if ($("extReplacesViewSelect")) $("extReplacesViewSelect").value = "";
+        if ($("extScopeSelect")) $("extScopeSelect").value = "all";
+        showToast(sanitizePlainCopy(res.data.message || "扩展已挂载"));
         refreshCrossHarnessExtras();
-      } else showToast((res.data && res.data.error) || res.error || "挂载扩展失败");
+      } else showToast(sanitizePlainCopy((res.data && res.data.error) || res.error || "挂载扩展失败"));
     });
   });
 
@@ -1180,9 +1285,16 @@ function bindKeyboardAndBridgeEvents() {
   document.addEventListener("keydown", function (ev) {
     if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && String(ev.key || "").toLowerCase() === "k") {
       ev.preventDefault();
-      var m = $("cmdkModal");
-      if (m && m.classList.contains("open")) closeModal("cmdkModal");
-      else openModal("cmdkModal");
+      var cm = $("catalogModal");
+      var km = $("cmdkModal");
+      if (km && km.classList.contains("open")) {
+        closeModal("cmdkModal");
+      } else if (cm && cm.classList.contains("open")) {
+        closeModal("catalogModal");
+      } else {
+        openModal("catalogModal");
+        setTimeout(function () { if ($("catalogSearchInput")) $("catalogSearchInput").focus(); }, 30);
+      }
       return;
     }
     if (!ev.isComposing && (
@@ -1359,21 +1471,165 @@ function bindKeyboardAndBridgeEvents() {
     }
   });
 
-  // Embedded rooms reverse bridge & Same-Origin Extension Bridge (channel === "exo.extension.bridge")
+  // Extension stage, offline health probe, builtin escape & cross-port controls (capture phase intercepts legacy handlers safely)
+  document.addEventListener("click", function (ev) {
+    var t = ev && ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+
+    var reloadBtn = t.closest("[data-reload-ext-stage]");
+    if (reloadBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var rId = reloadBtn.getAttribute("data-reload-ext-stage") || "";
+      if (rId && typeof openExtensionStage === "function") {
+        openExtensionStage(rId, { forceReload: true });
+        showToast("正在刷新扩展视图…");
+      }
+      return;
+    }
+
+    var probeBtn = t.closest("[data-probe-ext-health]");
+    if (probeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var pId = probeBtn.getAttribute("data-probe-ext-health") || "";
+      if (pId && typeof probeExtensionHealth === "function") {
+        showToast("正在重新检测本地扩展服务…");
+        probeExtensionHealth(pId, { force: true }).then(function (rec) {
+          if (rec && rec.reachable === true) {
+            showToast("本地扩展服务已连接");
+            if (state.activeView === "ext_stage" && state.activeStageExtensionId === pId && typeof openExtensionStage === "function") {
+              openExtensionStage(pId, { forceReload: true });
+            }
+          } else if (rec && rec.reachable === false) {
+            showToast("仍未连上本地扩展服务，请确认软件已启动");
+          }
+        });
+      }
+      return;
+    }
+
+    var wideExtBtn = t.closest("[data-open-wide-ext]");
+    if (wideExtBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var wId = wideExtBtn.getAttribute("data-open-wide-ext") || "";
+      if (typeof openWideStandaloneExtension === "function") openWideStandaloneExtension(wId);
+      else openWideStandaloneUrl("ext_stage");
+      return;
+    }
+
+    var openExtOutBtn = t.closest("[data-open-ext-external]");
+    if (openExtOutBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var extHref = openExtOutBtn.getAttribute("data-open-ext-external") || "";
+      if (extHref) {
+        if (typeof window.__EXO_HOST_OPEN_LINK__ === "function") {
+          void window.__EXO_HOST_OPEN_LINK__(extHref);
+        } else {
+          window.open(extHref, "_blank", "noopener");
+        }
+      }
+      return;
+    }
+
+    var tempBuiltinBtn = t.closest("[data-temp-builtin-view]");
+    if (tempBuiltinBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var vName = tempBuiltinBtn.getAttribute("data-temp-builtin-view") || "home";
+      var stageName = typeof mapSpaceViewTokenToStage === "function" ? mapSpaceViewTokenToStage(vName) : vName;
+      setActiveView(stageName, { forceBuiltin: true });
+      return;
+    }
+
+    if (t.closest("[data-open-vault-ext-builtin]") || t.closest("[data-open-vault-ext]")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof openVaultExtensionMountForm === "function") {
+        openVaultExtensionMountForm();
+      } else {
+        setActiveView("vault", { forceBuiltin: true });
+      }
+      return;
+    }
+
+    if (t.closest("[data-open-vault-ext-mount]")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof openVaultExtensionMountForm === "function") openVaultExtensionMountForm();
+      return;
+    }
+
+    if (t.closest("[data-copy-file-mgr-api]") || t.closest("[data-recall-copy-ext-api]")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof buildFileManagerIntegrationSpecText === "function" && typeof copyToClipboard === "function") {
+        copyToClipboard(buildFileManagerIntegrationSpecText(), "已复制外部软件对接清单");
+      }
+      return;
+    }
+
+    var toggleEnBtn = t.closest("[data-toggle-ext-enabled]");
+    if (toggleEnBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var tid = toggleEnBtn.getAttribute("data-toggle-ext-enabled") || "";
+      var nextOn = toggleEnBtn.getAttribute("data-next-enabled") === "1";
+      if (tid && typeof toggleExtensionEnabled === "function") toggleExtensionEnabled(tid, nextOn);
+      return;
+    }
+  }, true);
+
+  // Embedded rooms reverse bridge & Same-Origin / Cross-Port Loopback Extension Bridge (channel === "exo.extension.bridge")
+  function isAllowedExtensionMessageOrigin(evOrigin) {
+    var orig = String(evOrigin || "").trim();
+    if (!orig || orig === "null") return false;
+    var myOrig = (window.location && window.location.origin && window.location.origin !== "null") ? window.location.origin : "";
+    if (myOrig && orig === myOrig) return true;
+    var loopbackOrig = typeof resolveLoopbackOriginFromUrl === "function" ? resolveLoopbackOriginFromUrl(orig) : "";
+    if (!loopbackOrig || loopbackOrig !== orig) return false;
+    var exts = Array.isArray(state.extensions) ? state.extensions : [];
+    for (var i = 0; i < exts.length; i += 1) {
+      var e = exts[i];
+      if (!e || e.enabled === false) continue;
+      var candidates = [e.url, e.mcpApp && e.mcpApp.entryUrl];
+      for (var c = 0; c < candidates.length; c += 1) {
+        if (!candidates[c]) continue;
+        var extOrig = typeof resolveLoopbackOriginFromUrl === "function" ? resolveLoopbackOriginFromUrl(candidates[c]) : "";
+        if (extOrig && extOrig === orig) return true;
+      }
+    }
+    return false;
+  }
+
+  function isMountedExtensionFrameSource(evSource) {
+    if (!evSource) return false;
+    var frames = document.querySelectorAll('#extStageFrame, #workbenchWidgetsBox iframe, iframe[data-exo-ext-frame="1"], #previewFrame[data-ext-id]');
+    for (var i = 0; i < frames.length; i += 1) {
+      if (frames[i] && frames[i].contentWindow === evSource) return true;
+    }
+    return false;
+  }
+
   window.addEventListener("message", function (ev) {
     var myOrigin = (window.location && window.location.origin && window.location.origin !== "null") ? window.location.origin : "";
-    if (ev.origin && myOrigin && ev.origin !== myOrigin) return;
     var msg = ev.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "exo:switchWorkspace" && typeof msg.workspaceDir === "string" && msg.workspaceDir.trim()) {
+      if (ev.origin && myOrigin && ev.origin !== myOrigin) return;
       switchWorkspace(msg.workspaceDir.trim());
       switchView("home");
       return;
     }
     if (msg.channel !== "exo.extension.bridge") return;
+    if (!isAllowedExtensionMessageOrigin(ev.origin)) return;
+    if (!isMountedExtensionFrameSource(ev.source)) return;
+    var replyOrigin = (ev.origin && ev.origin !== "null") ? ev.origin : myOrigin;
 
     var replyToExt = function (payload) {
-      if (!msg.requestId || !ev.source || typeof ev.source.postMessage !== "function" || !myOrigin) return;
+      if (!msg.requestId || !ev.source || typeof ev.source.postMessage !== "function" || !replyOrigin) return;
       try {
         ev.source.postMessage({
           channel: "exo.extension.bridge",
@@ -1381,22 +1637,22 @@ function bindKeyboardAndBridgeEvents() {
           type: "exo:bridge.reply",
           requestId: msg.requestId,
           payload: payload
-        }, myOrigin);
+        }, replyOrigin);
       } catch (e) {}
     };
 
     var curWs = getTargetWorkspaceDir();
     if (msg.type === "exo:extension.ready") {
-      if (ev.source && typeof ev.source.postMessage === "function" && myOrigin) {
+      if (ev.source && typeof ev.source.postMessage === "function" && replyOrigin) {
         try {
-          ev.source.postMessage({ channel: "exo.extension.bridge", type: "exo:theme.sync", theme: state.theme }, myOrigin);
-          ev.source.postMessage({ channel: "exo.extension.bridge", type: "exo:workspace.sync", workspaceDir: curWs }, myOrigin);
+          ev.source.postMessage({ channel: "exo.extension.bridge", protocol: "exo-extension-bridge/v1", type: "exo:theme.sync", theme: state.theme }, replyOrigin);
+          ev.source.postMessage({ channel: "exo.extension.bridge", protocol: "exo-extension-bridge/v1", type: "exo:workspace.sync", workspaceDir: curWs }, replyOrigin);
         } catch (e) {}
       }
       return;
     }
     if (msg.type === "exo:context.request") {
-      replyToExt({ ok: true, theme: state.theme, workspaceDir: curWs, spaceId: getActiveSpaceKey(), origin: myOrigin });
+      replyToExt({ ok: true, theme: state.theme, workspaceDir: curWs, spaceId: getActiveSpaceKey(), origin: myOrigin, exoOrigin: state.daemonOrigin || myOrigin });
       return;
     }
     if (msg.type === "exo:ui.notify") {
@@ -1524,6 +1780,17 @@ function bindKeyboardAndBridgeEvents() {
         var saved = readPref(THEME_KEY);
         if (saved !== "dark" && saved !== "light") applyTheme(ev.matches ? "dark" : "light", false);
       });
+    }
+  } catch (e) {}
+
+  // Deep-link ?extId=<id> support when opening an extension in standalone desktop window
+  try {
+    var extParam = new URLSearchParams(window.location.search || "").get("extId");
+    if (extParam && extParam.trim()) {
+      var targetDeepExtId = extParam.trim();
+      setTimeout(function () {
+        if (typeof openExtensionStage === "function") openExtensionStage(targetDeepExtId);
+      }, 350);
     }
   } catch (e) {}
 }

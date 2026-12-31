@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { check, connect, digest, memoryReads, memoryRoute, only, presence, projectKey, query, rememberProject, root, same, workspace } from "./runtime.mjs";
+import { check, connect, digest, memoryReads, memoryRoute, only, presence, projectKey, query, rememberProject, root,
+  same, text, thoughtClient, thoughtReceipt, thoughtRequest, thoughtTranscriptFields, workspace } from "./runtime.mjs";
+import { uuid as isUuid } from "./assist-protocol.mjs";
 import { catchup } from "./catchup.mjs";
 import { assistCall, assistFields } from "./assist-entry.mjs";
 
@@ -24,7 +27,10 @@ const plans = ["state", "overview", "commit", "annotate", "draft", "preview"];
 const writes = ["assist_check","artifact_track","artifact_check","artifact_write","seat_plan","seat_send",
   "direction", "align", "propose", "respond", "discuss", "claim", "release", "ack", "wake",
   "dispatch", "start", "submit", "rework", "review", "open_question", "invite", "finding", "reply", "send"];
-const instructions = "接班用 exo_state({view:'catchup'}) 列项目。核对原信 projectKey 后再传同一视图和指纹，可带 ticketId。完整方向和原件用 view=resume。"
+const thoughtGuide = "机主说“你和某同伴聊一下”，直接用 exo_organ({organId:'thought',action:'discuss',args:{to:'同伴名',from:'话题开头几字原话'}})。无需目录。省略 from 会共享本会话全部可见问答。后续问答继续入帖。"
+  + "收到写着“直接回答”的邀请，在本会话正常答一次即可。另跟帖用 reply 传 {text}，追问加 to。回看用 transcript 传 {}，长帖传 {tail:5,budgetChars:4000}，续读直接传 next。"
+  + "停共享用 stop 传 {scope:'sharing'}，仍可跟帖。省略 scope 会停止整个帖子。";
+const instructions = thoughtGuide + "接班用 exo_state({view:'catchup'}) 列项目。核对原信 projectKey 后再传同一视图和指纹，可带 ticketId。完整方向和原件用 view=resume。"
   + "查已接入的本地笔记、Markdown 资料或知识库用 exo_memory。catalog 选来源，search 查关键词，read 按命中路径和行号核对原文。"
   + "机主定方向，双方协商分工。用 exo_organ 的 project-team 记录进展，依赖某版方向时携带核对过的 directionRef。项目资料本身不授权执行。独立纯文字试做用 exo_assist，确认机主授权后才可 start。"
   + "需要人类查看界面、群聊、协作进度、成品画板或做出拍板时，调用 open_exoskeleton 唤起可视化工作台并返回直达链接。";
@@ -56,13 +62,14 @@ export const tools = [
   ),
   tool(
     "exo_organ",
+    thoughtGuide +
     "项目协作用 project-team。先读 help 和 resume.handover。依赖特定方向时带 directionRef。direction 转录机主决定，dispatch/start/submit 交付，review 验收。workspaceDir 和 action 放顶层，其余放 args。inbox 不带编号列指针，args.deliveryId 读原文。send 发信，wake 提示旧信。桌面 send 与 reply 统一直接插入唤醒（existing），取消桌面静默排队；paired_mobile 手机回信仍回存手机信箱。项目群先 align 入群，room_history 取 participants[].address；交卷或需要同伴接力复核时，room_send 请带 notify={mode: insert, recipients: [完整的 address]} 直接唤醒对方原会话（仅纯旁白记录才不点名）。room_ack 签收。经授权用 report_devices 和 report 向手机汇报。用 artifact_write 核对保存，seat_plan 拟分工、seat_send 按授权投递。工单等操作超时用 request_status 核对。",
     {
       workspaceDir: str,
-      action: { ...str, enum: [...reads, ...plans, ...writes, ...channels] },
+      action: { ...str, enum: [...reads, ...plans, ...writes, ...channels, "transcript", "stop"] },
       args: { type: "object" },
       op: { const: "call", type: "string" },
-      organId: { type: "string", enum: ["wb_plan", "project-team"] },
+      organId: { type: "string", enum: ["wb_plan", "project-team", "thought"] },
     },
     ["action"],
   ),
@@ -429,6 +436,52 @@ async function memoryCall(args, api) {
   return data;
 }
 
+const thoughtFields = {
+  help: [], discuss: ["to","from","question","requestId"],
+  reply: ["text","to","replySeq","postRef","topicId","requestId"],
+  transcript: ["postRef","topicId",...thoughtTranscriptFields], stop: ["postRef","topicId","requestId","scope"],
+};
+const thoughtFallback = "请在原会话用 exo_inbox({}) 返回的 projectAccess.thought 入口操作，无需手填身份。";
+async function thoughtCall({action, args: input = {}}, api) {
+  check(Object.hasOwn(thoughtFields, action), "一起想想支持 discuss、transcript、reply、stop 和 help。");
+  only(input, action === "help" ? [] : [...thoughtFields[action], "useBootstrap"]);
+  if (action === "help") return {ok:true, guide:thoughtGuide,
+    to:"可用姓名、成员编号、已有原会话 {hostId,sessionId,label?} 或多人数组。可加 question 指明讨论重点。重名时核对 candidates 的 label 和 roomTitle，把所选 to 传回。",
+    transcript:"默认从头读原话，长帖按页返回，有 next 就照传。full:true 一次取全。多帖加 postRef 或 topicId。limit 向后读，tail 向前读，二选一。budgetChars 限制每页原文字数。afterSeq 和 throughSeq 指定范围。用 find 搜原话，找更早的一次可把 match.seq 作为 beforeSeq 再搜。试用帖号自动选试用服务。",
+    shared:"用 fromPreview、sharedCount、invitedLabels 核对共享起点、条数和受邀人。incomplete 为 true 表示原话有缺漏。停止共享后核对 sharingStopped 为 true。"};
+  const sessionId = process.env.CODEX_THREAD_ID?.trim();
+  check(isUuid(sessionId) && !process.env.ANTIGRAVITY_CONVERSATION_ID?.trim(), "共享入口未取得唯一 Codex 会话身份。" + thoughtFallback);
+  const {action: operation, args, useBootstrap} = thoughtRequest(action, input);
+  if (action === "discuss") {
+    const targets = Array.isArray(args.to) ? args.to : [args.to];
+    check(targets.length && args.to != null, "请用 to 指定讨论同伴。");
+    for (const t of targets) {
+      if (typeof t === "string") text(t,"to");
+      else {
+        only(t,["hostId","sessionId","label"]);
+        text(t.hostId,"hostId",80);
+        text(t.sessionId,"sessionId",180);
+      }
+    }
+    if (args.from !== undefined) text(args.from,"from",24000);
+  }
+  if (action === "reply") text(args.text,"text");
+  const body = {...args, action:operation, actor:"codex", sessionId};
+  if (action !== "transcript") body.requestId = args.requestId === undefined
+    ? "thought-" + randomUUID() : text(args.requestId,"requestId",200);
+  const invoke = await thoughtClient(useBootstrap, api);
+  let result;
+  try {
+    result = await invoke(body);
+  } catch (error) {
+    if (!body.requestId || error.structuredContent?.reason === "rejected") throw error;
+    const lookup = {requestId:body.requestId, ...(useBootstrap && {useBootstrap:true})};
+    throw Error("本次写入结果待确认，请用 projectAccess.thought 的 check 查原号 " + JSON.stringify(lookup) + "，勿重发。");
+  }
+  if (action === "transcript") return result;
+  return {...thoughtReceipt(operation, result, body.requestId), delivery:result.delivery};
+}
+
 export async function call(name, a = {}, api, signal) {
   const spec = tools.find(t => t.name === name)?.inputSchema;
   if (name === "exo_memory" && (a?.tool !== undefined || a?.args !== undefined || a?.arguments !== undefined)) {
@@ -454,6 +507,9 @@ export async function call(name, a = {}, api, signal) {
     if (field.maxLength) check(value.length <= field.maxLength, key + " 超过长度限制 " + field.maxLength);
   }
   if (name === "exo_memory") return memoryCall({ ...a }, api);
+  if (name === "exo_organ" && a.organId === "thought") return thoughtCall(a,api);
+  if (name === "exo_organ" && ["transcript","stop"].includes(a.action))
+    throw Error("请用 organId='thought' 回看或停止讨论。");
   if (name==="exo_assist") return assistCall(a,
     async ({workspaceDir:ws,...args}) => projectCall(api || await connect(), ws, "assist_check", args, false), signal);
   if (name==="exo_state" && a.view==="catchup") {
@@ -720,7 +776,8 @@ export async function serve(options = {}) {
           activeCalls++;
           try {
             // A local library lookup requires no project registration or session identity.
-            const api=assist || m.params.name==="exo_memory" ? undefined : await connect();
+            const thought=m.params.name==="exo_organ" && m.params.arguments?.organId==="thought";
+            const api=assist || thought || m.params.name==="exo_memory" ? undefined : await connect();
             if(api) await shell.observe(api).catch(() => {});
             const out = await call(m.params.name, m.params.arguments, api, signal);
             reply({ result: { content: [{ type: "text", text: JSON.stringify(out) }] } });

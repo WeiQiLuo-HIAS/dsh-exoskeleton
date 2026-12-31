@@ -370,7 +370,7 @@ function renderInlineMarkdown(rawLine) {
       : "";
     return hold(
       '<button type="button" class="md-inline-img-btn" data-live-img-url="' + escapeHtml(url) + '" data-live-img-title="' + escapeHtml(alt || "图片预览") + '"' + (attKey ? (' data-preview-att-key="' + escapeHtml(attKey) + '"') : '') + ' title="点击查看大图">' +
-        '<img class="md-inline-img" src="' + escapeHtml(url) + '" alt="' + escapeHtml(alt || "图片") + '" loading="lazy" />' +
+        '<img class="md-inline-img" src="' + escapeHtml(url) + '" alt="' + escapeHtml(alt || "图片") + '" loading="eager" decoding="async" />' +
       '</button>'
     );
   });
@@ -645,7 +645,7 @@ function renderMessageAttachmentsHtml(attachments) {
         : "";
       imgs.push(
         '<button type="button" class="md-inline-img-btn" data-live-img-url="' + escapeHtml(url) + '" data-live-img-title="' + escapeHtml(a.name || "图片预览") + '"' + (k ? (' data-preview-att-key="' + escapeHtml(k) + '"') : '') + ' title="点击查看大图">' +
-          '<img class="md-inline-img" src="' + escapeHtml(url) + '" alt="' + escapeHtml(a.name || "图片") + '" loading="lazy" />' +
+          '<img class="md-inline-img" src="' + escapeHtml(url) + '" alt="' + escapeHtml(a.name || "图片") + '" loading="eager" decoding="async" />' +
         '</button>'
       );
     } else {
@@ -834,6 +834,195 @@ function buildLiveSessionStreamHtml(entry, hostId, slotId) {
   return '<div class="live-sess-stream-inner">' + parts.join("") + '</div>';
 }
 
+function getLiveSlotScrollState(entry, slotId) {
+  if (!entry || typeof entry !== "object") return null;
+  var slot = slotId === "split" ? "split" : "primary";
+  if (!entry.slotScroll || typeof entry.slotScroll !== "object") {
+    entry.slotScroll = {};
+  }
+  if (!entry.slotScroll[slot]) {
+    entry.slotScroll[slot] = {
+      stickBottom: entry.stickBottom !== false,
+      forceScrollBottom: Boolean(entry.forceScrollBottom),
+      hasNewBelow: Boolean(entry.hasNewBelow),
+      preserveEarlierScroll: Boolean(entry.preserveEarlierScroll),
+      manualScrollRev: 0
+    };
+  }
+  return entry.slotScroll[slot];
+}
+
+function snapLiveFeedToBottom(feedEl, entry, slotId) {
+  if (!feedEl) return;
+  var slot = slotId || (feedEl.getAttribute ? feedEl.getAttribute("data-live-feed") : "") || "primary";
+  var ss = getLiveSlotScrollState(entry, slot);
+  feedEl._exoSnapping = true;
+  try {
+    feedEl.scrollTop = feedEl.scrollHeight;
+    feedEl._exoSnapScrollTop = feedEl.scrollTop;
+    feedEl._exoSnapAt = Date.now();
+    if (ss) ss.hasNewBelow = false;
+    if (entry && slot === "primary") {
+      entry.hasNewBelow = false;
+    }
+    if (slot && typeof document !== "undefined" && document.querySelector) {
+      var pill = document.querySelector('[data-live-new-pill="' + slot + '"]');
+      if (pill && pill.classList) pill.classList.add("hidden");
+    }
+  } finally {
+    feedEl._exoSnapping = false;
+  }
+}
+
+function scheduleLiveFeedSnapRaf(feedEl, entry, slotId) {
+  if (!feedEl) return;
+  var slot = slotId || (feedEl.getAttribute ? feedEl.getAttribute("data-live-feed") : "") || "primary";
+  var ss = getLiveSlotScrollState(entry, slot);
+  var startRev = ss ? (ss.manualScrollRev || 0) : 0;
+  snapLiveFeedToBottom(feedEl, entry, slot);
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(function () {
+      if (feedEl.isConnected === false) return;
+      var curSs = getLiveSlotScrollState(entry, slot);
+      if (entry && entry.loadingEarlier) return;
+      if (curSs && (curSs.stickBottom === false || (curSs.manualScrollRev || 0) !== startRev)) return;
+      snapLiveFeedToBottom(feedEl, entry, slot);
+    });
+  }
+}
+
+function bindLiveFeedStickyScroll(feedEl, slotId) {
+  if (!feedEl) return;
+  var slot = slotId === "split" ? "split" : "primary";
+  var observeInner = function () {
+    var ro = feedEl._exoResizeObserver;
+    if (!ro || typeof ro.observe !== "function") return;
+    try {
+      if (typeof ro.disconnect === "function") ro.disconnect();
+      ro.observe(feedEl);
+      var inner = feedEl.querySelector ? feedEl.querySelector(".live-sess-stream-inner") : null;
+      if (inner) ro.observe(inner);
+    } catch (_e) {}
+  };
+  feedEl._exoObserveInner = observeInner;
+
+  if (feedEl.getAttribute && feedEl.getAttribute("data-exo-stick-bound") === "1") {
+    observeInner();
+    return;
+  }
+  if (typeof feedEl.setAttribute === "function") {
+    feedEl.setAttribute("data-exo-stick-bound", "1");
+  }
+
+  var resolveSlotEntry = function () {
+    if (typeof getLiveSessionEntryForSlot === "function") return getLiveSessionEntryForSlot(slot);
+    var k = slot === "split" ? (state.splitView && state.splitView.sessionKey) : state.activeLiveSessionKey;
+    return k && state.liveSessionCache ? state.liveSessionCache[k] : null;
+  };
+
+  var onMediaGrow = function () {
+    var curEntry = resolveSlotEntry();
+    var ss = getLiveSlotScrollState(curEntry, slot);
+    if (!curEntry || !ss || ss.stickBottom === false || curEntry.loadingEarlier) return;
+    snapLiveFeedToBottom(feedEl, curEntry, slot);
+  };
+
+  if (typeof feedEl.addEventListener === "function") {
+    feedEl.addEventListener("scroll", function () {
+      var curEntry = resolveSlotEntry();
+      var ss = getLiveSlotScrollState(curEntry, slot);
+      if (!curEntry || !ss || feedEl._exoSnapping) return;
+      if (!feedEl.clientHeight || feedEl.clientHeight <= 0) return;
+      var gap = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
+      if (gap <= 72) {
+        ss.stickBottom = true;
+        ss.hasNewBelow = false;
+        if (slot === "primary") {
+          curEntry.stickBottom = true;
+          curEntry.hasNewBelow = false;
+        }
+        var pill = typeof document !== "undefined" && document.querySelector
+          ? document.querySelector('[data-live-new-pill="' + slot + '"]')
+          : null;
+        if (pill && pill.classList) pill.classList.add("hidden");
+      } else {
+        var sinceSnap = Date.now() - (feedEl._exoSnapAt || 0);
+        var stayedAtSnap = sinceSnap >= 0 && sinceSnap <= 120 && feedEl.scrollTop >= ((feedEl._exoSnapScrollTop || 0) - 2);
+        if (stayedAtSnap && ss.stickBottom !== false && !curEntry.loadingEarlier) {
+          snapLiveFeedToBottom(feedEl, curEntry, slot);
+        } else {
+          ss.stickBottom = false;
+          ss.forceScrollBottom = false;
+          ss.manualScrollRev = (ss.manualScrollRev || 0) + 1;
+          if (slot === "primary") {
+            curEntry.stickBottom = false;
+            curEntry.forceScrollBottom = false;
+          }
+        }
+      }
+    }, { passive: true });
+
+    // Capture-phase load catches every inline image or attachment decoding inside the feed
+    feedEl.addEventListener("load", onMediaGrow, true);
+  }
+
+  if (typeof ResizeObserver === "function") {
+    try {
+      feedEl._exoResizeObserver = new ResizeObserver(function () {
+        onMediaGrow();
+      });
+      observeInner();
+    } catch (_roErr) {}
+  }
+}
+
+// Keep the composer and its draft mounted. Only reconcile the sharing rows.
+function paintLiveSharing(entry) {
+  var sharing = entry.liveSharing;
+  liveSharingBars(entry).forEach(function (bar) {
+    var old = new Map(Array.from(bar.children, function (row) { return [row._sharingId, row]; }));
+    sharing.links.forEach(function (link) {
+      var id = liveSharingId(link);
+      var attempt = sharing.stops.get(id);
+      var busy = attempt && attempt.pending;
+      var action = busy ? "正在停止…" : sharing.unknown ? "重新核实" : attempt ? "重试停止" : "停止共享";
+      var topic = "《" + link.title + "》";
+      var text = sharing.unknown ? topic + "共享状态待确认" :
+        attempt && !busy ? "停止未确认，仍共享到" + topic : "后续问答会进入" + topic;
+      var row = old.get(id);
+      if (!row) {
+        row = document.createElement("div");
+        row._sharingId = id;
+        row.appendChild(document.createElement("span"));
+        var button = document.createElement("button");
+        button.type = "button";
+        button.onmousedown = function (ev) { ev.preventDefault(); };
+        row.appendChild(button);
+        bar.appendChild(row);
+      }
+      old.delete(id);
+      var label = row.firstElementChild, btn = row.lastElementChild;
+      if (label.textContent !== text) label.textContent = text;
+      if (btn.textContent !== action) btn.textContent = action;
+      btn.setAttribute("aria-label", action + " " + topic);
+      btn.setAttribute("aria-disabled", busy ? "true" : "false");
+      btn.onclick = function () {
+        if (!bar.isConnected || bar._liveEntry !== entry || !sharing.links.includes(link) || busy) return;
+        if (sharing.unknown) refreshLiveSharing(entry);
+        else stopLiveSharing(entry, link);
+      };
+    });
+    old.forEach(function (row) {
+      if (row.contains(document.activeElement)) {
+        var input = bar.parentElement.querySelector("[data-live-input]");
+        if (input) input.focus({ preventScroll: true });
+      }
+      row.remove();
+    });
+    bar.classList.toggle("hidden", !sharing.links.length);
+  });
+}
+
 function renderLiveSessionPane(slotId, containerEl) {
   if (!containerEl) return;
   var key = slotId === "split" ? (state.splitView && state.splitView.sessionKey) : state.activeLiveSessionKey;
@@ -863,31 +1052,71 @@ function renderLiveSessionPane(slotId, containerEl) {
   var isTypingHere = Boolean(inputEl && document.activeElement === inputEl);
 
   var nextFp = entry.fingerprint + "|t:" + (entry.thinking ? 1 : 0) + "|r:" + String(entry.runState || "") + "|st:" + String(entry.statusText || "") + "|ts:" + String(entry.latestTurnStatus || "") + "|nc:" + String(entry.nextCursor || "") + "|s:" + (entry.sending ? 1 : 0) + "|l:" + (entry.loading ? 1 : 0) + "|le:" + (entry.loadingEarlier ? 1 : 0) + "|e:" + (entry.error || "") + "|n:" + (entry.notice || "");
-  var headSig = [entry.title, projLabel, moreOpen ? 1 : 0, isPinnedInSplit ? 1 : 0, entry.relayMode || "direct", entry.model || "", entry.thinking ? 1 : 0, String(entry.runState || ""), String(entry.statusText || ""), String(entry.latestTurnStatus || "")].join("|");
+  var isRegWsSig = Boolean(
+    entry && entry.workspaceDir && typeof state === "object" && state && Array.isArray(state.spaces) && state.spaces.some(function (s) {
+      return s && s.workspaceDir && typeof sameWorkspace === "function" && sameWorkspace(s.workspaceDir, entry.workspaceDir);
+    })
+  );
+  var headSig = [entry.title, projLabel, isRegWsSig ? 1 : 0, moreOpen ? 1 : 0, isPinnedInSplit ? 1 : 0, entry.relayMode || "direct", entry.model || "", entry.thinking ? 1 : 0, String(entry.runState || ""), String(entry.statusText || ""), String(entry.latestTurnStatus || "")].join("|");
+
+  var ss = getLiveSlotScrollState(entry, slotId);
 
   // Fast incremental path: same session already mounted -> never destroy composer or lose focus/scroll!
   if (existingKey === key && feedEl && inputEl) {
+    bindLiveSharing(entry, containerEl);
+    bindLiveFeedStickyScroll(feedEl, slotId);
     var headSlot = containerEl.querySelector('[data-live-head-slot="' + slotId + '"]');
     if (headSlot && headSlot.getAttribute("data-head-sig") !== headSig) {
       headSlot.setAttribute("data-head-sig", headSig);
       headSlot.innerHTML = buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, models, moreOpen, isPinnedInSplit);
     }
     if (feedEl.getAttribute("data-feed-fp") !== nextFp) {
-      var nearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 88;
+      var nearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) <= 72;
       var prevScrollTop = feedEl.scrollTop;
+      var prevScrollHeight = feedEl.scrollHeight;
+      var preserveEarlier = Boolean(ss && ss.preserveEarlierScroll);
+      if (ss) ss.preserveEarlierScroll = false;
       feedEl.setAttribute("data-feed-fp", nextFp);
       feedEl.innerHTML = buildLiveSessionStreamHtml(entry, hostId, slotId);
-      if (nearBottom || entry.forceScrollBottom) {
-        entry.forceScrollBottom = false;
-        entry.hasNewBelow = false;
-        feedEl.scrollTop = feedEl.scrollHeight;
+      if (typeof feedEl._exoObserveInner === "function") feedEl._exoObserveInner();
+      if (preserveEarlier) {
+        var addedH = Math.max(0, (feedEl.scrollHeight || 0) - (prevScrollHeight || 0));
+        feedEl.scrollTop = prevScrollTop + addedH;
+        if (ss) ss.stickBottom = false;
+      } else if (!entry.loadingEarlier && ss && (ss.forceScrollBottom || nearBottom || ss.stickBottom !== false)) {
+        ss.forceScrollBottom = false;
+        ss.stickBottom = true;
+        ss.hasNewBelow = false;
+        if (slotId === "primary") {
+          entry.forceScrollBottom = false;
+          entry.stickBottom = true;
+          entry.hasNewBelow = false;
+        }
+        scheduleLiveFeedSnapRaf(feedEl, entry, slotId);
       } else {
         feedEl.scrollTop = prevScrollTop;
-        entry.hasNewBelow = true;
+        if (ss) {
+          ss.stickBottom = false;
+          if (!entry.loadingEarlier) ss.hasNewBelow = true;
+        }
+        if (slotId === "primary") {
+          entry.stickBottom = false;
+          if (!entry.loadingEarlier) entry.hasNewBelow = true;
+        }
       }
+    } else if (ss && ss.forceScrollBottom === true) {
+      ss.forceScrollBottom = false;
+      ss.stickBottom = true;
+      ss.hasNewBelow = false;
+      if (slotId === "primary") {
+        entry.forceScrollBottom = false;
+        entry.stickBottom = true;
+        entry.hasNewBelow = false;
+      }
+      scheduleLiveFeedSnapRaf(feedEl, entry, slotId);
     }
     var newPill = containerEl.querySelector('[data-live-new-pill="' + slotId + '"]');
-    if (newPill) newPill.classList.toggle("hidden", !entry.hasNewBelow);
+    if (newPill) newPill.classList.toggle("hidden", !(ss ? ss.hasNewBelow : entry.hasNewBelow));
 
     var modeBar = containerEl.querySelector('[data-live-mode-bar="' + slotId + '"]');
     if (modeBar && !isTypingHere) {
@@ -943,6 +1172,7 @@ function renderLiveSessionPane(slotId, containerEl) {
     '<div class="live-sess-composer-wrap">' +
       '<div class="live-sess-composer" data-live-composer="' + slotId + '">' +
         '<div class="live-composer-mode-bar' + (modeBarHtml ? '' : ' hidden') + '" data-live-mode-bar="' + slotId + '">' + modeBarHtml + '</div>' +
+        '<div class="live-composer-sharing hidden" data-live-sharing="' + slotId + '" aria-live="polite"></div>' +
         '<div class="composer-attach-bar' + (attBarHtml ? '' : ' hidden') + '" data-live-att-bar="' + slotId + '">' + attBarHtml + '</div>' +
         '<div class="live-composer-row">' +
           '<input type="file" class="hidden" data-live-file="' + slotId + '" multiple accept="' + escapeHtml(typeof COMPOSER_FILE_ACCEPT === "string" ? COMPOSER_FILE_ACCEPT : "") + '" />' +
@@ -955,13 +1185,30 @@ function renderLiveSessionPane(slotId, containerEl) {
       '</div>' +
     '</div>';
 
+  bindLiveSharing(entry, containerEl);
   var mountedFeed = containerEl.querySelector('[data-live-feed="' + slotId + '"]');
   if (mountedFeed) {
-    mountedFeed.scrollTop = mountedFeed.scrollHeight;
+    if (ss) {
+      ss.forceScrollBottom = false;
+      if (ss.stickBottom !== false) ss.stickBottom = true;
+    }
+    if (slotId === "primary") {
+      entry.forceScrollBottom = false;
+      if (entry.stickBottom !== false) entry.stickBottom = true;
+    }
+    bindLiveFeedStickyScroll(mountedFeed, slotId);
+    if (!ss || ss.stickBottom !== false) {
+      scheduleLiveFeedSnapRaf(mountedFeed, entry, slotId);
+    }
   }
 }
 
 function buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, models, moreOpen, isPinnedInSplit) {
+  var isRegisteredSpaceWs = Boolean(
+    entry && entry.workspaceDir && typeof state === "object" && state && Array.isArray(state.spaces) && state.spaces.some(function (s) {
+      return s && s.workspaceDir && typeof sameWorkspace === "function" && sameWorkspace(s.workspaceDir, entry.workspaceDir);
+    })
+  );
   var modelOpts = '<option value="">默认模型</option>' + (Array.isArray(models) ? models : []).map(function (m) {
     var val = typeof m === "string" ? m : ((m.provider ? (m.provider + "::") : "") + (m.id || m.model || m.name || ""));
     var lbl = typeof m === "string" ? m : (m.label || m.name || m.id || val);
@@ -980,7 +1227,7 @@ function buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, m
         '<button type="button" class="live-more-row" data-live-new-session="' + escapeHtml(entry.hostId) + '" data-live-slot="' + slotId + '">' +
           '<span>新建 ' + escapeHtml(hostLabel) + ' 会话</span>' +
         '</button>' +
-        (entry.workspaceDir
+        (isRegisteredSpaceWs
           ? '<div class="live-more-divider"></div><button type="button" class="live-more-row" data-open-rooms="' + escapeHtml(entry.workspaceDir) + '"><span>打开所属项目群聊</span></button>'
           : '') +
       '</div>'
@@ -1001,13 +1248,19 @@ function buildLiveSessionHeaderHtml(slotId, entry, role, hostLabel, projLabel, m
         ? '<span class="pill-chip" data-live-run-state="unknown" title="暂未确认当前轮次是否已结束">状态待核实</span>'
         : ''));
 
+  var projPillStyle = 'max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  var projPillHtml = "";
+  if (projLabel) {
+    projPillHtml = isRegisteredSpaceWs
+      ? '<button type="button" class="live-sess-proj-pill" style="' + projPillStyle + '" data-switch-workspace="' + escapeHtml(entry.workspaceDir || "") + '" title="切换到项目：' + escapeHtml(projLabel) + '">' + escapeHtml(projLabel) + '</button>'
+      : '<span class="live-sess-proj-pill" style="' + projPillStyle + '" title="会话目录：' + escapeHtml(projLabel) + '">' + escapeHtml(projLabel) + '</span>';
+  }
+
   return '<div class="live-sess-head">' +
     '<div class="live-sess-head-left">' +
       '<span class="exo-avatar sm ' + role.cls + '" data-state="' + avatarState + '">' + role.abbr + '</span>' +
       '<span class="live-sess-title" title="' + escapeHtml(entry.title || hostLabel) + '">' + escapeHtml(entry.title || hostLabel) + '</span>' +
-      (projLabel
-        ? '<button type="button" class="live-sess-proj-pill" data-switch-workspace="' + escapeHtml(entry.workspaceDir || "") + '" title="切换到项目：' + escapeHtml(projLabel) + '">' + escapeHtml(projLabel) + '</button>'
-        : '') +
+      projPillHtml +
       statusBadgeHtml +
     '</div>' +
     '<div class="live-sess-head-right">' +
@@ -1057,6 +1310,8 @@ function collectAllSelectableSessionsForSplit() {
     for (var j = 0; j < list.length; j += 1) {
       var s = list[j];
       if (!s) continue;
+      var rawSTitle = String(s.title || s.name || s.workspaceName || "").trim();
+      if (typeof isHeartbeatSessionTitle === "function" && isHeartbeatSessionTitle(rawSTitle)) continue;
       var sid = String(s.sessionId || s.id || "");
       if (!sid) continue;
       var key = h.hostId + "::" + sid;
@@ -1112,7 +1367,10 @@ function renderSplitPane() {
   shell.style.setProperty("--exo-split-primary", Math.max(28, Math.min(72, Number(sv.ratio) || 50)) + "%");
   divider.classList.toggle("hidden", !open);
   pane.classList.toggle("hidden", !open);
-  if (!open) return;
+  if (!open) {
+    unbindLiveSharing(pane);
+    return;
+  }
 
   var allSessions = collectAllSelectableSessionsForSplit();
   var currentVal = sv.kind === "session" && sv.sessionKey

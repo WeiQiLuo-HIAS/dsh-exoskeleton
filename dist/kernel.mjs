@@ -4885,6 +4885,78 @@ function discardDraftInTimeline(timeline, draftId, actor = "human") {
   });
   return { discarded: true, draftId: draft.id, event };
 }
+function cleanupDraftsInTimeline(timeline, input) {
+  const requestedIds = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  if (Array.isArray(input?.draftIds)) {
+    for (const rawId of input.draftIds) {
+      const id2 = typeof rawId === "string" ? rawId.trim() : "";
+      if (id2 && !seenIds.has(id2)) {
+        seenIds.add(id2);
+        requestedIds.push(id2);
+      }
+    }
+  }
+  const topic = typeof input?.topic === "string" ? input.topic.trim() : "";
+  const beforeIso = typeof input?.beforeIso === "string" ? input.beforeIso.trim() : "";
+  const all = input?.all === true;
+  const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
+  const actor = input?.actor?.trim() || "coordinator";
+  if (requestedIds.length === 0 && !topic && !beforeIso && !all) {
+    throw new Error("cleanup_drafts \u5FC5\u987B\u81F3\u5C11\u63D0\u4F9B draftIds / topic / beforeIso \u4E4B\u4E00\u6216\u663E\u5F0F\u4F20 all: true\uFF0C\u9632\u6B62\u8BEF\u6E05\u7A7A\u8349\u7A3F");
+  }
+  const cutoffMs = beforeIso ? Date.parse(beforeIso) : Number.NaN;
+  if (beforeIso && !Number.isFinite(cutoffMs)) {
+    throw new Error(`\u65E0\u6548\u7684 beforeIso \u65F6\u95F4\u683C\u5F0F\uFF1A${beforeIso}`);
+  }
+  const events = timeline.readView?.() ?? timeline.readAll();
+  const closed = collectClosedDraftIds(events);
+  const openDrafts = events.filter((ev) => ev.kind === "draft" && !closed.has(ev.id));
+  let targets = openDrafts;
+  if (requestedIds.length > 0) {
+    const idSet = new Set(requestedIds);
+    targets = targets.filter((d) => idSet.has(d.id));
+  }
+  if (topic) {
+    targets = targets.filter((d) => d.topic === topic);
+  }
+  if (beforeIso) {
+    targets = targets.filter((d) => {
+      const ts = Date.parse(d.recordedAt);
+      return Number.isFinite(ts) && ts < cutoffMs;
+    });
+  }
+  const targetIds = targets.map((d) => d.id);
+  if (targetIds.length === 0) {
+    return {
+      ok: true,
+      closedCount: 0,
+      closedDraftIds: [],
+      remainingOpenCount: openDrafts.length
+    };
+  }
+  const uniqueTopics = new Set(targets.map((d) => d.topic).filter(Boolean));
+  const eventTopic = topic || (uniqueTopics.size === 1 ? [...uniqueTopics][0] : "scratchpad");
+  const event = timeline.append({
+    kind: "decision",
+    topic: eventTopic,
+    actor,
+    summary: reason ? `\u6279\u91CF\u6E05\u7406 ${targetIds.length} \u6761\u8349\u7A3F\uFF1A${reason}` : `\u6279\u91CF\u6E05\u7406 ${targetIds.length} \u6761\u8349\u7A3F`,
+    data: {
+      discarded: true,
+      batchCleanup: true,
+      closedDraftIds: targetIds,
+      ...reason ? { reason } : {}
+    }
+  });
+  return {
+    ok: true,
+    closedCount: targetIds.length,
+    closedDraftIds: targetIds,
+    remainingOpenCount: openDrafts.length - targetIds.length,
+    event
+  };
+}
 
 // parts/blueprint-board/blueprint-helpers.ts
 init_blueprint_reader();
@@ -5340,6 +5412,21 @@ async function buildHttpPreviewMeta(workspaceDir, version, head2) {
 }
 
 // parts/blueprint-board/blueprint.ts
+function normalizePreviewFilePath(filePath) {
+  const clean2 = filePath.trim();
+  if (/^https?:\/\//i.test(clean2)) return clean2;
+  const posix = clean2.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  return process.platform === "win32" ? posix.toLowerCase() : posix;
+}
+function reconcilePreviewPointers(state) {
+  const remainingIds = new Set(state.versions.map((v) => v.versionId));
+  if (state.approvedVersionId && !remainingIds.has(state.approvedVersionId)) {
+    state.approvedVersionId = null;
+  }
+  if (state.currentVersionId && !remainingIds.has(state.currentVersionId)) {
+    state.currentVersionId = state.approvedVersionId ?? state.versions.at(-1)?.versionId ?? null;
+  }
+}
 var BlueprintStore = class extends BlueprintReader {
   backupGuard = createRotatingBackupGuard({ maxBackups: 8 });
   save(next, options) {
@@ -5496,46 +5583,175 @@ var BlueprintStore = class extends BlueprintReader {
   discardDraft(timeline, draftId, actor = "human") {
     return discardDraftInTimeline(timeline, draftId, actor);
   }
-  /** Register, switch, or approve a prototype preview version. */
+  cleanupDrafts(timeline, input) {
+    return cleanupDraftsInTimeline(timeline, input);
+  }
+  /** Register, switch, approve, remove, or prune prototype preview manifest entries (never deletes source files). */
   managePreview(input) {
     const rawVersionId = typeof input?.versionId === "string" ? input.versionId.trim() : "";
-    const versionId = rawVersionId || (input?.op === "register" ? buildDefaultPreviewVersionId(input.filePath) : "");
-    if (!versionId) throw new Error("managePreview \u9700\u8981\u975E\u7A7A\u7684 versionId");
+    const hasExplicitVersionId = rawVersionId.length > 0;
     const state = this.loadPreview();
-    const existing = state.versions.find((version) => version.versionId === versionId);
     const now = (/* @__PURE__ */ new Date()).toISOString();
     if (input.op === "register") {
-      const rawFile = (input.filePath?.trim() || existing?.filePath || "").trim();
+      const existingById = hasExplicitVersionId ? state.versions.find((version) => version.versionId === rawVersionId) : void 0;
+      const rawFile = (input.filePath?.trim() || existingById?.filePath || "").trim();
       const reg = preparePreviewRegistration(this.workspaceDir, rawFile, input.kind, input.items);
-      if (existing) {
-        existing.filePath = reg.filePath;
-        existing.kind = reg.kind;
-        if (reg.items) existing.items = reg.items;
-        else delete existing.items;
-        if (input.label?.trim()) existing.label = input.label.trim();
+      const incomingLabel = input.label?.trim() || "";
+      if (existingById) {
+        existingById.filePath = reg.filePath;
+        existingById.kind = reg.kind;
+        if (reg.items) existingById.items = reg.items;
+        else delete existingById.items;
+        if (incomingLabel) existingById.label = incomingLabel;
+        if (input.replaceSameLabel === true) {
+          existingById.registeredAt = now;
+          const idx = state.versions.indexOf(existingById);
+          if (idx >= 0 && idx < state.versions.length - 1) {
+            state.versions.splice(idx, 1);
+            state.versions.push(existingById);
+          }
+        }
       } else {
-        state.versions.push({
-          versionId,
-          filePath: reg.filePath,
-          label: input.label?.trim() || versionId,
-          registeredAt: now,
-          kind: reg.kind,
-          ...reg.items ? { items: reg.items } : {}
+        let dupIdx = -1;
+        if (input.replaceSameLabel === true && incomingLabel) {
+          for (let i = state.versions.length - 1; i >= 0; i -= 1) {
+            if (state.versions[i].label.trim() === incomingLabel) {
+              dupIdx = i;
+              break;
+            }
+          }
+        } else if (!hasExplicitVersionId) {
+          const normIncomingPath = normalizePreviewFilePath(reg.filePath);
+          for (let i = state.versions.length - 1; i >= 0; i -= 1) {
+            const candidate = state.versions[i];
+            const samePath2 = normalizePreviewFilePath(candidate.filePath) === normIncomingPath;
+            const sameLabel = incomingLabel ? candidate.label.trim() === incomingLabel : true;
+            if (samePath2 && sameLabel) {
+              dupIdx = i;
+              break;
+            }
+          }
+        }
+        if (dupIdx >= 0) {
+          const [target] = state.versions.splice(dupIdx, 1);
+          const oldId = target.versionId;
+          if (hasExplicitVersionId && input.replaceSameLabel === true && rawVersionId !== oldId) {
+            target.versionId = rawVersionId;
+            if (state.currentVersionId === oldId) state.currentVersionId = rawVersionId;
+            if (state.approvedVersionId === oldId) state.approvedVersionId = rawVersionId;
+          }
+          target.filePath = reg.filePath;
+          target.kind = reg.kind;
+          target.registeredAt = now;
+          if (reg.items) target.items = reg.items;
+          else delete target.items;
+          if (incomingLabel) target.label = incomingLabel;
+          state.versions.push(target);
+        } else {
+          const versionId = hasExplicitVersionId ? rawVersionId : buildDefaultPreviewVersionId(reg.filePath);
+          state.versions.push({
+            versionId,
+            filePath: reg.filePath,
+            label: incomingLabel || versionId,
+            registeredAt: now,
+            kind: reg.kind,
+            ...reg.items ? { items: reg.items } : {}
+          });
+        }
+      }
+      this.backupGuard.writeJsonGuarded(this.previewPath, state);
+      return state;
+    }
+    if (input.op === "switch") {
+      if (!rawVersionId) throw new Error("managePreview \u9700\u8981\u975E\u7A7A\u7684 versionId");
+      const existing = state.versions.find((version) => version.versionId === rawVersionId);
+      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${rawVersionId}`);
+      state.currentVersionId = rawVersionId;
+      this.backupGuard.writeJsonGuarded(this.previewPath, state);
+      return state;
+    }
+    if (input.op === "approve") {
+      if (!rawVersionId) throw new Error("managePreview \u9700\u8981\u975E\u7A7A\u7684 versionId");
+      const existing = state.versions.find((version) => version.versionId === rawVersionId);
+      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${rawVersionId}`);
+      state.currentVersionId = rawVersionId;
+      state.approvedVersionId = rawVersionId;
+      existing.approvedAt = now;
+      this.backupGuard.writeJsonGuarded(this.previewPath, state);
+      return state;
+    }
+    if (input.op === "remove") {
+      const removeIds = /* @__PURE__ */ new Set();
+      if (rawVersionId) removeIds.add(rawVersionId);
+      if (Array.isArray(input.versionIds)) {
+        for (const id2 of input.versionIds) {
+          if (typeof id2 === "string" && id2.trim()) removeIds.add(id2.trim());
+        }
+      }
+      if (removeIds.size === 0) throw new Error("managePreview(remove) \u9700\u8981\u63D0\u4F9B versionId \u6216 versionIds");
+      state.versions = state.versions.filter((v) => !removeIds.has(v.versionId));
+      reconcilePreviewPointers(state);
+      this.backupGuard.writeJsonGuarded(this.previewPath, state, {
+        allowRegression: true,
+        reason: input.reason?.trim() || "\u6E05\u7406\u5197\u4F59\u6216\u8FC7\u65F6\u9884\u89C8\u767B\u8BB0"
+      });
+      return state;
+    }
+    if (input.op === "prune") {
+      const hasDedupe = input.dedupeByLabel === true;
+      const hasKeepIds = Array.isArray(input.keepVersionIds);
+      const hasKeepLatest = input.keepLatest !== void 0;
+      if (!hasDedupe && !hasKeepIds && !hasKeepLatest) {
+        throw new Error("managePreview(prune) \u9700\u8981\u81F3\u5C11\u63D0\u4F9B dedupeByLabel\u3001keepVersionIds \u6216 keepLatest \u4E4B\u4E00");
+      }
+      if (hasKeepLatest && (!Number.isInteger(input.keepLatest) || input.keepLatest < 0)) {
+        throw new Error(`keepLatest \u5FC5\u987B\u4E3A\u5927\u4E8E\u7B49\u4E8E 0 \u7684\u6574\u6570\uFF0C\u6536\u5230\uFF1A${String(input.keepLatest)}`);
+      }
+      const includeApproved = input.includeApproved === true;
+      let candidates = [...state.versions];
+      if (hasDedupe) {
+        const chosenIndexByLabel = /* @__PURE__ */ new Map();
+        for (let i = 0; i < candidates.length; i += 1) {
+          const key = candidates[i].label.trim();
+          if (!key) continue;
+          const prevIdx = chosenIndexByLabel.get(key);
+          if (prevIdx !== void 0 && !includeApproved && state.approvedVersionId && candidates[prevIdx].versionId === state.approvedVersionId) {
+            continue;
+          }
+          chosenIndexByLabel.set(key, i);
+        }
+        candidates = candidates.filter((v, idx) => {
+          const key = v.label.trim();
+          return !key || chosenIndexByLabel.get(key) === idx;
         });
       }
-    } else if (input.op === "switch") {
-      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
-      state.currentVersionId = versionId;
-    } else if (input.op === "approve") {
-      if (!existing) throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u7248\u672C\uFF1A${versionId}`);
-      state.currentVersionId = versionId;
-      state.approvedVersionId = versionId;
-      existing.approvedAt = now;
-    } else {
-      throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u64CD\u4F5C\uFF1A${String(input.op)}`);
+      if (hasKeepIds || hasKeepLatest) {
+        const keepSet = /* @__PURE__ */ new Set();
+        if (hasKeepIds) {
+          for (const id2 of input.keepVersionIds) {
+            if (typeof id2 === "string" && id2.trim()) keepSet.add(id2.trim());
+          }
+        }
+        if (hasKeepLatest) {
+          const n = input.keepLatest;
+          if (n > 0) {
+            for (const v of candidates.slice(-n)) keepSet.add(v.versionId);
+          }
+        }
+        if (!includeApproved && state.approvedVersionId) {
+          keepSet.add(state.approvedVersionId);
+        }
+        candidates = candidates.filter((v) => keepSet.has(v.versionId));
+      }
+      state.versions = candidates;
+      reconcilePreviewPointers(state);
+      this.backupGuard.writeJsonGuarded(this.previewPath, state, {
+        allowRegression: true,
+        reason: input.reason?.trim() || "\u6309\u7B56\u7565\u7CBE\u7B80\u5386\u53F2\u9884\u89C8\u5217\u8868"
+      });
+      return state;
     }
-    this.backupGuard.writeJsonGuarded(this.previewPath, state);
-    return state;
+    throw new Error(`\u672A\u77E5\u7684\u9884\u89C8\u64CD\u4F5C\uFF1A${String(input.op)}`);
   }
 };
 
@@ -5549,6 +5765,7 @@ var VALID_PLAN_ACTIONS = [
   "adopt_draft",
   "unadopt_draft",
   "discard_draft",
+  "cleanup_drafts",
   "preview"
 ];
 function buildPlanDirectUrls(workspaceDir, env, previewVersionId) {
@@ -5763,8 +5980,55 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
     });
     return res;
   }
+  if (action === "cleanup_drafts" || action === "discard_drafts") {
+    const draftIds = Array.isArray(args.draftIds) ? args.draftIds.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : void 0;
+    const res = blueprint.cleanupDrafts(chassis.timeline, {
+      ...draftIds?.length ? { draftIds } : {},
+      topic: optional(args, "topic") || optional(args, "nodeId"),
+      beforeIso: optional(args, "beforeIso"),
+      all: args.all === true,
+      reason: optional(args, "reason") || optional(args, "whyChanged"),
+      actor
+    });
+    if (res.closedCount > 0) {
+      chassis.emit("plan.drafted", {
+        event: "plan.drafted",
+        kind: "cleanup",
+        closedCount: res.closedCount,
+        closedDraftIds: res.closedDraftIds,
+        remainingOpenCount: res.remainingOpenCount,
+        summary: res.event?.summary ?? `\u6279\u91CF\u6E05\u7406 ${res.closedCount} \u6761\u8349\u7A3F`,
+        actor,
+        at: res.event?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+    return res;
+  }
   if (action === "discard_draft") {
-    const res = blueprint.discardDraft(chassis.timeline, text2(args, "draftId"), actor);
+    const batchIds = Array.isArray(args.draftIds) ? args.draftIds.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : [];
+    const singleId = text2(args, "draftId");
+    if (batchIds.length > 0) {
+      const mergedIds = singleId && !batchIds.includes(singleId) ? [singleId, ...batchIds] : batchIds;
+      const res2 = blueprint.cleanupDrafts(chassis.timeline, {
+        draftIds: mergedIds,
+        reason: optional(args, "reason") || optional(args, "whyChanged"),
+        actor
+      });
+      if (res2.closedCount > 0) {
+        chassis.emit("plan.drafted", {
+          event: "plan.drafted",
+          kind: "cleanup",
+          closedCount: res2.closedCount,
+          closedDraftIds: res2.closedDraftIds,
+          remainingOpenCount: res2.remainingOpenCount,
+          summary: res2.event?.summary ?? `\u6279\u91CF\u6E05\u7406 ${res2.closedCount} \u6761\u8349\u7A3F`,
+          actor,
+          at: res2.event?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      return res2;
+    }
+    const res = blueprint.discardDraft(chassis.timeline, singleId, actor);
     chassis.emit("plan.drafted", {
       event: "plan.drafted",
       kind: "discard",
@@ -5783,22 +6047,35 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
       return { ...state2, ...buildPlanDirectUrls(blueprint.workspaceDir, env, activeId) };
     }
     const op = rawOp;
+    const beforeCount = blueprint.loadPreview().versions.length;
     const filePath = optional(args, "filePath") || optional(args, "entryFile");
-    const versionId = text2(args, "versionId") || (op === "register" ? buildDefaultPreviewVersionId(filePath) : "");
+    const explicitVersionId = optional(args, "versionId");
     const kind = optional(args, "kind");
     const items = Array.isArray(args.items) ? args.items : void 0;
+    const versionIds = Array.isArray(args.versionIds) ? args.versionIds.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : void 0;
+    const keepVersionIds = Array.isArray(args.keepVersionIds) ? args.keepVersionIds.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : void 0;
+    const keepLatest = typeof args.keepLatest === "number" ? args.keepLatest : void 0;
     const state = blueprint.managePreview({
       op,
-      versionId,
+      ...explicitVersionId ? { versionId: explicitVersionId } : {},
+      ...versionIds ? { versionIds } : {},
       filePath,
       label: optional(args, "label"),
       ...kind ? { kind } : {},
-      ...items ? { items } : {}
+      ...items ? { items } : {},
+      ...keepVersionIds ? { keepVersionIds } : {},
+      ...keepLatest !== void 0 ? { keepLatest } : {},
+      ...args.dedupeByLabel === true ? { dedupeByLabel: true } : {},
+      ...args.includeApproved === true ? { includeApproved: true } : {},
+      ...args.replaceSameLabel === true ? { replaceSameLabel: true } : {},
+      ...optional(args, "reason") ? { reason: optional(args, "reason") } : {}
     });
+    const removedCount = Math.max(0, beforeCount - state.versions.length);
+    const resolvedVersionId = op === "register" ? explicitVersionId && state.versions.some((v) => v.versionId === explicitVersionId) ? explicitVersionId : state.versions.at(-1)?.versionId ?? "" : op === "switch" || op === "approve" ? explicitVersionId ?? "" : state.currentVersionId ?? state.approvedVersionId ?? "";
     if (op === "approve") {
       chassis.emit("preview.approved", {
         event: "preview.approved",
-        versionId,
+        versionId: resolvedVersionId,
         approvedVersionId: state.approvedVersionId,
         actor,
         at: (/* @__PURE__ */ new Date()).toISOString()
@@ -5807,20 +6084,23 @@ async function executePlanAction(chassis, blueprint, args, callCtx, env) {
       chassis.emit("preview.updated", {
         event: "preview.updated",
         op,
-        versionId,
+        versionId: resolvedVersionId,
         currentVersionId: state.currentVersionId,
         approvedVersionId: state.approvedVersionId,
+        removedCount,
+        totalVersions: state.versions.length,
         actor,
         at: (/* @__PURE__ */ new Date()).toISOString()
       });
     }
-    const focusVersionId = versionId || state.currentVersionId || state.approvedVersionId || void 0;
+    const focusVersionId = resolvedVersionId || state.currentVersionId || state.approvedVersionId || void 0;
     return {
       ok: true,
       action: op,
-      versionId,
+      versionId: resolvedVersionId,
       currentVersionId: state.currentVersionId,
       approvedVersionId: state.approvedVersionId,
+      removedCount,
       totalVersions: state.versions.length,
       autoSwitched: op === "switch" || op === "approve",
       ...buildPlanDirectUrls(blueprint.workspaceDir, env, focusVersionId)
@@ -6726,7 +7006,7 @@ function createTicketDetailHandler(opts) {
 
 // parts/blueprint-board/tickets.ts
 init_contracts();
-import { existsSync as existsSync22, mkdirSync as mkdirSync14, readdirSync as readdirSync8, renameSync as renameSync7, statSync as statSync15 } from "node:fs";
+import { existsSync as existsSync22, mkdirSync as mkdirSync14, readdirSync as readdirSync8, renameSync as renameSync8, statSync as statSync15 } from "node:fs";
 import { basename as basename7, dirname as dirname10, join as join24, relative as relative6, resolve as resolve14 } from "node:path";
 
 // core/ticket-finality.ts
@@ -6823,7 +7103,7 @@ function reviewRecord(version, report, missing, blue, v) {
 }
 
 // parts/blueprint-board/ticket-actions.ts
-import { existsSync as existsSync21, mkdirSync as mkdirSync13, readdirSync as readdirSync7, statSync as statSync14, writeFileSync as writeFileSync11 } from "node:fs";
+import { existsSync as existsSync21, mkdirSync as mkdirSync13, readdirSync as readdirSync7, renameSync as renameSync7, statSync as statSync14, writeFileSync as writeFileSync11 } from "node:fs";
 import { join as join23 } from "node:path";
 
 // parts/blueprint-board/ticket-delivery.ts
@@ -7293,7 +7573,209 @@ function buildBoardSnapshot(h) {
     }
   }
   for (const progress of Object.values(nodeProgress)) progress.doneRatio = progress.total > 0 ? progress.done / progress.total : 0;
-  return { columns, nodeProgress };
+  const archivedDir = join23(h.ticketsRoot, "archived");
+  const archivedCount = existsSync21(archivedDir) ? readdirSync7(archivedDir).filter((name) => SAFE_ID.test(name) && statSync14(join23(archivedDir, name)).isDirectory()).length : 0;
+  return { columns, nodeProgress, archivedCount };
+}
+var RETIRABLE_COLUMNS = ["backlog", "in-progress", "in-review"];
+var RETIRABLE_SET = new Set(RETIRABLE_COLUMNS);
+var DEFAULT_RETIRE_REASON = "\u8D1F\u8D23\u9879\u76EE\u7684 Agent \u786E\u8BA4\u5DF2\u89E3\u51B3\u6216\u5DF2\u7531\u65B0\u65B9\u6848\u53D6\u4EE3\uFF0C\u5F52\u6863\u6E05\u7406";
+function renameDirWithRetry(from, to, maxAttempts = 5) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync7(from, to);
+      return;
+    } catch (err) {
+      const code = err?.code || "";
+      if (attempt >= maxAttempts || !["EPERM", "EBUSY", "EACCES"].includes(code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(20 * 2 ** attempt, 300));
+    }
+  }
+}
+function ticketTimestampMs(dir, meta) {
+  const parsed = typeof meta.createdAt === "string" && meta.createdAt.trim() ? Date.parse(meta.createdAt) : Number.NaN;
+  if (Number.isFinite(parsed)) return parsed;
+  try {
+    return statSync14(dir).mtimeMs;
+  } catch {
+    return Number.NaN;
+  }
+}
+function retireTickets(h, input) {
+  const actor = input?.actor?.trim() || "coordinator";
+  const reason = input?.reason?.trim() || DEFAULT_RETIRE_REASON;
+  const supersededBy = typeof input?.supersededBy === "string" && input.supersededBy.trim() ? input.supersededBy.trim() : void 0;
+  const rawOlderThan = typeof input?.olderThanIso === "string" ? input.olderThanIso.trim() : "";
+  const cutoffMs = rawOlderThan ? Date.parse(rawOlderThan) : Number.NaN;
+  if (rawOlderThan && !Number.isFinite(cutoffMs)) {
+    throw new Error(`\u65E0\u6548\u7684 olderThanIso \u65F6\u95F4\u683C\u5F0F\uFF1A${rawOlderThan}`);
+  }
+  const explicitIds = [];
+  const seenExplicit = /* @__PURE__ */ new Set();
+  const pushExplicit = (rawId) => {
+    if (typeof rawId !== "string" || !rawId.trim()) return;
+    const id2 = assertTicketId(rawId.trim());
+    if (!seenExplicit.has(id2)) {
+      seenExplicit.add(id2);
+      explicitIds.push(id2);
+    }
+  };
+  pushExplicit(input?.ticketId);
+  if (Array.isArray(input?.ticketIds)) {
+    for (const rawId of input.ticketIds) pushExplicit(rawId);
+  }
+  let targetColumns;
+  if (Array.isArray(input?.columns) && input.columns.length > 0) {
+    const colList = [];
+    const seenCols = /* @__PURE__ */ new Set();
+    for (const rawCol of input.columns) {
+      const col = typeof rawCol === "string" ? rawCol.trim() : "";
+      if (col === "done") {
+        throw new Error("retire \u4EC5\u5141\u8BB8\u6E05\u7406 backlog / in-progress / in-review \u5217\uFF0C\u4E0D\u80FD\u52A8 done \u5217");
+      }
+      if (!RETIRABLE_SET.has(col)) {
+        throw new Error(`\u975E\u6CD5\u7684 retire \u5217\u540D\uFF1A${String(rawCol)}\uFF08\u4EC5\u652F\u6301 backlog | in-progress | in-review\uFF09`);
+      }
+      if (!seenCols.has(col)) {
+        seenCols.add(col);
+        colList.push(col);
+      }
+    }
+    targetColumns = colList;
+  }
+  if (explicitIds.length === 0 && !targetColumns && !rawOlderThan) {
+    throw new Error("retire \u9700\u8981\u6307\u5B9A ticketId / ticketIds\uFF0C\u6216\u63D0\u4F9B columns / olderThanIso \u7B5B\u9009\u6761\u4EF6");
+  }
+  const archivedRoot = join23(h.ticketsRoot, "archived");
+  const candidates = [];
+  const skipped = [];
+  if (explicitIds.length > 0) {
+    const allowedCols = targetColumns ? new Set(targetColumns) : RETIRABLE_SET;
+    for (const id2 of explicitIds) {
+      const doneDir = join23(h.ticketsRoot, "done", id2);
+      if (existsSync21(doneDir) && statSync14(doneDir).isDirectory()) {
+        throw new Error(`\u5DE5\u5355 ${id2} \u5DF2\u4F4D\u4E8E done \u5217\uFF08\u72EC\u7ACB\u9A8C\u6536\u7EC8\u6001\uFF09\uFF0C\u4E0D\u5141\u8BB8\u901A\u8FC7 retire \u79FB\u52A8`);
+      }
+      let matched;
+      for (const col of RETIRABLE_COLUMNS) {
+        const dir = join23(h.ticketsRoot, col, id2);
+        if (existsSync21(dir) && statSync14(dir).isDirectory()) {
+          matched = { column: col, dir };
+          break;
+        }
+      }
+      if (!matched) {
+        const alreadyArchived = join23(archivedRoot, id2);
+        if (existsSync21(alreadyArchived) && statSync14(alreadyArchived).isDirectory()) {
+          skipped.push({ ticketId: id2, reason: "already_archived" });
+          continue;
+        }
+        throw new Error(`\u672A\u77E5\u5DE5\u5355\uFF1A${id2}`);
+      }
+      if (!allowedCols.has(matched.column)) {
+        skipped.push({ ticketId: id2, reason: `not_in_columns:${matched.column}` });
+        continue;
+      }
+      if (rawOlderThan) {
+        const meta = h.readMeta(matched.dir, id2);
+        const ts = ticketTimestampMs(matched.dir, meta);
+        if (!Number.isFinite(ts) || ts >= cutoffMs) {
+          skipped.push({ ticketId: id2, reason: "newer_than_cutoff" });
+          continue;
+        }
+      }
+      candidates.push({ ticketId: id2, column: matched.column, dir: matched.dir });
+    }
+  } else {
+    const scanCols = targetColumns ?? [...RETIRABLE_COLUMNS];
+    for (const col of scanCols) {
+      const colDir = join23(h.ticketsRoot, col);
+      if (!existsSync21(colDir)) continue;
+      const names = readdirSync7(colDir).filter((name) => SAFE_ID.test(name) && statSync14(join23(colDir, name)).isDirectory()).sort();
+      for (const id2 of names) {
+        const dir = join23(colDir, id2);
+        if (rawOlderThan) {
+          const meta = h.readMeta(dir, id2);
+          const ts = ticketTimestampMs(dir, meta);
+          if (!Number.isFinite(ts) || ts >= cutoffMs) continue;
+        }
+        candidates.push({ ticketId: id2, column: col, dir });
+      }
+    }
+  }
+  const at = (/* @__PURE__ */ new Date()).toISOString();
+  const retired = [];
+  if (candidates.length > 0) {
+    mkdirSync13(archivedRoot, { recursive: true });
+    for (const item of candidates) {
+      const target = join23(archivedRoot, item.ticketId);
+      if (existsSync21(target)) {
+        throw new Error(`\u5F52\u6863\u76EE\u5F55\u4E2D\u5DF2\u5B58\u5728\u5DE5\u5355 ${item.ticketId}\uFF0C\u65E0\u6CD5\u8986\u76D6`);
+      }
+    }
+    for (const item of candidates) {
+      const target = join23(archivedRoot, item.ticketId);
+      renameDirWithRetry(item.dir, target);
+      const meta = h.readMeta(target, item.ticketId);
+      meta.retiredAt = at;
+      meta.retiredBy = actor;
+      meta.retiredReason = reason;
+      meta.retiredFrom = item.column;
+      if (supersededBy) meta.supersededBy = supersededBy;
+      meta.ticketPath = h.rel(join23(target, "ticket.md"));
+      writeMetaAtomic(join23(target, "meta.json"), meta);
+      retired.push(item.ticketId);
+      h.log(
+        "retire",
+        item.ticketId,
+        actor,
+        `\u5F52\u6863\u9000\u5F79\u5DE5\u5355 ${item.ticketId}\uFF08\u539F\u5217\uFF1A${item.column}\uFF09\uFF1A${reason}`,
+        meta.roleId,
+        {
+          fromColumn: item.column,
+          retiredAt: at,
+          retiredBy: actor,
+          reason,
+          ...supersededBy ? { supersededBy } : {},
+          archivedPath: h.rel(target)
+        }
+      );
+    }
+  }
+  const resolvedQuestionIds = [];
+  if (retired.length > 0) {
+    const retiredSet = new Set(retired);
+    const pendingQuestions = projectPendingQuestions(h.timeline);
+    for (const q of pendingQuestions) {
+      if (!q.ticketId || !retiredSet.has(q.ticketId)) continue;
+      const res = resolveQuestion(h.timeline, h.emit, {
+        questionId: q.questionId,
+        answer: `\u5173\u8054\u5DE5\u5355\u5DF2\u5F52\u6863\u6536\u53E3\uFF1A${reason}`,
+        actor,
+        workspaceDir: h.workspaceDir,
+        confirmVersionChange: true
+      });
+      if (res.resolved) resolvedQuestionIds.push(q.questionId);
+    }
+    h.emit("ticket.retired", {
+      ticketIds: retired,
+      reason,
+      actor,
+      at,
+      ...supersededBy ? { supersededBy } : {},
+      resolvedQuestionIds
+    });
+  }
+  return {
+    ok: true,
+    retired,
+    retiredCount: retired.length,
+    ...skipped.length > 0 ? { skipped } : {},
+    resolvedQuestionIds,
+    archivedDir: h.rel(archivedRoot),
+    reason,
+    at
+  };
 }
 
 // parts/blueprint-board/tickets.ts
@@ -7338,7 +7820,7 @@ var TicketBoard = class {
     const target = join24(this.ticketsRoot, to, ticketId);
     if (existsSync22(target)) throw new Error(`\u5DE5\u5355 ${ticketId} \u5DF2\u5B58\u5728\u4E8E ${to} \u5217\u4E2D`);
     mkdirSync14(dirname10(target), { recursive: true });
-    renameSync7(from, target);
+    renameSync8(from, target);
     const meta = this.readMeta(target, ticketId);
     meta.ticketPath = this.rel(join24(target, "ticket.md"));
     writeMetaAtomic(join24(target, "meta.json"), meta);
@@ -7346,7 +7828,7 @@ var TicketBoard = class {
   }
   nextId() {
     let max = 0;
-    for (const column of TICKET_COLUMNS) {
+    for (const column of [...TICKET_COLUMNS, "archived"]) {
       const dir = join24(this.ticketsRoot, column);
       if (!existsSync22(dir)) continue;
       for (const name of readdirSync8(dir)) if (/^T-(\d+)$/.test(name)) max = Math.max(max, Number(name.slice(2)));
@@ -7407,6 +7889,9 @@ var TicketBoard = class {
   rework(ticketId, reason, actor = "coordinator") {
     return reworkTicket(this.helpers(), ticketId, reason, actor);
   }
+  retire(input) {
+    return retireTickets(this.helpers(), input);
+  }
   intervene(ticketId, text4, prefix) {
     return interveneTicket(this.helpers(), ticketId, text4, prefix);
   }
@@ -7444,26 +7929,36 @@ var blueprintBoardMount = (chassis, env) => {
   );
   chassis.registerTool({
     name: "wb_plan",
-    description: "\u7BA1\u7406\u6D3B\u7684\u8BBE\u8BA1\u84DD\u56FE\uFF08\u603B\u7EB2\u4E0E\u7EA2\u7EBF overview / \u5206\u8282 commit / \u5220\u9664 remove / \u6279\u6CE8 annotate\uFF09\u3001\u5173\u8054\u8349\u7A3F\uFF08draft / adopt_draft / discard_draft\uFF09\u4E0E\u539F\u578B\u6C99\u76D8\uFF08preview\uFF09\u3002",
+    description: "\u7BA1\u7406\u6D3B\u7684\u8BBE\u8BA1\u84DD\u56FE\uFF08\u603B\u7EB2\u4E0E\u7EA2\u7EBF overview / \u5206\u8282 commit / \u5220\u9664 remove / \u6279\u6CE8 annotate\uFF09\u3001\u5173\u8054\u8349\u7A3F\uFF08draft / adopt_draft / discard_draft / cleanup_drafts\uFF09\u4E0E\u539F\u578B\u6C99\u76D8\uFF08preview\uFF0C\u542B register / switch / approve / remove / prune\uFF09\u3002",
     roles: ["coordinator"],
     parameters: {
-      action: { type: "string", description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Aoverview | draft | commit | remove | annotate | adopt_draft | unadopt_draft | discard_draft | preview", required: true },
+      action: { type: "string", description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Aoverview | draft | commit | remove | annotate | adopt_draft | unadopt_draft | discard_draft | cleanup_drafts | preview", required: true },
       id: { type: "string", description: "\u84DD\u56FE\u7AE0\u8282 ID\uFF08commit / remove / annotate / adopt_draft \u53EF\u9009\u4F7F\u7528\uFF09\u3002" },
       nodeId: { type: "string", description: "\u76EE\u6807\u84DD\u56FE\u7AE0\u8282 ID\u3002" },
       parentId: { type: "string", description: "\u53EF\u9009\uFF1A\u7236\u84DD\u56FE\u7AE0\u8282 ID\uFF0C\u7528\u4E8E\u591A\u7EA7\u5206\u8282\u62C6\u89E3\u3002" },
-      topic: { type: "string", description: "\u8349\u7A3F\u5173\u8054\u7684\u84DD\u56FE\u7AE0\u8282 ID \u6216\u4E3B\u9898\u6807\u8BC6\uFF08draft \u65F6\u4F7F\u7528\uFF0C\u5339\u914D\u7AE0\u8282 ID \u65F6\u4F1A\u5728\u5BF9\u5E94\u7AE0\u8282\u65C1\u4EAE\u51FA\u60AC\u6D6E\u8349\u7A3F\u94AE\uFF09\u3002" },
+      topic: { type: "string", description: "\u8349\u7A3F\u5173\u8054\u7684\u84DD\u56FE\u7AE0\u8282 ID \u6216\u4E3B\u9898\u6807\u8BC6\uFF08draft / cleanup_drafts \u65F6\u4F7F\u7528\uFF0C\u5339\u914D\u7AE0\u8282 ID \u65F6\u4F1A\u5728\u5BF9\u5E94\u7AE0\u8282\u65C1\u4EAE\u51FA\u60AC\u6D6E\u8349\u7A3F\u94AE\uFF09\u3002" },
       summary: { type: "string", description: "\u4EBA\u8BDD\u7EC8\u6001\u63CF\u8FF0\u6216\u8349\u7A3F\u6B63\u6587\uFF08draft / commit \u65F6\u4F7F\u7528\uFF0C\u907F\u514D\u585E\u5177\u4F53\u6E90\u7801\u5B9E\u73B0\uFF09\u3002" },
       overview: { type: "string", description: "\u6574\u5957\u5DE5\u7A0B\u7684\u5168\u5C40\u7B80\u4ECB\uFF08overview \u65F6\u4F7F\u7528\uFF09\u3002" },
       principles: { type: "array", description: "\u8BBE\u8BA1\u54F2\u5B66\u4E0E\u4E0D\u53EF\u59A5\u534F\u7684\u7EA2\u7EBF\u5217\u8868\uFF08overview \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
       node: { type: "object", description: "\u84DD\u56FE\u7AE0\u8282\u5BF9\u8C61\uFF0C\u542B id\u3001title\u3001summary\uFF08\u6216 form/scenario/capability\uFF09\u53CA\u53EF\u9009 parentId\u3001previewVersionId\u3001dependsOn\u3002" },
       previewVersionId: { type: "string", description: "\u53EF\u9009\uFF1A\u5173\u8054\u7684\u6C99\u76D8\u539F\u578B\u7248\u672C ID\uFF08overview / commit \u65F6\u4F7F\u7528\uFF09\u3002" },
       draftId: { type: "string", description: "\u8349\u7A3F\u4E8B\u4EF6 ID\uFF08commit / adopt_draft / discard_draft \u65F6\u4F7F\u7528\uFF09\u3002" },
+      draftIds: { type: "array", description: "\u6279\u91CF\u5173\u95ED\u8349\u7A3F ID \u5217\u8868\uFF08cleanup_drafts / discard_draft \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
+      beforeIso: { type: "string", description: "\u53EF\u9009 ISO \u65F6\u95F4\u6233\uFF1A\u4EC5\u6E05\u7406\u65E9\u4E8E\u6B64\u65F6\u95F4\u7684\u672A\u51B3\u8349\u7A3F\uFF08cleanup_drafts \u65F6\u4F7F\u7528\uFF09\u3002" },
+      all: { type: "boolean", description: "\u53EF\u9009\uFF1A\u663E\u5F0F\u4F20 true \u6E05\u7406\u5168\u90E8\u672A\u51B3\u8349\u7A3F\uFF08cleanup_drafts \u65F6\u4F7F\u7528\uFF09\u3002" },
       mode: { type: "string", description: "adopt_draft \u6536\u7EB3\u65B9\u5F0F\uFF1Amerge\uFF08\u5E76\u5165\u6B63\u6587\uFF09| note\uFF08\u7559\u4F5C\u6279\u6CE8\uFF09| new\uFF08\u5EFA\u4E3A\u65B0\u8282\uFF09\u3002" },
       title: { type: "string", description: "\u7AE0\u8282\u6807\u9898\u6216\u84DD\u56FE\u603B\u6807\u9898\u3002" },
       text: { type: "string", description: "\u6279\u6CE8\u6B63\u6587\uFF08annotate \u65F6\u4F7F\u7528\uFF09\u3002" },
       whyChanged: { type: "string", description: "\u672C\u6B21\u84DD\u56FE\u53D8\u66F4\u539F\u56E0\u6216\u4EBA\u7C7B\u62CD\u677F\u4F9D\u636E\uFF08\u53EF\u9009\uFF09\u3002" },
-      op: { type: "string", description: "\u9884\u89C8\u5B50\u64CD\u4F5C\uFF1Aregister | switch | approve\uFF08preview \u65F6\u4F7F\u7528\uFF09\u3002" },
+      reason: { type: "string", description: "\u53EF\u9009\uFF1A\u8349\u7A3F\u6E05\u7406\u6216\u9884\u89C8\u7CBE\u7B80/\u79FB\u9664\u7684\u539F\u56E0\u8BF4\u660E\u3002" },
+      op: { type: "string", description: "\u9884\u89C8\u5B50\u64CD\u4F5C\uFF1Aregister | switch | approve | remove | prune | list\uFF08preview \u65F6\u4F7F\u7528\uFF09\u3002" },
       versionId: { type: "string", description: "\u539F\u578B\u9884\u89C8\u7248\u672C ID\uFF08preview \u65F6\u4F7F\u7528\uFF09\u3002" },
+      versionIds: { type: "array", description: "\u6279\u91CF\u79FB\u9664\u9884\u89C8\u767B\u8BB0\u7684\u7248\u672C ID \u5217\u8868\uFF08preview op=remove \u65F6\u4F7F\u7528\uFF0C\u7EDD\u4E0D\u5220\u9664\u78C1\u76D8\u6E90\u6587\u4EF6\uFF09\u3002", items: { type: "string" } },
+      keepVersionIds: { type: "array", description: "\u7CBE\u7B80\u9884\u89C8\u65F6\u663E\u5F0F\u4FDD\u7559\u7684\u7248\u672C ID \u5217\u8868\uFF08preview op=prune \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
+      keepLatest: { type: "number", description: "\u7CBE\u7B80\u9884\u89C8\u65F6\u4FDD\u7559\u672B\u5C3E\u6700\u65B0 N \u6761\uFF08preview op=prune \u65F6\u4F7F\u7528\uFF0C\u6574\u6570 >= 0\uFF09\u3002" },
+      dedupeByLabel: { type: "boolean", description: "\u7CBE\u7B80\u9884\u89C8\u65F6\u6309\u76F8\u540C label \u53BB\u91CD\u4EC5\u7559\u6700\u65B0\uFF08preview op=prune \u65F6\u4F7F\u7528\uFF09\u3002" },
+      includeApproved: { type: "boolean", description: "\u7CBE\u7B80\u9884\u89C8\u65F6\u662F\u5426\u5141\u8BB8\u79FB\u9664\u5DF2\u5B9A\u7A3F\u7248\u672C\uFF08\u9ED8\u8BA4 false \u4FDD\u7559\u5DF2\u5B9A\u7A3F\u7248\u672C\uFF09\u3002" },
+      replaceSameLabel: { type: "boolean", description: "\u6CE8\u518C\u9884\u89C8\u65F6\u82E5\u5B58\u5728\u540C\u540D label \u6761\u76EE\u662F\u5426\u539F\u5730\u66F4\u65B0\u66FF\u4EE3\uFF08preview op=register \u65F6\u4F7F\u7528\uFF09\u3002" },
       filePath: { type: "string", description: "\u5DE5\u4F5C\u533A\u5185\u539F\u578B\u6587\u4EF6\u6216\u56FE\u7247\u76EE\u5F55\u8DEF\u5F84\uFF08register \u65F6\u4F7F\u7528\uFF09\u3002" },
       label: { type: "string", description: "\u4F9B\u754C\u9762\u5C55\u793A\u7684\u53EF\u8BFB\u9884\u89C8\u6807\u7B7E\uFF08\u53EF\u9009\uFF09\u3002" },
       kind: { type: "string", description: "\u53EF\u9009\u9884\u89C8\u7C7B\u578B\uFF1Aweb | images | markdown | table\uFF08\u7701\u7565\u65F6\u6309\u6587\u4EF6/\u76EE\u5F55\u81EA\u52A8\u8BC6\u522B\uFF09\u3002" },
@@ -7482,12 +7977,12 @@ var blueprintBoardMount = (chassis, env) => {
   chassis.signal.addEventListener("abort", offSync, { once: true });
   chassis.registerTool({
     name: "wb_ticket",
-    description: "\u6309\u84DD\u56FE\u8282\u70B9\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5DE5\u5355\uFF08dispatch\uFF09\u6216\u4E00\u6B65\u8F7B\u91CF\u76F4\u6D3E\uFF08quick\uFF09\uFF0C\u5E76\u652F\u6301\u63D0\u95EE\u88C1\u51B3\uFF08open_question/defer/resolve_question\uFF09\u4E0E\u5B9E\u65F6\u5E72\u9884\u3002",
+    description: "\u6309\u84DD\u56FE\u8282\u70B9\u62C6\u51FA\u65BD\u5DE5\u5207\u7247\u5DE5\u5355\uFF08dispatch\uFF09\u6216\u4E00\u6B65\u8F7B\u91CF\u76F4\u6D3E\uFF08quick\uFF09\uFF0C\u652F\u6301\u9000\u5F79\u5F52\u6863\u9648\u65E7\u975E done \u5DE5\u5355\uFF08retire/archive/close\uFF09\u3001\u63D0\u95EE\u88C1\u51B3\uFF08open_question/defer/resolve_question\uFF09\u4E0E\u5B9E\u65F6\u5E72\u9884\u3002",
     roles: ["coordinator", "worker", "qa"],
     parameters: {
       action: {
         type: "string",
-        description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Adispatch | quick | release | start | rework | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot",
+        description: "\u64CD\u4F5C\u7C7B\u578B\uFF1Adispatch | quick | release | start | rework | retire | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot\uFF08retire \u517C\u5BB9\u522B\u540D archive / close\uFF09",
         required: true
       },
       nodeId: { type: "string", description: "\u5F15\u7528\u7684\u84DD\u56FE\u7AE0\u8282 ID\uFF08dispatch \u65F6\u5FC5\u586B\uFF09\u3002" },
@@ -7508,8 +8003,12 @@ var blueprintBoardMount = (chassis, env) => {
       maxReworkRounds: { type: "number", description: "\u53EF\u9009\uFF1A\u81EA\u52A8\u8FD4\u5DE5\u6700\u5927\u8F6E\u6B21\uFF08\u9ED8\u8BA4 3\uFF0C\u4EC5\u5728 autoReworkOnFail \u65F6\u751F\u6548\uFF09\u3002" },
       autoContinueOnPass: { type: "boolean", description: "\u53EF\u9009\uFF1A\u72EC\u7ACB\u9A8C\u6536\u901A\u8FC7\u540E\u662F\u5426\u81EA\u52A8\u89E3\u9501\u653E\u884C\u4F9D\u8D56\u5B83\u7684\u4E0B\u4E00\u5F20\u5F85\u6D3E\u5DE5\u5355\u3002" },
       requireHumanDecision: { type: "boolean", description: "\u53EF\u9009\uFF1A\u6807\u8BB0\u8BE5\u4E8B\u9879\u5BA2\u89C2\u9A8C\u6536\u4E4B\u5916\u4ECD\u987B\u4EBA\u7C7B\u672C\u4EBA\u505A\u4E3B\u89C2\u62CD\u677F\u3002" },
-      ticketId: { type: "string", description: "\u65E2\u6709\u5DE5\u5355\u4E3B\u952E\uFF08release \u53EF\u9009\uFF1Bstart / rework / intervene \u5FC5\u586B\uFF1Bdefer \u53EF\u9009\u5173\u8054\uFF09\u3002" },
-      reason: { type: "string", description: "\u9000\u56DE\u8FD4\u5DE5\u539F\u56E0\uFF08rework \u65F6\u5FC5\u586B\uFF09\u3002" },
+      ticketId: { type: "string", description: "\u65E2\u6709\u5DE5\u5355\u4E3B\u952E\uFF08release / retire \u53EF\u9009\uFF1Bstart / rework / intervene \u5FC5\u586B\uFF1Bdefer \u53EF\u9009\u5173\u8054\uFF09\u3002" },
+      ticketIds: { type: "array", description: "\u6279\u91CF\u9000\u5F79\u5F52\u6863\u7684\u5DE5\u5355\u4E3B\u952E\u6570\u7EC4\uFF08retire \u65F6\u4F7F\u7528\uFF09\u3002", items: { type: "string" } },
+      columns: { type: "array", description: "\u6309\u5217\u7B5B\u9009\u9000\u5F79\u5F52\u6863\u76EE\u6807\uFF08retire \u65F6\u4F7F\u7528\uFF0C\u4EC5\u9650 backlog / in-progress / in-review\uFF0C\u7EDD\u4E0D\u52A8 done\uFF09\u3002", items: { type: "string" } },
+      olderThanIso: { type: "string", description: "\u53EF\u9009 ISO \u65F6\u95F4\u6233\uFF1A\u4EC5\u9000\u5F79\u521B\u5EFA\u65F6\u95F4\u65E9\u4E8E\u8BE5\u65F6\u95F4\u7684\u5DE5\u5355\uFF08retire \u65F6\u4F7F\u7528\uFF09\u3002" },
+      supersededBy: { type: "string", description: "\u53EF\u9009\uFF1A\u53D6\u4EE3\u8BE5\u65E7\u5DE5\u5355\u7684\u65B0\u5DE5\u5355\u53F7\u6216\u65B9\u6848\u8BF4\u660E\uFF08retire \u65F6\u4F7F\u7528\uFF09\u3002" },
+      reason: { type: "string", description: "\u9000\u56DE\u8FD4\u5DE5\u539F\u56E0\uFF08rework \u65F6\u5FC5\u586B\uFF09\u6216\u9000\u5F79\u5F52\u6863\u8BF4\u660E\uFF08retire \u65F6\u53EF\u9009\uFF09\u3002" },
       prefix: { type: "string", description: '\u53EF\u9009\uFF1A\u8FFD\u52A0\u5E72\u9884\u524D\u7F00\u6807\u8BB0\uFF08intervene \u65F6\u4F7F\u7528\uFF0C\u9ED8\u8BA4 "\u7528\u6237\u8FFD\u52A0"\uFF09\u3002' },
       text: { type: "string", description: "\u7528\u6237\u5B9E\u65F6\u8FFD\u52A0\u7684\u539F\u59CB\u5E72\u9884\u6307\u4EE4\uFF08intervene \u65F6\u5FC5\u586B\uFF09\u3002" },
       topic: { type: "string", description: "\u5F85\u88C1\u51B3\u4E3B\u9898\u6807\u8BC6\uFF08defer \u65F6\u4F7F\u7528\uFF09\u3002" },
@@ -7575,6 +8074,19 @@ var blueprintBoardMount = (chassis, env) => {
       if (action === "release") return board.release(optional(args, "ticketId"), actor);
       if (action === "start") return board.start(text2(args, "ticketId"), actor, args.executionMode === "participants" ? "participants" : void 0);
       if (action === "rework") return board.rework(text2(args, "ticketId"), raw(args, "reason") || raw(args, "text"), actor);
+      if (action === "retire" || action === "archive" || action === "close") {
+        const ticketIds = Array.isArray(args.ticketIds) ? args.ticketIds.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : void 0;
+        const columns = Array.isArray(args.columns) ? args.columns.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : void 0;
+        return board.retire({
+          ticketId: optional(args, "ticketId"),
+          ...ticketIds?.length ? { ticketIds } : {},
+          ...columns?.length ? { columns } : {},
+          olderThanIso: optional(args, "olderThanIso"),
+          supersededBy: optional(args, "supersededBy"),
+          reason: raw(args, "reason") || raw(args, "note") || raw(args, "text") || void 0,
+          actor
+        });
+      }
       if (action === "intervene") return board.intervene(text2(args, "ticketId"), raw(args, "text") || raw(args, "note"), optional(args, "prefix"));
       if (action === "batch_plan") {
         const res = planTicketBatches(board.ticketsRoot, text2(args, "ticketId"), args.batches);
@@ -7662,7 +8174,7 @@ var blueprintBoardMount = (chassis, env) => {
       }
       if (action === "snapshot") return board.getSnapshot();
       throw new Error(
-        `\u672A\u77E5\u7684 wb_ticket \u64CD\u4F5C\uFF1A${action || "(\u7A7A)"}\uFF08\u5408\u6CD5 action\uFF1Adispatch | quick | release | start | rework | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot\uFF09`
+        `\u672A\u77E5\u7684 wb_ticket \u64CD\u4F5C\uFF1A${action || "(\u7A7A)"}\uFF08\u5408\u6CD5 action\uFF1Adispatch | quick | release | start | rework | retire | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot\uFF09`
       );
     }
   });
@@ -7708,7 +8220,7 @@ import { existsSync as existsSync26, mkdirSync as mkdirSync16, readFileSync as r
 import { basename as basename9, isAbsolute as isAbsolute9, join as join28, relative as relative9, resolve as resolve16 } from "node:path";
 
 // parts/blackbox-qa/validator.ts
-import { existsSync as existsSync23, readFileSync as readFileSync12, renameSync as renameSync8 } from "node:fs";
+import { existsSync as existsSync23, readFileSync as readFileSync12, renameSync as renameSync9 } from "node:fs";
 import { join as join25 } from "node:path";
 function normalizeMissingBlocks(value) {
   if (value === void 0) return [];
@@ -7809,7 +8321,7 @@ ${evidenceImages.map((img) => `- ${img}`).join("\n")}`;
 function renameWithRetry(src, dest) {
   for (let i = 0; i < 6; i += 1) {
     try {
-      renameSync8(src, dest);
+      renameSync9(src, dest);
       return;
     } catch (err) {
       const code = err?.code;
@@ -8800,7 +9312,7 @@ import {
   openSync as openSync4,
   readdirSync as readdirSync10,
   readFileSync as readFileSync15,
-  renameSync as renameSync9,
+  renameSync as renameSync10,
   rmSync as rmSync6,
   statSync as statSync18,
   writeFileSync as writeFileSync15
@@ -9146,7 +9658,7 @@ var SessionStateStore = class {
       writeFileSync15(temp, body, { encoding: "utf8", flag: "wx" });
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
-          renameSync9(temp, this.path);
+          renameSync10(temp, this.path);
           return;
         } catch (err) {
           const code = err?.code;
@@ -9259,7 +9771,7 @@ function resolveRoleInheritance(roleId, roles) {
 
 // parts/session-orchestrator/tickets.ts
 init_contracts();
-import { existsSync as existsSync28, mkdirSync as mkdirSync18, readFileSync as readFileSync16, readdirSync as readdirSync11, renameSync as renameSync10, statSync as statSync19, writeFileSync as writeFileSync16 } from "node:fs";
+import { existsSync as existsSync28, mkdirSync as mkdirSync18, readFileSync as readFileSync16, readdirSync as readdirSync11, renameSync as renameSync11, statSync as statSync19, writeFileSync as writeFileSync16 } from "node:fs";
 import { dirname as dirname12, join as join30, relative as relative10 } from "node:path";
 var SAFE_TICKET = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 var COLUMNS = ["backlog", "in-progress", "in-review", "done"];
@@ -9318,14 +9830,14 @@ function updateTicketMeta(ticketsRoot, workspaceDir, ticketId, patch) {
   const temp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync16(temp, `${JSON.stringify(next, null, 2)}
 `, "utf8");
-  renameSync10(temp, metaPath);
+  renameSync11(temp, metaPath);
 }
 function moveTicketToInProgress(ticketsRoot, workspaceDir, ticketId) {
   const src = join30(ticketsRoot, "backlog", ticketId);
   const dst = join30(ticketsRoot, "in-progress", ticketId);
   if (!existsSync28(src) || existsSync28(dst)) return false;
   mkdirSync18(dirname12(dst), { recursive: true });
-  renameSync10(src, dst);
+  renameSync11(src, dst);
   updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
   return true;
 }
@@ -9334,7 +9846,7 @@ function moveTicketToBacklog(ticketsRoot, workspaceDir, ticketId) {
   const dst = join30(ticketsRoot, "backlog", ticketId);
   if (!existsSync28(src) || existsSync28(dst)) return false;
   mkdirSync18(dirname12(dst), { recursive: true });
-  renameSync10(src, dst);
+  renameSync11(src, dst);
   updateTicketMeta(ticketsRoot, workspaceDir, ticketId, {});
   return true;
 }
@@ -12701,7 +13213,7 @@ function evaluateRoleGate(nowMs, model, cache, config) {
 }
 
 // parts/session-orchestrator/offpeak-live.ts
-import { existsSync as existsSync37, mkdirSync as mkdirSync19, readFileSync as readFileSync20, renameSync as renameSync11, writeFileSync as writeFileSync17 } from "node:fs";
+import { existsSync as existsSync37, mkdirSync as mkdirSync19, readFileSync as readFileSync20, renameSync as renameSync12, writeFileSync as writeFileSync17 } from "node:fs";
 import { dirname as dirname13, join as join40 } from "node:path";
 var DEFAULT_DEEPSEEK_PRICING_URL = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/";
 function validateCustomPricingUrl(raw2) {
@@ -12736,7 +13248,7 @@ function writeJsonAtomic(path, data) {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync17(tmp, `${JSON.stringify(data, null, 2)}
 `, "utf8");
-  renameSync11(tmp, path);
+  renameSync12(tmp, path);
 }
 function loadOffPeakConfig(dshRoot) {
   const saved = readJsonSafe(join40(dshRoot, "workbench-v2", "offpeak-config.json"));
@@ -15651,7 +16163,7 @@ import { join as join49 } from "node:path";
 import { join as join48 } from "node:path";
 
 // parts/external-router/acp-permissions.ts
-import { existsSync as existsSync45, mkdirSync as mkdirSync22, readFileSync as readFileSync24, renameSync as renameSync13, writeFileSync as writeFileSync21 } from "node:fs";
+import { existsSync as existsSync45, mkdirSync as mkdirSync22, readFileSync as readFileSync24, renameSync as renameSync14, writeFileSync as writeFileSync21 } from "node:fs";
 import { dirname as dirname16, resolve as resolve23 } from "node:path";
 
 // parts/external-router/profiles.ts
@@ -15662,7 +16174,7 @@ import { join as join47 } from "node:path";
 // parts/external-router/model-cache.ts
 init_contracts();
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync43, mkdirSync as mkdirSync21, readFileSync as readFileSync23, renameSync as renameSync12, writeFileSync as writeFileSync20 } from "node:fs";
+import { existsSync as existsSync43, mkdirSync as mkdirSync21, readFileSync as readFileSync23, renameSync as renameSync13, writeFileSync as writeFileSync20 } from "node:fs";
 import { dirname as dirname15, join as join46 } from "node:path";
 import { promisify } from "node:util";
 
@@ -15839,7 +16351,7 @@ function writeModelStore(resolvedHome, store) {
     mkdirSync21(dirname15(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync20(tmp, JSON.stringify(store, null, 2) + "\n", "utf8");
-    renameSync12(tmp, filePath);
+    renameSync13(tmp, filePath);
   } catch {
   }
 }
@@ -16112,7 +16624,7 @@ function writeSessionMap(storePath, data) {
     mkdirSync22(dirname16(storePath), { recursive: true });
     const tmp = `${storePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync21(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-    renameSync13(tmp, storePath);
+    renameSync14(tmp, storePath);
   } catch {
   }
 }
@@ -18028,7 +18540,7 @@ function shellIsDirty(bootShellHash, diskShellHash) {
 }
 
 // parts/host-reloader/launch-plan.ts
-import { existsSync as existsSync52, mkdirSync as mkdirSync24, readFileSync as readFileSync28, renameSync as renameSync14, statSync as statSync24, writeFileSync as writeFileSync23 } from "node:fs";
+import { existsSync as existsSync52, mkdirSync as mkdirSync24, readFileSync as readFileSync28, renameSync as renameSync15, statSync as statSync24, writeFileSync as writeFileSync23 } from "node:fs";
 import { dirname as dirname18, isAbsolute as isAbsolute14, join as join54, resolve as resolve26 } from "node:path";
 var MAX_ARGS = 64;
 var MAX_ARG_LEN = 4096;
@@ -18200,7 +18712,7 @@ function writeJsonFile(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync23(tmp, `${JSON.stringify(value, null, 2)}
 `, "utf8");
-  renameSync14(tmp, filePath);
+  renameSync15(tmp, filePath);
 }
 function readJsonFile(filePath) {
   try {
@@ -19302,7 +19814,7 @@ function buildMobileUiCookieHeader(token) {
 
 // parts/remote-commander/store.ts
 import { randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync53, mkdirSync as mkdirSync25, readFileSync as readFileSync29, renameSync as renameSync15, rmSync as rmSync10, statSync as statSync25, writeFileSync as writeFileSync24 } from "node:fs";
+import { existsSync as existsSync53, mkdirSync as mkdirSync25, readFileSync as readFileSync29, renameSync as renameSync16, rmSync as rmSync10, statSync as statSync25, writeFileSync as writeFileSync24 } from "node:fs";
 import { dirname as dirname19, join as join57 } from "node:path";
 
 // parts/remote-commander/store-helpers.ts
@@ -19520,7 +20032,7 @@ var RemoteConfigStore = class {
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync24(tmp, `${JSON.stringify(cfg, null, 2)}
 `, "utf8");
-    renameSync15(tmp, this.filePath);
+    renameSync16(tmp, this.filePath);
     try {
       this.lastMtimeMs = statSync25(this.filePath).mtimeMs;
     } catch {
@@ -23036,7 +23548,7 @@ import { hostname } from "node:os";
 import { dirname as dirname22, join as join64 } from "node:path";
 
 // parts/remote-commander/pair-code-file.ts
-import { existsSync as existsSync56, mkdirSync as mkdirSync28, readFileSync as readFileSync31, renameSync as renameSync16, rmSync as rmSync12, writeFileSync as writeFileSync26 } from "node:fs";
+import { existsSync as existsSync56, mkdirSync as mkdirSync28, readFileSync as readFileSync31, renameSync as renameSync17, rmSync as rmSync12, writeFileSync as writeFileSync26 } from "node:fs";
 import { dirname as dirname21 } from "node:path";
 function sanitizeSession(raw2) {
   if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) return null;
@@ -23078,7 +23590,7 @@ function writePairCodeStateFile(filePath, state) {
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync26(tmp, payload, "utf8");
     try {
-      renameSync16(tmp, filePath);
+      renameSync17(tmp, filePath);
     } catch (err) {
       const code = err && typeof err === "object" ? err.code : "";
       if (code === "EPERM" || code === "EACCES" || code === "EBUSY") {

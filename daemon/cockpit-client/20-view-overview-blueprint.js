@@ -15,6 +15,133 @@ function getCurrentHomeGate() {
   });
 }
 
+function formatCompactThoughtModelLabel(m) {
+  if (!m || typeof m !== "object") return "默认助手";
+  var hostId = String(m.host || "").trim();
+  var hostLbl = friendlyHostName(hostId, hostId);
+  var modelRaw = String(m.model || "").trim();
+  var effortRaw = String(m.effort || "").trim();
+  if (!modelRaw) return sanitizePlainCopy(m.label || (hostLbl + " · 默认"));
+  var shortModel = modelRaw
+    .replace(/^models\//i, "")
+    .replace(/^openai\//i, "")
+    .replace(/^anthropic\//i, "")
+    .replace(/^google\//i, "");
+  if (shortModel.length > 26) shortModel = shortModel.slice(0, 24) + "...";
+  var effortMap = { low: "轻量", medium: "均衡", high: "深度", xhigh: "极深", default: "默认" };
+  var effortZh = effortRaw ? (effortMap[effortRaw.toLowerCase()] || effortRaw) : "";
+  return sanitizePlainCopy(effortZh ? (shortModel + " · " + effortZh) : shortModel);
+}
+
+function scoreThoughtModelPrimaryPriority(m) {
+  var model = String((m && m.model) || "").toLowerCase();
+  var effort = String((m && m.effort) || "").toLowerCase();
+  var score = 0;
+  if (m && (m.recommended === true || m.isDefault === true || m.default === true)) score += 100;
+  if (!effort || effort === "medium" || effort === "default") score += 25;
+  else if (effort === "high") score += 18;
+  else if (effort === "low") score += 6;
+  else if (effort === "xhigh") score += 4;
+  if (/sonnet|pro|5\.4|gpt-5|deepseek-chat|reasoner|claude|gemini/.test(model)) score += 12;
+  if (/mini|flash|lite|nano/.test(model)) score += 5;
+  return score;
+}
+
+function buildFallbackHostThoughtModels() {
+  var hosts = typeof getUnifiedHostsList === "function" ? getUnifiedHostsList() : [];
+  var out = [];
+  for (var i = 0; i < hosts.length; i += 1) {
+    var h = hosts[i];
+    if (!h || !h.online || h.isMobile || h.isWebAi) continue;
+    out.push({
+      host: h.hostId,
+      model: "default",
+      effort: "",
+      label: h.label + " · 默认主力",
+      isFallbackHost: true
+    });
+  }
+  return out;
+}
+
+function groupThoughtModelsCompact(models, selMap) {
+  var list = Array.isArray(models) ? models.filter(Boolean) : [];
+  var groupsByHost = {};
+  var hostOrder = [];
+  for (var i = 0; i < list.length; i += 1) {
+    var m = list[i];
+    var hKey = String(m.host || "other").trim().toLowerCase() || "other";
+    if (!groupsByHost[hKey]) {
+      groupsByHost[hKey] = {
+        hostId: hKey,
+        hostLabel: friendlyHostName(hKey, m.host || "其他助手"),
+        items: []
+      };
+      hostOrder.push(hKey);
+    }
+    var k = typeof thoughtModelKey === "function" ? thoughtModelKey(m) : [m.host || "", m.model || "", m.effort || ""].join("::");
+    groupsByHost[hKey].items.push({
+      raw: m,
+      key: k,
+      selected: Boolean(k && selMap[k]),
+      score: scoreThoughtModelPrimaryPriority(m),
+      idx: i
+    });
+  }
+
+  var hostRank = { antigravity: 0, codex: 1, dsh: 2, "api-observer": 3, "claude-code": 4 };
+  hostOrder.sort(function (a, b) {
+    var ra = Object.prototype.hasOwnProperty.call(hostRank, a) ? hostRank[a] : 9;
+    var rb = Object.prototype.hasOwnProperty.call(hostRank, b) ? hostRank[b] : 9;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
+
+  var featured = [];
+  var extraGroups = [];
+  var extraCount = 0;
+  var perHostLimit = hostOrder.length >= 4 ? 1 : 2;
+
+  for (var hi = 0; hi < hostOrder.length; hi += 1) {
+    var grp = groupsByHost[hostOrder[hi]];
+    var sorted = grp.items.slice().sort(function (a, b) {
+      if (a.selected !== b.selected) return a.selected ? -1 : 1;
+      if (b.score !== a.score) return b.score - a.score;
+      return a.idx - b.idx;
+    });
+    var pickedModels = {};
+    var hostFeatured = [];
+    var hostRest = [];
+    for (var si = 0; si < sorted.length; si += 1) {
+      var item = sorted[si];
+      var modelSig = String((item.raw && item.raw.model) || "").toLowerCase();
+      if (item.selected) {
+        hostFeatured.push(item);
+        if (modelSig) pickedModels[modelSig] = true;
+      } else if (hostFeatured.length < perHostLimit && (!modelSig || !pickedModels[modelSig])) {
+        hostFeatured.push(item);
+        if (modelSig) pickedModels[modelSig] = true;
+      } else {
+        hostRest.push(item);
+      }
+    }
+    if (hostFeatured.length > 0) {
+      featured.push({ hostId: grp.hostId, hostLabel: grp.hostLabel, items: hostFeatured });
+    }
+    if (hostRest.length > 0) {
+      extraGroups.push({ hostId: grp.hostId, hostLabel: grp.hostLabel, items: hostRest });
+      extraCount += hostRest.length;
+    }
+  }
+
+  return {
+    featured: featured,
+    extraGroups: extraGroups,
+    extraCount: extraCount,
+    totalCount: list.length
+  };
+}
+
 function renderHomeQuickThoughtPanel() {
   var panel = $("homeQuickThoughtPanel");
   if (!panel) return;
@@ -27,19 +154,53 @@ function renderHomeQuickThoughtPanel() {
   var anonOn = Boolean(state.homeQuickAnonymous);
   var blindOn = state.homeQuickBlindFirstRound !== false;
   var thoughtMode = state.homeQuickThoughtMode === "draft" ? "draft" : "pair";
-  var models = Array.isArray(state.thoughtModels) ? state.thoughtModels : [];
+  var rawModels = Array.isArray(state.thoughtModels) ? state.thoughtModels : [];
+  var models = rawModels.length > 0
+    ? rawModels
+    : (!state.thoughtModelsLoading ? buildFallbackHostThoughtModels() : []);
   var selMap = state.thoughtSelectedModelKeys && typeof state.thoughtSelectedModelKeys === "object"
     ? state.thoughtSelectedModelKeys : {};
   var selectedCount = 0;
-  var modelChipsHtml = models.map(function (m) {
-    var k = typeof thoughtModelKey === "function" ? thoughtModelKey(m) : [m.host || "", m.model || "", m.effort || ""].join("::");
-    var isSel = Boolean(k && selMap[k]);
-    if (isSel) selectedCount += 1;
-    var lbl = sanitizePlainCopy(m.label || [m.host, m.model, m.effort].filter(Boolean).join(" · "));
-    return '<button type="button" class="thought-model-chip' + (isSel ? ' is-selected' : '') + '" data-thought-model-key="' + escapeHtml(k) + '" aria-pressed="' + (isSel ? 'true' : 'false') + '">' +
-      escapeHtml(lbl) +
+  for (var sk in selMap) {
+    if (Object.prototype.hasOwnProperty.call(selMap, sk) && selMap[sk]) selectedCount += 1;
+  }
+
+  var grouped = groupThoughtModelsCompact(models, selMap);
+  var showAllModels = Boolean(state.homeThoughtShowAllModels);
+
+  var renderModelChip = function (entry, includeHostPrefix) {
+    var m = entry.raw;
+    var shortLbl = m.isFallbackHost
+      ? sanitizePlainCopy(m.label || (friendlyHostName(m.host, m.host) + " · 默认主力"))
+      : (includeHostPrefix
+        ? (friendlyHostName(m.host, m.host) + " · " + formatCompactThoughtModelLabel(m))
+        : formatCompactThoughtModelLabel(m));
+    var fullTitle = sanitizePlainCopy(m.label || [friendlyHostName(m.host, m.host), m.model, m.effort].filter(Boolean).join(" / "));
+    return '<button type="button" class="thought-model-chip' + (entry.selected ? ' is-selected' : '') + '" data-thought-model-key="' + escapeHtml(entry.key) + '" aria-pressed="' + (entry.selected ? 'true' : 'false') + '" title="' + escapeHtml(fullTitle) + '">' +
+      escapeHtml(shortLbl) +
     '</button>';
+  };
+
+  var featuredChipsHtml = grouped.featured.map(function (grp) {
+    return grp.items.map(function (it) { return renderModelChip(it, true); }).join("");
   }).join("");
+
+  var moreBtnHtml = grouped.extraCount > 0
+    ? '<button type="button" class="thought-model-chip thought-model-more-btn" data-thought-toggle-more-models="1" aria-expanded="' + (showAllModels ? 'true' : 'false') + '">' +
+        (showAllModels ? '收起更多档位' : ('更多档位 (' + grouped.extraCount + ')')) +
+      '</button>'
+    : '';
+
+  var extraDrawerHtml = (grouped.extraCount > 0 && showAllModels)
+    ? '<div class="home-quick-model-more-list">' +
+        grouped.extraGroups.map(function (grp) {
+          return '<div class="thought-host-group-row">' +
+            '<div class="thought-host-group-label">' + escapeHtml(grp.hostLabel) + '（' + grp.items.length + '）</div>' +
+            '<div class="home-quick-model-chips">' + grp.items.map(function (it) { return renderModelChip(it, false); }).join("") + '</div>' +
+          '</div>';
+        }).join("") +
+      '</div>'
+    : '';
 
   var pairActive = selectedCount === 0 && thoughtMode === "pair";
   var draftActive = selectedCount === 0 && thoughtMode === "draft";
@@ -51,7 +212,7 @@ function renderHomeQuickThoughtPanel() {
         ? ("已自选 " + selectedCount + " 位参与方，发送后将启动讨论")
         : (draftActive
           ? "只先建话题保存，不启动任何模型"
-          : "免选模型名：自动安排两位先想再对比观点")));
+          : "免选模型名：自动安排两位先想再对比观点（也可按宿主点选主力档）")));
 
   panel.innerHTML =
     '<div class="home-quick-thought-bar">' +
@@ -64,7 +225,9 @@ function renderHomeQuickThoughtPanel() {
       '<button type="button" class="btn-mini" id="homeQuickRefreshModelsBtn"' + (state.thoughtModelsLoading ? ' disabled' : '') + '>刷新模型</button>' +
     '</div>' +
     '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(rosterHint) + '</div>' +
-    (modelChipsHtml ? '<div class="home-quick-model-chips">' + modelChipsHtml + '</div>' : '');
+    (featuredChipsHtml ? '<div class="home-quick-model-chips home-quick-model-groups">' + featuredChipsHtml + '</div>' : '') +
+    (moreBtnHtml ? '<div class="home-quick-model-more-row">' + moreBtnHtml + '</div>' : '') +
+    extraDrawerHtml;
 }
 
 function renderHomeQuickResultStrip() {
@@ -75,6 +238,33 @@ function renderHomeQuickResultStrip() {
     var mbOn = Boolean(state.homeQuickMultiBrain);
     toggleBtn.classList.toggle("is-active", mbOn);
     toggleBtn.setAttribute("aria-pressed", mbOn ? "true" : "false");
+    var recLbl = $("homeRecipientLabel");
+    if (recLbl) {
+      if (mbOn) {
+        var selCnt = Object.keys(state.thoughtSelectedModelKeys || {}).filter(function (k) { return Boolean(state.thoughtSelectedModelKeys[k]); }).length;
+        recLbl.textContent = selCnt > 0
+          ? ("仅此材料 · 分别问 " + selCnt + " 位")
+          : (state.homeQuickThoughtMode === "draft" ? "仅建话题 · 不启动 AI" : "仅此材料 · 两位独立盲评");
+      } else {
+        var onlineHosts = (typeof getUnifiedHostsList === "function" ? getUnifiedHostsList() : []).filter(function (h) {
+          return h && h.online && !h.isMobile && !h.isWebAi;
+        });
+        var prefHid = String(state.preferredHomeHostId || "").trim().toLowerCase();
+        var activeHost = (prefHid && onlineHosts.find(function (h) { return String(h.hostId || "").toLowerCase() === prefHid; }))
+          || onlineHosts[0]
+          || null;
+        var hostTitle = activeHost ? sanitizePlainCopy(activeHost.label || "主助手") : "主助手";
+        var curProjLbl = typeof resolveCurrentWorkspaceLabel === "function"
+          ? resolveCurrentWorkspaceLabel()
+          : (workspaceBaseName(getTargetWorkspaceDir()) || "当前项目");
+        recLbl.textContent = "发给：" + hostTitle + " · " + curProjLbl;
+      }
+    }
+  }
+  if (typeof syncHomeStagePillsVisibility === "function") syncHomeStagePillsVisibility();
+  var blindStagePill = document.querySelector && document.querySelector('[data-home-pill="blind"]');
+  if (blindStagePill && blindStagePill.classList) {
+    blindStagePill.classList.toggle("is-active", Boolean(state.homeQuickMultiBrain));
   }
   if (sendBtn) {
     sendBtn.disabled = Boolean(state.homeQuickBusy);
@@ -155,7 +345,14 @@ function renderTopicAndReadyCardsHtml(opts) {
   var blocks = [];
 
   if (thoughts.length > 0) {
-    var thoughtCards = thoughts.map(function (th) {
+    var activeThoughts = [];
+    var settledThoughts = [];
+    for (var sIdx = 0; sIdx < thoughts.length; sIdx += 1) {
+      var thSt = String((thoughts[sIdx] && (thoughts[sIdx].status || thoughts[sIdx].state)) || "").toLowerCase();
+      if (thSt === "concluded" || thSt === "done" || thSt === "stopped") settledThoughts.push(thoughts[sIdx]);
+      else activeThoughts.push(thoughts[sIdx]);
+    }
+    var renderThoughtCard = function (th) {
       var tid = String(th.topicId || th.id || "");
       var rawSt = th.status || th.state || "";
       var hasParticipantsField = Array.isArray(th.participants) || Array.isArray(th.seats);
@@ -190,18 +387,9 @@ function renderTopicAndReadyCardsHtml(opts) {
         ? '<div style="font-size:12px;color:var(--exo-amber);font-weight:520">已有新补充，原结论已过时；转为任务前将自动拉取最新补充内容供你核对。</div>'
         : '';
 
-      var detailHtml = detail
-        ? '<div class="thought-detail-box">' +
-            '<div>已记录发言：' + detail.floors.length + ' 条' + (pendingVer > 0 ? (' · 待核查 ' + pendingVer + ' 项') : '') + '</div>' +
-            staleBannerHtml +
-            (conclusionText
-              ? ('<div>' + (isConclusionStale ? '原结论（已过时）：' : '结论：') + escapeHtml(conclusionText) + '</div>')
-              : '<div>尚未生成结论，进入议题可继续讨论或手动汇总。</div>') +
-            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px">' +
-              '<button type="button" class="btn-mini" data-thought-rethink="' + escapeHtml(tid) + '"' + (rethinking ? ' disabled' : '') + ' title="另请 AI 只看原题和已知事实重新审视">' + (rethinking ? '复查发起中…' : '独立复查') + '</button>' +
-            '</div>' +
-          '</div>'
-        : (staleBannerHtml + (conclusionText ? '<div class="topic-card-summary"><div>' + (isConclusionStale ? '原结论（已过时）：' : '结论：') + escapeHtml(conclusionText) + '</div></div>' : ''));
+      var isPeekingThisThought = Boolean(state.peekMode === "thought" && String(state.peekThoughtTopicId || "") === tid);
+      var detailHtml = staleBannerHtml
+        + (conclusionText ? '<div class="topic-card-summary"><div>' + (isConclusionStale ? '原结论（已过时）：' : '结论：') + escapeHtml(conclusionText) + '</div></div>' : '');
 
       return '<article class="topic-card" data-thought-topic-id="' + escapeHtml(tid) + '"' + (isConclusionStale ? ' data-conclusion-stale="1"' : '') + '>' +
         '<div class="topic-card-head">' +
@@ -220,24 +408,57 @@ function renderTopicAndReadyCardsHtml(opts) {
         detailHtml +
         '<div class="topic-card-actions">' +
           '<a class="btn-mini" href="' + escapeHtml(openHref) + '" data-thought-open="' + escapeHtml(tid) + '">打开议题</a>' +
-          '<button type="button" class="btn-mini" data-thought-read="' + escapeHtml(tid) + '"' + (reading ? ' disabled' : '') + '>' + (reading ? '读取中…' : (detail ? '收起详情' : '查看详情')) + '</button>' +
+          '<button type="button" class="btn-mini' + (isPeekingThisThought ? ' primary' : '') + '" data-thought-read="' + escapeHtml(tid) + '"' + (reading ? ' disabled' : '') + '>' + (reading ? '读取中…' : (isPeekingThisThought ? '详情已打开' : '查看详情')) + '</button>' +
           '<button type="button" class="btn-mini" data-thought-delegate="' + escapeHtml(tid) + '"' + (delegating ? ' disabled' : '') + '>' + (delegating ? '核对原文中…' : '转为任务') + '</button>' +
         '</div>' +
       '</article>';
-    }).join("");
+    };
 
-    blocks.push(
-      '<div>' +
-        '<div class="section-head" style="margin-bottom:8px">' +
-          '<div class="section-title" style="font-size:' + (cfg.compact ? '14px' : '14.5px') + '">' +
-            '<span>专题讨论</span>' +
-            '<span class="pill-chip teal">' + thoughts.length + ' 项</span>' +
+    var settledOpen = Boolean(state.homeDiscussionsExpanded);
+    var settledOpenAttr = settledOpen ? ' open' : '';
+    var settledToggleLabel = settledOpen ? '收起历史' : '展开历史';
+
+    if (activeThoughts.length > 0) {
+      blocks.push(
+        '<div class="home-thoughts-block">' +
+          '<div class="section-head" style="margin-bottom:8px">' +
+            '<div class="section-title" style="font-size:' + (cfg.compact ? '14px' : '14.5px') + ';display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<span>专题讨论</span>' +
+              '<span class="pill-chip teal exo-num">进行中 ' + activeThoughts.length + '</span>' +
+              '<span class="pill-chip exo-num">已结案 ' + settledThoughts.length + '</span>' +
+            '</div>' +
+            '<button type="button" class="btn-mini" data-home-start-thought="1">发起讨论</button>' +
           '</div>' +
-          '<div class="section-sub">统一管理讨论议题进度与发言记录，点击可直接进入讨论页。</div>' +
-        '</div>' +
-        '<div class="topic-grid">' + thoughtCards + '</div>' +
-      '</div>'
-    );
+          '<div class="topic-grid">' + activeThoughts.map(renderThoughtCard).join("") + '</div>' +
+          (settledThoughts.length > 0
+            ? '<details class="home-settled-thoughts" data-home-settled-thoughts="1" style="margin-top:8px"' + settledOpenAttr + '>' +
+                '<summary class="home-settled-summary">' +
+                  '<span style="display:inline-flex;align-items:center;gap:8px"><span>已结案专题讨论</span><span class="pill-chip exo-num">' + settledThoughts.length + ' 项</span></span>' +
+                  '<span class="home-settled-toggle-label" style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + settledToggleLabel + '</span>' +
+                '</summary>' +
+                '<div class="topic-grid" style="margin-top:10px">' + settledThoughts.map(renderThoughtCard).join("") + '</div>' +
+              '</details>'
+            : '') +
+        '</div>'
+      );
+    } else if (settledThoughts.length > 0) {
+      blocks.push(
+        '<details class="home-settled-thoughts" data-home-settled-thoughts="1"' + settledOpenAttr + '>' +
+          '<summary class="home-settled-summary">' +
+            '<span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<span style="font-weight:560;color:var(--exo-ink-primary)">专题讨论</span>' +
+              '<span class="pill-chip exo-num">进行中 0</span>' +
+              '<span class="pill-chip exo-num">已结案 ' + settledThoughts.length + '</span>' +
+            '</span>' +
+            '<span style="display:inline-flex;align-items:center;gap:8px">' +
+              '<button type="button" class="btn-mini" data-home-start-thought="1">发起讨论</button>' +
+              '<span class="home-settled-toggle-label" style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + settledToggleLabel + '</span>' +
+            '</span>' +
+          '</summary>' +
+          '<div class="topic-grid" style="margin-top:10px">' + settledThoughts.map(renderThoughtCard).join("") + '</div>' +
+        '</details>'
+      );
+    }
   }
 
   if (readyItems.length > 0) {
@@ -391,6 +612,10 @@ function renderHomeStage() {
   var hasAnyBlocker = gate.visible || otherWsPending.length > 0;
   var folded = gate.snoozedQuestions.length;
   var syncError = state.workspaceStatus === "error";
+  var heroLead = $("homeHeroLead");
+  if (heroLead && heroLead.classList) {
+    heroLead.classList.toggle("is-compact", hasAnyBlocker);
+  }
 
   // 1. Quiet strip removed by design (zero redundant home banner)
   if (quietEl) {
@@ -527,7 +752,7 @@ function renderHomeStage() {
             '<div class="decision-line-1">' +
               '<div class="decision-title-group">' +
                 '<span class="decision-project">' + escapeHtml(note.targetProject || curProjectName) + '</span>' +
-                '<span class="pill-chip host">交接便笺 · 来自 ' + escapeHtml(cleanFrom) + '</span>' +
+                '<span class="pill-chip host">手机传图 · 来自 ' + escapeHtml(cleanFrom) + '</span>' +
                 '<span class="decision-title">' + escapeHtml(rawTitle) + '</span>' +
               '</div>' +
             '</div>' +
@@ -846,85 +1071,156 @@ function renderHomeStage() {
         '</div>';
     }
 
-    var cardsHtml = projects.map(function (proj) {
+    var archivedMap = (state.archivedProjectDirs && typeof state.archivedProjectDirs === "object") ? state.archivedProjectDirs : {};
+    var isProjArchived = function (proj) {
+      var k = String((proj && proj.workspaceDir) || "").trim().toLowerCase();
+      return Boolean(k && archivedMap[k]);
+    };
+    var activeProjs = projects.filter(function (p) { return !isProjArchived(p); });
+    var archivedProjs = projects.filter(function (p) { return isProjArchived(p); });
+    var projTab = state.homeProjectTab === "archived" ? "archived" : "active";
+    var shownProjs = projTab === "archived" ? archivedProjs : activeProjs;
+
+    var resolveProjectBoardCounts = function (proj, isCur) {
+      var dir = String((proj && proj.workspaceDir) || "");
+      var wsKey = dir && typeof workspaceKey === "function" ? workspaceKey(dir) : dir.toLowerCase();
+      var cached = (state.projectTicketMetricsByWs && wsKey && state.projectTicketMetricsByWs[wsKey])
+        ? state.projectTicketMetricsByWs[wsKey] : null;
+      var curCols = (isCur && currentWorkspaceReady() && state.wbState && state.wbState.tickets && state.wbState.tickets.columns && typeof state.wbState.tickets.columns === "object")
+        ? state.wbState.tickets.columns : null;
+      if (curCols) {
+        var cBack = Array.isArray(curCols.backlog) ? curCols.backlog.length : 0;
+        var cProg = Array.isArray(curCols.inProgress) ? curCols.inProgress.length : (Array.isArray(curCols.in_progress) ? curCols.in_progress.length : 0);
+        var cRev = Array.isArray(curCols.inReview) ? curCols.inReview.length : (Array.isArray(curCols.in_review) ? curCols.in_review.length : 0);
+        var cDone = Array.isArray(curCols.done) ? curCols.done.length : 0;
+        var cBlk = Array.isArray(curCols.blocked) ? curCols.blocked.length : 0;
+        var cTot = cBack + cProg + cRev + cDone + cBlk;
+        if (!state.projectTicketMetricsByWs || typeof state.projectTicketMetricsByWs !== "object") state.projectTicketMetricsByWs = {};
+        if (wsKey) state.projectTicketMetricsByWs[wsKey] = { doneCount: cDone, totalCount: cTot, inProgressCount: cProg, inReviewCount: cRev, blockedCount: cBlk, backlogCount: cBack };
+        return {
+          doneCount: cDone,
+          totalCount: cTot,
+          inProgressCount: cProg,
+          inReviewCount: cRev,
+          blockedCount: Math.max(cBlk, readNullableMetric(proj, "blockedCount") || 0)
+        };
+      }
+      var rawRun = readNullableMetric(proj, "inProgressCount");
+      var rawRev = readNullableMetric(proj, "inReviewCount");
+      var rawBlk = readNullableMetric(proj, "blockedCount");
+      var runVal = rawRun === null ? (cached ? cached.inProgressCount : 0) : rawRun;
+      var revVal = rawRev === null ? (cached ? cached.inReviewCount : 0) : rawRev;
+      var blkVal = rawBlk === null ? (cached ? cached.blockedCount : 0) : rawBlk;
+      var backVal = typeof proj.backlogCount === "number" ? proj.backlogCount : (cached ? cached.backlogCount : 0);
+      var srvDone = typeof proj.doneCount === "number"
+        ? proj.doneCount
+        : (typeof proj.completedCount === "number"
+          ? proj.completedCount
+          : (typeof proj.doneTicketsCount === "number" ? proj.doneTicketsCount : null));
+      var verVal = Number(proj.verifiedCount || 0);
+      var doneVal = srvDone !== null
+        ? srvDone
+        : (cached && typeof cached.doneCount === "number" ? Math.max(cached.doneCount, verVal) : verVal);
+      var srvTotal = typeof proj.totalCount === "number"
+        ? proj.totalCount
+        : (typeof proj.totalTicketCount === "number"
+          ? proj.totalTicketCount
+          : (typeof proj.ticketCount === "number" ? proj.ticketCount : null));
+      var totalVal = srvTotal !== null
+        ? srvTotal
+        : (cached && typeof cached.totalCount === "number"
+          ? Math.max(cached.totalCount, doneVal + runVal + revVal + blkVal + backVal)
+          : (doneVal + runVal + revVal + blkVal + backVal));
+      return {
+        doneCount: doneVal,
+        totalCount: totalVal,
+        inProgressCount: runVal,
+        inReviewCount: revVal,
+        blockedCount: blkVal
+      };
+    };
+
+    var cardsHtml = shownProjs.map(function (proj) {
       var dir = String(proj.workspaceDir || "");
       var displayName = getProjectDisplayName(proj);
       var isCur = Boolean(curWs && dir && dir.toLowerCase() === curWs.toLowerCase());
       var delayedGroup = ((ov && ov.needHumanByProject) || []).find(function (g) { return sameWorkspace(g.workspaceDir, dir); });
       var delayed = ((delayedGroup && delayedGroup.questions) || []).filter(function (q) { return q.snoozed; }).length;
       var pCnt = Math.max(0, Number(proj.pendingCount || 0) - delayed);
-      var rawRun = readNullableMetric(proj, "inProgressCount");
-      var rawRev = readNullableMetric(proj, "inReviewCount");
-      var rawBlk = readNullableMetric(proj, "blockedCount");
+      var boardMetrics = resolveProjectBoardCounts(proj, isCur);
       var rawStale = readNullableMetric(proj, "staleInReviewCount");
-      var runCnt = rawRun === null ? 0 : rawRun;
-      var revCnt = rawRev === null ? 0 : rawRev;
-      var blkCnt = rawBlk === null ? 0 : rawBlk;
+      var runCnt = boardMetrics.inProgressCount;
+      var revCnt = boardMetrics.inReviewCount;
+      var blkCnt = boardMetrics.blockedCount;
       var staleCnt = rawStale === null ? 0 : rawStale;
-      var hasBoardUnknown = rawRun === null || rawRev === null || rawBlk === null;
-      var hasDirectionUnknown = rawStale === null;
       var draftCnt = Number(proj.openDraftsCount || 0);
-      var verCnt = Number(proj.verifiedCount || 0);
-      var statusCls = (pCnt > 0 || hasBoardUnknown || blkCnt > 0) ? "has-pending" : (runCnt > 0 ? "is-running" : "");
-      var stateLabel = pCnt > 0
-        ? '<span class="pill-chip amber">待确认 ' + pCnt + '</span>'
-        : (hasBoardUnknown
-          ? '<span class="pill-chip amber" title="' + escapeHtml(sanitizePlainCopy(proj.longHorizonError || "部分工单计数暂时无法读取")) + '">待核对</span>'
-          : (runCnt > 0
-            ? '<span class="pill-chip ok">进行中 ' + runCnt + '</span>'
-            : (isCur ? '<span class="pill-chip">当前项目</span>' : '<span class="pill-chip">就绪</span>')));
+      var doneCnt = boardMetrics.doneCount;
+      var totalCnt = boardMetrics.totalCount;
+      var statusCls = (pCnt > 0 || blkCnt > 0) ? "has-pending" : (runCnt > 0 ? "is-running" : "");
+      var stateLabel = projTab === "archived"
+        ? '<span class="pill-chip">已归档</span>'
+        : (pCnt > 0
+          ? '<span class="pill-chip amber">等你确认 ' + pCnt + '</span>'
+          : (blkCnt > 0
+            ? '<span class="pill-chip alert">受阻 ' + blkCnt + '</span>'
+            : (revCnt > 0
+              ? '<span class="pill-chip amber">待验收 ' + revCnt + '</span>'
+              : (runCnt > 0
+                ? '<span class="pill-chip ok">进行中 ' + runCnt + '</span>'
+                : (isCur ? '<span class="pill-chip ok">当前</span>' : '')))));
 
       var summary = [];
       if (delayed) summary.push("稍后再看 " + delayed + " 项");
-      if (rawRev === null) summary.push("待验收 待核对");
+      if (blkCnt > 0 && revCnt > 0) summary.push("待验收 " + revCnt + " 项 · 有卡点待核对");
+      else if (blkCnt > 0) summary.push("有卡点待查看详情");
       else if (revCnt > 0) summary.push("待验收 " + revCnt + " 项");
-      if (rawBlk === null) summary.push("阻塞 待核对");
-      else if (blkCnt > 0) summary.push("阻塞 " + blkCnt + " 项");
-      if (hasDirectionUnknown) summary.push("方向待核对");
-      else if (staleCnt > 0) summary.push("方向已变待复验 " + staleCnt + " 项");
+      if (staleCnt > 0) summary.push("方向有变动 " + staleCnt + " 项");
       if (draftCnt > 0) summary.push("待定草稿 " + draftCnt + " 条");
-      if (verCnt > 0) summary.push("已验收 " + verCnt + " 项");
-      if (summary.length === 0) summary.push(isCur ? "当前所在项目，进展平稳。" : "就绪中，点开即可继续。");
+      if (summary.length === 0 && doneCnt > 0) {
+        summary.push(totalCnt > doneCnt ? ("已完成 " + doneCnt + "/" + totalCnt + " 项") : ("已完成 " + doneCnt + " 项"));
+      }
+      var summaryLine = summary.length > 0 ? summary.join(" · ") : "点击进入项目工作区";
+      var nameTitle = dir ? (displayName + "（" + dir + "）") : displayName;
 
-      var taskBtnLabel = revCnt > 0
-        ? ("任务面板 (待验收 " + revCnt + ")")
-        : (runCnt > 0 ? ("任务面板 (进行中 " + runCnt + ")") : (hasBoardUnknown ? "任务面板 (待核对)" : "任务面板"));
-      var taskBtnAttr = isCur
-        ? 'data-jump-view="blueprint"'
-        : ('data-switch-workspace-view="blueprint" data-workspace-dir="' + escapeHtml(dir) + '"');
+      var quickReviewHtml = projTab === "archived"
+        ? ('<button type="button" class="btn-mini ws-card-quick-link" data-unarchive-project="' + escapeHtml(dir) + '">恢复活跃</button>')
+        : ((revCnt > 0 || blkCnt > 0)
+            ? ('<button type="button" class="btn-mini ws-card-quick-link" ' +
+                (isCur ? 'data-jump-view="blueprint"' : ('data-switch-workspace-view="blueprint" data-workspace-dir="' + escapeHtml(dir) + '"')) +
+                '>' + (blkCnt > 0 ? '去处理' : '去验收') + '</button>')
+            : '');
 
-      return '<article class="ws-card ' + statusCls + (isCur ? ' is-current' : '') + '">' +
-        '<div class="ws-card-bar"></div>' +
+      return '<article class="ws-card ws-card-clean ' + statusCls + (isCur ? ' is-current' : '') + '" data-open-project-card="' + escapeHtml(dir) + '" tabindex="0" role="button" aria-label="打开项目 ' + escapeHtml(displayName) + '">' +
         '<div class="ws-card-head">' +
-          '<div class="ws-card-name" title="' + escapeHtml(displayName) + '">' + escapeHtml(displayName) + '</div>' +
+          '<div class="ws-card-name" title="' + escapeHtml(nameTitle) + '">' + escapeHtml(displayName) + '</div>' +
           stateLabel +
         '</div>' +
-        '<div class="ws-card-summary">' + escapeHtml(summary.join(" · ")) + '</div>' +
-        '<div class="ws-card-actions">' +
-          '<button type="button" class="btn-mini" ' + taskBtnAttr + '>' + escapeHtml(taskBtnLabel) + '</button>' +
-          (isCur
-            ? '<button type="button" class="btn-mini" data-jump-view="preview">预览</button>'
-            : '<button type="button" class="btn-mini" data-switch-workspace-view="preview" data-workspace-dir="' + escapeHtml(dir) + '">预览</button>') +
-          '<button type="button" class="btn-mini" data-open-rooms="' + escapeHtml(dir) + '">群聊</button>' +
+        '<div class="ws-card-foot-clean">' +
+          '<div class="ws-card-summary">' + escapeHtml(summaryLine) + '</div>' +
+          quickReviewHtml +
         '</div>' +
       '</article>';
     }).join("");
 
+    var emptyProjHint = projTab === "archived"
+      ? '<div class="panel-card" style="font-size:12.5px;color:var(--exo-ink-tertiary)">暂无已归档项目。在任意进行中项目卡片上点右键选择「归档项目」即可收纳到这里，不会删除本地文件。</div>'
+      : '<div class="panel-card" style="font-size:13px;color:var(--exo-ink-secondary)">当前暂无活跃项目，点右上角「新建项目」或切换到「已归档」查看历史项目。</div>';
+
     wsEl.innerHTML =
       '<div class="section-head" style="margin-bottom:10px">' +
-        '<div>' +
-          '<div class="section-title">全部项目</div>' +
-          '<div class="section-sub">' + escapeHtml(sanitizePlainCopy((ov && ov.summaryLine) ? ov.summaryLine : "按项目独立保存方案、预览与历史版本，点开即可继续。")) + '</div>' +
+        '<div style="display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+          '<div class="section-title">项目</div>' +
+          '<div class="tk-view-switch" role="tablist" aria-label="项目状态筛选">' +
+            '<button type="button" class="tk-view-btn exo-num' + (projTab === "active" ? ' is-active' : '') + '" data-home-proj-tab="active">活跃 ' + activeProjs.length + '</button>' +
+            '<button type="button" class="tk-view-btn exo-num' + (projTab === "archived" ? ' is-active' : '') + '" data-home-proj-tab="archived">已归档 ' + archivedProjs.length + '</button>' +
+          '</div>' +
         '</div>' +
         '<div style="display:inline-flex;gap:6px;flex-wrap:wrap">' +
           (syncError ? '<button type="button" class="btn-mini" data-retry-workspace>重新同步</button>' : '') +
           '<button type="button" class="btn-mini" data-open-modal="createSpaceModal">新建项目</button>' +
         '</div>' +
       '</div>' +
-      longHorizonStripHtml +
-      (cardsHtml
-        ? '<div class="ws-grid">' + cardsHtml + '</div>'
-        : '<div class="panel-card" style="font-size:13px;color:var(--exo-ink-secondary)">当前仅挂载默认项目，打开本地文件夹或新建项目后会在这里展示。</div>');
+      (cardsHtml ? '<div class="ws-grid">' + cardsHtml + '</div>' : emptyProjHint);
   }
 }
 
@@ -1042,8 +1338,8 @@ function renderDesktopDiscoveryPortal(el) {
         '<div class="starter-grid">' +
           '<button type="button" class="starter-card" data-jump-view="vault"><div class="starter-card-title">历史版本与一键恢复</div><div class="starter-card-desc">普通文件夹也能随时恢复上一步，不怕改乱原件。</div></button>' +
           '<button type="button" class="starter-card" data-starter-action="pref"><div class="starter-card-title">每次换 AI 都要重新交代我的习惯，先帮我记一条</div><div class="starter-card-desc">把常用偏好保存在这台电脑，后续接入的 AI 自动沿用。</div></button>' +
-          '<button type="button" class="starter-card" data-starter-action="kits"><div class="starter-card-title">帮我给一段论文或报告去 AI 味儿</div><div class="starter-card-desc">内置使用指南与教程，免联网打开 5 篇教程并当场检测。</div></button>' +
-          '<button type="button" class="starter-card" data-starter-action="blueprint"><div class="starter-card-title">我有件要反复微调的活（比如调音场、改长稿）</div><div class="starter-card-desc">查看项目方案、待定草稿和任务进度，给具体章节留批注。</div></button>' +
+          '<button type="button" class="starter-card" data-starter-action="kits"><div class="starter-card-title">接进我的第一个 AI，让它带我上手</div><div class="starter-card-desc">不用背说明书，接上本机 AI、网页 AI 或 API 后直接让 AI 现场带路。</div></button>' +
+          '<button type="button" class="starter-card" data-starter-action="blueprint"><div class="starter-card-title">跟 AI 快速对齐方案与效果</div><div class="starter-card-desc">集中查看当前任务、草稿和效果预览，拍板后由 AI 自行维护台账卫生。</div></button>' +
           '<button type="button" class="starter-card" id="starterMobileCard" data-starter-action="mobile" data-requires-mobile="1" title="点击打开手机配对与连接向导"><div class="starter-card-title">我想拿手机随时看着电脑干活</div><div class="starter-card-desc">支持局域网直连或公网加密中转，双端同步确认。</div><div class="starter-card-status">' + (isMobileOnline() ? '手机已连接' : '点击扫码或配置连接向导') + '</div></button>' +
         '</div>' +
       '</div>' +
@@ -1464,6 +1760,21 @@ function renderTicketBoard() {
       });
     }
   }
+  var curTkWs = getTargetWorkspaceDir();
+  if (curTkWs && currentWorkspaceReady()) {
+    var curTkWsKey = typeof workspaceKey === "function" ? workspaceKey(curTkWs) : curTkWs.toLowerCase();
+    if (!state.projectTicketMetricsByWs || typeof state.projectTicketMetricsByWs !== "object") {
+      state.projectTicketMetricsByWs = {};
+    }
+    state.projectTicketMetricsByWs[curTkWsKey] = {
+      doneCount: done.length,
+      inProgressCount: inProg.length,
+      inReviewCount: inRev.length,
+      blockedCount: blocked.length,
+      backlogCount: backlog.length,
+      totalCount: all.length
+    };
+  }
   syncBlueprintSubTabCounts(all.length, undefined, undefined);
   if (badge) badge.textContent = all.length + " 项";
   if (relAllBtn) relAllBtn.classList.toggle("hidden", heldCount === 0);
@@ -1589,12 +1900,20 @@ function renderTicketBoard() {
   if (blocked.length > 0) {
     filterDefs.splice(4, 0, { key: "blocked", label: "阻塞", count: blocked.length });
   }
-  var filterHtml = filterDefs.map(function (fd) {
-    var act = activeFilter === fd.key;
-    return '<button type="button" class="filter-chip soft-chip exo-num' + (act ? ' active' : '') + '" role="tab" aria-selected="' + (act ? 'true' : 'false') + '" data-ticket-filter="' + fd.key + '">' +
-      escapeHtml(fd.label) + ' ' + fd.count +
-    '</button>';
-  }).join("");
+  var viewMode = state.ticketViewMode === "flat" ? "flat" : "flow";
+  var filterHtml =
+    '<div class="tk-filter-chips">' +
+      filterDefs.map(function (fd) {
+        var act = activeFilter === fd.key;
+        return '<button type="button" class="filter-chip soft-chip exo-num' + (act ? ' active' : '') + '" role="tab" aria-selected="' + (act ? 'true' : 'false') + '" data-ticket-filter="' + fd.key + '">' +
+          escapeHtml(fd.label) + ' ' + fd.count +
+        '</button>';
+      }).join("") +
+    '</div>' +
+    '<div class="tk-view-switch" role="group" aria-label="任务排版方式">' +
+      '<button type="button" class="tk-view-btn' + (viewMode === "flow" ? ' is-active' : '') + '" data-ticket-view-mode="flow" title="按所属工程主线、前后阶段与并行波次展示">工程脉络</button>' +
+      '<button type="button" class="tk-view-btn' + (viewMode === "flat" ? ' is-active' : '') + '" data-ticket-view-mode="flat" title="按状态平铺列出全部任务">状态列表</button>' +
+    '</div>';
   if (filterBar) {
     filterBar.classList.remove("hidden");
     filterBar.innerHTML = filterHtml;
@@ -1612,86 +1931,393 @@ function renderTicketBoard() {
     ? String((state.sidePeek && state.sidePeek.ticketId) || state.peekTicketId || "")
     : "";
 
-  var cardsHtml = filtered.length > 0
-    ? filtered.map(function (entry) {
-        var t = entry.ticket;
-        var tid = String(t.ticketId || t.id || "");
-        var title = String(t.title || t.goal || tid || "未命名任务");
-        var isHeld = entry.isHeld;
-        var busy = Boolean(releaseBusyMap[tid] || releaseBusyMap.__ALL__);
-        var revBusy = Boolean(tid && reviewBusyMap[tid]);
-        var isHighlighted = Boolean(highlightId && tid && highlightId === tid);
-        var isPeeking = Boolean(activePeekTicketId && tid && activePeekTicketId === tid);
+  var ticketById = {};
+  for (var tm = 0; tm < all.length; tm += 1) {
+    var tIdKey = String((all[tm].ticket && (all[tm].ticket.ticketId || all[tm].ticket.id)) || "");
+    if (tIdKey) ticketById[tIdKey] = all[tm];
+  }
 
-        var rawActor = String(t.deliveredBy || t.assignee || t.actor || t.roleId || "").trim();
-        var actorLabel = rawActor ? friendlyHostName(rawActor.replace(/^(?:host|actor|worker):/i, ""), rawActor) : "";
-        var delivVer = typeof t.deliveryVersion === "string" ? t.deliveryVersion.trim() : "";
-        var delivFilesCount = Array.isArray(t.deliverables)
-          ? t.deliverables.length
-          : (typeof t.deliverablesCount === "number" ? t.deliverablesCount : 0);
-        var linkedNodeTitle = (t.nodeId && bpNodeTitleById[t.nodeId]) ? bpNodeTitleById[t.nodeId] : "";
+  var parseTicketNum = function (idStr) {
+    var m = String(idStr || "").match(/(\d+)/);
+    return m ? Number(m[1]) : 999999;
+  };
 
-        var isCardDirectionStale = Boolean(entry.isStaleRetest || (tid && staleIdSet[tid]));
-        var isCardDirectionUnverified = Boolean(!isCardDirectionStale && ((tid && unverifiedIdSet[tid]) || (entry.colKey === "inReview" && projStaleUnknown)));
-        var cardNeedsDirectionCaution = isCardDirectionStale || isCardDirectionUnverified;
+  var formatCleanActor = function (rawActor) {
+    var a = String(rawActor || "").trim();
+    if (!a) return "";
+    if (/^(?:worker|agent)$/i.test(a)) return "";
+    if (/^(?:exo_organ|exo-organ)$/i.test(a)) return "外骨骼调度";
+    return friendlyHostName(a.replace(/^(?:host|actor|worker):/i, ""), a);
+  };
 
-        var tags = '<span class="pill-chip ' + (entry.colKey === "done" ? "ok" : (entry.colKey === "blocked" ? "alert" : (entry.colKey === "inReview" ? "amber" : ""))) + '">' + escapeHtml(entry.colLabel) + '</span>';
-        if (t.lastVerification && t.lastVerification.verdict) {
-          var passFresh = t.lastVerification.verdict === "pass" && !t.lastVerification.staleForCurrentVersion && !cardNeedsDirectionCaution;
-          tags += '<span class="pill-chip ' + (passFresh ? 'ok' : 'amber') + '">' + escapeHtml(passFresh ? "已通过" : (t.lastVerification.verdict === "fail" ? "未通过" : "待复验")) + '</span>';
-        }
-        if (isCardDirectionStale && !(t.lastVerification && t.lastVerification.staleForCurrentVersion)) {
-          tags += '<span class="pill-chip amber">方向变更待核对</span>';
-        } else if (isCardDirectionUnverified) {
-          tags += '<span class="pill-chip amber">方向待核对</span>';
-        }
-        if (t.reworkCount > 0) tags += '<span class="pill-chip amber">第 ' + t.reworkCount + ' 轮返工</span>';
-        if (isHeld) tags += '<span class="pill-chip amber">待确认开始</span>';
+  var renderOneTicketCard = function (entry, opts) {
+    var cfg = opts && typeof opts === "object" ? opts : {};
+    var t = entry.ticket;
+    var tid = String(t.ticketId || t.id || "");
+    var title = String(t.title || t.goal || tid || "未命名任务");
+    var isHeld = entry.isHeld;
+    var busy = Boolean(releaseBusyMap[tid] || releaseBusyMap.__ALL__);
+    var revBusy = Boolean(tid && reviewBusyMap[tid]);
+    var isHighlighted = Boolean(highlightId && tid && highlightId === tid);
+    var isPeeking = Boolean(activePeekTicketId && tid && activePeekTicketId === tid);
 
-        var metaParts = [];
-        if (actorLabel) metaParts.push('<span>执行：' + escapeHtml(actorLabel) + '</span>');
-        if (delivVer) metaParts.push('<span class="exo-mono">版本 ' + escapeHtml(delivVer) + '</span>');
-        if (delivFilesCount > 0) metaParts.push('<span class="exo-num">' + delivFilesCount + ' 个文件</span>');
-        if (linkedNodeTitle) metaParts.push('<span title="' + escapeHtml(linkedNodeTitle) + '">章节：' + escapeHtml(linkedNodeTitle.length > 18 ? (linkedNodeTitle.slice(0, 18) + "…") : linkedNodeTitle) + '</span>');
+    var rawActor = String(t.deliveredBy || t.assignee || t.actor || t.roleId || "").trim();
+    var actorLabel = formatCleanActor(rawActor);
+    var delivVer = typeof t.deliveryVersion === "string" ? t.deliveryVersion.trim() : "";
+    var delivFilesCount = Array.isArray(t.deliverables)
+      ? t.deliverables.length
+      : (typeof t.deliverablesCount === "number" ? t.deliverablesCount : 0);
+    var linkedNodeId = String(t.nodeId || "").trim();
+    var linkedNodeTitle = (linkedNodeId && bpNodeTitleById[linkedNodeId]) ? bpNodeTitleById[linkedNodeId] : "";
 
-        var actionBtns = [];
-        if (tid) {
-          actionBtns.push('<button type="button" class="btn-mini' + (cardNeedsDirectionCaution && entry.colKey === "inReview" ? ' primary' : '') + '" data-open-ticket-peek="' + escapeHtml(tid) + '">' + (cardNeedsDirectionCaution && entry.colKey === "inReview" ? '核对详情' : '详情') + '</button>');
+    var isCardDirectionStale = Boolean(entry.isStaleRetest || (tid && staleIdSet[tid]));
+    var isCardDirectionUnverified = Boolean(!isCardDirectionStale && ((tid && unverifiedIdSet[tid]) || (entry.colKey === "inReview" && projStaleUnknown)));
+    var cardNeedsDirectionCaution = isCardDirectionStale || isCardDirectionUnverified;
+
+    var tags = '<span class="pill-chip ' + (entry.colKey === "done" ? "ok" : (entry.colKey === "blocked" ? "alert" : (entry.colKey === "inReview" ? "amber" : ""))) + '">' + escapeHtml(entry.colLabel) + '</span>';
+    if (t.lastVerification && t.lastVerification.verdict) {
+      var passFresh = t.lastVerification.verdict === "pass" && !t.lastVerification.staleForCurrentVersion && !cardNeedsDirectionCaution;
+      tags += '<span class="pill-chip ' + (passFresh ? 'ok' : 'amber') + '">' + escapeHtml(passFresh ? "已通过" : (t.lastVerification.verdict === "fail" ? "未通过" : "待复验")) + '</span>';
+    }
+    if (isCardDirectionStale && !(t.lastVerification && t.lastVerification.staleForCurrentVersion)) {
+      tags += '<span class="pill-chip amber">方向变更待核对</span>';
+    } else if (isCardDirectionUnverified) {
+      tags += '<span class="pill-chip amber">方向待核对</span>';
+    }
+    if (t.reworkCount > 0) tags += '<span class="pill-chip amber">第 ' + t.reworkCount + ' 轮返工</span>';
+    if (isHeld) tags += '<span class="pill-chip amber">待确认开始</span>';
+
+    var depIds = [];
+    if (Array.isArray(t.dependsOn)) depIds = depIds.concat(t.dependsOn);
+    if (Array.isArray(t.blockedBy)) depIds = depIds.concat(t.blockedBy);
+    var depChipsHtml = "";
+    if (depIds.length > 0) {
+      var seenDep = {};
+      depChipsHtml = depIds.filter(function (d) {
+        var k = String(d || "").trim();
+        if (!k || seenDep[k]) return false;
+        seenDep[k] = true;
+        return true;
+      }).slice(0, 3).map(function (d) {
+        var ref = ticketById[d];
+        var doneRef = Boolean(ref && ref.colKey === "done");
+        return '<span class="pill-chip ' + (doneRef ? 'ok' : 'amber') + '">前置 ' + escapeHtml(d) + (doneRef ? ' 已完成' : '') + '</span>';
+      }).join("");
+    }
+
+    var metaParts = [];
+    if (actorLabel) metaParts.push('<span>' + escapeHtml(actorLabel) + '</span>');
+    if (delivVer) {
+      var verM = delivVer.match(/(?:^|[-_])v(\d+)(?:[-_]|$)/i);
+      var cleanVerLabel = verM
+        ? ("第 " + verM[1] + " 版")
+        : (delivVer.length > 14 && /[a-z]+-[a-z]+/i.test(delivVer) ? "已交付版本" : delivVer);
+      metaParts.push('<span class="exo-mono" title="' + escapeHtml(delivVer) + '">' + escapeHtml(cleanVerLabel) + '</span>');
+    }
+    if (delivFilesCount > 0) metaParts.push('<span class="exo-num">' + delivFilesCount + ' 个文件</span>');
+    if (!cfg.hideNodeMeta && linkedNodeTitle) {
+      metaParts.push('<span title="' + escapeHtml(linkedNodeTitle) + '">工程：' + escapeHtml(linkedNodeTitle.length > 18 ? (linkedNodeTitle.slice(0, 18) + "…") : linkedNodeTitle) + '</span>');
+    }
+
+    var actionBtns = [];
+    if (tid) {
+      actionBtns.push('<button type="button" class="btn-mini' + (cardNeedsDirectionCaution && entry.colKey === "inReview" ? ' primary' : '') + '" data-open-ticket-peek="' + escapeHtml(tid) + '">' + (cardNeedsDirectionCaution && entry.colKey === "inReview" ? '核对详情' : '详情') + '</button>');
+    }
+    if (isHeld) {
+      actionBtns.push('<button type="button" class="btn-mini primary" data-ticket-release="' + escapeHtml(tid) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '启动中' : '开始执行') + '</button>');
+    }
+    if (entry.colKey === "inReview" && tid) {
+      var passBtnCls = cardNeedsDirectionCaution ? "btn-mini" : "btn-mini primary";
+      var passTitle = cardNeedsDirectionCaution ? ' title="请先点开详情对照本章最近决定后再确认通过这版"' : '';
+      actionBtns.push('<button type="button" class="' + passBtnCls + '"' + passTitle + ' data-review-ticket-pass="' + escapeHtml(tid) + '"' + (revBusy ? ' disabled' : '') + '>' + (revBusy ? '提交中…' : '通过这版') + '</button>');
+      actionBtns.push('<button type="button" class="btn-mini" data-review-ticket-fail="' + escapeHtml(tid) + '"' + (revBusy ? ' disabled' : '') + '>退回返工</button>');
+    }
+    var peekAttr = tid ? (' data-open-ticket-peek="' + escapeHtml(tid) + '"') : '';
+    return '<div class="tk-item' + (cfg.compact ? ' is-flow-card' : '') + (isHighlighted ? ' is-highlighted' : '') + (isPeeking ? ' is-selected' : '') + '" data-ticket-id="' + escapeHtml(tid) + '" data-ticket-node-id="' + escapeHtml(linkedNodeId) + '">' +
+      '<div class="tk-item-head">' +
+        '<div class="tk-item-head-left"' + peekAttr + ' title="点击打开详情 · 右键更多操作">' +
+          (tid ? '<span class="tk-item-id">' + escapeHtml(tid) + '</span>' : '') +
+          '<div class="tk-item-title">' + escapeHtml(title) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="tk-item-meta">' +
+        '<div class="tk-tags"' + peekAttr + '>' + tags + depChipsHtml + '</div>' +
+        (metaParts.length > 0 ? '<div class="tk-item-meta-group"' + peekAttr + '>' + metaParts.join('<span aria-hidden="true">·</span>') + '</div>' : '') +
+      '</div>' +
+      (actionBtns.length > 0 ? ('<div class="tk-item-actions">' + actionBtns.join("") + '</div>') : '') +
+    '</div>';
+  };
+
+  var inferWaveBucket = function (entry) {
+    var t = entry.ticket || {};
+    var title = String(t.title || "");
+    var mAlpha = title.match(/(?:阶段|Phase|Stage)\s*([A-Z])/i);
+    if (mAlpha) {
+      var letter = mAlpha[1].toUpperCase();
+      var rankAlpha = 10 + (letter.charCodeAt(0) - 65) * 10;
+      return {
+        key: "phase-" + letter,
+        rank: rankAlpha,
+        label: "阶段 " + letter
+      };
+    }
+    var mRound = title.match(/(?:第\s*(\d+)\s*(?:轮|步|阶段)|(?:Step|Wave|Round)\s*(\d+))/i);
+    if (mRound) {
+      var rNum = Number(mRound[1] || mRound[2] || 1);
+      return {
+        key: "round-" + rNum,
+        rank: 10 + rNum * 10,
+        label: "第 " + rNum + " 步"
+      };
+    }
+    if (/(?:终审|闭环|全图复刻|盲审|总验收|收尾|发布)/.test(title)) {
+      return { key: "final-gate", rank: 85, label: "终审与验收闭环" };
+    }
+    if (/(?:能力\s*\d|补齐|统一|修平|专项)/.test(title)) {
+      return { key: "capability-wave", rank: 25, label: "并行能力补齐" };
+    }
+    return null;
+  };
+
+  var buildTrackWaves = function (trackEntries) {
+    var list = trackEntries.slice().sort(function (a, b) {
+      return parseTicketNum(a.ticket && a.ticket.ticketId) - parseTicketNum(b.ticket && b.ticket.ticketId);
+    });
+    // 1. If any ticket carries explicit dependsOn / blockedBy within this track, build true topological waves
+    var localSet = {};
+    for (var i = 0; i < list.length; i += 1) {
+      var id0 = String((list[i].ticket && list[i].ticket.ticketId) || "");
+      if (id0) localSet[id0] = list[i];
+    }
+    var hasExplicitDeps = list.some(function (e) {
+      var deps = [].concat(Array.isArray(e.ticket.dependsOn) ? e.ticket.dependsOn : [], Array.isArray(e.ticket.blockedBy) ? e.ticket.blockedBy : []);
+      return deps.some(function (d) { return Boolean(localSet[d]); });
+    });
+    if (hasExplicitDeps) {
+      var depthMemo = {};
+      var calcDepth = function (id, stack) {
+        if (depthMemo[id] !== undefined) return depthMemo[id];
+        if (stack[id]) return 0;
+        stack[id] = true;
+        var ent = localSet[id];
+        var deps = ent ? [].concat(Array.isArray(ent.ticket.dependsOn) ? ent.ticket.dependsOn : [], Array.isArray(ent.ticket.blockedBy) ? ent.ticket.blockedBy : []) : [];
+        var maxD = 0;
+        for (var k = 0; k < deps.length; k += 1) {
+          if (localSet[deps[k]]) maxD = Math.max(maxD, calcDepth(deps[k], stack) + 1);
         }
-        if (isHeld) {
-          actionBtns.push('<button type="button" class="btn-mini primary" data-ticket-release="' + escapeHtml(tid) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '启动中' : '开始执行') + '</button>');
-        }
-        if (entry.colKey === "inReview" && tid) {
-          // Demote 通过这版 to neutral secondary button when direction is stale or unverified to prevent accidental green clicks
-          var passBtnCls = cardNeedsDirectionCaution ? "btn-mini" : "btn-mini primary";
-          var passTitle = cardNeedsDirectionCaution ? ' title="请先点开详情对照本章最近决定后再确认通过这版"' : '';
-          actionBtns.push('<button type="button" class="' + passBtnCls + '"' + passTitle + ' data-review-ticket-pass="' + escapeHtml(tid) + '"' + (revBusy ? ' disabled' : '') + '>' + (revBusy ? '提交中…' : '通过这版') + '</button>');
-          actionBtns.push('<button type="button" class="btn-mini" data-review-ticket-fail="' + escapeHtml(tid) + '"' + (revBusy ? ' disabled' : '') + '>退回返工</button>');
-        }
-        var peekAttr = tid ? (' data-open-ticket-peek="' + escapeHtml(tid) + '"') : '';
-        return '<div class="tk-item' + (isHighlighted ? ' is-highlighted' : '') + (isPeeking ? ' is-selected' : '') + '" data-ticket-id="' + escapeHtml(tid) + '">' +
-          '<div class="tk-item-head">' +
-            '<div class="tk-item-head-left"' + peekAttr + ' title="点击打开工单详情">' +
-              (tid ? '<span class="tk-item-id">' + escapeHtml(tid) + '</span>' : '') +
-              '<div class="tk-item-title">' + escapeHtml(title) + '</div>' +
-            '</div>' +
-            (actionBtns.length > 0 ? ('<div class="tk-item-actions">' + actionBtns.join("") + '</div>') : '') +
-          '</div>' +
-          '<div class="tk-item-meta"' + peekAttr + '>' +
-            '<div class="tk-tags">' + tags + '</div>' +
-            (metaParts.length > 0 ? '<div class="tk-item-meta-group">' + metaParts.join('<span aria-hidden="true">·</span>') + '</div>' : '') +
-          '</div>' +
-        '</div>';
-      }).join("")
-    : '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--exo-ink-tertiary);padding:4px 0">' +
+        delete stack[id];
+        depthMemo[id] = maxD;
+        return maxD;
+      };
+      var byDepth = {};
+      for (var d = 0; d < list.length; d += 1) {
+        var did = String((list[d].ticket && list[d].ticket.ticketId) || ("idx-" + d));
+        var lv = calcDepth(did, {});
+        if (!byDepth[lv]) byDepth[lv] = [];
+        byDepth[lv].push(list[d]);
+      }
+      return Object.keys(byDepth).map(Number).sort(function (a, b) { return a - b; }).map(function (lv, idx) {
+        var items = byDepth[lv];
+        return {
+          stepIndex: idx + 1,
+          label: lv === 0 ? "前置起步" : ("第 " + (idx + 1) + " 波（接续前一步）"),
+          isParallel: items.length > 1,
+          items: items
+        };
+      });
+    }
+
+    // 2. Otherwise group cleanly by explicit phase/wave markers in titles
+    var bucketMap = {};
+    var matchedCount = 0;
+    for (var b = 0; b < list.length; b += 1) {
+      var bInfo = inferWaveBucket(list[b]);
+      if (bInfo) matchedCount += 1;
+      var resolved = bInfo || { key: "general-step", rank: 50, label: "推进任务" };
+      if (!bucketMap[resolved.key]) {
+        bucketMap[resolved.key] = { key: resolved.key, rank: resolved.rank, label: resolved.label, items: [] };
+      }
+      bucketMap[resolved.key].items.push(list[b]);
+    }
+    var bucketKeys = Object.keys(bucketMap);
+    if (matchedCount > 0 && bucketKeys.length >= 2) {
+      return bucketKeys.map(function (k) { return bucketMap[k]; })
+        .sort(function (a, b) { return a.rank - b.rank; })
+        .map(function (bk, idx) {
+          return {
+            stepIndex: idx + 1,
+            label: bk.label,
+            isParallel: bk.items.length > 1,
+            items: bk.items
+          };
+        });
+    }
+
+    // 3. Fallback when a track has no phase labels: cleanly present as one ordered sequence/parallel group
+    return [{
+      stepIndex: 1,
+      label: list.length > 1 ? "同主线任务" : "执行步骤",
+      isParallel: list.length > 1,
+      items: list
+    }];
+  };
+
+  var renderEngineeringFlowHtml = function (entries) {
+    if (!entries.length) {
+      return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--exo-ink-tertiary);padding:8px 2px">' +
         '<span>当前筛选下暂无任务。</span>' +
         '<button type="button" class="btn-mini" data-ticket-filter="all">查看全部 (' + all.length + ')</button>' +
       '</div>';
+    }
+    // Group by Blueprint Engineering Track (nodeId)
+    var trackMap = {};
+    var trackOrder = [];
+    for (var i = 0; i < entries.length; i += 1) {
+      var ent = entries[i];
+      var nid = String((ent.ticket && ent.ticket.nodeId) || "__unassigned__").trim() || "__unassigned__";
+      if (!trackMap[nid]) {
+        var ndObj = bpNodes.find(function (n) { return n && n.id === nid; }) || null;
+        var ndTitle = typeof resolveFriendlyNodeTitle === "function"
+          ? resolveFriendlyNodeTitle(nid, bpNodes)
+          : (nid === "__unassigned__" ? "独立任务与临时事项" : (bpNodeTitleById[nid] || sanitizePlainCopy(nid)));
+        var ndSummary = ndObj && ndObj.summary ? sanitizePlainCopy(String(ndObj.summary)) : "";
+        trackMap[nid] = {
+          nodeId: nid,
+          title: ndTitle,
+          rawNodeId: nid !== "__unassigned__" ? nid : "",
+          summary: ndSummary,
+          entries: [],
+          doneCnt: 0,
+          activeCnt: 0,
+          reviewCnt: 0,
+          blockedCnt: 0,
+          todoCnt: 0
+        };
+        trackOrder.push(trackMap[nid]);
+      }
+      var tr = trackMap[nid];
+      tr.entries.push(ent);
+      if (ent.colKey === "done") tr.doneCnt += 1;
+      else if (ent.colKey === "inReview") { tr.reviewCnt += 1; tr.activeCnt += 1; }
+      else if (ent.colKey === "blocked") { tr.blockedCnt += 1; tr.activeCnt += 1; }
+      else if (ent.colKey === "inProgress") { tr.activeCnt += 1; }
+      else { tr.todoCnt += 1; }
+    }
+
+    // Active / incomplete tracks first, 100% completed historical tracks cleanly folded below
+    var activeTracks = [];
+    var completedTracks = [];
+    for (var tIdx = 0; tIdx < trackOrder.length; tIdx += 1) {
+      var curTr = trackOrder[tIdx];
+      if (curTr.doneCnt === curTr.entries.length && activeFilter === "all") {
+        completedTracks.push(curTr);
+      } else {
+        activeTracks.push(curTr);
+      }
+    }
+
+    var renderTrackInner = function (tr) {
+      var waves = buildTrackWaves(tr.entries);
+      return '<div class="tk-wave-flow">' +
+        waves.map(function (w, wIdx) {
+          var allDoneW = w.items.every(function (x) { return x.colKey === "done"; });
+          var hasHotW = w.items.some(function (x) { return x.colKey === "inReview" || x.colKey === "inProgress" || x.colKey === "blocked"; });
+          var dotCls = allDoneW ? "is-done" : (hasHotW ? "is-active" : "is-todo");
+          var badgeHtml = w.isParallel
+            ? '<span class="pill-chip teal">并行 ' + w.items.length + ' 路</span>'
+            : '<span class="pill-chip">单步</span>';
+          var waveStatusText = allDoneW
+            ? "已完成"
+            : (hasHotW ? "当前推进" : "待接续");
+          return '<div class="tk-wave-step ' + dotCls + '">' +
+            '<div class="tk-wave-rail" aria-hidden="true">' +
+              '<span class="tk-wave-node"></span>' +
+              (wIdx < waves.length - 1 ? '<span class="tk-wave-line"></span>' : '') +
+            '</div>' +
+            '<div class="tk-wave-content">' +
+              '<div class="tk-wave-head">' +
+                '<div class="tk-wave-head-left">' +
+                  '<span class="tk-wave-step-idx exo-num">第 ' + w.stepIndex + ' 步</span>' +
+                  '<span class="tk-wave-title">' + escapeHtml(w.label) + '</span>' +
+                  badgeHtml +
+                '</div>' +
+                '<span class="tk-wave-state">' + escapeHtml(waveStatusText) + '</span>' +
+              '</div>' +
+              '<div class="tk-wave-grid' + (w.items.length === 1 ? ' is-single' : (w.items.length === 4 ? ' is-quad' : '')) + '">' +
+                w.items.map(function (it) { return renderOneTicketCard(it, { hideNodeMeta: true, compact: true }); }).join("") +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        }).join("") +
+      '</div>';
+    };
+
+    var outParts = [];
+    for (var a = 0; a < activeTracks.length; a += 1) {
+      var atr = activeTracks[a];
+      var aPct = atr.entries.length > 0 ? Math.round((atr.doneCnt / atr.entries.length) * 100) : 0;
+      var statusBadges = [];
+      if (atr.blockedCnt > 0) statusBadges.push('<span class="pill-chip alert">阻塞 ' + atr.blockedCnt + '</span>');
+      if (atr.reviewCnt > 0) statusBadges.push('<span class="pill-chip amber">待验收 ' + atr.reviewCnt + '</span>');
+      if (atr.todoCnt > 0) statusBadges.push('<span class="pill-chip">待办 ' + atr.todoCnt + '</span>');
+      if (atr.doneCnt > 0) statusBadges.push('<span class="pill-chip ok">已完成 ' + atr.doneCnt + '</span>');
+      outParts.push(
+        '<section class="tk-track" data-tk-track-node="' + escapeHtml(atr.nodeId) + '">' +
+          '<div class="tk-track-head">' +
+            '<div class="tk-track-title-wrap">' +
+              '<div class="tk-track-title"' + (atr.rawNodeId ? (' title="' + escapeHtml(atr.title + " (" + atr.rawNodeId + ")") + '"') : '') + '>' + escapeHtml(atr.title) + '</div>' +
+              (atr.summary ? '<div class="tk-track-summary">' + escapeHtml(atr.summary) + '</div>' : '') +
+            '</div>' +
+            '<div class="tk-track-head-right">' +
+              '<div class="tk-track-badges exo-num">' + statusBadges.join("") + '</div>' +
+              (atr.nodeId !== "__unassigned__"
+                ? '<button type="button" class="btn-mini" data-tk-jump-outline="' + escapeHtml(atr.nodeId) + '">看本章大纲</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="tk-track-bar" aria-label="主线完成度 ' + aPct + '%"><div class="tk-track-bar-fill" style="width:' + aPct + '%"></div></div>' +
+          renderTrackInner(atr) +
+        '</section>'
+      );
+    }
+
+    if (completedTracks.length > 0) {
+      var doneTotalInFold = completedTracks.reduce(function (acc, item) { return acc + item.entries.length; }, 0);
+      outParts.push(
+        '<div class="tk-done-tracks-wrap">' +
+          '<div class="tk-done-tracks-label">已完成的历史工程主线（' + completedTracks.length + ' 条 · 共 ' + doneTotalInFold + ' 项）</div>' +
+          completedTracks.map(function (ctr) {
+            return '<details class="tk-track-done">' +
+              '<summary class="tk-track-done-summary">' +
+                '<span class="tk-track-done-left">' +
+                  '<span class="pill-chip ok">已完成</span>' +
+                  '<span class="tk-track-done-title">' + escapeHtml(ctr.title) + '</span>' +
+                '</span>' +
+                '<span class="tk-track-done-count exo-num">' + ctr.doneCnt + '/' + ctr.entries.length + ' 项 · 展开脉络</span>' +
+              '</summary>' +
+              '<div style="padding-top:10px">' + renderTrackInner(ctr) + '</div>' +
+            '</details>';
+          }).join("") +
+        '</div>'
+      );
+    }
+
+    return outParts.join("");
+  };
+
+  var bodyHtml = viewMode === "flat"
+    ? (filtered.length > 0
+        ? '<div class="tk-flat-list">' + filtered.map(function (entry) { return renderOneTicketCard(entry, { hideNodeMeta: false, compact: false }); }).join("") + '</div>'
+        : '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--exo-ink-tertiary);padding:4px 0">' +
+            '<span>当前筛选下暂无任务。</span>' +
+            '<button type="button" class="btn-mini" data-ticket-filter="all">查看全部 (' + all.length + ')</button>' +
+          '</div>')
+    : renderEngineeringFlowHtml(filtered);
 
   box.innerHTML =
     progressStripHtml +
     (!filterBar ? ('<div class="tk-filter-bar" role="tablist" aria-label="按状态筛选任务">' + filterHtml + '</div>') : '') +
-    cardsHtml;
+    bodyHtml;
 }
 
 /* ===== View 4: Multi-AI Collaboration Stage (Lanes + Artifacts + Topic Tasks + Ready Results) ===== */
@@ -1793,7 +2419,7 @@ function renderCollabStage() {
             '<div class="lane-actor">' +
               '<span class="exo-avatar ' + role.cls + (role.isOrgan ? ' is-organ' : '') + '" data-state="' + escapeHtml(meta.dotState) + '">' + role.abbr + '<span class="exo-presence-dot"></span></span>' +
               '<div style="min-width:0">' +
-                '<div class="lane-name">' + escapeHtml(l.name) + '</div>' +
+                '<div class="lane-name">' + escapeHtml(sanitizePlainCopy(l.name)) + '</div>' +
                 '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(l.hostId ? friendlyHostName(l.hostId, l.hostId) : "本机协同") + '</div>' +
               '</div>' +
             '</div>' +
@@ -1826,7 +2452,7 @@ function renderCollabStage() {
         handoffs.slice(0, 8).map(function (h) {
           var stLabel = receiptLabels[h.deliveryStatus] || "已记录";
           return '<div class="causal-row">' +
-            '<div><strong>' + escapeHtml(friendlyHostName(h.fromHost, h.fromHost)) + '</strong> &#8594; <span>' + escapeHtml(h.title || "交接便笺") + '</span></div>' +
+            '<div><strong>' + escapeHtml(friendlyHostName(h.fromHost, h.fromHost)) + '</strong> &#8594; <span>' + escapeHtml(sanitizePlainCopy(h.title || "交接便笺")) + '</span></div>' +
             '<div style="display:inline-flex;align-items:center;gap:6px">' +
               '<span class="pill-chip ' + (h.deliveryStatus === "acked" || h.deliveryStatus === "delivered_live" ? 'ok' : '') + '">' + escapeHtml(stLabel) + '</span>' +
               '<span class="exo-num" style="font-size:11.5px;color:var(--exo-ink-tertiary)">' + escapeHtml(formatTime(h.createdAt)) + '</span>' +

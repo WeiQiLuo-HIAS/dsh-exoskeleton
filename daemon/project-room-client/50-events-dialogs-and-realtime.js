@@ -674,10 +674,32 @@
   $("invite").onclick = () => { closeAllPopovers(); choose(true); };
   $("cancel").onclick = () => $("dialog").close();
 
-  /* ===== API Observer Room Invite Dialog ===== */
+  /* ===== API Observer Room Invite Dialog (Multi-Vendor Presets + Multi-Launch) ===== */
   let apiObsDlgMode = "pick"; // pick | create
   let apiObsDlgProfiles = [];
+  let apiObsDlgSelectedIds = new Set();
   let apiObsDlgBusy = false;
+
+  const API_OBS_PRESETS = {
+    deepseek: { name: "DeepSeek 助手", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", wireApi: "chat" },
+    glm: { name: "智谱 GLM 助手", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.5", wireApi: "chat" },
+    kimi: { name: "Kimi 助手", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview", wireApi: "chat" },
+    qwen: { name: "通义千问助手", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-coder-plus", wireApi: "chat" },
+    openrouter: { name: "OpenRouter 助手", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1-mini", wireApi: "chat" },
+    openai: { name: "OpenAI 助手", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", wireApi: "responses" },
+    custom: { name: "自定义兼容助手", baseUrl: "", model: "", wireApi: "chat" },
+  };
+
+  function applyApiObsPreset(presetKey) {
+    const p = API_OBS_PRESETS[presetKey];
+    if (!p) return;
+    if ($("apiObsDlgNewName")) $("apiObsDlgNewName").value = p.name;
+    if ($("apiObsDlgNewBaseUrl")) $("apiObsDlgNewBaseUrl").value = p.baseUrl;
+    if ($("apiObsDlgNewModel")) $("apiObsDlgNewModel").value = p.model;
+    if ($("apiObsDlgNewWireApi")) $("apiObsDlgNewWireApi").value = p.wireApi;
+    const btns = document.querySelectorAll("#apiObsDlgPresets [data-api-preset]");
+    for (const b of btns) b.classList.toggle("is-active", b.getAttribute("data-api-preset") === presetKey);
+  }
 
   function redactApiSecret(raw) {
     return String(raw == null ? "" : raw).replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-***");
@@ -705,11 +727,12 @@
     if ($("apiObsDlgCreateSection")) $("apiObsDlgCreateSection").hidden = !isCreate;
     if ($("apiObsDlgSwitchNew")) $("apiObsDlgSwitchNew").hidden = isCreate;
     if ($("apiObsDlgSwitchPick")) $("apiObsDlgSwitchPick").hidden = !isCreate || apiObsDlgProfiles.length === 0;
+    const selCount = apiObsDlgSelectedIds.size;
     if ($("apiObsDlgSubmit")) {
       $("apiObsDlgSubmit").textContent = apiObsDlgBusy
         ? "正在拉入本群…"
-        : (isCreate ? "保存并拉入本群" : "拉入本群");
-      $("apiObsDlgSubmit").disabled = apiObsDlgBusy;
+        : (isCreate ? "保存并拉入本群" : (selCount > 1 ? ("一次拉入本群（" + selCount + " 位）") : "拉入本群"));
+      $("apiObsDlgSubmit").disabled = apiObsDlgBusy || (!isCreate && selCount === 0);
     }
   }
 
@@ -729,18 +752,57 @@
     }
   }
 
+  function renderApiObsPickList() {
+    const listBox = $("apiObsDlgPickList");
+    const sel = $("apiObsDlgProfile");
+    if (sel) sel.replaceChildren();
+    if (!listBox) return;
+    listBox.replaceChildren();
+    for (const p of apiObsDlgProfiles) {
+      const hint = p.apiKeyHint ? (" · " + p.apiKeyHint) : "";
+      const perm = p.sandbox === "workspace-write" ? "可改文件" : "只读";
+      const label = (p.name || "API 助手") + "（" + (p.model || "兼容模型") + " · " + perm + hint + "）";
+      if (sel) sel.add(new Option(label, p.id));
+      const row = document.createElement("label");
+      row.className = "api-obs-pick-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = p.id;
+      cb.checked = apiObsDlgSelectedIds.has(p.id);
+      cb.onchange = () => {
+        if (cb.checked) apiObsDlgSelectedIds.add(p.id);
+        else apiObsDlgSelectedIds.delete(p.id);
+        if (sel && apiObsDlgSelectedIds.size > 0) sel.value = Array.from(apiObsDlgSelectedIds)[0];
+        syncApiObsDlgMode("pick");
+      };
+      const meta = document.createElement("span");
+      meta.className = "api-obs-pick-meta";
+      const tEl = document.createElement("span");
+      tEl.className = "api-obs-pick-title";
+      tEl.textContent = (p.name || "API 助手") + " · " + (p.model || "兼容模型");
+      const sEl = document.createElement("span");
+      sEl.className = "api-obs-pick-sub";
+      sEl.textContent = [perm, p.baseUrl || "https://api.openai.com/v1", p.apiKeyHint || ""].filter(Boolean).join(" · ");
+      meta.append(tEl, sEl);
+      row.append(cb, meta);
+      listBox.append(row);
+    }
+  }
+
   async function openApiObserverDialog() {
     const dlg = $("apiObserverDialog");
     if (!dlg || !room || !ws || ws === "@all") return;
     closeAllPopovers();
     apiObsDlgBusy = false;
     apiObsDlgProfiles = [];
+    apiObsDlgSelectedIds = new Set();
     populateApiObsDlgWorkspaceOptions();
     const defWs = defaultProjectDirForApiObs();
     if ($("apiObsDlgWs")) $("apiObsDlgWs").value = defWs;
     if ($("apiObsDlgNewWs")) $("apiObsDlgNewWs").value = defWs;
     if ($("apiObsDlgTitle")) $("apiObsDlgTitle").value = "";
     if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
+    applyApiObsPreset("deepseek");
     setApiObsDlgStatus("正在读取已保存的 API 助手配置…");
     if ($("apiObsDlgPickSection")) $("apiObsDlgPickSection").hidden = true;
     if ($("apiObsDlgCreateSection")) $("apiObsDlgCreateSection").hidden = true;
@@ -754,21 +816,14 @@
         throw Error(data.error || "暂时无法读取助手配置");
       }
       apiObsDlgProfiles = Array.isArray(data.profiles) ? data.profiles.filter(Boolean) : [];
-      const sel = $("apiObsDlgProfile");
-      if (sel) {
-        sel.replaceChildren();
-        for (const p of apiObsDlgProfiles) {
-          const hint = p.apiKeyHint ? (" · " + p.apiKeyHint) : "";
-          const perm = p.sandbox === "workspace-write" ? "可改文件" : "只读";
-          sel.add(new Option((p.name || "API 助手") + "（" + (p.model || "gpt-5.4-mini") + " · " + perm + hint + "）", p.id));
-        }
-      }
+      if (apiObsDlgProfiles.length > 0) apiObsDlgSelectedIds.add(apiObsDlgProfiles[0].id);
+      renderApiObsPickList();
       if (data.codexAvailable === false) {
-        setApiObsDlgStatus("未检测到本机 Codex，添加助手前请先确认本机已安装 Codex。", "err");
+        setApiObsDlgStatus("未检测到本机兼容运行时，添加助手前请先检查本机软件配置。", "err");
       } else if (apiObsDlgProfiles.length > 0) {
-        setApiObsDlgStatus("本机环境已就绪，选择一个已保存配置即可加入当前群聊。", "ok");
+        setApiObsDlgStatus("已保存 " + apiObsDlgProfiles.length + " 套 API 配置，可勾选多位同时拉入本群，或新增其他厂商。", "ok");
       } else {
-        setApiObsDlgStatus("尚未保存密钥配置，直接在下方填写即可一键保存并加入本群。");
+        setApiObsDlgStatus("选一家常用模型厂商（DeepSeek / GLM / Kimi / 千问 / OpenAI）粘贴密钥即可一键拉进群，可重复添加多开。");
       }
       syncApiObsDlgMode(apiObsDlgProfiles.length > 0 ? "pick" : "create");
     } catch (e) {
@@ -783,18 +838,23 @@
     apiObsDlgBusy = true;
     syncApiObsDlgMode(apiObsDlgMode);
     try {
-      let profileId = "";
-      let targetWs = "";
-      let customTitle = "";
+      const launchQueue = [];
       if (apiObsDlgMode === "create") {
-        const name = String($("apiObsDlgNewName")?.value || "").trim() || "GPT API 助手";
+        const name = String($("apiObsDlgNewName")?.value || "").trim() || "API 助手";
         const apiKey = String($("apiObsDlgNewKey")?.value || "").trim();
         const baseUrl = String($("apiObsDlgNewBaseUrl")?.value || "").trim();
-        const model = String($("apiObsDlgNewModel")?.value || "").trim() || "gpt-5.4-mini";
+        const model = String($("apiObsDlgNewModel")?.value || "").trim();
+        const wireApi = String($("apiObsDlgNewWireApi")?.value || "auto").trim();
         const sandbox = String($("apiObsDlgNewSandbox")?.value || "read-only");
-        targetWs = String($("apiObsDlgNewWs")?.value || "").trim() || defaultProjectDirForApiObs();
+        const targetWs = String($("apiObsDlgNewWs")?.value || "").trim() || defaultProjectDirForApiObs();
         if (!apiKey) {
           setApiObsDlgStatus("请先填写接口密钥。", "err");
+          apiObsDlgBusy = false;
+          syncApiObsDlgMode("create");
+          return;
+        }
+        if (!model) {
+          setApiObsDlgStatus("请填写模型名（或点上方厂商预设自动填入）。", "err");
           apiObsDlgBusy = false;
           syncApiObsDlgMode("create");
           return;
@@ -809,21 +869,27 @@
         const saveRes = await fetch("/api/workbench-v2/api-observers/profiles", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name, apiKey, baseUrl: baseUrl || undefined, model, sandbox }),
+          body: JSON.stringify({
+            name,
+            apiKey,
+            baseUrl: baseUrl || undefined,
+            model,
+            wireApi: wireApi === "auto" ? undefined : wireApi,
+            sandbox,
+          }),
         });
         const saveData = await saveRes.json().catch(() => ({}));
         if (!saveRes.ok || saveData.ok === false || !saveData.profile?.id) {
           throw Error(saveData.error || "保存助手配置失败");
         }
         if ($("apiObsDlgNewKey")) $("apiObsDlgNewKey").value = "";
-        profileId = saveData.profile.id;
-        customTitle = name;
+        launchQueue.push({ profileId: saveData.profile.id, workspaceDir: targetWs, title: name });
       } else {
-        profileId = String($("apiObsDlgProfile")?.value || "").trim();
-        targetWs = String($("apiObsDlgWs")?.value || "").trim() || defaultProjectDirForApiObs();
-        customTitle = String($("apiObsDlgTitle")?.value || "").trim();
-        if (!profileId) {
-          setApiObsDlgStatus("请先选择一个已保存的配置。", "err");
+        const pickedIds = Array.from(apiObsDlgSelectedIds);
+        const targetWs = String($("apiObsDlgWs")?.value || "").trim() || defaultProjectDirForApiObs();
+        const customTitle = pickedIds.length === 1 ? String($("apiObsDlgTitle")?.value || "").trim() : "";
+        if (pickedIds.length === 0) {
+          setApiObsDlgStatus("请至少勾选一位要拉入本群的 API 助手。", "err");
           apiObsDlgBusy = false;
           syncApiObsDlgMode("pick");
           return;
@@ -834,33 +900,47 @@
           syncApiObsDlgMode("pick");
           return;
         }
+        for (const pid of pickedIds) {
+          const pObj = apiObsDlgProfiles.find(x => x && x.id === pid);
+          launchQueue.push({ profileId: pid, workspaceDir: targetWs, title: customTitle || (pObj && pObj.name) || undefined });
+        }
       }
-      setApiObsDlgStatus("正在启动本机助手并加入本群…");
-      const launchRes = await fetch("/api/workbench-v2/api-observers/launch", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          profileId,
-          workspaceDir: targetWs,
-          roomId: ws,
-          title: customTitle || undefined,
-        }),
-      });
-      const launchData = await launchRes.json().catch(() => ({}));
-      if (!launchRes.ok || launchData.ok === false) {
-        throw Error(launchData.error || "启动助手失败");
-      }
+      setApiObsDlgStatus("正在启动 " + launchQueue.length + " 位 API 助手并加入本群…");
+      const results = await Promise.all(launchQueue.map(async (item) => {
+        const launchRes = await fetch("/api/workbench-v2/api-observers/launch", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            profileId: item.profileId,
+            workspaceDir: item.workspaceDir,
+            roomId: ws,
+            title: item.title || undefined,
+          }),
+        });
+        const launchData = await launchRes.json().catch(() => ({}));
+        if (!launchRes.ok || launchData.ok === false) {
+          throw Error(launchData.error || "启动助手失败");
+        }
+        return launchData;
+      }));
       if (dlg?.open) dlg.close();
       await read(false, "", false, true);
-      notify("API 助手已入群，直接 @ 它即可看代码并回复");
+      notify(results.length > 1 ? ("已同时拉入 " + results.length + " 位 API 助手进群") : "API 助手已入群，直接 @ 它即可看代码并回复");
     } catch (e) {
-      setApiObsDlgStatus(humanizeNetworkError(e, "添加助手未完成，请检查密钥与本机环境后重试。"), "err");
+      setApiObsDlgStatus(humanizeNetworkError(e, "添加助手未完成，请检查密钥与模型名后重试。"), "err");
     } finally {
       apiObsDlgBusy = false;
       syncApiObsDlgMode(apiObsDlgMode);
     }
   }
 
+  if ($("apiObsDlgPresets")) {
+    $("apiObsDlgPresets").addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-api-preset]") : null;
+      if (!btn) return;
+      applyApiObsPreset(btn.getAttribute("data-api-preset"));
+    });
+  }
   if ($("inviteApiObserverBtn")) $("inviteApiObserverBtn").onclick = () => { void openApiObserverDialog(); };
   if ($("apiObsDlgClose")) $("apiObsDlgClose").onclick = () => { $("apiObserverDialog")?.close(); };
   if ($("apiObsDlgCancel")) $("apiObsDlgCancel").onclick = () => { $("apiObserverDialog")?.close(); };

@@ -40,6 +40,7 @@ import {
   normalizeSessionRunState,
 } from "./session-activity.mjs";
 import { renderCockpitScript } from "./cockpit-script.mjs";
+import { renderCockpitStyles } from "./cockpit-styles.mjs";
 import { renderStandaloneHtml } from "./standalone-ui.mjs";
 import { listMobileCodex, mobileCodexHistory, mobileCodexTurn } from "./mobile-codex-target.mjs";
 import { createE2eeStreamHandlers } from "./e2ee-stream-handlers.mjs";
@@ -800,6 +801,13 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     setActiveView: setActiveView,
     refreshBlindReview: refreshBlindReview,
     refreshMemoryCards: refreshMemoryCards,
+    hideSpaceView: hideSpaceView,
+    resetSpaceDefaultTabs: resetSpaceDefaultTabs,
+    openSpaceTabContextMenu: openSpaceTabContextMenu,
+    closeSpaceTabContextMenu: closeSpaceTabContextMenu,
+    runSpaceTabContextAction: runSpaceTabContextAction,
+    bindSpaceTabsContextAndMiddleClickEvents: bindSpaceTabsContextAndMiddleClickEvents,
+    openLiveSession: openLiveSession,
     setFetchJson: function (fn) { fetchJson = fn; }
   };
 })();`;
@@ -808,9 +816,11 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
   const mockDocument = {
     hidden: false,
     activeElement: null,
-    documentElement: { getAttribute: () => "light", setAttribute: () => {}, style: { setProperty: () => {} } },
-    body: { classList: { add: () => {}, remove: () => {}, toggle: () => {} } },
-    getElementById: (id) => elements.get(id) || null,
+    documentElement: { getAttribute: () => "light", setAttribute: () => {}, style: { setProperty: () => {} }, clientWidth: extraDoc.innerWidth || 1280, clientHeight: extraDoc.innerHeight || 720 },
+    body: extraDoc.body || { classList: { add: () => {}, remove: () => {}, toggle: () => {} } },
+    createElement: typeof extraDoc.createElement === "function" ? extraDoc.createElement : undefined,
+    contains: typeof extraDoc.contains === "function" ? extraDoc.contains : undefined,
+    getElementById: (id) => (typeof extraDoc.getElementById === "function" ? extraDoc.getElementById(id) : null) || elements.get(id) || null,
     querySelector: typeof extraDoc.querySelector === "function" ? extraDoc.querySelector : (() => null),
     querySelectorAll: typeof extraDoc.querySelectorAll === "function" ? extraDoc.querySelectorAll : (() => []),
     addEventListener: typeof extraDoc.addEventListener === "function" ? extraDoc.addEventListener : (() => {}),
@@ -823,10 +833,13 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     removeItem: (k) => storage.delete(k),
   };
   const mockWindow = {
-    innerWidth: 1280,
+    innerWidth: extraDoc.innerWidth || 1280,
+    innerHeight: extraDoc.innerHeight || 720,
     location: { origin: "http://127.0.0.1:18956", href: "http://127.0.0.1:18956/" },
     localStorage: mockStorage,
-    addEventListener: typeof extraDoc.addEventListener === "function" ? extraDoc.addEventListener : (() => {}),
+    addEventListener: typeof extraDoc.windowAddEventListener === "function"
+      ? extraDoc.windowAddEventListener
+      : (typeof extraDoc.addEventListener === "function" ? extraDoc.addEventListener : (() => {})),
     removeEventListener: typeof extraDoc.removeEventListener === "function" ? extraDoc.removeEventListener : (() => {}),
     navigator: {
       userAgent: "Mozilla/5.0",
@@ -836,7 +849,10 @@ function bootCockpitScriptSandbox(initialElements = {}, extraDoc = {}) {
     },
   };
   const runner = new Function("window", "document", "localStorage", "navigator", "fetch", `return ${patched}`);
-  return runner(mockWindow, mockDocument, mockStorage, mockWindow.navigator, async () => ({ ok: false, status: 500, json: async () => ({}) }));
+  const exported = runner(mockWindow, mockDocument, mockStorage, mockWindow.navigator, async () => ({ ok: false, status: 500, json: async () => ({}) }));
+  exported._doc = mockDocument;
+  exported._win = mockWindow;
+  return exported;
 }
 
 test("backend passthrough & normalizeSessionRunState preserve RUN_STATE_UNKNOWN without flattening to RUN_STATE_IDLE", async () => {
@@ -5061,10 +5077,11 @@ test("Worker IA-2 & IA-3: 1-click Task Board nav/cards/badges, honest 领域知�
   assert.equal(progressWidgetHtml.includes(">打开方案</button>"), false);
 
   api.renderHomeStage();
-  assert.ok(workspacesOverviewBox.innerHTML.includes('data-jump-view="blueprint">任务面板 (待验收 4)</button>'));
-  assert.ok(
-    workspacesOverviewBox.innerHTML.includes('data-switch-workspace-view="blueprint" data-workspace-dir="C:\\work\\nmr-engine">任务面板 (进行中 3)</button>'),
-  );
+  assert.ok(workspacesOverviewBox.innerHTML.includes('data-open-project-card="C:\\work\\ChemSmith"'));
+  assert.ok(workspacesOverviewBox.innerHTML.includes("待验收 4"));
+  assert.ok(workspacesOverviewBox.innerHTML.includes('data-jump-view="blueprint">去验收</button>'));
+  assert.ok(workspacesOverviewBox.innerHTML.includes('data-open-project-card="C:\\work\\nmr-engine"'));
+  assert.ok(workspacesOverviewBox.innerHTML.includes("进行中 3"));
 
   // 3. Domain docs show 「领域知识」 (never 「单次临时事实」) and preferences offer inline 「改适用范围」 editor
   api.state.memories = api.normalizeMemoryCards([
@@ -5120,4 +5137,292 @@ test("Worker IA-2 & IA-3: 1-click Task Board nav/cards/badges, honest 领域知�
     appliesTo: ["核磁与谱图", "PPT与组会制图"],
   });
   assert.equal(api.state.editingPrefScopeId, "");
+});
+
+test("space tabs bar removes inline close buttons and delivers browser-grade context menu + middle-click close", () => {
+  // 1. Style hygiene: context menu tokens present, inline close classes removed, zero transition: all
+  const css = renderCockpitStyles();
+  assert.ok(css.includes("#exoSpaceTabContextMenu"));
+  assert.ok(css.includes(".space-tab-ctx-menu"));
+  assert.ok(css.includes(".space-tab-ctx-item"));
+  assert.ok(css.includes(".space-tab-ctx-sep"));
+  assert.ok(css.includes(".space-tab-ctx-hint"));
+  assert.equal(css.includes(".space-tab-close"), false);
+  assert.equal(css.includes(".space-live-tab-close"), false);
+  assert.equal(/transition\s*:\s*all\b/i.test(css), false);
+
+  // Lightweight DOM helpers to parse buttons rendered in #spaceTabsBar & #exoSpaceTabContextMenu
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const dynamicById = new Map();
+  let focusedEl = null;
+
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => set.add(c)),
+      remove: (...cs) => cs.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c),
+      toggle: (c, f) => { const on = f === undefined ? !set.has(c) : Boolean(f); if (on) set.add(c); else set.delete(c); return on; },
+    };
+  }
+
+  function parseButtonElements(html, containerSel) {
+    const out = [];
+    const re = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
+    let m;
+    while ((m = re.exec(String(html || "")))) {
+      const attrStr = m[1];
+      const inner = m[2];
+      const attrs = {};
+      const attrRe = /([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr))) {
+        attrs[am[1]] = am[2] !== undefined ? am[2] : "";
+      }
+      const cls = String(attrs.class || "").split(/\s+/).filter(Boolean);
+      const el = {
+        id: attrs.id || "",
+        disabled: Object.prototype.hasOwnProperty.call(attrs, "disabled"),
+        attrs,
+        classList: makeClassList(cls),
+        textContent: inner.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        focus: () => { focusedEl = el; if (apiRef && apiRef._doc) apiRef._doc.activeElement = el; },
+        closest: (sel) => {
+          if (sel === "#spaceTabsBar [data-space-tab-ctx]" && containerSel === "#spaceTabsBar" && attrs["data-space-tab-ctx"]) return el;
+          if (sel === "#exoSpaceTabContextMenu [data-tab-ctx-action]" && containerSel === "#exoSpaceTabContextMenu" && attrs["data-tab-ctx-action"]) return el;
+          if (sel === "#exoSpaceTabContextMenu" && containerSel === "#exoSpaceTabContextMenu") return dynamicById.get("exoSpaceTabContextMenu") || null;
+          return null;
+        },
+      };
+      out.push(el);
+    }
+    return out;
+  }
+
+  let addBtnClicked = 0;
+  const addBtnStub = {
+    id: "spaceTabsAddExtBtn",
+    click: () => { addBtnClicked += 1; },
+  };
+  let parsedBarTabs = [];
+  const spaceTabsBar = {
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = String(v || "");
+      parsedBarTabs = parseButtonElements(this._html, "#spaceTabsBar").filter((b) => b.getAttribute("data-space-tab-ctx"));
+    },
+    querySelectorAll: (sel) => (sel === "[data-space-tab-ctx]" ? parsedBarTabs.slice() : []),
+    querySelector: (sel) => (sel === '[data-space-tab-ctx="primary"]' ? (parsedBarTabs.find((b) => b.getAttribute("data-space-tab-ctx") === "primary") || null) : null),
+  };
+
+  let createdMenu = null;
+  let parsedMenuItems = [];
+  const makeMenuElement = () => {
+    const el = {
+      id: "",
+      className: "",
+      hidden: false,
+      style: {},
+      attrs: {},
+      classList: makeClassList(),
+      _html: "",
+      get innerHTML() { return this._html; },
+      set innerHTML(v) {
+        this._html = String(v || "");
+        parsedMenuItems = parseButtonElements(this._html, "#exoSpaceTabContextMenu");
+      },
+      setAttribute: (k, v) => { el.attrs[k] = String(v); },
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(el.attrs, k) ? el.attrs[k] : null),
+      getBoundingClientRect: () => ({ width: 220, height: 210 }),
+      querySelectorAll: (sel) => (sel === '[role="menuitem"]' ? parsedMenuItems.slice() : []),
+      contains: (node) => node === el || parsedMenuItems.includes(node),
+      focus: () => { focusedEl = el; if (apiRef && apiRef._doc) apiRef._doc.activeElement = el; },
+      closest: (sel) => (sel === "#exoSpaceTabContextMenu" ? el : null),
+    };
+    return el;
+  };
+
+  const emit = (map, type, ev) => {
+    const fns = map.get(type) || [];
+    for (const fn of fns) fn(ev);
+  };
+
+  let apiRef = null;
+  apiRef = bootCockpitScriptSandbox(
+    { spaceTabsBar, spaceTabsAddExtBtn: addBtnStub },
+    {
+      innerWidth: 1024,
+      innerHeight: 680,
+      body: {
+        classList: makeClassList(),
+        appendChild: (node) => {
+          createdMenu = node;
+          if (node.id) dynamicById.set(node.id, node);
+          return node;
+        },
+      },
+      createElement: () => makeMenuElement(),
+      getElementById: (id) => dynamicById.get(id) || null,
+      contains: (node) => node === createdMenu || parsedBarTabs.includes(node) || parsedMenuItems.includes(node),
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      windowAddEventListener: (type, fn) => {
+        if (!winListeners.has(type)) winListeners.set(type, []);
+        winListeners.get(type).push(fn);
+      },
+    },
+  );
+
+  apiRef.state.selectedWorkspaceDir = "C:\\work\\ChemSmith";
+  apiRef.state.spaces = [
+    {
+      spaceId: "sp-chem",
+      displayName: "ChemSmith",
+      workspaceDir: "C:\\work\\ChemSmith",
+      templateId: "research_dev",
+      recipe: { views: ["blueprint", "preview", "memory", "snapshots"], widgets: [] },
+    },
+  ];
+  apiRef.state.activeSpaceId = "sp-chem";
+  apiRef.state.extensions = [
+    { id: "ext-nmr", name: "核磁助手", enabled: true, slot: "view", boundWorkspaces: [] },
+  ];
+  apiRef.state.openLiveSessions = [
+    { key: "codex::s-1", hostId: "codex", sessionId: "s-1", title: "实验脚本排查" },
+  ];
+  apiRef.state.liveSessionCache["codex::s-1"] = {
+    key: "codex::s-1", hostId: "codex", sessionId: "s-1", title: "实验脚本排查", messages: [],
+  };
+  apiRef.state.activeView = "collab";
+
+  apiRef.renderSpaceTabsBar();
+
+  // 2. Assert zero inline close buttons & proper context metadata
+  assert.equal(spaceTabsBar.innerHTML.includes("space-tab-close"), false);
+  assert.equal(spaceTabsBar.innerHTML.includes("space-live-tab-close"), false);
+  assert.equal(spaceTabsBar.innerHTML.includes("data-hide-space-view"), false);
+  assert.equal(spaceTabsBar.innerHTML.includes("data-close-live-tab"), false);
+  assert.deepEqual(
+    parsedBarTabs.map((b) => `${b.getAttribute("data-space-tab-ctx")}:${b.getAttribute("data-space-tab-key")}`),
+    [
+      "primary:primary",
+      "view:blueprint",
+      "view:preview",
+      "view:memory",
+      "view:snapshots",
+      "ext:ext:ext-nmr",
+      "live:codex::s-1",
+      "temp:collab",
+    ],
+  );
+  assert.ok(parsedBarTabs[0].getAttribute("title").includes("右键可批量管理其他标签"));
+  assert.ok(parsedBarTabs[1].getAttribute("title").includes("右键或鼠标中键可关闭此标签"));
+
+  apiRef.bindSpaceTabsContextAndMiddleClickEvents();
+
+  // 3. Right-click on primary pinned tab -> close disabled, close_others & close_right enabled
+  let ctxPrevented = false;
+  emit(docListeners, "contextmenu", {
+    target: parsedBarTabs[0],
+    clientX: 980,
+    clientY: 640,
+    preventDefault: () => { ctxPrevented = true; },
+    stopPropagation: () => {},
+  });
+  assert.equal(ctxPrevented, true);
+  assert.ok(createdMenu);
+  assert.equal(createdMenu.id, "exoSpaceTabContextMenu");
+  assert.equal(createdMenu.getAttribute("role"), "menu");
+  assert.equal(createdMenu.hidden, false);
+  // Viewport clamp check (980 + 220 + 8 > 1024 -> clamped to 796; 640 + 210 + 8 > 680 -> clamped to 462)
+  assert.equal(createdMenu.style.left, "796px");
+  assert.equal(createdMenu.style.top, "462px");
+  const primaryMenuByAct = Object.fromEntries(parsedMenuItems.map((it) => [it.getAttribute("data-tab-ctx-action"), it]));
+  assert.equal(primaryMenuByAct.close.disabled, true);
+  assert.equal(primaryMenuByAct.close_others.disabled, false);
+  assert.equal(primaryMenuByAct.close_right.disabled, false);
+  assert.equal(primaryMenuByAct.reset_defaults.disabled, true);
+
+  // Keyboard navigation skips disabled items & Escape closes + restores focus to original tab button
+  emit(docListeners, "keydown", { key: "ArrowDown", preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(focusedEl.getAttribute("data-tab-ctx-action"), "close_others");
+  emit(docListeners, "keydown", { key: "ArrowDown", preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(focusedEl.getAttribute("data-tab-ctx-action"), "close_right");
+  emit(docListeners, "keydown", { key: "Escape", preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(createdMenu.hidden, true);
+  assert.equal(focusedEl, parsedBarTabs[0]);
+
+  // Window blur / resize / outside mousedown immediately closes menu
+  apiRef.openSpaceTabContextMenu(parsedBarTabs[1], 120, 40);
+  assert.equal(createdMenu.hidden, false);
+  emit(winListeners, "blur", {});
+  assert.equal(createdMenu.hidden, true);
+
+  // 4. Middle-click on active view tab ("preview") closes it and smoothly switches to adjacent tab ("memory")
+  apiRef.state.activeView = "preview";
+  apiRef.renderSpaceTabsBar();
+  const previewTab = parsedBarTabs.find((b) => b.getAttribute("data-space-tab-key") === "preview");
+  let midDownPrevented = false;
+  emit(docListeners, "mousedown", { button: 1, target: previewTab, preventDefault: () => { midDownPrevented = true; } });
+  assert.equal(midDownPrevented, true);
+  let primaryMidPrevented = false;
+  emit(docListeners, "mousedown", { button: 1, target: parsedBarTabs[0], preventDefault: () => { primaryMidPrevented = true; } });
+  assert.equal(primaryMidPrevented, false);
+
+  emit(docListeners, "auxclick", { button: 1, target: previewTab, preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(apiRef.state.spaceHiddenViews["sp-chem"].preview, true);
+  assert.equal(apiRef.state.activeView, "memory");
+  assert.equal(parsedBarTabs.some((b) => b.getAttribute("data-space-tab-key") === "preview"), false);
+
+  // 5. Right-click "memory" -> Close Right Tabs closes snapshots, ext-nmr, live session in DOM order
+  const memoryTab = parsedBarTabs.find((b) => b.getAttribute("data-space-tab-key") === "memory");
+  apiRef.openSpaceTabContextMenu(memoryTab, 220, 44);
+  const memMenuByAct = Object.fromEntries(parsedMenuItems.map((it) => [it.getAttribute("data-tab-ctx-action"), it]));
+  assert.ok(memMenuByAct.manage.textContent.includes("恢复隐藏的模块 (1)"));
+  assert.equal(memMenuByAct.reset_defaults.disabled, false);
+  apiRef.runSpaceTabContextAction("close_right");
+  assert.equal(apiRef.state.openLiveSessions.length, 0);
+  assert.equal(apiRef.state.spaceHiddenViews["sp-chem"].snapshots, true);
+  assert.equal(apiRef.state.spaceHiddenViews["sp-chem"]["ext:ext-nmr"], true);
+  assert.deepEqual(
+    parsedBarTabs.map((b) => b.getAttribute("data-space-tab-key")),
+    ["primary", "blueprint", "memory"],
+  );
+
+  // 6. Right-click "blueprint" -> Close Others keeps only primary + blueprint and switches active view from memory to blueprint
+  const bpTab = parsedBarTabs.find((b) => b.getAttribute("data-space-tab-key") === "blueprint");
+  apiRef.openSpaceTabContextMenu(bpTab, 140, 44);
+  apiRef.runSpaceTabContextAction("close_others");
+  assert.equal(apiRef.state.activeView, "blueprint");
+  assert.deepEqual(
+    parsedBarTabs.map((b) => b.getAttribute("data-space-tab-key")),
+    ["primary", "blueprint"],
+  );
+
+  // 7. Closing the last remaining view tab falls back to primary space view ("home"), never empty_stage
+  const lastBpTab = parsedBarTabs.find((b) => b.getAttribute("data-space-tab-key") === "blueprint");
+  emit(docListeners, "auxclick", { button: 1, target: lastBpTab, preventDefault: () => {}, stopPropagation: () => {} });
+  assert.equal(apiRef.state.activeView, "home");
+  assert.deepEqual(parsedBarTabs.map((b) => b.getAttribute("data-space-tab-key")), ["primary"]);
+
+  // 8. Context menu "manage" triggers #spaceTabsAddExtBtn, and "reset_defaults" restores all default tabs
+  apiRef.openSpaceTabContextMenu(parsedBarTabs[0], 40, 40);
+  const resetMenuByAct = Object.fromEntries(parsedMenuItems.map((it) => [it.getAttribute("data-tab-ctx-action"), it]));
+  assert.ok(resetMenuByAct.manage.textContent.includes("恢复隐藏的模块 (5)"));
+  apiRef.runSpaceTabContextAction("manage");
+  assert.equal(addBtnClicked, 1);
+
+  apiRef.openSpaceTabContextMenu(parsedBarTabs[0], 40, 40);
+  apiRef.runSpaceTabContextAction("reset_defaults");
+  assert.deepEqual(apiRef.state.spaceHiddenViews["sp-chem"], {});
+  assert.deepEqual(
+    parsedBarTabs.map((b) => b.getAttribute("data-space-tab-key")),
+    ["primary", "blueprint", "preview", "memory", "snapshots", "ext:ext-nmr"],
+  );
 });

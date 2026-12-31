@@ -1010,7 +1010,14 @@
     }
     $("empty").replaceChildren();
     if (room && !messages.length) {
-      $("empty").append(make("p", "这里还没有消息，可发布第一条群内讨论。"));
+      if (typeof window.openThoughtDialogue === "function") {
+        $("empty").append(privateDialogueEntry("primary"),
+          make("small", "选一段对话，邀请同伴接着聊，无需拉群。"));
+        if (typeof window.openThoughtList === "function")
+          $("empty").append(button("已有讨论", () => window.openThoughtList(), "plain"));
+      } else {
+        $("empty").append(make("p", "这里还没有群消息。"));
+      }
       if (room.candidates?.length) {
         $("empty").append(button("拉人进群（自动同步本群上下文）", () => choose(true), "invite-btn"));
       }

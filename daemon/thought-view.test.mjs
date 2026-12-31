@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { keyOf } from "./project-room-feed.mjs";
 import { Script } from "node:vm";
 import { thoughtViewHtml } from "./thought-view.mjs";
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
@@ -46,10 +47,17 @@ function fixture(handler,hash="") {
   const history={replaceState(_,__,url){location.href=url.href;location.hash=url.hash;}};
   new Script(script).runInNewContext({
     document:{getElementById:$,createElement:t=>new Element(t),body:new Element("body")},
-    location,history,window:win,URL,URLSearchParams,AbortSignal,Event,crypto:{randomUUID},
+    location,history,window:win,URL,URLSearchParams,AbortSignal,Event,TextEncoder,setTimeout,clearTimeout,
+    crypto:{randomUUID,subtle:{digest:async(algorithm,bytes)=>createHash(algorithm).update(bytes).digest()}},
     FileReader:class {readAsDataURL(file){this.result="data:"+file.type+";base64,"+file.sample;this.onload();}},
     Option:class extends Element {constructor(label,value){super("option");this.textContent=label;this.value=value;}},
     async fetch(path,options) {
+      if(path==="/api/exoskeleton/sessions"){
+        assert.equal(options.method,"GET");
+        const q={action:"sessions"};calls.push(q);
+        const data=await handler(q);
+        return {ok:true,json:async()=>({ok:true,...data})};
+      }
       assert.equal(options.method,"POST");
       if(path==="/api/exoskeleton/project-room/upload"){
         const q={action:"upload",...JSON.parse(options.body)};
@@ -59,13 +67,30 @@ function fixture(handler,hash="") {
       assert.equal(path,"/api/exoskeleton/thought");
       const q=JSON.parse(options.body);
       calls.push(q);
-      if(!["models","read","list","help","preview"].includes(q.action)) assert.ok(q.requestId);
+      if(!["models","read","list","help","preview","dialogue_preview","conversation"].includes(q.action)) assert.ok(q.requestId);
       const data=await handler(q);
       return {ok:true,json:async()=>({ok:true,...data})};
     },
   });
   return {$,calls,win,location};
 }
+test("记得原话也能翻回帖子，点开命中的楼中楼后能继续追读", async()=>{
+  const {$,calls,win}=fixture(q=>q.action==="list"?{topics:q.find==="补个证据"?[
+    {id:"tea",title:"茶杯",state:"open",match:{seq:3,excerpt:"补个证据"}}
+  ]:[]}:{topic:base()});
+  win.openThoughtTopic("");
+  await tick();
+  $("thFind").value="补个证据";
+  $("thFind").oninput();
+  await new Promise(resolve=>setTimeout(resolve,220));
+  assert.equal(calls.at(-1).find,"补个证据");
+  assert.match($("thTopics").textContent,/茶杯#3 · 补个证据/);
+  $("thTopics").firstChild.click();
+  await tick();
+  const group=$("thPosts").querySelector("details");
+  assert.equal(group.open,true);
+  assert.equal(group.children[1].scrolled,"start");
+});
 const base=(id="tea")=>({
   id,title:"茶杯",state:"open",question:"哪一版？",anonymous:true,canManage:true,
   posts:[{seq:1,kind:"question",text:"哪一版？"},{seq:2,text:"<img src=x>",alias:"北风"},
@@ -1366,5 +1391,679 @@ test("议题正文拖文件不进群草稿，图文混贴保留原文字，超�
   assert.match($("thNotice").textContent,/尚未显示的新发言/);
   assert.equal($("thPlan").hidden,true);
   assert.equal(calls.some(q=>q.action==="rethink"),false);
+});
+
+// Only the explicit owner picker reaches the private conversation directory.
+const dialogueTopic=(id="tea")=>({...base(id),dialogue:{sources:[]}});
+const originalRoom={hostId:"tester",id:"source-private",title:"昨天的改图",workspaceDir:"/work/paper"};
+const directory={hosts:[{hostId:"tester",sessions:[originalRoom]}],sessions:[
+  originalRoom,{hostId:"other",sessionId:"unrelated",name:"本周组会"}]};
+const question=(id,text,answer,shared=false)=>({id,inputs:[{text}],answer:{text:answer},shared});
+const previews={
+  previewRef:"full-ref",turns:[question("last","第二问","第二答")],nextBeforeId:"older",
+  canFollow:true,audience:["北风"],anonymous:true,
+};
+async function pickOriginal($){
+  $("thDialoguePick").click();await tick();
+  $("thDialogueList").firstChild.click();await tick();
+}
+const turnChecks=$=>$("thDialogueList").children.filter(n=>n.tag==="article").map(n=>n.firstChild.firstChild);
+
+test("私聊只在选择后读，先预览原话，跨页同文按所选的轮次带入，草稿和引用仍在",async()=>{
+  const t=dialogueTopic();
+  const {$,calls,win}=fixture(q=>{
+    if(q.action==="sessions") return directory;
+    if(q.action==="dialogue_preview") return q.beforeId
+      ? {...previews,previewRef:"older-ref",turns:[question("old","第二问","旧答"),question("shared","已带入的原话","已带入",true)]}
+      : {...previews,turns:[question("omit","私密材料","略过这轮"),...previews.turns]};
+    return {topic:t};
+  });
+  win.openThoughtTopic(t.id);await tick();
+  assert.deepEqual(calls.map(q=>q.action),["read"]);
+  findButton($("thPosts").firstChild,"回复").click();
+  $("thText").value="保留这段没写完的内容";
+  $("thDialoguePick").click();await tick();
+  assert.deepEqual(calls.map(q=>q.action),["read","sessions"]);
+  assert.equal($("thDialogueList").childElementCount,2);
+  $("thDialogueSearch").value="改图";$("thDialogueSearch").oninput();
+  assert.equal($("thDialogueList").childElementCount,1);
+  $("thDialogueList").firstChild.click();await tick();
+  const preview=calls.at(-1);
+  assert.equal(preview.action,"dialogue_preview");
+  assert.equal(preview.topicId,t.id);assert.equal(preview.source.sessionId,originalRoom.id);
+  assert.equal($("thDialogueTitle").textContent,"tester · 昨天的改图");
+  assert.match($("thDialogueList").textContent,/私密材料.*略过这轮.*第二问.*第二答/);
+  assert.match($("thDialogueInfo").textContent,/北风.*匿名/);
+  assert.equal($("thFollowDialogue").checked,false);
+  assert.equal($("thDialogueShare").disabled,true);
+  choose(turnChecks($)[1]);
+  findButton($("thDialogueList"),"更早的问答").click();await tick();
+  assert.equal(calls.at(-1).beforeId,"older");
+  const boxes=turnChecks($);
+  assert.equal(boxes.length,4);
+  assert.ok(boxes[1].disabled && boxes[3].checked);
+  $("thDialogueAll").click();
+  assert.deepEqual(boxes.map(b=>b.checked),[true,false,true,true]);
+  choose(boxes[2],false);
+  $("thDialogueShare").click();$("thDialogueShare").click();await tick();
+  const sent=calls.at(-1);
+  assert.equal(calls.filter(q=>q.action==="dialogue_share").length,1);
+  assert.equal(sent.action,"dialogue_share");
+  assert.deepEqual(sent.turnIds,["old","last"]);assert.equal(sent.previewRef,"full-ref");
+  assert.equal(sent.follow,undefined);assert.equal(sent.beforeId,undefined);
+  assert.doesNotMatch(JSON.stringify(sent),/私密材料|略过这轮|第二问|旧答|第二答/);
+  assert.ok($("thDialoguePage").hidden);
+  assert.equal($("thText").value,"保留这段没写完的内容");assert.match($("thQuote").textContent,/#2/);
+});
+
+test("只共享以后完整问答也可操作，能明确停止，不能重复开启",async()=>{
+  const t=dialogueTopic();
+  const {$,calls,win}=fixture(q=>{
+    if(q.action==="sessions")return directory;
+    if(q.action==="dialogue_preview") return {...previews,turns:[],following:!!t.dialogue.sources.length,canFollow:!t.dialogue.sources.length};
+    if(q.action==="dialogue_share") t.dialogue.sources=[{id:"source-1",label:"北风",following:true,count:0}];
+    if(q.action==="dialogue_stop") t.dialogue.sources=[];
+    return {topic:t};
+  });
+  win.openThoughtTopic(t.id);await tick();
+  await pickOriginal($);
+  assert.equal($("thFollowLine").hidden,false);assert.ok($("thDialogueShare").disabled);
+  choose($("thFollowDialogue"));assert.equal($("thDialogueShare").disabled,false);
+  $("thDialogueShare").click();await tick();
+  assert.equal(calls.at(-1).follow,true);assert.deepEqual(calls.at(-1).turnIds,[]);
+  assert.match($("thDialogueLinks").textContent,/正在共享.*北风/);
+  assert.doesNotMatch($("thDialogueLinks").textContent,/昨天的改图|source-1/);
+  t.dialogue.sources[0].lastQuestionSeq=2;
+  $("thRefresh").click();await tick();
+  findButton($("thDialogueLinks"),"看最新问答").click();
+  assert.equal($("thJump").textContent,"回到刚才");
+  await pickOriginal($);
+  assert.ok($("thFollowLine").hidden && $("thDialogueShare").disabled);
+  $("thDialogueBack").click();$("thDialogueBack").click();
+  findButton($("thDialogueLinks"),"停止共享").click();await tick();
+  assert.equal(calls.at(-1).action,"dialogue_stop");assert.equal(calls.at(-1).sourceId,"source-1");
+  assert.ok($("thDialogueLinks").hidden);
+});
+
+test("换帖或参与者变化时撤下私聊，迟到的旧预览不串帖",async()=>{
+  let settle;
+  const t=dialogueTopic(), second=dialogueTopic("other");
+  const {$,calls,win}=fixture(q=>{
+    if(q.action==="sessions")return directory;
+    if(q.action==="dialogue_preview")return q.topicId===t.id ? new Promise(resolve=>{settle=resolve;}) : previews;
+    return {topic:q.topicId===t.id?t:second};
+  });
+  win.openThoughtTopic(t.id);await tick();
+  await pickOriginal($);
+  win.openThoughtTopic(second.id);await tick();settle(previews);await tick();
+  assert.ok($("thDialoguePage").hidden);
+  assert.equal($("thDialogueList").textContent,"");
+  await pickOriginal($);choose(turnChecks($)[0]);
+  second.seats=[{id:"new-one",alias:"东风"}];
+  $("thRefresh").click();await tick();
+  assert.equal($("thDialogueList").textContent,"");assert.ok($("thDialoguePage").hidden);
+  $("thDialogueShare").click();await tick();
+  assert.equal(calls.some(q=>q.action==="dialogue_share"),false);
+  for(const props of [{blindPending:true},{blindPending:false,canManage:false},{canManage:true,dialogue:null}]) {
+    Object.assign(second,props);$("thRefresh").click();await tick();
+    assert.ok($("thDialoguePick").hidden);
+  }
+});
+
+test("原问原答在楼层中直接可读，能按原答引用，也能回到提问处和原阅读位置",async()=>{
+  const t=dialogueTopic();
+  t.posts.push({seq:5,alias:"同伴 7",text:"只改第 3 张。",kind:"dialogue_input"},
+    {seq:6,alias:"同伴 8",text:"第 3 张已改。<img src=x>",kind:"dialogue_answer",parentSeq:5});
+  const {$,win,calls}=fixture(()=>({topic:t}));
+  win.openThoughtTopic(t.id);await tick();
+  const posts=$("thPosts"), q=posts.children.at(-2), a=posts.children.at(-1);
+  assert.equal(a.tag,"div");assert.match(q.textContent,/私聊原问.*只改第 3 张/);
+  assert.match(a.textContent,/私聊原答.*第 3 张已改。<img src=x>/);
+  $("thPane").scrollTop=320;
+  findButton(a,"看原问 #5").click();
+  assert.equal(q.scrolled,"start");$("thPane").scrollTop=200;
+  $("thJump").click();assert.equal($("thPane").scrollTop,320);
+  $("thJump").click();assert.equal($("thPane").scrollTop,0);
+  $("thJump").click();assert.equal($("thPane").scrollTop,320);
+  findButton(a,"回复").click();$("thText").value="这次只改图注";$("thSend").click();await tick();
+  assert.equal(calls.at(-1).parentSeq,6);
+});
+
+test("只让可读来源进入选择，节选提示、拒绝后的重新预览和重试结果都在原帖",async()=>{
+  const t=dialogueTopic();
+  t.dialogue.supportedHosts=["tester"];
+  let changed=true;
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="sessions")return directory;
+    if(q.action==="dialogue_preview") return {...previews,previewRef:changed?"old":"updated",incomplete:true};
+    if(q.action==="dialogue_share" && changed){
+      changed=false;
+      return {ok:false,error:"有变化，请重新查看。",errorCode:"dialogue_changed"};
+    }
+    return {topic:t};
+  });
+  win.openThoughtTopic(t.id);await tick();
+  $("thDialoguePick").click();await tick();
+  assert.equal($("thDialogueList").childElementCount,1);
+  $("thDialogueList").firstChild.click();await tick();
+  assert.match($("thDialogueInfo").textContent,/茶杯.*以后加入.*节选/);
+  assert.equal($("thFollowLine").hidden,true);
+  choose(turnChecks($)[0]);$("thDialogueShare").click();await tick();
+  assert.equal($("thNotice").hidden,false);assert.equal($("thDialoguePage").hidden,false);
+  findButton($("thNotice"),"重新预览").click();await tick();
+  assert.equal($("thDialogueShare").disabled,true);
+  assert.ok($("thNotice").hidden);
+  choose(turnChecks($)[0]);$("thDialogueShare").click();await tick();
+  const sent=calls.filter(q=>q.action==="dialogue_share");
+  assert.deepEqual(sent.map(s=>s.previewRef),["old","updated"]);
+  assert.notEqual(sent[0].requestId,sent[1].requestId);
+  assert.ok($("thDialoguePage").hidden);
+});
+
+const sourceChat={hostId:"codex",sessionId:"only-this-chat",workspaceDir:"/paper",title:"改图"};
+const sourceMember={hostId:"codex",participantId:"member-a",name:"原会话"};
+const secondMember={hostId:"antigravity",participantId:"member-b",name:"复核图例"};
+const sourceLines=[
+  {id:"first",user:true,text:"第一张图怎么改？"},
+  {id:"answer",user:false,text:"改图例。",parentId:"first"},
+  {id:"changed",user:true,text:"先别改，只看配色。<img src=x>"},
+];
+const otherChat={hostId:"antigravity",sessionId:"second-chat",title:"对照组",workspaceDir:"/other"};
+
+test("从单聊直接选同伴，原问和后续一起聊。一次提交，回到同一讨论便能停止共享",async()=>{
+  const topic=dialogueTopic("joined");
+  topic.dialogue.sources=[{id:"sync",label:"改图",following:true,lastQuestionSeq:3}];
+  const {$,win,calls,location}=fixture(q=>{
+    if(q.action==="conversation")return {lines:sourceLines};
+    if(q.action==="dialogue_stop")topic.dialogue.sources=[];
+    return q.action==="list"?{topics:[]}:{topic};
+  });
+  win.thoughtRoomRoster=()=>({roomId:"group-a",members:[sourceMember,secondMember]});
+  win.openThoughtDialogue(sourceChat,sourceMember.participantId);await tick();
+  assert.deepEqual(calls.map(q=>q.action),["list","conversation"]);
+  assert.deepEqual(calls[1].source,{hostId:"codex",sessionId:"only-this-chat",label:"改图",workspaceDir:"/paper"});
+  assert.match($("thDiscussRange").textContent,/整段私聊和后续/);
+  assert.match($("thDiscussLines").textContent,/第一张图.*改图例.*先别改.*<img src=x>/);
+  assert.equal($("thDiscussPeople").textContent,"复核图例");
+  assert.ok($("thDiscussGo").disabled);
+  $("thDiscussLines").children[1].click();
+  assert.match($("thDiscussRange").textContent,/第 2 句.*对应原问/);
+  $("thDiscussWhole").click();assert.match($("thDiscussRange").textContent,/整段/);
+  choose($("thDiscussPeople").firstChild.firstChild);
+  $("thDiscussGo").click();$("thDiscussGo").click();await tick();
+  assert.deepEqual(calls.map(q=>q.action),["list","conversation","discuss"]);
+  const {requestId,...request}=calls[2];
+  assert.ok(requestId);
+  assert.deepEqual(request,{action:"discuss",source:calls[1].source,origin:{clientKind:"room",roomId:"group-a"},
+    participants:[{kind:"existing_session",hostId:"antigravity",participantId:"member-b"}]});
+  assert.equal(location.hash,"#thought=joined");
+  assert.ok($("thDialoguePage").hidden);
+  assert.equal($("thDiscussLines").textContent,"");
+  assert.equal($("thDiscussPeople").inert,false);
+  $("thClose").click();win.openThoughtTopic("joined");await tick();
+  findButton($("thDialogueLinks"),"停止共享").click();await tick();
+  assert.deepEqual([calls.at(-1).action,calls.at(-1).topicId,calls.at(-1).sourceId],["dialogue_stop","joined","sync"]);
+});
+
+test("无群从现有私聊开始，点一句按原编号带后文，重复的原问和待答改口都能选。断线沿用原号",async()=>{
+  const lines=Array.from({length:35},(_,n)=>({id:"line-"+n,user:true,text:"相同的原问"}));
+  lines.push(sourceLines.at(-1));
+  let fail=true;
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="sessions")return {sessions:[sourceChat,otherChat,{...otherChat,sessionId:"retired",title:"旧同伴",archived:true}]};
+    if(q.action==="conversation")return {lines};
+    if(q.action==="discuss"&&fail){fail=false;throw Error("断线");}
+    return q.action==="list"?{topics:[]}:{topic:dialogueTopic()};
+  });
+  win.openThoughtTopic(undefined,"暂存的另一道题");await tick();
+  $("thDialogueStart").click();await tick();
+  assert.deepEqual(calls.map(q=>q.action),["list","sessions"]);
+  $("thDialogueList").firstChild.click();await tick();
+  assert.match($("thDiscussPeople").textContent,/对照组/);
+  assert.doesNotMatch($("thDiscussPeople").textContent,/改图|旧同伴/);
+  assert.ok($("thDiscussLines").childElementCount<lines.length);
+  findButton($("thDiscussLines"),"看更早的对话").click();
+  $("thDiscussLines").children[1].click();
+  assert.match($("thDiscussRange").textContent,/第 5 句/);
+  choose($("thDiscussPeople").firstChild.firstChild);
+  $("thDiscussGo").click();await tick();
+  assert.ok(!$("thDiscussGo").disabled);
+  $("thDiscussGo").click();await tick();
+  assert.deepEqual(calls.map(q=>q.action),["list","sessions","conversation","discuss","discuss"]);
+  assert.deepEqual(calls[3],calls[4]);
+  assert.equal(calls[3].messageId,"line-4");
+  assert.equal(calls[3].question,undefined);
+  assert.equal(calls[3].origin,undefined);
+  assert.deepEqual(calls[3].participants,[{kind:"existing_session",hostId:"antigravity",sessionId:"second-chat",label:"对照组"}]);
+  assert.equal($("thQuestion").value,"暂存的另一道题");
+});
+
+test("群里只有来源本人时自动列出其他会话，可以从待答原问直接邀请",async()=>{
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="sessions")return {sessions:[sourceChat,otherChat]};
+    if(q.action==="conversation")return {lines:sourceLines,participantId:sourceMember.participantId};
+    return q.action==="list"?{topics:[]}:{topic:dialogueTopic()};
+  });
+  win.thoughtRoomRoster=()=>({roomId:"empty",members:[sourceMember]});
+  $("thoughtOpen").click();await tick();$("thDialogueStart").click();await tick();
+  $("thDialogueList").firstChild.click();await tick();
+  assert.doesNotMatch($("thDiscussPeople").textContent,/原会话/);
+  $("thDiscussLines").children.at(-1).click();
+  choose($("thDiscussPeople").firstChild.firstChild);$("thDiscussGo").click();await tick();
+  assert.equal(calls.at(-1).messageId,"changed");
+  assert.equal(calls.at(-1).participants[0].sessionId,"second-chat");
+  assert.equal(calls.at(-1).origin,undefined);
+});
+
+test("从私聊找群外同伴保留勾选，群切换或先前私聊迟到均不串人和原话",async()=>{
+  let resolveFirst,roomId="a";
+  const inRoom={...otherChat,sessionId:"already-in-room",title:"已在群里"};
+  const roomMate={...secondMember,participantId:keyOf(inRoom.hostId,inRoom.sessionId)};
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="conversation"&&q.source.sessionId==="older")return new Promise(resolve=>{resolveFirst=resolve;});
+    if(q.action==="conversation")return {lines:sourceLines};
+    if(q.action==="sessions")return {sessions:[sourceChat,otherChat,inRoom,otherChat]};
+    return {topics:[]};
+  });
+  win.thoughtRoomRoster=()=>({roomId,members:[sourceMember,roomMate,roomMate]});
+  win.openThoughtDialogue({...sourceChat,sessionId:"older"});await tick();
+  win.openThoughtDialogue(sourceChat,sourceMember.participantId);await tick();
+  resolveFirst({lines:[{id:"older",text:"无关旧原话",user:true}]});await tick();
+  assert.doesNotMatch($("thDiscussLines").textContent,/无关旧原话/);
+  choose($("thDiscussPeople").firstChild.firstChild);
+  $("thDiscussOthers").click();await tick();
+  assert.ok($("thDiscussPeople").firstChild.firstChild.checked);
+  assert.match($("thDiscussPeople").textContent,/对照组/);
+  assert.equal($("thDiscussPeople").childElementCount,2);
+  assert.doesNotMatch($("thDiscussPeople").textContent,/已在群里/);
+  roomId="b";$("thDiscussGo").click();await tick();
+  assert.match($("thNotice").textContent,/群聊已切换/);
+  assert.equal(calls.some(q=>q.action==="discuss"),false);
+  $("thDialogueBack").click();await tick();
+  assert.equal($("thDiscussLines").textContent,"");
+  assert.equal($("thDiscussPeople").textContent,"");
+});
+
+test("从私聊开帖初次落到新回复。追问一笔送到对方，普通跟帖不叫人，读旧文时也不抢位置",async()=>{
+  const topic=dialogueTopic("live");
+  topic.dialogue.sources=[{...sourceChat,id:"s",live:true,following:true,label:"原话"}];
+  topic.seats=[{id:"lin",alias:"小林",state:"answered",kind:"existing_session"}];
+  const {$,win,calls}=fixture(()=>({topic}));
+  win.openThoughtTopic("live");await tick();
+  const pane=$("thPane");pane.clientHeight=130;
+  assert.equal(pane.scrollTop,pane.scrollHeight);
+  assert.equal($("thAskPeer").textContent,"问小林");
+  assert.equal($("thAskPeer").hidden,false);
+  $("thText").value="图三怎么改？";$("thAskPeer").click();await tick();
+  assert.deepEqual(calls.map(c=>c.action),["read","post"]);
+  assert.deepEqual(calls.at(-1).askSeats,["lin"]);
+  assert.equal($("thText").value,"");
+  $("thText").value="先留在这里。";$("thSend").click();await tick();
+  assert.equal(calls.at(-1).askSeats,undefined);
+  pane.scrollTop=15;
+  topic.posts=[...topic.posts,{seq:5,text:"只改日期",alias:"小林"}];
+  $("thRefresh").click();await tick();
+  assert.equal(pane.scrollTop,15);
+});
+
+test("原帖补选私聊时不再列出已经带进来的来源，停止后也不重复导入",async()=>{
+  const topic=dialogueTopic("live");
+  topic.dialogue.sources=[{...sourceChat,id:"s",live:true,following:true,label:"我的私聊"}];
+  const {$,win,calls}=fixture(q=>q.action==="sessions"?{sessions:[sourceChat,otherChat]}:{topic});
+  for(const following of [true,false]){
+    topic.dialogue.sources[0].following=following;
+    win.openThoughtTopic("live");await tick();
+    $("thDialoguePick").click();await tick();
+    assert.equal($("thDialogueList").childElementCount,1);
+    assert.match($("thDialogueList").textContent,/对照组/);
+    assert.doesNotMatch($("thDialogueList").textContent,/改图/);
+    $("thClose").click();
+  }
+  assert.equal(calls.some(q=>q.action==="dialogue_preview"),false);
+});
+
+test("群里搜索接到私聊目录，沿用关键词，选中后才读取该会话。再次从空白页打开不沿用旧搜索",async()=>{
+  const poster={...sourceChat,title:"海报最后修改"};
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="sessions")return {sessions:[otherChat,poster]};
+    if(q.action==="conversation")return {lines:sourceLines};
+    return {topics:[]};
+  });
+  win.openThoughtDialogue(null,null,"海报最后修改");await tick();
+  assert.equal($("thDialogueSearch").value,"海报最后修改");
+  assert.equal($("thDialogueList").childElementCount,1);
+  assert.match($("thDialogueList").textContent,/海报最后修改/);
+  assert.deepEqual(calls.map(q=>q.action),["list","sessions"]);
+  $("thDialogueList").firstChild.click();await tick();
+  assert.equal(calls.at(-1).action,"conversation");
+  assert.equal(calls.at(-1).source.sessionId,poster.sessionId);
+  assert.match($("thDiscussPeople").textContent,/对照组/);
+  $("thClose").click();
+  win.openThoughtDialogue(null,null,"");await tick();
+  assert.equal($("thDialogueSearch").value,"");
+  assert.equal($("thDialogueList").childElementCount,2);
+  assert.equal(calls.some(q=>q.action==="discuss"),false);
+});
+
+test("九句短私聊从开头完整展开，选人只看姓名，完整信息留在悬停标题里",async()=>{
+  const lines=Array.from({length:9},(_,i)=>({id:"q"+i,user:i%2===0,text:i?"原话 "+(i+1):"先聊海报开头。"}));
+  const lin={...otherChat,title:"小林",projectName:"discussion-check-only",updatedAt:"2026-12-31T05:34:01Z"};
+  const chen={...lin,title:"同事小陈",sessionId:"another"};
+  const {$,win}=fixture(q=>q.action==="sessions"?{sessions:[sourceChat,lin,chen]}:q.action==="conversation"?{lines}:{topics:[]});
+  win.openThoughtDialogue(sourceChat);await tick();
+  const box=$("thDiscussLines"), names=$("thDiscussPeople");
+  assert.equal(box.childElementCount,9);
+  assert.match(box.firstChild.textContent,/我.*先聊海报开头/);
+  assert.equal(box.scrollTop,0);
+  assert.ok($("thDiscussFind").hidden&&$("thDiscussFilter").hidden);
+  assert.equal(names.textContent,"小林同事小陈");
+  assert.match(names.firstChild.title,/小林.*discussion-check-only.*2026/);
+  assert.match($("thDiscussRange").textContent,/整段私聊和后续/);
+  box.children[2].click();
+  assert.doesNotMatch(box.textContent,/先聊海报开头|原话 2/);
+  assert.match(box.textContent,/前 2 句不分享.*原话 3.*原话 9/);
+  box.firstChild.click();
+  assert.match(box.textContent,/先聊海报开头/);
+  assert.match($("thDiscussRange").textContent,/从第 3 句/);
+  $("thDiscussWhole").click();
+  assert.match($("thDiscussRange").textContent,/整段私聊/);
+});
+
+test("长私聊就地找早期原话，点击同文中的原答后能核对问答，选人不重置，只按原消息编号发起",async()=>{
+  const lines=Array.from({length:120},(_,i)=>({id:"q"+i,user:true,text:"原话 "+(i+1)}));
+  lines[2]={id:"early",user:false,parentId:"q1",text:"配色保留。"};
+  lines[6]={id:"late",user:false,parentId:"q5",text:"配色保留。"};
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="conversation")return {lines};
+    if(q.action==="sessions")return {sessions:[otherChat]};
+    return q.action==="list"?{topics:[]}:{topic:dialogueTopic()};
+  });
+  win.openThoughtDialogue(sourceChat);await tick();
+  const box=$("thDiscussLines"), search=$("thDiscussFind");
+  assert.ok(!search.hidden);
+  assert.doesNotMatch(box.textContent,/配色保留/);
+  choose($("thDiscussPeople").firstChild.firstChild);
+  search.value="未出现的关键词";search.oninput();
+  assert.match(box.textContent,/没找到/);
+  search.value="配色";search.oninput();
+  assert.equal(box.childElementCount,2);
+  assert.match(box.textContent,/第 3 句.*配色保留.*第 7 句.*配色保留/);
+  box.children[1].click();
+  assert.equal(search.value,"");
+  assert.match(box.textContent,/原话 6.*配色保留.*原话 8/);
+  assert.match($("thDiscussRange").textContent,/第 7 句.*对应原问/);
+  assert.ok($("thDiscussPeople").firstChild.firstChild.checked);
+  $("thDiscussGo").click();await tick();
+  assert.deepEqual(calls.map(q=>q.action),["list","conversation","sessions","discuss"]);
+  assert.equal(calls.at(-1).messageId,"late");
+});
+
+test("同名同伴只显示必要区分，选中一位仍按正确会话邀请",async()=>{
+  const a={...otherChat,title:"小林",projectName:"海报",hostId:"codex"};
+  const b={...a,hostId:"antigravity",sessionId:"lin-2"};
+  const c={...a,hostId:"dsh",sessionId:"lin-3",title:"小陈"};
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="conversation")return {lines:sourceLines};
+    if(q.action==="sessions")return {sessions:[a,b,c]};
+    return q.action==="list"?{topics:[]}:{topic:dialogueTopic()};
+  });
+  win.openThoughtDialogue(sourceChat);await tick();
+  const names=$("thDiscussPeople");
+  assert.equal(names.textContent,"小林Codex小林反重力小陈");
+  assert.match(names.children[1].title,/小林.*反重力.*海报/);
+  choose(names.children[1].firstChild);
+  assert.match($("thDiscussWho").textContent,/小林.*反重力/);
+  $("thDiscussGo").click();await tick();
+  assert.equal(calls.at(-1).participants[0].sessionId,"lin-2");
+});
+
+test("查找三十一条命中选择末句，重新搜索再清空回到原起点。合入同名会话仍邀请最初选中的群成员",async()=>{
+  const lines=Array.from({length:62},(_,i)=>({id:"line-"+i,user:i%2===0,text:i%2===0?"请核对":"配色不动",...(i%2===1?{parentId:"line-"+(i-1)}:{})}));
+  const member={...secondMember,name:"小林"};
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="conversation")return {lines};
+    if(q.action==="sessions")return {sessions:[{...otherChat,hostId:"codex",title:"小林"}]};
+    return q.action==="list"?{topics:[]}:{topic:dialogueTopic()};
+  });
+  win.thoughtRoomRoster=()=>({roomId:"r",members:[member]});
+  win.openThoughtDialogue(sourceChat);await tick();
+  const box=$("thDiscussLines"), search=$("thDiscussFind"), people=$("thDiscussPeople");
+  choose(people.firstChild.firstChild);
+  $("thDiscussOthers").click();await tick();
+  assert.equal(people.textContent,"小林反重力小林Codex");
+  assert.ok(people.firstChild.firstChild.checked);
+  assert.ok(!people.children[1].firstChild.checked);
+  search.value="配色";search.oninput();
+  findButton(box,"看后面的对话").click();
+  assert.equal(box.childElementCount,31);
+  box.children.at(-1).click();
+  assert.equal(search.value,"");
+  search.value="核对";search.oninput();search.value="";search.oninput();
+  const line=box.children.at(-1);
+  assert.equal(line.attributes["aria-pressed"],"true");
+  assert.equal(line.scrolled,"center");
+  assert.match($("thDiscussRange").textContent,/第 62 句.*原问/);
+  $("thDiscussGo").click();await tick();
+  assert.equal(calls.at(-1).messageId,"line-61");
+  assert.deepEqual(calls.at(-1).participants,[{kind:"existing_session",hostId:member.hostId,participantId:member.participantId}]);
+});
+
+test("活帖标题可回到原题，首次受邀回复只署名一次，迟到提示仅随真实邀请出现",async()=>{
+  const topic={...dialogueTopic("poster"),title:"海报最后修改",anonymous:false,
+    seats:[{id:"lin",alias:"小林",kind:"existing_session",state:"answered"}],
+    posts:[
+      {seq:1,kind:"question",alias:"机主",text:"用蓝色吗？"},
+      {seq:2,kind:"dialogue_input",alias:"机主",text:"先看看日期"},
+      {seq:3,kind:"dialogue_answer",alias:"助手",text:"先看周一",parentSeq:2},
+      {seq:4,kind:"post",alias:"小林",text:"改为周二",invitationThroughSeq:3,baseCutoffSeq:3},
+      {seq:5,kind:"fact",alias:"机主",text:"周二也闭馆",isOwner:true},
+      {seq:6,kind:"post",alias:"小林",text:"还是周二",invitationThroughSeq:4,baseCutoffSeq:4},
+      {seq:7,kind:"post",alias:"机主",text:"换成周三",isOwner:true,baseCutoffSeq:3},
+      {seq:8,kind:"post",alias:"同伴 124",text:"匿名建议",anonymous:true},
+    ]};
+  topic.dialogue.sources=[{...sourceChat,id:"source-a",label:"设计",live:true,following:true,lastQuestionSeq:2}];
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="dialogue_stop")topic.dialogue.sources[0].following=false;
+    return {topic};
+  });
+  let changes=0;
+  win.addEventListener("thought-sharing-change",()=>changes++);
+  win.openThoughtTopic(topic.id);await tick();
+  assert.equal($("thTitle").textContent,topic.title);
+  assert.ok($("thJump").hidden);
+  $("thPane").scrollTop=180;$("thTitle").click();
+  assert.equal($("thPane").scrollTop,0);
+  assert.equal($("thJump").textContent,"回到刚才");assert.ok(!$("thJump").hidden);
+  $("thJump").click();assert.equal($("thPane").scrollTop,180);assert.ok($("thJump").hidden);
+  const rows=$("thPosts").children;
+  assert.deepEqual(rows.map(row=>row.className.includes("own")),[true,false,false,true,false,true,false]);
+  assert.equal(rows[2].firstChild.firstChild.textContent,"小林加入");
+  assert.equal(rows[4].firstChild.firstChild.textContent,"小林");
+  assert.match(rows[4].textContent,/邀请时到第 4 楼/);
+  assert.equal($("thPosts").textContent.match(/邀请时到第/g).length,1);
+  assert.doesNotMatch($("thPosts").textContent,/私聊原问|私聊原答/);
+  assert.equal($("thAskPeer").textContent,"问小林");
+  assert.equal($("thSend").textContent,"只跟帖");
+  assert.ok(!$("thExtras").hidden);$("thExtras").click();
+  assert.equal($("thExtras").attributes["aria-expanded"],"true");
+  $("thFact").checked=true;$("thText").onfocus();
+  assert.equal($("thExtras").attributes["aria-expanded"],"false");
+  assert.match($("thDialogueLinks").textContent,/后续问答会进入《海报最后修改》/);
+  findButton($("thDialogueLinks"),"停止共享").click();await tick();
+  assert.equal(changes,1);assert.ok($("thDialogueLinks").hidden);
+  $("thText").value="补充日期";$("thSend").click();await tick();
+  assert.equal(calls.at(-1).action,"post");
+  assert.equal(calls.at(-1).fact,true);assert.equal(calls.at(-1).askSeats,undefined);
+  assert.ok(!$("thAskPeer").hidden);
+});
+
+test("已有讨论直接露出原帖，点开再返回保留查找，发起讨论能接着写先前的草稿",async()=>{
+  const {$,win}=fixture(q=>q.action==="list"?{topics:[base()]}:{topic:base()});
+  $("thQuestion").value="尚未发出的想法";
+  win.openThoughtList();await tick();
+  assert.ok($("thHome").hidden && !$("thExisting").hidden && $("thFind").focused);
+  $("thFind").value="茶杯";
+  $("thTopics").firstChild.click();await tick();
+  assert.ok($("thExisting").hidden);
+  $("thBack").click();await tick();
+  assert.ok($("thHome").hidden && !$("thNewTopic").hidden);
+  assert.equal($("thFind").value,"茶杯");
+  $("thNewTopic").click();
+  assert.ok(!$("thHome").hidden && $("thNewTopic").hidden && $("thQuestion").focused);
+  assert.equal($("thQuestion").value,"尚未发出的想法");
+});
+
+test("邀请是否送达与是否继续共享分别显示，重开可回原会话，匿名时不提供跳转",async()=>{
+  const topic={...dialogueTopic("return"),anonymous:false};
+  const source={...sourceChat,id:"source",live:true,following:true,label:"海报原稿"};
+  topic.dialogue.sources=[source];
+  const seat={id:"lin",alias:"小林",kind:"existing_session",state:"invited",invitation:"queued"};
+  topic.seats=[seat];
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="dialogue_stop")source.following=false;
+    if(q.action==="conversation")return {lines:[{user:true,text:"停后问答只在这里"}]};
+    return {topic};
+  });
+  win.openThoughtTopic(topic.id);await tick();
+  const receipt=()=>$("thAudience").firstChild.firstChild.textContent;
+  assert.equal(receipt(),"小林 · 等待送达");
+  assert.ok($("thShareEnded").hidden);
+  seat.invitation="sent";$("thRefresh").click();await tick();
+  assert.equal(receipt(),"小林 · 邀请已发出，等对方接收");
+  seat.invitation="read";$("thRefresh").click();await tick();
+  assert.equal(receipt(),"小林 · 原会话已收到");
+  findButton($("thDialogueLinks"),"停止共享").click();await tick();
+  assert.equal(calls.at(-1).sourceId,"source");
+  $("thRefresh").click();await tick();
+  assert.equal(receipt(),"小林 · 原会话已收到");
+  assert.ok(!$("thShareEnded").hidden&&$("thDialogueLinks").hidden);
+  assert.match($("thShareEnded").textContent,/已停止共享，后续私聊不进本帖/);
+  $("thPane").scrollTop=215;
+  assert.ok(!calls.some(c=>c.action==="conversation"));
+  findButton($("thShareEnded"),"看原私聊").click();await tick();
+  assert.equal(calls.at(-1).action,"conversation");
+  assert.equal(calls.at(-1).source.sessionId,source.sessionId);
+  assert.equal(calls.at(-1).source.hostId,source.hostId);
+  assert.equal(calls.at(-1).source.workspaceDir,source.workspaceDir);
+  assert.match($("thDialogueList").textContent,/停后问答只在这里/);
+  assert.ok($("thDialogueActions").hidden && $("thDiscussBar").hidden);
+  $("thDialogueBack").click();
+  assert.equal($("thPane").scrollTop,215);
+  assert.equal($("thDialogueList").textContent,"");
+  assert.doesNotMatch($("thPosts").textContent,/停后问答只在这里/);
+  topic.anonymous=true;
+  $("thRefresh").click();await tick();
+  assert.doesNotMatch($("thShareEnded").textContent,/看原私聊|海报原稿/);
+});
+
+test("匿名活帖不通过颜色、标题、来源或按钮露出本人和同伴实名，普通帖仍保留原操作",async()=>{
+  const topic=dialogueTopic("hidden");
+  topic.dialogue.sources=[{...sourceChat,live:true,following:true,label:"同伴 11"}];
+  topic.seats=[{id:"lin",alias:"同伴 37",label:"真实姓名",kind:"existing_session",state:"answered"}];
+  topic.posts=[topic.posts[0],{seq:2,alias:"同伴 17",kind:"dialogue_input",text:"问题"},
+    {seq:3,alias:"同伴 37",kind:"post",text:"建议",invitationThroughSeq:2}];
+  const {$,win}=fixture(q=>({topic:q.topicId===topic.id?topic:base()}));
+  win.openThoughtTopic(topic.id);await tick();
+  assert.ok($("thPosts").children.every(r=>!r.className.includes("own")));
+  for(const id of ["thTitle","thDialogueLinks","thPosts","thAskPeer","thAudience"])
+    assert.doesNotMatch($(id).textContent,/真实姓名|改图|only-this-chat|机主/);
+  win.openThoughtTopic("tea");await tick();
+  assert.ok($("thExtras").hidden&&$("thTitle").disabled);
+  assert.equal($("thSend").textContent,"发表");assert.ok(!$("thJump").hidden);
+});
+
+test("搜索从最近命中翻到三处之前，能展开正确明细和楼中楼，原词不会当成网页标签执行",async()=>{
+  const topic=dialogueTopic("find");
+  topic.question="保留 <IMG> 这一句";
+  topic.posts=[{seq:1,kind:"question",text:topic.question},
+    {seq:2,text:"看这里",detail:"明细里有 <img>"},
+    {seq:3,text:"<Img> 也在这里",detail:"同楼 <img>",parentSeq:2},
+    {seq:4,text:"第四次 <img>"},{seq:5,text:"最后的 <img>"}];
+  const {$,win,calls}=fixture(q=>q.action==="list"?{topics:[{id:topic.id,title:"图片",state:"open",
+    match:{seq:5,excerpt:"最后的 <img>",matchCount:5,recentSeqs:[5,4,3]}}]}:{topic});
+  $("thFind").value="<img>";win.openThoughtTopic("");await tick();
+  assert.match($("thTopics").textContent,/5 处原话/);
+  $("thTopics").firstChild.click();await tick();
+  const posts=$("thPosts"), marks=node=>node.tag==="mark"?[node]:node.children.flatMap(marks);
+  assert.equal($("thMatches").hidden,false);
+  assert.match($("thMatchInfo").textContent,/第 5 楼.*5 \/ 5/);
+  assert.ok($("thNext").disabled);
+  assert.equal(marks(posts)[0].textContent,"<img>");
+  $("thPrev").click();$("thPrev").click();
+  assert.ok(posts.children[1].open);
+  assert.equal(marks(posts).length,1);assert.equal(marks(posts)[0].textContent,"<Img>");
+  $("thPrev").click();assert.ok(posts.firstChild.querySelector("details").open);
+  $("thPrev").click();assert.ok($("thPrev").disabled);
+  assert.equal(marks($("thIssue"))[0].textContent,"<IMG>");
+  marks($("thIssue"))[0].onanimationend();
+  assert.equal(marks($("thIssue")).length,0);assert.equal($("thIssue").firstChild.textContent,topic.question);
+  $("thNext").click();assert.equal(marks(posts).length,1);
+  $("thExitFind").click();assert.equal(marks(posts).length,0);
+  assert.ok($("thMatches").hidden);
+  assert.deepEqual(calls.map(q=>q.action),["list","read"]);
+});
+
+test("选择原答时起点贴着原句，同屏带上原问，改用整段后移除标记",async()=>{
+  const {$,win}=fixture(q=>q.action==="conversation"?{lines:sourceLines}:q.action==="sessions"?{sessions:[otherChat]}:{topics:[]});
+  win.openThoughtDialogue(sourceChat);await tick();
+  const lines=$("thDiscussLines");
+  lines.children[1].click();assert.match(lines.textContent,/第一张图怎么改.*从这句开始改图例/);
+  assert.equal(lines.children[1].attributes["aria-pressed"],"true");
+  $("thDiscussWhole").click();assert.doesNotMatch(lines.textContent,/从这句开始/);
+});
+
+test("新答到来时保留查到的原话、展开明细和位置，手动收起后也不重开",async()=>{
+  const topic=dialogueTopic("live");
+  topic.dialogue.sources=[{...sourceChat,id:"source",live:true,following:true,label:"原话"}];
+  topic.posts[2].detail="一开始说的是原定周一";
+  const {$,win}=fixture(q=>q.action==="list"?{topics:[{id:topic.id,title:topic.title,state:"open",
+    match:{seq:3,excerpt:"原定周一",inDetail:true,matchCount:1,recentSeqs:[3]}}]}:{topic});
+  $("thFind").value="周一";win.openThoughtTopic("");await tick();
+  $("thTopics").firstChild.click();await tick();
+  const branch=()=>$("thPosts").querySelector("details"), detail=()=>branch().children[1].querySelector("details");
+  const mark=()=>detail().querySelector("div").querySelector("mark");
+  assert.ok(branch().open&&detail().open);const first=mark();
+  const pane=$("thPane");pane.clientHeight=120;pane.scrollTop=298;
+  topic.posts.push({seq:5,alias:"同伴",text:"改成周一"});
+  win.dispatchEvent({type:"thought-updated",detail:{topicId:topic.id}});await tick();
+  assert.ok(branch().open&&detail().open);assert.equal(pane.scrollTop,298);
+  first.onanimationend();assert.equal(mark().textContent,"周一");
+  assert.equal($("thMatches").hidden,false);assert.match($("thMatchInfo").textContent,/第 3 楼.*1 \/ 2/);
+  detail().open=false;$("thRefresh").click();await tick();
+  assert.equal(detail().open,false);
+  $("thNext").click();$("thPrev").click();assert.equal(detail().open,true);
+  branch().open=false;branch().isConnected=true;branch().ontoggle();
+  $("thRefresh").click();await tick();assert.equal(branch().open,false);
+});
+
+test("匿名与补充条件双选留在自己的草稿中，关闭后迟来的停止回执不覆盖另一帖",async()=>{
+  const topic={...dialogueTopic("active"),anonymous:false}, other={...dialogueTopic("other"),anonymous:false};
+  topic.dialogue.sources=[{...sourceChat,id:"source",live:true,following:true,label:"原话"}];
+  other.dialogue.sources=[{...otherChat,id:"other-source",live:true,following:true,label:"另一条"}];
+  let finish;
+  const {$,win,calls}=fixture(q=>{
+    if(q.action==="dialogue_stop")return new Promise(resolve=>{finish=resolve;});
+    return {topic:q.topicId===topic.id?topic:other};
+  });
+  win.openThoughtTopic(topic.id);await tick();
+  $("thExtras").click();$("thAnonymous").checked=true;$("thFact").checked=true;
+  $("thText").value="原帖条件";$("thText").onfocus();
+  $("thRefresh").click();await tick();
+  assert.ok($("thAnonymous").checked&&$("thFact").checked);
+  findButton($("thDialogueLinks"),"停止共享").click();await tick();
+  $("thClose").click();win.openThoughtTopic(other.id);await tick();
+  topic.dialogue.sources[0].following=false;finish({topic});await tick();
+  assert.equal($("thText").value,"");
+  assert.ok(!$("thAnonymous").checked&&!$("thFact").checked);
+  assert.ok(findButton($("thDialogueLinks"),"停止共享"));
+  assert.doesNotMatch($("thNotice").textContent,/已停止共享/);
+  win.openThoughtTopic(topic.id);await tick();
+  assert.equal($("thText").value,"原帖条件");
+  assert.ok($("thAnonymous").checked&&$("thFact").checked);
+  assert.equal($("thExtras").attributes["aria-expanded"],"false");
+  assert.ok($("thDialogueLinks").hidden);
+  $("thSend").click();await tick();
+  assert.equal(calls.at(-1).topicId,topic.id);assert.equal(calls.at(-1).text,"原帖条件");
+  assert.equal(calls.at(-1).anonymous,true);assert.equal(calls.at(-1).fact,true);
 });
 

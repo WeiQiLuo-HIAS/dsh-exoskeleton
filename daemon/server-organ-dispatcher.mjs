@@ -4,6 +4,7 @@
  * and `POST /api/exoskeleton/organ/call` route (`daemon/server-organ-dispatcher.mjs`).
  */
 import { invokeThought } from "./thought-routes.mjs";
+import { extensionCanInvokeAiTool } from "./extension-slots.mjs";
 import { basename } from "node:path";
 import { normalizeWorkspaceKey } from "../loader/workspace-pool.js";
 import { createAdaptiveSwarmOrgan } from "../organs/adaptive-swarm.mjs";
@@ -36,9 +37,21 @@ const SESSION_HELP = "请在原会话用 project-team.status 查看 projectAcces
 
 const WB_PLAN_FLAT_KEYS = [
   "title", "content", "summary", "overview", "principles", "sectionId", "id", "nodeId", "parentId",
-  "topic", "node", "draftId", "mode", "text", "whyChanged", "reason",
+  "topic", "node", "draftId", "draftIds", "all", "beforeIso", "mode", "text", "whyChanged", "reason",
   "previewHtml", "previewLabel", "previewVersionId", "previewBindings", "draftNote",
-  "autoShow", "autoSwitch", "html", "filePath", "versionId", "label", "kind", "items",
+  "autoShow", "autoSwitch", "html", "filePath", "versionId", "versionIds",
+  "keepVersionIds", "keepLatest", "dedupeByLabel", "includeApproved", "replaceSameLabel",
+  "label", "kind", "items",
+];
+
+const WB_TICKET_FLAT_KEYS = [
+  "ticketId", "ticketIds", "columns", "olderThanIso", "supersededBy", "reason",
+  "nodeId", "title", "task", "goal", "verifyHint", "roleId", "extraNote", "reuseFrom",
+  "hold", "executionMode", "urgent", "skipQa", "tier", "dependsOn",
+  "autoReworkOnFail", "maxReworkRounds", "autoContinueOnPass", "requireHumanDecision",
+  "prefix", "text", "topic", "question", "options", "questionId", "answer", "override",
+  "artifactVersion", "currentArtifactVersion", "confirmVersionChange",
+  "batches", "batchId", "status", "artifactPath", "note",
 ];
 
 /**
@@ -244,6 +257,13 @@ export function createOrganDispatcher(ctx) {
         args.op = input.previewOp;
       }
     }
+    if (organId === "wb_ticket") {
+      for (const k of WB_TICKET_FLAT_KEYS) {
+        if (input[k] !== undefined && args[k] === undefined) {
+          args[k] = input[k];
+        }
+      }
+    }
 
     const wsHint = {
       ...(typeof input.workspaceDir === "string" && input.workspaceDir.trim() ? { workspaceDir: input.workspaceDir.trim() } : {}),
@@ -385,9 +405,13 @@ export function createOrganDispatcher(ctx) {
       }
       if (targetToolName) {
         const toolArgs = { ...args };
-        if (action && action !== targetToolName && toolArgs.action === undefined && toolArgs.op === undefined) {
-          toolArgs.action = action;
-          toolArgs.op = action;
+        if (action && action !== targetToolName) {
+          if (toolArgs.action === undefined && toolArgs.op === undefined) {
+            toolArgs.action = action;
+            toolArgs.op = action;
+          } else if (toolArgs.action === undefined && targetToolName === "wb_plan") {
+            toolArgs.action = action;
+          }
         }
         const resolvedActor = typeof input.actor === "string" && input.actor.trim()
           ? input.actor.trim()
@@ -475,27 +499,42 @@ export function createOrganDispatcher(ctx) {
       return { ...d, via: "borrow_bus", organId, action: action || undefined, workspaceDir: resolvedWs.workspaceDir };
     }
 
-    // 2.5. Try user/3rd-party registered local loopback extension (`slot: "organ" | "tool"`)
+    // 2.5. Try user/3rd-party registered local loopback extension (`slotTypes` includes `"ai_tool"` or legacy `slot: "organ" | "tool"`)
     const extensionSlots = getExtensionSlots();
     const extList = extensionSlots
       ? extensionSlots.listExtensions({ workspaceDir: resolvedWs.workspaceDir }).extensions
       : [];
-    const matchedExt = extList.find((e) => e && (e.id === organId || (Array.isArray(e.capabilities) && e.capabilities.includes(organId))) && e.endpoint);
+    const matchedExt = extList.find((e) => extensionCanInvokeAiTool(e) && (e.id === organId || (Array.isArray(e.capabilities) && e.capabilities.includes(organId))));
     if (matchedExt) {
       const blockedByPol = extPolicyCheck();
       if (blockedByPol) return blockedByPol;
-      const rpcRes = await postLocalCommand(
-        matchedExt.endpoint,
-        {
-          extensionId: matchedExt.id,
-          action: action || "run",
-          args,
+      let rpcRes;
+      try {
+        rpcRes = await postLocalCommand(
+          matchedExt.endpoint,
+          {
+            extensionId: matchedExt.id,
+            action: action || "run",
+            args,
+            workspaceDir: resolvedWs.workspaceDir,
+            fromHost: "exo_organ",
+          },
+          "",
+          typeof input.timeoutMs === "number" ? Math.min(45_000, Math.max(2000, input.timeoutMs)) : 15_000,
+        );
+      } catch (err) {
+        return {
+          ok: false,
+          via: "extension_slot",
+          reason: "extension_unreachable",
+          organId: matchedExt.id,
+          extensionName: matchedExt.name,
+          endpoint: matchedExt.endpoint,
           workspaceDir: resolvedWs.workspaceDir,
-          fromHost: "exo_organ",
-        },
-        "",
-        typeof input.timeoutMs === "number" ? Math.min(45_000, Math.max(2000, input.timeoutMs)) : 15_000,
-      );
+          error: "扩展服务当前未响应或未启动，请先启动对应本地服务后重试",
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
       const d = rpcRes.data && typeof rpcRes.data === "object" ? rpcRes.data : { raw: rpcRes.data };
       return {
         ok: rpcRes.status >= 200 && rpcRes.status < 300 && d.ok !== false,

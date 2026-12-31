@@ -69,7 +69,7 @@ function segments(text) {
   return parts;
 }
 
-async function readParts(reader, {hostId,sessionId,workspaceDir}, through) {
+async function readParts(reader, {hostId,sessionId,workspaceDir,dialogue}, through) {
   let packet;
   try { packet=await reader({hostId,sessionId,workspaceDir,...(through != null ? {through} : {})}); }
   catch {return through == null ? null : refused();}
@@ -106,10 +106,18 @@ async function readParts(reader, {hostId,sessionId,workspaceDir}, through) {
       ? [origin,row.pos,row.role,row.phase,row.text,attachments]
       : [origin,row.pos,row.role,row.phase,row.text]);
     const all=segments(row.text);
+    const source=Symbol.for("exo.dialogue");
+    const original=dialogue&&{id:hash([origin,row.pos,row.role,row.phase]),text:row.text,
+      ...(all.length>1 ? {segmentIds:[]} : {}),
+      ...(row.turnId ? {turnId:row.turnId} : {}),...(row.truncated ? {truncated:true} : {}),...row[source]};
     for (const [index,text] of all.entries()) {
       const id=hash([key,index]);
+      // A discussion can start at any displayed segment of this original.
+      // Segment IDs stay on the private in-process page metadata.
+      original?.segmentIds?.push(id);
       const part = all.length > 1 ? "【分段 " + (index+1) + "/" + all.length + "】\n" : "";
       parts.push({
+        ...(dialogue ? {original:index===all.length-1 ? original : { continuation:true }} : {}),
         cursor:"native."+row.pos+"."+index+"."+id,
         msg:{
           id,
@@ -130,7 +138,7 @@ export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor,li
   const anchor = cursor ? /^native\.(\d{1,16})\.(\d{1,7})\.([a-f0-9]{28})$/.exec(cursor) : null;
   if (cursor && (!anchor || !positive(Number(anchor[1])))) return refused();
   const maxItems = Number.isInteger(pageLimit) && pageLimit > 0 ? Math.min(100, pageLimit) : 24;
-  const target = {hostId,sessionId,workspaceDir};
+  const target = {hostId,sessionId,workspaceDir,dialogue:opts.dialogue===true};
   const through = anchor ? Number(anchor[1]) : undefined;
   let packet = await readParts(reader,target,through);
   if (!packet?.ok) return packet;
@@ -154,7 +162,8 @@ export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor,li
     if (n + bytes > limit) break;
     bytes+=n;start--;
   }
-  const messages=parts.slice(start,end).map(p=>p.msg);
+  const selected=parts.slice(start,end);
+  const messages=selected.map(p=>p.msg);
   const hasPrevious=start>0 || packet.earlier === true;
   if (typeof opts?.onReadWindow === "function") {
     try {
@@ -166,6 +175,10 @@ export async function nativeHistoryPage({hostId,sessionId,workspaceDir,cursor,li
     } catch { /* best-effort diagnostic hook */ }
   }
   return {ok:true,hostId,sessionId,workspaceDir,scope:"native",messages,
+    // Pending mobile merge and relay decoration may clone individual rows.
+    // Bind the original text to stable message IDs, outside the JSON page.
+    ...(target.dialogue ? {[Symbol.for("exo.dialogue")]:{skipped:packet.skipped,
+      parts:new Map(selected.map(p=>[p.msg.id,p.original]))}} : {}),
     notice:packet.directMode && hostId==="antigravity"
       ? "反重力 · 原会话实时记录" + (packet.skipped ? "（部分过长或损坏行未显示）" : "") + (end===0 ? " · 已到开头" : "")
       : (hostId==="dsh"?"DSH":"反重力")+" · 来自所选原会话的可见文字。"+

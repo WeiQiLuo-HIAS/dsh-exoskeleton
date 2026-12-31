@@ -843,6 +843,7 @@ const DAEMON_SUBPAGE_ALLOWED_EXACT = new Set(["/rooms", "/team", "/swarm", "/swa
 const DAEMON_SUBPAGE_ALLOWED_PREFIXES = [
   "/api/workbench-v2/preview",
   "/api/exoskeleton/preview",
+  "/api/exoskeleton/extensions/view",
   "/api/exoskeleton/ui/",
   "/api/exoskeleton/project-room/upload/",
   "/api/exoskeleton/mobile/files/download",
@@ -1867,8 +1868,8 @@ const TOOL_DEFINITIONS = [
         content:{type:"string",description:"artifact_write 的完整 UTF-8 正文，最多 1 MiB。冲突时先回读合并，禁止直接改用新基线覆盖。"},
         previewOp: {
           type: "string",
-          enum: ["list", "register", "switch", "approve"],
-          description: "op=preview 时的子动作，默认 list。",
+          enum: ["list", "register", "switch", "approve", "remove", "prune"],
+          description: "op=preview 时的子动作，默认 list（支持 remove / prune 精简登记列表，绝不删除磁盘源文件）。",
         },
         html: { type: "string", description: "op=preview 且 previewOp=register 时可直接传入完整 HTML 字符串（<=512KB），自动落盘到 .workbench/preview/quick-*.html 并默认切换返回预览 URL。" },
         autoSwitch: { type: "boolean", description: "op=preview 且 previewOp=register 直传 html/content 时是否自动切换为当前预览，默认 true。" },
@@ -1984,15 +1985,15 @@ const TOOL_DEFINITIONS = [
     name: "exo_organ",
     title: "外骨骼零件、跨端协作、蓝图验收与扩展插槽",
     description:
-      "外骨骼器官与扩展插槽：调用(call) project-team（workspaceDir 放顶层、业务放 args，薄壳固定 actor=antigravity 与当前 sessionId；支持 discover/inbox/ack/resume/align/room_send/room_history 等）、内核工具(wb_plan 含 toc/quick/annotate、wb_ticket/wb_submit/wb_review)与扩展器官(workflow-loop/war-room/adaptive-swarm)；面板装配与任务进度(assemble/pin/surface_state)；跨宿主盲审与防回音壁定案(review_dispatch 支持 dryRun=true / review_compare 支持 action=resolve)；清单、扩展热插拔与宿主契约(list/extensions/register_extension/unregister_extension/adapter_spec)。",
+      "外骨骼器官与扩展插槽：调用(call) project-team（workspaceDir 放顶层、业务放 args，薄壳固定 actor=antigravity 与当前 sessionId；支持 discover/inbox/ack/resume/align/room_send/room_history 等）、内核工具(wb_plan 含 toc/quick/annotate、wb_ticket/wb_submit/wb_review)与扩展器官(workflow-loop/war-room/adaptive-swarm)；面板装配与任务进度(assemble/pin/surface_state)；跨宿主盲审与防回音壁定案(review_dispatch 支持 dryRun=true / review_compare 支持 action=resolve)；清单、扩展热插拔与宿主契约(list/extensions/register_extension/unregister_extension/replace_view/extension_health/adapter_spec)。",
     inputSchema: {
       type: "object",
       properties: {
         op: {
           type: "string",
-          enum: ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"],
+          enum: ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension", "replace_view", "extension_health"],
           description:
-            "操作：call(调用器官/内核/扩展工具) | assemble/pin/surface_state(面板装配、固定与任务进度) | review_dispatch(多宿主盲审，dryRun=true预检) | review_compare(分歧对照，action=resolve定案) | list(零件与成熟度清单) | extensions/register_extension/unregister_extension(扩展热插拔) | adapter_spec(宿主契约)。",
+            "操作：call(调用器官/内核/扩展工具) | assemble/pin/surface_state(面板装配、固定与任务进度) | review_dispatch(多宿主盲审，dryRun=true预检) | review_compare(分歧对照，action=resolve定案) | list(零件与成熟度清单) | extensions/register_extension/unregister_extension/replace_view/extension_health(扩展热插拔、默认视图替换与探活) | adapter_spec(宿主契约)。",
         },
         sessionId: { type: "string", description: "project-team 原会话身份由宿主自动注入，勿手填；缺会话身份时先调 status 查 projectAccess.client。" },
         organId: { type: "string", description: "call 目标器官/内核工具/总线能力 ID。" },
@@ -2047,15 +2048,30 @@ const TOOL_DEFINITIONS = [
         artifactPaths: { type: "array", items: { type: "string" }, description: "review_dispatch 待审成品路径。" },
         fields: { type: "array", items: { type: "string" }, description: "review_dispatch 对齐字段清单。" },
         requireIndependentModels: { type: "boolean", description: "review_dispatch 是否强制异构模型。" },
-        id: { type: "string", description: "register_extension / unregister_extension 扩展 ID，或 wb_plan 章节 ID。" },
+        id: { type: "string", description: "register_extension / unregister_extension / extension_health 扩展 ID，或 wb_plan 章节 ID。" },
+        extensionId: { type: "string", description: "replace_view / extension_health 目标扩展 ID。" },
         name: { type: "string", description: "register_extension 显示名。" },
+        description: { type: "string", description: "register_extension 扩展说明。" },
         slot: { type: "string", enum: ["view", "organ", "tool", "panel_widget"], description: "扩展插槽类型。" },
+        slotType: { type: "string", enum: ["stage_tab", "side_widget", "ai_tool"], description: "extensions 按三级槽位筛选。" },
+        slotTypes: { type: "array", items: { type: "string", enum: ["stage_tab", "side_widget", "ai_tool"] }, description: "register_extension 三级平权槽位数组。" },
+        hostKind: { type: "string", enum: ["local_web", "mcp_app", "micro_html"], description: "register_extension 宿主承载方式。" },
         url: { type: "string", description: "register_extension(view|panel_widget) 回环 URL。" },
         endpoint: { type: "string", description: "register_extension(organ|tool) 回环 RPC 端点。" },
-        replaces: { type: "string", description: "register_extension(view) 替代的内置视图。" },
+        healthUrl: { type: "string", description: "register_extension 可选回环探活 URL。" },
+        htmlPath: { type: "string", description: "register_extension(micro_html) 本地单文件 HTML 路径。" },
+        boundWorkspaces: { type: "array", items: { type: "string" }, description: "register_extension 绑定工作区绝对路径列表。" },
+        replacesDefaultView: { type: "string", enum: ["blueprint", "preview", "progress", "vault", "memory", ""], description: "register_extension 替代的内置默认视图。" },
+        whenToUse: { type: "string", description: "register_extension 触发时机说明。" },
+        mcpApp: { type: "object", additionalProperties: true, description: "register_extension(mcp_app) 原生生态元数据。" },
+        replaces: { type: "string", description: "register_extension(view) 替代的内置视图（兼容别名）。" },
+        view: { type: "string", description: "replace_view 目标默认视图（blueprint|preview|progress|vault|memory 或 snapshots/files/history）。" },
+        viewKey: { type: "string", description: "replace_view 目标默认视图兼容别名。" },
+        restoreBuiltin: { type: "boolean", description: "replace_view 传 true 一键切回内置视图。" },
         persist: { type: "boolean", description: "register_extension 是否持久化。" },
         capabilities: { type: "array", items: { type: "string" }, description: "register_extension 能力标识列表。" },
         includeBuiltin: { type: "boolean", description: "extensions 传 true 返回内置成熟度清单。" },
+        includeDisabled: { type: "boolean", description: "extensions 传 true 返回包含已停用扩展的列表。" },
         idempotent: { type: "boolean", description: "call 是否只读幂等，默认 false。" },
         timeoutMs: { type: "number", description: "call 超时毫秒。" },
         moduleId: { type: "string", description: "pin 目标界面模块 ID。" },
@@ -2959,7 +2975,7 @@ async function handleExoExec(args = {}) {
         { ok: true, op, previewOp, workspaceDir: hitWs, previews },
       );
     }
-    if (["register", "switch", "approve"].includes(previewOp)) {
+    if (["register", "switch", "approve", "remove", "prune"].includes(previewOp)) {
       const data = await invokeDaemonTool(
         "wb_plan",
         {
@@ -2970,6 +2986,13 @@ async function handleExoExec(args = {}) {
           ...(typeof args.content === "string" ? { content: args.content } : {}),
           ...(typeof args.autoSwitch === "boolean" ? { autoSwitch: args.autoSwitch } : {}),
           ...(args.versionId ? { versionId: String(args.versionId) } : {}),
+          ...(Array.isArray(args.versionIds) ? { versionIds: args.versionIds } : {}),
+          ...(Array.isArray(args.keepVersionIds) ? { keepVersionIds: args.keepVersionIds } : {}),
+          ...(typeof args.keepLatest === "number" ? { keepLatest: args.keepLatest } : {}),
+          ...(args.dedupeByLabel === true ? { dedupeByLabel: true } : {}),
+          ...(args.includeApproved === true ? { includeApproved: true } : {}),
+          ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
+          ...(args.reason ? { reason: String(args.reason) } : {}),
           ...(args.label ? { label: String(args.label) } : {}),
           ...(args.kind ? { kind: String(args.kind) } : {}),
           ...(Array.isArray(args.items) ? { items: args.items } : {}),
@@ -3393,7 +3416,7 @@ async function handleProjectTeamOrganCall(args = {}) {
 }
 
 async function handleExoOrgan(args = {}) {
-  const validOps = ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"];
+  const validOps = ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension", "replace_view", "extension_health"];
   const op = String(args.op || "").trim().toLowerCase();
   if (!op) {
     return errorResult(

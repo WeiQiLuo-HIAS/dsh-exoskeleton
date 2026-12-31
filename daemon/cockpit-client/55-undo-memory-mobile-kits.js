@@ -93,6 +93,103 @@ function getUndoAvailability() {
   return { canRevert: false, stateKind: "clean_empty", undoKind: "", buttonLabel: "恢复上一步", statusText: "当前无未保存改动，暂无可恢复版本", descText: "产生新的文件改动或备份后可在此随时恢复。", dirtyCount: 0, dirtyFiles: [], latest: null };
 }
 
+function buildFileManagerIntegrationSpecText() {
+  var origin = (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null")
+    ? window.location.origin
+    : (state.daemonOrigin || "http://localhost:18956");
+  var ws = typeof getTargetWorkspaceDir === "function" ? (getTargetWorkspaceDir() || "<workspaceDir>") : "<workspaceDir>";
+  return [
+    "外骨骼 · 外部软件与文件版本管理对接清单",
+    "本机服务地址：" + origin,
+    "当前项目目录：" + ws,
+    "",
+    "1. 历史备份与文件只读读取接口：",
+    "- GET  " + origin + "/api/exoskeleton/undo/list?workspaceDir=<dir>   查询未提交改动、版本记录或本地备份",
+    "- POST " + origin + "/api/exoskeleton/undo/snapshot                   创建改动前本地轻量备份",
+    "- POST " + origin + "/api/exoskeleton/undo/revert                     无损恢复上一步或指定历史版本",
+    "- GET  " + origin + "/api/exoskeleton/mobile/files/recent             查询近期产物与受控目录文件",
+    "- GET  " + origin + "/api/exoskeleton/mobile/files/download?fileId=.. 只读读取指定文件",
+    "",
+    "2. 注册外部软件并整页替换「历史版本」页签（随时可切回内置）：",
+    "- POST " + origin + "/api/exoskeleton/extensions",
+    '  JSON 示例：{ "id": "my-file-manager", "name": "外部文件与版本管理", "slot": "view", "slotTypes": ["stage_tab"], "hostKind": "local_web", "url": "http://localhost:<port>/", "replacesDefaultView": "vault", "persist": true }',
+    "- POST " + origin + "/api/exoskeleton/extensions/replace-view",
+    '  JSON 示例：{ "view": "vault", "extensionId": "my-file-manager" }',
+    "- GET  " + origin + "/api/exoskeleton/extensions/health?id=my-file-manager",
+    "  探活检查：返回 reachable: true / false，用于主台自动显示在线态或离线降级提示。"
+  ].join("\n");
+}
+
+function openVaultExtensionMountForm() {
+  if (typeof closeSidePeek === "function" && state.peekMode) {
+    closeSidePeek();
+  }
+  if (typeof setActiveView === "function") {
+    setActiveView("vault", { forceBuiltin: true });
+  }
+  setTimeout(function () {
+    var extDetails = $("vaultExtensionsSection");
+    if (extDetails && extDetails.tagName === "DETAILS") {
+      extDetails.open = true;
+    }
+    var targetEl = extDetails || $("extInstalledList");
+    if (targetEl && typeof targetEl.scrollIntoView === "function") {
+      try { targetEl.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {}
+    }
+    var nameInp = $("extNameInput") || $("extIdInput");
+    if (nameInp && typeof nameInp.focus === "function") {
+      try { nameInp.focus(); } catch (e) {}
+    }
+  }, 30);
+}
+
+function bindUndoBoxIntegrationDelegation(box) {
+  if (!box || box.getAttribute("data-vault-api-bound") === "1") return;
+  box.setAttribute("data-vault-api-bound", "1");
+  box.addEventListener("click", function (ev) {
+    var t = ev && ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+    if (t.closest("[data-copy-file-mgr-api]")) {
+      ev.preventDefault();
+      if (typeof copyToClipboard === "function") {
+        copyToClipboard(buildFileManagerIntegrationSpecText(), "已复制外部软件对接清单");
+      }
+      return;
+    }
+    if (t.closest("[data-open-vault-ext-mount]")) {
+      ev.preventDefault();
+      openVaultExtensionMountForm();
+    }
+  });
+}
+
+function renderFileManagerSlotCardHtml() {
+  return (
+    '<div class="timeline-row" style="border-style:dashed;background:var(--exo-surface-subtle, rgba(0,0,0,0.015))">' +
+      '<div class="timeline-info">' +
+        '<div class="timeline-title">接入外部文件或版本管理软件（可整页替换）</div>' +
+        '<div class="timeline-meta">内置页提供轻量备份与一键恢复；如需目录树、标签归档或专业文件管理，可接入本机外部软件整页替换此页，随时可一键切回内置。</div>' +
+      '</div>' +
+      '<div class="timeline-actions" style="display:flex;gap:6px;flex-shrink:0">' +
+        '<button type="button" class="btn-mini" data-copy-file-mgr-api="1">复制对接清单</button>' +
+        '<button type="button" class="btn-mini primary" data-open-vault-ext-mount="1">接入外部软件</button>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
+function renderCollapsedRawHistoryHtml(label, rowsHtml) {
+  if (!rowsHtml || rowsHtml.length === 0) return "";
+  return (
+    '<details class="vault-raw-history" style="margin-top:4px">' +
+      '<summary style="cursor:pointer;font-size:12.5px;color:var(--exo-ink-secondary);padding:6px 4px;user-select:none">' +
+        escapeHtml(label) +
+      '</summary>' +
+      '<div class="timeline-list" style="margin-top:6px">' + rowsHtml.join("") + '</div>' +
+    '</details>'
+  );
+}
+
 function renderUndoPanel() {
   var box = $("undoListBox");
   var summary = $("undoNoteText");
@@ -106,8 +203,9 @@ function renderUndoPanel() {
   }
   if (summary) summary.textContent = avail.descText ? (avail.statusText + " · " + avail.descText) : avail.statusText;
   if (!box) return;
+  bindUndoBoxIntegrationDelegation(box);
   var u = state.undo;
-  if (!u) { box.innerHTML = ""; return; }
+  if (!u) { box.innerHTML = renderFileManagerSlotCardHtml(); return; }
   if (!u.isGitRepo) {
     var snaps = Array.isArray(u.snapshots) ? u.snapshots : [];
     var snapRows = [];
@@ -120,13 +218,15 @@ function renderUndoPanel() {
         '</div>'
       );
     }
-    snapRows.push(
+    var nonGitTop = [
       '<div class="timeline-row">' +
-        '<div class="timeline-info"><div class="timeline-title">普通文件夹也能随时恢复上一步</div><div class="timeline-meta">改动前点「创建备份」即可无损恢复；如需跨多天完整版本库历史，也可由 AI 协助初始化。</div></div>' +
-        '<button type="button" class="btn-mini" data-ask-ai="enable-git-backup">让 AI 帮我开启备份</button>' +
-      '</div>'
-    );
-    box.innerHTML = snapRows.join("");
+        '<div class="timeline-info"><div class="timeline-title">本地轻量备份已就绪</div><div class="timeline-meta">改动前点「创建备份」即可无损恢复；下方保留全部开放接口供专业文件管理软件接入。</div></div>' +
+        '<button type="button" class="btn-mini" data-ask-ai="enable-git-backup">开启完整版本库</button>' +
+      '</div>',
+      renderFileManagerSlotCardHtml(),
+      renderCollapsedRawHistoryHtml("展开本地备份记录（" + snapRows.length + " 条）", snapRows)
+    ];
+    box.innerHTML = nonGitTop.join("");
     return;
   }
   var out = [];
@@ -138,18 +238,23 @@ function renderUndoPanel() {
       '</div>'
     );
   }
+  out.push(renderFileManagerSlotCardHtml());
   var commits = Array.isArray(u.commits) ? u.commits : [];
+  var commitRows = [];
   for (var i = 0; i < Math.min(commits.length, 8); i += 1) {
     var c = commits[i];
     var canRow = isCommitRevertable(c) && u.clean !== false && !state.reverting;
-    out.push(
+    commitRows.push(
       '<div class="timeline-row">' +
         '<div class="timeline-info"><div class="timeline-title">' + escapeHtml(sanitizePlainCopy(c.title || c.shortHash)) + '</div><div class="timeline-meta">' + escapeHtml(c.shortHash || "") + ' · ' + escapeHtml(formatTime(c.at)) + ' · ' + (c.filesChanged || 0) + ' 个文件</div></div>' +
         '<button type="button" class="btn-mini" data-revert-hash="' + escapeHtml(c.hash) + '"' + (canRow ? '' : ' disabled') + '>恢复此版本</button>' +
       '</div>'
     );
   }
-  box.innerHTML = out.length > 0 ? out.join("") : '<div style="font-size:12.5px;color:var(--exo-ink-tertiary)">暂无可展示的历史版本。</div>';
+  if (commitRows.length > 0) {
+    out.push(renderCollapsedRawHistoryHtml("展开底层提交记录（" + commitRows.length + " 条，默认收起）", commitRows));
+  }
+  box.innerHTML = out.join("");
 }
 
 function executeRevert(hash, mode) {
@@ -1029,7 +1134,7 @@ function refreshFrpConfig() {
 function getApiObserverOpenManifestUrl() {
   var origin = (typeof window !== "undefined" && window.location && window.location.origin && /^https?:\/\//i.test(window.location.origin))
     ? String(window.location.origin).replace(/\/+$/, "")
-    : "http://127.0.0.1:18956";
+    : (state.daemonOrigin || "http://localhost:18956");
   return origin + "/api/exoskeleton/open-api";
 }
 
@@ -1049,16 +1154,17 @@ function renderSettingsApiObserverHtml() {
   var showForm = Boolean(ao.formOpen || (loaded && profiles.length === 0));
   var draft = (ao.draft && typeof ao.draft === "object") ? ao.draft : {};
   var editingId = String(ao.editingId || "");
-  var formName = draft.name != null ? String(draft.name) : "GPT API 观察员";
+  var formName = draft.name != null ? String(draft.name) : "API 观察员";
   var formBaseUrl = draft.baseUrl != null ? String(draft.baseUrl) : "https://api.openai.com/v1";
   var formModel = draft.model != null ? String(draft.model) : "gpt-5.4-mini";
+  var formWireApi = String(draft.wireApi || "auto");
   var formSandbox = String(draft.sandbox || "read-only") === "workspace-write" ? "workspace-write" : "read-only";
   var formRolePrompt = draft.rolePrompt != null ? String(draft.rolePrompt) : "";
   var keyPlaceholder = editingId
     ? (draft.apiKey ? "已输入新密钥（不回显），留空沿用新输入" : "留空则沿用已保存密钥")
-    : (draft.apiKey ? "已输入待保存密钥（不回显），可直接保存或重填" : "粘贴 OpenAI 或兼容 API 密钥");
+    : (draft.apiKey ? "已输入待保存密钥（不回显），可直接保存或重填" : "粘贴 DeepSeek / GLM / Kimi / OpenAI 等兼容 API 密钥");
 
-  var modelCandidates = ["gpt-5.4-mini", "gpt-5.4", "gpt-5-mini", "o4-mini"];
+  var modelCandidates = ["deepseek-chat", "deepseek-reasoner", "glm-4.5", "kimi-k2-0905-preview", "qwen3-coder-plus", "gpt-5.4-mini", "gpt-5.4", "o4-mini"];
   var extraModels = Array.isArray(ao.testModels) ? ao.testModels : [];
   for (var mi = 0; mi < extraModels.length; mi += 1) {
     var mName = String(extraModels[mi] || "").trim();
@@ -1124,11 +1230,20 @@ function renderSettingsApiObserverHtml() {
 
   var formHtml = showForm
     ? '<div class="api-obs-form" id="apiObserverForm">' +
-        '<div class="api-obs-form-title">' + (editingId ? '编辑 API 观察员配置' : '新增 API 观察员配置') + '</div>' +
+        '<div class="api-obs-form-title">' + (editingId ? '编辑 API 助手配置' : '新增 API 助手配置（支持多厂商多开）') + '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="deepseek">DeepSeek</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="glm">智谱 GLM</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="kimi">Kimi</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="qwen">通义千问</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="openrouter">OpenRouter</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="openai">OpenAI</button>' +
+          '<button type="button" class="filter-chip soft-chip" data-api-obs-preset="custom">自定义兼容</button>' +
+        '</div>' +
         '<div class="api-obs-form-grid">' +
           '<label class="api-obs-field">' +
             '<span>配置名称</span>' +
-            '<input type="text" id="apiObsNameInput" data-api-obs-field="name" value="' + escapeHtml(formName) + '" placeholder="GPT API 观察员" />' +
+            '<input type="text" id="apiObsNameInput" data-api-obs-field="name" value="' + escapeHtml(formName) + '" placeholder="如 DeepSeek / GLM / Kimi 助手" />' +
           '</label>' +
           '<label class="api-obs-field">' +
             '<span>API 密钥</span>' +
@@ -1136,13 +1251,21 @@ function renderSettingsApiObserverHtml() {
           '</label>' +
           '<label class="api-obs-field">' +
             '<span>接口地址</span>' +
-            '<input type="text" id="apiObsBaseUrlInput" data-api-obs-field="baseUrl" value="' + escapeHtml(formBaseUrl) + '" placeholder="https://api.openai.com/v1" />' +
+            '<input type="text" id="apiObsBaseUrlInput" data-api-obs-field="baseUrl" value="' + escapeHtml(formBaseUrl) + '" placeholder="https://api.deepseek.com/v1" />' +
           '</label>' +
           '<label class="api-obs-field">' +
             '<span>模型名</span>' +
-            '<input type="text" id="apiObsModelInput" data-api-obs-field="model" list="apiObserverModelList" value="' + escapeHtml(formModel) + '" placeholder="gpt-5.4-mini" />' +
+            '<input type="text" id="apiObsModelInput" data-api-obs-field="model" list="apiObserverModelList" value="' + escapeHtml(formModel) + '" placeholder="deepseek-chat / glm-4.5 / kimi-k2" />' +
           '</label>' +
-          '<label class="api-obs-field api-obs-field-full">' +
+          '<label class="api-obs-field">' +
+            '<span>接口协议</span>' +
+            '<select id="apiObsWireApiSelect" data-api-obs-field="wireApi">' +
+              '<option value="auto"' + (!formWireApi || formWireApi === "auto" ? ' selected' : '') + '>自动匹配（非 OpenAI 默认 Chat）</option>' +
+              '<option value="chat"' + (formWireApi === "chat" ? ' selected' : '') + '>Chat Completions（DeepSeek / GLM / Kimi）</option>' +
+              '<option value="responses"' + (formWireApi === "responses" ? ' selected' : '') + '>Responses API（OpenAI 新版）</option>' +
+            '</select>' +
+          '</label>' +
+          '<label class="api-obs-field">' +
             '<span>权限模式</span>' +
             '<select id="apiObsSandboxSelect" data-api-obs-field="sandbox">' +
               '<option value="read-only"' + (formSandbox === "read-only" ? ' selected' : '') + '>只读看代码（推荐观察员）</option>' +
@@ -1204,7 +1327,7 @@ function renderSettingsApiObserverHtml() {
       '</div>' +
       (!showForm ? '<button type="button" class="btn-mini" data-api-obs-add-form="1">+ 新增 API 配置</button>' : '') +
     '</div>' +
-    '<p class="api-obs-desc">填入 OpenAI 或任意兼容接口的密钥后，会用独立隔离配置拉起本机 Codex 观察员，自带完整项目读代码能力，只扣 API 额度，不占日常订阅额度。</p>' +
+    '<p class="api-obs-desc">支持 DeepSeek、智谱 GLM、Kimi、通义千问、OpenRouter、OpenAI 及任意兼容接口。可保存多套配置并同时拉多位助手进群看代码，各扣各的 API 额度。</p>' +
     profilesHtml +
     formHtml +
     runningHtml +
@@ -2204,7 +2327,8 @@ var CMDK_QUERY_SYNONYMS = [
   ["主题", "深色", "浅色", "暗色", "夜间", "暖纸白", "深墨夜", "护眼"],
   ["右侧", "检视器", "信息栏", "侧栏", "展开", "收起", "折叠"],
   ["急停", "暂停", "恢复", "停止", "刹车"],
-  ["摘要", "交接", "复制", "接力", "导出"]
+  ["摘要", "交接", "复制", "接力", "导出"],
+  ["历史", "历史版本", "快照", "备份", "恢复", "找回", "撤回", "回滚", "vault", "snapshot", "undo"]
 ];
 
 function formatPlatformShortcutCap(raw) {
@@ -2374,10 +2498,20 @@ function getAllStaticCmdkCommands() {
       group: "全部功能直达",
       badge: "安全",
       shortcut: "G V",
-      title: "历史版本与扩展",
-      sub: "随时创建备份、无损恢复上一步并管理已装扩展",
-      keywords: ["历史版本", "备份", "恢复", "撤回", "扩展", "插件", "vault", "snapshots", "extensions", "undo"],
+      title: "历史版本与快照恢复",
+      sub: "随时创建备份快照、无损恢复上一步并管理已装扩展",
+      keywords: ["历史", "历史版本", "快照", "备份", "恢复", "找回", "撤回", "扩展", "插件", "管理扩展", "vault", "snapshots", "extensions", "undo"],
+      recommended: true,
       run: function () { switchView("vault"); }
+    },
+    {
+      id: "act:manage_extensions",
+      group: "多 AI 与开放接口",
+      badge: "扩展",
+      title: "管理扩展与接入外部软件",
+      sub: "展开扩展管理区，接入本机网页扩展或切换默认替换视图",
+      keywords: ["扩展", "接入外部软件", "外部软件", "插件", "自定义面板", "替换视图", "extensions", "vault"],
+      run: function () { openVaultExtensionMountForm(); }
     },
     {
       id: "nav:local_apps",
@@ -2575,11 +2709,25 @@ function getAllStaticCmdkCommands() {
     {
       id: "act:kits",
       group: "设备与界面",
-      badge: "指南",
-      title: "使用指南与离线去 AI 味",
-      sub: "免联网自查论文与答辩讲稿套话，查阅实战写作教程",
-      keywords: ["去ai味", "去 ai 味", "论文", "指南", "教程", "润色", "套话", "翻译腔", "答辩", "kits", "slop"],
+      badge: "引导",
+      title: "开始使用外骨骼（接入 AI 由它带路）",
+      sub: "只需接进第一个 AI，剩下的玩法、配置与示范全部直接问你的 AI",
+      keywords: ["使用指南", "指南", "新手", "上手", "引导", "接入", "help", "guide", "onboarding"],
       run: function () { openModal("kitsModal"); }
+    },
+    {
+      id: "act:demo_kits",
+      group: "设备与界面",
+      badge: "示范",
+      title: "内置专项示范教具（论文去 AI 味 / 音场调校）",
+      sub: "随包自带的细分场景示范，平时有需要直接问你的 AI 即可",
+      keywords: ["示范教具", "教具", "去ai味", "去 ai 味", "论文", "音场", "润色", "答辩", "kits", "slop"],
+      run: function () {
+        openModal("kitsModal");
+        state.kitsModalMode = "kits";
+        if (!state.kitsLoaded && !state.kitsLoading) refreshBuiltinKits();
+        else renderKitsModal();
+      }
     },
     {
       id: "act:safety_toggle",
@@ -2779,14 +2927,42 @@ function buildCmdkItems(rawQuery) {
     })(playbooks[pi]);
   }
 
-  // Initial empty-query view: NEVER empty! Recent -> Recommended -> All-features -> Workspaces -> Top 6 Active Tickets
+  // Dynamic 4: Space-scoped enabled extensions (click opens extension full stage directly)
+  var spForExt = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
+  var visibleExts = typeof getSpaceScopedExtensions === "function"
+    ? getSpaceScopedExtensions(spForExt)
+    : (Array.isArray(state.extensions) ? state.extensions.filter(function (e) { return e && e.enabled !== false; }) : []);
+  var extCmds = [];
+  var extById = {};
+  for (var exi = 0; exi < visibleExts.length; exi += 1) {
+    (function (extItem) {
+      if (!extItem || !extItem.id) return;
+      var extName = sanitizePlainCopy(extItem.name || extItem.id);
+      var extSub = sanitizePlainCopy(extItem.description || extItem.url || extItem.htmlPath || "打开已接入的扩展主舞台");
+      var extCmd = {
+        id: "ext:" + extItem.id,
+        group: "已接入扩展",
+        badge: "扩展",
+        title: extName,
+        sub: extSub.slice(0, 64),
+        keywords: ["扩展", "外部软件", "插件", "extension", extItem.id, extName, extSub, extItem.replacesDefaultView || ""].concat(Array.isArray(extItem.capabilities) ? extItem.capabilities : []),
+        run: function () {
+          if (typeof openExtensionStage === "function") openExtensionStage(extItem.id);
+        }
+      };
+      extCmds.push(extCmd);
+      extById[extCmd.id] = extCmd;
+    })(visibleExts[exi]);
+  }
+
+  // Initial empty-query view: NEVER empty! Recent -> Recommended -> All-features -> Workspaces -> Extensions -> Top 6 Active Tickets
   if (!q) {
     var initial = [];
     var seenInitial = {};
     var recentSaved = loadRecentCmdkItems();
     for (var ri = 0; ri < recentSaved.length; ri += 1) {
       var rec = recentSaved[ri];
-      var resolved = staticById[rec.id] || wsById[rec.id] || ticketById[rec.id] || null;
+      var resolved = staticById[rec.id] || wsById[rec.id] || extById[rec.id] || ticketById[rec.id] || null;
       if (!resolved && rec.ticketId) {
         resolved = ticketById["ticket:" + rec.ticketId] || null;
       }
@@ -2801,6 +2977,14 @@ function buildCmdkItems(rawQuery) {
       if (staticCmds[rc].recommended && !seenInitial[staticCmds[rc].id]) {
         seenInitial[staticCmds[rc].id] = true;
         initial.push(Object.assign({}, staticCmds[rc], { group: "高频推荐动作" }));
+      }
+    }
+
+    // Visible extensions for current space (up to 6 on initial view; all searchable)
+    for (var exj = 0; exj < Math.min(extCmds.length, 6); exj += 1) {
+      if (!seenInitial[extCmds[exj].id]) {
+        seenInitial[extCmds[exj].id] = true;
+        initial.push(extCmds[exj]);
       }
     }
 
@@ -2838,8 +3022,8 @@ function buildCmdkItems(rawQuery) {
     return initial;
   }
 
-  // Search query mode: full-pool fuzzy + synonym matching across all 25+ actions, projects, tickets, KBs, playbooks & local memory
-  var pool = staticCmds.concat(wsCmds, ticketCmds, knowledgeCmds);
+  // Search query mode: full-pool fuzzy + synonym matching across all 25+ actions, projects, extensions, tickets, KBs, playbooks & local memory
+  var pool = staticCmds.concat(extCmds, wsCmds, ticketCmds, knowledgeCmds);
 
   // Local memory & preferences full-text hits
   var mems = Array.isArray(state.memories) ? state.memories : [];
@@ -3102,7 +3286,201 @@ function renderKitDocText(rawText) {
   return out.join("");
 }
 
+function listOnlineGuideHosts() {
+  var out = [];
+  var seen = {};
+  var hosts = Array.isArray(state.hosts) ? state.hosts : [];
+  for (var i = 0; i < hosts.length; i += 1) {
+    var h = hosts[i];
+    if (!h || !h.online) continue;
+    var hid = String(h.hostId || h.id || "").trim();
+    if (!hid || seen[hid]) continue;
+    seen[hid] = true;
+    var label = typeof friendlyHostName === "function" ? friendlyHostName(hid, h.hostName || hid) : (h.hostName || hid);
+    out.push({ hostId: hid, label: label, callable: Boolean(h.callable) });
+  }
+  return out;
+}
+
+function sendPromptToRealAiFromGuide(promptText) {
+  var clean = String(promptText || "").trim();
+  if (typeof closeModal === "function") closeModal("kitsModal");
+  if (typeof switchView === "function") switchView("rooms");
+  setTimeout(function () {
+    var input = $("roomChatInput") || $("allRoomInput") || document.querySelector("#roomsView textarea, #viewRooms textarea");
+    if (input) {
+      input.value = clean;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      if (typeof showToast === "function") showToast("已填入群聊输入框，直接回车或 @ 在线 AI 即可让它带你上手");
+    } else if (typeof copyToClipboard === "function" && clean) {
+      copyToClipboard(clean, "已复制开场白，直接粘贴发给你的 AI 即可");
+    }
+  }, 80);
+}
+
+function executeAiFirstGuideAction(actionKey, promptText) {
+  if (actionKey === "ask_ai") {
+    sendPromptToRealAiFromGuide(promptText);
+    return;
+  }
+  if (typeof closeModal === "function") closeModal("kitsModal");
+  if (actionKey === "connect_local") {
+    if (typeof switchView === "function") switchView("home");
+    setTimeout(function () {
+      var el = document.querySelector(".discover-pillar, #discoverCard, #connectCenterBox");
+      if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+    return;
+  }
+  if (actionKey === "connect_web") {
+    if (typeof openModal === "function") openModal("webAiModal");
+    return;
+  }
+  if (actionKey === "connect_api") {
+    state.wantDirectBrainForm = true;
+    if (typeof switchView === "function") switchView("home");
+    if (typeof renderOverviewView === "function") renderOverviewView();
+    setTimeout(function () {
+      var el = $("directBrainKeyInput");
+      if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.focus(); }
+    }, 80);
+    return;
+  }
+  if (actionKey === "pair_mobile") {
+    if (typeof openModal === "function") openModal("pairModal");
+    if (typeof refreshPairQr === "function") refreshPairQr();
+  }
+}
+
+function bindZeldaGuideModalDelegation() {
+  var modal = $("kitsModal");
+  if (!modal || modal.getAttribute("data-zelda-guide-bound") === "1") return;
+  modal.setAttribute("data-zelda-guide-bound", "1");
+  modal.addEventListener("click", function (ev) {
+    var t = ev && ev.target && ev.target.closest ? ev.target : null;
+    if (!t) return;
+    if (t.closest("#exoGuideToggleKitsBtn")) {
+      ev.preventDefault();
+      state.kitsModalMode = state.kitsModalMode === "kits" ? "guide" : "kits";
+      if (state.kitsModalMode === "kits" && !state.kitsLoaded && !state.kitsLoading) {
+        refreshBuiltinKits();
+      } else {
+        renderKitsModal();
+      }
+      return;
+    }
+    var actionBtn = t.closest("[data-guide-action]");
+    if (actionBtn) {
+      ev.preventDefault();
+      executeAiFirstGuideAction(
+        actionBtn.getAttribute("data-guide-action") || "",
+        actionBtn.getAttribute("data-guide-prompt") || ""
+      );
+    }
+  });
+}
+
+function renderZeldaGuideOnboardingHtml() {
+  var onlineHosts = listOnlineGuideHosts();
+  var hasOnlineAi = onlineHosts.length > 0;
+
+  if (!hasOnlineAi) {
+    return (
+      '<div style="display:flex;flex-direction:column;gap:14px">' +
+        '<div style="padding:14px 16px;border-radius:var(--exo-radius-md);background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);display:flex;flex-direction:column;gap:6px">' +
+          '<div style="font-size:15px;font-weight:600;color:var(--exo-ink-primary)">只需要做这一步：先接进你的第一个 AI</div>' +
+          '<div style="font-size:13px;line-height:1.65;color:var(--exo-ink-secondary)">外骨骼不需要你提前背任何说明书。只要把你平时在用的任意一个 AI 接进来，剩下的——怎么拉多 AI 协作、怎么记偏好、怎么连手机、甚至怎么调用内置示范或接入外部软件——直接开口问它就行，真正的 AI 会结合你当下想做的事直接替你办好。</div>' +
+        '</div>' +
+
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px">' +
+          '<div style="padding:13px 14px;border-radius:var(--exo-radius-md);background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);display:flex;flex-direction:column;justify-content:space-between;gap:10px">' +
+            '<div>' +
+              '<div style="font-size:13.5px;font-weight:600;color:var(--exo-ink-primary)">1. 接入电脑上的 AI 软件</div>' +
+              '<div style="font-size:12.5px;line-height:1.55;color:var(--exo-ink-secondary);margin-top:4px">自动发现并接入本机已装的 Antigravity、Codex、DSH、Claude Code 等，复用你现有订阅。</div>' +
+            '</div>' +
+            '<div><button type="button" class="btn-primary" data-guide-action="connect_local">检测并接入本机 AI</button></div>' +
+          '</div>' +
+
+          '<div style="padding:13px 14px;border-radius:var(--exo-radius-md);background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);display:flex;flex-direction:column;justify-content:space-between;gap:10px">' +
+            '<div>' +
+              '<div style="font-size:13.5px;font-weight:600;color:var(--exo-ink-primary)">2. 借用浏览器网页版 AI</div>' +
+              '<div style="font-size:12.5px;line-height:1.55;color:var(--exo-ink-secondary);margin-top:4px">不用配 API 密钥，直接接管浏览器里已登录的 ChatGPT、Claude、Gemini、DeepSeek、Kimi 等。</div>' +
+            '</div>' +
+            '<div><button type="button" class="btn-secondary" data-guide-action="connect_web">连接网页版 AI</button></div>' +
+          '</div>' +
+
+          '<div style="padding:13px 14px;border-radius:var(--exo-radius-md);background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);display:flex;flex-direction:column;justify-content:space-between;gap:10px">' +
+            '<div>' +
+              '<div style="font-size:13.5px;font-weight:600;color:var(--exo-ink-primary)">3. 填入兼容 API 密钥</div>' +
+              '<div style="font-size:12.5px;line-height:1.55;color:var(--exo-ink-secondary);margin-top:4px">填一个 OpenAI / DeepSeek 兼容接口地址和密钥，立刻拉起可对话、可进群的独立 AI。</div>' +
+            '</div>' +
+            '<div><button type="button" class="btn-secondary" data-guide-action="connect_api">用 API 密钥接入</button></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  var hostPills = onlineHosts.map(function (h) {
+    return '<span class="pill-chip ok">' + escapeHtml(h.label) + '</span>';
+  }).join(" ");
+
+  return (
+    '<div style="display:flex;flex-direction:column;gap:14px">' +
+      '<div style="padding:16px 18px;border-radius:var(--exo-radius-md);background:var(--exo-bg-surface);border:1px solid var(--exo-border-hairline);display:flex;flex-direction:column;gap:10px">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+          '<div style="font-size:15px;font-weight:600;color:var(--exo-ink-primary)">你的 AI 已经在线，直接从手头的真实项目开始</div>' +
+          '<div style="display:inline-flex;gap:6px;flex-wrap:wrap">' + hostPills + '</div>' +
+        '</div>' +
+        '<div style="font-size:13px;line-height:1.65;color:var(--exo-ink-secondary)">不用提前学菜单，也不用看功能清单。外骨骼的全部能力、台账整理方式和开放接口已经写进给 AI 的说明书里了——直接告诉你的 AI 你现在正在做什么，等你真正需要多 AI 协作、长期记忆、手机连电脑、外部软件替换或专项示范时，它会顺手把合适的能力递给你。</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px">' +
+          '<button type="button" class="btn-primary" data-guide-action="ask_ai" data-guide-prompt="">进入对话，直接聊手头的项目</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--exo-border-hairline)">' +
+        '<span style="font-size:12px;color:var(--exo-ink-tertiary)">还需要再多接一个 AI？</span>' +
+        '<div style="display:inline-flex;gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="btn-mini" data-guide-action="connect_local">接入本机 AI 软件</button>' +
+          '<button type="button" class="btn-mini" data-guide-action="connect_web">连接浏览器网页 AI</button>' +
+          '<button type="button" class="btn-mini" data-guide-action="connect_api">填入 API 密钥</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  );
+}
+
 function renderKitsModal() {
+  bindZeldaGuideModalDelegation();
+  var mode = state.kitsModalMode === "kits" ? "kits" : "guide";
+  var onboardingPane = $("exoGuideOnboardingPane");
+  var kitsPane = $("exoGuideKitsPane");
+  var toggleBtn = $("exoGuideToggleKitsBtn");
+  var titleEl = $("kitsModalTitle");
+  var subEl = $("kitsModalSubtitle");
+  var list = Array.isArray(state.kitsList) ? state.kitsList : [];
+  var hasOnlineAi = listOnlineGuideHosts().length > 0;
+
+  if (titleEl) titleEl.textContent = mode === "kits" ? "内置专项示范" : "开始使用外骨骼";
+  if (subEl) subEl.textContent = mode === "kits"
+    ? "细分场景示范 · 平时有需求直接问你的 AI 即可"
+    : (hasOnlineAi ? "AI 已就位 · 直接开口让它带你用" : "只需接进第一个 AI · 剩下的交给真正的智能");
+  if (toggleBtn) {
+    toggleBtn.textContent = mode === "kits"
+      ? "返回开始引导"
+      : ("内置示范" + (list.length > 0 ? " (" + list.length + ")" : ""));
+  }
+  if (onboardingPane) {
+    onboardingPane.classList.toggle("hidden", mode !== "guide");
+    if (mode === "guide") onboardingPane.innerHTML = renderZeldaGuideOnboardingHtml();
+  }
+  if (kitsPane) {
+    kitsPane.classList.toggle("hidden", mode !== "kits");
+    kitsPane.style.display = mode === "kits" ? "flex" : "none";
+  }
+  if (mode !== "kits") return;
+
   var sw = $("kitsSwitcher");
   var sum = $("kitsSummaryLine");
   var nav = $("kitsDocNav");
@@ -3110,7 +3488,6 @@ function renderKitsModal() {
   var content = $("kitsDocContent");
   var slopCard = $("kitsSlopCard");
   var kit = getActiveKit();
-  var list = Array.isArray(state.kitsList) ? state.kitsList : [];
 
   if (sw) {
     sw.innerHTML = list.length > 0
@@ -3118,9 +3495,9 @@ function renderKitsModal() {
           var act = kit && k.id === kit.id;
           return '<button type="button" class="kits-switch-btn' + (act ? ' active' : '') + '" data-kit-id="' + escapeHtml(k.id) + '">' + escapeHtml(k.title) + '</button>';
         }).join("")
-      : '<span style="font-size:12px;color:var(--exo-ink-tertiary)">' + (state.kitsLoading ? "正在读取内置指南…" : "当前未附带使用指南") + '</span>';
+      : '<span style="font-size:12px;color:var(--exo-ink-tertiary)">' + (state.kitsLoading ? "正在读取内置示范教具…" : "当前未附带示范教具") + '</span>';
   }
-  if (sum) sum.textContent = kit ? (kit.summary || "随包自带，免联网可用。") : "正在读取使用指南与教程…";
+  if (sum) sum.textContent = kit ? (kit.summary || "随包自带，免联网可用。") : "正在读取内置示范教具…";
   if (slopCard) slopCard.classList.toggle("hidden", !(kit && kit.hasSlopChecker));
   if ($("kitsInstallWfBtn")) $("kitsInstallWfBtn").style.display = (kit && kit.hasWorkflow) ? "inline-flex" : "none";
 
@@ -3135,7 +3512,7 @@ function renderKitsModal() {
   var key = kit ? (kit.id + "::" + state.kitsActiveDocId) : "";
   var cached = key ? state.kitsDocCache[key] : null;
   if (meta) meta.textContent = cached ? (cached.title || "") : "";
-  if (content) content.innerHTML = cached ? renderKitDocText(cached.content || "") : "<p>正在加载教程原文…</p>";
+  if (content) content.innerHTML = cached ? renderKitDocText(cached.content || "") : "<p>正在加载原文…</p>";
 
   var rep = state.kitsSlopReport;
   var resBox = $("kitsSlopResult");

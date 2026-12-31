@@ -553,6 +553,7 @@ export async function getSessionHistory(input = {}, deps = {}) {
       return packet?.ok===false && conflicts.has(packet.reason)?{ok:false,reason:"session_mismatch"}:packet;
     },
     {
+      dialogue:input[Symbol.for("exo.dialogue")] === true,
       onReadWindow: (meta) => { readWindowMeta = meta; },
     },
   );

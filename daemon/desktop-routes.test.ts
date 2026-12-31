@@ -487,13 +487,12 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
     expect(mainHtml).toContain("一键复制发给我的 AI");
     expect(mainHtml).toContain("给 AI 看的本机接入口明细");
     expect(mainHtml).toContain("没自动搜到？手动指定 AI 软件目录");
-    expect(mainHtml).toContain("用接口密钥直接聊天");
-    expect(mainHtml).toContain("粘贴接口密钥");
+    expect(mainHtml).toContain("粘贴 API 密钥");
     expect(mainHtml).toContain("带我 30 秒领一个");
     expect(mainHtml).toContain("先免费逛逛");
-    expect(mainHtml).toContain("帮我给一段论文或报告去 AI 味儿");
+    expect(mainHtml).toContain("接进我的第一个 AI，让它带我上手");
     expect(mainHtml).toContain("每次换 AI 都要重新交代我的习惯，先帮我记一条");
-    expect(mainHtml).toContain("我有件要反复微调的活（比如调音场、改长稿）");
+    expect(mainHtml).toContain("跟 AI 快速对齐方案与效果");
     expect(mainHtml).toContain("我想拿手机随时看着电脑干活");
 
     // Live isolated daemon route mounting + loopback security check
@@ -551,12 +550,12 @@ describe("Desktop Stage-1 core routes: AI discovery, backup connect/disconnect, 
     for (const code of scripts) {
       expect(() => new Function(code)).not.toThrow();
     }
-    expect(uiHtml).toContain("离线教具（含论文去 AI 味教程）");
-    expect(uiHtml).toContain("打开内置使用指南与离线教具");
+    expect(uiHtml).toContain("使用指南与教程");
+    expect(uiHtml).toContain("打开使用指南与教程");
     expect(uiHtml).toContain('id="kitsModal"');
-    expect(uiHtml).toContain("把这份教具发给 AI");
-    expect(uiHtml).toContain("导入循环流程");
-    expect(uiHtml).toContain("立即离线体检");
+    expect(uiHtml).toContain("只需要做这一步：先接进你的第一个 AI");
+    expect(uiHtml).toContain("接进你的第一个 AI，剩下的直接交给它");
+    expect(uiHtml).toContain("内置专项示范教具（论文去 AI 味 / 音场调校）");
     expect(uiHtml).toContain("/api/exoskeleton/desktop/kits/check-slop");
 
     const tmpRoot = makeTempDir("exo-builtin-kits-");

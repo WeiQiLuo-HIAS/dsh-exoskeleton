@@ -97,8 +97,13 @@ export async function connect(options) {
     }
     if (path === "/api/exoskeleton/thought" && (!res.ok || data?.ok !== true)) {
       const rejected = res.status >= 400 && res.status < 500 && data?.ok === false;
+      const candidates = rejected && res.status === 409 && Array.isArray(data.candidates)
+        ? data.candidates.filter(c => c && typeof c.label === "string" && typeof c.to === "string")
+          .map(({label, roomTitle, to}) => ({label, roomTitle:typeof roomTitle === "string" ? roomTitle : "", to}))
+        : undefined;
       throw Object.assign(Error(data?.error || "中枢未确认议题结果"), {
-        structuredContent: { ok:false, status:res.status, reason:rejected ? "rejected" : "unknown" },
+        structuredContent: { ok:false, status:res.status, reason:rejected ? "rejected" : "unknown",
+          ...(candidates ? {candidates} : {}) },
       });
     }
     check(res.ok && data && data.ok !== false && !data.data?.isError,
@@ -110,6 +115,61 @@ export async function connect(options) {
   if ((runtime.pid && runtime.pid !== h.pid) || h.origin !== url.origin) throw healthFailure("identity_mismatch");
   return Object.assign(api, { origin: url.origin, pid: h.pid, version: h.version, projectTeam: h.projectTeam,
     bindings: join(dirname(file), "cache", "codex-project-hints") });
+}
+
+// Both the CLI and the MCP shell ship this file. Keep the service choice and
+// the meaning of "stop sharing" identical even when one is used to continue the other.
+export const thoughtTranscriptFields = Object.freeze([
+  "afterSeq", "throughSeq", "find", "beforeSeq", "limit", "tail", "budgetChars", "offsetSeq", "offset", "full",
+]);
+export function thoughtRequest(action, input) {
+  const { useBootstrap: requested, scope, full=false, ...args } = input;
+  check(requested === undefined || typeof requested === "boolean", "useBootstrap 只接受布尔值。");
+  check(scope === undefined || (action === "stop" && scope === "sharing"), "仅停止共享请用 stop 并传 scope='sharing'。");
+  let useBootstrap = requested === true;
+  if (["transcript","reply","post","stop"].includes(action)) {
+    check(args.topicId === undefined || args.postRef === undefined, "请只传完整帖号 postRef 或原议题编号 topicId。");
+    if (args.postRef !== undefined) {
+      const match = typeof args.postRef === "string" && /^(正式|试用)第 *([1-9]\d{0,15}) *帖$/u.exec(args.postRef.trim());
+      check(match && Number.isSafeInteger(Number(match[2])), "请保留来信里的完整帖号，如“正式第 12 帖”。");
+      useBootstrap = match[1] === "试用";
+      check(requested === undefined || requested === useBootstrap, "帖号和所选服务不符，请核对原帖。");
+      args.postRef = match[1] + "第 " + match[2] + " 帖";
+    } else if (args.topicId !== undefined) text(args.topicId, "topicId", 120);
+  }
+  // A host can cut long tool output off before the model sees the last line.
+  // Return an ordinary transcript page, with its continuation before any text.
+  if(action==="transcript") {
+    check(typeof full==="boolean","full 只接受布尔值。");
+    if(!full) {
+      if(args.limit===undefined && args.tail===undefined)args.limit=40;
+      if(args.budgetChars===undefined)args.budgetChars=6000;
+    }
+  }
+  // Older services may ignore unknown fields on stop and stop the entire thread.
+  return { action: scope === "sharing" ? "stop_sharing" : action, args, useBootstrap };
+}
+export async function thoughtClient(useBootstrap, api) {
+  api ??= await connect({thoughtTrial:useBootstrap}).catch(error => {
+    if (!useBootstrap) throw error;
+    throw Error("隔离试用实例尚未就绪，本次未发送。请核对试用实例，保留 useBootstrap=true。");
+  });
+  return async body => {
+    const result = await api("/api/exoskeleton/thought", body);
+    check(result?.ok === true, "未确认议题操作结果。");
+    if (body.action === "stop_sharing") check(result.sharingStopped === true, "未确认停止共享。");
+    // A continuation uses topicId alone, which carries no trial marker.
+    if (body.action === "transcript" && useBootstrap && result.next)
+      return {...result, next:{...result.next, useBootstrap:true}};
+    return result;
+  };
+}
+export function thoughtReceipt(action, result, requestId) {
+  const {postRef, topicId, state = result.status, seq, latestSeq, replay,
+    sharedCount, fromPreview, invitedLabels, incomplete, sharingStopped} = result;
+  return {ok:true, postRef, topicId, state, seq, latestSeq, replay, requestId,
+    ...(action === "discuss" && {sharedCount, fromPreview, invitedLabels, incomplete}),
+    ...(action === "stop_sharing" && {sharingStopped})};
 }
 
 // A projectless conversation may run in a generated folder. Keep only digests of

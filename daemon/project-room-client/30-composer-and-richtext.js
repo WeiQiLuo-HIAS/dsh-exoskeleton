@@ -48,10 +48,9 @@
     if ($("mode")) $("mode").disabled = busy;
     const n = room?.participants?.length || 0;
     const warning = directoryWarning();
-    const zeroMemberGuide = (room && n === 0)
-      ? "当前群内暂无常驻成员；可直接点消息右上角或图片下方的「一起想想」发起独立核对（无需先拉人进群）。"
-      : "";
-    const hint = warning || zeroMemberGuide || room?.directoryNote || "";
+    const hint = warning || (room && n === 0
+      ? (messages.length ? "当前群内暂无常驻成员。点消息旁的「一起想想」即可讨论，无需先拉人进群。" : "")
+      : room?.directoryNote) || "";
     $("directoryNotice").hidden = !hint;
     $("directoryNotice").classList.toggle("info", !warning);
     $("retryDirectory").hidden = !warning;
@@ -168,7 +167,7 @@
           $("count").textContent = mutedCount > 0 ? ("全群 " + n + " 人（自动跳过 " + mutedCount + " 静音）") : ("全群 " + n + " 人 · Enter 发送");
         }
       } else if (mode === "all" && n === 0) {
-        $("count").textContent = "暂无常驻成员 · 点消息或图片「一起想想」免拉群核对";
+        $("count").textContent = "群里暂无成员";
       } else {
         $("count").textContent = "Enter 发送 · Shift+Enter 换行";
       }

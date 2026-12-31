@@ -58,6 +58,7 @@ function copyUiAndRegistryTree(targetRoot: string) {
     "project-room-styles.mjs",
     "thought-view.mjs",
     "thought-view-materials.mjs",
+    "thought-view-dialogue.mjs",
     "mobile-report-panel.mjs",
     "team-page.mjs",
     "team-page-client.mjs",
@@ -305,6 +306,18 @@ describe("Zero-restart UI & capability catalog hot reload (live-hot-loader)", ()
 
       const hotEvCap = await sse.waitForEvent("ui.hot_changed", (d) => d?.uiBuildId === health3.uiBuildId);
       expect(hotEvCap, "expected SSE ui.hot_changed event after editing capability-registry.mjs").toBeTruthy();
+
+      // A single discussion fragment can change without the /rooms shell changing.
+      const dialogue = join(tmpDaemonDir, "thought-view-dialogue.mjs");
+      const roomBefore = await (await fetch(`${daemon.origin}/rooms`)).text();
+      expect(roomBefore).toContain("thDiscussLines");
+      const fragment = readFileSync(dialogue, "utf8");
+      writeFileSync(dialogue, fragment.replace('id="thDiscussLines"', 'id="thDiscussLines" data-hot="dialogue-v2"'), "utf8");
+      const roomAfter = await (await fetch(`${daemon.origin}/rooms`)).text();
+      expect(roomAfter.includes('data-hot="dialogue-v2"')).toBe(true);
+      const afterDialogue = (await (await fetch(`${daemon.origin}/health`)).json()) as {uiBuildId:string};
+      expect(afterDialogue.uiBuildId).not.toBe(health3.uiBuildId);
+      expect(await sse.waitForEvent("ui.hot_changed", (d) => d?.uiBuildId === afterDialogue.uiBuildId)).toBeTruthy();
 
       // 4. Mid-save syntax error in `capability-registry.mjs` gracefully falls back to last known good snapshot
       writeFileSync(capFile, "export const BROKEN = {{{{{;\n", "utf8");

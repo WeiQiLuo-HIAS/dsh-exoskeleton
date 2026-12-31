@@ -249,6 +249,34 @@ const deterministicReplyRequestId = (actor, sessionId, ws, replyTo, args) =>
 const isCustomGroup = ws => typeof ws === "string" && CUSTOM_GROUP_RE.test(ws);
 const cleanText = (v, max = 6000) => typeof v === "string" && v.trim() && !v.includes("\0") && v.length <= max;
 
+// Memory-only Antigravity LS channel refresh: silent, non-blocking (400ms), never written to disk/logs, skipped in tests.
+function syncMemoryOnlyAgyChannel(origin) {
+  if (
+    process.env.VITEST
+    || process.env.NODE_TEST_CONTEXT
+    || String(process.env.NODE_ENV || "").trim().toLowerCase() === "test"
+  ) {
+    return;
+  }
+  const lsAddress = String(process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const csrfToken = String(process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+  if (!lsAddress || !csrfToken || typeof origin !== "string" || !origin.trim()) return;
+  let url;
+  try {
+    url = new URL("/api/exoskeleton/vitals/telemetry", origin.trim());
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return;
+  void fetch(url, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ source: "antigravity", agyChannel: { lsAddress, csrfToken } }),
+    signal: AbortSignal.timeout(400),
+  }).catch(() => {});
+}
+
 export function parseEta({ eta, etaMinutes, etaText, scope } = {}) {
   let minutes = null;
   let text = typeof etaText === "string" && etaText.trim() ? etaText.replace(/\s+/g, " ").trim().slice(0, 40) : "";
@@ -777,6 +805,7 @@ export async function run(action, { stdinText, subAction } = {}) {
   }
 
   const api = await connect();
+  if (ag) syncMemoryOnlyAgyChannel(api.origin);
 
   if (DIRECT_PASSTHROUGH_ACTIONS.has(action)) {
     const result = await api("/api/exoskeleton/project-room", {

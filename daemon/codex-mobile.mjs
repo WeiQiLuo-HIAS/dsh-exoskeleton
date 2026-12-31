@@ -436,7 +436,10 @@ export function createCodexMobile({
       const t = await selected(input, { allowCache: true });
       if (t.ok===false) return t;
       if (!resolvedReadHistory) return unavailable();
-      const r = await resolvedReadHistory(file,{targetSessionId:t.id,cursor:input.cursor||undefined});
+      // Only an in-process reader can request native dialogue metadata.
+      const key = Symbol.for("exo.dialogue");
+      const r = await resolvedReadHistory(file,{targetSessionId:t.id,cursor:input.cursor||undefined,
+        ...(input[key] ? { [key]: input[key] } : {})});
       if (!r?.ok) return fail("history_unavailable","暂未取到该会话的可见历史，请刷新。",503);
       const messages = Array.isArray(r.messages)
         ? mergePendingCodexMessages(r.messages, {

@@ -104,27 +104,39 @@ function selectSpace(spaceId, opts) {
     broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: sp.workspaceDir });
   }
 
-  var recipeViews = (sp.recipe && Array.isArray(sp.recipe.views)) ? sp.recipe.views : ["chat"];
   var hiddenMap = getCurrentSpaceHiddenViews();
   var targetView = "";
   var targetOpts = undefined;
-  if (sp.isTopicSpace || sp.templateId === "cyber_pet" || sp.templateId === "blank") {
-    if (!hiddenMap["chat"]) {
-      targetView = "rooms";
-      targetOpts = { workspaceDir: sp.workspaceDir || "@all" };
-    } else {
-      targetView = "home";
+  var stayInExtStage = false;
+  if (state.activeView === "ext_stage" && state.activeStageExtensionId) {
+    var curExtObj = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) {
+      return e && e.id === state.activeStageExtensionId && e.enabled !== false;
+    }) || null;
+    if (curExtObj) {
+      var extBoundWs = Array.isArray(curExtObj.boundWorkspaces) ? curExtObj.boundWorkspaces : [];
+      if (extBoundWs.length === 0) {
+        stayInExtStage = true;
+      } else if (sp.workspaceDir && extBoundWs.some(function (b) { return sameWorkspace(b, sp.workspaceDir); })) {
+        stayInExtStage = true;
+      }
     }
-  } else if (sp.templateId === "research_dev") {
-    if (state.activeView === "ext_stage" || state.activeView === "compare_stage") {
-      targetView = "home";
-    } else if (state.activeView === "rooms" && sp.workspaceDir) {
-      targetView = "rooms";
-      targetOpts = { workspaceDir: sp.workspaceDir };
-    }
-  } else if (recipeViews.length > 0 && !hiddenMap[recipeViews[0]]) {
-    targetView = mapSpaceViewTokenToStage(recipeViews[0]);
+  }
+
+  // Predictable, uniform project navigation:
+  // - From Home / temp stages: enter project workspace ("blueprint").
+  // - From ext_stage: stay in ext_stage when the active extension remains visible for the newly selected space,
+  //   syncing/reloading with the new workspaceDir instead of kicking the user back to blueprint.
+  if (stayInExtStage) {
+    openExtensionStage(state.activeStageExtensionId, {
+      forceReload: false,
+      workspaceDir: sp.workspaceDir || getTargetWorkspaceDir()
+    });
+  } else if (state.activeView === "home" || state.activeView === "ext_stage" || state.activeView === "compare_stage" || state.activeView === "live_session") {
+    targetView = !hiddenMap["blueprint"] ? "blueprint" : (!hiddenMap["preview"] ? "preview" : "rooms");
     if (targetView === "rooms") targetOpts = { workspaceDir: sp.workspaceDir || "@all" };
+  } else if (state.activeView === "rooms" && sp.workspaceDir) {
+    targetView = "rooms";
+    targetOpts = { workspaceDir: sp.workspaceDir };
   }
 
   if (targetView) {
@@ -414,35 +426,42 @@ function mountDetectedEcosystem(ecoId) {
   });
 }
 
-function openExtensionStage(extId) {
+/* openExtensionStage(extId, opts) is defined in 40-view-workbench-and-stages.js */
+
+function toggleExtensionEnabled(extId, nextEnabled) {
   var id = String(extId || "").trim();
-  if (!id) return;
-  state.activeStageExtensionId = id;
-  var ext = (state.extensions || []).find(function (e) { return e && e.id === id; }) || null;
-  var sp = getActiveSpaceObject();
-  var ws = (sp && sp.workspaceDir) || getTargetWorkspaceDir();
-  setActiveView("ext_stage");
-  if (!ext || ext.hostKind !== "micro_html") {
-    var viewUrl = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(id) +
-      "&theme=" + encodeURIComponent(state.theme) +
-      "&workspaceDir=" + encodeURIComponent(ws || "") +
-      "&slot=stage_tab";
-    fetchJson(viewUrl).then(function (res) {
-      if (res.ok && res.data && res.data.ok !== false) {
-        state.stageExtViewMeta[id] = res.data;
-        if (state.activeView === "ext_stage" && state.activeStageExtensionId === id) {
-          renderExtensionStage();
-        }
+  if (!id) return Promise.resolve();
+  if (!state.extBusyIds || typeof state.extBusyIds !== "object") state.extBusyIds = {};
+  if (state.extBusyIds[id]) return Promise.resolve();
+  var targetEnabled = Boolean(nextEnabled);
+  state.extBusyIds[id] = true;
+  if (state.activeView === "vault" && typeof renderVaultStage === "function") renderVaultStage();
+  return fetchJson("/api/exoskeleton/extensions/" + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ enabled: targetEnabled })
+  }).then(function (res) {
+    delete state.extBusyIds[id];
+    if (res.ok && res.data && res.data.ok !== false) {
+      showToast(sanitizePlainCopy(res.data.message || (targetEnabled ? "已启用该扩展" : "已停用该扩展")));
+      if (!targetEnabled && state.activeView === "ext_stage" && state.activeStageExtensionId === id) {
+        setActiveView("vault", { forceBuiltin: true });
       }
-    });
-  }
+      return refreshCrossHarnessExtras();
+    }
+    showToast(sanitizePlainCopy((res.data && res.data.error) || res.error || "更新扩展启用状态失败"));
+    if (state.activeView === "vault" && typeof renderVaultStage === "function") renderVaultStage();
+    return res;
+  });
 }
 
 function replaceDefaultViewWithExtension(viewName, extId, restoreBuiltin) {
   var sp = getActiveSpaceObject();
   var ws = (sp && sp.workspaceDir) || getTargetWorkspaceDir();
+  var normalizedView = String(viewName || "").trim().toLowerCase();
+  if (normalizedView === "snapshots") normalizedView = "vault";
   var body = {
-    view: viewName,
+    view: normalizedView,
     workspaceDir: ws || undefined,
     restoreBuiltin: Boolean(restoreBuiltin),
     extensionId: restoreBuiltin ? null : extId
@@ -453,18 +472,30 @@ function replaceDefaultViewWithExtension(viewName, extId, restoreBuiltin) {
     body: JSON.stringify(body)
   }).then(function (res) {
     if (res.ok && res.data && res.data.ok !== false) {
-      if (res.data.activeViewReplacements) state.activeViewReplacements = res.data.activeViewReplacements;
-      showToast(res.data.message || (restoreBuiltin ? "已一键切回内置视图" : "已设为默认视图"));
+      if (res.data.activeViewReplacements) {
+        state.activeViewReplacements = res.data.activeViewReplacements;
+      } else {
+        if (!state.activeViewReplacements || typeof state.activeViewReplacements !== "object") {
+          state.activeViewReplacements = {};
+        }
+        state.activeViewReplacements[normalizedView] = restoreBuiltin ? null : extId;
+      }
+      showToast(sanitizePlainCopy(res.data.message || (restoreBuiltin ? "已一键切回内置视图" : "已设为默认视图")));
       var repPatch = {};
-      repPatch[viewName] = restoreBuiltin ? null : extId;
+      repPatch[normalizedView] = restoreBuiltin ? null : extId;
       if (sp && sp.spaceId && sp.spaceId !== "@all") {
         saveCurrentSpaceRecipe({ replacedDefaults: repPatch }, "");
       }
       refreshCrossHarnessExtras();
-      if (restoreBuiltin) setActiveView(mapSpaceViewTokenToStage(viewName));
-      else renderExtensionStage();
+      if (restoreBuiltin) {
+        setActiveView(mapSpaceViewTokenToStage(normalizedView), { forceBuiltin: true });
+      } else if (state.activeView === "ext_stage") {
+        renderExtensionStage();
+      } else if (state.activeView === "vault" && typeof renderVaultStage === "function") {
+        renderVaultStage();
+      }
     } else {
-      showToast((res.data && res.data.error) || "切换默认视图失败");
+      showToast(sanitizePlainCopy((res.data && res.data.error) || "切换默认视图失败"));
     }
   });
 }
@@ -498,6 +529,7 @@ function refreshWebAiStatus() {
     }
     renderTopbarHostCapsules();
     renderSidebarSessions();
+    if (state.activeView === "local_apps" && typeof renderLocalAppsStage === "function") renderLocalAppsStage();
     if ($("webAiModal") && $("webAiModal").classList.contains("open")) renderWebAiModal();
   });
 }
@@ -1118,7 +1150,7 @@ function delegateTopicOrTextToProject(titleText, detailText, opts) {
       try { $("createSpaceNameInput").focus(); } catch (e) {}
     }, 30);
   }
-  showToast(cfg.fallbackToastMessage || "当前未绑定本地项目，选好目录或新建项目即可转为任务");
+  showToast(cfg.fallbackToastMessage || cfg.toastMessage || "当前未绑定本地项目，选好目录或新建项目即可转为任务");
   return Promise.resolve({ ok: true, fallbackModal: true });
 }
 
@@ -1370,11 +1402,17 @@ function submitHomeQuickInput() {
     });
   }
 
-  // Standard mode: direct workspace-free chat to desktop main brain via /api/exoskeleton/mobile/chat
+  // Standard mode: direct chat to chosen desktop AI (respecting user's recipient picker)
+  var chosenHostId = String(state.preferredHomeHostId || "").trim() || "auto";
+  var curTargetWs = typeof getTargetWorkspaceDir === "function" ? getTargetWorkspaceDir() : "";
   return fetchJson("/api/exoskeleton/mobile/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ targetHostId: "auto", text: fullPromptText }),
+    body: JSON.stringify({
+      targetHostId: chosenHostId,
+      workspaceDir: curTargetWs || undefined,
+      text: fullPromptText
+    }),
     timeoutMs: 90000
   }).then(function (res) {
     state.homeQuickBusy = false;
@@ -1486,8 +1524,12 @@ function refreshSafetyStatus() {
       var halted = Boolean(res.data.emergencyStopped || res.data.halted);
       var btn = $("safetyStopBtn");
       var lbl = $("safetyStopLabel");
-      if (btn) btn.classList.toggle("is-halted", halted);
+      if (btn) {
+        btn.classList.toggle("is-halted", halted);
+        if (halted) btn.classList.remove("is-quiet-hidden");
+      }
       if (lbl) lbl.textContent = halted ? "恢复" : "急停";
+      if (typeof renderGlobalBadges === "function") renderGlobalBadges();
     }
   });
 }
@@ -1574,7 +1616,7 @@ function refreshCrossHarnessExtras() {
     fetchJson("/api/exoskeleton/policies").then(function (r) { if (!state.policyBusy && r.ok && r.data && r.data.ok !== false) state.policies = r.data; }),
     fetchJson(cmpUrl).then(function (r) { if (epoch === state.workspaceEpoch && r.ok && r.data && Array.isArray(r.data.items)) state.reviewCompares = r.data.items; }),
     fetchJson("/api/exoskeleton/sessions").then(function (r) { if (r.ok && r.data && Array.isArray(r.data.hosts)) state.sessionHosts = r.data.hosts; }),
-    fetchJson(withWorkspaceQuery("/api/exoskeleton/extensions?includeBuiltin=1")).then(function (r) {
+    fetchJson(withWorkspaceQuery("/api/exoskeleton/extensions?includeBuiltin=1&includeDisabled=1")).then(function (r) {
       if (r.ok && r.data) {
         if (Array.isArray(r.data.extensions)) state.extensions = r.data.extensions;
         if (Array.isArray(r.data.builtinCapabilities)) state.builtinCapabilities = r.data.builtinCapabilities;

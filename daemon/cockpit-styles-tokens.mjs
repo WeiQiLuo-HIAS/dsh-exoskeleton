@@ -63,10 +63,10 @@ export function renderCockpitTokenStyles() {
     --exo-idle-soft: rgba(138, 134, 125, 0.10);
 
     /* 6. Multi-AI Low-Saturation Identity Palette */
-    --exo-role-host: #4653C4;
-    --exo-role-host-soft: rgba(70, 83, 196, 0.09);
-    --exo-role-host-border: rgba(70, 83, 196, 0.24);
-    --exo-role-host-grad: linear-gradient(135deg, #5A67D8 0%, #3E48B0 100%);
+    --exo-role-host: #43538C;
+    --exo-role-host-soft: rgba(67, 83, 140, 0.09);
+    --exo-role-host-border: rgba(67, 83, 140, 0.24);
+    --exo-role-host-grad: linear-gradient(135deg, #4F619B 0%, #3A487A 100%);
 
     --exo-role-fast: #1D7B6E;
     --exo-role-fast-soft: rgba(29, 123, 110, 0.09);
@@ -201,31 +201,31 @@ export function renderCockpitTokenStyles() {
   html[data-theme="dark"] {
     color-scheme: dark;
 
-    /* 1. Surface Elevation Ladder (深墨夜) */
-    --exo-bg-shell: #181A17;
-    --exo-bg-canvas: #141513;
-    --exo-bg-glass-room: #191B18;
-    --exo-bg-surface: #1C1E1B;
-    --exo-bg-surface-hover: #232622;
-    --exo-bg-surface-active: #2A2E29;
-    --exo-bg-subtle: #232622;
-    --exo-bg-topbar: #181A17;
-    --exo-bg-elevated: rgba(28, 30, 27, 0.96);
-    --exo-bg-code: #121311;
+    /* 1. Surface Elevation Ladder (深墨夜 · WCAG AA 4.5:1 Calibrated) */
+    --exo-bg-shell: #171916;
+    --exo-bg-canvas: #121311;
+    --exo-bg-glass-room: #181A17;
+    --exo-bg-surface: #1E201D;
+    --exo-bg-surface-hover: #262925;
+    --exo-bg-surface-active: #2E322D;
+    --exo-bg-subtle: #252824;
+    --exo-bg-topbar: #171916;
+    --exo-bg-elevated: rgba(30, 32, 29, 0.97);
+    --exo-bg-code: #10110F;
     --exo-bg-scrim: rgba(4, 5, 4, 0.62);
 
-    /* 2. Warm Ink Hierarchy (Dark) */
-    --exo-ink-primary: #ECEAE4;
-    --exo-ink-secondary: #A6A39B;
-    --exo-ink-tertiary: #7F7D76;
-    --exo-ink-quaternary: #5B5A54;
-    --exo-ink-inverse: #141513;
+    /* 2. Warm Ink Hierarchy (Dark · Meets AA >= 4.5:1 across all body/meta labels) */
+    --exo-ink-primary: #F1EFEA;
+    --exo-ink-secondary: #C0BDB5;
+    --exo-ink-tertiary: #9E9B92;
+    --exo-ink-quaternary: #87847C;
+    --exo-ink-inverse: #121311;
 
     /* 3. Hairlines & Top Inset Highlight */
-    --exo-border-hairline: rgba(240, 239, 234, 0.10);
-    --exo-border-subtle: rgba(240, 239, 234, 0.14);
-    --exo-border-strong: rgba(240, 239, 234, 0.18);
-    --exo-border-focus: rgba(44, 140, 109, 0.52);
+    --exo-border-hairline: rgba(240, 239, 234, 0.11);
+    --exo-border-subtle: rgba(240, 239, 234, 0.16);
+    --exo-border-strong: rgba(240, 239, 234, 0.22);
+    --exo-border-focus: rgba(44, 140, 109, 0.56);
     --exo-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
     /* 4. Restrained Forest Teal Accent (Dark) */
@@ -234,28 +234,28 @@ export function renderCockpitTokenStyles() {
     --exo-action-primary-ink: #FFFFFF;
     --exo-brand-accent: #2C8C6D;
     --exo-brand-accent-hover: #35A07D;
-    --exo-brand-accent-soft: rgba(44, 140, 109, 0.16);
-    --exo-brand-accent-ink: #72DEC4;
-    --exo-brand-glow: rgba(44, 140, 109, 0.24);
+    --exo-brand-accent-soft: rgba(44, 140, 109, 0.18);
+    --exo-brand-accent-ink: #7EE4CA;
+    --exo-brand-glow: rgba(44, 140, 109, 0.26);
 
     /* 5. Soft Semantic Status Palette */
-    --exo-ok: #59C496;
-    --exo-ok-soft: rgba(89, 196, 150, 0.14);
-    --exo-ok-border: rgba(89, 196, 150, 0.28);
-    --exo-amber: #E8AB54;
-    --exo-amber-soft: rgba(232, 171, 84, 0.14);
-    --exo-amber-border: rgba(232, 171, 84, 0.28);
-    --exo-alert: #EC7D72;
-    --exo-alert-soft: rgba(236, 125, 114, 0.14);
-    --exo-alert-border: rgba(236, 125, 114, 0.28);
-    --exo-idle: #8E908A;
-    --exo-idle-soft: rgba(142, 144, 138, 0.14);
+    --exo-ok: #66D1A2;
+    --exo-ok-soft: rgba(102, 209, 162, 0.16);
+    --exo-ok-border: rgba(102, 209, 162, 0.30);
+    --exo-amber: #F0B866;
+    --exo-amber-soft: rgba(240, 184, 102, 0.16);
+    --exo-amber-border: rgba(240, 184, 102, 0.32);
+    --exo-alert: #F28E84;
+    --exo-alert-soft: rgba(242, 142, 132, 0.18);
+    --exo-alert-border: rgba(242, 142, 132, 0.34);
+    --exo-idle: #9A9C96;
+    --exo-idle-soft: rgba(154, 156, 150, 0.16);
 
-    /* 6. Multi-AI Identity Palette (Dark) */
-    --exo-role-host: #8C98FF;
-    --exo-role-host-soft: rgba(140, 152, 255, 0.13);
-    --exo-role-host-border: rgba(140, 152, 255, 0.28);
-    --exo-role-host-grad: linear-gradient(135deg, #7C88F6 0%, #4E59C2 100%);
+    /* 6. Multi-AI Identity Palette (Dark · Restrained 90/10 Harmony) */
+    --exo-role-host: #8EA4C8;
+    --exo-role-host-soft: rgba(142, 164, 200, 0.14);
+    --exo-role-host-border: rgba(142, 164, 200, 0.28);
+    --exo-role-host-grad: linear-gradient(135deg, #4B607D 0%, #34445B 100%);
 
     --exo-role-fast: #54C9B8;
     --exo-role-fast-soft: rgba(84, 201, 184, 0.12);

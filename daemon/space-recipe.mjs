@@ -169,6 +169,8 @@ function normalizeLayoutPrefs(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out = {};
   const num = (v, min, max) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : undefined);
+  const schemaV4 = num(raw.stageSchemaV4, 1, 99);
+  if (schemaV4 !== undefined) out.stageSchemaV4 = schemaV4;
   const sw = num(raw.sidebarWidth, 52, 560);
   if (sw !== undefined) out.sidebarWidth = sw;
   const ww = num(raw.workbenchWidth, 180, 800);

@@ -11,6 +11,11 @@ export const fingerprint = value => createHash("sha256").update(JSON.stringify(v
 export function requireThat(ok, message, code="invalid_input", status=400) {
   if (!ok) throw Object.assign(new Error(message), { errorCode: code, httpStatus: status });
 }
+export function chooseRecipient(message,candidates) {
+  // Older command clients read only the text. New clients reuse to directly.
+  const options=candidates.map(c=>c.label+(c.roomTitle?"（"+c.roomTitle+"）":"")+" "+JSON.stringify({to:c.to}));
+  throw Object.assign(new Error(message+options.join("、")),{errorCode:"choose_recipient",httpStatus:409,candidates});
+}
 export function clean(raw, usage, max=16000) {
   requireThat(typeof raw==="string" && raw.trim() && raw.length<=max && !raw.includes("\0"),
     "请提供"+usage+"，最多 "+max+" 字。");
@@ -96,6 +101,17 @@ export function topicStore(exoHome,{thoughtTrial=false}={}) {
     for (const {id} of open().prepare("SELECT id FROM topics ORDER BY updated DESC, id").all())
       yield read(id);
   }
+  // The composer only needs active links, not the text of every discussion.
+  function sharing(hostId,sessionId) {
+    return open().prepare(`
+      SELECT t.id AS topicId, json_extract(t.data,'$.title') AS title,
+             json_extract(d.value,'$.id') AS sourceId
+      FROM topics t, json_each(t.data,'$.dialogues') d
+      WHERE json_extract(d.value,'$.following')=1
+        AND json_extract(d.value,'$.source.hostId')=?
+        AND json_extract(d.value,'$.source.sessionId')=?
+      ORDER BY t.updated DESC, t.id`).all(hostId,sessionId).map(row=>({...row}));
+  }
   const receipt=(who,key)=>open().prepare("SELECT digest,topic,seq FROM actions WHERE author=? AND rid=?").get(who,key);
-  return {read,transact,all,receipt,postRef,postId,close(){db?.close();db=undefined}};
+  return {read,transact,all,sharing,receipt,postRef,postId,close(){db?.close();db=undefined}};
 }

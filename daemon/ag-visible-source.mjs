@@ -33,6 +33,8 @@ const maxPageBytes = 3 * 1024 * 1024;
 const maxFullTextBytes = 120 * 1024;
 const maxFullTailScanBytes = 8 * 1024 * 1024;
 const maxFullLineBytes = 16 * 1024 * 1024;
+const stoppedStatuses = new Set(["FAILED","INTERRUPTED","CANCELED","CANCELLED","STOPPED","ERROR"]);
+const stopped = row => stoppedStatuses.has(String(row.status || "").toUpperCase().replace(/^CORTEX_STEP_STATUS_/, ""));
 const fullTailChunkBytes = 512 * 1024;
 const fullChunkBytes = 256 * 1024;
 const fullBinaryScanWindowBytes = 1024 * 1024;
@@ -1264,6 +1266,11 @@ async function readPage(
             entry.role = fullValue.role;
             entry.phase = fullValue.phase;
             entry.text = fullValue.text;
+            if (stopped(fullRaw)) entry._stopped = true;
+            if (fullValue.truncated) {
+              const original = agVisibleMessage(fullRaw);
+              if (original && !original.truncated) entry._original = original.text;
+            } else entry._original = fullValue.text;
             delete entry._placeholder;
             const fullAtts = registerPublicAttachments(fullValue, sid, registerMedia);
             if (fullAtts) entry.attachments = fullAtts;
@@ -1271,6 +1278,7 @@ async function readPage(
           }
         }
       }
+      if (ordered.some(entry => entry._placeholder)) skipped = true;
       ordered = ordered.filter((entry) => !entry._placeholder && entry.text);
       if (fullRows.size > 0) {
         // Re-check 3 MiB page budget from newest backward after expanding truncated rows.
@@ -1291,7 +1299,14 @@ async function readPage(
     }
     const cleanRows = ordered
       .filter((entry) => !entry._placeholder && entry.text)
-      .map(({ _lookupKey, _placeholder, ...rest }) => rest);
+      .map(({ _lookupKey, _placeholder, _original, _stopped, ...rest }) => {
+        // An excerpt in the mobile view is never evidence of a full exchange.
+        // Retain only the same public fields, never the host's raw record.
+        if (_lookupKey || _stopped) Object.defineProperty(rest, Symbol.for("exo.dialogue"), {
+          value: _stopped ? { status:"interrupted" } : _original ? { text:_original } : { truncated:true }
+        });
+        return rest;
+      });
     if (assistantMedia && cleanRows.length > 0) {
       const cachedRoots = typeof assistantMedia._resolveAllowedRootsSync === "function"
         ? assistantMedia._resolveAllowedRootsSync()
@@ -1401,6 +1416,7 @@ async function readPage(
                 role: value.role,
                 phase: value.phase,
                 text: value.text,
+                ...(stopped(row) ? { _stopped:true } : {}),
                 ...(attachments ? { attachments } : {}),
                 ...(lookupKey ? { _lookupKey: lookupKey } : {}),
               });
@@ -1421,6 +1437,7 @@ async function readPage(
                 role: rowType === "USER_INPUT" ? "user" : "assistant",
                 phase: rowType === "USER_INPUT" ? "user" : "final_answer",
                 text: "",
+                ...(stopped(row) ? { _stopped:true } : {}),
                 _lookupKey: lookupKey,
                 _placeholder: true,
               });

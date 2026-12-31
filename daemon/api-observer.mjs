@@ -985,8 +985,17 @@ export function createApiObserverManager(opts = {}) {
 
     const rawWire = body.wireApi !== undefined
       ? String(body.wireApi || "").trim().toLowerCase()
-      : (existing?.wireApi || DEFAULT_WIRE_API);
-    const wireApi = rawWire || DEFAULT_WIRE_API;
+      : (existing?.wireApi || "");
+    const inferWireForBase = (urlStr) => {
+      try {
+        const host = new URL(urlStr).hostname.toLowerCase();
+        if (host === "api.openai.com" || host.endsWith(".openai.com")) return DEFAULT_WIRE_API;
+        return "chat";
+      } catch {
+        return DEFAULT_WIRE_API;
+      }
+    };
+    const wireApi = (rawWire && rawWire !== "auto") ? rawWire : inferWireForBase(baseCheck.baseUrl);
     if (!ALLOWED_WIRE_APIS.has(wireApi)) {
       return { ok: false, status: 400, error: `wireApi 仅支持 responses 或 chat，收到：${wireApi}` };
     }

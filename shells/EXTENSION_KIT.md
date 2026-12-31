@@ -18,7 +18,7 @@
 
 ## 2. 三级平权槽位与元数据契约
 
-注册接口为 `POST /api/exoskeleton/extensions`（或在 `~/.exoskeleton/extensions/<id>.json` 落盘声明，也可调用 `exo_organ({ op: "register_extension", ... })`）。
+注册接口为 `POST /api/exoskeleton/extensions`（兼容别名 `POST /api/exoskeleton/extensions/register`，或在 `~/.exoskeleton/extensions/<id>.json` 落盘声明，也可调用 `exo_organ({ op: "register_extension", ... })`）。查询列表 `GET /api/exoskeleton/extensions` 支持 `includeDisabled=1` 一并返回已停用扩展（默认只返回启用态）。
 
 ### 核心字段
 
@@ -29,21 +29,43 @@
 | `slotTypes` | `string[]` | 三级平权槽位组合，可多选：`stage_tab`（主舞台平权大屏标签）、`side_widget`（右侧随行工作板小卡）、`ai_tool`（注册为群内所有 AI 可调用工具）。 |
 | `hostKind` | `string` | `local_web` \| `mcp_app` \| `micro_html`。 |
 | `boundWorkspaces` | `string[]` | 绑定到指定工作区绝对路径数组；留空 `[]` 表示全局空间可用。 |
-| `replacesDefaultView` | `string` | 可选 `"blueprint"` \| `"preview"` \| `"progress"` \| `""`。声明后可替代指定内置视图，随时可一键切回内置。 |
+| `replacesDefaultView` | `string` | 可选 `"blueprint"` \| `"preview"` \| `"progress"` \| `"vault"` \| `"memory"` \| `""`（兼容别名 `snapshots` / `files` / `history` 自动归一为 `vault`）。声明后可替代指定内置视图，随时可一键切回内置。 |
 | `whenToUse` | `string` | 写入 Agent `manifest` 的触发时机说明，让所有 AI 明确知道何时推荐或调用该扩展。 |
 | `kitDoc` | `string` | 对应教具路径，默认 `"shells/EXTENSION_KIT.md"`。 |
 | `url` | `string` | `local_web` 的本机回环地址（仅允许 `127.0.0.1`、`localhost`、`[::1]` 的 `http:`/`https:`）。 |
 | `htmlPath` | `string` | `micro_html` 的单文件本地 HTML 路径（必须位于 `~/.exoskeleton/extensions/` 或已绑定工作区内，后缀为 `.html`/`.htm`）。 |
-| `endpoint` | `string` | 含 `ai_tool` 且走本机 HTTP RPC 时的回环接口地址。 |
+| `endpoint` | `string` | 含 `ai_tool` 且走本机 HTTP RPC 时的回环接口地址；若 `local_web` 含 `ai_tool` 但暂未填写，注册仍成功并附带非阻断 `warning` 提示。 |
+| `healthUrl` | `string` | 可选，`local_web` 专用的本机回环探活地址（同样严格限制为 `127.0.0.1` / `localhost` / `[::1]`）。 |
 | `mcpApp` | `object` | `mcp_app` 的原生生态信息：`{ pluginId, serverName, resourceUri, entryUrl?, nativeParity: true }`。 |
 | `persist` | `boolean` | 为 `true` 时同步落盘到 `~/.exoskeleton/extensions/<id>.json`，重启后继续生效。 |
 
+### 热更新配置与启停（`PATCH /api/exoskeleton/extensions/:id`）
+
+支持原地更新已挂载扩展的 `enabled`、`name`、`description`、`url`、`endpoint`、`healthUrl`、`boundWorkspaces`、`replacesDefaultView`、`whenToUse`、`slotTypes`，同样经过严格回环/路径校验并触发 `extensions.updated` 事件：
+
+```bash
+curl -X PATCH http://127.0.0.1:<PORT>/api/exoskeleton/extensions/my-project-board \
+  -H "Content-Type: application/json" \
+  -d '{
+    "enabled": false,
+    "healthUrl": "http://127.0.0.1:4100/health",
+    "replacesDefaultView": "vault"
+  }'
+```
+
+### 扩展本机健康探活（`GET /api/exoskeleton/extensions/health?id=<id>`）
+
+对目标扩展执行短超时（2500ms）探活，绝不向外网发请求（也可调用 `exo_organ({ op: "extension_health", id: "<id>" })`）：
+- `local_web`：对 `healthUrl || url || endpoint` 发起本机回环探活，返回 `{ ok: true, id, hostKind, reachable, statusCode, latencyMs, targetUrl, error? }`；
+- `micro_html`：检查本地单文件可读性与目录边界并返回 `reachable`；
+- `mcp_app`：返回 `reachable: true` 及原生宿主承载说明。
+
 ### 一键替代默认视图与切回内置
 
-- **切换为扩展视图**：`POST /api/exoskeleton/extensions/replace-view`
+- **切换为扩展视图**：`POST /api/exoskeleton/extensions/replace-view`（也支持 `exo_organ({ op: "replace_view", ... })`；视图字段兼容 `view` / `viewKey` / `target` / `defaultView`，且 `snapshots` / `files` / `history` 自动归一为 `vault`）
   ```json
   {
-    "view": "progress",
+    "view": "vault",
     "extensionId": "my-project-board",
     "workspaceDir": "D:\\projects\\demo"
   }
@@ -51,12 +73,12 @@
 - **随时一键切回外骨骼内置视图**：
   ```json
   {
-    "view": "progress",
+    "view": "vault",
     "restoreBuiltin": true,
     "workspaceDir": "D:\\projects\\demo"
   }
   ```
-  省略 `workspaceDir` 表示全局切换；传入 `workspaceDir` 表示仅对该空间生效。`GET /api/exoskeleton/extensions?workspaceDir=...` 返回的 `activeViewReplacements` 字段随时给出当前各默认视图的实际生效归属（扩展 `id` 或 `null` 表示内置）。
+  省略 `workspaceDir` 表示全局切换；传入 `workspaceDir` 表示仅对该空间生效。`GET /api/exoskeleton/extensions?workspaceDir=...` 返回的 `activeViewReplacements` 字段随时给出 `blueprint` / `preview` / `progress` / `vault` / `memory` 各默认视图的实际生效归属（扩展 `id` 或 `null` 表示内置）。
 
 ---
 

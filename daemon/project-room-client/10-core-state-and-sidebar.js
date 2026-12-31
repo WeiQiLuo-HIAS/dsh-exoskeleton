@@ -1669,6 +1669,17 @@
     return n;
   }
 
+  let sidebarDialogue;
+  function privateDialogueEntry(cls) {
+    const entry = button("从私聊开始", () => {
+      closeMobileSidebar();
+      window.openThoughtDialogue(null, null, $("filter").value.trim());
+    }, cls);
+    entry.setAttribute("aria-haspopup", "dialog");
+    entry.setAttribute("aria-controls", "thoughtPanel");
+    return entry;
+  }
+
   function renderDirectRoster() {
     const filter = $("filter").value.trim().toLowerCase();
     const container = $("directRoster");
@@ -1676,6 +1687,13 @@
     const desktop = mergedDirectory();
     const allMembers = [...desktop, ...mobileDevices];
     $("memberCount").textContent = allMembers.length + " 位";
+    // A discussion is independent of the roster, even with no matching member.
+    if (!sidebarDialogue && typeof window.openThoughtDialogue === "function") {
+      const sidebar = $("sideScroll");
+      sidebarDialogue = privateDialogueEntry("invite-btn");
+      sidebar.insertBefore(sidebarDialogue, sidebar.firstChild);
+    }
+    if (!allMembers.length && sidebarDialogue) return;
     let rendered = 0;
     for (const hostId of HOST_ORDER) {
       const info = hostInfo(hostId);
@@ -1738,7 +1756,9 @@
       }
       container.append(group);
     }
-    if (filter && !rendered) container.append(make("small", "未找到匹配的成员。"));
+    if (filter && !rendered) {
+      container.append(make("small", "未找到匹配的成员。"));
+    }
   }
 
   function showGroups() {

@@ -53,6 +53,11 @@ function sanitizePlainCopy(raw) {
     ["\\bAPI\\b", "接口"],
     ["\\bAgent\\b", "助手"],
     ["\\bbug\\b", "问题"],
+    ["\\bexo_organ\\b", "外骨骼调度"],
+    ["\\bexo-organ\\b", "外骨骼调度"],
+    ["\\bworkflow-loop\\b", "工作流调度"],
+    ["\\baudit_warning_count\\b", "核查告警数"],
+    ["\\bblank_noise_ratio\\b", "空白噪声比"],
     ["作战" + "室", "协作页"],
     ["词法" + "检索", "关键词查找"],
     ["外部向量" + "库", "外部智能检索"],
@@ -108,7 +113,93 @@ function sanitizePlainCopy(raw) {
   s = s.replace(/右侧(?:右侧)+卡片/g, "右侧卡片");
   s = s.replace(/([\u4e00-\u9fa5])[ \t]+([\u4e00-\u9fa5])/g, "$1$2");
   s = s.replace(/([\u4e00-\u9fa5])[ \t]+([\u4e00-\u9fa5])/g, "$1$2");
+  s = s.replace(/\bwf-[a-z0-9]{4,}(?:-[a-z0-9]+)*\b/gi, "本轮工作流");
   return s;
+}
+
+var HUMAN_METRIC_LABELS = {
+  audit_warning_count: "核查告警数",
+  blank_noise_ratio: "空白噪声比",
+  warning_count: "告警数",
+  error_count: "错误数",
+  fail_count: "失败数",
+  failed_count: "失败数",
+  pass_count: "通过数",
+  passed_count: "通过数",
+  pass_rate: "通过率",
+  total_count: "总数",
+  peak_count: "峰数量",
+  kept_peaks: "保留峰数",
+  removed_peaks: "清理峰数",
+  residual_ratio: "残差比",
+  noise_ratio: "噪声比",
+  snr: "信噪比",
+  elapsed_ms: "耗时(ms)",
+  duration_ms: "耗时(ms)",
+  score: "评分",
+  coverage: "覆盖率"
+};
+
+function humanizeMetricKey(rawKey) {
+  var k = String(rawKey == null ? "" : rawKey).trim();
+  if (!k) return "";
+  var low = k.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(HUMAN_METRIC_LABELS, low)) {
+    return HUMAN_METRIC_LABELS[low];
+  }
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(k)) {
+    return k.replace(/_/g, " ");
+  }
+  return k;
+}
+
+function shortenAbsolutePathForDisplay(rawPath) {
+  var s = String(rawPath == null ? "" : rawPath).trim();
+  if (!s) return "";
+  var isWinAbs = /^[A-Za-z]:[\\/]/.test(s);
+  var isPosixAbs = /^\/(?:Users|home|var|tmp|opt|etc|mnt|Volumes|srv|root)\//i.test(s);
+  if (!isWinAbs && !isPosixAbs) return s;
+  var trimmed = s.replace(/[\\/]+$/, "");
+  var parts = trimmed.split(/[\\/]/).filter(Boolean);
+  if (parts.length === 0) return s;
+  return parts[parts.length - 1] || s;
+}
+
+function isSlugLikeNodeId(rawId) {
+  var s = String(rawId || "").trim();
+  if (!s || /[\u4e00-\u9fa5]/.test(s)) return false;
+  return /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(s);
+}
+
+function resolveFriendlyNodeTitle(nodeId, nodesList) {
+  var nid = String(nodeId || "").trim();
+  if (!nid || nid === "__unassigned__") return "独立任务与临时事项";
+  var nodes = Array.isArray(nodesList)
+    ? nodesList
+    : ((state && state.wbState && state.wbState.blueprint && Array.isArray(state.wbState.blueprint.nodes))
+      ? state.wbState.blueprint.nodes : []);
+  for (var i = 0; i < nodes.length; i += 1) {
+    var nd = nodes[i];
+    if (nd && String(nd.id || "").trim() === nid) {
+      var title = sanitizePlainCopy(String(nd.title || "").trim());
+      if (title && !isSlugLikeNodeId(title)) return title;
+    }
+  }
+  if (isSlugLikeNodeId(nid)) return "方案主线";
+  return sanitizePlainCopy(nid);
+}
+
+function isInternalBridgeSession(sessionObj, hostId) {
+  var s = sessionObj && typeof sessionObj === "object" ? sessionObj : {};
+  if (s.isInternal === true || s.internal === true || s.isBridge === true || s.hidden === true) return true;
+  var sid = String(s.sessionId || s.id || "").trim().toLowerCase();
+  var rawT = String(s.title || s.name || "").trim();
+  if (typeof isHeartbeatSessionTitle === "function" && isHeartbeatSessionTitle(rawT)) return true;
+  if (/^(?:exo[-_]?bridge|mcp[-_]?bridge|internal[-_]?bridge|bridge:|sys:|heartbeat)/i.test(sid)) return true;
+  if (/^(?:\[?内部桥接\]?|exo[_-]?bridge|mcp[_-]?bridge|exoskeleton[_-]?bridge|系统桥接)/i.test(rawT)) return true;
+  if (String(s.kind || "").toLowerCase() === "bridge" || String(s.role || "").toLowerCase() === "bridge") return true;
+  if (String(hostId || "").toLowerCase() === "exo_organ") return true;
+  return false;
 }
 
 function resolveFriendlyWorkflowTitle(workflowId) {
@@ -227,6 +318,13 @@ function friendlyHostName(hostId, rawName) {
   if (id === "claude-code" || id === "claude") return "Claude Code";
   if (id === "api-observer" || id === "api_observer") return "API 观察员";
   if (id === "codex") return "Codex";
+  if (id === "exo_organ" || id === "exo-organ" || id === "organ" || id === "exoskeleton") return "外骨骼调度";
+  if (id === "workflow-loop" || id === "workflow_loop") return "工作流调度";
+  if (id === "project-team" || id === "project_team") return "项目协作";
+  if (id === "wb_plan" || id === "wb-plan") return "方案规划";
+  if (id === "worker.dev" || id === "worker-dev" || id === "dev") return "开发执行者";
+  if (id === "worker.qa" || id === "worker-qa" || id === "qa") return "独立验收者";
+  if (id === "human" || id === "human:cockpit" || id === "owner") return "你";
   return sanitizePlainCopy(String(rawName || hostId || "本地助手"));
 }
 
@@ -316,6 +414,20 @@ function workspaceBaseName(wsDir, preferredName) {
   var known = lookupKnownWorkspaceName(wsDir);
   if (known) return known;
   return cleanHumanWorkspaceName(pref, wsDir);
+}
+
+function resolveCurrentWorkspaceLabel() {
+  var curWs = getTargetWorkspaceDir();
+  if (typeof getActiveSpaceObject === "function") {
+    var sp = getActiveSpaceObject();
+    var spName = String((sp && (sp.displayName || sp.name)) || "").trim();
+    if (spName && !isNoiseDisplayName(spName) && !/^[a-z0-9._-]+-[a-z0-9._-]+$/i.test(spName)) {
+      return spName;
+    }
+  }
+  var known = workspaceBaseName(curWs);
+  if (known && known.toLowerCase() === "dsh-workbench-v2") return "外骨骼";
+  return known || "当前项目";
 }
 
 function isEmptyOrBracketOnly(raw) {
@@ -517,7 +629,7 @@ function getGlobalPendingCount() {
   var curGate = getCurrentHomeGate();
   var ov = state.workspacesOverview;
   var ovCount = ov && typeof ov.needHumanCount === "number" ? ov.needHumanCount : 0;
-  var localCount = curGate.needHumanCount + curGate.handoffs.length;
+  var localCount = curGate.needHumanCount;
   return Math.max(ovCount, localCount);
 }
 
@@ -635,9 +747,22 @@ function getCurrentProjectActiveTicketCount() {
 function getKnowledgeAndMemoryBadgeStats() {
   var allMems = Array.isArray(state.memories) ? state.memories : [];
   var allPrefs = Array.isArray(state.preferences) ? state.preferences : [];
+  var shownPlaybookPathSet = {};
+  var pbItems = (state.playbooks && Array.isArray(state.playbooks.items)) ? state.playbooks.items : [];
+  for (var pi = 0; pi < pbItems.length; pi += 1) {
+    var pdp = String((pbItems[pi] && pbItems[pi].path) || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    if (pdp) shownPlaybookPathSet[pdp] = true;
+  }
+  function isPlaybookMemEntry(m) {
+    if (!m) return false;
+    var src = String(m.source || m.path || m.id || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    if (!src) return false;
+    if (shownPlaybookPathSet[src]) return true;
+    return src.indexOf("playbooks/") === 0 || src.indexOf("cortex/playbooks/") === 0;
+  }
   var activeMems = 0;
   for (var i = 0; i < allMems.length; i += 1) {
-    if (allMems[i] && !allMems[i].stale) activeMems += 1;
+    if (allMems[i] && !allMems[i].stale && !isPlaybookMemEntry(allMems[i])) activeMems += 1;
   }
   var activePrefs = 0;
   for (var j = 0; j < allPrefs.length; j += 1) {
@@ -645,10 +770,7 @@ function getKnowledgeAndMemoryBadgeStats() {
     if (p && p.revoked !== true && p.active !== false) activePrefs += 1;
   }
   var ext = (state.extSources && typeof state.extSources === "object") ? state.extSources : null;
-  var cSum = ext && ext.cortexSummary ? ext.cortexSummary : null;
-  var ownBase = (activeMems > 0 || !cSum || typeof cSum.activeFiles !== "number")
-    ? (activeMems + activePrefs)
-    : (Number(cSum.activeFiles || 0) + activePrefs);
+  var ownBase = activeMems + activePrefs;
   var extList = (ext && Array.isArray(ext.sources)) ? ext.sources : [];
   var enabledSources = 0;
   var extDocs = 0;
@@ -661,12 +783,12 @@ function getKnowledgeAndMemoryBadgeStats() {
   if (extDocs === 0 && ext && ext.totals && typeof ext.totals.externalFiles === "number" && ext.totals.externalFiles > 0) {
     extDocs = Number(ext.totals.externalFiles || 0);
   }
-  var extCount = extDocs > 0 ? extDocs : enabledSources;
   return {
     ownCount: ownBase,
+    playbookCount: pbItems.length,
     enabledSources: enabledSources,
     extDocs: extDocs,
-    total: ownBase + extCount
+    total: ownBase
   };
 }
 
@@ -694,7 +816,13 @@ function getBlueprintSubtabCounts() {
     for (var i = 0; i < projs.length; i += 1) {
       var pr = projs[i];
       if (pr && curWs && sameWorkspace(pr.workspaceDir, curWs)) {
-        ticketsCount = Number(pr.inProgressCount || 0) + Number(pr.inReviewCount || 0) + Number(pr.verifiedCount || 0);
+        var prDone = typeof pr.doneCount === "number" ? pr.doneCount : (typeof pr.completedCount === "number" ? pr.completedCount : Number(pr.verifiedCount || 0));
+        var prTotal = typeof pr.totalCount === "number"
+          ? pr.totalCount
+          : (typeof pr.totalTicketCount === "number"
+            ? pr.totalTicketCount
+            : (Number(pr.inProgressCount || 0) + Number(pr.inReviewCount || 0) + Number(pr.blockedCount || 0) + Number(pr.backlogCount || 0) + prDone));
+        ticketsCount = prTotal;
         outlineCount = Number(pr.blueprintNodeCount || 0);
         draftsCount = Number(pr.openDraftsCount || 0);
         break;
@@ -733,7 +861,9 @@ function renderGlobalBadges() {
     navMem.textContent = String(memStats.total);
     if (navMem.classList && typeof navMem.classList.add === "function") navMem.classList.add("exo-num");
     navMem.classList.toggle("hidden", memStats.total === 0);
-    navMem.title = "外骨骼记忆 " + memStats.ownCount + " 条" + (memStats.enabledSources > 0 ? (" · 已接入外部知识源 " + memStats.enabledSources + " 个（" + memStats.extDocs + " 份文档）") : "");
+    navMem.title = "外骨骼记忆与偏好 " + memStats.ownCount + " 条"
+      + (memStats.playbookCount > 0 ? (" · 情景卡与角色卡 " + memStats.playbookCount + " 张") : "")
+      + (memStats.enabledSources > 0 ? (" · 已接入外部知识源 " + memStats.enabledSources + " 个（" + memStats.extDocs + " 份文档）") : "");
   }
   var bpCounts = getBlueprintSubtabCounts();
   var tkTabCnt = $("bpSubTabTicketsCount");
@@ -769,6 +899,40 @@ function renderGlobalBadges() {
   if ($("navAssetsCount")) {
     $("navAssetsCount").textContent = String(assetsCnt);
     $("navAssetsCount").classList.toggle("hidden", assetsCnt === 0);
+  }
+  var wfWaitCnt = (state.workflowOverview && Array.isArray(state.workflowOverview.runs))
+    ? state.workflowOverview.runs.filter(function (r) { return r && r.status === "waiting_human"; }).length
+    : 0;
+  var roomWaitCnt = Array.isArray(state.roomNeedsHuman) ? state.roomNeedsHuman.length : 0;
+  // Topbar "N 份待看" ONLY surfaces genuine human decisions / workflow gates / direct room @mentions (never AI-to-AI handoff noise)
+  var pendingTotal = Math.max(total, wfWaitCnt) + (total === 0 ? roomWaitCnt : 0);
+  var pendingPill = $("pendingAttentionPill");
+  var pendingText = $("pendingAttentionText");
+  if (pendingPill) {
+    pendingPill.classList.toggle("hidden", pendingTotal <= 0);
+    if (pendingText) pendingText.textContent = pendingTotal + " 份待看";
+  }
+  var stopBtn = $("safetyStopBtn");
+  if (stopBtn) {
+    var isHalted = Boolean(state.safetyStatus && (state.safetyStatus.emergencyStopped || state.safetyStatus.halted));
+    var nowMs = Date.now();
+    var runningRuns = (state.workflowOverview && Array.isArray(state.workflowOverview.runs))
+      ? state.workflowOverview.runs.filter(function (r) { return r && r.status === "running"; })
+      : [];
+    var hasFreshRunningWf = runningRuns.some(function (r) {
+      var ts = Date.parse(String(r.updatedAt || r.startedAt || r.createdAt || ""));
+      return isFinite(ts) && (nowMs - ts) < 15 * 60 * 1000;
+    });
+    var showStopOnCollab = state.activeView === "collab" && runningRuns.length > 0;
+    var hideStop = !isHalted && !hasFreshRunningWf && !showStopOnCollab;
+    stopBtn.classList.toggle("is-quiet-hidden", hideStop);
+    stopBtn.classList.toggle("hidden", hideStop);
+  }
+  var wsWrap = $("wsPickerWrap");
+  if (wsWrap && wsWrap.classList) {
+    var curProjName = resolveCurrentWorkspaceLabel();
+    var dupBrand = state.activeView === "home" && curProjName === "外骨骼";
+    wsWrap.classList.toggle("is-same-as-brand", dupBrand);
   }
   syncCollabNavVisibility();
 }
@@ -830,7 +994,7 @@ function renderSidebarSessions() {
     var isCollapsed = Boolean(collapsedMap[h.hostId]);
     if (h.isMobile) {
       return '<div class="session-host-group" data-exo-session-tree="1" data-host-online="' + (h.online ? '1' : '0') + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
-        '<button type="button" class="session-host-row" style="min-height:28px" data-open-modal="pairModal">' +
+        '<button type="button" class="session-host-row" style="min-height:28px" data-open-modal="pairModal" title="ShellMind 手机" aria-label="ShellMind 手机">' +
           '<span class="session-host-main">' +
             '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
             '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
@@ -868,7 +1032,7 @@ function renderSidebarSessions() {
           (hasWebKids
             ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话') + '">' + chevronSvg + '</button>'
             : '') +
-          '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-modal="webAiModal">' +
+          '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-modal="webAiModal" title="网页 AI（浏览器）" aria-label="网页 AI（浏览器）">' +
             '<span class="session-host-main">' +
               '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
               '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
@@ -971,7 +1135,7 @@ function renderSidebarSessions() {
         (hasKids
           ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话列表') + '">' + chevronSvg + '</button>'
           : '') +
-        '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-host-peek="' + escapeHtml(h.hostId) + '">' +
+        '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-host-peek="' + escapeHtml(h.hostId) + '" title="' + escapeHtml(h.label) + '" aria-label="' + escapeHtml(h.label) + '">' +
           '<span class="session-host-main">' +
             '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
             '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
@@ -1021,7 +1185,19 @@ function enhanceSidebarSessionsTreeDom(box) {
     } else {
       onlineCount += 1;
     }
-    if (alreadyEnhanced) continue;
+    if (alreadyEnhanced) {
+      if (headRow) {
+        var modAttrDone = headRow.getAttribute("data-open-modal") || "";
+        if (modAttrDone === "webAiModal") {
+          headRow.setAttribute("title", "网页 AI（浏览器）");
+          headRow.setAttribute("aria-label", "网页 AI（浏览器）");
+        } else if (modAttrDone === "pairModal") {
+          headRow.setAttribute("title", "ShellMind 手机");
+          headRow.setAttribute("aria-label", "ShellMind 手机");
+        }
+      }
+      continue;
+    }
     grp.setAttribute("data-exo-session-tree", "1");
     grp.setAttribute("data-host-online", isOffline ? "0" : "1");
     if (!headRow) continue;
@@ -1029,6 +1205,20 @@ function enhanceSidebarSessionsTreeDom(box) {
       || (headRow.getAttribute("data-open-modal") === "webAiModal" ? "web-ai" : "")
       || (headRow.getAttribute("data-open-modal") === "pairModal" ? "shellmind" : "");
     if (hostId) grp.setAttribute("data-host-group-id", hostId);
+    if (hostId === "web-ai" || headRow.getAttribute("data-open-modal") === "webAiModal") {
+      headRow.setAttribute("title", "网页 AI（浏览器）");
+      headRow.setAttribute("aria-label", "网页 AI（浏览器）");
+    } else if (hostId === "shellmind" || headRow.getAttribute("data-open-modal") === "pairModal") {
+      headRow.setAttribute("title", "ShellMind 手机");
+      headRow.setAttribute("aria-label", "ShellMind 手机");
+    } else {
+      var hostNameNode = headRow.querySelector && headRow.querySelector(".session-host-name");
+      var fallbackLabel = (hostNameNode && hostNameNode.textContent) ? String(hostNameNode.textContent).trim() : friendlyHostName(hostId, hostId);
+      if (fallbackLabel) {
+        if (!headRow.getAttribute("title")) headRow.setAttribute("title", fallbackLabel);
+        if (!headRow.getAttribute("aria-label")) headRow.setAttribute("aria-label", fallbackLabel);
+      }
+    }
     headRow.style.minHeight = "28px";
 
     var childNodes = [];
@@ -1299,15 +1489,16 @@ function syncCollabNavVisibility() {
   if (!item) return;
   item.classList.remove("hidden");
   if (badge) {
-    var lanes = getMergedCollabLanes();
-    var activeTopics = (Array.isArray(state.topicTasks) ? state.topicTasks : [])
-      .filter(function (t) { return t && t.attentionState !== "done" && t.attentionState !== "idle"; }).length;
-    var activeThoughts = (Array.isArray(state.thoughtTopics) ? state.thoughtTopics : [])
-      .filter(function (t) { return t && t.status !== "concluded" && t.status !== "stopped" && t.status !== "done"; }).length;
-    var activeCnt = lanes.filter(function (l) { return l.laneState !== "done"; }).length + activeTopics + activeThoughts;
+    // Only count explicit orchestration lanes (never ordinary live chat sessions, thought topics or free-topic cards)
+    // so the Workflow sidebar badge stays aligned with active workflow runs + explicit collab lanes.
+    var lanes = getMergedCollabLanes().filter(function (l) {
+      return l && l.laneState !== "done" && l.kind !== "session";
+    });
+    var activeCnt = lanes.length;
     badge.textContent = String(activeCnt);
     badge.classList.toggle("hidden", activeCnt === 0);
     var hasStalled = lanes.some(function (l) { return l.laneState === "stalled"; });
     badge.classList.toggle("is-alert", hasStalled);
+    badge.title = activeCnt > 0 ? ("当前有 " + activeCnt + " 路活跃协同任务") : "";
   }
 }

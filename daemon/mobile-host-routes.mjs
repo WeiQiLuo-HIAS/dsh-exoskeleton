@@ -10,14 +10,14 @@ import { duringRead } from "./mobile-workspace-read.mjs";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { mobileReceiver, receiverHost, mergeMobileSessions, originalRequired, selectedMobileHistory } from "./mobile-project-receiver.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { sendMaterialOnce } from "./session-material.mjs";
 import { codexHost, codexPairRequired, codexReadCommand, listMobileCodex, mobileCodexHistory, mobileCodexTurn, preflightCodexMaterial } from "./mobile-codex-target.mjs";
 import { checkMobileReceipt, mobileReceipt, resolveMobileTarget, sameProject, standaloneAg } from "./mobile-session-target.mjs";
 import { historyTurnReader, mobileTurnIdentity, readMobileTurn, sendMobileTurn, supportsMobileTurns, unavailableTurn } from "./mobile-turn-route.mjs";
-import { resolveHumanProjectName, sanitizeHumanSessionTitle } from "./workspace-display.mjs";
+import { filterHumanVisibleWorkspaces, resolveHumanProjectName, sanitizeHumanSessionTitle, workspacePathKey } from "./workspace-display.mjs";
 import { listPushedPreviews, registerSessionPreviewWorkspaces } from "./mobile-file-share.mjs";
 import { enrichAssistantMessagesWithAttachments } from "./mobile-session-media.mjs";
 import { cleanStr as cleanStrShared, sameWorkspace } from "../core/shared-text-ws.mjs";
@@ -69,6 +69,66 @@ const EDGE_TASK_MAX_WAIT_MS = 25_000;
 const EDGE_TASK_MAX_QUEUE = 128;
 const EDGE_TASK_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const EDGE_TASK_FINAL_STATES = new Set(["completed", "failed", "expired", "late_completed", "late_failed"]);
+const MAX_CREATE_TEXT_CHARS = 20_000;
+const ANTIGRAVITY_MODEL_OPTIONS = Object.freeze([
+  Object.freeze({ id: "flash_lite", label: "Flash Lite (极速)" }),
+  Object.freeze({ id: "flash", label: "Flash (均衡快速)" }),
+  Object.freeze({ id: "pro", label: "Pro (深度推理)" }),
+  Object.freeze({ id: "gemini-4-hydrogen-high", label: "Gemini Hydrogen (High)" }),
+  Object.freeze({ id: "gemini-4-neon-high", label: "Gemini Neon (High)" }),
+]);
+const CREATE_UNSUPPORTED_SELECTION_KEYS = new Set([
+  "sessionmode", "accountscope",
+  "tier", "effort", "reasoning", "reasoninglevel", "reasoningeffort", "modelreasoningeffort",
+  "thinking", "thinkinglevel", "thinkingbudget", "thinkingeffort", "servicetier", "modeltier",
+  "thoughtlevel", "reasoningbudget", "thinkingmode", "modelconfig", "thinkingconfig",
+  "reasoningconfig", "reasoningtier", "thinkingtier", "modelprofile", "profile", "modelsettings",
+  "generationconfig", "reasoningsettings", "generationconfigthinkingconfig",
+  "modelid", "modelname", "requestedmodel", "actualmodel", "modeleffort",
+]);
+const BARE_WIN_PATH_RE = /^[A-Za-z]:[\\/][^\r\n]*$/;
+const BARE_POSIX_PATH_RE = /^\/(?:Users|home|var|tmp|mnt|opt)(?:\/[^\r\n]*)?$/;
+const NATURAL_PROSE_HINT_RE = /[，。！？；：（）【】、]|(?:\s+(?:is|are|was|were|has|have|had|the|and|for|with|from|to|in|on|of|fix|fixed|update|updated|add|added|check|run|running|build|test)\s+)/i;
+
+function isBareFsPathSummary(raw) {
+  const s = typeof raw === "string" ? raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  if (!s) return false;
+  if (!BARE_WIN_PATH_RE.test(s) && !BARE_POSIX_PATH_RE.test(s)) return false;
+  if (NATURAL_PROSE_HINT_RE.test(s)) return false;
+  if (/\s+[\u4e00-\u9fff]/.test(s)) return false;
+  return true;
+}
+
+function sanitizeModelOptions(rawModels, limit = 32) {
+  if (!Array.isArray(rawModels)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of rawModels) {
+    if (!m) continue;
+    const isStr = typeof m === "string";
+    const id = cleanStr(isStr ? m : (m.id || m.model), 100);
+    if (!id) continue;
+    const provider = isStr ? "" : cleanStr(m.provider || m.providerId || m.providerName || "", 80);
+    const dedupKey = `${provider.toLowerCase()}::${id.toLowerCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const label = isStr ? id : cleanStr(m.label || m.name || id, 120);
+    out.push({ id, label, ...(provider ? { provider } : {}) });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function isValidCreateWorkspacePath(rawWs) {
+  if (typeof rawWs !== "string") return false;
+  const ws = rawWs.trim();
+  if (!ws || ws.length > 400) return false;
+  if (/[\x00-\x1f\x7f]/.test(ws)) return false;
+  if (/^\\\\/.test(ws) || /^\/\/[^/]/.test(ws)) return false;
+  if (ws.split(/[\\/]+/).includes("..")) return false;
+  if (!isAbsolute(ws) && !/^[A-Za-z]:[\\/]/.test(ws)) return false;
+  return true;
+}
 
 const cleanStr = (v, max = 240) => cleanStrShared(v, max);
 const cleanSingleLine = (v, max = 140) => {
@@ -1283,6 +1343,7 @@ export async function sendMobileCreation(body, {send, create, deviceId, timeoutM
       [body.hostId,body.targetHostId].some(host => present(host) && !["antigravity","auto"].includes(cleanStr(host))))
     return {ok:false, status:400, reason:"target_mismatch", error:"已有会话或其他宿主不能改成新建反重力会话。"};
   const text = body.text.trim();
+  const optionalTitle = typeof body.title === "string" && body.title.trim() ? cleanSingleLine(body.title, 120) : "";
   const keys = [body.idempotencyKey, body.requestId].filter(present);
   const key = keys[0];
   if ((keys.length && !validCreationId(key)) || new Set(keys).size > 1)
@@ -1300,6 +1361,7 @@ export async function sendMobileCreation(body, {send, create, deviceId, timeoutM
       response = await send("/api/exoskeleton/sessions/send", {
         targetHostId:"antigravity", mode:"new", requireNativeCreation:true, idempotencyKey,
         fromHost:"shellmind:http", message:text, timeoutMs, waitForReply:false,
+        ...(optionalTitle ? {title:optionalTitle} : {}),
         ...(body.model ? {model:body.model} : {}),
         ...(body.workspaceDir ? {workspaceDir:body.workspaceDir} : {}),
       });
@@ -1333,14 +1395,14 @@ export async function sendMobileCreation(body, {send, create, deviceId, timeoutM
   } else {
     // Older callers supplied neither a model nor a stable ID. Do not invent
     // replay protection or retry this one-shot request on an ambiguous result.
-    try { created = await create({title:text.slice(0,48), prompt:text, tags:["exoskeleton-relay"], timeoutMs}); }
+    try { created = await create({title:optionalTitle || text.slice(0,48), prompt:text, tags:["exoskeleton-relay"], timeoutMs}); }
     catch { return unconfirmedCreation(); }
     id = created?.conversationId;
     if (created?.ok !== true || !validCreationId(id) || !sameCreation(created,id)) return unconfirmedCreation();
   }
   return {ok:true, hostId:"antigravity", hostName:"Antigravity", conversationId:id, sessionId:id,
     ...(key ? {requestId:key, deliveryId, idempotent} : {}),
-    title:cleanStr(created.title || text, 140), runState:creationState(created.runState),
+    title:cleanStr(created.title || optionalTitle || text, 140), runState:creationState(created.runState),
     deliveryStatus:"created_live", queued:false, readConfirmed, completed:false,
     ackStatus:readConfirmed ? created.ackStatus : "unacked",
     execution:requestedExecution(body.model),
@@ -1362,6 +1424,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
   const getFrpStatus = typeof opts.getFrpStatus === "function" ? opts.getFrpStatus : () => null;
   const touchMobileDevice = typeof opts.touchMobileDevice === "function" ? opts.touchMobileDevice : null;
   const getWorkspaceDir = typeof opts.getWorkspaceDir === "function" ? opts.getWorkspaceDir : () => "";
+  const getWorkspacesPayload = typeof opts.getWorkspacesPayload === "function" ? opts.getWorkspacesPayload : null;
   const invokeKernelTool = typeof opts.invokeKernelTool === "function" ? opts.invokeKernelTool : null;
   const resolveQuestionAcrossWorkspaces = typeof opts.resolveQuestionAcrossWorkspaces === "function" ? opts.resolveQuestionAcrossWorkspaces : null;
   const searchMemory = typeof opts.searchMemory === "function" ? opts.searchMemory : null;
@@ -2043,6 +2106,8 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       const status = callable ? "在线 · 可直连" : "在线 · 仅留信";
       hosts.push({
         hostId: s.hostId, hostName: s.hostName || s.hostId, online: true, callable, status, provides, mode,
+        ...(typeof s.supportsCreateLive === "boolean" ? { supportsCreateLive: s.supportsCreateLive } : {}),
+        ...(Array.isArray(s.models) ? { models: sanitizeModelOptions(s.models, 32) } : {}),
         activeSessionsCount: isAgy ? agyActivities.length : (s.hostId === "dsh" ? activeDshCount : 0), updatedAt: s.updatedAt || "",
       });
     }
@@ -2368,10 +2433,10 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         return { hostId: "antigravity", hostName: "Antigravity", source: "conversation_service", hasLsCredentials: true, sessions: sortedSessions };
       }
       const fb = buildCachedFallbackSessions({ forceRefresh });
-      return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: true, warning: `Antigravity 返回 HTTP ${res.status}`, sessions: fb.sessions };
+      return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: false, warning: `Antigravity 返回 HTTP ${res.status}`, sessions: fb.sessions };
     } catch (err) {
       const fb = buildCachedFallbackSessions({ forceRefresh });
-      return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: true, warning: err instanceof Error ? err.message : String(err), sessions: fb.sessions };
+      return { hostId: "antigravity", hostName: "Antigravity", source: fb.hasBrainLive ? "brain_live" : (fb.hasCachedEntries ? "title_cache" : "hook_fallback"), hasLsCredentials: false, warning: err instanceof Error ? err.message : String(err), sessions: fb.sessions };
     }
   }
 
@@ -2979,29 +3044,88 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
       if (paired && (!filterHost || filterHost === "codex")) {
         const dir = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("workspaceDir") || "";
         const listed = await listMobileCodex(paired.api, dir);
-        if (listed.ok) groups.push(codexHost(listed.sessions));
-        else if (filterHost === "codex") { sendJson(res, listed.status, listed); return; }
+        if (listed.ok) {
+          const codexCanCreate = Boolean(opts.codexMobile && typeof opts.codexMobile.createCodexMobile === "function");
+          const baseCodex = codexHost(listed.sessions);
+          groups.push({
+            ...baseCodex,
+            ...(codexCanCreate ? { callable: true } : {}),
+            supportsCreateLive: codexCanCreate,
+            models: sanitizeModelOptions(listed.models || opts.codexMobile?.models, 32),
+            createUnavailableReason: codexCanCreate ? "" : "本机 Codex 暂不支持远程新建会话，可直接进入已有会话",
+          });
+        } else if (filterHost === "codex") { sendJson(res, listed.status, listed); return; }
       }
       if (!filterHost || filterHost === "antigravity") {
         const [legacy, receiver] = await Promise.all([
           forceRefresh ? queryAntigravitySessions({ forceRefresh: true }) : displayAntigravitySessions(),
           pairedPhone(req) ? mobileReceiver(opts.projectReceiver) : null,
         ]);
-        groups.push(receiverHost(legacy, receiver, !!legacy.hasLsCredentials));
+        const agCanCreate = Boolean(legacy.hasLsCredentials);
+        groups.push({
+          ...receiverHost(legacy, receiver, agCanCreate),
+          supportsCreateLive: agCanCreate,
+          models: ANTIGRAVITY_MODEL_OPTIONS.map((m) => ({ ...m })),
+          createUnavailableReason: agCanCreate ? "" : "反重力直连通道暂未就绪，请保持电脑端反重力运行",
+        });
       }
       for (const h of hosts) {
         if (h.hostId === "codex" || h.hostId === "antigravity" || (filterHost && h.hostId !== filterHost)) continue;
         if (h.hostId === "dsh" && pairedPhone(req)) {
           const result = await dispatchInternalJson("/api/exoskeleton/sessions?hostId=dsh").catch(() => null);
           const rows = Array.isArray(result?.data?.sessions) ? result.data.sessions : [];
-          groups.push({ hostId: "dsh", hostName: h.hostName, callable: h.callable, mode: h.mode,
-            sessions: rows.filter(s => s.hostId === "dsh" && s.id).map(s => ({ ...s, sessionId: s.id })) });
+          const dshHostInfo = Array.isArray(result?.data?.hosts)
+            ? (result.data.hosts.find((x) => x?.hostId === "dsh") || null)
+            : null;
+          const dshHasSendMessage = Boolean(
+            (Array.isArray(h.provides) && h.provides.some((p) => p?.id === "session.sendMessage"))
+            || dshHostInfo?.supportsCreateLive,
+          );
+          const dshCanCreate = Boolean((h.callable && dshHasSendMessage) || dshHostInfo?.supportsCreateLive === true);
+          groups.push({
+            hostId: "dsh",
+            hostName: h.hostName,
+            callable: h.callable,
+            mode: h.mode,
+            supportsCreateLive: dshCanCreate,
+            models: sanitizeModelOptions(dshHostInfo?.models, 32),
+            createUnavailableReason: dshCanCreate ? "" : "DSH 实时新建会话通道暂未就绪，请确认电脑端 DSH 已连接",
+            sessions: rows.filter(s => s.hostId === "dsh" && s.id).map(s => ({ ...s, sessionId: s.id })),
+          });
           continue;
         }
         const cols = snap?.tickets?.columns || {};
         const items = [...(Array.isArray(cols.inProgress) ? cols.inProgress : []), ...(Array.isArray(cols.inReview) ? cols.inReview : [])].slice(0, 8);
+        let dshHostInfo = null;
+        if (h.hostId === "dsh" && typeof webServer.dispatch === "function") {
+          const result = await dispatchInternalJson("/api/exoskeleton/sessions?hostId=dsh").catch(() => null);
+          dshHostInfo = Array.isArray(result?.data?.hosts)
+            ? (result.data.hosts.find((x) => x?.hostId === "dsh") || null)
+            : null;
+        }
+        const isDsh = h.hostId === "dsh";
+        const dshHasSendMessage = Boolean(
+          (Array.isArray(h.provides) && h.provides.some((p) => p?.id === "session.sendMessage"))
+          || dshHostInfo?.supportsCreateLive,
+        );
+        const canCreate = isDsh
+          ? Boolean((h.callable && dshHasSendMessage) || dshHostInfo?.supportsCreateLive === true)
+          : Boolean(h.supportsCreateLive);
+        const models = isDsh
+          ? sanitizeModelOptions(dshHostInfo?.models, 32)
+          : sanitizeModelOptions(h.models, 32);
+        const createUnavailableReason = canCreate
+          ? ""
+          : (isDsh
+            ? "DSH 实时新建会话通道暂未就绪，请确认电脑端 DSH 已连接"
+            : (h.online === false
+              ? `${h.hostName || h.hostId} 当前离线，无法新建会话`
+              : `${h.hostName || h.hostId} 暂不支持远程新建会话`));
         groups.push({
           hostId: h.hostId, hostName: h.hostName, callable: h.callable, mode: h.mode,
+          supportsCreateLive: canCreate,
+          models,
+          createUnavailableReason,
           workspace: { dir: wsDir, name: resolveHumanProjectName(wsDir, { exoHome, fallback: "默认工作区" }) },
           sessions: items.map((t) => ({ id: cleanStr(t?.ticketId || t?.id, 80), hostId: h.hostId, title: cleanStr(t?.title || t?.goal || "进行中任务", 140), runState: "RUN_STATE_RUNNING", updatedAt: cleanStr(t?.updatedAt, 60), source: "host_state" })),
         });
@@ -3014,8 +3138,11 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         const cachedTitle = hid === "antigravity" && sid ? cleanSingleLine(titleCacheMap.get(sid)?.title, 140) : "";
         const rawTitle = cleanSingleLine(s.title, 140);
         const chosenTitle = !isPlaceholderSessionTitle(rawTitle) ? rawTitle : (!isPlaceholderSessionTitle(cachedTitle) ? cachedTitle : rawTitle);
+        const hasSummaryStr = typeof s.summary === "string";
+        const cleanedSummary = hasSummaryStr ? (isBareFsPathSummary(s.summary) ? "" : s.summary) : undefined;
         return {
           ...s,
+          ...(hasSummaryStr ? { summary: cleanedSummary } : {}),
           title: sanitizeHumanSessionTitle(chosenTitle, { hostId: hid, workspaceDir: ws, sessionId: sid, exoHome }),
           ...(ws ? { projectName: resolveHumanProjectName(ws, { exoHome }) } : {}),
         };
@@ -3033,9 +3160,25 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
         const sessionDirs = visible.map((s) => cleanStr(s?.workspaceDir, 400)).filter(Boolean);
         if (sessionDirs.length > 0) registerSessionPreviewWorkspaces(sessionDirs, { exoHome });
       } catch {}
+      const workspaces = buildMobileWorkspaces(wsDir, visible);
       const receiptSupported=!!pairedPhone(req) && supportsMobileTurns(turnRelay(),filterHost);
-      sendJson(res, 200, { ok: true, hostId: filterHost || "all", groups: cleanGroups, sessions: visible,
+      sendJson(res, 200, { ok: true, hostId: filterHost || "all", groups: cleanGroups, sessions: visible, workspaces,
         ...(receiptSupported ? {receiptSupported:true} : {}) });
+    }),
+    reg("/api/exoskeleton/mobile/sessions/create", "POST", async (req, res) => {
+      const sender = pairedPhone(req);
+      if (!sender) {
+        sendJson(res, 403, { ok: false, reason: "pair_required", error: "请使用已配对的手机新建电脑会话。" });
+        return;
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (e) {
+        sendJson(res, 400, { ok: false, reason: "invalid_body", error: e instanceof Error ? e.message : "请求体格式无效。" });
+        return;
+      }
+      const result = await createMobileSession(body, sender);
+      const { status: httpStatus, ...payload } = result || {};
+      sendJson(res, payload.ok === true ? 200 : (Number.isInteger(httpStatus) ? httpStatus : 400), payload);
     }),
     reg("/api/exoskeleton/mobile/update", "POST", async (req, res) => {
       if (!pairedPhone(req)) { sendJson(res, 403, { ok: false, reason: "pair_required", error: "请使用已配对的手机检查更新。" }); return; }
@@ -4142,6 +4285,521 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
     }),
   ];
 
+  function buildMobileWorkspaces(fallbackWsDir, visibleSessions) {
+    let wsPayload = null;
+    if (getWorkspacesPayload) {
+      try { wsPayload = getWorkspacesPayload(); } catch { wsPayload = null; }
+    }
+    const activeKey = workspacePathKey(wsPayload?.activeWorkspaceDir || fallbackWsDir || "");
+    const byKey = new Map();
+    const pushDir = (rawDir, isActiveHint = false) => {
+      if (typeof rawDir !== "string") return;
+      const dir = rawDir.trim();
+      if (!dir || dir === "@all" || /^group-/i.test(dir) || !isValidCreateWorkspacePath(dir)) return;
+      const key = workspacePathKey(dir);
+      if (!key) return;
+      const isActive = Boolean(isActiveHint || (activeKey && key === activeKey));
+      const existing = byKey.get(key);
+      if (existing) {
+        if (isActive) existing.active = true;
+        return;
+      }
+      byKey.set(key, { workspaceDir: dir, active: isActive });
+    };
+    const isEphemeralSessionWorkspace = (dir) => {
+      const norm = String(dir || "").trim().replace(/[\\/]+$/, "");
+      if (!norm) return true;
+      const leaf = norm.split(/[\\/]/).pop() || "";
+      if (/^(?:new-chat(?:-\d+)?|trajectory-id-[a-f0-9-]+|c-users-[a-z0-9_-]+)$/i.test(leaf)) return true;
+      if (/[\\/]worktrees[\\/]/i.test(norm) || /[\\/]Downloads[\\/]/i.test(norm)) return true;
+      return false;
+    };
+    const payloadList = Array.isArray(wsPayload?.workspaces) ? wsPayload.workspaces : [];
+    if (payloadList.length > 0) {
+      for (const w of payloadList) {
+        if (typeof w === "string") pushDir(w, false);
+        else if (w && typeof w === "object") pushDir(w.workspaceDir, Boolean(w.isActive || w.active));
+      }
+    } else if (fallbackWsDir) {
+      pushDir(fallbackWsDir, true);
+    }
+    for (const s of Array.isArray(visibleSessions) ? visibleSessions : []) {
+      if (s && typeof s.workspaceDir === "string" && s.workspaceDir.trim()) {
+        if (isEphemeralSessionWorkspace(s.workspaceDir)) continue;
+        pushDir(s.workspaceDir, false);
+      }
+    }
+    const filtered = filterHumanVisibleWorkspaces([...byKey.values()], {
+      getDir: (item) => item.workspaceDir,
+      exoHome,
+    }).slice(0, 20);
+    return filtered.map((item) => ({
+      workspaceDir: item.workspaceDir,
+      name: resolveHumanProjectName(item.workspaceDir, { exoHome }),
+      active: Boolean(item.active),
+    }));
+  }
+
+  async function createMobileSession(body, sender) {
+    if (!sender || !cleanStr(sender.deviceId, 120)) {
+      return { ok: false, status: 403, reason: "pair_required", error: "请使用已配对的手机新建电脑会话。" };
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, reason: "invalid_body", error: "请提供有效的 JSON 请求对象。" };
+    }
+    for (const [k, v] of Object.entries(body)) {
+      if (!present(v) && k !== "sessionMode" && k !== "accountScope") continue;
+      if ((k === "sessionMode" || k === "accountScope") && v === undefined) continue;
+      const normKey = k.replace(/[\s_.-]/g, "").toLowerCase();
+      if (CREATE_UNSUPPORTED_SELECTION_KEYS.has(normKey)) {
+        return {
+          ok: false,
+          status: 400,
+          reason: "unsupported_selection_field",
+          error: "当前新建会话入口不支持指定隐式思考档位、运行模式或账号范围，请使用标准的 model / provider 字段。",
+        };
+      }
+    }
+    if ([body.sessionId, body.targetSessionId, body.conversationId].some(present)
+        || (present(body.mode) && String(body.mode).trim().toLowerCase() !== "new")
+        || body.queueOnly === true) {
+      return {
+        ok: false,
+        status: 400,
+        reason: "invalid_create_target",
+        error: "新建会话入口不能携带已有会话编号、existing 模式或仅留信参数。",
+      };
+    }
+
+    if ((body.hostId != null && typeof body.hostId !== "string")
+        || (body.targetHostId != null && typeof body.targetHostId !== "string")) {
+      return { ok: false, status: 400, reason: "invalid_host", error: "目标宿主参数必须是字符串。" };
+    }
+    const rawHostId = typeof body.hostId === "string" ? body.hostId.trim() : "";
+    const rawTargetHostId = typeof body.targetHostId === "string" ? body.targetHostId.trim() : "";
+    if (rawHostId && rawTargetHostId && rawHostId !== rawTargetHostId) {
+      return { ok: false, status: 400, reason: "conflicting_targets", error: "hostId 与 targetHostId 不一致，请重新选择目标宿主。" };
+    }
+    const hostId = rawHostId || rawTargetHostId;
+    if (!hostId || hostId.toLowerCase() === "auto" || hostId.length > 80 || /[\x00-\x1f\x7f]/.test(hostId)) {
+      return { ok: false, status: 400, reason: "host_required", error: "请明确指定要新建会话的目标宿主，不支持留空或 auto。" };
+    }
+
+    const rawTextCandidates = [body.text, body.message, body.prompt];
+    if (rawTextCandidates.some((v) => v != null && typeof v !== "string")) {
+      return { ok: false, status: 400, reason: "invalid_text", error: "消息正文必须为文本字符串。" };
+    }
+    const nonEmptyTexts = rawTextCandidates
+      .filter((v) => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim());
+    if (new Set(nonEmptyTexts).size > 1) {
+      return { ok: false, status: 400, reason: "conflicting_text", error: "text、message 与 prompt 字段内容不一致，请保留一份。" };
+    }
+    const text = nonEmptyTexts[0] || "";
+    if (!text || text.includes("\0")) {
+      return { ok: false, status: 400, reason: "missing_text", error: "请输入新会话的首条消息内容。" };
+    }
+    if (text.length > MAX_CREATE_TEXT_CHARS) {
+      return { ok: false, status: 400, reason: "text_too_long", error: `首条消息过长，最多支持 ${MAX_CREATE_TEXT_CHARS} 字符。` };
+    }
+
+    let cleanTitle = "";
+    if (present(body.title)) {
+      if (typeof body.title !== "string" || body.title.includes("\0") || body.title.trim().length > 120) {
+        return { ok: false, status: 400, reason: "invalid_title", error: "会话标题需为不超过 120 字符的有效文本。" };
+      }
+      cleanTitle = cleanSingleLine(body.title, 120);
+    }
+
+    let cleanWs = "";
+    if (present(body.workspaceDir)) {
+      if (!isValidCreateWorkspacePath(body.workspaceDir)) {
+        return { ok: false, status: 400, reason: "invalid_workspace", error: "工作区路径必须为不含路径穿越与控制字符的绝对路径。" };
+      }
+      cleanWs = body.workspaceDir.trim();
+    }
+
+    let cleanModel = "";
+    if (present(body.model)) {
+      if (typeof body.model !== "string" || body.model.trim().length > 80 || /[\x00-\x1f\x7f]/.test(body.model)) {
+        return { ok: false, status: 400, reason: "invalid_model", error: "模型名称无效，最多 80 字符且不能含控制字符。" };
+      }
+      cleanModel = body.model.trim();
+    }
+
+    let cleanProvider = "";
+    if (present(body.provider)) {
+      if (typeof body.provider !== "string" || body.provider.trim().length > 80 || /[\x00-\x1f\x7f]/.test(body.provider)) {
+        return { ok: false, status: 400, reason: "invalid_provider", error: "供应商名称无效，最多 80 字符且不能含控制字符。" };
+      }
+      cleanProvider = body.provider.trim();
+    }
+
+    if ((body.requestId != null && typeof body.requestId !== "string")
+        || (body.idempotencyKey != null && typeof body.idempotencyKey !== "string")) {
+      return { ok: false, status: 400, reason: "invalid_request_id", error: "请求编号必须为有效字符串。" };
+    }
+    const rawReqId = typeof body.requestId === "string" ? body.requestId.trim() : "";
+    const rawIdem = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+    if (rawReqId && rawIdem && rawReqId !== rawIdem) {
+      return { ok: false, status: 400, reason: "request_id_mismatch", error: "requestId 与 idempotencyKey 不一致，未创建会话。" };
+    }
+    const providedKey = rawReqId || rawIdem;
+    if ((body.requestId !== undefined && body.requestId !== null && body.requestId !== "" && !validCreationId(body.requestId))
+        || (body.idempotencyKey !== undefined && body.idempotencyKey !== null && body.idempotencyKey !== "" && !validCreationId(body.idempotencyKey))
+        || (providedKey && !validCreationId(providedKey))) {
+      return { ok: false, status: 400, reason: "invalid_request_id", error: "请核对本次请求编号格式，未创建会话。" };
+    }
+    const requestId = providedKey || randomUUID();
+    const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.floor(Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS)));
+
+    // 1. Antigravity
+    if (hostId === "antigravity") {
+      if (cleanProvider) {
+        return { ok: false, status: 422, reason: "provider_unsupported", error: "当前反重力入口不能另外指定供应商，未启动任务。" };
+      }
+      if (liveHostDiscoveryBlocked || !agyCreds || isBlockedAgyChannel(agyCreds.lsAddress, agyCreds.csrfToken)) {
+        return {
+          ok: false,
+          status: 503,
+          reason: "creation_unavailable",
+          error: "反重力直连通道暂未就绪，请先保持电脑端反重力运行。",
+        };
+      }
+      const actualWs = cleanWs || "";
+      const created = await sendMobileCreation({
+        text,
+        targetHostId: "antigravity",
+        mode: "new",
+        requestId,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(cleanModel ? { model: cleanModel } : {}),
+        ...(actualWs ? { workspaceDir: actualWs } : {}),
+      }, {
+        send: dispatchInternalJson,
+        create: createAntigravityConversation,
+        deviceId: sender.deviceId,
+        timeoutMs,
+      });
+      if (!created?.ok) {
+        return { ...created, ok: false, status: created?.status || 502 };
+      }
+      const sessionId = created.sessionId || created.conversationId;
+      const nowIso = new Date(nowFn()).toISOString();
+      const projectName = actualWs ? resolveHumanProjectName(actualWs, { exoHome }) : "";
+      const finalTitle = cleanSingleLine(cleanTitle || created.title || text.slice(0, 48), 140);
+      const runState = created.runState || "RUN_STATE_UNKNOWN";
+
+      agySessionsCache = { at: 0, value: null, inFlight: null };
+      brainScanCache = { at: 0, value: null };
+      pairedHostsCache.clear();
+      loadTitleCacheFromDisk();
+      knownSubagentIds.delete(sessionId);
+      if (!isPlaceholderSessionTitle(finalTitle)) {
+        titleCacheMap.set(sessionId, {
+          id: sessionId,
+          title: finalTitle,
+          summary: cleanSingleLine(text, 120),
+          runState,
+          updatedAt: nowIso,
+          workspaceDir: actualWs,
+        });
+        persistTitleCacheToDisk();
+      }
+      const prevIdx = agyActivities.findIndex((a) => a?.id === sessionId);
+      if (prevIdx >= 0) agyActivities.splice(prevIdx, 1);
+      agyActivities.unshift({
+        id: sessionId,
+        sessionId,
+        hostId: "antigravity",
+        title: finalTitle,
+        ...(actualWs ? { workspaceDir: actualWs, projectName } : {}),
+        summary: cleanSingleLine(text, 120),
+        runState,
+        phase: isRunningState(runState) ? "waiting_llm" : "idle",
+        statusText: isRunningState(runState) ? "正在深度思考" : "待命中",
+        updatedAt: nowIso,
+        source: "mobile_create",
+      });
+      if (agyActivities.length > MAX_AGY_ACTIVITIES) agyActivities.length = MAX_AGY_ACTIVITIES;
+      notifySessionStateChange({ hostId: "antigravity", sessionId, runState, at: nowIso });
+      emitEvent("session.updated", { hostId: "antigravity", sessionId, state: "created_live", at: nowIso });
+
+      return {
+        ok: true,
+        status: 200,
+        hostId: "antigravity",
+        hostName: "Antigravity",
+        sessionId,
+        conversationId: sessionId,
+        title: finalTitle,
+        workspaceDir: actualWs,
+        projectName,
+        runState,
+        deliveryId: created.deliveryId,
+        requestId: created.requestId || requestId,
+        deliveryStatus: "created_live",
+        completed: false,
+        readConfirmed: Boolean(created.readConfirmed),
+        idempotent: Boolean(created.idempotent),
+        ...(supportsMobileTurns(turnRelay(), "antigravity") ? { receiptSupported: true } : {}),
+        ...(created.execution ? { execution: created.execution } : {}),
+        notice: created.notice || "已取得新会话编号，尚未核实签收或正式答复。",
+      };
+    }
+
+    // 2. DeepSeek Harness (DSH)
+    if (hostId === "dsh") {
+      const hosts = buildHostsList();
+      const dshHost = hosts.find((h) => h.hostId === "dsh");
+      const dshCatalog = await dispatchInternalJson("/api/exoskeleton/sessions?hostId=dsh").catch(() => null);
+      const dshCatalogHost = Array.isArray(dshCatalog?.data?.hosts)
+        ? (dshCatalog.data.hosts.find((x) => x?.hostId === "dsh") || null)
+        : null;
+      const dshSupportsSend = Boolean(
+        (dshHost?.callable && Array.isArray(dshHost.provides) && dshHost.provides.some((p) => p?.id === "session.sendMessage"))
+        || dshCatalogHost?.supportsCreateLive === true,
+      );
+      if (!dshSupportsSend) {
+        return {
+          ok: false,
+          status: 503,
+          reason: "dsh_create_unavailable",
+          error: "DSH 当前未在线或未开放实时新建会话通道，请先确认电脑端 DSH 已连接。",
+        };
+      }
+      if (cleanProvider && !cleanModel) {
+        return { ok: false, status: 400, reason: "model_required", error: "指定供应商新建 DSH 会话时，请同时选择模型。" };
+      }
+      let resolvedProvider = cleanProvider;
+      if (cleanModel && !resolvedProvider) {
+        const dshModels = sanitizeModelOptions(dshCatalogHost?.models, 64);
+        const matchedProviders = [...new Set(
+          dshModels.filter((m) => m.id === cleanModel && m.provider).map((m) => m.provider),
+        )];
+        if (matchedProviders.length === 1) {
+          resolvedProvider = matchedProviders[0];
+        } else if (matchedProviders.length > 1) {
+          return {
+            ok: false,
+            status: 400,
+            reason: "ambiguous_model",
+            providers: matchedProviders,
+            error: `模型「${cleanModel}」在多个供应商（${matchedProviders.join(" / ")}）中都存在，请明确选择供应商。`,
+          };
+        }
+      }
+      const actualWs = cleanWs || cleanStr(getWorkspaceDir(), 400) || "";
+      const idempotencyKey = "mobile:create:dsh:" + createHash("sha256")
+        .update(JSON.stringify([sender.deviceId, requestId]))
+        .digest("hex");
+      const res = await dispatchInternalJson("/api/exoskeleton/sessions/send", {
+        targetHostId: "dsh",
+        mode: "new",
+        message: text,
+        ...(actualWs ? { workspaceDir: actualWs } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(cleanModel ? { model: cleanModel } : {}),
+        ...(resolvedProvider ? { provider: resolvedProvider } : {}),
+        waitForReply: true,
+        timeoutMs,
+        idempotencyKey,
+        fromHost: "shellmind:create",
+      }).catch(() => ({ status: 502, data: {} }));
+      const rd = res?.data || {};
+      if (!Number.isInteger(res?.status) || res.status < 200 || res.status >= 300 || rd.ok !== true || !validCreationId(rd.targetSessionId)) {
+        const code = Number.isInteger(rd.status) && rd.status >= 400 && rd.status < 600
+          ? rd.status
+          : (Number.isInteger(res?.status) && res.status >= 400 && res.status < 600 ? res.status : 409);
+        return {
+          ok: false,
+          status: code,
+          reason: rd.reason || "dsh_create_failed",
+          requestId,
+          ...(validCreationId(rd.deliveryId) ? { deliveryId: rd.deliveryId } : {}),
+          error: rd.error || "DSH 未确认新会话创建结果，请回电脑核对，未自动重发。",
+        };
+      }
+      pairedHostsCache.clear();
+      const replyText = explicitHostReply(rd);
+      const hasReply = Boolean(replyText);
+      const resultWs = cleanStr(rd.delivery?.workspaceDir || rd.workspaceDir || actualWs, 400);
+      const projectName = resultWs ? resolveHumanProjectName(resultWs, { exoHome }) : "";
+      const finalTitle = cleanSingleLine(cleanTitle || rd.delivery?.title || text.slice(0, 48), 140);
+      const runState = hasReply ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING";
+      notifySessionStateChange({ hostId: "dsh", sessionId: rd.targetSessionId, runState, at: new Date(nowFn()).toISOString() });
+      return {
+        ok: true,
+        status: 200,
+        hostId: "dsh",
+        hostName: dshHost?.hostName || "DeepSeek Harness",
+        sessionId: rd.targetSessionId,
+        conversationId: rd.targetSessionId,
+        title: finalTitle,
+        workspaceDir: resultWs,
+        projectName,
+        runState,
+        deliveryId: rd.deliveryId,
+        requestId,
+        deliveryStatus: rd.deliveryStatus || "created_live",
+        completed: Boolean(hasReply),
+        ...(hasReply ? { reply: replyText } : {}),
+        ...(rd.model ? { model: rd.model } : {}),
+        ...(rd.execution ? { execution: rd.execution } : {}),
+        idempotent: rd.idempotent === true,
+        ...(supportsMobileTurns(turnRelay(), "dsh") ? { receiptSupported: true } : {}),
+        notice: hasReply ? "已新建 DSH 会话并收到首条回复。" : "已新建 DSH 会话，正在处理首条消息。",
+      };
+    }
+
+    // 3. Codex (read-only capability detection; never modifies codex files)
+    if (hostId === "codex") {
+      if (opts.codexMobile && typeof opts.codexMobile.createCodexMobile === "function") {
+        const actualWs = cleanWs || cleanStr(getWorkspaceDir(), 400) || "";
+        let res;
+        try {
+          res = await opts.codexMobile.createCodexMobile({
+            deviceId: sender.deviceId,
+            requestId,
+            text,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            ...(actualWs ? { workspaceDir: actualWs } : {}),
+            ...(cleanModel ? { model: cleanModel } : {}),
+            ...(cleanProvider ? { provider: cleanProvider } : {}),
+            timeoutMs,
+          });
+        } catch {
+          return { ok: false, status: 502, reason: "codex_create_failed", requestId, error: "创建 Codex 会话失败，请回电脑确认状态。" };
+        }
+        const sid = cleanStr(res?.sessionId || res?.conversationId || res?.threadId || "", 120);
+        if (!res || res.ok !== true || !validCreationId(sid)) {
+          const code = Number.isInteger(res?.status) && res.status >= 400 && res.status < 600 ? res.status : 409;
+          return {
+            ok: false,
+            status: code,
+            reason: res?.reason || "codex_create_failed",
+            requestId,
+            error: res?.error || "Codex 未确认新会话创建结果。",
+          };
+        }
+        pairedHostsCache.clear();
+        const resultWs = cleanStr(res.workspaceDir || actualWs, 400);
+        const projectName = resultWs ? resolveHumanProjectName(resultWs, { exoHome }) : "";
+        const finalTitle = cleanSingleLine(cleanTitle || res.title || text.slice(0, 48), 140);
+        const replyText = explicitHostReply(res);
+        const hasReply = Boolean(replyText);
+        const runState = cleanStr(res.runState, 40) || (hasReply ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING");
+        notifySessionStateChange({ hostId: "codex", sessionId: sid, runState, at: new Date(nowFn()).toISOString() });
+        return {
+          ok: true,
+          status: 200,
+          hostId: "codex",
+          hostName: "Codex",
+          sessionId: sid,
+          conversationId: sid,
+          title: finalTitle,
+          workspaceDir: resultWs,
+          projectName,
+          runState,
+          ...(res.deliveryId ? { deliveryId: res.deliveryId } : {}),
+          requestId: res.requestId || requestId,
+          deliveryStatus: res.deliveryStatus || "created_live",
+          completed: Boolean(hasReply),
+          ...(hasReply ? { reply: replyText } : {}),
+          ...(res.model ? { model: res.model } : {}),
+          idempotent: res.idempotent === true,
+          notice: res.notice || (hasReply ? "已新建 Codex 会话并收到首条回复。" : "已新建 Codex 会话，正在处理首条消息。"),
+        };
+      }
+      return {
+        ok: false,
+        status: 422,
+        reason: "codex_create_unsupported",
+        error: "本机 Codex 暂不支持远程新建会话，请先进入已有的 Codex 会话继续。",
+      };
+    }
+
+    // 4. Other online hosts declaring `session.sendMessage` (including 3rd-party bridges)
+    const hosts = buildHostsList();
+    const targetHostObj = hosts.find((h) => h.hostId === hostId);
+    const otherCatalog = await dispatchInternalJson(`/api/exoskeleton/sessions?hostId=${encodeURIComponent(hostId)}`).catch(() => null);
+    const otherCatalogHost = Array.isArray(otherCatalog?.data?.hosts)
+      ? (otherCatalog.data.hosts.find((x) => x?.hostId === hostId) || null)
+      : null;
+    const otherSupportsCreate = Boolean(
+      (targetHostObj?.callable && Array.isArray(targetHostObj.provides) && targetHostObj.provides.some((p) => p?.id === "session.sendMessage"))
+      || otherCatalogHost?.supportsCreateLive === true,
+    );
+    if (!otherSupportsCreate) {
+      return {
+        ok: false,
+        status: 422,
+        reason: "create_unsupported",
+        error: `目标宿主「${targetHostObj?.hostName || hostId}」当前未在线或暂不支持远程新建会话。`,
+      };
+    }
+    const actualWs = cleanWs || cleanStr(getWorkspaceDir(), 400) || "";
+    const safeHostTag = hostId.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 20) || "host";
+    const idempotencyKey = `mobile:create:${safeHostTag}:` + createHash("sha256")
+      .update(JSON.stringify([sender.deviceId, requestId]))
+      .digest("hex");
+    const res = await dispatchInternalJson("/api/exoskeleton/sessions/send", {
+      targetHostId: hostId,
+      mode: "new",
+      message: text,
+      ...(actualWs ? { workspaceDir: actualWs } : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+      ...(cleanModel ? { model: cleanModel } : {}),
+      ...(cleanProvider ? { provider: cleanProvider } : {}),
+      waitForReply: true,
+      timeoutMs,
+      idempotencyKey,
+      fromHost: "shellmind:create",
+    }).catch(() => ({ status: 502, data: {} }));
+    const rd = res?.data || {};
+    if (!Number.isInteger(res?.status) || res.status < 200 || res.status >= 300 || rd.ok !== true || !validCreationId(rd.targetSessionId)) {
+      const code = Number.isInteger(rd.status) && rd.status >= 400 && rd.status < 600
+        ? rd.status
+        : (Number.isInteger(res?.status) && res.status >= 400 && res.status < 600 ? res.status : 409);
+      return {
+        ok: false,
+        status: code,
+        reason: rd.reason || "host_create_failed",
+        requestId,
+        ...(validCreationId(rd.deliveryId) ? { deliveryId: rd.deliveryId } : {}),
+        error: rd.error || `宿主「${targetHostObj?.hostName || hostId}」未确认新会话创建结果。`,
+      };
+    }
+    pairedHostsCache.clear();
+    const replyText = explicitHostReply(rd);
+    const hasReply = Boolean(replyText);
+    const resultWs = cleanStr(rd.delivery?.workspaceDir || rd.workspaceDir || actualWs, 400);
+    const projectName = resultWs ? resolveHumanProjectName(resultWs, { exoHome }) : "";
+    const finalTitle = cleanSingleLine(cleanTitle || rd.delivery?.title || text.slice(0, 48), 140);
+    const runState = hasReply ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING";
+    notifySessionStateChange({ hostId, sessionId: rd.targetSessionId, runState, at: new Date(nowFn()).toISOString() });
+    return {
+      ok: true,
+      status: 200,
+      hostId,
+      hostName: targetHostObj?.hostName || otherCatalogHost?.hostName || hostId,
+      sessionId: rd.targetSessionId,
+      conversationId: rd.targetSessionId,
+      title: finalTitle,
+      workspaceDir: resultWs,
+      projectName,
+      runState,
+      deliveryId: rd.deliveryId,
+      requestId,
+      deliveryStatus: rd.deliveryStatus || "created_live",
+      completed: Boolean(hasReply),
+      ...(hasReply ? { reply: replyText } : {}),
+      ...(rd.model ? { model: rd.model } : {}),
+      idempotent: rd.idempotent === true,
+      notice: hasReply ? "已新建会话并收到首条回复。" : "已新建会话，正在处理首条消息。",
+    };
+  }
+
   async function createAntigravityConversation(input = {}) {
     if (liveHostDiscoveryBlocked || !agyCreds || isBlockedAgyChannel(agyCreds.lsAddress, agyCreds.csrfToken)) {
       return { ok: false, reason: liveHostDiscoveryBlocked ? "live_host_discovery_disabled" : "no_agy_creds", error: liveHostDiscoveryBlocked ? "当前处于测试/隔离模式，已物理禁止向本机真实 Antigravity 发起新会话" : "当前尚未拿到 Antigravity 内存态直连凭证" };
@@ -4295,6 +4953,7 @@ export function mountMobileHostRoutes(webServer, opts = {}) {
 
   return {
     recordAntigravityTelemetry, recordResolvedApproval: pushResolvedApproval, matchMemoryRefs,
+    createMobileSession,
     getLiveRunningSessionCount,
     onStateChange: (fn) => {
       if (typeof fn !== "function") return () => {};

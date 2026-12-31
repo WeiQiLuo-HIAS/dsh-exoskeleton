@@ -48,15 +48,20 @@ export async function roster(input,roomId,callerKey,resolveParticipant) {
   const items=input.participants??input.seats;
   check(items==null||Array.isArray(items),"参与者需要按列表给出。");
   if(!items?.some(item=>item?.participantId))return items;
-  check(roomId&&resolveParticipant,"请从原群选择参与者，或使用已知原会话。","room_unavailable",409);
+  check(resolveParticipant,"请从原群选择参与者，或使用已知原会话。","room_unavailable",409);
   return Promise.all(items.map(async item=>{
     if(!item?.participantId)return item;
     check(!item.sessionId&&!item.model,"请选择群成员或指定原会话其中一种。");
     const participantId=clean(item.participantId,"群成员",180);
     const hostId=clean(item.hostId||item.host,"参与端",80);
-    const member=await resolveParticipant({roomId,hostId,participantId,callerKey});
+    // Two colleagues may know the caller from different rooms. The roster
+    // identifies them, it never makes either room the destination.
+    const via=input.action==="discuss"&&item.roomId ? clean(item.roomId,"共同群",2048) : roomId;
+    check(via,"请从原群选择参与者，或使用已知原会话。","room_unavailable",409);
+    const member=await resolveParticipant({roomId:via,hostId,participantId,callerKey});
     check(member?.hostId===hostId&&member.sessionId,"没有在原群核对到该成员，未改投其他人。","member_not_found",409);
-    return {kind:"existing_session",hostId,participantId,sessionId:member.sessionId,label:member.label};
+    return {kind:"existing_session",hostId,participantId,sessionId:member.sessionId,label:member.label,
+      ...(input.action==="discuss"?{roomId:via}:{})};
   }));
 }
 
@@ -79,7 +84,7 @@ export function makeTopic(id,input,key) {
     ...(input.attachments?.length?{attachments:input.attachments}:{})});
   return t;
 }
-function aliasFor(t,key) {
+export function aliasFor(t,key) {
   if(!Object.hasOwn(t.aliases,key)) {
     let a;
     do {a="同伴 "+randomInt(100,10000);} while(Object.values(t.aliases).includes(a));
@@ -103,7 +108,7 @@ export function addSeats(t,items) {
     if(held)t.observers=t.observers.filter(p=>p!==held);
     const angle=item.perspective||item.personaHint;
     t.seats.push({host,id,key,model,effort,sessionId,label,
-      ...(existing&&item.participantId?{participantId:item.participantId}:{}),
+      ...(existing&&item.participantId?{participantId:item.participantId,...(item.roomId?{roomId:item.roomId}:{})}:{}),
       perspective:angle&&![host,model,label,item.label].includes(angle)?clean(angle,"视角",1200):"",
       alias:aliasFor(t,key||id),state:"idle",kind:existing?"existing_session":"spawn_model",
       ...(held?{sealed:held.sealed,state:"answered"}:{})});
@@ -161,7 +166,10 @@ export function addPost(t,key,input) {
   // A change of question is public immediately. An author's own first answer
   // is still sealed, even if they did not reserve a seat for themselves.
   if(["fact","direction"].includes(p.kind))return {seq:append(t,p).seq};
-  if(s&&(!anonymous||t.anonymous||sealedRound(t)))s.state="answered";
+  if(s&&(!anonymous||t.anonymous||sealedRound(t))){
+    s.state="answered";
+    delete s.answerFor;
+  }
   if(sealedRound(t)) {
     const author=s||t.observers?.find(o=>o.key===key)||{key};
     check(!author.sealed,"已收到你的独立首答，等其他人写完即可继续。");
@@ -197,7 +205,18 @@ export function summarize(t,text,cutoff,alias,extra={}) {
     unresolvedItems:[...new Set([...(extra.unresolvedItems||[]).map(x=>clean(x,"未决项",1600)),
       ...t.pendingVerifications.map(v=>v.summary)])]};
   t.state=cutoff===p.seq-1?"concluded":"open";
+  if(t.state==="concluded")stopFollowing(t);
   return p.seq;
+}
+export function stopFollowing(t,sourceId) {
+  if(!sourceId)for(const seat of t.seats)delete seat.answerFor;
+  for(const d of t.dialogues||[]) {
+    if(sourceId && d.id!==sourceId)continue;
+    d.following=false;
+    delete d.generation;
+    delete d.cursor;
+    delete d.notice;
+  }
 }
 export const stale=t=>!!t.conclusion &&
   (t.conclusion.stale===true || t.conclusion.seq<t.posts.length || t.conclusion.readUpToSeq<t.conclusion.seq-1);

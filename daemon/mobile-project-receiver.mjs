@@ -3,9 +3,10 @@ import { resolveMobileTarget, sameProject } from "./mobile-session-target.mjs";
 const ag = "antigravity";
 const clean = x => typeof x === "string" ? x.trim() : "";
 const PLACEHOLDER_TITLE_RE = /^(?:反重力对话|反重力活跃对话(?:（#[0-9a-f]{4,}）)?|反重力\s*[·•]\s*[0-9a-f]{6,8}…[0-9a-f]{4}|[^·•]{1,40}\s*[·•]\s*[0-9a-f]{8}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
+const GENERIC_PROJECT_PLACEHOLDER_TITLE_RE = /^反重力\s*[·•]\s*[^·•\r\n]{1,40}$/;
 function isPlaceholderTitle(t) {
   const s = clean(t);
-  return !s || PLACEHOLDER_TITLE_RE.test(s);
+  return !s || PLACEHOLDER_TITLE_RE.test(s) || GENERIC_PROJECT_PLACEHOLDER_TITLE_RE.test(s);
 }
 function parseTs(raw) {
   const s = clean(raw);
@@ -64,7 +65,8 @@ export function mergeMobileSessions(sessions, receiver) {
       const existing = byId.get(id);
       if (existing) {
         const sAuthoritative = s.source === "conversation_service" || s.source === "title_cache";
-        if (!isPlaceholderTitle(s.title) && (isPlaceholderTitle(existing.title) || sAuthoritative)) {
+        const sBrainOverReceiver = s.source === "brain_live" && existing.source === "project_receiver";
+        if (!isPlaceholderTitle(s.title) && (isPlaceholderTitle(existing.title) || sAuthoritative || sBrainOverReceiver)) {
           existing.title = clean(s.title);
         }
         if (clean(s.summary) && !clean(existing.summary)) existing.summary = clean(s.summary);
@@ -78,7 +80,7 @@ export function mergeMobileSessions(sessions, receiver) {
         if (!clean(existing.workspaceDir) && clean(s.workspaceDir)) {
           existing.workspaceDir = clean(s.workspaceDir);
         }
-        if (sAuthoritative) existing.source = s.source;
+        if (sAuthoritative || sBrainOverReceiver) existing.source = s.source;
         continue;
       }
       byId.set(id, s);

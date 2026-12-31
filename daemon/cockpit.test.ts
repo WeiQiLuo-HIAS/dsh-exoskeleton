@@ -477,7 +477,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     // Warm Paper + Deep Ink Night Design Tokens v3.0 + 6-role identity palette
     expect(html).toContain("--exo-bg-canvas: #F8F7F4");
     expect(html).toContain("--exo-bg-shell: #F2F0EB");
-    expect(html).toContain("--exo-bg-canvas: #141513");
+    expect(html).toContain("--exo-bg-canvas: #121311");
     expect(html).toContain("--exo-role-host:");
     expect(html).toContain("--exo-role-fast:");
     expect(html).toContain("--exo-role-critic:");
@@ -582,7 +582,7 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(html).toContain("当前无未保存改动，暂无可恢复版本");
     expect(html).toContain("function getUndoAvailability()");
     expect(html).toContain("state.reverting");
-    expect(html).toContain("让 AI 帮我开启备份");
+    expect(html).toContain("开启完整版本库");
     expect(html).toContain('data-ask-ai="enable-git-backup"');
 
     // 2. Real-time remoteWebUrl https:// validation gate + cortex proposal anti-double-submit gate
@@ -797,13 +797,18 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     expect(quietHeld.showQuietHeldHint).toBe(true);
     expect(quietHeld.kickerText).toContain("专注时段暂存了 2 条提醒");
 
-    // 6. Unread handoff surfaces cleanly without empty-progress chatter
-    const handoffOnly = computeHomeDecisionGate({
+    // 6. AI-to-AI internal handoff notes stay silent on human Home stage; mobile photo notes surface cleanly
+    const internalHandoffOnly = computeHomeDecisionGate({
       handoffs: [{ noteId: "h-1", title: "实验补充", fromHost: "dsh" }],
     });
-    expect(handoffOnly.visible).toBe(true);
-    expect(handoffOnly.kickerText).toContain("1 封跨会话交接便笺");
-    expect(handoffOnly.kickerText).not.toContain("目前不用你操心");
+    expect(internalHandoffOnly.visible).toBe(false);
+    expect(internalHandoffOnly.handoffs.length).toBe(0);
+    const mobilePhotoHandoff = computeHomeDecisionGate({
+      handoffs: [{ noteId: "h-2", title: "手机传图", fromHost: "shellmind:dev1", images: [{ name: "a.jpg" }] }],
+    });
+    expect(mobilePhotoHandoff.visible).toBe(true);
+    expect(mobilePhotoHandoff.kickerText).toContain("1 条手机传图");
+    expect(mobilePhotoHandoff.kickerText).not.toContain("目前不用你操心");
   });
 
   it("prioritizes replaces:'preview' view extensions automatically while allowing one-click fallback to built-in preview", () => {
@@ -1269,9 +1274,9 @@ describe("Human Cockpit v1: vitals, onboarding auto-detect, safe Git undo, and s
     const { renderTeamPage } = await import("./team-page.mjs");
     const { renderPeekHtml } = await import("./peek-ui.mjs");
     expect(renderTeamPage()).toContain("--exo-bg-canvas: #F8F7F4");
-    expect(renderTeamPage()).toContain("--exo-bg-canvas: #141513");
+    expect(renderTeamPage()).toContain("--exo-bg-canvas: #121311");
     expect(renderPeekHtml()).toContain("--exo-bg-canvas: #F8F7F4");
-    expect(renderPeekHtml()).toContain("--exo-bg-canvas: #141513");
+    expect(renderPeekHtml()).toContain("--exo-bg-canvas: #121311");
     expect(renderPeekHtml()).toContain("工作流");
     expect(renderPeekHtml()).not.toContain("JSON 流程");
 

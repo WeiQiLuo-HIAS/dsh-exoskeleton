@@ -384,8 +384,12 @@ export async function startExoskeletonDaemon(options = {}) {
 
     const reloadHub = { controller: null };
     const resolveApiBase = () => apiBase || null;
+    let dialogueChanged;
 
     function emitDaemonEvent(eventName, payload) {
+      if (eventName === "session.reply_ready" || eventName === "session.reply" || eventName === "session.updated") {
+        dialogueChanged?.(payload?.hostId || payload?.targetHostId, payload?.sessionId || payload?.targetSessionId);
+      }
       if (eventName === "shell.updated" || eventName === "session.message_injected" || eventName === "session.delivery_acked") {
         try { group?.invalidateCatalogCache?.(); } catch { /* ignore */ }
       }
@@ -518,7 +522,10 @@ export async function startExoskeletonDaemon(options = {}) {
       if (existsSync(thought)) access.thought = {
         program:"node", args:[thought,"list"], stdin:{}, help:[thought,"help"],
         locate:{args:[thought,"locate"],stdinExample:{postRef:"正式第 12 帖"}},
-        next:"「一起想想」原会话接力。收到帖号请将 list 换成 locate，传 postRef（如“正式第 12 帖”）。也可单传原 deliveryId 或 topicId。按返回的 read 参数读帖，同名不猜。post 带 text 发言。参数经标准输入传 UTF-8 JSON。",
+        discuss:{args:[thought,"discuss"],stdinExample:{to:"同伴名",from:"这件事开头的几字原话"}},
+        transcript:{args:[thought,"transcript"],stdin:{}},
+        reply:{args:[thought,"reply"],stdinExample:{text:"我的意见"}},
+        next:"在当前会话用 discuss 请同伴一起聊。from 省略时带上本会话全部原问原答，后续自动续写，stop 停止。邀请里写了“直接回答”时，在本会话正常答一次就会入帖。回看用 transcript，另跟帖用 reply。有多帖时加来信的 postRef。参数用标准输入传 UTF-8 JSON。",
       };
       return access;
     };
@@ -1654,6 +1661,7 @@ export async function startExoskeletonDaemon(options = {}) {
                 msgs = enrichAssistantMessagesWithAttachments(msgs, { sessionId, sessionMedia });
                 const lastMsg = [...msgs].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
                 if (lastMsg) rememberSessionPreview("codex", sessionId, lastMsg.text, "desktop_history");
+                if (!cursor && lastMsg?.phase === "final_answer") dialogueChanged?.("codex", sessionId, lastMsg.id);
                 return { status: 200, payload: { ...codexHist, messages: msgs } };
               }
 
@@ -1681,6 +1689,7 @@ export async function startExoskeletonDaemon(options = {}) {
                 if (enriched !== history.messages) history = { ...history, messages: enriched };
                 const lastMsg = [...history.messages].reverse().find((m) => typeof m?.text === "string" && m.text.trim());
                 if (lastMsg) rememberSessionPreview(hostId, sessionId, lastMsg.text, "desktop_history");
+                if (!cursor && lastMsg?.phase === "final_answer") dialogueChanged?.(hostId, sessionId, lastMsg.id);
               }
               return { status: history?.ok ? 200 : (history?.status || 409), payload: history };
             })().finally(() => {
@@ -1870,8 +1879,12 @@ export async function startExoskeletonDaemon(options = {}) {
 
     const thoughts = createThoughtRuntime({
       exoHome, safety, policy: policyRules, relay: sessionRelay, group, emit: emitDaemonEvent,
+      readSessionHistory: query => query.hostId === "codex"
+        ? codexMobile?.historyCodexMobile({ ...query, deviceId: "desktop:workbench" })
+        : sessionHistory({ ...query, limit: 100 }, { allowStandaloneAntigravity: true }),
       capacity: () => Math.min(3, resourceGovernor.getStatus().cap?.recommended || 2),
     });
+    dialogueChanged = thoughts.sessionChanged;
     daemonDisposers.push(() => thoughts.close(), mountThoughtRoutes(webServer, thoughts));
 
     const teamSwarm = createTeamSwarmManager({
@@ -2026,6 +2039,7 @@ export async function startExoskeletonDaemon(options = {}) {
       getFrpStatus: () => frpTunnel?.getStatus?.() ?? null,
       touchMobileDevice: (deviceId, meta) => mobileRelay?.touchDevice?.(deviceId, meta),
       getWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
+      getWorkspacesPayload: buildWorkspacesPayload,
       invokeKernelTool: async (name, args, ctx) => {
         if (!ctx?.workspaceDir) return pool?.primary?.loader?.getKernel?.()?.handleTool?.(name, args, ctx);
         const target = await resolveWorkspaceEntry({ workspaceDir: ctx.workspaceDir });
@@ -3480,6 +3494,7 @@ export async function startExoskeletonDaemon(options = {}) {
       resolveWorkspaceEntry,
       getActiveWorkspaceDir: () => pool?.getActiveWorkspaceDir?.() || initialWorkspaceDir,
       buildWorkspacesPayload,
+      createMobileSession: (body, sender) => mobileHost?.createMobileSession?.(body, sender),
       getAllStateSnapshots: () => mobileWorkspaceRows("attach"),
       dispatchInternalPostJson,
       dispatchInternalGetJson,
@@ -3501,6 +3516,7 @@ export async function startExoskeletonDaemon(options = {}) {
       },
       onSessionAttach: streamHandlers.onSessionAttach,
       onSessionSend: streamHandlers.onSessionSend,
+      onSessionCreate: streamHandlers.onSessionCreate,
       onDecisionResolve: streamHandlers.onDecisionResolve,
       onControlAction: streamHandlers.onControlAction,
       onMobileCapabilities: (id, ver) => mobileRelay.reportConnected(id, ver, "stream"),
@@ -3886,6 +3902,14 @@ export async function startExoskeletonDaemon(options = {}) {
           { category: "project-room", method: "POST", path: "/api/exoskeleton/project-room", summary: "项目群 / 总群 / 自建群统一操作入口（projects/history/context/send/join/ack/status 等）" },
           { category: "project-room", method: "GET", path: "/api/exoskeleton/events", aliases: [`${API_PREFIX}/events`], summary: "本机实时 SSE 事件流（room.updated / sessions.updated / workflow.updated 等）" },
           { category: "organs", method: "POST", path: "/api/exoskeleton/organ/call", summary: "调用热插拔协作器官（project-team / workflow-loop / war-room / adaptive-swarm 等）" },
+          { category: "extensions", method: "GET", path: "/api/exoskeleton/extensions", summary: "列出已挂载扩展（支持 slot / slotType / workspaceDir / includeDisabled / includeBuiltin）与本地兼容生态" },
+          { category: "extensions", method: "POST", path: "/api/exoskeleton/extensions", aliases: ["/api/exoskeleton/extensions/register"], summary: "注册或持久化热插拔扩展（支持 stage_tab / side_widget / ai_tool 与 local_web / mcp_app / micro_html）" },
+          { category: "extensions", method: "POST", path: "/api/exoskeleton/extensions/register", summary: "注册热插拔扩展的兼容别名（等同 POST /api/exoskeleton/extensions）" },
+          { category: "extensions", method: "PATCH", path: "/api/exoskeleton/extensions/:id", summary: "更新扩展启停状态、名称、描述、回环地址、工作区绑定与默认视图替换配置" },
+          { category: "extensions", method: "DELETE", path: "/api/exoskeleton/extensions/:id", aliases: ["POST /api/exoskeleton/extensions/unregister"], summary: "卸载指定扩展并自动清理其关联的默认视图替换" },
+          { category: "extensions", method: "POST", path: "/api/exoskeleton/extensions/replace-view", summary: "一键将 blueprint / preview / progress / vault / memory 默认视图切换为扩展视图或恢复内置视图" },
+          { category: "extensions", method: "GET", path: "/api/exoskeleton/extensions/health", summary: "对指定扩展的本机回环 healthUrl / url / endpoint 或 micro_html 本地文件发起短超时探活" },
+          { category: "extensions", method: "GET", path: "/api/exoskeleton/extensions/view", summary: "渲染注入统一主题与 ExoskeletonBridge 的 micro_html 视图，或返回 local_web / mcp_app 原生承载元数据" },
           { category: "workflows", method: "GET", path: `${API_PREFIX}/workflows`, aliases: ["/api/exoskeleton/workflows"], summary: "列出循环工作流定义与运行态实例" },
           { category: "workflows", method: "POST", path: `${API_PREFIX}/workflows/action`, summary: "启动、拍板、回退或收口循环工作流" },
           { category: "memory", method: "POST", path: "/api/exoskeleton/memory/search", summary: "用 query 搜索知识与记忆，结果见 hits 中的 path 和 snippet。可传 sourceId 限定只读来源，或传 includeTape 为 false 跳过活动记录。" },
@@ -3995,6 +4019,13 @@ export async function startExoskeletonDaemon(options = {}) {
             ...(args.content !== undefined ? { content: args.content } : {}),
             ...(args.autoSwitch !== undefined ? { autoSwitch: args.autoSwitch } : {}),
             ...(args.versionId ? { versionId: args.versionId } : {}),
+            ...(Array.isArray(args.versionIds) ? { versionIds: args.versionIds } : {}),
+            ...(Array.isArray(args.keepVersionIds) ? { keepVersionIds: args.keepVersionIds } : {}),
+            ...(typeof args.keepLatest === "number" ? { keepLatest: args.keepLatest } : {}),
+            ...(args.dedupeByLabel === true ? { dedupeByLabel: true } : {}),
+            ...(args.includeApproved === true ? { includeApproved: true } : {}),
+            ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
+            ...(args.reason ? { reason: args.reason } : {}),
             ...(args.label ? { label: args.label } : {}),
             ...(args.kind ? { kind: args.kind } : {}),
             ...(Array.isArray(args.items) ? { items: args.items } : {}),

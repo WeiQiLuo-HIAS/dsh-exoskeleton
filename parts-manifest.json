@@ -503,14 +503,14 @@
     {
       "name": "wb_plan",
       "partId": "blueprint-board",
-      "description": "管理活的设计蓝图（总纲与红线 overview / 分节 commit / 删除 remove / 批注 annotate）、关联草稿（draft / adopt_draft / discard_draft）与原型沙盘（preview）。",
+      "description": "管理活的设计蓝图（总纲与红线 overview / 分节 commit / 删除 remove / 批注 annotate）、关联草稿（draft / adopt_draft / discard_draft / cleanup_drafts）与原型沙盘（preview，含 register / switch / approve / remove / prune）。",
       "roles": [
         "coordinator"
       ],
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：overview | draft | commit | remove | annotate | adopt_draft | unadopt_draft | discard_draft | preview",
+          "description": "操作类型：overview | draft | commit | remove | annotate | adopt_draft | unadopt_draft | discard_draft | cleanup_drafts | preview",
           "required": true
         },
         "id": {
@@ -527,7 +527,7 @@
         },
         "topic": {
           "type": "string",
-          "description": "草稿关联的蓝图章节 ID 或主题标识（draft 时使用，匹配章节 ID 时会在对应章节旁亮出悬浮草稿钮）。"
+          "description": "草稿关联的蓝图章节 ID 或主题标识（draft / cleanup_drafts 时使用，匹配章节 ID 时会在对应章节旁亮出悬浮草稿钮）。"
         },
         "summary": {
           "type": "string",
@@ -556,6 +556,21 @@
           "type": "string",
           "description": "草稿事件 ID（commit / adopt_draft / discard_draft 时使用）。"
         },
+        "draftIds": {
+          "type": "array",
+          "description": "批量关闭草稿 ID 列表（cleanup_drafts / discard_draft 时使用）。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "beforeIso": {
+          "type": "string",
+          "description": "可选 ISO 时间戳：仅清理早于此时间的未决草稿（cleanup_drafts 时使用）。"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "可选：显式传 true 清理全部未决草稿（cleanup_drafts 时使用）。"
+        },
         "mode": {
           "type": "string",
           "description": "adopt_draft 收纳方式：merge（并入正文）| note（留作批注）| new（建为新节）。"
@@ -572,13 +587,47 @@
           "type": "string",
           "description": "本次蓝图变更原因或人类拍板依据（可选）。"
         },
+        "reason": {
+          "type": "string",
+          "description": "可选：草稿清理或预览精简/移除的原因说明。"
+        },
         "op": {
           "type": "string",
-          "description": "预览子操作：register | switch | approve（preview 时使用）。"
+          "description": "预览子操作：register | switch | approve | remove | prune | list（preview 时使用）。"
         },
         "versionId": {
           "type": "string",
           "description": "原型预览版本 ID（preview 时使用）。"
+        },
+        "versionIds": {
+          "type": "array",
+          "description": "批量移除预览登记的版本 ID 列表（preview op=remove 时使用，绝不删除磁盘源文件）。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keepVersionIds": {
+          "type": "array",
+          "description": "精简预览时显式保留的版本 ID 列表（preview op=prune 时使用）。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keepLatest": {
+          "type": "number",
+          "description": "精简预览时保留末尾最新 N 条（preview op=prune 时使用，整数 >= 0）。"
+        },
+        "dedupeByLabel": {
+          "type": "boolean",
+          "description": "精简预览时按相同 label 去重仅留最新（preview op=prune 时使用）。"
+        },
+        "includeApproved": {
+          "type": "boolean",
+          "description": "精简预览时是否允许移除已定稿版本（默认 false 保留已定稿版本）。"
+        },
+        "replaceSameLabel": {
+          "type": "boolean",
+          "description": "注册预览时若存在同名 label 条目是否原地更新替代（preview op=register 时使用）。"
         },
         "filePath": {
           "type": "string",
@@ -604,7 +653,7 @@
     {
       "name": "wb_ticket",
       "partId": "blueprint-board",
-      "description": "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），并支持提问裁决（open_question/defer/resolve_question）与实时干预。",
+      "description": "按蓝图节点拆出施工切片工单（dispatch）或一步轻量直派（quick），支持退役归档陈旧非 done 工单（retire/archive/close）、提问裁决（open_question/defer/resolve_question）与实时干预。",
       "roles": [
         "coordinator",
         "worker",
@@ -613,7 +662,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：dispatch | quick | release | start | rework | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot",
+          "description": "操作类型：dispatch | quick | release | start | rework | retire | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot（retire 兼容别名 archive / close）",
           "required": true
         },
         "nodeId": {
@@ -693,11 +742,33 @@
         },
         "ticketId": {
           "type": "string",
-          "description": "既有工单主键（release 可选；start / rework / intervene 必填；defer 可选关联）。"
+          "description": "既有工单主键（release / retire 可选；start / rework / intervene 必填；defer 可选关联）。"
+        },
+        "ticketIds": {
+          "type": "array",
+          "description": "批量退役归档的工单主键数组（retire 时使用）。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "columns": {
+          "type": "array",
+          "description": "按列筛选退役归档目标（retire 时使用，仅限 backlog / in-progress / in-review，绝不动 done）。",
+          "items": {
+            "type": "string"
+          }
+        },
+        "olderThanIso": {
+          "type": "string",
+          "description": "可选 ISO 时间戳：仅退役创建时间早于该时间的工单（retire 时使用）。"
+        },
+        "supersededBy": {
+          "type": "string",
+          "description": "可选：取代该旧工单的新工单号或方案说明（retire 时使用）。"
         },
         "reason": {
           "type": "string",
-          "description": "退回返工原因（rework 时必填）。"
+          "description": "退回返工原因（rework 时必填）或退役归档说明（retire 时可选）。"
         },
         "prefix": {
           "type": "string",

@@ -4,21 +4,21 @@ import { WORKBENCH_DIR_NAME, resolveTicketsRoot, type TimelineReaderWriter } fro
 import { BlueprintStore } from "./blueprint.ts";
 import {
   buildBoardSnapshot, dispatchTicket, interveneTicket, quickTicket,
-  releaseTickets, reworkTicket, startTicket, submitTicket, type BoardHelpers,
+  releaseTickets, retireTickets, reworkTicket, startTicket, submitTicket, type BoardHelpers,
 } from "./ticket-actions.ts";
 import {
   assertTicketId, compileWorkerPacket, readTicketMeta,
   TICKET_COLUMNS, writeMetaAtomic,
   type DispatchInput, type InterveneResult,
-  type PreviewRef, type QuickDispatchInput, type TicketBoardOptions,
-  type TicketColumn, type TicketMeta, type TicketSnapshot,
+  type PreviewRef, type QuickDispatchInput, type RetireTicketsInput, type RetireTicketsResult,
+  type TicketBoardOptions, type TicketColumn, type TicketMeta, type TicketSnapshot,
 } from "./ticket-packet.ts";
 
 export { compileWorkerPacket, TICKET_COLUMNS };
 export type {
   CompilePacketInput, DispatchInput, InterveneDelivery, InterveneResult,
-  NodeProgress, PreviewRef, QuickDispatchInput, TicketBoardOptions,
-  TicketCard, TicketColumn, TicketMeta, TicketSnapshot, TicketTier,
+  NodeProgress, PreviewRef, QuickDispatchInput, RetireTicketsInput, RetireTicketsResult,
+  TicketBoardOptions, TicketCard, TicketColumn, TicketMeta, TicketSnapshot, TicketTier,
 } from "./ticket-packet.ts";
 
 /** Four-directory task board. A ticket's location is its status; no field duplicates it. */
@@ -89,7 +89,7 @@ export class TicketBoard {
 
   private nextId(): string {
     let max = 0;
-    for (const column of TICKET_COLUMNS) {
+    for (const column of [...TICKET_COLUMNS, "archived"]) {
       const dir = join(this.ticketsRoot, column);
       if (!existsSync(dir)) continue;
       for (const name of readdirSync(dir)) if (/^T-(\d+)$/.test(name)) max = Math.max(max, Number(name.slice(2)));
@@ -161,6 +161,9 @@ export class TicketBoard {
   }
   rework(ticketId: string, reason: string, actor = "coordinator"): TicketMeta & { column: "in-progress"; dir: string; reason: string } {
     return reworkTicket(this.helpers(), ticketId, reason, actor);
+  }
+  retire(input: RetireTicketsInput): RetireTicketsResult {
+    return retireTickets(this.helpers(), input);
   }
   intervene(ticketId: string, text: string, prefix?: string): Promise<InterveneResult> {
     return interveneTicket(this.helpers(), ticketId, text, prefix);

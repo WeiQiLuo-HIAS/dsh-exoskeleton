@@ -649,7 +649,8 @@ async function readClient(file, threadId, receipt, history, spawnChild, timeoutM
       // combine an earlier connection's reply candidate with the retry.
       threadStatus = latestTurnStatus = undefined;
       const visit = receipt && scan(receipt);
-      const statuses = new Map();
+      const dialogue = history?.dialogue;
+      const statuses = dialogue?.statuses || new Map();
       const cursors = new Set();
       let pages = 0;
 
@@ -671,7 +672,7 @@ async function readClient(file, threadId, receipt, history, spawnChild, timeoutM
       // Item pages and turn headers have independent cursors. Only fetch
       // older headers once the exact input has been identified.
       const turnCursors = new Set();
-      let turnCursor;
+      let turnCursor = dialogue?.next;
       const headerPage = async () => {
         if (turnCursors.has(turnCursor) || turnCursors.size >= 12) return fail("turn_unconfirmed");
         turnCursors.add(turnCursor);
@@ -691,8 +692,14 @@ async function readClient(file, threadId, receipt, history, spawnChild, timeoutM
         }
         if (turnCursors.size === 1) latestTurnStatus = confirmedStatus(turnsRes.result.data[0], threadStatus);
         turnCursor = typeof turnsRes.result.nextCursor === "string" ? turnsRes.result.nextCursor : undefined;
+        if (dialogue) Object.assign(dialogue, { loaded: true, next: turnCursor });
       };
-      if (history?.live) {
+      if (dialogue) {
+        if (!dialogue.loaded) {
+          const error = await headerPage();
+          if (error) return error;
+        }
+      } else if (history?.live) {
         // The head of a conversation can be newer than the selected receipt.
         // Do not load transcripts or fail the history if an older host lacks
         // the optional status operation.
@@ -734,6 +741,16 @@ async function readClient(file, threadId, receipt, history, spawnChild, timeoutM
         if (!Array.isArray(listRes.result.data)) return fail("invalid_result");
 
         if (history) {
+          // Read each header page at most once per private-dialogue lookup.
+          // In particular a stopped turn must not be paired to the next reply.
+          if (dialogue) {
+            const last = listRes.result.data.findLast(row =>
+              row?.item?.type === "userMessage" || row?.item?.type === "agentMessage");
+            while (last && turnCursor && !statuses.has(last.turnId)) {
+              const error = await headerPage();
+              if (error) return error;
+            }
+          }
           const page = history.page(listRes.result.data, currentCursor);
           if (page) return page;
           if (typeof listRes.result.nextCursor === "string" && listRes.result.nextCursor) {
@@ -823,6 +840,7 @@ function publicMessage({ turnId, item }) {
 export async function readCodexHistory(file, d, spawnChild = spawn, timeoutMs = DEFAULT_CODEX_READ_TIMEOUT_MS, options = {}) {
   if (typeof file !== "string" || !isAbsolute(file)) return historyError("codex_missing");
   const { targetSessionId: threadId, cursor } = d || {};
+  const key = Symbol.for("exo.dialogue"), dialogue = d?.[key];
   if (typeof threadId !== "string" || !uuid.test(threadId)) return historyError("invalid_thread");
   const prior = bookmarks.get(cursor);
   if (cursor != null && cursor !== "" && (!prior || prior.threadId !== threadId || prior.until <= Date.now())) {
@@ -852,6 +870,11 @@ export async function readCodexHistory(file, d, spawnChild = spawn, timeoutMs = 
       if (final && rawMessage.phase === "commentary" && promptDigest(rawMessage.text) === final.digest) continue;
       const fitted = fitHistoryMessageToPageBudget(rawMessage, maxPageBytes);
       const message = fitted.message;
+      if (dialogue) {
+        const status = dialogue.statuses.get(row.turnId)?.status;
+        message[key] = { turnId: row.turnId, status, incomplete: !status,
+          ...(message.truncated ? { text: rawMessage.text } : {}) };
+      }
       const bytes = fitted.bytes;
       if (messages.length === 24 || size + bytes > maxPageBytes) {
         if (!messages.length) {
@@ -870,7 +893,7 @@ export async function readCodexHistory(file, d, spawnChild = spawn, timeoutMs = 
     }
   };
   const live = !prior && options.includeRunState === true;
-  const result = await readClient(file, threadId, null, { page, done, cursor: prior?.position, live }, spawnChild, timeoutMs, options);
+  const result = await readClient(file, threadId, null, { page, done, cursor: prior?.position, live, dialogue }, spawnChild, timeoutMs, options);
   if (result.ok !== true) return historyError(result.reason || "read_failed");
   const { messages: items, nextCursor } = result;
   return { ok: true, messages: items, ...(nextCursor ? { nextCursor } : {}),

@@ -39,7 +39,9 @@ import {
 } from "./server-helpers.mjs";
 
 const DAEMON_DIR = dirname(fileURLToPath(import.meta.url));
+const DISCUSSION_VIEW_FILES = ["thought-view.mjs","thought-view-materials.mjs","thought-view-dialogue.mjs"];
 const EXTRA_WATCHED_SOURCE_FILES = Object.freeze([
+  ...DISCUSSION_VIEW_FILES,
   "capability-registry.mjs",
   "team-page-client.mjs",
   "peek-attachments.mjs",
@@ -99,7 +101,7 @@ function createUiRenderers(baseDir, hotReloadEnabled) {
       "project-room-page.mjs",
       "project-room-styles.mjs",
       "ui-error-humanizer.mjs",
-      "thought-view.mjs",
+      ...DISCUSSION_VIEW_FILES,
       "mobile-report-panel.mjs",
       "cockpit-styles-tokens.mjs",
       ...PROJECT_ROOM_CLIENT_FILES,

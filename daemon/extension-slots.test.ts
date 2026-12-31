@@ -6,10 +6,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_MATURITY_MANIFEST,
   DEFAULT_EXTENSION_KIT_DOC,
+  VALID_REPLACEABLE_DEFAULT_VIEWS,
   detectCompatibleEcosystems,
   mountExtensionSlotRoutes,
+  normalizeReplaceableViewName,
   resolveSafeMicroHtmlPath,
 } from "./extension-slots.mjs";
+import { createOrganDispatcher } from "./server-organ-dispatcher.mjs";
+import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
+import { createTeamSwarmManager } from "./team-swarm.mjs";
+import { mountTeamSwarmRoutes } from "./team-swarm-routes.mjs";
 import { listenIsolatedHttp } from "./isolated-http.mjs";
 
 const REPO_ROOT = resolve(process.cwd());
@@ -393,6 +399,8 @@ describe("Open Extension Parity & View Slot Registry (daemon/extension-slots.mjs
       blueprint: null,
       preview: null,
       progress: "pro-progress-board",
+      vault: null,
+      memory: null,
     });
 
     // One-click restore progress back to builtin
@@ -768,5 +776,616 @@ describe("Open Extension Parity & View Slot Registry (daemon/extension-slots.mjs
 
     const afterList = (await (await fetch(`${origin}/api/exoskeleton/extensions`)).json()) as { extensions: Array<{ id: string }> };
     expect(afterList.extensions.some((e) => e.id === "charset-demo")).toBe(false);
+  });
+
+  it("supports vault/memory replacements, snapshots/files/history/viewKey aliases, /extensions/register alias, and ai_tool warning", async () => {
+    const exoHome = makeTemp("exo-v2-aliases-");
+    const { origin, slots } = await startMountedRoutes({ exoHome });
+
+    expect(VALID_REPLACEABLE_DEFAULT_VIEWS).toEqual(["blueprint", "preview", "progress", "vault", "memory"]);
+    expect(normalizeReplaceableViewName("snapshots")).toBe("vault");
+    expect(normalizeReplaceableViewName("files")).toBe("vault");
+    expect(normalizeReplaceableViewName("history")).toBe("vault");
+    expect(normalizeReplaceableViewName("MEMORY")).toBe("memory");
+    expect(normalizeReplaceableViewName("unknown")).toBe("");
+
+    // POST /api/exoskeleton/extensions/register alias works without 405, normalizes snapshots -> vault,
+    // and emits non-blocking warning when ai_tool + local_web omits endpoint
+    const regVaultRes = await fetch(`${origin}/api/exoskeleton/extensions/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: "vault-pro",
+        name: "自定义资料库",
+        slotTypes: ["stage_tab", "ai_tool"],
+        hostKind: "local_web",
+        url: "http://127.0.0.1:4310/",
+        replacesDefaultView: "snapshots",
+        persist: true,
+      }),
+    });
+    expect(regVaultRes.status).toBe(200);
+    const regVault = (await regVaultRes.json()) as any;
+    expect(regVault.ok).toBe(true);
+    expect(regVault.extension.replacesDefaultView).toBe("vault");
+    expect(typeof regVault.warning).toBe("string");
+    expect(regVault.warning).toContain("endpoint");
+
+    // Legacy `replaces: "files"` normalizes to vault as well
+    const regMem = slots.registerExtension({
+      id: "memory-graph",
+      name: "本地知识图谱",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: "http://127.0.0.1:4311/",
+      replaces: "memory",
+    });
+    expect(regMem.ok).toBe(true);
+    expect(regMem.extension?.replacesDefaultView).toBe("memory");
+
+    const regFilesAlias = slots.registerExtension({
+      id: "files-explorer",
+      name: "本地文件浏览器",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: "http://127.0.0.1:4312/",
+      replaces: "files",
+    });
+    expect(regFilesAlias.ok).toBe(true);
+    expect(regFilesAlias.extension?.replacesDefaultView).toBe("vault");
+
+    // POST /replace-view supports `viewKey` + `"history"` alias -> `"vault"`
+    const repHistory = await fetch(`${origin}/api/exoskeleton/extensions/replace-view`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ viewKey: "history", extensionId: "vault-pro" }),
+    });
+    expect(repHistory.status).toBe(200);
+    const repHistoryData = (await repHistory.json()) as any;
+    expect(repHistoryData.ok).toBe(true);
+    expect(repHistoryData.view).toBe("vault");
+    expect(repHistoryData.activeViewReplacements.vault).toBe("vault-pro");
+    expect(repHistoryData.activeViewReplacements.memory).toBe("memory-graph");
+
+    // Restore memory back to builtin via viewKey
+    const restoreMem = await fetch(`${origin}/api/exoskeleton/extensions/replace-view`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ viewKey: "memory", restoreBuiltin: true }),
+    });
+    expect(restoreMem.status).toBe(200);
+    const restoreMemData = (await restoreMem.json()) as any;
+    expect(restoreMemData.activeViewReplacements.memory).toBeNull();
+  });
+
+  it("supports PATCH /api/exoskeleton/extensions/:id for enable/disable & editing and includeDisabled=1 listing", async () => {
+    const exoHome = makeTemp("exo-patch-home-");
+    const wsA = makeTemp("exo-patch-wsa-");
+    const { origin, events } = await startMountedRoutes({ exoHome });
+
+    const regRes = await fetch(`${origin}/api/exoskeleton/extensions/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: "editable-panel",
+        name: "初始面板",
+        description: "旧描述",
+        slotTypes: ["stage_tab"],
+        hostKind: "local_web",
+        url: "http://127.0.0.1:4401/",
+        replacesDefaultView: "vault",
+        persist: true,
+      }),
+    });
+    expect(regRes.status).toBe(200);
+
+    // Reject SSRF on PATCH healthUrl / url
+    const badPatch = await fetch(`${origin}/api/exoskeleton/extensions/editable-panel`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ healthUrl: "https://example.com/health" }),
+    });
+    expect(badPatch.status).toBe(400);
+
+    // Disable and update metadata via PATCH
+    const patchRes = await fetch(`${origin}/api/exoskeleton/extensions/editable-panel`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        enabled: false,
+        name: "升级后面板",
+        description: "新描述",
+        url: "http://127.0.0.1:4402/ui",
+        endpoint: "http://127.0.0.1:4402/rpc",
+        healthUrl: "http://127.0.0.1:4402/health",
+        boundWorkspaces: [wsA],
+        replacesDefaultView: "memory",
+        whenToUse: "检索本地知识时打开",
+        slotTypes: ["stage_tab", "side_widget", "ai_tool"],
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchData = (await patchRes.json()) as any;
+    expect(patchData.ok).toBe(true);
+    expect(patchData.persisted).toBe(true);
+    expect(patchData.extension.enabled).toBe(false);
+    expect(patchData.extension.name).toBe("升级后面板");
+    expect(patchData.extension.healthUrl).toBe("http://127.0.0.1:4402/health");
+    expect(patchData.extension.replacesDefaultView).toBe("memory");
+    expect(patchData.extension.slotTypes).toEqual(["stage_tab", "side_widget", "ai_tool"]);
+    expect(events.some((e) => e.type === "extensions.updated" && (e.payload as any)?.action === "update")).toBe(true);
+
+    // Default GET hides disabled extension; includeDisabled=1 returns it
+    const listDefault = await (await fetch(`${origin}/api/exoskeleton/extensions?workspaceDir=${encodeURIComponent(wsA)}`)).json() as any;
+    expect(listDefault.extensions.some((e: any) => e.id === "editable-panel")).toBe(false);
+    expect(listDefault.activeViewReplacements.memory).toBeNull();
+
+    const listAll = await (await fetch(`${origin}/api/exoskeleton/extensions?workspaceDir=${encodeURIComponent(wsA)}&includeDisabled=1`)).json() as any;
+    const found = listAll.extensions.find((e: any) => e.id === "editable-panel");
+    expect(found).toBeTruthy();
+    expect(found.enabled).toBe(false);
+    expect(found.name).toBe("升级后面板");
+
+    // Re-enable via PATCH and verify persistence across restart
+    const reEnableRes = await fetch(`${origin}/api/exoskeleton/extensions/editable-panel`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(reEnableRes.status).toBe(200);
+
+    const restarted = await startMountedRoutes({ exoHome });
+    const afterRestart = await (await fetch(`${restarted.origin}/api/exoskeleton/extensions?workspaceDir=${encodeURIComponent(wsA)}`)).json() as any;
+    expect(afterRestart.extensions.some((e: any) => e.id === "editable-panel" && e.enabled === true)).toBe(true);
+    expect(afterRestart.activeViewReplacements.memory).toBe("editable-panel");
+  });
+
+  it("probes local_web, micro_html, and mcp_app health via GET /api/exoskeleton/extensions/health", async () => {
+    const exoHome = makeTemp("exo-health-home-");
+    const extDir = join(exoHome, "extensions");
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(join(extDir, "ok-widget.html"), "<html><body>ok</body></html>", "utf8");
+
+    // Spin up a local loopback target server for live health probe
+    const targetServer = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await listenIsolatedHttp(targetServer, "127.0.0.1");
+    const targetPort = (targetServer.address() as any).port;
+    cleanups.push(() => new Promise<void>((done) => {
+      try { targetServer.closeAllConnections?.(); targetServer.close(() => done()); } catch { done(); }
+    }));
+
+    // Grab an unused closed loopback port for unreachable test
+    const deadServer = http.createServer((_req, res) => { res.end(); });
+    await listenIsolatedHttp(deadServer, "127.0.0.1");
+    const deadPort = (deadServer.address() as any).port;
+    await new Promise<void>((done) => deadServer.close(() => done()));
+
+    const { origin, slots } = await startMountedRoutes({ exoHome });
+
+    expect(slots.registerExtension({
+      id: "web-online",
+      name: "在线服务",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${targetPort}/`,
+      healthUrl: `http://127.0.0.1:${targetPort}/health`,
+    }).ok).toBe(true);
+
+    expect(slots.registerExtension({
+      id: "web-offline",
+      name: "离线服务",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${deadPort}/`,
+    }).ok).toBe(true);
+
+    expect(slots.registerExtension({
+      id: "micro-ok",
+      name: "可读微扩展",
+      slotTypes: ["side_widget"],
+      hostKind: "micro_html",
+      htmlPath: "ok-widget.html",
+    }).ok).toBe(true);
+
+    expect(slots.registerExtension({
+      id: "micro-missing",
+      name: "缺失微扩展",
+      slotTypes: ["side_widget"],
+      hostKind: "micro_html",
+      htmlPath: "missing-widget.html",
+    }).ok).toBe(true);
+
+    expect(slots.registerExtension({
+      id: "mcp-native",
+      name: "原生 MCP 扩展",
+      slotTypes: ["stage_tab"],
+      hostKind: "mcp_app",
+      mcpApp: { pluginId: "demo-mcp", serverName: "demo", resourceUri: "ui://demo/app" },
+    }).ok).toBe(true);
+
+    const hOnline = await (await fetch(`${origin}/api/exoskeleton/extensions/health?id=web-online`)).json() as any;
+    expect(hOnline.ok).toBe(true);
+    expect(hOnline.reachable).toBe(true);
+    expect(hOnline.statusCode).toBe(200);
+    expect(hOnline.targetUrl).toBe(`http://127.0.0.1:${targetPort}/health`);
+    expect(typeof hOnline.latencyMs).toBe("number");
+
+    const hOffline = await (await fetch(`${origin}/api/exoskeleton/extensions/health?id=web-offline`)).json() as any;
+    expect(hOffline.ok).toBe(true);
+    expect(hOffline.reachable).toBe(false);
+    expect(hOffline.statusCode).toBeNull();
+    expect(typeof hOffline.error).toBe("string");
+
+    const hMicroOk = await (await fetch(`${origin}/api/exoskeleton/extensions/health?id=micro-ok`)).json() as any;
+    expect(hMicroOk.ok).toBe(true);
+    expect(hMicroOk.hostKind).toBe("micro_html");
+    expect(hMicroOk.reachable).toBe(true);
+
+    const hMicroMissing = await (await fetch(`${origin}/api/exoskeleton/extensions/health?id=micro-missing`)).json() as any;
+    expect(hMicroMissing.ok).toBe(true);
+    expect(hMicroMissing.hostKind).toBe("micro_html");
+    expect(hMicroMissing.reachable).toBe(false);
+
+    const hMcp = await (await fetch(`${origin}/api/exoskeleton/extensions/health?id=mcp-native`)).json() as any;
+    expect(hMcp.ok).toBe(true);
+    expect(hMcp.hostKind).toBe("mcp_app");
+    expect(hMcp.reachable).toBe(true);
+    expect(typeof hMcp.note).toBe("string");
+
+    const hNotFound = await fetch(`${origin}/api/exoskeleton/extensions/health?id=does-not-exist`);
+    expect(hNotFound.status).toBe(404);
+  });
+
+  it("handles offline extension RPC gracefully without throwing HTTP 500, forwards MCP exo_organ extension ops, and degrades team-swarm offline relay to HTTP 200 localOnly", async () => {
+    const exoHome = makeTemp("exo-rpc-mcp-swarm-");
+    const wsDir = makeTemp("exo-rpc-ws-");
+    const deadServer = http.createServer((_req, res) => { res.end(); });
+    await listenIsolatedHttp(deadServer, "127.0.0.1");
+    const deadPort = (deadServer.address() as any).port;
+    await new Promise<void>((done) => deadServer.close(() => done()));
+
+    const { slots } = await startMountedRoutes({ exoHome });
+    expect(slots.registerExtension({
+      id: "offline-rpc-tool",
+      name: "离线计算工具",
+      slotTypes: ["ai_tool"],
+      hostKind: "local_web",
+      endpoint: `http://127.0.0.1:${deadPort}/rpc`,
+    }).ok).toBe(true);
+
+    // 1. Offline extension RPC returns structured extension_unreachable instead of throwing
+    const dispatcher = createOrganDispatcher({
+      organsRegistry: {
+        warRoomOrgan: { meta: { id: "war-room" } },
+        adaptiveSwarmOrgan: { meta: { id: "adaptive-swarm" } },
+        workflowLoopOrgan: { meta: { id: "workflow-loop" } },
+        projectTeamOrgan: { meta: { id: "project-team" } },
+        hotOrgans: new Map(),
+        isArtifactWorkspaceOpen: () => false,
+      },
+      resolveWorkspaceEntry: async () => ({ ok: true, workspaceDir: wsDir, kernel: null }),
+      invokeKernelToolWithShortcuts: async () => ({ ok: true }),
+      getSafety: () => null,
+      getPolicyRules: () => null,
+      getExtensionSlots: () => slots,
+      snapshotShells: () => ({ connectedShells: [] }),
+      dispatchInternalPostJson: async () => ({ status: 200, data: {} }),
+      emitDaemonEvent: () => {},
+    });
+    const rpcResult = await dispatcher.invokeOrganCall({
+      organId: "offline-rpc-tool",
+      action: "ping",
+      workspaceDir: wsDir,
+    });
+    expect(rpcResult.ok).toBe(false);
+    expect(rpcResult.via).toBe("extension_slot");
+    expect(rpcResult.reason).toBe("extension_unreachable");
+    expect(rpcResult.organId).toBe("offline-rpc-tool");
+    expect(rpcResult.error).toContain("未响应");
+
+    // 2. MCP exo_organ forwards register_extension metadata, extensions(slotType/includeDisabled), replace_view, and extension_health
+    const { server, webServer, readJsonBody, sendJson } = createTestServer();
+    const mcpHome = makeTemp("exo-mcp-ext-");
+    const mcpSlots = mountExtensionSlotRoutes(webServer, {
+      exoHome: mcpHome,
+      pluginsDir: makeTemp("exo-mcp-plugins-"),
+      getOrigin: () => "http://127.0.0.1:18956",
+      readJsonBody,
+      sendJson,
+    });
+    // Minimal dispatch adapter for webServer used by mountMcpHttpRoutes
+    const exactHandlers = new Map<string, any>();
+    const prefixHandlers: Array<{ path: string; handler: any }> = [];
+    const dispatchWebServer = {
+      register(spec: any) {
+        if (spec.kind === "prefix") {
+          prefixHandlers.push({ path: spec.path, handler: spec.handler });
+          return () => {};
+        }
+        exactHandlers.set(spec.path, spec.handler);
+        return () => {};
+      },
+      async dispatch(req: any, res: any) {
+        const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+        const h = exactHandlers.get(pathname) || prefixHandlers.find((p) => pathname.startsWith(p.path))?.handler;
+        if (!h) { res.statusCode = 404; res.end(JSON.stringify({ ok: false, error: "not found" })); return; }
+        await h(req, res);
+      },
+    };
+    const mcpSlots2 = mountExtensionSlotRoutes(dispatchWebServer, {
+      exoHome: mcpHome,
+      pluginsDir: makeTemp("exo-mcp-plugins2-"),
+      getOrigin: () => "http://127.0.0.1:18956",
+      readJsonBody: async (req: any) => req.body || {},
+      sendJson,
+    });
+    const mcpRoutes = mountMcpHttpRoutes(dispatchWebServer, {
+      readJsonBody: async (req: any) => req.body || {},
+      sendJson,
+      resolveWorkspace: async () => ({ ok: true, workspaceDir: wsDir }),
+    });
+    cleanups.push(() => { mcpSlots.dispose(); mcpSlots2.dispose(); mcpRoutes.dispose(); server.close(); });
+
+    const callMcp = async (args: Record<string, unknown>) => {
+      let bodyText = "";
+      const synRes: any = {
+        statusCode: 200,
+        writableEnded: false,
+        setHeader() {},
+        write(c: any) { bodyText += String(c); },
+        end(c?: any) { if (c) bodyText += String(c); this.writableEnded = true; },
+      };
+      await dispatchWebServer.dispatch(
+        {
+          method: "POST",
+          url: "/api/exoskeleton/mcp",
+          headers: { host: "127.0.0.1" },
+          socket: { remoteAddress: "127.0.0.1" },
+          body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "exo_organ", arguments: args } },
+        },
+        synRes,
+      );
+      return JSON.parse(bodyText).result;
+    };
+
+    const mcpReg = await callMcp({
+      op: "register_extension",
+      id: "mcp-ext-1",
+      name: "MCP 注册面板",
+      slotTypes: ["stage_tab", "side_widget"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${deadPort}/`,
+      healthUrl: `http://127.0.0.1:${deadPort}/health`,
+      replacesDefaultView: "files",
+      whenToUse: "整理项目资料时打开",
+    });
+    expect(mcpReg.isError).not.toBe(true);
+    expect(mcpReg.structuredContent.extension.replacesDefaultView).toBe("vault");
+    expect(mcpReg.structuredContent.extension.healthUrl).toBe(`http://127.0.0.1:${deadPort}/health`);
+
+    const mcpReplace = await callMcp({
+      op: "replace_view",
+      viewKey: "snapshots",
+      extensionId: "mcp-ext-1",
+    });
+    expect(mcpReplace.isError).not.toBe(true);
+    expect(mcpReplace.structuredContent.activeViewReplacements.vault).toBe("mcp-ext-1");
+
+    const mcpHealth = await callMcp({ op: "extension_health", id: "mcp-ext-1" });
+    expect(mcpHealth.isError).not.toBe(true);
+    expect(mcpHealth.structuredContent.reachable).toBe(false);
+
+    mcpSlots2.updateExtension("mcp-ext-1", { enabled: false });
+    const mcpListInc = await callMcp({ op: "extensions", slotType: "side_widget", includeDisabled: true });
+    expect(mcpListInc.structuredContent.extensions.some((e: any) => e.id === "mcp-ext-1" && e.enabled === false)).toBe(true);
+
+    // 3. QA-03: team-swarm cloud_e2ee room with unreachable relay returns HTTP 200 localOnly instead of 400 fetch failed
+    const swarmHome = makeTemp("exo-swarm-qa03-");
+    mkdirSync(join(swarmHome, "team-swarm"), { recursive: true });
+    writeFileSync(
+      join(swarmHome, "team-swarm", "profile.json"),
+      JSON.stringify({
+        version: 2,
+        deviceId: "test-pc",
+        memberId: "u-qa03",
+        displayName: "测试成员",
+        rooms: [
+          {
+            v: 1,
+            mode: "cloud_e2ee",
+            roomId: "swarm-offline-qa03",
+            roomName: "离线云节点群",
+            relayUrl: `http://127.0.0.1:${deadPort}`,
+            roomToken: "tok-qa03-123456",
+            roomKey: Buffer.alloc(32, 7).toString("base64"),
+            autoWake: true,
+            bindings: [],
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const swarmMgr = createTeamSwarmManager({ exoHome: swarmHome, getRelay: () => null });
+    const swarmSrv = createTestServer();
+    const swarmRoutes = mountTeamSwarmRoutes(swarmSrv.webServer, { teamSwarm: swarmMgr, getRelay: () => null });
+    await listenIsolatedHttp(swarmSrv.server, "127.0.0.1");
+    const swarmPort = (swarmSrv.server.address() as any).port;
+    cleanups.push(async () => {
+      swarmRoutes.dispose();
+      await swarmMgr.dispose();
+      await new Promise<void>((done) => { try { swarmSrv.server.closeAllConnections?.(); swarmSrv.server.close(() => done()); } catch { done(); } });
+    });
+
+    const syncResp = await fetch(`http://127.0.0.1:${swarmPort}/api/exoskeleton/team-swarm`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "sync", roomId: "swarm-offline-qa03" }),
+    });
+    expect(syncResp.status).toBe(200);
+    const syncBody = (await syncResp.json()) as any;
+    expect(syncBody.ok).toBe(true);
+    expect(syncBody.localOnly).toBe(true);
+    expect(syncBody.relayConnected).toBe(false);
+    expect(syncBody.relayNotice).toBe("当前未连上云中继，可先使用本地协作或在设置中配置云节点");
+    expect(syncBody.room.roomId).toBe("swarm-offline-qa03");
+    expect(syncBody.room.roomName).toBe("离线云节点群");
+  });
+
+  it("enforces slot-revocation RPC block, stage_tab parity for auto/manual view replacement, workspace-scoped global builtin isolation, and stable disk updatedAt", async () => {
+    const exoHome = makeTemp("exo-t0090-v2-");
+    const wsA = makeTemp("exo-ws-a-");
+    const wsB = makeTemp("exo-ws-b-");
+    const { webServer, readJsonBody, sendJson } = createTestServer();
+
+    let rpcHits = 0;
+    const rpcSrv = http.createServer((req, res) => {
+      rpcHits += 1;
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, reply: "pong" }));
+    });
+    await listenIsolatedHttp(rpcSrv, "127.0.0.1");
+    const rpcPort = (rpcSrv.address() as any).port;
+    cleanups.push(() => new Promise<void>((done) => { try { rpcSrv.closeAllConnections?.(); rpcSrv.close(() => done()); } catch { done(); } }));
+
+    const slots = mountExtensionSlotRoutes(webServer, {
+      exoHome,
+      pluginsDir: makeTemp("exo-plug-v2-"),
+      getOrigin: () => "http://127.0.0.1:18956",
+      getAllowedWorkspaces: () => [wsA, wsB],
+      readJsonBody,
+      sendJson,
+    });
+    cleanups.push(() => slots.dispose());
+
+    const dispatcher = createOrganDispatcher({
+      organsRegistry: {
+        warRoomOrgan: { meta: { id: "war-room" } },
+        adaptiveSwarmOrgan: { meta: { id: "adaptive-swarm" } },
+        workflowLoopOrgan: { meta: { id: "workflow-loop" } },
+        projectTeamOrgan: { meta: { id: "project-team" } },
+        hotOrgans: new Map(),
+        isArtifactWorkspaceOpen: () => false,
+      },
+      resolveWorkspaceEntry: async ({ workspaceDir }: any) => ({ ok: true, workspaceDir: workspaceDir || wsA, kernel: null }),
+      invokeKernelToolWithShortcuts: async () => ({ ok: true }),
+      getSafety: () => null,
+      getPolicyRules: () => null,
+      getExtensionSlots: () => slots,
+      snapshotShells: () => ({ connectedShells: [] }),
+      dispatchInternalPostJson: async () => ({ status: 200, data: {} }),
+      emitDaemonEvent: () => {},
+    });
+
+    // 1. Revoking ai_tool slot while keeping stage_tab MUST block subsequent RPC calls
+    const regCombo = slots.registerExtension({
+      id: "combo-ext",
+      name: "组合扩展",
+      slotTypes: ["stage_tab", "ai_tool"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      endpoint: `http://127.0.0.1:${rpcPort}/rpc`,
+      boundWorkspaces: [wsA],
+      persist: true,
+    });
+    expect(regCombo.ok).toBe(true);
+    const callBefore = await dispatcher.invokeOrganCall({ organId: "combo-ext", action: "ping", workspaceDir: wsA });
+    expect(callBefore.ok).toBe(true);
+    expect(rpcHits).toBe(1);
+
+    const dropAiTool = slots.updateExtension("combo-ext", { slotTypes: ["stage_tab"] });
+    expect(dropAiTool.ok).toBe(true);
+    expect(dropAiTool.extension?.slotTypes).toEqual(["stage_tab"]);
+    const callAfter = await dispatcher.invokeOrganCall({ organId: "combo-ext", action: "ping", workspaceDir: wsA });
+    expect(callAfter.ok).toBe(false);
+    expect(rpcHits).toBe(1);
+
+    // 2. Tool-only extension never auto-replaces memory view, and removing stage_tab yields back active vault replacement
+    slots.registerExtension({
+      id: "tool-only-mem",
+      name: "纯工具",
+      slotTypes: ["ai_tool"],
+      hostKind: "local_web",
+      endpoint: `http://127.0.0.1:${rpcPort}/rpc`,
+      replacesDefaultView: "memory",
+      persist: true,
+    });
+    expect(slots.listExtensions({ workspaceDir: wsB }).activeViewReplacements.memory).toBeNull();
+
+    slots.registerExtension({
+      id: "vis-vault",
+      name: "可见文件台",
+      slotTypes: ["stage_tab", "ai_tool"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      endpoint: `http://127.0.0.1:${rpcPort}/rpc`,
+      persist: true,
+    });
+    expect(slots.replaceDefaultView({ view: "vault", extensionId: "vis-vault", workspaceDir: wsA }).ok).toBe(true);
+    expect(slots.listExtensions({ workspaceDir: wsA }).activeViewReplacements.vault).toBe("vis-vault");
+    slots.updateExtension("vis-vault", { slotTypes: ["ai_tool"] });
+    expect(slots.listExtensions({ workspaceDir: wsA }).activeViewReplacements.vault).toBeNull();
+
+    // 3. Project-scoped registration in wsA MUST NOT clear explicit global builtin override affecting wsB
+    slots.registerExtension({
+      id: "global-prev",
+      name: "全局预览",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      replacesDefaultView: "preview",
+      persist: true,
+    });
+    expect(slots.replaceDefaultView({ view: "preview", restoreBuiltin: true }).ok).toBe(true);
+    expect(slots.listExtensions({ workspaceDir: wsB }).activeViewReplacements.preview).toBeNull();
+    slots.registerExtension({
+      id: "ws-a-prev",
+      name: "甲项目预览",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      replacesDefaultView: "preview",
+      boundWorkspaces: [wsA],
+      persist: true,
+    });
+    expect(slots.listExtensions({ workspaceDir: wsB }).activeViewReplacements.preview).toBeNull();
+
+    // 4. Reloading from disk preserves updatedAt; latest explicit registration/edit wins cleanly
+    slots.registerExtension({
+      id: "pick-a",
+      name: "A",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      replacesDefaultView: "progress",
+      persist: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    slots.registerExtension({
+      id: "pick-b",
+      name: "B",
+      slotTypes: ["stage_tab"],
+      hostKind: "local_web",
+      url: `http://127.0.0.1:${rpcPort}/`,
+      replacesDefaultView: "progress",
+      persist: true,
+    });
+    const stampBefore = slots.listExtensions({ workspaceDir: wsB }).extensions.find((e: any) => e.id === "pick-a")?.updatedAt;
+    expect(slots.listExtensions({ workspaceDir: wsB }).activeViewReplacements.progress).toBe("pick-b");
+    await new Promise((r) => setTimeout(r, 25));
+    const stampAfterRead = slots.listExtensions({ workspaceDir: wsB }).extensions.find((e: any) => e.id === "pick-a")?.updatedAt;
+    expect(stampAfterRead).toBe(stampBefore);
+
+    slots.updateExtension("pick-a", { name: "A edited" });
+    expect(slots.listExtensions({ workspaceDir: wsB }).activeViewReplacements.progress).toBe("pick-a");
   });
 });

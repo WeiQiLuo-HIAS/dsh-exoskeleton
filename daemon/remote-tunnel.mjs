@@ -53,6 +53,7 @@ const E2EE_ALLOWED_EXACT = new Set([
   "/api/exoskeleton/mobile/approve",
   "/api/exoskeleton/mobile/hosts",
   "/api/exoskeleton/mobile/sessions",
+  "/api/exoskeleton/mobile/sessions/create",
   "/api/exoskeleton/mobile/sessions/overview",
   "/api/exoskeleton/mobile/delegate-session",
   "/api/exoskeleton/room/timeline-v2",

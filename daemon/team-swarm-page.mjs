@@ -983,13 +983,15 @@ function teamSwarmClient() {
     }
   }
 
-  function setLivePillState(connected) {
+  function setLivePillState(state) {
     const pill = $("activeLivePill");
     if (!pill) return;
+    const isOffline = state === "offline";
+    const connected = state === true;
     pill.textContent = "";
     pill.className = "pill " + (connected ? "ok" : "amber") + (snapshot && snapshot.room ? "" : " hidden");
     pill.appendChild(el("span", "", "dot " + (connected ? "live" : "warn")));
-    pill.appendChild(document.createTextNode(connected ? "实时同步" : "重连中…"));
+    pill.appendChild(document.createTextNode(isOffline ? "未连云中继 · 本地模式" : (connected ? "实时同步" : "重连中…")));
   }
 
   function handleBackToRoomsNavigation(ev) {
@@ -1333,9 +1335,13 @@ function teamSwarmClient() {
       top.appendChild(el("span", MODE_LABEL[r.mode] || r.mode, "pill" + (r.mode === "cloud_e2ee" ? " ok" : "")));
       btn.appendChild(top);
       const meta = el("div", null, "room-card-meta");
-      const dot = el("span", null, "dot" + (r.status === "connected" || r.status === "local" ? " live" : ""));
+      const dotCls = r.status === "offline" || r.relayConnected === false
+        ? "warn"
+        : (r.status === "connected" || r.status === "local" ? "live" : "");
+      const dot = el("span", null, "dot" + (dotCls ? (" " + dotCls) : ""));
       meta.appendChild(dot);
       meta.appendChild(el("span", r.bindingCount ? ("已绑 " + r.bindingCount + " 个本机 AI") : "未绑本机 AI"));
+      if (r.status === "offline" || r.relayConnected === false) meta.appendChild(el("span", "· 本地模式"));
       if (r.latestSeq) meta.appendChild(el("span", "· " + r.latestSeq + " 条"));
       btn.appendChild(meta);
       btn.addEventListener("click", () => {
@@ -1414,14 +1420,17 @@ function teamSwarmClient() {
     }
 
     const r = snapshot.room;
+    const isRelayOffline = snapshot.relayConnected === false || r.relayConnected === false || r.status === "offline";
     $("activeRoomTitle").textContent = r.roomName || r.roomId;
     const primaryTransport = Array.isArray(r.transports) && r.transports[0] ? r.transports[0] : null;
     $("activeModePill").textContent = MODE_LABEL[r.mode] || r.mode;
-    $("activeModePill").className = "pill" + (primaryTransport?.trustMode === "native_e2ee" ? " ok" : (primaryTransport?.trustMode === "plaintext_im_bridge" ? " amber" : ""));
+    $("activeModePill").className = "pill" + (isRelayOffline ? " amber" : (primaryTransport?.trustMode === "native_e2ee" ? " ok" : (primaryTransport?.trustMode === "plaintext_im_bridge" ? " amber" : "")));
+    setLivePillState(isRelayOffline ? "offline" : true);
     const trustDesc = primaryTransport?.trustLabel ? (" · " + primaryTransport.trustLabel) : "";
+    const offlineDesc = isRelayOffline ? (" · " + (snapshot.relayNotice || "当前未连上云中继，可先使用本地协作或在设置中配置云节点")) : "";
     $("activeRoomSub").textContent = (r.relayUrl
       ? ("中继地址：" + r.relayUrl + " · 房间号 " + r.roomId)
-      : (r.mode === "qq_bridge" ? ("已接 QQ 群 " + (r.qqGroupId || "未填")) : ("单机演练房间 · 房间号 " + r.roomId))) + trustDesc;
+      : (r.mode === "qq_bridge" ? ("已接 QQ 群 " + (r.qqGroupId || "未填")) : ("单机演练房间 · 房间号 " + r.roomId))) + trustDesc + offlineDesc;
     $("autoWakeCheck").checked = r.autoWake !== false;
 
     // Roster chips
@@ -1779,6 +1788,9 @@ function teamSwarmClient() {
       if (reqSeq !== selectRoomSeq || activeRoomId !== roomId) return;
       snapshot = nextSnap;
       renderActiveRoom();
+      if (nextSnap?.relayConnected === false && nextSnap?.relayNotice && !silent) {
+        showToast(nextSnap.relayNotice, "warn");
+      }
     } catch (e) {
       if (reqSeq !== selectRoomSeq || activeRoomId !== roomId) return;
       if (!silent) showToast(e.message, "err");

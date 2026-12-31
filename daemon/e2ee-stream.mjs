@@ -285,6 +285,7 @@ export function createE2eeStreamServer(opts = {}) {
   const touchActivity = typeof opts.touchActivity === "function" ? opts.touchActivity : () => {};
   const onSessionAttach = typeof opts.onSessionAttach === "function" ? opts.onSessionAttach : null;
   const onSessionSend = typeof opts.onSessionSend === "function" ? opts.onSessionSend : null;
+  const onSessionCreate = typeof opts.onSessionCreate === "function" ? opts.onSessionCreate : null;
   const onDecisionResolve = typeof opts.onDecisionResolve === "function" ? opts.onDecisionResolve : null;
   const onControlAction = typeof opts.onControlAction === "function" ? opts.onControlAction : null;
   const onRelayAck = typeof opts.onRelayAck === "function" ? opts.onRelayAck : null;
@@ -524,6 +525,45 @@ export function createE2eeStreamServer(opts = {}) {
         recordAndSend(st, streamSendAck(res,{requestId,hostId,sessionId,workspaceDir}));
       } catch (err) {
         recordAndSend(st, { type: "session.send_ack", requestId, ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (type === "session.create") {
+      const requestId = cleanStr(msg.requestId || msg.idempotencyKey, 120) || `crt_${randomUUID().slice(0, 12)}`;
+      if (!onSessionCreate) {
+        recordAndSend(st, {
+          type: "session.create_ack",
+          requestId,
+          ok: false,
+          reason: "create_unavailable",
+          error: "电脑端尚未挂载新建会话处理器",
+        }, { storeInRing: false });
+        return;
+      }
+      try {
+        const { type: _frameType, ...bodyFields } = msg;
+        const res = await onSessionCreate({
+          deviceId: st.deviceId,
+          paired: conn.bearerVerified && conn.authenticated,
+          requestId,
+          ...bodyFields,
+        });
+        const ok = Boolean(res && res.ok === true);
+        recordAndSend(st, {
+          ...(res && typeof res === "object" ? res : {}),
+          type: "session.create_ack",
+          ok,
+          requestId: cleanStr(res?.requestId, 120) || requestId,
+        });
+      } catch (err) {
+        recordAndSend(st, {
+          type: "session.create_ack",
+          requestId,
+          ok: false,
+          reason: "create_failed",
+          error: err instanceof Error ? err.message : String(err),
+        }, { storeInRing: false });
       }
       return;
     }

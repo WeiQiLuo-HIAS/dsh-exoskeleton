@@ -196,20 +196,35 @@ function renderSidebarTreeGroupHtml(groupId, label, itemCount, isCollapsed, item
   '</div>';
 }
 
+function pickDistinctRailGlyph(name, kind) {
+  var s = String(name || "").trim();
+  if (!s) return kind === "group" ? "群" : "项";
+  var low = s.toLowerCase();
+  if (low.indexOf("全员") >= 0) return "全员";
+  if (low.indexOf("四方") >= 0) return "四方";
+  if (low.indexOf("chemsmith") >= 0) return "CS";
+  if (low.indexOf("nmr") >= 0 || low.indexOf("核磁") >= 0) return "核磁";
+  if (low.indexOf("泡茶") >= 0 || low.indexOf("倒计时") >= 0) return "泡茶";
+  if (low.indexOf("外骨骼") >= 0) return "外骨";
+  if (/^[a-z0-9]/i.test(s)) return s.replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || s.slice(0, 2);
+  return s.slice(0, 2);
+}
+
 function renderSidebarSpaces() {
   var box = $("sidebarSpacesBox");
   if (!box) return;
   var activeSp = getActiveSpaceObject();
+  var onPureHome = state.activeView === "home";
   var spaces = Array.isArray(state.spaces) ? state.spaces : [];
   var collapsedMap = readSidebarTreeCollapsedMap();
 
   // Group 1 (Level 1 -> Level 2): Pinned Groups (All-Hands + Custom Room Groups)
   var pinnedRows = [];
-  var allActive = activeSp && activeSp.spaceId === "@all";
+  var allActive = !onPureHome && activeSp && activeSp.spaceId === "@all";
   pinnedRows.push(
-    '<div class="space-item-row is-all-space' + (allActive ? ' is-active' : '') + '">' +
+    '<div class="space-item-row is-all-space is-group-shape' + (allActive ? ' is-active' : '') + '">' +
       '<button type="button" class="space-item-main" data-select-space="@all" title="全员群 · 跨软件全局协同">' +
-        '<span class="space-badge-glyph">群</span>' +
+        '<span class="space-badge-glyph is-group-glyph">全员</span>' +
         '<span class="space-item-meta">' +
           '<span class="space-item-name">全员群</span>' +
           '<span class="space-tpl-tag">全员</span>' +
@@ -225,12 +240,12 @@ function renderSidebarSpaces() {
     var rawGrpTitle = String(grp.title || "").trim();
     var cleanGrpTitle = typeof stripSystemCodeTokens === "function" ? stripSystemCodeTokens(rawGrpTitle) : rawGrpTitle.replace(/\b(?:group-[a-z0-9]{4,32}|room-[0-9a-f-]{8,}|SD-[0-9a-z]{4,16}-[0-9a-z]{1,12})\b/gi, "").trim();
     var cgTitle = sanitizePlainCopy(cleanGrpTitle || "自建群聊");
-    var cgAct = activeSp && activeSp.spaceId === grp.workspaceDir;
-    var cgGlyph = (cgTitle && cgTitle.length > 0) ? cgTitle.slice(0, 1) : "群";
+    var cgAct = !onPureHome && activeSp && activeSp.spaceId === grp.workspaceDir;
+    var cgGlyph = pickDistinctRailGlyph(cgTitle, "group");
     pinnedRows.push(
-      '<div class="space-item-row is-custom-group' + (cgAct ? ' is-active' : '') + '" data-custom-group-row="' + escapeHtml(grp.workspaceDir) + '">' +
+      '<div class="space-item-row is-custom-group is-group-shape' + (cgAct ? ' is-active' : '') + '" data-custom-group-row="' + escapeHtml(grp.workspaceDir) + '">' +
         '<button type="button" class="space-item-main" data-select-custom-group="' + escapeHtml(grp.workspaceDir) + '" title="' + escapeHtml(cgTitle + " · 自建群聊") + '">' +
-          '<span class="space-badge-glyph">' + escapeHtml(cgGlyph) + '</span>' +
+          '<span class="space-badge-glyph is-group-glyph">' + escapeHtml(cgGlyph) + '</span>' +
           '<span class="space-item-meta">' +
             '<span class="space-item-name">' + escapeHtml(cgTitle) + '</span>' +
             '<span class="space-tpl-tag">自建群</span>' +
@@ -246,17 +261,17 @@ function renderSidebarSpaces() {
     var sp = spaces[i];
     if (!sp || !sp.spaceId || isImplicitSingleWorkspaceRoom(sp)) continue;
     var tpl = SPACE_TEMPLATE_META[sp.templateId] || SPACE_TEMPLATE_META.blank;
-    var isAct = activeSp && activeSp.spaceId === sp.spaceId;
+    var isAct = !onPureHome && activeSp && activeSp.spaceId === sp.spaceId;
     var disp = sp.isTopicSpace
       ? sanitizePlainCopy((typeof stripSystemCodeTokens === "function" ? stripSystemCodeTokens(String(sp.displayName || sp.name || "")) : String(sp.displayName || sp.name || "")) || "自建话题")
       : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir);
-    var glyph = (disp && disp.length > 0) ? disp.slice(0, 1) : tpl.glyph;
+    var glyph = pickDistinctRailGlyph(disp, "project");
     var tplLabel = sp.isTopicSpace ? (sp.templateId === "cyber_pet" ? "日常" : "话题") : tpl.label;
     var spaceKindLabel = sp.isTopicSpace ? "话题空间" : "项目空间";
     var wsDirStr = String(sp.workspaceDir || "");
     var spaceIdAttr = !wsDirStr ? (' data-space-id="' + escapeHtml(sp.spaceId) + '"') : '';
     projectRows.push(
-      '<div class="space-item-row' + (isAct ? ' is-active' : '') + '" data-space-row="' + escapeHtml(sp.spaceId) + '">' +
+      '<div class="space-item-row is-project-shape' + (isAct ? ' is-active' : '') + '" data-space-row="' + escapeHtml(sp.spaceId) + '">' +
         '<button type="button" class="space-item-main" data-select-space="' + escapeHtml(sp.spaceId) + '" title="' + escapeHtml(disp + " · " + tplLabel + " · " + spaceKindLabel) + '">' +
           '<span class="space-badge-glyph">' + escapeHtml(glyph) + '</span>' +
           '<span class="space-item-meta">' +
@@ -331,7 +346,7 @@ function getInstalledExtensionsAndPluginsCount(spaceObj) {
 function mapSpaceViewTokenToStage(tok) {
   if (tok === "chat") return "rooms";
   if (tok === "home") return "home";
-  if (tok === "blueprint") return "blueprint";
+  if (tok === "blueprint" || tok === "progress") return "blueprint";
   if (tok === "preview") return "preview";
   if (tok === "extensions" || tok === "snapshots" || tok === "vault") return "vault";
   if (tok === "memory") return "memory";
@@ -339,9 +354,27 @@ function mapSpaceViewTokenToStage(tok) {
   return "home";
 }
 
+var REPLACEABLE_VIEW_LABELS = {
+  vault: "历史版本与文件",
+  snapshots: "历史版本与文件",
+  memory: "知识与记忆",
+  preview: "效果预览",
+  blueprint: "任务与方案",
+  progress: "项目进度"
+};
+
+function getFriendlyReplaceableViewLabel(viewName) {
+  var k = String(viewName || "").trim().toLowerCase();
+  return REPLACEABLE_VIEW_LABELS[k] || SPACE_VIEW_LABELS[k] || "内置视图";
+}
+
 function renderSpaceTabsBar() {
   var bar = $("spaceTabsBar");
   if (!bar) return;
+  var isGlobalPureStage = (state.activeView === "home" || state.activeView === "swarm") && !state.splitPaneOpen;
+  var isAllHandsRoom = state.activeView === "rooms" && state.activeSpaceId === "@all";
+  var hideOnPureStage = isGlobalPureStage || (isAllHandsRoom && !state.splitPaneOpen);
+  if (bar.classList) bar.classList.toggle("is-home-clean-hidden", hideOnPureStage);
   var sp = getActiveSpaceObject();
   var recipe = (sp && sp.recipe) || { templateId: "research_dev", views: ["blueprint", "preview", "snapshots"], widgets: [] };
   var hiddenMap = getCurrentSpaceHiddenViews();
@@ -378,13 +411,15 @@ function renderSpaceTabsBar() {
     if (!tok || seen[tok] || hiddenMap[tok]) continue;
     seen[tok] = true;
     var targetStage = mapSpaceViewTokenToStage(tok);
-    var replacedByExtId = activeReplacements[tok] || "";
+    var repLookupKey = tok === "snapshots" ? "vault" : tok;
+    var replacedByExtId = activeReplacements[tok] || activeReplacements[repLookupKey] || "";
     var replacedExt = replacedByExtId ? stageExts.find(function (e) { return e.id === replacedByExtId; }) : null;
     var isAct = replacedExt
       ? (state.activeView === "ext_stage" && state.activeStageExtensionId === replacedExt.id)
       : (state.activeView === targetStage);
     var label = SPACE_VIEW_LABELS[tok] || tok;
     if (tok === "preview" && sp.templateId === "academic_write") label = "文稿预览";
+    var tabDisplayLabel = sanitizePlainCopy(replacedExt ? (replacedExt.name || label) : label);
     var btnAttr = replacedExt
       ? ('data-open-ext-stage="' + escapeHtml(replacedExt.id) + '"')
       : ('data-space-tab-view="' + escapeHtml(tok) + '"');
@@ -392,11 +427,12 @@ function renderSpaceTabsBar() {
       ? '<span class="space-tab-count exo-num">' + activeTicketCnt + '</span>'
       : '';
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn' + (isAct ? ' is-active' : '') + (replacedExt ? ' is-ext' : '') + '" ' + btnAttr + '>' +
-        '<span>' + escapeHtml(sanitizePlainCopy(replacedExt ? (replacedExt.name || label) : label)) + '</span>' +
+      '<button type="button" class="space-tab-btn' + (isAct ? ' is-active' : '') + (replacedExt ? ' is-ext' : '') + '" ' + btnAttr +
+        ' data-space-tab-ctx="view" data-space-tab-key="' + escapeHtml(tok) + '" data-space-tab-label="' + escapeHtml(tabDisplayLabel) + '"' +
+        ' title="点击切换；右键或鼠标中键可关闭此标签">' +
+        '<span>' + escapeHtml(tabDisplayLabel) + '</span>' +
         bpCountBadgeHtml +
         (replacedExt ? '<span class="ext-tag">扩展</span>' : '') +
-        '<span class="space-tab-close" data-hide-space-view="' + escapeHtml(tok) + '" title="从当前标签条隐藏（可在全部功能恢复）">&#215;</span>' +
       '</button>'
     );
   }
@@ -405,15 +441,19 @@ function renderSpaceTabsBar() {
   for (var j = 0; j < stageExts.length; j += 1) {
     var ext = stageExts[j];
     var alreadyShownAsReplacement = Object.keys(activeReplacements).some(function (vk) {
-      return activeReplacements[vk] === ext.id && seen[vk] && !hiddenMap[vk];
+      var mappedTabTok = vk === "vault" ? "snapshots" : vk;
+      return activeReplacements[vk] === ext.id && (seen[vk] || seen[mappedTabTok]) && !hiddenMap[vk] && !hiddenMap[mappedTabTok];
     });
     if (alreadyShownAsReplacement) continue;
     var extKey = "ext:" + ext.id;
     if (hiddenMap[extKey]) continue;
     var extAct = state.activeView === "ext_stage" && state.activeStageExtensionId === ext.id;
+    var extLabel = sanitizePlainCopy(ext.name || ext.id);
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn is-ext' + (extAct ? ' is-active' : '') + '" data-open-ext-stage="' + escapeHtml(ext.id) + '">' +
-        '<span>' + escapeHtml(sanitizePlainCopy(ext.name || ext.id)) + '</span>' +
+      '<button type="button" class="space-tab-btn is-ext' + (extAct ? ' is-active' : '') + '" data-open-ext-stage="' + escapeHtml(ext.id) + '"' +
+        ' data-space-tab-ctx="ext" data-space-tab-key="' + escapeHtml(extKey) + '" data-space-tab-label="' + escapeHtml(extLabel) + '"' +
+        ' title="点击切换；右键或鼠标中键可关闭此标签">' +
+        '<span>' + escapeHtml(extLabel) + '</span>' +
         '<span class="ext-tag">扩展</span>' +
       '</button>'
     );
@@ -421,7 +461,7 @@ function renderSpaceTabsBar() {
 
   if (state.activeView === "compare_stage") {
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn is-active" data-jump-view="compare_stage">' +
+      '<button type="button" class="space-tab-btn is-active" data-jump-view="compare_stage" data-space-tab-ctx="temp" data-space-tab-key="compare_stage" data-space-tab-label="方案对比" title="点击切换；右键或鼠标中键可关闭此标签">' +
         '<span>方案对比</span>' +
       '</button>'
     );
@@ -429,7 +469,7 @@ function renderSpaceTabsBar() {
 
   if (state.activeView === "collab") {
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn is-active" data-jump-view="collab">' +
+      '<button type="button" class="space-tab-btn is-active" data-jump-view="collab" data-space-tab-ctx="temp" data-space-tab-key="collab" data-space-tab-label="工作流" title="点击切换；右键或鼠标中键可关闭此标签">' +
         '<span>工作流</span>' +
       '</button>'
     );
@@ -444,8 +484,8 @@ function renderSpaceTabsBar() {
     : ((state.lastMainContext && state.lastMainContext.view === "rooms" && (!state.lastMainContext.spaceId || state.lastMainContext.spaceId === sp.spaceId)) ? "rooms" : "home");
   var primaryActive = isRoomSpace ? (state.activeView === "rooms") : (state.activeView === primaryTargetView);
   var primaryTitle = isRoomSpace
-    ? ("点击回到「" + dispName + "」群聊")
-    : ("点击回到「" + dispName + "」" + (primaryTargetView === "rooms" ? "群聊" : "总览"));
+    ? ("点击回到「" + dispName + "」群聊；右键可批量管理其他标签")
+    : ("点击回到「" + dispName + "」" + (primaryTargetView === "rooms" ? "群聊" : "总览") + "；右键可批量管理其他标签");
   var primaryRoomWs = sp.isAllSpace ? "@all" : (sp.workspaceDir || "");
   var renderedCount = getRenderedWorkbenchWidgetsCount(sp);
   var isNarrow = isNarrowDrawerViewport();
@@ -460,7 +500,7 @@ function renderSpaceTabsBar() {
 
   bar.innerHTML =
     '<div class="space-tabs-badge">' +
-      '<button type="button" class="space-context-pill space-primary-tab' + (primaryActive ? ' is-active' : '') + '" data-space-primary-tab="' + escapeHtml(primaryTargetView) + '" data-space-primary-ws="' + escapeHtml(primaryRoomWs) + '" title="' + escapeHtml(primaryTitle) + '">' +
+      '<button type="button" class="space-context-pill space-primary-tab' + (primaryActive ? ' is-active' : '') + '" data-space-primary-tab="' + escapeHtml(primaryTargetView) + '" data-space-primary-ws="' + escapeHtml(primaryRoomWs) + '" data-space-tab-ctx="primary" data-space-tab-key="primary" data-space-tab-label="' + escapeHtml(dispName) + '" title="' + escapeHtml(primaryTitle) + '">' +
         '<span class="space-primary-label">' + escapeHtml(dispName) + '</span>' +
       '</button>' +
     '</div>' +
@@ -802,7 +842,10 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
         }).join("")
       : (commits.length > 0
         ? commits.map(function (c) {
-            return '<div style="font-size:11.5px;color:var(--exo-ink-secondary);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(c.shortHash || "") + ' · ' + escapeHtml(sanitizePlainCopy(c.title || "")) + '</div>';
+            var rawTitle = String(c.title || "").replace(/^(?:feat|fix|chore|refactor|docs|test|style|perf|build|ci)(?:\([^)]*\))?:\s*/i, "");
+            var cleanTitle = sanitizePlainCopy(rawTitle || "版本记录");
+            var timeTag = c.at ? (" · " + formatTime(c.at)) : "";
+            return '<div style="font-size:11.5px;color:var(--exo-ink-secondary);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + escapeHtml((c.shortHash ? (c.shortHash + " · ") : "") + String(c.title || "")) + '">' + escapeHtml(cleanTitle + timeTag) + '</div>';
           }).join("")
         : '<div style="font-size:11.5px;color:var(--exo-ink-tertiary)">普通文件夹也能随时恢复上一步，改动前点下方即可创建备份。</div>');
     var body =
@@ -972,17 +1015,241 @@ function renderSingleWorkbenchWidget(wid, sp, recipe, isPinned) {
 
   if (wid.indexOf("ext:") === 0) {
     var extId = wid.slice(4);
-    var extObj = (state.extensions || []).find(function (e) { return e && e.id === extId; });
+    var extObj = (state.extensions || []).find(function (e) { return e && e.id === extId && e.enabled !== false; });
     if (!extObj) return "";
-    var extBody = extObj.hostKind === "micro_html"
-      ? '<iframe src="/api/exoskeleton/extensions/view?id=' + encodeURIComponent(extObj.id) + '&theme=' + encodeURIComponent(state.theme) + '&workspaceDir=' + encodeURIComponent(curWs || "") + '&slot=side_widget" style="width:100%;height:190px;border:none;border-radius:8px;background:var(--exo-bg-canvas)" title="' + escapeHtml(extObj.name || extObj.id) + '"></iframe>'
-      : (extObj.url
-        ? '<iframe src="' + escapeHtml(buildExtensionViewUrl(extObj)) + '" style="width:100%;height:190px;border:none;border-radius:8px;background:var(--exo-bg-canvas)" title="' + escapeHtml(extObj.name || extObj.id) + '"></iframe>'
-        : '<div style="font-size:12px">' + escapeHtml(sanitizePlainCopy(extObj.description || "已挂载扩展卡片")) + '</div>');
-    return renderWorkbenchWidgetShell(wid, sanitizePlainCopy(extObj.name || extObj.id), '<span class="pill-chip">扩展</span>', extBody, isPinned);
+    var extHostKind = extObj.hostKind || (extObj.htmlPath ? "micro_html" : (extObj.mcpApp ? "mcp_app" : "local_web"));
+    var widgetBadge = '<span class="pill-chip">扩展</span>';
+    var extBody = "";
+    if (extHostKind === "micro_html") {
+      var microSrc = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(extObj.id) +
+        "&theme=" + encodeURIComponent(state.theme) +
+        "&workspaceDir=" + encodeURIComponent(curWs || "") +
+        "&slot=side_widget";
+      extBody = '<iframe data-exo-ext-frame="1" data-ext-id="' + escapeHtml(extObj.id) + '" data-loaded-src="' + escapeHtml(microSrc) + '" src="' + escapeHtml(microSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" style="width:100%;height:190px;border:none;border-radius:8px;background:var(--exo-bg-canvas)" title="' + escapeHtml(extObj.name || extObj.id) + '"></iframe>';
+    } else if (extObj.url) {
+      var sideUrl = buildExtensionViewUrl(extObj);
+      var isEmbCross = isEmbeddedHost() && (typeof isCrossOriginLoopbackUrl === "function" ? isCrossOriginLoopbackUrl(sideUrl) : true);
+      if (isEmbCross) {
+        widgetBadge = '<span class="pill-chip amber">需独立窗口</span>';
+        extBody =
+          '<div style="display:flex;flex-direction:column;gap:7px;padding:6px 2px">' +
+            '<div style="font-size:12px;color:var(--exo-ink-secondary);line-height:1.5">侧栏嵌入模式下无法直接加载跨端口本地页面，可在独立窗口打开此扩展。</div>' +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+              '<button type="button" class="btn-mini primary" data-open-wide-ext="' + escapeHtml(extObj.id) + '">在独立外骨骼窗口打开此扩展</button>' +
+            '</div>' +
+          '</div>';
+      } else {
+        var hInfo = getExtensionHealthState(extObj.id);
+        if (!hInfo) {
+          probeExtensionHealth(extObj.id, { force: false });
+          hInfo = getExtensionHealthState(extObj.id);
+        }
+        if (hInfo && hInfo.status === "offline") {
+          var sidePort = extractPortHintFromUrl(hInfo.url || extObj.url);
+          widgetBadge = '<span class="pill-chip amber">未连接</span>';
+          extBody =
+            '<div style="display:flex;flex-direction:column;gap:7px;padding:6px 2px">' +
+              '<div style="font-size:12px;font-weight:560;color:var(--exo-ink-primary)">当前未连上本地扩展服务' + (sidePort ? ('（端口 ' + escapeHtml(sidePort) + '）') : '') + '</div>' +
+              '<div style="font-size:11.5px;color:var(--exo-ink-secondary);line-height:1.5">请确认对应本地服务已启动后重新检测。</div>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                '<button type="button" class="btn-mini primary" data-probe-ext-health="' + escapeHtml(extObj.id) + '">重新检测</button>' +
+                '<button type="button" class="btn-mini" data-open-ext-external="' + escapeHtml(sideUrl) + '">直接打开</button>' +
+              '</div>' +
+            '</div>';
+        } else if (hInfo && hInfo.status === "checking") {
+          widgetBadge = '<span class="pill-chip">检测中</span>';
+          extBody = '<div style="font-size:12px;color:var(--exo-ink-tertiary);padding:10px 2px">正在检测本地扩展服务连通性…</div>';
+        } else {
+          if (hInfo && hInfo.status === "online") {
+            widgetBadge = '<span class="pill-chip ok" style="display:inline-flex;align-items:center;gap:4px"><span class="status-dot" aria-hidden="true"></span><span>已连接</span></span>';
+          }
+          extBody = '<iframe data-exo-ext-frame="1" data-ext-id="' + escapeHtml(extObj.id) + '" data-loaded-src="' + escapeHtml(sideUrl) + '" src="' + escapeHtml(sideUrl) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox" allow="clipboard-read; clipboard-write" style="width:100%;height:190px;border:none;border-radius:8px;background:var(--exo-bg-canvas)" title="' + escapeHtml(extObj.name || extObj.id) + '"></iframe>';
+        }
+      }
+    } else if (extObj.endpoint) {
+      if (!state.extWidgetData[extObj.id]) {
+        state.extWidgetData[extObj.id] = { ok: true, text: "正在读取小部件状态…" };
+        setTimeout(function () {
+          if (typeof refreshExtensionWidgetRpc === "function") refreshExtensionWidgetRpc(extObj);
+        }, 0);
+      }
+      extBody =
+        '<div style="font-size:12px;color:var(--exo-ink-secondary);white-space:pre-wrap;line-height:1.5">' +
+          escapeHtml((state.extWidgetData[extObj.id] && state.extWidgetData[extObj.id].text) || sanitizePlainCopy(extObj.description || "已挂载本地小部件")) +
+        '</div>' +
+        '<div style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn-mini" data-refresh-widget="' + escapeHtml(extObj.id) + '">刷新</button></div>';
+    } else {
+      extBody = '<div style="font-size:12px">' + escapeHtml(sanitizePlainCopy(extObj.description || "已挂载扩展卡片")) + '</div>';
+    }
+    return renderWorkbenchWidgetShell(wid, sanitizePlainCopy(extObj.name || extObj.id), widgetBadge, extBody, isPinned);
   }
 
   return "";
+}
+
+/* ===== Extension Health Probing, Stage Meta Key & Open/Render Pipeline ===== */
+function ensureExtHealthMap() {
+  if (!state.extHealthMap || typeof state.extHealthMap !== "object") state.extHealthMap = {};
+  return state.extHealthMap;
+}
+
+function getExtensionHealthState(extId) {
+  var map = ensureExtHealthMap();
+  return map[String(extId || "")] || null;
+}
+
+function getStageExtMetaKey(extId, wsDir) {
+  var ws = typeof wsDir === "string" ? wsDir : getTargetWorkspaceDir();
+  return String(extId || "") + "::" + workspaceKey(ws || "");
+}
+
+function extractPortHintFromUrl(rawUrl) {
+  var s = String(rawUrl || "").trim();
+  if (!s) return "";
+  try {
+    var u = new URL(s);
+    if (u.port) return String(u.port);
+    if (u.protocol === "https:") return "443";
+    if (u.protocol === "http:") return "80";
+  } catch (e) {}
+  return "";
+}
+
+function probeExtensionHealth(extId, opts) {
+  var id = String(extId || "").trim();
+  if (!id) return Promise.resolve(null);
+  var cfg = opts && typeof opts === "object" ? opts : {};
+  var force = cfg.force === true;
+  var map = ensureExtHealthMap();
+  var prev = map[id] || null;
+  if (!force && prev) {
+    if (prev.inFlight) return Promise.resolve(prev);
+    if (prev.checkedAt && (Date.now() - prev.checkedAt < 4000)) return Promise.resolve(prev);
+  }
+  var nextRec = Object.assign({}, prev || {}, {
+    status: (prev && prev.status && !force) ? prev.status : "checking",
+    inFlight: true
+  });
+  map[id] = nextRec;
+  if (!state.extHealthReqSeq || typeof state.extHealthReqSeq !== "object") state.extHealthReqSeq = {};
+  var seq = Number(state.extHealthReqSeq[id] || 0) + 1;
+  state.extHealthReqSeq[id] = seq;
+
+  return fetchJson("/api/exoskeleton/extensions/health?id=" + encodeURIComponent(id), { timeoutMs: 6000 }).then(function (res) {
+    if (Number(state.extHealthReqSeq[id] || 0) !== seq) return map[id] || null;
+    if (res && res.status === 404) {
+      map[id] = {
+        status: "unsupported",
+        reachable: null,
+        url: "",
+        error: "",
+        checkedAt: Date.now(),
+        inFlight: false
+      };
+    } else if (res && res.ok && res.data && res.data.reachable === true) {
+      map[id] = {
+        status: "online",
+        reachable: true,
+        url: String(res.data.targetUrl || res.data.url || res.data.healthUrl || ""),
+        latencyMs: typeof res.data.latencyMs === "number" ? res.data.latencyMs : null,
+        httpStatus: typeof res.data.statusCode === "number" ? res.data.statusCode : (typeof res.data.httpStatus === "number" ? res.data.httpStatus : null),
+        error: "",
+        checkedAt: Date.now(),
+        inFlight: false
+      };
+    } else if (res && res.data && res.data.reachable === false) {
+      map[id] = {
+        status: "offline",
+        reachable: false,
+        url: String(res.data.targetUrl || res.data.url || res.data.healthUrl || ""),
+        latencyMs: typeof res.data.latencyMs === "number" ? res.data.latencyMs : null,
+        httpStatus: typeof res.data.statusCode === "number" ? res.data.statusCode : (typeof res.data.httpStatus === "number" ? res.data.httpStatus : null),
+        error: sanitizePlainCopy(String(res.data.error || res.data.reason || "服务暂未响应")),
+        checkedAt: Date.now(),
+        inFlight: false
+      };
+    } else {
+      map[id] = {
+        status: "offline",
+        reachable: false,
+        url: "",
+        error: sanitizePlainCopy(String((res && res.data && res.data.error) || (res && res.error) || "本地扩展服务暂未响应")),
+        checkedAt: Date.now(),
+        inFlight: false
+      };
+    }
+
+    if (state.activeView === "ext_stage" && state.activeStageExtensionId === id) {
+      renderExtensionStage();
+    }
+    renderSideWorkbench();
+    if (state.activeView === "vault" && typeof renderVaultStage === "function") {
+      renderVaultStage();
+    }
+    return map[id];
+  });
+}
+
+function openExtensionStage(extId, opts) {
+  var id = String(extId || "").trim();
+  if (!id) return;
+  var cfg = opts && typeof opts === "object" ? opts : {};
+  var forceReload = cfg.forceReload === true;
+  state.activeStageExtensionId = id;
+  var ext = (state.extensions || []).find(function (e) { return e && e.id === id; }) || null;
+  var sp = getActiveSpaceObject();
+  var ws = (typeof cfg.workspaceDir === "string" && cfg.workspaceDir.trim())
+    ? cfg.workspaceDir.trim()
+    : ((sp && sp.workspaceDir) || getTargetWorkspaceDir());
+  var metaKey = getStageExtMetaKey(id, ws);
+  var hostKind = ext
+    ? (ext.hostKind || (ext.htmlPath ? "micro_html" : (ext.mcpApp ? "mcp_app" : "local_web")))
+    : "local_web";
+
+  if (!state.stageExtViewMeta || typeof state.stageExtViewMeta !== "object") {
+    state.stageExtViewMeta = {};
+  }
+  if (!state.extStageReloadNonce || typeof state.extStageReloadNonce !== "object") {
+    state.extStageReloadNonce = {};
+  }
+  if (forceReload) {
+    delete state.stageExtViewMeta[metaKey];
+    delete state.stageExtViewMeta[id];
+    state.extStageReloadNonce[id] = Number(state.extStageReloadNonce[id] || 0) + 1;
+    var curFrame = $("extStageFrame");
+    if (curFrame && curFrame.getAttribute("data-ext-id") === id) {
+      curFrame.removeAttribute("data-loaded-src");
+      curFrame.removeAttribute("data-reload-nonce");
+    }
+  }
+
+  setActiveView("ext_stage");
+
+  if (hostKind === "local_web") {
+    probeExtensionHealth(id, { force: forceReload });
+  }
+
+  if (!ext || hostKind !== "micro_html") {
+    if (forceReload || !state.stageExtViewMeta[metaKey]) {
+      var viewUrl = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(id) +
+        "&theme=" + encodeURIComponent(state.theme) +
+        "&workspaceDir=" + encodeURIComponent(ws || "") +
+        "&slot=stage_tab";
+      fetchJson(viewUrl).then(function (res) {
+        if (res.ok && res.data && res.data.ok !== false) {
+          state.stageExtViewMeta[metaKey] = res.data;
+          if (state.activeView === "ext_stage" && state.activeStageExtensionId === id) {
+            renderExtensionStage();
+            if (ws && typeof broadcastToExtensionFrames === "function") {
+              broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: ws });
+            }
+          }
+        }
+      });
+    } else if (ws && typeof broadcastToExtensionFrames === "function") {
+      broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: ws });
+    }
+  }
 }
 
 /* ===== View 8: Open Extension Full-Stage Container ===== */
@@ -995,62 +1262,164 @@ function renderExtensionStage() {
     wrap.innerHTML =
       '<div style="padding:36px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px">' +
         '<div style="font-size:14px;font-weight:600">未找到指定的开放扩展</div>' +
-        '<button type="button" class="btn-mini primary" data-jump-view="rooms">&#8592; 回到群聊</button>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">' +
+          '<button type="button" class="btn-mini primary" data-jump-view="home">回到全部项目</button>' +
+          '<button type="button" class="btn-mini" data-open-vault-ext-builtin="1">管理扩展</button>' +
+        '</div>' +
       '</div>';
     return;
   }
 
   var sp = getActiveSpaceObject();
   var ws = (sp && sp.workspaceDir) || getTargetWorkspaceDir();
-  var viewMeta = state.stageExtViewMeta && state.stageExtViewMeta[ext.id] ? state.stageExtViewMeta[ext.id] : null;
+  var metaKey = getStageExtMetaKey(ext.id, ws);
+  var viewMeta = (state.stageExtViewMeta && (state.stageExtViewMeta[metaKey] || state.stageExtViewMeta[ext.id])) || null;
   var hostKind = ext.hostKind || (ext.htmlPath ? "micro_html" : (ext.mcpApp ? "mcp_app" : "local_web"));
   var hostKindLabel = hostKind === "micro_html" ? "离线扩展" : (hostKind === "mcp_app" ? "原生扩展应用" : "本机网页扩展");
+  var reloadNonce = (state.extStageReloadNonce && state.extStageReloadNonce[ext.id]) ? String(state.extStageReloadNonce[ext.id]) : "0";
 
-  var friendlyDefaultViewName = function (v) {
-    var map = { progress: "任务进度", blueprint: "任务与方案", preview: "预览", chat: "群聊", home: "全部项目" };
-    return map[v] || SPACE_VIEW_LABELS[v] || "内置视图";
-  };
-
+  var mergedReps = Object.assign(
+    {},
+    (state.activeViewReplacements && typeof state.activeViewReplacements === "object") ? state.activeViewReplacements : {},
+    (sp && sp.recipe && sp.recipe.replacedDefaults && typeof sp.recipe.replacedDefaults === "object") ? sp.recipe.replacedDefaults : {}
+  );
+  var replaceableList = ["blueprint", "preview", "progress", "vault", "memory"];
   var replacedView = "";
-  var activeReps = state.activeViewReplacements || {};
-  ["preview", "blueprint", "progress"].forEach(function (v) {
-    if (activeReps[v] === ext.id) replacedView = v;
-  });
+  for (var rv = 0; rv < replaceableList.length; rv += 1) {
+    if (mergedReps[replaceableList[rv]] === ext.id) {
+      replacedView = replaceableList[rv];
+      break;
+    }
+  }
   var canReplaceView = ext.replacesDefaultView || replacedView || "preview";
+
+  var health = hostKind === "local_web" ? getExtensionHealthState(ext.id) : null;
+  if (hostKind === "local_web" && !health) {
+    probeExtensionHealth(ext.id, { force: false });
+    health = getExtensionHealthState(ext.id);
+  }
+  var healthPillHtml = "";
+  if (hostKind === "local_web" && health) {
+    if (health.status === "online") {
+      healthPillHtml = '<span class="pill-chip ok" style="display:inline-flex;align-items:center;gap:5px"><span class="status-dot" aria-hidden="true"></span><span>已连接</span></span>';
+    } else if (health.status === "offline") {
+      healthPillHtml = '<span class="pill-chip amber" style="display:inline-flex;align-items:center;gap:5px"><span class="status-dot amber" aria-hidden="true"></span><span>未连接</span></span>';
+    } else if (health.status === "checking") {
+      healthPillHtml = '<span class="pill-chip">检测连接中…</span>';
+    }
+  }
+
+  var desiredFrameSrc = "";
+  if (hostKind === "micro_html") {
+    desiredFrameSrc = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(ext.id) +
+      "&theme=" + encodeURIComponent(state.theme) +
+      "&workspaceDir=" + encodeURIComponent(ws || "") +
+      "&slot=stage_tab";
+  } else if (hostKind === "local_web") {
+    desiredFrameSrc = (viewMeta && viewMeta.embedUrl) ? viewMeta.embedUrl : buildExtensionViewUrl(ext);
+  } else {
+    desiredFrameSrc = (viewMeta && viewMeta.mcpApp && viewMeta.mcpApp.entryUrl) || (ext.mcpApp && ext.mcpApp.entryUrl) || ext.url || "";
+  }
+
+  var builtinBackView = replacedView || (ext.replacesDefaultView || "");
+  var ctxRightBtns = [];
+  if (replacedView) {
+    ctxRightBtns.push(
+      '<button type="button" class="btn-mini" data-temp-builtin-view="' + escapeHtml(replacedView) + '" title="临时查看内置页面，保留扩展替换配置">查看内置' + escapeHtml(getFriendlyReplaceableViewLabel(replacedView)) + '</button>'
+    );
+    ctxRightBtns.push(
+      '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(replacedView) + '" data-restore-builtin="1">恢复内置' + escapeHtml(getFriendlyReplaceableViewLabel(replacedView)) + '</button>'
+    );
+  } else {
+    ctxRightBtns.push(
+      '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(canReplaceView) + '" data-ext-id="' + escapeHtml(ext.id) + '">设为默认' + escapeHtml(getFriendlyReplaceableViewLabel(canReplaceView)) + '</button>'
+    );
+  }
+  ctxRightBtns.push('<button type="button" class="btn-mini" data-open-vault-ext-builtin="1" title="打开扩展管理与配置">管理扩展</button>');
+  ctxRightBtns.push('<button type="button" class="btn-mini" data-reload-ext-stage="' + escapeHtml(ext.id) + '">刷新扩展</button>');
+  if (hostKind === "local_web" && desiredFrameSrc) {
+    ctxRightBtns.push('<button type="button" class="btn-mini" data-open-ext-external="' + escapeHtml(desiredFrameSrc) + '" title="在独立浏览器标签页打开">新窗打开</button>');
+  }
 
   var ctxBar =
     '<div class="ext-stage-ctx-bar">' +
       '<div class="ext-stage-ctx-left">' +
         '<button type="button" class="btn-mini" data-jump-view="rooms">&#8592; 回到群聊</button>' +
         '<strong style="font-size:13px">' + escapeHtml(ext.name || ext.id) + '</strong>' +
-        '<span class="pill-chip ok">' + escapeHtml(hostKindLabel) + '</span>' +
+        '<span class="pill-chip">' + escapeHtml(hostKindLabel) + '</span>' +
+        healthPillHtml +
       '</div>' +
-      '<div class="ext-stage-ctx-right">' +
-        (replacedView
-          ? '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(replacedView) + '" data-restore-builtin="1">一键切回内置' + escapeHtml(friendlyDefaultViewName(replacedView)) + '</button>'
-          : '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(canReplaceView) + '" data-ext-id="' + escapeHtml(ext.id) + '">设为默认' + escapeHtml(friendlyDefaultViewName(canReplaceView)) + '</button>') +
-        '<button type="button" class="btn-mini" data-reload-ext-stage="' + escapeHtml(ext.id) + '">刷新扩展</button>' +
-      '</div>' +
+      '<div class="ext-stage-ctx-right">' + ctxRightBtns.join("") + '</div>' +
     '</div>';
 
-  var desiredFrameSrc = "";
   var stageBody = "";
+  var willRenderFrame = false;
+
   if (hostKind === "micro_html") {
-    desiredFrameSrc = "/api/exoskeleton/extensions/view?id=" + encodeURIComponent(ext.id) +
-      "&theme=" + encodeURIComponent(state.theme) +
-      "&workspaceDir=" + encodeURIComponent(ws || "") +
-      "&slot=stage_tab";
-    stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
+    willRenderFrame = true;
+    stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-exo-ext-frame="1" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" data-reload-nonce="' + escapeHtml(reloadNonce) + '" src="' + escapeHtml(desiredFrameSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
   } else if (hostKind === "local_web") {
-    desiredFrameSrc = (viewMeta && viewMeta.embedUrl) ? viewMeta.embedUrl : buildExtensionViewUrl(ext);
-    stageBody = desiredFrameSrc
-      ? '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>'
-      : '<div class="mcp-native-host-card"><div style="font-size:14px;font-weight:600">该扩展缺少可打开的本机页面地址</div></div>';
+    var embeddedCrossOrigin = isEmbeddedHost() && desiredFrameSrc && (typeof isCrossOriginLoopbackUrl === "function" ? isCrossOriginLoopbackUrl(desiredFrameSrc) : true);
+    if (!desiredFrameSrc) {
+      stageBody = '<div style="flex:1;overflow:auto;padding:16px"><div class="mcp-native-host-card"><div style="font-size:14px;font-weight:600">该扩展缺少可打开的本机页面地址</div><div style="font-size:12.5px;color:var(--exo-ink-secondary)">请前往扩展管理补充有效的本机回环地址。</div><div><button type="button" class="btn-mini" data-open-vault-ext-builtin="1">管理扩展</button></div></div></div>';
+    } else if (embeddedCrossOrigin) {
+      var embPort = extractPortHintFromUrl(desiredFrameSrc);
+      stageBody =
+        '<div style="flex:1;overflow:auto;padding:16px">' +
+          '<div class="mcp-native-host-card" id="extEmbeddedFallbackCard">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+              '<div style="font-size:15px;font-weight:620;color:var(--exo-ink-primary)">当前侧栏嵌入模式暂不支持直接加载跨端口页面</div>' +
+              '<span class="pill-chip amber">跨端口本机扩展' + (embPort ? (' · 端口 ' + escapeHtml(embPort)) : '') + '</span>' +
+            '</div>' +
+            '<div style="font-size:13px;color:var(--exo-ink-secondary);line-height:1.6">宿主侧栏沙箱限制加载独立端口的本地网页扩展。请点击下方按钮在独立外骨骼窗口打开此扩展，即可正常使用并保持双向主题与项目同步。</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--exo-border-hairline)">' +
+              '<button type="button" class="btn-mini primary" data-open-wide-ext="' + escapeHtml(ext.id) + '">在独立外骨骼窗口打开此扩展</button>' +
+              '<button type="button" class="btn-mini" data-open-ext-external="' + escapeHtml(desiredFrameSrc) + '">在浏览器直接打开</button>' +
+              (builtinBackView
+                ? '<button type="button" class="btn-mini" data-temp-builtin-view="' + escapeHtml(builtinBackView) + '">切回内置视图</button>'
+                : '<button type="button" class="btn-mini" data-jump-view="home">切回内置视图</button>') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    } else if (health && health.status === "offline") {
+      var offPort = extractPortHintFromUrl(health.url || desiredFrameSrc);
+      stageBody =
+        '<div style="flex:1;overflow:auto;padding:16px">' +
+          '<div class="mcp-native-host-card" id="extOfflineFallbackCard">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+              '<div style="font-size:15px;font-weight:620;color:var(--exo-ink-primary)">当前未连上本地扩展服务' + (offPort ? ('（端口 ' + escapeHtml(offPort) + '）') : '') + '</div>' +
+              '<span class="pill-chip amber">服务未响应</span>' +
+            '</div>' +
+            '<div style="font-size:13px;color:var(--exo-ink-secondary);line-height:1.6">' +
+              '扩展「' + escapeHtml(ext.name || ext.id) + '」对应的本机网页服务目前未能连通，请确认该软件或本机服务已启动后再重新检测。' +
+              (health.error ? ('<div style="margin-top:4px;font-size:12px;color:var(--exo-ink-tertiary)">检测反馈：' + escapeHtml(health.error) + '</div>') : '') +
+            '</div>' +
+            '<div class="exo-mono" style="font-size:12px;color:var(--exo-ink-tertiary);word-break:break-all">目标地址：' + escapeHtml(ext.url || desiredFrameSrc) + '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--exo-border-hairline)">' +
+              '<button type="button" class="btn-mini primary" data-probe-ext-health="' + escapeHtml(ext.id) + '">重新检测</button>' +
+              '<button type="button" class="btn-mini" data-open-ext-external="' + escapeHtml(desiredFrameSrc) + '">在浏览器直接打开</button>' +
+              (builtinBackView
+                ? '<button type="button" class="btn-mini" data-temp-builtin-view="' + escapeHtml(builtinBackView) + '">切回内置视图</button>'
+                : '<button type="button" class="btn-mini" data-jump-view="home">切回内置视图</button>') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    } else if (health && health.status === "checking") {
+      stageBody =
+        '<div style="flex:1;display:flex;align-items:center;justify-content:center;padding:24px">' +
+          '<div style="text-align:center;display:flex;flex-direction:column;gap:8px;align-items:center">' +
+            '<div style="font-size:14px;font-weight:560;color:var(--exo-ink-primary)">正在检测本地扩展服务连接…</div>' +
+            '<div style="font-size:12px;color:var(--exo-ink-tertiary)">确认连通后将自动加载「' + escapeHtml(ext.name || ext.id) + '」</div>' +
+          '</div>' +
+        '</div>';
+    } else {
+      willRenderFrame = true;
+      stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-exo-ext-frame="1" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" data-reload-nonce="' + escapeHtml(reloadNonce) + '" src="' + escapeHtml(desiredFrameSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox" allow="clipboard-read; clipboard-write" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
+    }
   } else {
-    var mcpEntry = (viewMeta && viewMeta.mcpApp && viewMeta.mcpApp.entryUrl) || (ext.mcpApp && ext.mcpApp.entryUrl) || ext.url || "";
-    if (mcpEntry) {
-      desiredFrameSrc = mcpEntry;
-      stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" src="' + escapeHtml(desiredFrameSrc) + '" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
+    if (desiredFrameSrc) {
+      willRenderFrame = true;
+      stageBody = '<iframe id="extStageFrame" class="ext-stage-frame" data-exo-ext-frame="1" data-ext-id="' + escapeHtml(ext.id) + '" data-loaded-src="' + escapeHtml(desiredFrameSrc) + '" data-reload-nonce="' + escapeHtml(reloadNonce) + '" src="' + escapeHtml(desiredFrameSrc) + '" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox" allow="clipboard-read; clipboard-write" title="' + escapeHtml(ext.name || ext.id) + '"></iframe>';
     } else {
       var mcp = (viewMeta && viewMeta.mcpApp) || ext.mcpApp || {};
       stageBody =
@@ -1077,7 +1446,14 @@ function renderExtensionStage() {
   }
 
   var existingFrame = wrap.querySelector("#extStageFrame");
-  if (desiredFrameSrc && existingFrame && existingFrame.getAttribute("data-ext-id") === ext.id && existingFrame.getAttribute("data-loaded-src") === desiredFrameSrc) {
+  if (
+    willRenderFrame &&
+    desiredFrameSrc &&
+    existingFrame &&
+    existingFrame.getAttribute("data-ext-id") === ext.id &&
+    existingFrame.getAttribute("data-loaded-src") === desiredFrameSrc &&
+    existingFrame.getAttribute("data-reload-nonce") === reloadNonce
+  ) {
     var existingBar = wrap.querySelector(".ext-stage-ctx-bar");
     if (existingBar) existingBar.outerHTML = ctxBar;
     return;

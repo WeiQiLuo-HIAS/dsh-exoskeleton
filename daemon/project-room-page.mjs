@@ -240,58 +240,79 @@ ${renderProjectRoomStyles()}
     <h2 id="apiObsDlgHeading">添加 API 助手</h2>
     <button id="apiObsDlgClose" type="button">关闭</button>
   </div>
-  <p class="small">填入 OpenAI 或兼容接口密钥后，会用独立配置启动本机 Codex 助手，可读取项目代码，只扣 API 额度。</p>
+  <p class="small">支持 DeepSeek、智谱 GLM、Kimi、通义千问、OpenRouter、OpenAI 及任意兼容接口。可保存多套密钥并同时多开拉进同一个群，各扣各的 API 额度。</p>
   <div id="apiObsDlgStatus" class="api-obs-dlg-status" hidden></div>
   <datalist id="apiObsDlgWsList"></datalist>
   <div id="apiObsDlgPickSection" hidden>
     <div class="dialog-field">
-      <label for="apiObsDlgProfile">选择已保存的 API 配置</label>
-      <select id="apiObsDlgProfile"></select>
+      <label>勾选要拉入本群的 API 助手（支持多选同时多开）</label>
+      <div id="apiObsDlgPickList" class="api-obs-pick-list" role="group" aria-label="已保存的 API 助手"></div>
+      <select id="apiObsDlgProfile" hidden aria-hidden="true"></select>
     </div>
     <div class="dialog-field">
       <label for="apiObsDlgWs">助手要读取的项目目录</label>
       <input id="apiObsDlgWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
     </div>
     <div class="dialog-field">
-      <label for="apiObsDlgTitle">群内昵称（可选）</label>
-      <input id="apiObsDlgTitle" type="text" placeholder="留空则使用配置默认名称">
+      <label for="apiObsDlgTitle">群内昵称（仅单选时生效，多开自动使用各自配置名）</label>
+      <input id="apiObsDlgTitle" type="text" placeholder="留空则使用各自配置名称">
     </div>
   </div>
   <div id="apiObsDlgCreateSection" hidden>
+    <div class="dialog-field">
+      <label>一键选常用模型厂商（也可填任意中转或本地接口）</label>
+      <div class="api-obs-presets" id="apiObsDlgPresets" role="group" aria-label="模型厂商预设">
+        <button type="button" class="api-obs-preset-btn" data-api-preset="deepseek">DeepSeek</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="glm">智谱 GLM</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="kimi">Kimi</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="qwen">通义千问</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="openrouter">OpenRouter</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="openai">OpenAI</button>
+        <button type="button" class="api-obs-preset-btn" data-api-preset="custom">自定义兼容</button>
+      </div>
+    </div>
     <div class="api-obs-dlg-grid">
       <div class="dialog-field">
         <label for="apiObsDlgNewName">配置名称</label>
-        <input id="apiObsDlgNewName" type="text" value="GPT API 助手" placeholder="GPT API 助手">
+        <input id="apiObsDlgNewName" type="text" value="DeepSeek 助手" placeholder="如：DeepSeek / GLM / Kimi 助手">
       </div>
       <div class="dialog-field">
         <label for="apiObsDlgNewKey">API 密钥</label>
-        <input id="apiObsDlgNewKey" type="password" autocomplete="new-password" placeholder="粘贴 OpenAI 或兼容接口密钥">
+        <input id="apiObsDlgNewKey" type="password" autocomplete="new-password" placeholder="粘贴对应厂商或中转接口密钥">
       </div>
       <div class="dialog-field">
-        <label for="apiObsDlgNewBaseUrl">接口地址（可选）</label>
-        <input id="apiObsDlgNewBaseUrl" type="text" value="" placeholder="留空默认 OpenAI 官方接口，也可填兼容中转地址">
+        <label for="apiObsDlgNewBaseUrl">接口地址</label>
+        <input id="apiObsDlgNewBaseUrl" type="text" value="https://api.deepseek.com/v1" placeholder="如 https://api.deepseek.com/v1">
       </div>
       <div class="dialog-field">
         <label for="apiObsDlgNewModel">模型名</label>
-        <input id="apiObsDlgNewModel" type="text" value="gpt-5.4-mini" placeholder="gpt-5.4-mini">
+        <input id="apiObsDlgNewModel" type="text" value="deepseek-chat" placeholder="如 deepseek-chat / glm-4.5 / kimi-k2">
       </div>
-      <div class="dialog-field api-obs-dlg-full">
-        <label for="apiObsDlgNewWs">助手要读取的项目目录</label>
-        <input id="apiObsDlgNewWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
+      <div class="dialog-field">
+        <label for="apiObsDlgNewWireApi">接口协议</label>
+        <select id="apiObsDlgNewWireApi">
+          <option value="auto">自动匹配（非 OpenAI 默认 Chat）</option>
+          <option value="chat" selected>Chat Completions（DeepSeek / GLM / Kimi / 千问）</option>
+          <option value="responses">Responses API（OpenAI 新版）</option>
+        </select>
       </div>
-      <div class="dialog-field api-obs-dlg-full">
+      <div class="dialog-field">
         <label for="apiObsDlgNewSandbox">权限模式</label>
         <select id="apiObsDlgNewSandbox">
           <option value="read-only">只读看代码（推荐）</option>
           <option value="workspace-write">可协助改文件</option>
         </select>
       </div>
+      <div class="dialog-field api-obs-dlg-full">
+        <label for="apiObsDlgNewWs">助手要读取的项目目录</label>
+        <input id="apiObsDlgNewWs" type="text" list="apiObsDlgWsList" placeholder="默认当前群的项目目录">
+      </div>
     </div>
   </div>
   <div class="api-obs-dlg-foot">
     <div class="flex">
-      <button id="apiObsDlgSwitchNew" type="button" class="link small" hidden>+ 现场新增一条密钥配置</button>
-      <button id="apiObsDlgSwitchPick" type="button" class="link small" hidden>返回选择已有配置</button>
+      <button id="apiObsDlgSwitchNew" type="button" class="link small" hidden>+ 新增其他厂商配置（支持多开）</button>
+      <button id="apiObsDlgSwitchPick" type="button" class="link small" hidden>返回多选已有配置</button>
     </div>
     <div class="dialog-actions">
       <button id="apiObsDlgCancel" type="button">取消</button>

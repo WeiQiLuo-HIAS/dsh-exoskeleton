@@ -55,6 +55,7 @@ const MAX_WAKE_LOG = 80;
 const ALL_MENTION_TOKENS = new Set(["@all", "all", "@所有人", "所有人", "@全体", "全体", "@全员", "全员", "@全员ai", "全员ai"]);
 const PR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+(?:\/.*)?$/i;
 const WIN_RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EEXIST"]);
+const RELAY_OFFLINE_NOTICE = "当前未连上云中继，可先使用本地协作或在设置中配置云节点";
 
 function sleepSync(ms) {
   const end = Date.now() + ms;
@@ -417,6 +418,8 @@ export function createTeamSwarmManager({
   const profile = loadProfile();
   // roomId -> { channel, unsub, events[], serverLatestSeq, localSyncedSeq, latestSeq, status, wakeLog[], deliveryLedger: Map, bindingQueues: Map, interruptEpochs: Map, lastInterrupt, hostedRelay }
   const activeHandles = new Map();
+  // roomId -> { offline: true, notice, error, at } when a cloud_e2ee room's relay is unconfigured or unreachable
+  const relayOfflineByRoom = new Map();
   const roomListeners = new Set();
   let savingProfile = false;
   let profileSaveDirty = false;
@@ -1019,20 +1022,72 @@ export function createTeamSwarmManager({
       {
         onStatus: (st) => {
           handle.status = st;
+          if (st === "connected") relayOfflineByRoom.delete(cfg.roomId);
           notifyUi(cfg.roomId, "status", { status: st });
           if (st === "connected") {
-            void syncRoom(cfg.roomId);
+            void syncRoom(cfg.roomId).catch(() => {});
           }
         },
       },
     );
     activeHandles.set(cfg.roomId, handle);
+    relayOfflineByRoom.delete(cfg.roomId);
     return handle;
+  }
+
+  function buildLocalOnlyRelaySnapshot(roomId, err) {
+    const errMsg = err instanceof Error ? err.message : String(err || "");
+    relayOfflineByRoom.set(roomId, {
+      offline: true,
+      notice: RELAY_OFFLINE_NOTICE,
+      error: errMsg,
+      at: new Date().toISOString(),
+    });
+    const snap = getRoomSnapshot(roomId);
+    return {
+      ...snap,
+      ok: true,
+      localOnly: true,
+      relayConnected: false,
+      relayNotice: RELAY_OFFLINE_NOTICE,
+      ...(errMsg ? { relayError: errMsg } : {}),
+      room: {
+        ...snap.room,
+        status: "offline",
+        localOnly: true,
+        relayConnected: false,
+      },
+    };
   }
 
   async function syncRoom(roomId) {
     const cfg = findRoomConfig(roomId);
     if (!cfg) throw new Error("未找到该协作房间");
+    if (cfg.mode === "cloud_e2ee") {
+      if (!String(cfg.relayUrl || "").trim()) {
+        return buildLocalOnlyRelaySnapshot(roomId, "缺少云中继地址 (relayUrl)");
+      }
+      try {
+        const handle = await ensureActiveHandle(cfg);
+        await pullEventsToLatest(cfg, handle, { allowTrigger: true });
+        relayOfflineByRoom.delete(roomId);
+        const snap = getRoomSnapshot(roomId);
+        return {
+          ...snap,
+          localOnly: false,
+          relayConnected: true,
+          room: {
+            ...snap.room,
+            localOnly: false,
+            relayConnected: true,
+          },
+        };
+      } catch (err) {
+        const handle = activeHandles.get(roomId);
+        if (handle) handle.status = "offline";
+        return buildLocalOnlyRelaySnapshot(roomId, err);
+      }
+    }
     const handle = await ensureActiveHandle(cfg);
     await pullEventsToLatest(cfg, handle, { allowTrigger: true });
     return getRoomSnapshot(roomId);
@@ -1081,8 +1136,17 @@ export function createTeamSwarmManager({
     });
     const board = unified.board;
     const inviteUri = encodeSwarmInviteUri(cfg);
+    const offlineState = cfg.mode === "cloud_e2ee" ? relayOfflineByRoom.get(roomId) : null;
+    const isRelayOffline = Boolean(offlineState) || (cfg.mode === "cloud_e2ee" && !String(cfg.relayUrl || "").trim());
     return {
       ok: true,
+      ...(isRelayOffline
+        ? {
+          localOnly: true,
+          relayConnected: false,
+          relayNotice: offlineState?.notice || RELAY_OFFLINE_NOTICE,
+        }
+        : {}),
       room: {
         roomId: cfg.roomId,
         roomName: cfg.roomName,
@@ -1095,7 +1159,8 @@ export function createTeamSwarmManager({
         transports: unified.transports,
         visibilityScope: unified.visibilityScope,
         sharingPolicy: unified.sharingPolicy,
-        status: handle?.status || "idle",
+        status: isRelayOffline ? "offline" : (handle?.status || "idle"),
+        ...(isRelayOffline ? { localOnly: true, relayConnected: false } : {}),
         latestSeq: handle?.latestSeq || 0,
         serverLatestSeq: handle?.serverLatestSeq || 0,
         localSyncedSeq: handle?.localSyncedSeq || 0,
@@ -1880,6 +1945,7 @@ export function createTeamSwarmManager({
       try { await handle.hostedRelay?.close(); } catch {}
       activeHandles.delete(roomId);
     }
+    relayOfflineByRoom.delete(roomId);
     profile.rooms = profile.rooms.filter((r) => r.roomId !== roomId);
     saveProfile();
     return { ok: true, rooms: listRooms() };
@@ -1898,6 +1964,8 @@ export function createTeamSwarmManager({
   function listRooms() {
     return profile.rooms.map((r) => {
       const h = activeHandles.get(r.roomId);
+      const offlineState = r.mode === "cloud_e2ee" ? relayOfflineByRoom.get(r.roomId) : null;
+      const isRelayOffline = Boolean(offlineState) || (r.mode === "cloud_e2ee" && !String(r.relayUrl || "").trim());
       const transports = normalizeRoomTransports(r);
       const { visibilityScope } = normalizeVisibilityScope(r, transports);
       const boardSurface = h ? shouldSurfaceBoard({ board: projectRoomBoard(h.events) }) : { surfaceBoard: false, reasons: [], summary: "" };
@@ -1915,7 +1983,10 @@ export function createTeamSwarmManager({
         serverLatestSeq: h?.serverLatestSeq || 0,
         localSyncedSeq: h?.localSyncedSeq || 0,
         boardSurface,
-        status: h?.status || "idle",
+        status: isRelayOffline ? "offline" : (h?.status || "idle"),
+        ...(isRelayOffline
+          ? { localOnly: true, relayConnected: false, relayNotice: offlineState?.notice || RELAY_OFFLINE_NOTICE }
+          : (r.mode === "cloud_e2ee" && h?.status === "connected" ? { localOnly: false, relayConnected: true } : {})),
       };
     });
   }
@@ -1927,6 +1998,7 @@ export function createTeamSwarmManager({
       try { await handle.hostedRelay?.close(); } catch {}
     }
     activeHandles.clear();
+    relayOfflineByRoom.clear();
     roomListeners.clear();
   }
 

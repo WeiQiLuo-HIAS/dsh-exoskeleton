@@ -1,9 +1,9 @@
 import type { PartEnv, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
 import type { BlueprintNode, BlueprintStore, PreviewOp } from "./blueprint.ts";
-import { buildDefaultPreviewVersionId, type PreviewItem, type PreviewKind } from "./preview-gallery.ts";
+import type { PreviewItem, PreviewKind } from "./preview-gallery.ts";
 
 const VALID_PLAN_ACTIONS = [
-  "overview", "draft", "commit", "remove", "annotate", "adopt_draft", "unadopt_draft", "discard_draft", "preview",
+  "overview", "draft", "commit", "remove", "annotate", "adopt_draft", "unadopt_draft", "discard_draft", "cleanup_drafts", "preview",
 ] as const;
 
 function buildPlanDirectUrls(
@@ -250,8 +250,60 @@ export async function executePlanAction(
     return res;
   }
 
+  if (action === "cleanup_drafts" || action === "discard_drafts") {
+    const draftIds = Array.isArray(args.draftIds)
+      ? args.draftIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+      : undefined;
+    const res = blueprint.cleanupDrafts(chassis.timeline, {
+      ...(draftIds?.length ? { draftIds } : {}),
+      topic: optional(args, "topic") || optional(args, "nodeId"),
+      beforeIso: optional(args, "beforeIso"),
+      all: args.all === true,
+      reason: optional(args, "reason") || optional(args, "whyChanged"),
+      actor,
+    });
+    if (res.closedCount > 0) {
+      chassis.emit("plan.drafted", {
+        event: "plan.drafted",
+        kind: "cleanup",
+        closedCount: res.closedCount,
+        closedDraftIds: res.closedDraftIds,
+        remainingOpenCount: res.remainingOpenCount,
+        summary: res.event?.summary ?? `批量清理 ${res.closedCount} 条草稿`,
+        actor,
+        at: res.event?.recordedAt ?? new Date().toISOString(),
+      });
+    }
+    return res;
+  }
+
   if (action === "discard_draft") {
-    const res = blueprint.discardDraft(chassis.timeline, text(args, "draftId"), actor);
+    const batchIds = Array.isArray(args.draftIds)
+      ? args.draftIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+      : [];
+    const singleId = text(args, "draftId");
+    if (batchIds.length > 0) {
+      const mergedIds = singleId && !batchIds.includes(singleId) ? [singleId, ...batchIds] : batchIds;
+      const res = blueprint.cleanupDrafts(chassis.timeline, {
+        draftIds: mergedIds,
+        reason: optional(args, "reason") || optional(args, "whyChanged"),
+        actor,
+      });
+      if (res.closedCount > 0) {
+        chassis.emit("plan.drafted", {
+          event: "plan.drafted",
+          kind: "cleanup",
+          closedCount: res.closedCount,
+          closedDraftIds: res.closedDraftIds,
+          remainingOpenCount: res.remainingOpenCount,
+          summary: res.event?.summary ?? `批量清理 ${res.closedCount} 条草稿`,
+          actor,
+          at: res.event?.recordedAt ?? new Date().toISOString(),
+        });
+      }
+      return res;
+    }
+    const res = blueprint.discardDraft(chassis.timeline, singleId, actor);
     chassis.emit("plan.drafted", {
       event: "plan.drafted",
       kind: "discard",
@@ -271,22 +323,45 @@ export async function executePlanAction(
       return { ...state, ...buildPlanDirectUrls(blueprint.workspaceDir, env, activeId) };
     }
     const op = rawOp as PreviewOp;
+    const beforeCount = blueprint.loadPreview().versions.length;
     const filePath = optional(args, "filePath") || optional(args, "entryFile");
-    const versionId = text(args, "versionId") || (op === "register" ? buildDefaultPreviewVersionId(filePath) : "");
+    const explicitVersionId = optional(args, "versionId");
     const kind = optional(args, "kind") as PreviewKind | undefined;
     const items = Array.isArray(args.items) ? (args.items as Array<string | PreviewItem>) : undefined;
+    const versionIds = Array.isArray(args.versionIds)
+      ? args.versionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+      : undefined;
+    const keepVersionIds = Array.isArray(args.keepVersionIds)
+      ? args.keepVersionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+      : undefined;
+    const keepLatest = typeof args.keepLatest === "number" ? args.keepLatest : undefined;
     const state = blueprint.managePreview({
       op,
-      versionId,
+      ...(explicitVersionId ? { versionId: explicitVersionId } : {}),
+      ...(versionIds ? { versionIds } : {}),
       filePath,
       label: optional(args, "label"),
       ...(kind ? { kind } : {}),
       ...(items ? { items } : {}),
+      ...(keepVersionIds ? { keepVersionIds } : {}),
+      ...(keepLatest !== undefined ? { keepLatest } : {}),
+      ...(args.dedupeByLabel === true ? { dedupeByLabel: true } : {}),
+      ...(args.includeApproved === true ? { includeApproved: true } : {}),
+      ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
+      ...(optional(args, "reason") ? { reason: optional(args, "reason") } : {}),
     });
+    const removedCount = Math.max(0, beforeCount - state.versions.length);
+    const resolvedVersionId = op === "register"
+      ? (explicitVersionId && state.versions.some((v) => v.versionId === explicitVersionId)
+        ? explicitVersionId
+        : (state.versions.at(-1)?.versionId ?? ""))
+      : (op === "switch" || op === "approve"
+        ? (explicitVersionId ?? "")
+        : (state.currentVersionId ?? state.approvedVersionId ?? ""));
     if (op === "approve") {
       chassis.emit("preview.approved", {
         event: "preview.approved",
-        versionId,
+        versionId: resolvedVersionId,
         approvedVersionId: state.approvedVersionId,
         actor,
         at: new Date().toISOString(),
@@ -295,20 +370,23 @@ export async function executePlanAction(
       chassis.emit("preview.updated", {
         event: "preview.updated",
         op,
-        versionId,
+        versionId: resolvedVersionId,
         currentVersionId: state.currentVersionId,
         approvedVersionId: state.approvedVersionId,
+        removedCount,
+        totalVersions: state.versions.length,
         actor,
         at: new Date().toISOString(),
       });
     }
-    const focusVersionId = versionId || state.currentVersionId || state.approvedVersionId || undefined;
+    const focusVersionId = resolvedVersionId || state.currentVersionId || state.approvedVersionId || undefined;
     return {
       ok: true,
       action: op,
-      versionId,
+      versionId: resolvedVersionId,
       currentVersionId: state.currentVersionId,
       approvedVersionId: state.approvedVersionId,
+      removedCount,
       totalVersions: state.versions.length,
       autoSwitched: op === "switch" || op === "approve",
       ...buildPlanDirectUrls(blueprint.workspaceDir, env, focusVersionId),

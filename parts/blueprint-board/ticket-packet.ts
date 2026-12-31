@@ -106,6 +106,11 @@ export interface TicketMeta {
   isolationDriver?: string;
   workerSessionId?: string;
   batches?: TicketBatch[];
+  retiredAt?: string;
+  retiredBy?: string;
+  retiredReason?: string;
+  supersededBy?: string;
+  retiredFrom?: TicketColumn;
 }
 export interface TicketCard {
   ticketId: string;
@@ -136,7 +141,30 @@ export interface TicketCard {
   batchProgress?: TicketBatchProgress;
 }
 export interface NodeProgress { total: number; backlog: number; inProgress: number; inReview: number; done: number; doneRatio: number; }
-export interface TicketSnapshot { columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] }; nodeProgress: Record<string, NodeProgress>; }
+export interface TicketSnapshot {
+  columns: { backlog: TicketCard[]; inProgress: TicketCard[]; inReview: TicketCard[]; done: TicketCard[] };
+  nodeProgress: Record<string, NodeProgress>;
+  archivedCount: number;
+}
+export interface RetireTicketsInput {
+  ticketId?: string;
+  ticketIds?: string[];
+  columns?: TicketColumn[];
+  olderThanIso?: string;
+  reason?: string;
+  supersededBy?: string;
+  actor?: string;
+}
+export interface RetireTicketsResult {
+  ok: true;
+  retired: string[];
+  retiredCount: number;
+  skipped?: Array<{ ticketId: string; reason: string }>;
+  resolvedQuestionIds: string[];
+  archivedDir: string;
+  reason: string;
+  at: string;
+}
 export interface TicketBoardOptions { workspaceDir?: string; root?: string; ticketsRoot?: string; blueprint?: BlueprintStore; timeline: TimelineReaderWriter; emit?: (event: string, payload: unknown) => void; isRoleSkipQa?: (roleId: string) => boolean; }
 export interface InterveneDelivery { delivered: boolean; sessionId?: string; reason?: string; }
 export interface InterveneResult extends InterveneDelivery { ticketId: string; at: string; line: string; ticketPath: string; }

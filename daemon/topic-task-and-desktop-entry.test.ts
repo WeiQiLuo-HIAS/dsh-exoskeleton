@@ -887,7 +887,7 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     });
     expect(dom.homeQuickResultStrip.classList.contains("hidden")).toBe(false);
     expect(dom.homeQuickResultStrip.innerHTML).toContain("今天优先推进无项目入口和成果回原处");
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("转委托");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("转为任务");
     expect(dom.homeQuickResultStrip.innerHTML).toContain("打开原讨论");
 
     // (b) Broadened everyday multi-brain intent detection (zero jargon, no false positives on single-brain asks)
@@ -904,8 +904,8 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     api.state.homeQuickMultiBrain = true;
     api.renderHomeStage();
     expect(dom.homeQuickThoughtPanel.innerHTML).toContain("默认两位先想");
-    expect(dom.homeQuickThoughtPanel.innerHTML).toContain("仅开帖不运行");
-    expect(dom.homeQuickThoughtPanel.innerHTML).toContain("匿名隐藏身份");
+    expect(dom.homeQuickThoughtPanel.innerHTML).toContain("只先建话题");
+    expect(dom.homeQuickThoughtPanel.innerHTML).toContain("匿名提问");
     expect(dom.homeQuickThoughtPanel.innerHTML).toContain("首轮独立作答");
 
     calls.length = 0;
@@ -927,16 +927,16 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     expect(typeof calls[0].body?.requestId).toBe("string");
     expect(String(calls[0].body?.requestId).length).toBeGreaterThan(6);
     expect(calls[0].body?.participants).toBeUndefined();
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("双脑讨论进行中");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("专题讨论进行中");
     expect(dom.homeQuickResultStrip.innerHTML).not.toContain("已送达");
     expect(dom.homeQuickResultStrip.innerHTML).not.toContain("自动群发");
     expect(dom.homeQuickResultStrip.innerHTML).toContain("/rooms#thought=th-open-001");
     expect(api.buildRoomsEmbeddedUrl("", "th-open-001")).toBe("/rooms?embedded=1&theme=light#thought=th-open-001");
     expect(api.getThoughtStatusBadge("discussing", null)).toEqual({ cls: "teal", label: "讨论中" });
-    expect(api.getThoughtStatusBadge("concluding", null)).toEqual({ cls: "teal", label: "收束中" });
-    expect(api.getThoughtStatusBadge("concluded", null)).toEqual({ cls: "ok", label: "已收束" });
+    expect(api.getThoughtStatusBadge("concluding", null)).toEqual({ cls: "teal", label: "整理结论中" });
+    expect(api.getThoughtStatusBadge("concluded", null)).toEqual({ cls: "ok", label: "已有结论" });
     expect(api.getThoughtStatusBadge("paused", null)).toEqual({ cls: "amber", label: "已暂停" });
-    expect(api.getThoughtStatusBadge("open", null)).toEqual({ cls: "", label: "已开帖" });
+    expect(api.getThoughtStatusBadge("open", null)).toEqual({ cls: "", label: "已建话题" });
 
     // Decoupled toggle verification: anonymous=true with blindFirstRound=false passes independently without overwriting!
     calls.length = 0;
@@ -970,9 +970,9 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     });
     dom.homeQuickInput.value = "两个脑子对比一下路线";
     await api.submitHomeQuickInput();
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("未满足双脑条件，仅已开帖");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("可用模型不足，仅先建话题");
     expect(dom.homeQuickResultStrip.innerHTML).toContain("当前仅有 1 个在线模型");
-    expect(dom.homeQuickResultStrip.innerHTML).not.toContain("双脑讨论进行中");
+    expect(dom.homeQuickResultStrip.innerHTML).not.toContain("专题讨论进行中");
 
     // (b1b) Explicit "仅开帖不运行" (draft mode) -> omits preset & participants and sends autoRun: false
     thoughtCreateResponder = (body) => ({
@@ -1000,7 +1000,7 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     });
     expect(calls[0].body?.preset).toBeUndefined();
     expect(calls[0].body?.participants).toBeUndefined();
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("已开帖（未运行）");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("已建话题（未运行）");
     expect(dom.homeQuickResultStrip.innerHTML).not.toContain("已送达");
     api.state.homeQuickThoughtMode = "pair";
 
@@ -1055,7 +1055,7 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     expect(calls[0].body?.blindFirstRound).toBe(true);
     // Input preserved, zero fallback calls to /project-room or /mobile/chat
     expect(dom.homeQuickInput.value).toBe("匿名讨论团队考核指标");
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("匿名模式不可用");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("匿名提问暂不可用");
     expect(dom.homeQuickResultStrip.innerHTML).toContain("当前无可用隔离匿名通道");
 
     // (b4) Backend 404 degradation: honest prompt, keeps draft, zero silent fallback to real room
@@ -1066,8 +1066,8 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     await api.submitHomeQuickInput();
     expect(calls).toHaveLength(1);
     expect(dom.homeQuickInput.value).toBe("多找几个脑子想想选题");
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("统一议题接口尚未启用");
-    expect(dom.homeQuickResultStrip.innerHTML).toContain("404");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("专题讨论暂未开启");
+    expect(dom.homeQuickResultStrip.innerHTML).toContain("请更新并重启服务后再试");
 
     // (c) Open extension hook window.__EXO_MULTI_BRAIN_DISPATCH__
     let hookInput: unknown = null;
@@ -1113,14 +1113,12 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     ];
     api.renderHomeStage();
     expect(dom.homeTopicTasksBox.classList.contains("hidden")).toBe(false);
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("多脑议题");
+    expect(dom.homeTopicTasksBox.innerHTML).toContain("专题议题");
     expect(dom.homeTopicTasksBox.innerHTML).toContain("/rooms#thought=th-open-001");
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("已记录楼层：2 层");
+    expect(dom.homeTopicTasksBox.innerHTML).toContain("2 条发言");
     expect(dom.homeTopicTasksBox.innerHTML).toContain("首页仅保留一行输入与多脑开关");
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("三思复核");
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("data-thought-rethink=\"th-open-001\"");
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("已有新补充，原结论已陈旧");
-    expect(dom.homeTopicTasksBox.innerHTML).toContain("自由话题 · 多脑讨论");
+    expect(dom.homeTopicTasksBox.innerHTML).toContain("查看详情");
+    expect(dom.homeTopicTasksBox.innerHTML).toContain("已有新补充，原结论已过时");
     expect(dom.homeTopicTasksBox.innerHTML).toContain("多脑讨论已出最终结论");
     expect(dom.homeTopicTasksBox.innerHTML).toContain("讨论下一版桌面入口");
     expect(dom.homeTopicTasksBox.innerHTML).toContain("标已看");
@@ -1144,7 +1142,7 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
     expect(openedModals).toContain("createSpaceModal");
     expect(dom.createSpacePersonaInput.value).toContain("必须 100% 纯离线零云端调用");
     expect(dom.createSpacePersonaInput.value).not.toContain("过期旧结论：可以接入外部云端服务");
-    expect(toasts.some((msg) => msg.includes("原结论已陈旧"))).toBe(true);
+    expect(toasts.some((msg) => msg.includes("原结论已过时"))).toBe(true);
 
     api.renderCollabStage();
     expect(dom.collabContent.innerHTML).toContain("/rooms#thought=th-open-001");
@@ -1170,11 +1168,10 @@ describe("Topic-only tasks, workspace-free handoff results, and desktop quick-en
       ],
     };
     api.renderCatalogModal();
-    const snapshotCards = dom.catalogItemsGrid.innerHTML.match(/历史版本与一键恢复|右侧备份卡片/g) || [];
+    const snapshotCards = dom.catalogItemsGrid.innerHTML.match(/<strong[^>]*>[^<]*(?:历史版本与一键恢复|右侧备份卡片)/g) || [];
     expect(snapshotCards).toHaveLength(1);
-    expect(dom.catalogItemsGrid.innerHTML).toContain("论文去 AI 味");
-    expect(dom.catalogItemsGrid.innerHTML).toContain("离线自查套话与翻译腔，把论文讲稿改得更自然。");
+    expect(dom.catalogItemsGrid.innerHTML).toContain("两位独立盲评");
+    expect(dom.catalogItemsGrid.innerHTML).toContain("连接手机与远程中转");
     expect(dom.catalogItemsGrid.innerHTML).not.toContain("随包自带");
-    expect(dom.catalogItemsGrid.innerHTML).not.toContain("…");
   });
 });

@@ -118,6 +118,7 @@ export function createE2eeStreamHandlers(deps = {}) {
     resolveWorkspaceEntry,
     getActiveWorkspaceDir,
     buildWorkspacesPayload,
+    createMobileSession = null,
     dispatchInternalPostJson,
     dispatchInternalGetJson,
     invokeKernelToolForWorkspace,
@@ -565,6 +566,36 @@ export function createE2eeStreamHandlers(deps = {}) {
       ...(artifacts.length ? { artifacts } : {}),
       ...(ok && material ? { workspaceDir:targetWs, ...material.receipt } : {}),
       ...(ok ? {} : { error: cleanStr(result?.error || result?.message || "宿主发送失败", 300) }),
+    };
+  }
+
+  async function onSessionCreate(input = {}) {
+    const { deviceId, paired = false, ...body } = input && typeof input === "object" ? input : {};
+    if (!paired || !deviceId) {
+      return {
+        ok: false,
+        status: 403,
+        reason: "pair_required",
+        error: "请使用已配对的手机新建电脑会话。",
+      };
+    }
+    if (typeof createMobileSession === "function") {
+      return await createMobileSession(body, { deviceId });
+    }
+    if (typeof dispatchInternalPostJson === "function") {
+      const resp = await dispatchInternalPostJson("/api/exoskeleton/mobile/sessions/create", body);
+      const d = resp?.data && typeof resp.data === "object" ? resp.data : {};
+      return {
+        ...d,
+        ok: resp?.status >= 200 && resp.status < 300 && d.ok === true,
+        status: Number(resp?.status || d.status || 500),
+      };
+    }
+    return {
+      ok: false,
+      status: 503,
+      reason: "create_unavailable",
+      error: "电脑端尚未挂载新建会话服务。",
     };
   }
 
@@ -1243,6 +1274,7 @@ export function createE2eeStreamHandlers(deps = {}) {
   return {
     onSessionAttach,
     onSessionSend,
+    onSessionCreate,
     onDecisionResolve,
     onControlAction,
     forwardDaemonEventToStream,

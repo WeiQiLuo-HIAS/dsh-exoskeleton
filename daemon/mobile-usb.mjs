@@ -7,7 +7,8 @@ import { findAdbBinary } from "./usb-ignite.mjs";
 
 const readPaths = new Set(["/api/exoskeleton/mobile/status", "/api/exoskeleton/mobile/hosts"]);
 const mobilePaths = new Set([
-  "GET /api/exoskeleton/mobile/sessions", "POST /api/exoskeleton/mobile/chat",
+  "GET /api/exoskeleton/mobile/sessions", "POST /api/exoskeleton/mobile/sessions/create",
+  "POST /api/exoskeleton/mobile/chat",
   "POST /api/exoskeleton/mobile/approve", "POST /api/exoskeleton/v1/e2ee",
 ]);
 const streamPath = "/api/exoskeleton/v1/e2ee/stream";

@@ -39,6 +39,7 @@ const execFileAsync = promisify(execFile);
 export const AGENT_MANIFEST_PATH = "/api/exoskeleton/agent/manifest";
 export const COMPACT_MANIFEST_MAX_BYTES = 6 * 1024;
 export const AGENT_KIT_DOCS = Object.freeze([
+  Object.freeze({ id: "agent-guide", path: "docs/AGENT_GUIDE.md", when: "首次接入机主时从真实项目起步、按真实痛点按需引导功能（不推销清单）、自主维护台账卫生，以及按需调用 2 套随包离线示范教具（/api/exoskeleton/desktop/kits）" }),
   Object.freeze({ id: "extension-kit", path: "shells/EXTENSION_KIT.md", when: "挂入第三方扩展、替代默认视图或编写风格一致的单文件微扩展" }),
   Object.freeze({ id: "academic-writing-kit", path: "shells/ACADEMIC_WRITING_KIT.md", when: "论文、中期报告与答辩讲稿离线去 AI 味" }),
   Object.freeze({ id: "workflow-kit", path: "shells/WORKFLOW_KIT.md", when: "多轮调参、改稿留底与每轮备份循环工作流" }),
@@ -95,6 +96,8 @@ export const AGENT_DESIGN_CONTRACT = Object.freeze({
       "专注时段（quietWindow）内将非阻断提醒暂存至汇总队列，后台工作继续推进，仅放行明确列入直通白名单的紧急故障。",
       "「稍后再看（snooze_question）」仅折叠展示，不改变项目优先级、也不自动关闭待决事项。",
       "多工作区严格按单项目隔离，绝不跨项目合并授权或静默回退到错误目录。",
+      "台账卫生由负责对应项目的 Agent 自治：任务面板、待定草稿与效果预览仅用于人机对齐，绝不堆积成机主工作量；已在单聊/群聊解决或换方案的旧工单、旧草稿与冗余预览，由负责 Agent 主动调用 wb_ticket(retire)、wb_plan(cleanup_drafts) 与 wb_plan(preview op=remove|prune) 清理。",
+      "初次接触机主时直接从真实项目起步，绝不背功能清单；仅当机主遇到具体痛点（含中文论文去 AI 味、音场调校 2 套内置示范教具）时再自然递出对应能力。",
     ]),
   }),
   agentOmniscienceDiscipline: Object.freeze({
@@ -234,6 +237,20 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
           keyArgs: ["goal", "invariants", "confirmedFacts", "nextActions"],
           httpRoute: "POST /api/exoskeleton/memory/handoff",
         },
+        {
+          op: "catalog",
+          summary: "读取本机纯文本记忆、情景卡、角色偏好与外部只读知识源的统一索引目录。",
+          userIntents: ["列出本机所有知识库、情景卡与记忆目录"],
+          keyArgs: ["sourceId", "mountId", "origin", "workspaceDir"],
+          httpRoute: "GET /api/exoskeleton/memory/catalog",
+        },
+        {
+          op: "sources",
+          summary: "列出、登记或移除外部只读本地知识库与知识源目录。",
+          userIntents: ["看看接入了哪些外部只读知识库", "管理本地知识源"],
+          keyArgs: ["sourceId", "mountId", "origin", "workspaceDir"],
+          httpRoute: "GET|POST /api/exoskeleton/memory/sources",
+        },
       ]),
     }),
     exo_exec: Object.freeze({
@@ -290,9 +307,9 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
         },
         {
           op: "preview",
-          summary: "列出、登记、切换或验收工作区的多类型成品预览版本（网页、图集、表格、Markdown），支持直传 html/content 字符串 1 步落盘并自动切换返回预览链接。",
-          userIntents: ["把刚做好的成品放进预览画板", "把这段 HTML 直接放进沙盘预览", "看看目前有哪几个预览版本"],
-          keyArgs: ["previewOp", "filePath", "html", "content", "autoSwitch", "versionId", "label", "kind", "workspaceDir"],
+          summary: "列出、登记、切换、验收、移除(remove)或按策略精简(prune)工作区的多类型成品预览版本（网页、图集、表格、Markdown），支持直传 html/content 1 步落盘、同名防重且移除/精简绝不删除磁盘源文件。",
+          userIntents: ["把刚做好的成品放进预览画板", "把这段 HTML 直接放进沙盘预览", "精简历史冗余预览版本", "看看目前有哪几个预览版本"],
+          keyArgs: ["previewOp", "filePath", "html", "content", "autoSwitch", "versionId", "versionIds", "keepVersionIds", "keepLatest", "dedupeByLabel", "includeApproved", "replaceSameLabel", "reason", "label", "kind", "workspaceDir"],
           httpRoute: "POST /api/workbench-v2/tool",
         },
         {
@@ -587,17 +604,31 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
         },
         {
           op: "extensions",
-          summary: "列出所有已注册的开放插槽扩展（view / organ / tool / panel_widget）及内置成熟度对照。",
+          summary: "列出所有已注册的开放插槽扩展（stage_tab / side_widget / ai_tool 及旧 slot）及内置成熟度对照。",
           userIntents: ["看看我都装了哪些第三方扩展面板或工具"],
-          keyArgs: ["slot"],
+          keyArgs: ["slot", "slotType", "includeDisabled", "workspaceDir"],
           httpRoute: "GET /api/exoskeleton/extensions",
         },
         {
           op: "register_extension",
-          summary: "热插拔或落盘注册第三方本地回环扩展（支持 slot=view 声明 replaces=\"preview\" 接管默认基础预览）。",
-          userIntents: ["装我朋友的 3D 预览面板", "挂一个自定义的本地文件管理视图或 RPC 工具"],
-          keyArgs: ["id", "name", "slot", "url", "endpoint", "replaces", "capabilities", "persist"],
+          summary: "热插拔或落盘注册第三方本地回环扩展（支持替换 blueprint / preview / progress / vault / memory 默认视图）。",
+          userIntents: ["装我朋友的项目或文件管理软件", "挂一个自定义的本地视图或 RPC 工具"],
+          keyArgs: ["id", "name", "slot", "slotTypes", "hostKind", "url", "endpoint", "healthUrl", "htmlPath", "boundWorkspaces", "replacesDefaultView", "whenToUse", "capabilities", "persist"],
           httpRoute: "POST /api/exoskeleton/extensions",
+        },
+        {
+          op: "replace_view",
+          summary: "将 blueprint / preview / progress / vault / memory 默认视图切换为已挂载扩展，或随时一键切回外骨骼内置视图。",
+          userIntents: ["把历史版本与文件页换成第三方文件管理软件", "切回外骨骼默认视图"],
+          keyArgs: ["view", "extensionId", "restoreBuiltin", "workspaceDir"],
+          httpRoute: "POST /api/exoskeleton/extensions/replace-view",
+        },
+        {
+          op: "extension_health",
+          summary: "由中枢服务端对已注册扩展发起短超时本机回环健康探活（含 micro_html 本地可读检查）。",
+          userIntents: ["检查第三方扩展本地服务是否已经启动在线"],
+          keyArgs: ["id"],
+          httpRoute: "GET /api/exoskeleton/extensions/health",
         },
         {
           op: "unregister_extension",
@@ -743,8 +774,8 @@ export const AGENT_PRIMITIVES_CATALOG = Object.freeze({
   hotOrgansAndKernelTools: Object.freeze({
     via: 'exo_organ(op="call", organId=..., action=..., args=...)',
     kernelTools: Object.freeze([
-      { id: "wb_plan", summary: "项目方案与草稿本分离管理，支持只读轻量目录(toc/list)、1 步写方案加 HTML 预览并推上台面(quick)、简化 commit 与多版本预览验收。" },
-      { id: "wb_ticket", summary: "创建/推进/暂挂待拍板工单与人类裁决（支持四要素问题卡片）。" },
+      { id: "wb_plan", summary: "项目方案与草稿本分离管理，支持只读轻量目录(toc/list)、1 步写方案加 HTML 预览并推上台面(quick)、简化 commit、批量清理过期草稿(cleanup_drafts)与多版本预览登记/验收/移除精简(preview remove/prune)。" },
+      { id: "wb_ticket", summary: "创建/推进/暂挂待拍板工单、人类裁决（支持四要素问题卡片）与退役归档过时非 done 工单至 archived/ 并自动收口关联待拍板(retire)。" },
       { id: "wb_submit", summary: "交付工单（物理检查成品文件磁盘可达性，拦截空头交付）。" },
       { id: "wb_review", summary: "独立第三方验收（物理拦截开发者自签 pass、支持防死循环自动返工升级）。" },
       { id: "wb_sync", summary: "向当前工作区共享时间线广播协作记录。" },
@@ -841,9 +872,12 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
   ]),
   extensionsAndOrgans: Object.freeze([
     { method: "POST", path: "/api/exoskeleton/organ/call", readOnly: false, purpose: "统一调用热插拔器官、内核工具、总线能力或第三方 RPC 扩展。" },
-    { method: "GET|POST", path: "/api/exoskeleton/extensions", readOnly: false, purpose: "列出或注册第三方开放插槽扩展（支持 stage_tab / side_widget / ai_tool 三级槽位与生态探测）。" },
+    { method: "GET|POST", path: "/api/exoskeleton/extensions", readOnly: false, purpose: "列出或注册第三方开放插槽扩展（支持 stage_tab / side_widget / ai_tool 三级槽位、includeDisabled 与生态探测）。" },
+    { method: "POST", path: "/api/exoskeleton/extensions/register", readOnly: false, purpose: "注册第三方扩展的兼容别名入口。" },
+    { method: "PATCH", path: "/api/exoskeleton/extensions/:id", readOnly: false, purpose: "启停或增量修改已注册扩展的端口、健康地址、工作区绑定与默认视图替换声明。" },
+    { method: "GET", path: "/api/exoskeleton/extensions/health", readOnly: true, purpose: "服务端短超时本机回环健康探活，返回扩展在线状态与响应延迟。" },
     { method: "GET", path: "/api/exoskeleton/extensions/view", readOnly: true, purpose: "安全加载微扩展 HTML（自动注入统一主题变量与 ExoskeletonBridge）或返回原生扩展宿主元数据。" },
-    { method: "POST", path: "/api/exoskeleton/extensions/replace-view", readOnly: false, purpose: "一键将 blueprint / preview / progress 默认视图切换为扩展实现或切回内置视图。" },
+    { method: "POST", path: "/api/exoskeleton/extensions/replace-view", readOnly: false, purpose: "一键将 blueprint / preview / progress / vault / memory 默认视图切换为扩展实现或切回内置视图。" },
     { method: "DELETE", path: "/api/exoskeleton/extensions/:id", readOnly: false, purpose: "按扩展 ID 对称卸载第三方扩展并恢复内置默认实现。" },
     { method: "POST", path: "/api/exoskeleton/extensions/unregister", readOnly: false, purpose: "卸载第三方扩展并恢复内置默认实现。" },
     { method: "GET", path: "/api/exoskeleton/surface/state", readOnly: true, purpose: "读取当前界面装配模块与四要素任务玻璃状态。" },
@@ -865,7 +899,8 @@ export const AGENT_HTTP_ROUTES_MAP = Object.freeze({
     { method: "GET", path: "/api/exoskeleton/mobile/status", readOnly: true, purpose: "查询手机伴侣连接状态、在线宿主与待审批项。" },
     { method: "GET", path: "/api/workbench-v2/mobile/pair-uri", readOnly: true, purpose: "获取手机扫码配对链接与 6 位连接码。" },
     { method: "GET", path: "/api/exoskeleton/mobile/hosts", readOnly: true, purpose: "查询手机端可见的桌面在线宿主清单。" },
-    { method: "GET", path: "/api/exoskeleton/mobile/sessions", readOnly: true, purpose: "查询手机端可见的桌面会话。" },
+    { method: "GET", path: "/api/exoskeleton/mobile/sessions", readOnly: true, purpose: "查询手机端可见的桌面会话、各宿主新建能力与模型/工作区列表。" },
+    { method: "POST", path: "/api/exoskeleton/mobile/sessions/create", readOnly: false, purpose: "从已配对手机直接新建指定桌面 AI 宿主（Antigravity / DSH 等）会话并发送首条消息。" },
     { method: "POST", path: "/api/exoskeleton/mobile/chat", readOnly: false, purpose: "从手机伴侣向桌面 AI 宿主派发对话。" },
     { method: "POST", path: "/api/exoskeleton/mobile/approve", readOnly: false, purpose: "从手机伴侣远程拍板审批待决项。" },
     { method: "GET", path: "/api/exoskeleton/mobile/relay/status", readOnly: true, purpose: "查询公网 E2EE 双向中转在线手机与指令队列状态（零凭据泄露）。" },

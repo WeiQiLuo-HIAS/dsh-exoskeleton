@@ -587,13 +587,17 @@ export function renderCockpitLiveStyles() {
   .narrow-view-select {
     appearance: none;
     -webkit-appearance: none;
-    height: 28px;
-    max-width: 100%;
-    min-width: 72px;
-    padding: 0 22px 0 9px;
+    height: 32px;
+    max-width: 144px;
+    min-width: 82px;
+    padding: 0 26px 0 10px;
     border-radius: var(--exo-radius-sm);
     border: 1px solid var(--exo-border-hairline);
-    background: var(--exo-bg-surface);
+    background-color: var(--exo-bg-surface);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2376736A' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    background-size: 12px 12px;
     color: var(--exo-ink-primary);
     font-size: 12.5px;
     font-weight: 560;
@@ -607,10 +611,10 @@ export function renderCockpitLiveStyles() {
   .space-live-tab {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     height: 27px;
     max-width: 186px;
-    padding: 0 7px 0 9px;
+    padding: 0 10px;
     border-radius: var(--exo-radius-sm);
     background: var(--exo-bg-canvas);
     border: 1px solid var(--exo-border-hairline);
@@ -646,24 +650,6 @@ export function renderCockpitLiveStyles() {
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
-  }
-  .space-live-tab-close {
-    width: 24px;
-    height: 24px;
-    min-width: 24px;
-    min-height: 24px;
-    margin-right: -5px;
-    border-radius: 5px;
-    display: inline-grid;
-    place-items: center;
-    font-size: 13px;
-    line-height: 1;
-    color: var(--exo-ink-tertiary);
-    flex-shrink: 0;
-  }
-  .space-live-tab-close:hover {
-    background: var(--exo-bg-subtle);
-    color: var(--exo-ink-primary);
   }
   .split-toggle-btn {
     display: inline-flex;
@@ -1457,6 +1443,41 @@ export function renderCockpitLiveStyles() {
     color: var(--exo-ink-secondary);
     flex-wrap: wrap;
   }
+  .live-composer-sharing {
+    max-height: min(112px, 20vh);
+    overflow-y: auto;
+    color: var(--exo-ink-secondary);
+    font-size: 12px;
+    line-height: 20px;
+  }
+  .live-composer-sharing > div {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 2px 0;
+  }
+  .live-composer-sharing span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 2px 0;
+  }
+  .live-composer-sharing button {
+    flex: none;
+    white-space: nowrap;
+    background: transparent;
+    border: 0;
+    color: var(--exo-brand-accent-ink);
+    font: inherit;
+    padding: 2px 4px;
+    cursor: pointer;
+  }
+  .live-composer-sharing button::before {
+    content: "·";
+    color: var(--exo-ink-tertiary);
+    margin-right: 6px;
+  }
+  .live-composer-sharing button:hover { text-decoration: underline; }
+  .live-composer-sharing button[aria-disabled="true"] { color: var(--exo-ink-tertiary); cursor: wait; }
   .live-composer-handoff-title {
     flex: 1 1 160px;
     height: 26px;
@@ -2810,17 +2831,17 @@ export function renderCockpitLiveStyles() {
     .brand-chip,
     .ws-switcher-wrap,
     .cmdk-trigger,
-    .catalog-trigger-btn,
     #themeToggleBtn,
     .safety-stop-btn {
       display: none !important;
     }
     .narrow-nav-wrap {
       display: inline-flex !important;
+      flex: 0 1 auto !important;
     }
     .narrow-view-select {
-      width: 100%;
-      max-width: 190px;
+      width: auto;
+      max-width: 144px;
     }
     .stage-split-shell.is-split {
       flex-direction: column;

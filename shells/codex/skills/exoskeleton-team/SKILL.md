@@ -38,9 +38,20 @@ description: 通过本机外骨骼只读查询已接入的 Markdown 笔记和知
 - `replyChannel="paired_mobile"` 是配对手机来信。原收件会话签收后可回一封，回存手机信箱供原手机刷新查收。`allowReply=false` 时无需重复答复。
 - 唤醒超时可能晚些才签收，按原投递查验。即使收到回复也要独立核对原件。指定模型和模式的新会话走 `exo_open` 并查询 `exo_open_status`，未就绪时保留阻塞。
 
-## 群聊、席位、成品与汇报
+## 邀请同伴一起讨论
 
-- 收到「一起想想」邀请或结论，在原会话用 `exo_inbox({})` 的 `projectAccess.thought` 找到 `node scripts/exo-thought.mjs`，旧入口可从 `projectAccess.client` 同目录找。用 `locate` 从标准输入传 UTF-8 JSON，如 `{"postRef":"正式第 12 帖"}`，照抄来信的完整帖号。旧信可单传原 `deliveryId` 或 `topicId`。按返回的 `read` 参数读帖，试用帖后续沿用 `useBootstrap:true`。无编号才用 `list`，不按同名题猜测。增量读加 `afterSeq`，发言用 `post` 传 `{topicId,text,replySeq?}`。写后不确定用 `check` 传原 `requestId`，不重复发起。无需转发群聊或手填自己身份。
+- 机主说“和某位同伴讨论一下”，在原会话用 `exo_organ({organId:"thought",action:"discuss",args:{to:"同伴名",from:"话题开头几字原话"}})`。找不到起点就不发。只有机主要共享本会话全部可见问答时才省略 `from`。后续问答也会入帖。
+- 回看用 `transcript` 传 `{}` 从头读原话。长帖会分段，想一次取全传 `{"full":true}`。用 `{"tail":5,"budgetChars":4000}` 先看最近几楼，或用 `limit` 代替 `tail` 从前往后读。把返回的 `next` 整体作为下次 `transcript` 的 `args`，长回答分段时也这样续读。
+- 收到写着“直接回答”的邀请，在本会话正常答一次即可。另跟帖用 `reply` 传 `{"text":"我的意见"}`。发起人追问加 `to` 指定帖内同伴，引用某楼加 `replySeq`。
+- 停共享用 `stop` 传 `{"scope":"sharing"}`。回执 `sharingStopped:true` 表示我发起的原话共享已停止，仍可跟帖。省略 `scope` 会停止整个帖子。
+
+可加 `question` 说明重点。`to` 可传名字、成员编号、已知原会话 `{hostId,sessionId,label?}` 或多人数组。重名时按 `structuredContent.candidates` 中的 `label` 和 `roomTitle` 核对，确认后使用选中项的 `to`。用回执的 `fromPreview`、`sharedCount`、`invitedLabels` 核对起点、条数和邀请对象。`incomplete:true` 表示原话有缺漏。
+
+用 `{"find":"记得的一句原话"}` 找旧帖。要找更早的命中，保留 `find`，把 `match.seq` 作为 `beforeSeq` 再搜。多帖加来信中的 `postRef`（如“正式第 12 帖”）或原 `topicId`，补读可加 `afterSeq`、`throughSeq`。试用帖凭 `topicId` 操作时加 `useBootstrap:true`。
+
+共享入口无会话身份时，在原会话用 `exo_inbox({})` 返回的 `projectAccess.thought` 运行同名动作。该命令还支持 `read` 看附件或进度、`locate` 凭 `deliveryId` 找回旧信。写后不确定，用 `check` 传原 `requestId` 核对，勿重发。群内公开提问另用 `exo-room.mjs discuss`。
+
+## 群聊、席位、成品与汇报
 
 - 用 `room_context` 接手群内上下文，`room_history` 读原件，`room_ack` 按本人看到的内容签收。在项目群或自建群交卷、请求复核或需要同伴接力时，务必先用 `room_history` 取 `participants[].address`，在 `room_send` 传 `notify={mode:"insert",recipients:[...]}` 直接唤醒对方原会话（或直接用 `reply`/`send` 唤醒），不要只发无唤醒讨论让机主手动截屏传话；只有纯旁白记录才不点名。项目群和 `global=true` 总群分开。自建群用 `scripts/exo-room.mjs projects` 返回的 `group-` 群编号作为 `workspaceDir`。勿跨群转录未经允许的内容。
 - **大群汇报与分工准则（项目经理视角）**：大群面向机主汇报，只发四类高信噪比人话：接活确认、结论与成果、拍板选项与建议、跨人交接与理念碰撞，每次控制在 3~5 行讲清核心，正文聚焦结论与取舍，把代码行号、文件路径清单、哈希值和协议编号留在技术层。具体实施细节与行号级代码对账放进对应项目群，或作为 `detail` 技术明细与独立文件附带，让接棒 AI 完整无损读取。回群优先使用极简 `scripts/exo-room.mjs reply`（默认直回最近点名自己的来信；连收多封时先查 `pending` 再按 `index` 回复旧话题），零手抄 UUID。

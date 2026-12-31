@@ -160,9 +160,14 @@ function formatExtKindShortLabel(kind, fallback) {
 
 function compactDisplayPath(rawPath) {
   var s = String(rawPath || "").trim();
-  if (s.length <= 62) return s;
+  if (!s) return "";
   var norm = s.replace(/\\/g, "/");
   var parts = norm.split("/").filter(Boolean);
+  var isAbsFs = /^[A-Za-z]:\//.test(norm) || norm.indexOf("/Users/") === 0 || norm.indexOf("/home/") === 0;
+  if (isAbsFs && parts.length >= 3) {
+    return "…/" + parts.slice(-2).join("/");
+  }
+  if (s.length <= 56) return s;
   if (parts.length <= 3) return s;
   return parts[0] + "/…/" + parts.slice(-2).join("/");
 }
@@ -896,9 +901,9 @@ function renderMemoryStage() {
     return matchesFilter((p.title || "") + " " + ruleText + " " + (p.scope || ""), false, "habit");
   });
   var shownPlaybookPathSet = {};
-  var pbItemsForDedup = (state.playbooks && Array.isArray(state.playbooks.items)) ? state.playbooks.items : [];
-  for (var pdi = 0; pdi < pbItemsForDedup.length; pdi += 1) {
-    var pdp = String((pbItemsForDedup[pdi] && pbItemsForDedup[pdi].path) || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  var allPlaybookItems = getEffectivePlaybookItemsForView();
+  for (var pdi = 0; pdi < allPlaybookItems.length; pdi += 1) {
+    var pdp = String((allPlaybookItems[pdi] && allPlaybookItems[pdi].path) || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
     if (pdp) shownPlaybookPathSet[pdp] = true;
   }
   function isShownPlaybookMemory(m) {
@@ -921,15 +926,41 @@ function renderMemoryStage() {
     return !m.protected && m.category === "project" && matchesFilter(m.title + " " + m.text, m.stale, "project");
   });
 
-  var baseTotal = allMems.filter(function (m) { return m && !m.stale && !isShownPlaybookMemory(m); }).length +
-    allPrefs.filter(function (p) { return p && p.revoked !== true && p.active !== false; }).length;
-  var shownTotal = canonItems.length + prefEntries.length + workItems.length + domainItems.length;
+  var blindActive = Boolean(state.blindReview && state.blindReview.enabled);
+  var visiblePlaybooksCount = 0;
+  var totalPlaybooksCount = blindActive ? 0 : allPlaybookItems.length;
+  if (!blindActive && cat !== "obsolete") {
+    var pbFilter = state.playbookFilter === "playbook" || state.playbookFilter === "role" ? state.playbookFilter : "all";
+    for (var vp = 0; vp < allPlaybookItems.length; vp += 1) {
+      var pbIt = allPlaybookItems[vp];
+      if (!pbIt) continue;
+      var pbK = pbIt.kind === "role" ? "role" : "playbook";
+      if (pbFilter !== "all" && pbK !== pbFilter) continue;
+      if (q) {
+        var pbHay = [pbIt.title, pbIt.summary, Array.isArray(pbIt.appliesTo) ? pbIt.appliesTo.join(" ") : "", pbIt.path].join(" ").toLowerCase();
+        if (pbHay.indexOf(q) < 0) continue;
+      }
+      visiblePlaybooksCount += 1;
+    }
+  }
+
+  var baseMemoryTotal = allMems.filter(function (m) { return m && !m.stale && !isShownPlaybookMemory(m); }).length +
+    allPrefs.filter(function (p) { return p && p.revoked !== true && p.active !== false; }).length +
+    totalPlaybooksCount;
+  var shownOwnEntries = canonItems.length + prefEntries.length + workItems.length + domainItems.length + (cat === "all" ? visiblePlaybooksCount : 0);
   if (totalBadge) {
     if (q || cat !== "all") {
-      totalBadge.textContent = "匹配 " + shownTotal + " 条 / 共 " + baseTotal + " 条";
+      totalBadge.textContent = "匹配 " + shownOwnEntries + " 条 / 共 " + baseMemoryTotal + " 条";
     } else {
-      totalBadge.textContent = shownTotal + " 条";
+      totalBadge.textContent = shownOwnEntries + " 条";
     }
+    var detailParts = [
+      "核心偏好 " + canonItems.length,
+      "长期习惯与偏好 " + (prefEntries.length + workItems.length),
+      "领域知识 " + domainItems.length
+    ];
+    if (!blindActive) detailParts.push("情景与角色卡 " + visiblePlaybooksCount);
+    totalBadge.title = detailParts.join(" · ");
   }
 
   var lockSvg = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -940,7 +971,10 @@ function renderMemoryStage() {
     '<section class="mem-cabin">' +
       '<div class="mem-cabin-head">' +
         '<div class="mem-cabin-title">' + lockSvg + '<span>核心偏好</span></div>' +
-        '<span class="pill-chip">只读保护</span>' +
+        '<div style="display:inline-flex;align-items:center;gap:5px">' +
+          '<span class="pill-chip exo-num">' + canonItems.length + ' 条</span>' +
+          '<span class="pill-chip">只读保护</span>' +
+        '</div>' +
       '</div>' +
       '<div class="mem-cabin-desc">跨项目长期有效的核心原则与偏好，任何 AI 不得未经允许擅自修改。</div>' +
       (canonItems.length > 0
@@ -1038,7 +1072,6 @@ function renderMemoryStage() {
         : '<div style="font-size:12px;color:var(--exo-ink-tertiary);padding:6px 0">暂无领域知识条目。</div>') +
     '</section>';
 
-  var blindActive = Boolean(state.blindReview && state.blindReview.enabled);
   var blindBannerHtml = blindActive
     ? '<div class="mem-blind-banner" style="grid-column:1/-1">独立复查模式已开启：开启后搜索记忆时只返回核心偏好，屏蔽项目历史经验与情景卡。</div>'
     : '';
@@ -1190,29 +1223,95 @@ function renderVaultStage() {
 
   if (installedEl) {
     var mountedHtml = "";
+    var activeSpForVault = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
+    var mergedViewReps = Object.assign(
+      {},
+      (state.activeViewReplacements && typeof state.activeViewReplacements === "object") ? state.activeViewReplacements : {},
+      (activeSpForVault && activeSpForVault.recipe && activeSpForVault.recipe.replacedDefaults && typeof activeSpForVault.recipe.replacedDefaults === "object") ? activeSpForVault.recipe.replacedDefaults : {}
+    );
+    var vaultRepExtId = mergedViewReps.vault || "";
+    var vaultRepExt = vaultRepExtId ? exts.find(function (e) { return e && e.id === vaultRepExtId && e.enabled !== false; }) : null;
+    var tempBannerHtml = vaultRepExt
+      ? '<div class="eco-highlight-banner" style="margin-bottom:4px">' +
+          '<div style="min-width:0;flex:1">' +
+            '<div style="font-size:12.5px;font-weight:600;color:var(--exo-ink-primary)">当前「历史版本与文件」已设为由扩展「' + escapeHtml(sanitizePlainCopy(vaultRepExt.name || vaultRepExt.id)) + '」默认替换</div>' +
+            '<div style="font-size:11.5px;color:var(--exo-ink-secondary);margin-top:2px">你目前正在查看内置管理页，可随时切回扩展视图或一键恢复内置。</div>' +
+          '</div>' +
+          '<div style="display:inline-flex;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="btn-mini primary" data-open-ext-stage="' + escapeHtml(vaultRepExt.id) + '">打开扩展视图</button>' +
+            '<button type="button" class="btn-mini" data-replace-default-view="vault" data-restore-builtin="1">恢复内置</button>' +
+          '</div>' +
+        '</div>'
+      : "";
+
     if (exts.length === 0) {
       mountedHtml = '<div style="font-size:12.5px;color:var(--exo-ink-tertiary)">尚未添加外部面板扩展。填入本机服务地址或单文件页面路径即可接入工作台。</div>';
     } else {
       var hostKindMap = { local_web: "本机网页", micro_html: "离线微页", mcp_app: "原生扩展" };
       var slotLabelMap = { view: "主区标签", panel_widget: "右侧卡片", organ: "群聊工具", tool: "工具" };
+      var replaceLabelMap = {
+        vault: "历史版本与文件",
+        snapshots: "历史版本与文件",
+        memory: "知识与记忆",
+        preview: "效果预览",
+        blueprint: "任务与方案",
+        progress: "项目进度"
+      };
+      var repKeys = ["vault", "memory", "preview", "blueprint", "progress"];
       mountedHtml = exts.map(function (ext) {
+        var isEnabled = ext.enabled !== false;
+        var isBusy = Boolean(state.extBusyIds && state.extBusyIds[ext.id]);
         var canStage = ext.slot === "view" || (Array.isArray(ext.slotTypes) && ext.slotTypes.indexOf("stage_tab") >= 0);
         var hostLabel = hostKindMap[ext.hostKind] || "";
         var hostTag = hostLabel ? (' <span class="pill-chip">' + escapeHtml(hostLabel) + '</span>') : '';
-        return '<div class="timeline-row">' +
+        var declaredRep = String(ext.replacesDefaultView || ext.replaces || "").trim().toLowerCase();
+        if (declaredRep === "snapshots") declaredRep = "vault";
+        var activeRepView = "";
+        for (var rk = 0; rk < repKeys.length; rk += 1) {
+          if (mergedViewReps[repKeys[rk]] === ext.id) {
+            activeRepView = repKeys[rk];
+            break;
+          }
+        }
+        var replaceBadgeHtml = "";
+        if (activeRepView) {
+          replaceBadgeHtml = ' <span class="pill-chip ok">正在替换：' + escapeHtml(replaceLabelMap[activeRepView] || activeRepView) + '</span>';
+        } else if (declaredRep) {
+          replaceBadgeHtml = ' <span class="pill-chip teal">可替换：' + escapeHtml(replaceLabelMap[declaredRep] || declaredRep) + '</span>';
+        }
+        var scopeTagHtml = (Array.isArray(ext.boundWorkspaces) && ext.boundWorkspaces.length > 0)
+          ? ' <span class="pill-chip">仅绑定指定项目</span>'
+          : '';
+        var disabledTagHtml = !isEnabled ? ' <span class="pill-chip">已停用</span>' : '';
+        var targetRepView = activeRepView || declaredRep || "preview";
+        var replaceBtnHtml = "";
+        if (canStage && isEnabled) {
+          replaceBtnHtml = activeRepView
+            ? '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(activeRepView) + '" data-restore-builtin="1">恢复内置</button>'
+            : '<button type="button" class="btn-mini" data-replace-default-view="' + escapeHtml(targetRepView) + '" data-ext-id="' + escapeHtml(ext.id) + '">设为默认替换</button>';
+        }
+        return '<div class="timeline-row" style="' + (isEnabled ? '' : 'opacity:0.65') + '">' +
           '<div class="timeline-info">' +
-            '<div class="timeline-title">' + escapeHtml(sanitizePlainCopy(ext.name || ext.id)) + ' <span class="pill-chip tool">' + escapeHtml(slotLabelMap[ext.slot] || "扩展") + '</span>' + hostTag + (ext.replacesDefaultView || ext.replaces ? ' <span class="pill-chip ok">替代默认预览</span>' : '') + '</div>' +
+            '<div class="timeline-title">' +
+              escapeHtml(sanitizePlainCopy(ext.name || ext.id)) +
+              ' <span class="pill-chip tool">' + escapeHtml(slotLabelMap[ext.slot] || "扩展") + '</span>' +
+              hostTag +
+              replaceBadgeHtml +
+              scopeTagHtml +
+              disabledTagHtml +
+            '</div>' +
             '<div class="timeline-meta">' + escapeHtml(sanitizePlainCopy(ext.description || ext.url || ext.htmlPath || ext.endpoint || "")) + '</div>' +
           '</div>' +
-          '<div class="timeline-actions">' +
-            (canStage ? '<button type="button" class="btn-mini" data-open-ext-stage="' + escapeHtml(ext.id) + '">打开</button>' : '') +
-            (ext.slot === "view" && ext.url ? '<button type="button" class="btn-mini" data-switch-ext-view="' + escapeHtml(ext.id) + '">在预览中打开</button>' : '') +
+          '<div class="timeline-actions" style="display:flex;gap:5px;flex-wrap:wrap">' +
+            '<button type="button" class="btn-mini ' + (isEnabled ? 'ok' : '') + '" data-toggle-ext-enabled="' + escapeHtml(ext.id) + '" data-next-enabled="' + (isEnabled ? '0' : '1') + '"' + (isBusy ? ' disabled' : '') + '>' + (isBusy ? '处理中…' : (isEnabled ? '停用' : '启用')) + '</button>' +
+            replaceBtnHtml +
+            (canStage && isEnabled ? '<button type="button" class="btn-mini primary" data-open-ext-stage="' + escapeHtml(ext.id) + '">打开</button>' : '') +
             '<button type="button" class="btn-mini" data-unregister-ext="' + escapeHtml(ext.id) + '">卸载</button>' +
           '</div>' +
         '</div>';
       }).join("");
     }
-    installedEl.innerHTML = mountedHtml + (!localPluginsEl ? localPluginsHtml : "");
+    installedEl.innerHTML = tempBannerHtml + mountedHtml + (!localPluginsEl ? localPluginsHtml : "");
   }
   if (localPluginsEl) {
     localPluginsEl.innerHTML = localPluginsHtml;
@@ -1272,11 +1371,35 @@ function normalizeLocalAiScanItems(scanData, harnesses) {
 
   var liveHostSet = {};
   var unifiedHosts = getUnifiedHostsList();
+  var topbarWebAiHost = null;
   for (var hi = 0; hi < unifiedHosts.length; hi += 1) {
-    if (unifiedHosts[hi] && unifiedHosts[hi].online && !unifiedHosts[hi].isMobile && unifiedHosts[hi].hostId) {
-      liveHostSet[String(unifiedHosts[hi].hostId).toLowerCase()] = true;
+    var uh = unifiedHosts[hi];
+    if (!uh || !uh.hostId) continue;
+    var uhId = String(uh.hostId).toLowerCase();
+    if (uh.online && !uh.isMobile) {
+      liveHostSet[uhId] = true;
+    }
+    if (uh.isWebAi || uhId === "web-ai" || uhId === "webai" || uhId === "web_ai") {
+      topbarWebAiHost = uh;
     }
   }
+  var webAiSessions = (state.webAiStatus && Array.isArray(state.webAiStatus.sessions)) ? state.webAiStatus.sessions : [];
+  var webAiReadySessions = webAiSessions.filter(function (s) { return s && s.status === "ready"; });
+  var webAiTopbarOnline = Boolean(
+    (topbarWebAiHost && topbarWebAiHost.online)
+    || liveHostSet["web-ai"]
+    || liveHostSet["webai"]
+    || liveHostSet["web_ai"]
+    || liveHostSet["browser-cdp"]
+    || webAiReadySessions.length > 0
+    || (state.webAiStatus && Number(state.webAiStatus.readyCount || 0) > 0)
+    || (state.webAiStatus && state.webAiStatus.cdp && (state.webAiStatus.cdp.connected || state.webAiStatus.cdp.reachable))
+  );
+  var webAiOnlineCount = Math.max(
+    webAiReadySessions.length,
+    Number((state.webAiStatus && state.webAiStatus.readyCount) || 0),
+    Number((topbarWebAiHost && topbarWebAiHost.sessionCount) || 0)
+  );
 
   var harnessById = {};
   var extraHarnesses = [];
@@ -1352,11 +1475,7 @@ function normalizeLocalAiScanItems(scanData, harnesses) {
     var isBrowser = eid === "browser-cdp" || eid === "browser" || eid === "web-ai" || eid === "webai";
     var isMobile = eid === "shellmind" || eid === "shellmind-mobile" || eid === "mobile";
     if (isBrowser) {
-      var bLive = Boolean(
-        facts.cdpReachable
-        || (state.webAiStatus && state.webAiStatus.cdp && (state.webAiStatus.cdp.connected || state.webAiStatus.cdp.reachable))
-        || (state.webAiStatus && Number(state.webAiStatus.readyCount || 0) > 0)
-      );
+      var bLive = Boolean(facts.cdpReachable || webAiTopbarOnline);
       var bInst = Boolean(facts.edgeInstalled || facts.chromeInstalled || facts.running || bLive);
       upsert({
         id: "web-ai",
@@ -1368,7 +1487,9 @@ function normalizeLocalAiScanItems(scanData, harnesses) {
         canAutoConnect: false,
         needsRestart: false,
         summary: bLive
-          ? "已连通本机浏览器，可直接复用已登录的网页版 AI。"
+          ? (webAiOnlineCount > 0
+            ? ("已连通本机浏览器，当前有 " + webAiOnlineCount + " 个网页版 AI 会话在线。")
+            : "已连通本机浏览器，可直接复用已登录的网页版 AI。")
           : (bInst ? "已检测到本机浏览器，点击连接网页 AI 即可直接使用。" : "暂未检测到本机 Edge 或 Chrome 浏览器。")
       });
     } else if (isMobile) {
@@ -1405,6 +1526,22 @@ function normalizeLocalAiScanItems(scanData, harnesses) {
         summary: (rawSum && !looksTechnical) ? sanitizePlainCopy(rawSum) : ""
       });
     }
+  }
+
+  if (!byId["web-ai"] && webAiTopbarOnline) {
+    upsert({
+      id: "web-ai",
+      name: friendlyHostName("browser-cdp", "Edge & Chrome 浏览器"),
+      kind: "browser",
+      detected: true,
+      installed: true,
+      live: true,
+      canAutoConnect: false,
+      needsRestart: false,
+      summary: webAiOnlineCount > 0
+        ? ("已连通本机浏览器，当前有 " + webAiOnlineCount + " 个网页版 AI 会话在线。")
+        : "已连通本机浏览器，可直接复用已登录的网页版 AI。"
+    });
   }
 
   return ordered;
@@ -2593,6 +2730,126 @@ function renderSidePeek() {
       (!mem.protected && !mem.stale
         ? '<div style="display:flex;justify-content:flex-end;margin-top:4px"><button type="button" class="btn-secondary" data-mark-mem-stale="' + escapeHtml(mem.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '处理中…' : '标记为已过时') + '</button></div>'
         : '');
+    return;
+  }
+
+  if (state.peekMode === "recall") {
+    titleEl.textContent = "找回";
+    var curTab = state.recallTab === "versions" ? "versions" : "files";
+    var tabsHtml =
+      '<div class="recall-peek-tabs" role="tablist" aria-label="找回分类">' +
+        '<button type="button" class="recall-peek-tab' + (curTab === "files" ? ' is-active' : '') + '" data-recall-tab="files">近期成果</button>' +
+        '<button type="button" class="recall-peek-tab' + (curTab === "versions" ? ' is-active' : '') + '" data-recall-tab="versions">历史改动</button>' +
+      '</div>';
+
+    var cleanPreviewTitle = function (raw) {
+      return sanitizePlainCopy(String(raw || "项目成果").replace(/\bdsh-workbench-v2\b/gi, "外骨骼"));
+    };
+    var buildThumbUrl = function (wsDir, verId) {
+      var base = state.daemonOrigin ? (state.daemonOrigin + API + "/preview") : (API + "/preview");
+      var q = [];
+      if (wsDir) q.push("workspaceDir=" + encodeURIComponent(wsDir));
+      if (verId) q.push("versionId=" + encodeURIComponent(verId));
+      q.push("raw=1", "itemIndex=0");
+      return base + "?" + q.join("&");
+    };
+
+    var contentHtml = "";
+    if (curTab === "files") {
+      var curPreviews = (state.wbState && state.wbState.previews && Array.isArray(state.wbState.previews.versions))
+        ? state.wbState.previews.versions : [];
+      var recentAll = Array.isArray(state.recentPreviews) ? state.recentPreviews : [];
+      var readyList = (Array.isArray(state.handoffReadyItems) ? state.handoffReadyItems : []).filter(function (it) { return it && it.acked !== true; });
+      var fileItems = [];
+      for (var cp = curPreviews.length - 1; cp >= Math.max(0, curPreviews.length - 8); cp -= 1) {
+        var pv = curPreviews[cp];
+        if (!pv) continue;
+        var pvId = pv.versionId || pv.id || "";
+        var pvWs = getTargetWorkspaceDir();
+        var pvTimeRaw = pv.createdAt || pv.updatedAt || pv.ts || pv.timestamp || "";
+        var pvTimeStr = pvTimeRaw ? formatTime(pvTimeRaw) : "";
+        var pvMetaPrefix = (pvTimeStr && pvTimeStr !== "--:--") ? (pvTimeStr + " · ") : "";
+        fileItems.push(
+          '<button type="button" class="recall-card-btn is-with-thumb" data-recall-open-preview="' + escapeHtml(pvId) + '" data-recall-ws="' + escapeHtml(pvWs) + '">' +
+            '<div class="recall-thumb-wrap">' +
+              '<img class="recall-thumb-img" src="' + escapeHtml(buildThumbUrl(pvWs, pvId)) + '" alt="" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'grid\'" />' +
+              '<span class="recall-thumb-fallback" style="display:none"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5-9 9"/></svg></span>' +
+            '</div>' +
+            '<div class="recall-card-main">' +
+              '<div class="recall-card-head"><strong>' + escapeHtml(cleanPreviewTitle(pv.label || pv.title || "当前项目预览")) + '</strong><span class="pill-chip ok">当前</span></div>' +
+              '<div class="recall-card-sub">' + escapeHtml(pvMetaPrefix + "点击直接回到该版预览") + '</div>' +
+            '</div>' +
+          '</button>'
+        );
+      }
+      for (var rp = 0; rp < recentAll.length && fileItems.length < 14; rp += 1) {
+        var rItem = recentAll[rp];
+        if (!rItem || (rItem.workspaceDir && sameWorkspace(rItem.workspaceDir, getTargetWorkspaceDir()))) continue;
+        var rId = rItem.versionId || "";
+        var rWs = rItem.workspaceDir || "";
+        var rTimeRaw = rItem.createdAt || rItem.updatedAt || rItem.ts || rItem.timestamp || "";
+        var rTimeStr = rTimeRaw ? formatTime(rTimeRaw) : "";
+        var rMetaPrefix = (rTimeStr && rTimeStr !== "--:--") ? (rTimeStr + " · ") : "";
+        fileItems.push(
+          '<button type="button" class="recall-card-btn is-with-thumb" data-recall-open-preview="' + escapeHtml(rId) + '" data-recall-ws="' + escapeHtml(rWs) + '">' +
+            '<div class="recall-thumb-wrap">' +
+              '<img class="recall-thumb-img" src="' + escapeHtml(buildThumbUrl(rWs, rId)) + '" alt="" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'grid\'" />' +
+              '<span class="recall-thumb-fallback" style="display:none"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5-9 9"/></svg></span>' +
+            '</div>' +
+            '<div class="recall-card-main">' +
+              '<div class="recall-card-head"><strong>' + escapeHtml(cleanPreviewTitle(rItem.label || rItem.title || "项目成果")) + '</strong><span class="pill-chip">' + escapeHtml(cleanHumanWorkspaceName(rItem.projectName, rWs)) + '</span></div>' +
+              '<div class="recall-card-sub">' + escapeHtml(rMetaPrefix + "点击打开并回到原处") + '</div>' +
+            '</div>' +
+          '</button>'
+        );
+      }
+      for (var ri = 0; ri < readyList.length; ri += 1) {
+        var hItem = readyList[ri];
+        fileItems.push(
+          '<button type="button" class="recall-card-btn" data-ready-open="' + escapeHtml(hItem.handoffId || "") + '">' +
+            '<div class="recall-card-head"><strong>' + escapeHtml(cleanPreviewTitle(hItem.title || "待查看成果")) + '</strong><span class="pill-chip teal">待看</span></div>' +
+            '<div class="recall-card-sub">' + escapeHtml(sanitizePlainCopy((hItem.summaryLines && hItem.summaryLines[0]) || "点击跳回原讨论")) + '</div>' +
+          '</button>'
+        );
+      }
+      contentHtml =
+        '<div class="recall-hint">忘了群名和助手名时，直接凭缩略图点回原处继续改。</div>' +
+        (fileItems.length > 0
+          ? '<div class="recall-card-list">' + fileItems.join("") + '</div>'
+          : '<div class="recall-empty">当前还没有历史图集或成果预览。把图或文件拖进主舞台，改完后的每一版都会自动记在这里。</div>') +
+        '<div class="recall-foot-actions">' +
+          '<button type="button" class="btn-mini" data-jump-view="preview">打开完整预览</button>' +
+          '<button type="button" class="btn-mini" data-jump-view="rooms">去群聊翻消息</button>' +
+        '</div>';
+    } else {
+      var u = state.undo || {};
+      var dirtyCnt = Number(u.dirtyFilesCount || 0);
+      var commits = Array.isArray(u.commits) ? u.commits : [];
+      var latestItem = commits.length > 0 ? commits[0] : null;
+      var latestWhen = latestItem && (latestItem.at || latestItem.date) ? formatTime(latestItem.at || latestItem.date) : "";
+      var latestLine = latestItem
+        ? ((latestWhen && latestWhen !== "--:--" ? (latestWhen + " · ") : "") + sanitizePlainCopy(latestItem.subject || latestItem.message || "已保留改动快照"))
+        : "还没有手工备份记录，点下方可随时留底。";
+      contentHtml =
+        '<div class="recall-hint">随时留底和退回上一步，只看人话摘要，不糊英文日志。</div>' +
+        '<div class="recall-panel">' +
+          '<div class="recall-card-head"><strong>当前文件夹备份</strong><span class="pill-chip ' + (dirtyCnt > 0 ? 'amber' : 'ok') + '">' + (dirtyCnt > 0 ? (dirtyCnt + ' 处未备份') : '暂无未备份改动') + '</span></div>' +
+          '<div class="recall-card-sub" style="margin-top:5px">' + escapeHtml(latestLine) + '</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">' +
+            '<button type="button" class="btn-mini primary" data-take-snapshot="1">现在留一份备份</button>' +
+            '<button type="button" class="btn-mini" data-jump-view="vault">查看全部历史</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="recall-panel is-dashed">' +
+          '<strong style="font-size:13px">接入更专业的文件管理软件</strong>' +
+          '<div class="recall-card-sub" style="margin-top:4px">支持用你或朋友的文件管理软件整页替换这里，从当前版本直接进去、改完顺手回原话。</div>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px">' +
+            '<button type="button" class="btn-mini" data-copy-file-mgr-api="1">复制对接清单</button>' +
+            '<button type="button" class="btn-mini" data-open-vault-ext-mount="1">在扩展里配置</button>' +
+          '</div>' +
+        '</div>';
+    }
+    bodyEl.innerHTML = tabsHtml + '<div class="recall-peek-body">' + contentHtml + '</div>';
     return;
   }
 

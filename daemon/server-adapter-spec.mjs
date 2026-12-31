@@ -205,6 +205,7 @@ export function buildAdapterSpec(meta = {}) {
       mobileStatus: "GET /api/exoskeleton/mobile/status",
       mobileHosts: "GET /api/exoskeleton/mobile/hosts",
       mobileSessions: "GET /api/exoskeleton/mobile/sessions",
+      mobileSessionCreate: "POST /api/exoskeleton/mobile/sessions/create",
       mobileChat: "POST /api/exoskeleton/mobile/chat",
       mobileApprove: "POST /api/exoskeleton/mobile/approve",
       mobileRelayDispatch: "POST /api/exoskeleton/mobile/relay/dispatch",

@@ -6,6 +6,7 @@ const SUBPAGE_EXACT_PATHS = new Set(["/rooms", "/team", "/swarm", "/swarm/", "/p
 const SUBPAGE_PREFIX_PATHS = [
   "/api/workbench-v2/preview",
   "/api/exoskeleton/preview",
+  "/api/exoskeleton/extensions/view",
   "/api/exoskeleton/ui/",
   "/api/exoskeleton/project-room/upload/",
   "/api/exoskeleton/mobile/files/download",

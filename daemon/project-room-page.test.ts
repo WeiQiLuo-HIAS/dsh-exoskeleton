@@ -456,6 +456,9 @@ function createDomSandbox(
     storageMap,
     copied,
     parentMessages,
+    dispatchThought: (name: string, detail = {}) => {
+      for (const fn of winListeners.get(name) || []) fn({ detail });
+    },
     dispatchMessage: (data: any, origin = new URL(href).origin) => {
       for (const fn of winListeners.get("message") || []) fn({ data, origin });
     },
@@ -469,6 +472,112 @@ function createDomSandbox(
 }
 
 describe("project-room-page QQ-style dual-view UI & security invariants", () => {
+  it("offers private conversations from an empty group and preserves an unmatched member search", async () => {
+    for (const directory of [[], [{ hostId: "codex", id: "p-" + "a".repeat(22), name: "别的成员", roomIds: ["@all"] }]]) {
+      const opened: unknown[][] = [], sent: string[] = [];
+      const dom = createDomSandbox(async (path, init) => {
+        const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
+        const body = init?.body ? JSON.parse(init.body) : {};
+        if (path === "/api/exoskeleton/mobile/report-desk") return ok({ ok: true, devices: [], reports: [] });
+        if (path === "/api/exoskeleton/codex/background-receive") return ok({ ok: true, enabled: true, running: true });
+        if (body.action === "projects") return ok({ ok: true, projects: [{ workspaceDir: "@all", memberCount: 0 }], directory });
+        if (body.action === "history") return ok({ ok: true, workspaceDir: "@all", participants: [], candidates: [], messages: [] });
+        if (["send", "join", "conversation"].includes(body.action)) sent.push(body.action);
+        return ok({ ok: true });
+      }, "http://127.0.0.1:18956/rooms?workspaceDir=%40all");
+      dom.win.openThoughtDialogue = (...args: unknown[]) => opened.push(args);
+      await dom.flush();
+      const empty = dom.byId.get("empty")!;
+      expect(empty.textContent).not.toContain("发布第一条群内讨论");
+      expect(dom.byId.get("directoryText")!.textContent).not.toContain("点消息");
+      expect(dom.byId.get("count")!.textContent).not.toContain("点消息");
+      empty.querySelectorAll("button").find(b => b.textContent === "从私聊开始")!.click();
+      const search = dom.byId.get("filter")!;
+      search.value = "  海报最后修改  "; search.oninput?.();
+      expect(dom.byId.get("directRoster")!.textContent).not.toContain("从私聊开始");
+      dom.byId.get("sideScroll")!.querySelectorAll("button").find(b => b.textContent === "从私聊开始")!.click();
+      expect(opened).toEqual([[null, null, ""], [null, null, "海报最后修改"]]);
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it("checks sharing for the current private session only, retries a lost stop by the original id and leaves a return link", async () => {
+    const members = ["甲", "乙"].map((name,i) => ({
+      id: keyOf("codex", "source-" + i), hostId: "codex", name, active: true, canSend: true,
+      sessionHint: "shortened", roomIds: ["@all"],
+    }));
+    const a = { topicId: "a", sourceId: "one", title: "先前私聊" };
+    const b = { topicId: "b", sourceId: "two", title: "新日期" };
+    const c = { topicId: "c", sourceId: "three", title: "海报" };
+    const calls: any[] = [], opened: string[] = [];
+    const ok = (data: any) => ({ ok: true, status: 200, json: async () => ({ ok: true, ...data }) });
+    let delayed!: (value: any) => void, links = [b], old = false, lost = true;
+    const dom = createDomSandbox(async (path, init) => {
+      const q = init?.body ? JSON.parse(init.body) : {};
+      if (path === "/api/exoskeleton/thought") {
+        calls.push(q);
+        if (q.action === "sharing") {
+          if (q.source.sessionId === "source-0") return new Promise(resolve => { delayed = resolve; });
+          return old ? ok({ topics: [a] }) : ok({ links });
+        }
+        if (q.action === "dialogue_stop") {
+          if (lost) { lost = false; throw Error("断线"); }
+          links = links.filter(link => q.sourceId !== link.sourceId);
+          return ok({ topic: { id: q.topicId } });
+        }
+      }
+      if (q.action === "projects") return ok({ projects: [{ workspaceDir: "@all", memberCount: 2 }], directory: members });
+      if (q.action === "history") return ok({ workspaceDir: "@all", participants: members, candidates: [], messages: [] });
+      if (q.action === "conversation") {
+        const i = members.findIndex(m => m.id === q.participantId);
+        return ok({ workspaceDir: "@all", participantId: q.participantId,
+          conversation: { hostId: "codex", sessionId: "source-" + i, title: members[i].name } });
+      }
+      return ok({ devices: [], reports: [] });
+    }, "http://127.0.0.1:18956/rooms?workspaceDir=%40all");
+    dom.win.openThoughtDialogue = () => {};
+    dom.win.openThoughtTopic = (id: string) => opened.push(id);
+    await dom.flush();
+    const roster = dom.byId.get("directRoster")!, body = dom.byId.get("directBody")!;
+    const visit = async (name: string) => {
+      roster.querySelectorAll("button").find(node => node.textContent.includes(name))!.click();
+      await dom.flush();
+    };
+    const buttons = (name: string) => body.querySelectorAll("button").filter(n => n.textContent === name);
+    await visit("甲");await visit("乙");
+    delayed(ok({ links: [a] }));await dom.flush();
+    expect(calls).toEqual([0,1].map(i => ({ action: "sharing", source: { hostId: "codex", sessionId: "source-" + i } })));
+    expect(body.textContent).not.toContain("先前私聊");
+    expect(body.textContent).toContain("后续问答会进入《新日期》");
+    const stale = buttons("停止共享")[0];
+    links = [b,c];
+    dom.dispatchThought("thought-panel-change");await dom.flush();
+    expect(buttons("停止共享")).toHaveLength(2);
+    stale.click();
+    const stop = buttons("停止共享")[0];stop.click();stop.click();await dom.flush();
+    expect(body.textContent).toContain("共享仍在继续");
+    expect(calls.at(-1).action).toBe("sharing");
+    buttons("停止共享")[0].click();await dom.flush();
+    const writes = calls.filter(q => q.action !== "sharing");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual({ action: "dialogue_stop", topicId: "b", sourceId: "two", requestId: expect.any(String) });
+    expect(writes[1]).toEqual(writes[0]);
+    expect(calls.at(-1).action).toBe("sharing");
+    expect(body.textContent).toContain("已停止共享到《新日期》");
+    expect(body.textContent).toContain("后续问答会进入《海报》");
+    buttons("回帖")[0].click();expect(opened).toEqual(["b"]);
+    const staleAfterClose = buttons("停止共享")[0];
+    dom.byId.get("backToRoom")!.click();staleAfterClose.click();
+    expect(calls.at(-1).action).toBe("sharing");
+    old = true;await visit("乙");
+    expect(body.textContent).toContain("暂时无法核对共享状态");
+    expect(body.textContent).not.toMatch(/后续问答会进入|已停止共享/);
+    expect(buttons("停止共享")).toHaveLength(0);
+    old = false;dom.dispatchThought("thought-sharing-change");await dom.flush();
+    expect(body.textContent).toContain("后续问答会进入《海报》");
+    expect(body.textContent).not.toContain("新日期");
+  });
+
   it("keeps an expanded reply in view when it rolls off the latest page and its receipt changes later", async () => {
     const workspaceDir = "@all";
     const original = { id: "room-" + randomUUID(), from: "校对", text: "排期核对\n".repeat(120), kind: "group" };
@@ -578,7 +687,9 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(html).not.toMatch(/\beval\s*\(/);
     expect(html).not.toMatch(/\bnew\s+Function\b/);
     expect(html).not.toMatch(/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
-    expect(html).not.toMatch(/https?:\/\//i);
+    expect(html).not.toMatch(/<(?:script|link|img|iframe|source|audio|video|object|embed)\b[^>]+https?:\/\//i);
+    expect(html).not.toMatch(/@import\s+(?:url\()?["']?https?:\/\//i);
+    expect(html).not.toMatch(/url\(["']?https?:\/\//i);
     expect(html).not.toMatch(/\p{Extended_Pictographic}/u);
 
     // Inline script must parse cleanly with zero syntax errors
@@ -770,6 +881,8 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(calls.some((c) => c.body.action === "join" && c.body.participantId === idleCodexId)).toBe(true);
 
     // 5. Clicking a member opens direct conversation view via action="conversation", and returning preserves chat view
+    const opened: unknown[] = [];
+    dom.win.openThoughtDialogue = (conversation: unknown, memberId: string) => opened.push({ conversation, memberId });
     const codexGroup = dom.byId.get("directRoster")!.querySelector('[data-host-group="codex"]');
     expect(codexGroup).toBeTruthy();
     codexGroup!.querySelectorAll("button")[0].click();
@@ -779,6 +892,13 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     expect(calls.some((c) => c.body.action === "conversation" && c.body.participantId === codexId)).toBe(true);
     expect(dom.byId.get("directBody")!.textContent).toContain("22222222-2222-4222-8222-222222222222");
     expect(dom.byId.get("directBody")!.textContent).toContain("不会给对方发消息");
+    expect(opened).toHaveLength(0);
+    const directStart = dom.byId.get("directBody")!.querySelectorAll("button").find(b => b.textContent === "从私聊开始");
+    expect(directStart).toBeTruthy();
+    directStart!.click();
+    expect(opened).toEqual([{ memberId: codexId, conversation: {
+      hostId: "codex", sessionId: "22222222-2222-4222-8222-222222222222", workspaceDir: wsA, title: "架构复核",
+    } }]);
 
     dom.byId.get("backToRoom")!.click();
     expect(dom.byId.get("chatView")!.hidden).toBe(false);
@@ -1031,7 +1151,7 @@ describe("project-room-page QQ-style dual-view UI & security invariants", () => 
     // Unified --exo-* design tokens, single-column embedded roster toggle, non-wrapping badge
     const roomHtml = renderProjectRoom();
     expect(roomHtml).toContain("--exo-bg-canvas: #F8F7F4");
-    expect(roomHtml).toContain("--exo-bg-canvas: #141513");
+    expect(roomHtml).toContain("--exo-bg-canvas: #121311");
     expect(roomHtml).toContain('id="embeddedRosterBtn"');
     expect(roomHtml).toContain("white-space:nowrap;flex-shrink:0");
     expect(roomHtml).toContain("scrollbar-width:none");

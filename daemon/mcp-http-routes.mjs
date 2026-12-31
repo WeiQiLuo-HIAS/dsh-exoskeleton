@@ -15,11 +15,26 @@ const STAGE1_THRESHOLD_CHARS = 24 * 1024;
 const COMPACT_SESSIONS_MAX_BYTES = 4000;
 const WB_PLAN_FLAT_KEYS = Object.freeze([
   "title", "content", "summary", "overview", "principles", "sectionId", "id", "nodeId", "parentId",
-  "topic", "node", "draftId", "mode", "text", "whyChanged", "reason",
+  "topic", "node", "draftId", "draftIds", "all", "beforeIso", "mode", "text", "whyChanged", "reason",
   "previewHtml", "previewLabel", "previewVersionId", "previewBindings", "draftNote",
-  "autoShow", "autoSwitch", "html", "filePath", "versionId", "label", "kind", "items",
+  "autoShow", "autoSwitch", "html", "filePath", "versionId", "versionIds",
+  "keepVersionIds", "keepLatest", "dedupeByLabel", "includeApproved", "replaceSameLabel",
+  "label", "kind", "items",
 ]);
-const VALID_ORGAN_OPS = Object.freeze(["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"]);
+const WB_TICKET_FLAT_KEYS = Object.freeze([
+  "ticketId", "ticketIds", "columns", "olderThanIso", "supersededBy", "reason",
+  "nodeId", "title", "task", "goal", "verifyHint", "roleId", "extraNote", "reuseFrom",
+  "hold", "executionMode", "urgent", "skipQa", "tier", "dependsOn",
+  "autoReworkOnFail", "maxReworkRounds", "autoContinueOnPass", "requireHumanDecision",
+  "prefix", "text", "topic", "question", "options", "questionId", "answer", "override",
+  "artifactVersion", "currentArtifactVersion", "confirmVersionChange",
+  "batches", "batchId", "status", "artifactPath", "note",
+]);
+const VALID_ORGAN_OPS = Object.freeze([
+  "list", "call", "adapter_spec", "assemble", "pin", "surface_state",
+  "review_compare", "review_dispatch",
+  "extensions", "register_extension", "unregister_extension", "replace_view", "extension_health",
+]);
 const CORE_TOOL_PRIORITY = Object.freeze(["wb_plan", "wb_ticket", "wb_sync", "wb_surface"]);
 
 export const MCP_HTTP_TOOLS = Object.freeze([
@@ -63,7 +78,7 @@ export const MCP_HTTP_TOOLS = Object.freeze([
       type: "object",
       properties: {
         op: { type: "string", enum: ["state", "project_resume", "mobile_status", "mobile_pair", "mobile", "usb_ignite", "list_files", "preview", "undo", "artifact_track", "artifact_check", "artifact_write"] },
-        mobileOp: { type: "string" }, pairAction: { type: "string" }, previewOp: { type: "string", enum: ["list", "register", "switch", "approve"] },
+        mobileOp: { type: "string" }, pairAction: { type: "string" }, previewOp: { type: "string", enum: ["list", "register", "switch", "approve", "remove", "prune"] },
         undoOp: { type: "string", enum: ["list", "snapshot", "revert"], description: "op=undo 时的子动作：list（查可撤回快照/提交，默认）| snapshot（普通文件夹改前备份）| revert（一键无损撤回）。" },
         snapshotId: { type: "string", description: "op=undo 且 undoOp=revert 时可选指定的本地快照 ID。" },
         note: { type: "string", description: "op=undo 且 undoOp=snapshot 时的可选备注标签。" },
@@ -72,6 +87,10 @@ export const MCP_HTTP_TOOLS = Object.freeze([
         files: { type: "array", items: { type: "string" }, description: "op=undo 且 undoOp=snapshot 时可选一次备份的多个文件路径。" },
         serial: { type: "string" }, enableTcpip5555: { type: "boolean" }, limit: { type: "number" },
         app: { type: "string" }, query: { type: "string" }, filePath: { type: "string" }, versionId: { type: "string" },
+        versionIds: { type: "array", items: { type: "string" } },
+        keepVersionIds: { type: "array", items: { type: "string" } },
+        keepLatest: { type: "number" }, dedupeByLabel: { type: "boolean" },
+        includeApproved: { type: "boolean" }, replaceSameLabel: { type: "boolean" }, reason: { type: "string" },
         html: { type: "string", description: "op=preview 且 previewOp=register 时可直接传入完整 HTML 字符串（<=512KB），自动落盘并切换返回预览链接。" },
         autoSwitch: { type: "boolean", description: "op=preview 且 previewOp=register 直传 html/content 时是否自动设为当前预览，默认 true。" },
         label: { type: "string" }, kind: { type: "string" }, items: { type: "array", items: { type: "object" } },
@@ -126,11 +145,11 @@ export const MCP_HTTP_TOOLS = Object.freeze([
   },
   {
     name: "exo_organ",
-    description: "项目查信用 op=call、organId=project-team、action=inbox、workspaceDir，args.deliveryId 取原件。列出已挂载零件、核心工具、第三方扩展与内置诚实成熟度声明(list)；调用内核工具(wb_plan 支持只读目录 toc/空查 overview、1 步写方案加预览 quick 且兼容顶层平铺传参、批注 annotate 需传 text 字段 / wb_ticket / wb_submit 交付物可达性门禁 / wb_review 独立验收与自动返工)、项目协作(project-team，先 discover，再按绝对 workspaceDir 做 resume，help 查参数，写入前核对 directionRef)、循环工作流(workflow-loop，支持 action=help)、协作调度(war-room/adaptive-swarm)及外部扩展工具(call)；按需显示/固定界面模块或增量更新任务进度/情景卡片(assemble/pin/surface_state)；跨宿主/扩展并发盲审调度与安全预检(review_dispatch，支持 dryRun=true 零外发预检)及手动记录/查看/定案多方独立复核分歧对照(review_compare，支持 action=resolve)；管理万能热插拔扩展与视图插槽(extensions/register_extension/unregister_extension)；读取自适配契约(adapter_spec)。支持显式传 workspaceDir / sessionId。",
+    description: "项目查信用 op=call、organId=project-team、action=inbox、workspaceDir，args.deliveryId 取原件。列出已挂载零件、核心工具、第三方扩展与内置诚实成熟度声明(list)；调用内核工具(wb_plan 支持只读目录 toc/空查 overview、1 步写方案加预览 quick 且兼容顶层平铺传参、批注 annotate 需传 text 字段 / wb_ticket / wb_submit 交付物可达性门禁 / wb_review 独立验收与自动返工)、项目协作(project-team，先 discover，再按绝对 workspaceDir 做 resume，help 查参数，写入前核对 directionRef)、循环工作流(workflow-loop，支持 action=help)、协作调度(war-room/adaptive-swarm)及外部扩展工具(call)；按需显示/固定界面模块或增量更新任务进度/情景卡片(assemble/pin/surface_state)；跨宿主/扩展并发盲审调度与安全预检(review_dispatch，支持 dryRun=true 零外发预检)及手动记录/查看/定案多方独立复核分歧对照(review_compare，支持 action=resolve)；管理万能热插拔扩展与视图插槽(extensions/register_extension/unregister_extension/replace_view/extension_health)；读取自适配契约(adapter_spec)。支持显式传 workspaceDir / sessionId。",
     inputSchema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"] },
+        op: { type: "string", enum: ["list", "call", "adapter_spec", "assemble", "pin", "surface_state", "review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension", "replace_view", "extension_health"] },
         organId: { type: "string" }, action: { type: "string" }, args: { type: "object" }, payload: { type: "object" },
         topic: { type: "string", description: "复核主题。review_compare 提交 topic 和 reviews，传 action=resolve + compareId + choice 定案，省略则读取本项目历史。" },
         compareId: { type: "string", description: "op=review_compare 且 action=resolve 时必填的复核记录编号。" },
@@ -174,10 +193,20 @@ export const MCP_HTTP_TOOLS = Object.freeze([
         draftNote: { type: "string" }, autoShow: { type: "boolean" },
         artifactPaths: { type: "array", items: { type: "string" } },
         fields: { type: "array", items: { type: "string" } }, timeoutMs: { type: "number" }, requireIndependentModels: { type: "boolean" },
-        id: { type: "string" }, name: { type: "string" }, slot: { type: "string", enum: ["view", "organ", "tool", "panel_widget"] },
-        url: { type: "string" }, endpoint: { type: "string" }, persist: { type: "boolean" }, replaces: { type: "string" },
+        id: { type: "string" }, extensionId: { type: "string" }, name: { type: "string" }, description: { type: "string" },
+        slot: { type: "string", enum: ["view", "organ", "tool", "panel_widget"] },
+        slotType: { type: "string", enum: ["stage_tab", "side_widget", "ai_tool"] },
+        slotTypes: { type: "array", items: { type: "string", enum: ["stage_tab", "side_widget", "ai_tool"] } },
+        hostKind: { type: "string", enum: ["local_web", "mcp_app", "micro_html"] },
+        url: { type: "string" }, endpoint: { type: "string" }, healthUrl: { type: "string" }, htmlPath: { type: "string" },
+        boundWorkspaces: { type: "array", items: { type: "string" } },
+        replacesDefaultView: { type: "string", enum: ["blueprint", "preview", "progress", "vault", "memory", ""] },
+        whenToUse: { type: "string" }, mcpApp: { type: "object", additionalProperties: true },
+        persist: { type: "boolean" }, replaces: { type: "string" },
+        view: { type: "string" }, viewKey: { type: "string" }, restoreBuiltin: { type: "boolean" },
         capabilities: { type: "array", items: { type: "string" } },
         includeBuiltin: { type: "boolean", description: "op=extensions 时传 true 返回完整内置成熟度清单（默认紧凑不重复输出）。" },
+        includeDisabled: { type: "boolean", description: "op=extensions 时传 true 一并返回已停用扩展。" },
         idempotent: { type: "boolean" },
         moduleId: { type: "string", description: "op=pin 时要固定或取消固定的界面模块 ID。" },
         pinned: { type: "boolean", description: "op=pin 时设为 true 固定、false 取消固定。" },
@@ -259,7 +288,8 @@ function extractOrganArgs(args = {}) {
   const base = args.args && typeof args.args === "object" && !Array.isArray(args.args)
     ? { ...args.args }
     : (args.payload && typeof args.payload === "object" && !Array.isArray(args.payload) ? { ...args.payload } : {});
-  if (String(args.organId || "").trim() === "wb_plan") {
+  const organId = String(args.organId || "").trim();
+  if (organId === "wb_plan") {
     for (const k of WB_PLAN_FLAT_KEYS) {
       if (args[k] !== undefined && base[k] === undefined) {
         base[k] = args[k];
@@ -267,6 +297,13 @@ function extractOrganArgs(args = {}) {
     }
     if (args.previewOp !== undefined && base.op === undefined) {
       base.op = args.previewOp;
+    }
+  }
+  if (organId === "wb_ticket") {
+    for (const k of WB_TICKET_FLAT_KEYS) {
+      if (args[k] !== undefined && base[k] === undefined) {
+        base[k] = args[k];
+      }
     }
   }
   return base;
@@ -502,7 +539,7 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
 
   async function runTool(name, args = {}) {
     const op = String(args.op || "").trim().toLowerCase();
-    if (name === "exo_organ" && ["review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension"].includes(op)) {
+    if (name === "exo_organ" && ["review_compare", "review_dispatch", "extensions", "register_extension", "unregister_extension", "replace_view", "extension_health"].includes(op)) {
       const nested = extractOrganArgs(args);
       if (typeof args.workspaceDir === "string" && typeof nested.workspaceDir === "string" &&
           args.workspaceDir.trim() && nested.workspaceDir.trim() && relative(args.workspaceDir.trim(), nested.workspaceDir.trim())) {
@@ -654,6 +691,13 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
           ...(args.content !== undefined ? { content: args.content } : {}),
           ...(args.autoSwitch !== undefined ? { autoSwitch: args.autoSwitch } : {}),
           ...(args.versionId ? { versionId: args.versionId } : {}),
+          ...(Array.isArray(args.versionIds) ? { versionIds: args.versionIds } : {}),
+          ...(Array.isArray(args.keepVersionIds) ? { keepVersionIds: args.keepVersionIds } : {}),
+          ...(typeof args.keepLatest === "number" ? { keepLatest: args.keepLatest } : {}),
+          ...(args.dedupeByLabel === true ? { dedupeByLabel: true } : {}),
+          ...(args.includeApproved === true ? { includeApproved: true } : {}),
+          ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
+          ...(args.reason ? { reason: args.reason } : {}),
           ...(args.label ? { label: args.label } : {}),
           ...(args.kind ? { kind: args.kind } : {}),
           ...(Array.isArray(args.items) ? { items: args.items } : {}),
@@ -1224,23 +1268,56 @@ export function mountMcpHttpRoutes(webServer, opts = {}) {
       if (op === "extensions") {
         const qs = new URLSearchParams();
         if (args.slot) qs.set("slot", String(args.slot));
+        if (args.slotType) qs.set("slotType", String(args.slotType));
         if (wsCtx.workspaceDir) qs.set("workspaceDir", wsCtx.workspaceDir);
         if (args.includeBuiltin === true || args.full === true) qs.set("includeBuiltin", "1");
+        if (args.includeDisabled === true || String(args.includeDisabled || "").trim() === "1") qs.set("includeDisabled", "1");
         const query = qs.toString() ? `?${qs.toString()}` : "";
         const r = await dispatchInternal("GET", `/api/exoskeleton/extensions${query}`);
         return okTool(JSON.stringify(r.data, null, 2), r.data);
       }
       if (op === "register_extension") {
-        const r = await dispatchInternal("POST", "/api/exoskeleton/extensions", args);
+        const regPayload = {
+          ...args,
+          ...(args.slotTypes !== undefined ? { slotTypes: args.slotTypes } : {}),
+          ...(args.hostKind !== undefined ? { hostKind: args.hostKind } : {}),
+          ...(args.htmlPath !== undefined ? { htmlPath: args.htmlPath } : {}),
+          ...(args.healthUrl !== undefined ? { healthUrl: args.healthUrl } : {}),
+          ...(args.boundWorkspaces !== undefined ? { boundWorkspaces: args.boundWorkspaces } : {}),
+          ...(args.replacesDefaultView !== undefined ? { replacesDefaultView: args.replacesDefaultView } : {}),
+          ...(args.whenToUse !== undefined ? { whenToUse: args.whenToUse } : {}),
+          ...(args.mcpApp !== undefined ? { mcpApp: args.mcpApp } : {}),
+        };
+        const r = await dispatchInternal("POST", "/api/exoskeleton/extensions", regPayload);
         const d = r.data || {};
         if (r.status >= 400 || d.ok === false) return errTool(d.error || "注册扩展失败", d);
-        return okTool(d.message || JSON.stringify(d, null, 2), d);
+        const msg = [d.message, d.warning ? `提示：${d.warning}` : ""].filter(Boolean).join("\n");
+        return okTool(msg || JSON.stringify(d, null, 2), d);
       }
       if (op === "unregister_extension") {
         const r = await dispatchInternal("POST", "/api/exoskeleton/extensions/unregister", args);
         const d = r.data || {};
         if (r.status >= 400 || d.ok === false) return errTool(d.error || "卸载扩展失败", d);
         return okTool(`已卸载扩展 ${d.id}。`, d);
+      }
+      if (op === "replace_view") {
+        const replacePayload = {
+          ...args,
+          ...(wsCtx.workspaceDir && !args.workspaceDir ? { workspaceDir: wsCtx.workspaceDir } : {}),
+        };
+        const r = await dispatchInternal("POST", "/api/exoskeleton/extensions/replace-view", replacePayload);
+        const d = r.data || {};
+        if (r.status >= 400 || d.ok === false) return errTool(d.error || "替换默认视图失败", d);
+        return okTool(d.message || JSON.stringify(d, null, 2), d);
+      }
+      if (op === "extension_health") {
+        const extId = String(args.id || args.extensionId || "").trim();
+        const qs = new URLSearchParams();
+        if (extId) qs.set("id", extId);
+        const r = await dispatchInternal("GET", `/api/exoskeleton/extensions/health${qs.toString() ? `?${qs.toString()}` : ""}`);
+        const d = r.data || {};
+        if (r.status >= 400 || d.ok === false) return errTool(d.error || "探测扩展健康状态失败", d);
+        return okTool(JSON.stringify(d, null, 2), d);
       }
       if (op === "call" && callOrgan) {
         const { bypassPolicy: _ignoredBypass, ...safeArgs } = args;

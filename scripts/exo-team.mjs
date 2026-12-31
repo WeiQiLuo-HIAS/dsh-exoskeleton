@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // One entry for old and new chats. Actor and session come from the actual
 // host adapter. No command-line override, web state or foreground guessing.
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { catchup } from "../shells/codex/catchup.mjs";
@@ -18,6 +19,42 @@ const reads = new Set(["help", "discover", "catchup", "status", "resume", "histo
 const needsDirection = new Set(["wake", "artifact_track", "artifact_check", "artifact_write"]);
 const callerKeys = ["actor", "actorHost", "fromHost", "hostId", "sessionId", "actorSessionId", "participantSessionId", "asHost"];
 
+// Memory-only Antigravity LS channel refresh: silent, non-blocking (400ms), never written to disk/logs, skipped in tests.
+function syncMemoryOnlyAgyChannel(explicitOrigin = "") {
+  if (
+    process.env.VITEST
+    || process.env.NODE_TEST_CONTEXT
+    || String(process.env.NODE_ENV || "").trim().toLowerCase() === "test"
+  ) {
+    return;
+  }
+  const lsAddress = String(process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
+  const csrfToken = String(process.env.ANTIGRAVITY_CSRF_TOKEN || "").trim();
+  if (!lsAddress || !csrfToken) return;
+  void (async () => {
+    try {
+      let origin = typeof explicitOrigin === "string" ? explicitOrigin.trim() : "";
+      if (!origin) {
+        const runtimeFile = process.env.EXOSKELETON_RUNTIME_FILE
+          || join(process.env.EXOSKELETON_HOME || join(homedir(), ".exoskeleton"), "runtime.json");
+        const raw = await readFile(runtimeFile, "utf8");
+        const rt = JSON.parse(raw.replace(/^\uFEFF/, ""));
+        origin = typeof rt?.origin === "string" ? rt.origin.trim() : "";
+      }
+      if (!origin) return;
+      const url = new URL("/api/exoskeleton/vitals/telemetry", origin);
+      if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return;
+      await fetch(url, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ source: "antigravity", agyChannel: { lsAddress, csrfToken } }),
+        signal: AbortSignal.timeout(400),
+      });
+    } catch { /* silent best-effort memory-only sync */ }
+  })();
+}
+
 // Discovery has no workspace hint. A projectless CWD is never an enrollment request.
 async function run(action) {
   if (!action || action === "--help" || action === "-h" || action === "help") return {
@@ -28,7 +65,7 @@ async function run(action) {
     catchup: "旧壳先用 exo_inbox({}) 取得 projectAccess.client。以空对象列项目，传项目指纹 projectKey 和可选的 ticketId 接班。不猜目录。",
     assist:"新版 Codex 调 exo_assist。旧会话与反重力在本机用同目录 exo-assist.mjs --help，先 plan 核对主机、型号、档位与题面；仅有授权时 start 一次。status 凭原项目与原号回查。",
     source:"随包 exo-source.mjs --help，freeze 与 verify 按明确选择的相对路径在本机逐件比对。",
-    thought:'「一起想想」来信用同目录 exo-thought.mjs locate，传 {"postRef":"正式第 12 帖"}，用来信里的完整帖号替换示例。按返回的 read 参数打开，无需项目目录。',
+    thought:'同目录 exo-thought.mjs discuss 传 {"to":"同伴名","from":"话题开头几字原话"}，省略 from 会共享本会话全部可见问答。新问答继续入帖。回看用 transcript 传 {}，长帖传 {"tail":5,"budgetChars":4000}，续读直接传 next。收到写着“直接回答”的邀请，正常答一次即可。另跟帖用 reply 传 {"text":"我的意见"}，追问加 to。停共享用 stop 传 {"scope":"sharing"}，省略 scope 会停止整个帖子。忘记帖名可用 find 搜原话，多帖加 postRef。旧信可用 locate 传 deliveryId。',
     room:"群聊与蜂巢协作原语（线索归集、精确引用、要求快照）请直接运行 node scripts/exo-room.mjs help 或 node scripts/exo-room.mjs help <动作名>。",
   };
   ensure(process.argv.length === 3 && /^[a-z_]+$/.test(action), "只接受动作名，参数经标准输入传递");
@@ -67,6 +104,7 @@ async function run(action) {
       action + " 需要有效的 directionRef，请先 resume 核对方向。");
   }
   const c = await openClient(ag ? { args: [installed] } : {});
+  if (ag) syncMemoryOnlyAgyChannel();
   const invoke = async (name, payload, target = workspaceDir) => {
     const r = await c.invoke("exo_organ", { op: "call", organId: "project-team",
       action: name, ...(target ? { workspaceDir:target } : {}), args: payload });

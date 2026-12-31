@@ -1,4 +1,5 @@
 import { thoughtMaterialControls } from "./thought-view-materials.mjs";
+import { dialoguePage, dialogueStyles, thoughtDialogueControls } from "./thought-view-dialogue.mjs";
 /** Embeddable owner view. All dynamic text is rendered as text, never executable markup. */
 export function thoughtViewHtml() {
   return `<button type="button" class="menu-item" id="thoughtOpen" aria-haspopup="dialog" aria-controls="thoughtPanel" role="menuitem">一起想想</button>
@@ -26,6 +27,12 @@ export function thoughtViewHtml() {
 #thoughtPanel .summary strong,#thoughtPanel summary{color:var(--ta)}#thoughtPanel summary{padding:6px 0}
 #thoughtPanel .branch{margin:0 0 8px 6px;padding-left:14px;border-left:2px solid var(--tl)}
 #thoughtPanel .item{border-top:1px solid var(--tl);padding:12px 0 6px}
+#thoughtPanel .item.own{border-inline-start:2px solid color-mix(in srgb,var(--ta) 38%,var(--tl));padding-inline-start:10px}
+#thoughtPanel .joined{color:var(--ta)}
+#thoughtPanel #thMatches{padding-block:3px;background:var(--ts);flex-wrap:nowrap}
+#thoughtPanel #thMatchInfo{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thoughtPanel mark{border-radius:3px;background:transparent;color:inherit;animation:thHit 5s ease-out}
+@keyframes thHit{0%,68%{color:#35260a;background:#ffe293}100%{background:transparent}}
 #thoughtPanel .option{padding:10px;border-radius:12px;background:var(--ts);margin:8px 0}
 #thoughtPanel .option :is(select,input){max-width:100%}#thoughtPanel .option input{width:100%}
 #thoughtPanel .row{display:block;width:100%;text-align:left;border:none;border-bottom:1px solid var(--tl);padding:12px 2px;border-radius:0}
@@ -60,18 +67,36 @@ export function thoughtViewHtml() {
 #thoughtPanel #thPlan{margin:12px 0}
 #thoughtPanel:has(#thPlan:not([hidden])) :is(.startRound,#thCompose){display:none}
 #thoughtPanel .bottom{max-height:45dvh;overflow:auto}
-#thoughtPanel .postActions{display:flex;gap:6px;flex:none;margin-left:auto}
+#thoughtPanel .postActions{display:flex;gap:6px;flex-wrap:wrap;max-width:100%;margin-left:auto}
+#thoughtPanel :is(#thAskPeer,#thTitle){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thoughtPanel #thAskPeer{max-width:min(230px,50vw)}
+#thoughtPanel #thTitle{padding:3px 0;border:none;text-align:left;font-weight:650;background:none;opacity:1}
+#thoughtPanel #thTitle:not(:disabled):hover{text-decoration:underline;text-underline-offset:4px}
+#thoughtPanel #thTools{display:contents}
+#thoughtPanel #thExtras{font-size:20px;line-height:1;padding:7px 9px;color:var(--ta)}
+#thoughtPanel #thExtras[aria-expanded=true]{background:var(--ts);border-color:var(--ta)}
+#thoughtPanel #thExtras:not([hidden]) + #thTools{display:flex;order:-1;flex-basis:100%;flex-wrap:wrap;gap:6px 12px}
+#thoughtPanel #thExtras[aria-expanded=false]:not([hidden]) + #thTools>:not(label:has(:checked)),
+#thoughtPanel #thExtras[aria-expanded=false]:not([hidden]) + #thTools:not(:has(:checked)){display:none}
+#thoughtPanel #thExtras[aria-expanded=false]:not([hidden]) + #thTools label{color:var(--ta)}
+${dialogueStyles}
 @media(max-width:520px){#thoughtPanel{width:100vw;height:100dvh;border-radius:0;border:0}
 #thoughtPanel :is(input,select,textarea){font-size:16px}#thoughtPanel button{padding:7px 9px}
 #thoughtPanel .tr{gap:6px}#thoughtPanel .pane{padding-top:12px}#thoughtPanel .tr label{flex-basis:auto;min-height:36px}}
 </style>
 <dialog id="thoughtPanel" aria-labelledby="thTitle">
 <div class="tr edge top"><button type="button" id="thBack" class="plain" hidden>‹ 全部</button>
-<strong id="thTitle" class="fill">一起想想</strong><button type="button" id="thRefresh" class="plain">刷新</button>
+<button type="button" id="thTitle" class="fill" disabled>一起想想</button><button type="button" id="thJump" class="plain" hidden>看原题</button>
+<button type="button" id="thRefresh" class="plain">刷新</button>
 <button type="button" id="thClose" class="plain" aria-label="关闭讨论">关闭</button></div>
 <div class="edge hint" id="thConnection" role="status" hidden>实时更新中断，可点刷新查看。连接恢复后自动接上。</div>
+${dialoguePage}
+<div id="thMatches" class="tr edge" hidden><small id="thMatchInfo" class="fill" aria-live="polite"></small>
+<button id="thPrev" class="plain" type="button">上一处</button><button id="thNext" class="plain" type="button">下一处</button>
+<button id="thExitFind" class="plain" type="button" aria-label="结束查找">×</button></div>
 <div class="pane" id="thPane">
-<div id="thHome"><label for="thQuestion" class="question">想和大家聊什么？</label>
+<div id="thHome"><div class="tr"><label for="thQuestion" class="question fill">想和大家聊什么？</label>
+<button type="button" id="thDialogueStart">从私聊开始</button></div>
 <div class="hint" id="thOrigin" hidden></div>
 <textarea id="thQuestion" rows="3" placeholder="写下问题，也可以粘贴原图或文件。"></textarea>
 <div id="thSourceFiles"></div>
@@ -79,7 +104,9 @@ export function thoughtViewHtml() {
 <div id="thSetup"></div><div class="tr"><label class="fill"><input type="checkbox" id="thIncognito">匿名讨论</label>
 <button type="button" id="thCreate">只发帖</button><button type="button" id="thPair" class="cta">请两位独立想想</button></div>
 <small class="privacy">系统隐藏署名，正文中自己写的姓名仍会显示。</small>
-<div class="space tr"><strong class="fill">已有讨论</strong><input class="fill" type="search" id="thFind" placeholder="查找讨论" aria-label="查找讨论"></div>
+</div><div id="thExisting">
+<div class="space tr"><strong>已有讨论</strong><input class="fill" type="search" id="thFind" placeholder="搜标题或一句原话" aria-label="查找讨论标题或原话">
+<button type="button" class="plain" id="thNewTopic" hidden>发起讨论</button></div>
 <div id="thTopics"></div></div>
 <div id="thReader" hidden><div id="thIssue"></div><div id="thResult" class="summary" hidden></div>
 <div id="thAudience"></div><div id="thActions" class="tr"></div>
@@ -101,16 +128,20 @@ export function thoughtViewHtml() {
 <div id="thNotice" role="status" class="edge" hidden></div>
 <div id="thCompose" class="edge bottom" hidden><button class="plain" type="button" id="thQuote" hidden></button>
 <textarea rows="2" aria-label="补充意见" id="thText" placeholder="补充条件、提问或提出不同看法"></textarea>
-<div id="thPostFiles"></div><div class="tr"><button type="button" class="plain" id="thAddPost">＋ 图片或文件</button>
+<div id="thPostFiles"></div><div class="tr">
+<button type="button" id="thExtras" aria-expanded="false" aria-label="更多跟帖选项" aria-controls="thTools" hidden>＋</button>
+<div id="thTools"><button type="button" class="plain" id="thAddPost">＋ 图片或文件</button>
+<button type="button" class="plain" id="thDialoguePick" hidden>选几句私聊原话</button>
 <label><input type="checkbox" id="thAnonymous">匿名发言</label>
-<label id="thFactLabel" hidden title="独立复核时也会读到这条条件"><input type="checkbox" id="thFact">补充条件</label><span class="fill"></span>
+<label id="thFactLabel" hidden title="独立复核时也会读到这条条件"><input type="checkbox" id="thFact">补充条件</label></div><span class="fill"></span>
 <div class="postActions"><button type="button" class="cta" id="thSend">发表</button>
+<button type="button" class="cta" id="thAskPeer" hidden></button>
 <button type="button" class="cta" id="thAskAgain" hidden>请他再答</button></div></div>
 <small class="privacy">匿名只隐藏署名，正文中的姓名仍会显示。</small></div>
-</dialog><script data-thought-client>(${thoughtClient.toString()})(${thoughtMaterialControls.toString()});</script>`;
+</dialog><script data-thought-client>(${thoughtClient.toString()})(${thoughtMaterialControls.toString()},${thoughtDialogueControls.toString()});</script>`;
 }
 
-function thoughtClient(materialControls) {
+function thoughtClient(materialControls,dialogueControls) {
   const $ = id => document.getElementById(id);
   const panel = $("thoughtPanel"), pane = $("thPane"), options = $("thOptions"), input = $("thText");
   document.body.append(panel); // May have been placed in a collapsed menu or sidebar.
@@ -136,8 +167,11 @@ function thoughtClient(materialControls) {
   panel.onfocusin=e=>{if(e.target.matches?.("input,textarea,select")) leaveReply();};
   panel.onpointerdown=e=>{if(!busy||e.target!==waitingReply?.trigger) leaveReply();};
   const fileScope=()=>current?"post:"+current:"question:"+sourceKey;
+  const dialogue=dialogueControls({$,el,button,api,write,notice,getTopic:()=>topic,goTo,memberChoice,participant,
+    canStart:()=>panel.open&&!current&&!busy,
+    available:(stop=false)=>panel.open&&!!topic&&!busy&&(stop||(!loading&&!activePlan))});
   const files=materialControls({$,el,button,notice,scope:fileScope,
-    canEdit:()=>panel.open&&!busy&&(!current||!!topic),refresh:counts});
+    canEdit:()=>panel.open&&!busy&&$("thDialoguePage").hidden&&(!current||!!topic),refresh:counts});
   function editQuestion(value,origin) {
     const key=origin ? JSON.stringify(origin) : "";
     if(key!==sourceKey) {
@@ -173,13 +207,17 @@ function thoughtClient(materialControls) {
     list.replaceChildren();
     for (const item of topics) {
       const title=item.title || item.question || "未命名讨论";
-      if(!title.toLowerCase().includes(q)) continue;
+      if(q && !item.match && !title.toLowerCase().includes(q)) continue;
       const cover=files.cover(item.cover);
-      const line=button("",()=>open(item.id),cover?"row withCover":"row");
+      const match=q&&item.match?{...item.match,term:q}:undefined;
+      const line=button("",()=>open(item.id,{match}),cover?"row withCover":"row");
       const text=el("span",title,"fill"), date=new Date(item.updatedAt||item.createdAt||"");
       const time=Number.isFinite(date.getTime())?date.toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"";
       if(cover) line.append(cover.image);
-      text.append(el("small",[status(item.state),cover?.label,time].filter(Boolean).join(" · ")));
+      if(item.match && item.match.excerpt!==title)
+        text.append(el("small","#"+item.match.seq+" · "+item.match.excerpt));
+      const count=match?.matchCount>1?match.matchCount+" 处原话":"";
+      text.append(el("small",[count,status(item.state),cover?.label,time].filter(Boolean).join(" · ")));
       line.append(text);list.append(line);
     }
     if(!list.childElementCount) list.append(el("p",q?"没有找到相符的讨论":"发起的讨论会留在这里。","hint"));
@@ -193,12 +231,35 @@ function thoughtClient(materialControls) {
   function canAskAgain() {
     return !!quote && !!topic && canAsk() && topic.posts.some(p=>p.seq===quote.seq&&p.canAskAgain===true);
   }
+  const liveChat=()=>topic?.dialogue?.sources?.some(s=>s.live);
+  const extras=$("thExtras");
+  let toolsOpen=false;
+  function toggleTools(open){
+    toolsOpen=open;
+    extras.setAttribute("aria-expanded",String(open));
+  }
+  extras.onclick=()=>toggleTools(!toolsOpen);
+  input.onfocus=()=>toggleTools(false);
+  function chatPeers(){
+    if(!liveChat()||!canAsk()||topic.state!=="open")return [];
+    const seats=topic.seats.filter(s=>!picks.size||picks.has(s.id));
+    return seats.every(s=>s.kind==="existing_session" && !s.self && s.state!=="invited")?seats:[];
+  }
   function replyActions() {
     const enabled=canAskAgain();
+    const peers=enabled?[]:chatPeers(), ask=$("thAskPeer");
+    ask.hidden=!peers.length;
+    if(peers.length){
+      const label=peers.length===1?peers[0].alias:peers.length+" 位同伴";
+      ask.textContent="问"+label;
+      ask.title="把新问题连同本帖原话交给"+peers.map(s=>s.alias).join("、");
+      ask.onclick=()=>postReply(false,peers.map(s=>s.id));
+    }
     $("thAskAgain").hidden=!enabled;
-    $("thSend").textContent=enabled?"只跟帖":"发表";
-    $("thSend").className=enabled?"plain":"cta";
+    $("thSend").textContent=enabled||liveChat()?"只跟帖":"发表";
+    $("thSend").className=enabled||peers.length?"plain":"cta";
     input.placeholder=enabled?"只跟帖不会请对方重新作答。请他再答会先跟帖，核对后再发送。":
+      peers.length?"接着问，或留一句话在这里":liveChat()?"给讨论补充一句话":
       quote?"发表只会跟帖，不会请对方重新作答":"补充条件、提问或提出不同看法";
   }
   // A cutoff is a point in the timeline, not a list of the texts sent to a model.
@@ -209,12 +270,103 @@ function thoughtClient(materialControls) {
     return parent && post && post.parentSeq===parent.seq && (post.kind==="fact"?parent.canFollowUp:
       (post.kind==="post"||post.kind==="evidence")&&parent.followUpOptionalSeqs?.includes(post.seq));
   }
+  // Keep a visible floor and offset rather than just the bottom of a long
+  // discussion. A live reply can expand a branch above the reader.
+  const jump=$("thJump"), heading=$("thTitle");
+  let readingRows=new Map(), bookmark=null;
+  function position(){
+    const top=pane.getBoundingClientRect?.().top||0;
+    for(const [seq,node] of readingRows) {
+      const box=node.getBoundingClientRect?.();
+      if(box?.height && box.top<=top && box.bottom>top) return {seq,offset:box.top-top,scroll:pane.scrollTop};
+    }
+    return {scroll:pane.scrollTop};
+  }
+  function restore(place){
+    const node=readingRows.get(place.seq), box=node?.getBoundingClientRect?.();
+    if(box?.height) pane.scrollTop+=box.top-pane.getBoundingClientRect().top-place.offset;
+    else pane.scrollTop=place.scroll;
+  }
+  function goTo(seq){
+    const destination=readingRows.get(seq);
+    if(!destination) return;
+    bookmark=position(); jump.textContent="回到刚才"; jump.hidden=false;
+    const branch=destination.closest?.("details");
+    if(branch) branch.open=true;
+    if(seq===1) pane.scrollTop=0;
+    else destination.scrollIntoView?.({block:"start"});
+  }
+  jump.onclick=()=>{
+    if(!bookmark) return goTo(1);
+    restore(bookmark); bookmark=null; jump.textContent="看原题"; jump.hidden=!!liveChat();
+  };
+  heading.onclick=()=>{if(liveChat()&&$("thDialoguePage").hidden) goTo(1);};
+  // Keep only the first matching field per floor, using the same body-then-
+  // detail order as the list. An open topic already contains older hits.
+  const hits=new Map(), branchesByFloor=new Map(), matches=$("thMatches");
+  let lookup=null, highlighted=null;
+  function rememberWords(seq,node,detail) {
+    if(lookup && !hits.has(seq)) {
+      const at=node.textContent.toLowerCase().indexOf(lookup.term);
+      if(at>=0) hits.set(seq,{node,detail,at});
+    }
+    return node;
+  }
+  function clearHighlight(){
+    if(highlighted) highlighted.node.textContent=highlighted.text;
+    highlighted=null;
+  }
+  function endLookup(){
+    clearHighlight();hits.clear();lookup=null;matches.hidden=true;
+  }
+  function showHit(seq,scroll=true) {
+    clearHighlight();
+    const hit=hits.get(seq);
+    if(!hit) return endLookup();
+    lookup.seq=seq;
+    const index=lookup.order.indexOf(seq);
+    matches.hidden=lookup.order.length<2;
+    $("thMatchInfo").textContent="第 "+seq+" 楼 · "+(index+1)+" / "+lookup.order.length;
+    $("thPrev").disabled=index<=0;$("thNext").disabled=index===lookup.order.length-1;
+    if(scroll) lookup.started=Date.now();
+    const elapsed=Date.now()-lookup.started;
+    if(!scroll && (!lookup.started || elapsed>=5000))return;
+    const {node,detail,at}=hit, text=node.textContent, end=at+lookup.term.length;
+    const mark=el("mark",text.slice(at,end));
+    if(!scroll&&mark.style)mark.style.animationDelay="-"+elapsed+"ms";
+    node.replaceChildren(el("span",text.slice(0,at)),mark,el("span",text.slice(end)));
+    highlighted={node,text,mark};
+    mark.onanimationend=()=>{if(highlighted?.mark===mark){lookup.started=0;clearHighlight();}};
+    if(!scroll)return;
+    const branch=branchesByFloor.get(seq);
+    if(branch){branch.fold.open=true;expanded.add(branch.seq);}
+    if(detail)detail.open=true;
+    const row=readingRows.get(seq);
+    if(row?.offsetHeight>pane.clientHeight)mark.scrollIntoView?.({block:"center"});
+    else row?.scrollIntoView?.({block:"start"});
+  }
+  function stepHit(delta){
+    const seq=lookup?.order[lookup.order.indexOf(lookup.seq)+delta];
+    if(seq)showHit(seq);
+  }
+  $("thPrev").onclick=()=>stepHit(-1);
+  $("thNext").onclick=()=>stepHit(1);
+  $("thExitFind").onclick=endLookup;
+  const fromDialogue=p=>p.kind==="dialogue_input"||p.kind==="dialogue_answer";
   function askFromReply(parent,post) {
     return previewPlan("rethink",{reviewSeq:parent.seq,...(post.kind==="fact"?{}:{conditionSeqs:[post.seq]})});
   }
-  function postNode(post, nested, previous, parent) {
-    const item=el("div","","item"), head=el("div","","tr");
-    head.append(el("strong",post.alias || "参与者"),el("small","#"+post.seq+(nested?"　回复 #"+post.parentSeq:""),"fill"));
+  function postNode(post, previous, parent, joined, lastChange) {
+    const own=liveChat()&&!topic.anonymous&&!post.anonymous&&(post.isOwner===true||post.kind==="dialogue_input");
+    const item=el("div","",own?"item own":"item"), head=el("div","","tr");
+    const cutoff=post.invitationThroughSeq, name=post.alias||"参与者";
+    const invited=liveChat()&&Number.isSafeInteger(cutoff)&&cutoff>0&&cutoff<post.seq;
+    const first=invited&&!joined.has(name);
+    if(invited)joined.add(name);
+    head.append(el("strong",first?name+"加入":name,first?"joined":""),el("small","#"+post.seq,"fill"));
+    if(invited&&lastChange>cutoff)head.append(el("small","邀请时到第 "+cutoff+" 楼"));
+    if(fromDialogue(post)&&!liveChat()) head.append(el("small",post.kind==="dialogue_input"?"私聊原问":"私聊原答","chatPart"));
+    if(parent) head.append(button(post.kind==="dialogue_answer"?"看原问 #"+parent.seq:"回复 #"+parent.seq+" · 看原文",()=>goTo(parent.seq),"plain quotedFloor"));
     if(post.kind==="fact") head.append(el("small","补充条件","condition"));
     if(!$("thCompose").hidden) head.append(button("回复",()=>{
       if(activePlan && busy) return;
@@ -228,7 +380,7 @@ function thoughtClient(materialControls) {
     if(basis || textOnly) item.append(el("div",method+(textOnly?" · 这次只发了文字":"")+
       (basis?" · 实际带入的正文 "+basis:" · 未记录带入的楼层"),"hint"));
     else if(post.kind==="rethink") item.append(el("div","本次独立复核未记录具体带入的楼层。","hint"));
-    item.append(el("div",post.text,"paper"));
+    item.append(rememberWords(post.seq,el("div",post.text,"paper")));
     files.list(item,post.attachments);
     files.review(item,post.review,topic);
     if(canAsk() && (post.canFollowUp||post.followUpOptionalSeqs?.length)) addFollowUp(item,post,previous);
@@ -239,7 +391,11 @@ function thoughtClient(materialControls) {
         void askFromReply(parent,post);
       },"plain startRound"));
     }
-    if(post.detail) {const d=el("details");d.append(el("summary","查看明细"),el("div",post.detail,"paper"));item.append(d);}
+    if(post.detail) {
+      const d=el("details");
+      d.append(el("summary","查看明细"),rememberWords(post.seq,el("div",post.detail,"paper"),d));
+      item.append(d);
+    }
     return item;
   }
   function timeline(posts,focusSeq) {
@@ -252,18 +408,23 @@ function thoughtClient(materialControls) {
       if(reply && !document.activeElement?.matches?.("input,textarea,select")) focusSeq=reply.seq;
       if(reply || !(topic.progress?.action==="rethink" || topic.state==="discussing")) leaveReply();
     }
-    root.replaceChildren();
+    root.replaceChildren();branchesByFloor.clear();
+    const changes=new Map(), joined=new Set();
+    let lastChange=0;
     for(const post of posts) {
       if(post.kind==="question" || (post.kind==="conclusion" && post.seq===topic.conclusion?.seq)) continue;
+      if(post.invitationThroughSeq)changes.set(post.seq,lastChange);
+      if(post.isOwner||["dialogue_input","fact","direction"].includes(post.kind))lastChange=post.seq;
       const parent=parents.get(post.parentSeq);
-      if(parent) { branches.get(parent).children.push(post); parents.set(post.seq,parent); }
+      if(parent&&!fromDialogue(post)) { branches.get(parent).children.push(post); parents.set(post.seq,parent); }
       else { branches.set(post.seq,{post,children:[]}); parents.set(post.seq,post.seq); }
     }
     function bringIntoView(item) {
       if(item) item.scrollIntoView?.({block:item.offsetHeight>pane.clientHeight?"start":"nearest"});
     }
     function append(container,post,branch) {
-      const item=postNode(post,!!branch,previous.get(post.seq),bySeq.get(post.parentSeq));
+      const item=postNode(post,previous.get(post.seq),bySeq.get(post.parentSeq),joined,changes.get(post.seq));
+      if(branch)branchesByFloor.set(post.seq,{seq:branch,fold:container});
       rendered.set(post.seq,item);
       container.append(item);
       const prior=rendered.get(post.reviewSeq);
@@ -287,7 +448,20 @@ function thoughtClient(materialControls) {
       for(const child of children) append(fold,child,seq);
       root.append(fold);
     }
+    readingRows=rendered;
+    readingRows.set(1,$("thIssue"));
+    if(topic.conclusion?.seq) readingRows.set(topic.conclusion.seq,$("thResult"));
     if(focusSeq) bringIntoView(rendered.get(focusSeq));
+  }
+  function memberChoice(member,selected,update) {
+    const line=el("label"), box=el("input"); box.type="checkbox"; box.checked=selected.has(member);
+    box.onchange=()=>{if(box.checked)selected.add(member);else selected.delete(member);update();};
+    const name=el("span",member.name);
+    if(member.meta) name.append(el("small",member.meta));
+    line.append(box,name);return line;
+  }
+  function participant({hostId,participantId,sessionId,name}) {
+    return {kind:"existing_session",hostId,...(participantId?{participantId}:{sessionId,label:name.slice(0,100)})};
   }
   function showPeers(list=window.thoughtRoomRoster?.()) {
     chosen.clear(); roster=list;
@@ -296,14 +470,10 @@ function thoughtClient(materialControls) {
     peers.hidden=!roster?.members.length || (current && !roomId) || (!!roomId && roster?.roomId!==roomId);
     if(peers.hidden) return;
     peers.append(el("small","只邀请勾选的原群成员，不发群消息。"));
-    for(const member of roster.members) {
-      const line=el("label"), box=el("input"); box.type="checkbox";
-      box.onchange=()=>{if(box.checked)chosen.add(member);else chosen.delete(member);counts();};
-      line.append(box,el("span",member.name)); peers.append(line);
-    }
+    for(const member of roster.members) peers.append(memberChoice(member,chosen,counts));
   }
   function selection() {
-    const colleagues=Array.from(chosen,({hostId,participantId})=>({kind:"existing_session",hostId,participantId}));
+    const colleagues=Array.from(chosen,participant);
     const boundRoom=current ? topic?.origin?.roomId : window.thoughtRoomRoster?.()?.roomId;
     if(colleagues.length && boundRoom!==roster.roomId) throw Error("群聊已切换，请从原群重新选择同事。");
     return colleagues.concat(Array.from($("thSeats").children,row=>{
@@ -538,18 +708,35 @@ function thoughtClient(materialControls) {
       if(review===draft) void previewPlan("rethink",plan());
     },"plain startRound"));
   }
-  function showTopic(next,focusSeq) {
+  function showTopic(next,focusSeq,match) {
     if(activePlan && activePlan.scope!==planScope(next,activePlan.args.reviewSeq)) discardPlan("讨论有更新，请重新核对材料。");
     const first=!topic;
     $("thAnonymous").disabled=!!next.anonymous;
     if(next.anonymous || (!topic && !drafts.has(current))) $("thAnonymous").checked=!!next.anonymous;
     topic=next;
+    dialogue.refresh(topic);
+    const live=!!liveChat();
+    jump.hidden=topic.posts?.length<2 || (live&&!bookmark);
+    extras.hidden=!live;
+    $("thAddPost").textContent=live?"图片或文件":"＋ 图片或文件";
+    $("thDialoguePick").textContent=live?"导入问答":"选几句私聊原话";
+    // A live repaint keeps the reader's actual selection, including a
+    // manually closed branch. Only an explicit search jump expands it again.
+    const detailOpen=hits.get(lookup?.seq)?.detail?.open;
+    const oldBranch=branchesByFloor.get(lookup?.seq);
+    if(oldBranch)oldBranch.fold.open?expanded.add(oldBranch.seq):expanded.delete(oldBranch.seq);
+    clearHighlight();hits.clear();
+    if(match?.term)lookup={term:match.term,seq:match.seq};
     const manager=topic.canManage===true;
     const {posts=[],seats=[],state,conclusion}=topic, active=state==="discussing" || state==="concluding";
     const paused=state==="stopped" || state==="paused";
-    $("thReader").hidden=false; $("thTitle").textContent=status(state);
+    $("thReader").hidden=false;
+    heading.textContent=live?topic.title||topic.question||status(state):status(state);
+    heading.title=live?heading.textContent+" · 看原题":"";
+    heading.disabled=!live;
     const main=$("thIssue"), result=$("thResult"), audience=$("thAudience"), actions=$("thActions");
-    main.replaceChildren(el("div",topic.question || posts[0]?.text || topic.title,"paper question"));
+    main.replaceChildren(rememberWords(1,el("div",topic.question || posts[0]?.text || topic.title,"paper question")));
+    if(live)rememberWords(1,heading);
     files.list(main,posts[0]?.attachments);
     if(topic.redlines) main.append(el("div",topic.redlines,"paper"));
     if(topic.notice) main.append(el("div",topic.notice,"hint"));
@@ -563,7 +750,7 @@ function thoughtClient(materialControls) {
     const stale=conclusion && (conclusion.stale ?? posts.some(p=>p.seq>conclusion.readUpToSeq && p.kind!=="conclusion"));
     result.hidden=!conclusion?.summary;
     if(!result.hidden) {
-      result.replaceChildren(el("strong",stale?"上次结论":"讨论结论"),el("div",conclusion.summary,"paper"));
+      result.replaceChildren(el("strong",stale?"上次结论":"讨论结论"),rememberWords(conclusion.seq,el("div",conclusion.summary,"paper")));
       files.review(result,posts.find(p=>p.seq===conclusion.seq)?.review,topic);
       for(const item of conclusion.unresolvedItems || []) result.append(el("div","待核对 · "+item));
       if(conclusion.hasNewInputAfterReview===true && Number.isInteger(conclusion.reviewedUpToSeq))
@@ -588,15 +775,19 @@ function thoughtClient(materialControls) {
     if(seats.length) {
       const fold=el("details"); fold.open=!!wasOpen;
       const canReview=manager && !active && !paused && !topic.blindPending && seats.some(s=>s.kind!=="existing_session");
-      fold.append(el("summary",seats.length+" 位参与者"+(topic.anonymous?" · 匿名讨论":"")+(topic.blind?" · 首轮独立作答":"")+(canReview?" · 独立复核":"")));
+      const invitation=seat=>live && seat.state==="invited" ?
+        ({read:"原会话已收到",sent:"邀请已发出，等对方接收",queued:"等待送达"})[seat.invitation]:"";
+      const single=seats.length===1 && invitation(seats[0]);
+      const summary=single?seats[0].alias+" · "+single:seats.length+" 位参与者";
+      fold.append(el("summary",summary+(topic.anonymous?" · 匿名讨论":"")+(topic.blind?" · 首轮独立作答":"")+(canReview?" · 独立复核":"")));
       if(manager && !active && !paused) fold.append(el("small","选中要继续发言或总结的成员。留空按默认安排。"));
       for(const seat of seats) {
         const label=el("label"), box=el("input");
         box.type="checkbox"; box.checked=picks.has(seat.id);
-        box.onchange=()=>{discardPlan();if(box.checked)picks.add(seat.id);else picks.delete(seat.id);};
+        box.onchange=()=>{discardPlan();if(box.checked)picks.add(seat.id);else picks.delete(seat.id);replyActions();};
         if(manager && !active && !paused) label.append(box);
         const name=topic.revealed && seat.label ? seat.alias+" · "+seat.label : seat.alias;
-        label.append(el("span",name || "参与者","fill"),el("small",seat.submitted?"已交 · 待公开":status(seat.state))); fold.append(label);
+        label.append(el("span",name || "参与者","fill"),el("small",seat.submitted?"已交 · 待公开":invitation(seat)||status(seat.state))); fold.append(label);
         if(seat.notice) fold.append(el("small",seat.notice));
         if(seat.review && ["failed","stopped","passed"].includes(seat.state)) files.review(fold,seat.review,topic);
       }
@@ -640,16 +831,43 @@ function thoughtClient(materialControls) {
     timeline(posts,focusSeq);
     closeout.hidden=!manager || paused || active || !!topic.blindPending || (state==="concluded" && !closings.has(current));
     closingState();
+    if(lookup) {
+      lookup.order=[...hits.keys()].sort((a,b)=>a-b);
+      const detail=hits.get(lookup.seq)?.detail;
+      if(detail&&!match)detail.open=!!detailOpen;
+      if(!hits.has(lookup.seq)&&match)readingRows.get(match.seq)?.scrollIntoView?.({block:"start"});
+      showHit(lookup.seq,!!match);
+    }
+    if(first&&liveChat()&&!conclusion&&!focusSeq) showLatest();
   }
-  async function reload() {
+  function showLatest(){
+    const last=readingRows.get(topic.posts.at(-1)?.seq);
+    if(last?.offsetHeight>pane.clientHeight) last.scrollIntoView({block:"start"});
+    else pane.scrollTop=pane.scrollHeight;
+  }
+  async function reload(match) {
     if(!panel.open) return;
     if(busy){dirty=true;return;}
     const seq=++refreshSeq; loading=seq;
     try {
-      const data=current ? await api("read",{topicId:current}) : await api("list");
-      if(seq!==refreshSeq || !panel.open) return;
+      const find=$("thFind").value.trim();
+      const data=current ? await api("read",{topicId:current}) : await api("list",find?{find}:{});
+      if(seq!==refreshSeq || !panel.open || (!current && find!==$("thFind").value.trim())) return;
       if(!current) {topics=data.topics || []; showList();}
-      else if(data.topic?.id===current) showTopic(data.topic);
+      else if(data.topic?.id===current) {
+        const place=topic&&!waitingReply&&$("thDialoguePage").hidden ? position() : null;
+        // The invitation controls can grow before the next reply arrives.
+        // Read the actual position after the request, just before painting.
+        const follow=place && liveChat() && !bookmark && !highlighted && matches.hidden && !data.topic.conclusion &&
+          pane.scrollHeight-pane.clientHeight-pane.scrollTop<=4;
+        const hasNew=topic && data.topic.posts.length>topic.posts.length;
+        showTopic(data.topic,match?.seq,match);
+        if(!match && follow) {
+          if(hasNew) showLatest();
+          else pane.scrollTop=pane.scrollHeight;
+        }
+        else if(place) restore(place);
+      }
       else notice("没有找到这条讨论。请返回全部讨论查看。");
     }catch(e){
       if(seq===refreshSeq) {
@@ -713,7 +931,7 @@ function thoughtClient(materialControls) {
           q?.seq===args.parentSeq && !!f===!!args.fact && a===args.anonymous;
         if(saved && matches(saved.value,saved.quote,saved.fact,saved.anonymous)) drafts.delete(origin);
         if(current===origin && matches(input.value,quote,fact.checked,$("thAnonymous").checked)){
-          input.value="";replyTo(null);fact.checked=false;
+          input.value="";replyTo(null);fact.checked=false;toggleTools(false);
         }
       }
       if(action==="create") {
@@ -725,12 +943,16 @@ function thoughtClient(materialControls) {
       }
       if(page!==generation || !panel.open) {dirty=true;return;}
       notice("");discardPlan();
+      if(action==="dialogue_share") {
+        dialogue.close();
+        if(!args.follow)notice("原话已放入本帖，没有发回群里。");
+      } else if(action==="dialogue_stop") notice("已停止共享，已放进本帖的原话仍可回看。");
       if(action==="create" || action==="invite"){
         $("thSeats").replaceChildren(); $("thBlind").checked=false; options.open=false; showPeers(); counts();
       }
-      if(action==="create"){
-        $("thIncognito").checked=false;
-        open(result.topic.id,"",result.topic);
+      if(action==="create" || action==="discuss"){
+        if(action==="create") $("thIncognito").checked=false;
+        open(result.topic.id,{loaded:result.topic});
         if(previewAfterWrite) startPreview=result.topic.id;
       }else {
         if(action==="post"){
@@ -742,12 +964,18 @@ function thoughtClient(materialControls) {
         }
         if(["run","rethink","conclude","retry_report","stop"].includes(action)){picks.clear();review=null;followUps.clear();}
         showTopic(result.topic,action==="post"&&args.parentSeq?result.seq:undefined);
+        if(action==="dialogue_share" && result.seq) goTo(result.seq);
         if(action==="post" && !args.parentSeq) pane.scrollTop=pane.scrollHeight;
       }
     }catch(e){
       if(page===generation && e.code==="new_posts"){notice("有新发言，结论草稿已保留。");dirty=true;}
+      else if(page===generation && action==="dialogue_share" &&
+        ["dialogue_changed","dialogue_source_changed","dialogue_closed","dialogue_incomplete"].includes(e.code))
+        dialogue.changed(e.message);
       else if(page===generation) notice(e.message+" 可刷新核对，按原内容重试会沿用同一次请求。");
     }finally{
+      if(["discuss","dialogue_share","dialogue_stop","conclude","stop"].includes(action))
+        window.dispatchEvent(new Event("thought-sharing-change"));
       if(args.reviewSeq && !accepted) leaveReply();
       busy=false; $("thQuestion").readOnly=false; summary.readOnly=unresolved.readOnly=false;
       if(dirty){dirty=false;await reload();}
@@ -761,8 +989,11 @@ function thoughtClient(materialControls) {
       }
     }
   }
-  function open(id="",question="",loaded=null,origin=undefined) {
+  function open(id="",{question="",loaded=null,origin,match,home="start"}={}) {
     if(id && id===current && panel.open && !loaded && (topic || loading)) return;
+    dialogue.close(false);$("thDialogueLinks").hidden=$("thShareEnded").hidden=true;
+    readingRows.clear();branchesByFloor.clear();endLookup();toggleTools(false);
+    bookmark=null;jump.hidden=true;jump.textContent="看原题";heading.disabled=true;heading.title="";
     if(current && topic) drafts.set(current,{value:input.value,quote,anonymous:$("thAnonymous").checked,fact:fact.checked});
     if(current!==id) {
       picks.clear();expanded.clear();$("thSeats").replaceChildren();options.open=false;
@@ -772,7 +1003,9 @@ function thoughtClient(materialControls) {
     closeout.open=false;
     summary.value=closings.get(id)?.summary || "";unresolved.value=closings.get(id)?.unresolved || "";
     pane.scrollTop=0; notice(""); link(current);
-    $("thHome").hidden=!!current; $("thBack").hidden=!current;
+    $("thHome").hidden=!!current || home==="list"; $("thBack").hidden=!current;
+    $("thExisting").hidden=!!current;
+    if(!current) $("thNewTopic").hidden=home!=="list";
     $("thReader").hidden=true; $("thCompose").hidden=true;
     $("thTitle").textContent=current?"正在打开…":"一起想想";
     options.hidden=!!current;
@@ -790,8 +1023,8 @@ function thoughtClient(materialControls) {
     if(!panel.open) panel.showModal();
     window.dispatchEvent(new Event("thought-panel-change"));
     if(loaded) showTopic(loaded);
-    else void reload();
-    if(!current) $("thQuestion").focus();
+    else void reload(match);
+    if(!current && home!=="dialogue") $(home==="list"?"thFind":"thQuestion").focus();
   }
   function sameSourceRoom() {
     if(!source?.roomId || !window.thoughtRoomRoster) return true;
@@ -836,32 +1069,40 @@ function thoughtClient(materialControls) {
   };
   $("thCreate").onclick=()=>pick("create"); $("thPair").onclick=()=>pick("pair");
   $("thInvite").onclick=()=>pick("invite");
-  $("thFind").oninput=showList;
+  let searchTimer;
+  $("thFind").oninput=()=>{
+    clearTimeout(searchTimer);
+    searchTimer=setTimeout(()=>{if(!current && panel.open) void reload();},150);
+  };
   $("thQuote").onclick=()=>{replyTo(null);input.focus();};
-  function postReply(askAgain) {
+  function postReply(askAgain,askSeats) {
     if(!current || busy || activePlan || !topic || askAgain&&!canAskAgain()) return;
     try {
       const attachments=files.chosen();
       const text=input.value.trim() || (attachments.length?"附上原件。":"");
       if(!text){input.focus();return;}
-      void write("post",{text,anonymous:$("thAnonymous").checked,...(attachments.length?{attachments}:{}),
+      void write("post",{text,anonymous:$("thAnonymous").checked,...(askSeats?{askSeats}:{}),...(attachments.length?{attachments}:{}),
         ...(topic.canManage && fact.checked ? {fact:true}:{}),...(quote?{parentSeq:quote.seq}:{})},askAgain);
     } catch(e){notice(e.message);}
   }
   $("thSend").onclick=()=>postReply(false);
   $("thAskAgain").onclick=()=>postReply(true);
   input.onkeydown=e=>{if(!e.isComposing && e.key==="Enter" && (e.ctrlKey || e.metaKey)){e.preventDefault(); $("thSend").click();}};
-  $("thBack").onclick=()=>open();
+  $("thBack").onclick=()=>open("",{home:$("thNewTopic").hidden?"start":"list"});
+  $("thNewTopic").onclick=()=>{
+    $("thHome").hidden=false;$("thNewTopic").hidden=true;
+    pane.scrollTop=0;questionBox.focus();
+  };
   // A native close event can be delivered a task later. Do not leave the old
   // deep link in the address bar if the user refreshes immediately.
   $("thClose").onclick=()=>{panel.close();link("");};
   $("thRefresh").onclick=()=>{notice("");void reload();};
-  panel.onclose=()=>{if(!panel.open){leaveReply();link("");window.dispatchEvent(new Event("thought-panel-change"));}};
+  panel.onclose=()=>{if(!panel.open){dialogue.close(false);leaveReply();link("");window.dispatchEvent(new Event("thought-panel-change"));}};
   $("thoughtOpen").onclick=()=>{
     const menu=$("thoughtOpen").closest('[role="menu"]');
     if(menu) {menu.hidden=true; $("roomMenuBtn")?.setAttribute("aria-expanded","false");}
     const roomId=window.thoughtRoomRoster?.()?.roomId;
-    open("","",null,roomId ? {clientKind:"room",roomId} : null);
+    open("",{origin:roomId ? {clientKind:"room",roomId} : null});
   };
   function unlink() {
     if(source && !files.has()) {
@@ -873,7 +1114,17 @@ function thoughtClient(materialControls) {
     if(questionBox.value && questionBox.selectionStart===0 && questionBox.selectionEnd===questionBox.value.length) unlink();
   };
   questionBox.oninput=()=>{if(!questionBox.value.trim()) unlink();};
-  window.openThoughtTopic=(id,question,origin)=>open(id,question,null,origin || null);
+  window.openThoughtTopic=(id,question,origin)=>open(id,{question,origin:origin||null});
+  window.openThoughtList=()=>{
+    if(busy)return;
+    $("thFind").value="";
+    open("",{home:"list"});
+  };
+  window.openThoughtDialogue=(conversation,memberId,query="")=>{
+    if(busy || (conversation && (!conversation.hostId || !conversation.sessionId))) return;
+    open("",{home:"dialogue"});
+    dialogue.start(conversation,memberId,query);
+  };
   window.addEventListener("thought-updated",e=>{
     const {topicId,connected,reconnect}=e.detail || {};
     if(connected!==undefined) {

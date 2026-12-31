@@ -1487,6 +1487,100 @@
     ].filter(Boolean).join(" · ");
   }
 
+  // The direct view is read-only. Only query the exact conversation returned
+  // by the room, never a shortened session hint or a member's display name.
+  const directStops = new Map();
+  function directSharing(member, conversation) {
+    const { hostId, sessionId } = conversation;
+    const source = { hostId, sessionId };
+    const box = make("div", null, "direct-sharing");
+    box.setAttribute("aria-live", "polite");
+    box.hidden = true;
+    const current = () => directTarget?.id === member.id && directTarget.hostId === hostId &&
+      directState?.result?.conversation === conversation && !$("directView").hidden;
+    const key = link => JSON.stringify([link.topicId, link.sourceId]);
+    const known = new Map();
+    let revision = 0;
+    async function ask(body) {
+      const res = await fetch("/api/exoskeleton/thought", {
+        method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok !== true) throw Error();
+      return data;
+    }
+    async function stop(link, control) {
+      const id = key(link), prior = directStops.get(id);
+      if (!current() || !box.contains(control) || prior?.pending) return;
+      const requestId = prior?.requestId || "thought-" + crypto.randomUUID();
+      directStops.set(id, { requestId, pending: true });
+      control.disabled = true;
+      control.textContent = "正在停止…";
+      const { topicId, sourceId } = link;
+      try {
+        const { topic } = await ask({ action: "dialogue_stop", topicId, sourceId, requestId });
+        if (topic?.id === topicId && topic.dialogue?.sources?.some(s => s.id === sourceId && s.following === false))
+          directStops.delete(id);
+      } catch {
+        // A lost response is ambiguous. Check the source before changing labels.
+      } finally {
+        if (directStops.get(id)?.requestId === requestId) directStops.set(id, { requestId, pending: false });
+        const selected = directState?.result?.conversation;
+        if (selected?.hostId === hostId && selected.sessionId === sessionId) refreshDirectSharing();
+      }
+    }
+    async function refresh() {
+      if (!current()) return;
+      const token = ++revision;
+      try {
+        const { links } = await ask({ action: "sharing", source });
+        if (!current() || revision !== token) return;
+        if (!Array.isArray(links) || !links.every(link =>
+          [link?.topicId, link?.sourceId, link?.title].every(s => typeof s === "string" && s.trim()))) throw Error();
+        const active = new Set(links.map(key));
+        for (const link of links) known.set(key(link), link);
+        box.replaceChildren();
+        for (const [id, link] of known) {
+          const sharing = active.has(id), attempt = directStops.get(id);
+          const row = make("div", null, "direct-info flex");
+          row.append(make("span", (sharing ? "后续问答会进入" : "已停止共享到") + "《" + link.title + "》", "grow"));
+          if (typeof window.openThoughtTopic === "function") {
+            row.append(button("回帖", () => {
+              if (current() && box.contains(row)) window.openThoughtTopic(link.topicId);
+            }, "link small"));
+          }
+          if (sharing) {
+            const control = button(attempt?.pending ? "正在停止…" : "停止共享", () => stop(link, control));
+            control.disabled = !!attempt?.pending;
+            control.setAttribute("aria-label", "停止共享到《" + link.title + "》");
+            row.append(control);
+            if (attempt && !attempt.pending) row.append(make("small", "共享仍在继续，可重试。"));
+          } else if (!attempt?.pending) directStops.delete(id);
+          box.append(row);
+        }
+        box.hidden = !known.size;
+      } catch {
+        if (!current() || revision !== token) return;
+        box.replaceChildren(make("small", "暂时无法核对共享状态。"), button("重试", refresh, "link small"));
+        box.hidden = false;
+      }
+    }
+    void refresh();
+    return { box, refresh };
+  }
+  function refreshDirectSharing() {
+    if (directTarget) void directState?.sharing?.refresh();
+  }
+  window.addEventListener?.("thought-sharing-change", refreshDirectSharing);
+  window.addEventListener?.("thought-updated", event => {
+    if (event?.detail?.connected !== false) refreshDirectSharing();
+  });
+  window.addEventListener?.("thought-panel-change", () => {
+    if (!$("thoughtPanel")?.open) refreshDirectSharing();
+  });
+
   function renderDirectView() {
     const body = $("directBody");
     body.replaceChildren();
@@ -1536,7 +1630,18 @@
 
     const card = make("div", null, "direct-card");
     const conv = directState?.result?.conversation;
-    card.append(make("strong", "成员会话详情（只读查看）"));
+    if (conv?.sessionId && conv.hostId === m.hostId && typeof window.openThoughtDialogue === "function") {
+      const intro = make("div", null, "flex spread");
+      intro.append(make("strong", "成员会话详情（只读查看）"), button("从私聊开始", () => {
+        if (directTarget?.id === m.id && directState?.result?.conversation === conv) {
+          window.openThoughtDialogue(conv, m.id);
+        }
+      }, "primary"));
+      directState.sharing ??= directSharing(m, conv);
+      card.append(intro, directState.sharing.box);
+    } else {
+      card.append(make("strong", "成员会话详情（只读查看）"));
+    }
     if (directState?.loading) {
       card.append(make("div", "正在向本机服务查询该成员的会话状态与所在目录…", "direct-info"));
     } else if (directState?.error) {

@@ -21,6 +21,8 @@
  * Pure Node ESM, zero external dependencies.
  */
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -31,6 +33,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { atomicWriteJson } from "../core/shared-fs.mjs";
@@ -39,13 +43,26 @@ import { isPathWithin } from "../core/shared-text-ws.mjs";
 export const VALID_SLOTS = Object.freeze(["view", "organ", "tool", "panel_widget"]);
 export const VALID_SLOT_TYPES = Object.freeze(["stage_tab", "side_widget", "ai_tool"]);
 export const VALID_HOST_KINDS = Object.freeze(["local_web", "mcp_app", "micro_html"]);
-export const VALID_REPLACEABLE_DEFAULT_VIEWS = Object.freeze(["blueprint", "preview", "progress"]);
+export const VALID_REPLACEABLE_DEFAULT_VIEWS = Object.freeze(["blueprint", "preview", "progress", "vault", "memory"]);
 export const DEFAULT_EXTENSION_KIT_DOC = "shells/EXTENSION_KIT.md";
 
 const VALID_SLOT_SET = new Set(VALID_SLOTS);
 const VALID_SLOT_TYPE_SET = new Set(VALID_SLOT_TYPES);
 const VALID_HOST_KIND_SET = new Set(VALID_HOST_KINDS);
 const VALID_REPLACEABLE_VIEW_SET = new Set(VALID_REPLACEABLE_DEFAULT_VIEWS);
+const REPLACEABLE_VIEW_ALIASES = Object.freeze({
+  snapshots: "vault",
+  files: "vault",
+  history: "vault",
+});
+const HEALTH_PROBE_TIMEOUT_MS = 2500;
+
+export function normalizeReplaceableViewName(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!s) return "";
+  const mapped = REPLACEABLE_VIEW_ALIASES[s] || s;
+  return VALID_REPLACEABLE_VIEW_SET.has(mapped) ? mapped : "";
+}
 const VALID_MATURITY = new Set(["verified_production", "prototype", "external_plugin"]);
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SAFE_RAW_LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i;
@@ -430,6 +447,18 @@ function normalizeMcpAppMeta(raw) {
   };
 }
 
+export function extensionCanRenderStage(ext) {
+  if (!ext || typeof ext !== "object" || ext.enabled === false) return false;
+  if (Array.isArray(ext.slotTypes)) return ext.slotTypes.includes("stage_tab");
+  return ext.slot === "view";
+}
+
+export function extensionCanInvokeAiTool(ext) {
+  if (!ext || typeof ext !== "object" || ext.enabled === false || !ext.endpoint) return false;
+  if (Array.isArray(ext.slotTypes)) return ext.slotTypes.includes("ai_tool");
+  return ext.slot === "tool" || ext.slot === "organ";
+}
+
 function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
   const id = clean(raw.id || raw.extensionId, 64);
   if (!id || !SAFE_ID_RE.test(id)) {
@@ -488,36 +517,48 @@ function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
     hostKind = "local_web";
   }
 
-  // 4. Validate replacesDefaultView + legacy replaces
+  // 4. Validate replacesDefaultView + legacy replaces (with view alias normalization)
   let replacesDefaultView = "";
   if (raw.replacesDefaultView !== undefined && raw.replacesDefaultView !== null) {
     if (typeof raw.replacesDefaultView !== "string") {
-      return { ok: false, error: "replacesDefaultView 需为字符串（blueprint | preview | progress | \"\"）" };
+      return { ok: false, error: `replacesDefaultView 需为字符串（${VALID_REPLACEABLE_DEFAULT_VIEWS.join(" | ")} | ""）` };
     }
     const rdv = raw.replacesDefaultView.trim().toLowerCase();
-    if (rdv && !VALID_REPLACEABLE_VIEW_SET.has(rdv)) {
-      return { ok: false, error: `非法 replacesDefaultView「${rdv}」，仅支持 ${VALID_REPLACEABLE_DEFAULT_VIEWS.join(" | ")} 或空字符串` };
+    if (rdv) {
+      const normalized = normalizeReplaceableViewName(rdv);
+      if (!normalized) {
+        return { ok: false, error: `非法 replacesDefaultView「${rdv}」，仅支持 ${VALID_REPLACEABLE_DEFAULT_VIEWS.join(" | ")} 或空字符串` };
+      }
+      replacesDefaultView = normalized;
     }
-    replacesDefaultView = rdv;
   }
   let replaces = clean(raw.replaces, 64);
-  if (!replacesDefaultView && replaces && VALID_REPLACEABLE_VIEW_SET.has(replaces.toLowerCase())) {
-    replacesDefaultView = replaces.toLowerCase();
+  if (!replacesDefaultView && replaces) {
+    const normalizedLegacy = normalizeReplaceableViewName(replaces);
+    if (normalizedLegacy) {
+      replacesDefaultView = normalizedLegacy;
+      replaces = normalizedLegacy;
+    }
   }
   if (!replaces && replacesDefaultView) {
     replaces = replacesDefaultView;
   }
 
-  // 5. Security validation for URLs, endpoints, micro_html paths, and mcp_app metadata
+  // 5. Security validation for URLs, endpoints, healthUrl, micro_html paths, and mcp_app metadata
   const rawUrl = clean(raw.url || (hostKind !== "mcp_app" ? raw.entryUrl : ""), 500);
   const rawEndpoint = clean(raw.endpoint || raw.rpcEndpoint, 500);
+  const rawHealthUrl = clean(raw.healthUrl, 500);
   const url = rawUrl ? normalizeLoopbackUrl(rawUrl) : "";
   const endpoint = rawEndpoint ? normalizeLoopbackUrl(rawEndpoint) : "";
+  const healthUrl = rawHealthUrl ? normalizeLoopbackUrl(rawHealthUrl) : "";
   if (rawUrl && !url) {
     return { ok: false, error: "出于本地安全边界，扩展视图 url 仅允许本机回环地址（127.0.0.1 / localhost / ::1）" };
   }
   if (rawEndpoint && !endpoint) {
     return { ok: false, error: "出于本地安全边界，扩展接口 endpoint 仅允许本机回环地址（127.0.0.1 / localhost / ::1）" };
+  }
+  if (rawHealthUrl && !healthUrl) {
+    return { ok: false, error: "出于本地安全边界，扩展探活地址 healthUrl 仅允许本机回环地址（127.0.0.1 / localhost / ::1）" };
   }
 
   let htmlPath = "";
@@ -566,9 +607,24 @@ function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
     ? raw.nativeParity !== false
     : raw.nativeParity === true;
   const nowIso = new Date().toISOString();
+  const prevUpdatedAt = clean(raw.updatedAt, 60);
+  const preserveUpdatedAt = pathCtx && pathCtx.preserveUpdatedAt === true;
+  let resolvedUpdatedAt = preserveUpdatedAt
+    ? (prevUpdatedAt || clean(raw.registeredAt, 60) || nowIso)
+    : nowIso;
+  if (!preserveUpdatedAt && prevUpdatedAt && resolvedUpdatedAt <= prevUpdatedAt) {
+    const bumpedMs = Date.parse(prevUpdatedAt);
+    if (Number.isFinite(bumpedMs)) {
+      resolvedUpdatedAt = new Date(Math.max(Date.now(), bumpedMs + 1)).toISOString();
+    }
+  }
+  const warning = hasAiToolSlot && hostKind === "local_web" && !endpoint
+    ? "该扩展声明了 ai_tool 槽位（local_web）但尚未填写回环 RPC endpoint；界面仍可正常挂载，但在被 AI 通过 exo_organ(call) 调用前需补齐 endpoint。"
+    : "";
 
   return {
     ok: true,
+    ...(warning ? { warning } : {}),
     extension: {
       id,
       name,
@@ -585,6 +641,7 @@ function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
       ...(replaces ? { replaces } : {}),
       ...(url ? { url } : {}),
       ...(endpoint ? { endpoint } : {}),
+      ...(healthUrl ? { healthUrl } : {}),
       ...(htmlPath ? { htmlPath } : {}),
       ...(mcpApp ? { mcpApp } : {}),
       passWorkspaceParam,
@@ -594,9 +651,110 @@ function normalizeExtensionInput(raw = {}, source = "runtime", pathCtx = {}) {
       source,
       enabled: raw.enabled !== false,
       registeredAt: clean(raw.registeredAt, 60) || nowIso,
-      updatedAt: nowIso,
+      updatedAt: resolvedUpdatedAt,
     },
   };
+}
+
+function probeLoopbackHealth(rawUrl, timeoutMs = HEALTH_PROBE_TIMEOUT_MS) {
+  const targetUrl = normalizeLoopbackUrl(rawUrl);
+  if (!targetUrl) {
+    return Promise.resolve({
+      reachable: false,
+      statusCode: null,
+      latencyMs: 0,
+      targetUrl: "",
+      error: "扩展未配置合法的本机回环探活地址",
+    });
+  }
+  let parsed;
+  try { parsed = new URL(targetUrl); } catch {
+    return Promise.resolve({
+      reachable: false,
+      statusCode: null,
+      latencyMs: 0,
+      targetUrl: "",
+      error: "扩展探活地址格式无效",
+    });
+  }
+  const hostBare = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || (hostBare !== "127.0.0.1" && hostBare !== "localhost" && hostBare !== "::1")) {
+    return Promise.resolve({
+      reachable: false,
+      statusCode: null,
+      latencyMs: 0,
+      targetUrl: "",
+      error: "安全拦截：禁止向非本机回环地址发起探活请求",
+    });
+  }
+
+  const client = parsed.protocol === "https:" ? https : http;
+  const startedAt = Date.now();
+  return new Promise((resolveProbe) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveProbe(result);
+    };
+
+    const req = client.request(
+      {
+        protocol: parsed.protocol,
+        hostname: hostBare,
+        port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "GET",
+        headers: {
+          "user-agent": "exoskeleton-extension-health/1.0",
+          accept: "*/*",
+          connection: "close",
+        },
+        ...(parsed.protocol === "https:" ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => {
+        const statusCode = Number(res.statusCode || 0) || null;
+        const latencyMs = Date.now() - startedAt;
+        try { res.resume(); } catch {}
+        try { res.destroy(); } catch {}
+        const reachable = Boolean(
+          statusCode !== null && ((statusCode >= 200 && statusCode < 400) || statusCode === 401 || statusCode === 403 || statusCode === 405),
+        );
+        finish({
+          reachable,
+          statusCode,
+          latencyMs,
+          targetUrl,
+          ...(!reachable ? { error: `本地服务返回状态码 HTTP ${statusCode ?? "unknown"}` } : {}),
+        });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      try { req.destroy(); } catch {}
+      finish({
+        reachable: false,
+        statusCode: null,
+        latencyMs: Date.now() - startedAt,
+        targetUrl,
+        error: `本机扩展探活超时（>${timeoutMs}ms）`,
+      });
+    }, timeoutMs);
+    timer.unref?.();
+
+    req.on("error", (err) => {
+      finish({
+        reachable: false,
+        statusCode: null,
+        latencyMs: Date.now() - startedAt,
+        targetUrl,
+        error: err instanceof Error ? err.message : String(err || "本机扩展连接失败"),
+      });
+    });
+
+    req.end();
+  });
 }
 
 function escapeInlineJson(obj) {
@@ -1289,7 +1447,7 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       if (!file.endsWith(".json") || file === VIEW_REPLACEMENTS_FILENAME || file.startsWith("_")) continue;
       try {
         const parsed = JSON.parse(readFileSync(join(extDir, file), "utf8"));
-        const norm = normalizeExtensionInput(parsed, "disk", { extDir, allowedWorkspaces: allowedWs });
+        const norm = normalizeExtensionInput(parsed, "disk", { extDir, allowedWorkspaces: allowedWs, preserveUpdatedAt: true });
         if (norm.ok) out.push(norm.extension);
       } catch { /* ignore malformed drop-in manifest */ }
     }
@@ -1320,7 +1478,7 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       : {};
     const globalOverrides = state.global && typeof state.global === "object" ? state.global : {};
 
-    const active = { blueprint: null, preview: null, progress: null };
+    const active = Object.fromEntries(VALID_REPLACEABLE_DEFAULT_VIEWS.map((v) => [v, null]));
     for (const view of VALID_REPLACEABLE_DEFAULT_VIEWS) {
       // 1. Workspace-specific explicit override (string extensionId or null for builtin)
       if (Object.prototype.hasOwnProperty.call(wsOverrides, view)) {
@@ -1330,7 +1488,7 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
           continue;
         }
         const ext = byId.get(val);
-        if (ext && extensionMatchesWorkspace(ext, normWs)) {
+        if (ext && extensionCanRenderStage(ext) && extensionMatchesWorkspace(ext, normWs)) {
           active[view] = ext.id;
           continue;
         }
@@ -1343,14 +1501,14 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
           continue;
         }
         const ext = byId.get(val);
-        if (ext && extensionMatchesWorkspace(ext, normWs)) {
+        if (ext && extensionCanRenderStage(ext) && extensionMatchesWorkspace(ext, normWs)) {
           active[view] = ext.id;
           continue;
         }
       }
-      // 3. Fallback to the most recently updated registered extension declaring replacesDefaultView === view
+      // 3. Fallback to the most recently updated stage-capable extension declaring replacesDefaultView === view
       const declared = allEnabledExts
-        .filter((ext) => ext.replacesDefaultView === view && extensionMatchesWorkspace(ext, normWs))
+        .filter((ext) => extensionCanRenderStage(ext) && ext.replacesDefaultView === view && extensionMatchesWorkspace(ext, normWs))
         .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
       active[view] = declared ? declared.id : null;
     }
@@ -1364,12 +1522,20 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
     const cleanSlot = clean(optsObj.slot, 32).toLowerCase();
     const cleanSlotType = clean(optsObj.slotType, 32).toLowerCase();
     const workspaceDir = normalizeWorkspacePath(optsObj.workspaceDir || "");
+    const incDisabledRaw = typeof optsObj.includeDisabled === "string"
+      ? optsObj.includeDisabled.trim().toLowerCase()
+      : "";
+    const includeDisabled = optsObj.includeDisabled === true
+      || incDisabledRaw === "1"
+      || incDisabledRaw === "true"
+      || incDisabledRaw === "yes";
 
-    const allEnabled = [...getAllExtensionsMap().values()]
-      .filter((e) => e.enabled !== false)
+    const allExtensions = [...getAllExtensionsMap().values()]
       .sort((a, b) => a.id.localeCompare(b.id));
+    const allEnabled = allExtensions.filter((e) => e.enabled !== false);
+    const baseList = includeDisabled ? allExtensions : allEnabled;
 
-    const items = allEnabled.filter((e) => {
+    const items = baseList.filter((e) => {
       if (cleanSlot && e.slot !== cleanSlot) return false;
       if (cleanSlotType && (!Array.isArray(e.slotTypes) || !e.slotTypes.includes(cleanSlotType))) return false;
       if (workspaceDir && !extensionMatchesWorkspace(e, workspaceDir)) return false;
@@ -1401,7 +1567,10 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       ...(includeBuiltin ? { builtinCapabilities: BUILTIN_MATURITY_MANIFEST } : {}),
       contractHint: {
         registerEndpoint: `${getOrigin()}/api/exoskeleton/extensions`,
+        registerAliasEndpoint: `${getOrigin()}/api/exoskeleton/extensions/register`,
+        updateEndpoint: `${getOrigin()}/api/exoskeleton/extensions/:id`,
         replaceViewEndpoint: `${getOrigin()}/api/exoskeleton/extensions/replace-view`,
+        healthEndpoint: `${getOrigin()}/api/exoskeleton/extensions/health`,
         viewEndpoint: `${getOrigin()}/api/exoskeleton/extensions/view`,
         dropInDir: extDir,
         kitDoc: DEFAULT_EXTENSION_KIT_DOC,
@@ -1431,13 +1600,25 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       runtimeMap.set(ext.id, ext);
     }
 
-    // If explicitly declares replacesDefaultView, clear any stale global null-override on that view
-    if (ext.replacesDefaultView && existsSync(replacementsFile)) {
+    // Only clear a stale global null-override when registering a GLOBAL stage-capable extension.
+    // Workspace-scoped extensions must NEVER alter the user's explicit global builtin preference for other workspaces.
+    if (ext.replacesDefaultView && extensionCanRenderStage(ext) && existsSync(replacementsFile)) {
+      const isGlobalExt = !Array.isArray(ext.boundWorkspaces) || ext.boundWorkspaces.length === 0;
       const repState = loadViewReplacementsState();
-      if (repState.global && repState.global[ext.replacesDefaultView] === null) {
+      let dirty = false;
+      if (isGlobalExt && repState.global && repState.global[ext.replacesDefaultView] === null) {
         delete repState.global[ext.replacesDefaultView];
-        saveViewReplacementsState(repState);
+        dirty = true;
+      } else if (!isGlobalExt && repState.workspaces) {
+        for (const ws of ext.boundWorkspaces) {
+          const wsKey = canonicalPathKey(ws);
+          if (repState.workspaces[wsKey] && repState.workspaces[wsKey][ext.replacesDefaultView] === null) {
+            delete repState.workspaces[wsKey][ext.replacesDefaultView];
+            dirty = true;
+          }
+        }
       }
+      if (dirty) saveViewReplacementsState(repState);
     }
 
     emitEvent("extensions.updated", { action: "register", extension: ext, at: ext.updatedAt });
@@ -1445,7 +1626,230 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       ok: true,
       persisted: body.persist === true,
       extension: ext,
+      ...(norm.warning ? { warning: norm.warning } : {}),
       message: `已挂载扩展「${ext.name}」（槽位：${ext.slotTypes.join("+")}，宿主：${ext.hostKind}${ext.replacesDefaultView ? `，可替代内置 ${ext.replacesDefaultView}` : ""}）。`,
+    };
+  }
+
+  function updateExtension(id, patch = {}) {
+    const cleanId = clean(id || patch?.id || patch?.extensionId, 64);
+    if (!cleanId || !SAFE_ID_RE.test(cleanId)) {
+      return { ok: false, status: 400, error: "需要提供合法的扩展 id" };
+    }
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+      return { ok: false, status: 400, error: "更新内容必须为 JSON 对象" };
+    }
+    const existing = getAllExtensionsMap().get(cleanId);
+    if (!existing) {
+      return { ok: false, status: 404, error: `未找到扩展：${cleanId}` };
+    }
+
+    const merged = {
+      ...existing,
+      id: existing.id,
+      registeredAt: existing.registeredAt,
+    };
+
+    const assignStrOrClear = (key) => {
+      if (patch[key] !== undefined) {
+        merged[key] = patch[key] === null ? "" : patch[key];
+      }
+    };
+    assignStrOrClear("name");
+    assignStrOrClear("description");
+    assignStrOrClear("url");
+    assignStrOrClear("endpoint");
+    assignStrOrClear("healthUrl");
+    assignStrOrClear("whenToUse");
+    assignStrOrClear("htmlPath");
+
+    if (patch.enabled !== undefined) merged.enabled = Boolean(patch.enabled);
+    if (patch.boundWorkspaces !== undefined) merged.boundWorkspaces = patch.boundWorkspaces;
+    if (patch.slotTypes !== undefined) {
+      merged.slotTypes = patch.slotTypes;
+      if (patch.slot === undefined) delete merged.slot;
+    }
+    if (patch.slot !== undefined) merged.slot = patch.slot;
+    if (patch.replacesDefaultView !== undefined) {
+      merged.replacesDefaultView = patch.replacesDefaultView === null ? "" : patch.replacesDefaultView;
+      if (patch.replaces === undefined) merged.replaces = merged.replacesDefaultView;
+    } else if (patch.replaces !== undefined) {
+      merged.replaces = patch.replaces === null ? "" : patch.replaces;
+      merged.replacesDefaultView = "";
+    }
+    if (patch.mcpApp !== undefined) merged.mcpApp = patch.mcpApp;
+    if (patch.capabilities !== undefined) merged.capabilities = patch.capabilities;
+    if (patch.passWorkspaceParam !== undefined) merged.passWorkspaceParam = patch.passWorkspaceParam;
+
+    const diskPath = join(extDir, `${cleanId}.json`);
+    const wasPersisted = existing.source === "disk" || existsSync(diskPath);
+    const shouldPersist = wasPersisted || patch.persist !== false;
+
+    const norm = normalizeExtensionInput(merged, shouldPersist ? "disk" : "runtime", {
+      extDir,
+      allowedWorkspaces: currentAllowedWorkspaces(),
+    });
+    if (!norm.ok) return { ok: false, status: 400, error: norm.error };
+
+    const ext = norm.extension;
+    if (shouldPersist) {
+      mkdirSync(extDir, { recursive: true });
+      atomicWriteJson(diskPath, ext);
+      runtimeMap.delete(ext.id);
+    } else {
+      runtimeMap.set(ext.id, ext);
+    }
+
+    // Synchronize explicit view replacements whenever an extension is disabled, loses stage_tab, narrows workspaces, or updates replacesDefaultView
+    if (existsSync(replacementsFile)) {
+      const repState = loadViewReplacementsState();
+      let dirty = false;
+      const canStage = extensionCanRenderStage(ext);
+      const isGlobalExt = !Array.isArray(ext.boundWorkspaces) || ext.boundWorkspaces.length === 0;
+
+      // Remove invalid explicit references pointing to this extension
+      for (const view of VALID_REPLACEABLE_DEFAULT_VIEWS) {
+        if (repState.global && repState.global[view] === ext.id && (!canStage || !isGlobalExt)) {
+          delete repState.global[view];
+          dirty = true;
+        }
+      }
+      for (const wsKey of Object.keys(repState.workspaces || {})) {
+        const map = repState.workspaces[wsKey];
+        if (!map || typeof map !== "object") continue;
+        const matchesWs = isGlobalExt || ext.boundWorkspaces.some((w) => canonicalPathKey(w) === wsKey);
+        for (const view of VALID_REPLACEABLE_DEFAULT_VIEWS) {
+          if (map[view] === ext.id && (!canStage || !matchesWs)) {
+            delete map[view];
+            dirty = true;
+          }
+        }
+      }
+
+      const rdvChanged = patch.replacesDefaultView !== undefined || patch.replaces !== undefined;
+      if (rdvChanged && canStage && ext.replacesDefaultView) {
+        if (isGlobalExt && repState.global && repState.global[ext.replacesDefaultView] === null) {
+          delete repState.global[ext.replacesDefaultView];
+          dirty = true;
+        } else if (!isGlobalExt && repState.workspaces) {
+          for (const ws of ext.boundWorkspaces) {
+            const wsKey = canonicalPathKey(ws);
+            if (repState.workspaces[wsKey] && repState.workspaces[wsKey][ext.replacesDefaultView] === null) {
+              delete repState.workspaces[wsKey][ext.replacesDefaultView];
+              dirty = true;
+            }
+          }
+        }
+      }
+
+      if (dirty) saveViewReplacementsState(repState);
+    }
+
+    emitEvent("extensions.updated", { action: "update", extension: ext, at: ext.updatedAt });
+    return {
+      ok: true,
+      persisted: shouldPersist,
+      extension: ext,
+      ...(norm.warning ? { warning: norm.warning } : {}),
+      message: `已更新扩展「${ext.name}」${ext.enabled === false ? "（已停用）" : ""}。`,
+    };
+  }
+
+  async function checkExtensionHealth(params = {}) {
+    const id = clean(params.id || params.extensionId, 64);
+    if (!id || !SAFE_ID_RE.test(id)) {
+      return { ok: false, status: 400, error: "需要提供合法的扩展 id" };
+    }
+    const ext = getAllExtensionsMap().get(id);
+    if (!ext) {
+      return { ok: false, status: 404, error: `未找到扩展：${id}` };
+    }
+
+    if (ext.hostKind === "micro_html") {
+      const t0 = Date.now();
+      const allowedRoots = filterAuthorizedWorkspaces(currentAllowedWorkspaces(), ext.boundWorkspaces);
+      const pathRes = resolveSafeMicroHtmlPath(ext.htmlPath, { extDir, allowedRoots });
+      if (!pathRes.ok) {
+        return {
+          ok: true,
+          id: ext.id,
+          hostKind: ext.hostKind,
+          reachable: false,
+          statusCode: null,
+          latencyMs: Date.now() - t0,
+          targetUrl: ext.htmlPath || "",
+          error: pathRes.error,
+        };
+      }
+      try {
+        if (!existsSync(pathRes.resolvedPath) || !isRealPathInsideRoot(pathRes.resolvedPath, pathRes.matchedRoot)) {
+          return {
+            ok: true,
+            id: ext.id,
+            hostKind: ext.hostKind,
+            reachable: false,
+            statusCode: null,
+            latencyMs: Date.now() - t0,
+            targetUrl: pathRes.resolvedPath,
+            error: "微扩展 HTML 文件不存在或超出安全目录边界",
+          };
+        }
+        const st = statSync(pathRes.resolvedPath);
+        if (!st.isFile()) {
+          return {
+            ok: true,
+            id: ext.id,
+            hostKind: ext.hostKind,
+            reachable: false,
+            statusCode: null,
+            latencyMs: Date.now() - t0,
+            targetUrl: pathRes.resolvedPath,
+            error: "微扩展入口不是普通文件",
+          };
+        }
+        accessSync(pathRes.resolvedPath, fsConstants.R_OK);
+        return {
+          ok: true,
+          id: ext.id,
+          hostKind: ext.hostKind,
+          reachable: true,
+          statusCode: 200,
+          latencyMs: Date.now() - t0,
+          targetUrl: pathRes.resolvedPath,
+        };
+      } catch (err) {
+        return {
+          ok: true,
+          id: ext.id,
+          hostKind: ext.hostKind,
+          reachable: false,
+          statusCode: null,
+          latencyMs: Date.now() - t0,
+          targetUrl: pathRes.resolvedPath,
+          error: err instanceof Error ? err.message : "微扩展文件不可读",
+        };
+      }
+    }
+
+    if (ext.hostKind === "mcp_app") {
+      return {
+        ok: true,
+        id: ext.id,
+        hostKind: ext.hostKind,
+        reachable: true,
+        statusCode: 200,
+        latencyMs: 0,
+        targetUrl: ext.mcpApp?.resourceUri || ext.mcpApp?.entryUrl || ext.url || "",
+        note: "原生 MCP App 扩展由宿主容器直接承载，无需独立 HTTP 服务探活。",
+      };
+    }
+
+    const probe = await probeLoopbackHealth(ext.healthUrl || ext.url || ext.endpoint || "", HEALTH_PROBE_TIMEOUT_MS);
+    return {
+      ok: true,
+      id: ext.id,
+      hostKind: ext.hostKind,
+      ...probe,
     };
   }
 
@@ -1483,8 +1887,8 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
   }
 
   function replaceDefaultView(body = {}) {
-    const view = clean(body.view || body.target || body.defaultView, 32).toLowerCase();
-    if (!VALID_REPLACEABLE_VIEW_SET.has(view)) {
+    const view = normalizeReplaceableViewName(body.view ?? body.viewKey ?? body.target ?? body.defaultView);
+    if (!view) {
       return {
         ok: false,
         status: 400,
@@ -1517,8 +1921,7 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
       if (!ext || ext.enabled === false) {
         return { ok: false, status: 404, error: `未找到已启用的扩展：${targetExtId}` };
       }
-      const canRenderStage = ext.slotTypes.includes("stage_tab") || ext.slot === "view";
-      if (!canRenderStage) {
+      if (!extensionCanRenderStage(ext)) {
         return { ok: false, status: 400, error: `扩展「${ext.name}」不包含 stage_tab 主舞台槽位，无法替代默认视图` };
       }
       if (workspaceDir && !extensionMatchesWorkspace(ext, workspaceDir)) {
@@ -1728,14 +2131,22 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
         const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
         const incRaw = (sp.get("includeBuiltin") || sp.get("full") || "").trim().toLowerCase();
         const includeBuiltin = incRaw === "1" || incRaw === "true" || incRaw === "yes";
+        const incDisRaw = (sp.get("includeDisabled") || "").trim().toLowerCase();
+        const includeDisabled = incDisRaw === "1" || incDisRaw === "true" || incDisRaw === "yes";
         sendJson(res, 200, listExtensions({
           slot: sp.get("slot") || "",
           slotType: sp.get("slotType") || "",
           workspaceDir: sp.get("workspaceDir") || "",
           includeBuiltin,
+          includeDisabled,
         }));
         return;
       }
+      let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+      const r = registerExtension(body);
+      sendJson(res, r.ok ? 200 : (r.status || 400), r);
+    }),
+    reg("/api/exoskeleton/extensions/register", "POST", async (req, res) => {
       let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
       const r = registerExtension(body);
       sendJson(res, r.ok ? 200 : (r.status || 400), r);
@@ -1748,6 +2159,13 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
     reg("/api/exoskeleton/extensions/replace-view", "POST", async (req, res) => {
       let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
       const r = replaceDefaultView(body);
+      sendJson(res, r.ok ? 200 : (r.status || 400), r);
+    }),
+    reg("/api/exoskeleton/extensions/health", "GET", async (req, res) => {
+      const sp = new URL(req.url || "/", "http://127.0.0.1").searchParams;
+      const r = await checkExtensionHealth({
+        id: sp.get("id") || sp.get("extensionId") || "",
+      });
       sendJson(res, r.ok ? 200 : (r.status || 400), r);
     }),
     reg("/api/exoskeleton/extensions/view", ["GET", "HEAD"], async (req, res, method) => {
@@ -1795,19 +2213,25 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
         try { pathname = new URL(req.url || "/", "http://127.0.0.1").pathname; } catch { pathname = "/"; }
         const prefix = "/api/exoskeleton/extensions/";
         const rest = pathname.startsWith(prefix) ? pathname.slice(prefix.length).replace(/\/+$/, "") : "";
-        if (!rest || rest.includes("/") || rest === "unregister" || rest === "replace-view" || rest === "view") {
+        if (!rest || rest.includes("/") || rest === "register" || rest === "unregister" || rest === "replace-view" || rest === "health" || rest === "view") {
           sendJson(res, 404, { ok: false, error: `Not found: ${pathname}` });
           return;
         }
         const method = (req.method || "GET").toUpperCase();
-        if (method !== "DELETE") {
-          res.setHeader?.("allow", "DELETE");
-          sendJson(res, 405, { ok: false, error: "仅支持 DELETE" });
+        if (method !== "DELETE" && method !== "PATCH") {
+          res.setHeader?.("allow", "PATCH, DELETE");
+          sendJson(res, 405, { ok: false, error: "仅支持 PATCH / DELETE" });
           return;
         }
         let targetId = "";
         try { targetId = decodeURIComponent(rest).trim(); } catch {
           sendJson(res, 400, { ok: false, error: "扩展 id 编码不合法" });
+          return;
+        }
+        if (method === "PATCH") {
+          let body; try { body = await readJsonBody(req); } catch (e) { sendJson(res, 400, { ok: false, error: e.message }); return; }
+          const r = updateExtension(targetId, body);
+          sendJson(res, r.ok ? 200 : (r.status || 400), r);
           return;
         }
         const r = unregisterExtension({ id: targetId });
@@ -1819,8 +2243,10 @@ export function mountExtensionSlotRoutes(webServer, opts = {}) {
   return {
     listExtensions,
     registerExtension,
+    updateExtension,
     unregisterExtension,
     replaceDefaultView,
+    checkExtensionHealth,
     resolveExtensionView,
     detectCompatibleEcosystems: (extraOpts = {}) =>
       detectCompatibleEcosystems({

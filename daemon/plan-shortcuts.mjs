@@ -332,6 +332,7 @@ export async function executeEnhancedWbPlan({
           filePath: written.relPath,
           label: written.label,
           kind: "web",
+          ...(cleanArgs.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
         },
         callCtx,
       );

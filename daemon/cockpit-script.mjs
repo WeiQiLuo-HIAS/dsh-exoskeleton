@@ -72,7 +72,15 @@ export function computeHomeDecisionGate(input) {
   var questions = Array.isArray(src.questions) ? src.questions : [];
   var snoozedIds = src.snoozedIds && typeof src.snoozedIds === "object" ? src.snoozedIds : {};
   var proposals = Array.isArray(src.proposals) ? src.proposals : [];
-  var handoffs = Array.isArray(src.handoffs) ? src.handoffs : [];
+  var rawHandoffs = Array.isArray(src.handoffs) ? src.handoffs : [];
+  // AI-to-AI cross-session handoff notes belong to AI receivers & rooms/sessions, NEVER cluttering the human home stage.
+  // Only surface direct mobile ShellMind photo/attachment notes intended for the human owner.
+  var handoffs = rawHandoffs.filter(function (note) {
+    if (!note || typeof note !== "object") return false;
+    var from = String(note.fromHost || "").trim();
+    var hasMobileImages = /^shellmind[:_-]/i.test(from) && Array.isArray(note.images) && note.images.length > 0;
+    return hasMobileImages;
+  });
   var rawCompares = Array.isArray(src.reviewCompares) ? src.reviewCompares : [];
   var pol = src.policies && typeof src.policies === "object" ? src.policies : null;
   var quietWin = pol && pol.quietWindow && typeof pol.quietWindow === "object" ? pol.quietWindow : null;
@@ -104,7 +112,7 @@ export function computeHomeDecisionGate(input) {
   if (needHumanCount > 0) {
     kickerText = "现在需要你决定（" + needHumanCount + " 项）";
   } else if (handoffs.length > 0) {
-    kickerText = "收到 " + handoffs.length + " 封跨会话交接便笺";
+    kickerText = "收到 " + handoffs.length + " 条手机传图";
   } else if (showQuietHeldHint) {
     kickerText = "专注时段暂存了 " + heldCount + " 条提醒";
   }
@@ -286,6 +294,8 @@ state.liveSessionCache = {};
 state.liveMoreMenuSlot = "";
 state.liveSyncTimer = null;
 state.liveHistoryReqSeq = {};
+state.expandedSessionHosts = state.expandedSessionHosts || {};
+state.spaceCustomTabOrder = (typeof readJsonPref === "function" ? readJsonPref("exo_space_custom_tab_order_v1", {}) : {}) || {};
 state.splitView = {
   open: false,
   kind: "rooms",
@@ -562,6 +572,137 @@ function getLiveSessionDraftKey(hostId, sessionId) {
   return "live:" + String(hostId || "antigravity").trim().toLowerCase() + ":" + String(sessionId || "__new__").trim();
 }
 
+var _baseIsHeartbeatSessionTitle = typeof isHeartbeatSessionTitle === "function"
+  ? isHeartbeatSessionTitle
+  : function () { return false; };
+
+function isInternalNoiseSessionTitle(raw) {
+  var t = String(raw || "").trim();
+  if (!t) return false;
+  if (_baseIsHeartbeatSessionTitle(t)) return true;
+  return /^\[DSH\s*外骨骼工作台/i.test(t)
+    || /^\[外骨骼跨会话直达/i.test(t)
+    || /外部路由桥接上下文/i.test(t)
+    || /\bworker\.relay\b/i.test(t)
+    || /独立执行\s*\(/.test(t)
+    || /内部路由桥接|心跳测试|heartbeat\s*test|smoke\s*probe|健康探针/i.test(t);
+}
+
+isHeartbeatSessionTitle = isInternalNoiseSessionTitle;
+
+function findRegisteredSpaceByWorkspace(wsDir) {
+  var targetWs = String(wsDir || "").trim();
+  if (!targetWs) return null;
+  var spaces = Array.isArray(state.spaces) ? state.spaces : [];
+  for (var i = 0; i < spaces.length; i += 1) {
+    var sp = spaces[i];
+    if (sp && sp.workspaceDir && sameWorkspace(sp.workspaceDir, targetWs)) return sp;
+  }
+  return null;
+}
+
+function collectProjectScopedSessions(wsDir, displayName) {
+  var targetWs = String(wsDir || (typeof getTargetWorkspaceDir === "function" ? getTargetWorkspaceDir() : "") || "").trim();
+  var matchedSpace = findRegisteredSpaceByWorkspace(targetWs);
+  var canonWs = (matchedSpace && matchedSpace.workspaceDir) ? String(matchedSpace.workspaceDir).trim() : targetWs;
+  var targetBase = canonWs ? canonWs.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop().toLowerCase() : "";
+  var canonDisp = matchedSpace
+    ? String(matchedSpace.displayName || matchedSpace.name || "").trim()
+    : String(displayName || "").trim();
+  if (!canonDisp && canonWs && typeof cleanHumanWorkspaceName === "function") {
+    canonDisp = cleanHumanWorkspaceName("", canonWs);
+  }
+  var dispLower = String(canonDisp || "").trim().toLowerCase();
+
+  var kwList = [];
+  var addKw = function (val) {
+    var s = String(val || "").trim().toLowerCase();
+    if (!s || s === "默认工作区" || s === "默认项目" || s === "总览" || s === "全员群") return;
+    var isAsciiOnly = /^[\x00-\x7F]+$/.test(s);
+    if (isAsciiOnly ? s.length < 3 : s.length < 2) return;
+    if (kwList.indexOf(s) < 0) kwList.push(s);
+  };
+  addKw(targetBase);
+  if (targetBase && /-v\d+$/i.test(targetBase)) {
+    addKw(targetBase.replace(/-v\d+$/i, ""));
+  }
+  addKw(dispLower);
+  if (targetBase.indexOf("dsh-workbench") >= 0 || dispLower.indexOf("外骨骼") >= 0) {
+    addKw("外骨骼");
+    addKw("dsh-workbench");
+  }
+
+  var hosts = typeof getUnifiedHostsList === "function" ? getUnifiedHostsList() : [];
+  var matched = [];
+  var others = [];
+  var seenKeys = {};
+
+  for (var hIdx = 0; hIdx < hosts.length; hIdx += 1) {
+    var h = hosts[hIdx];
+    if (!h || h.isMobile || h.isWebAi) continue;
+    var list = Array.isArray(h.sessions) ? h.sessions : [];
+    for (var sIdx = 0; sIdx < list.length; sIdx += 1) {
+      var s = list[sIdx];
+      if (!s) continue;
+      var sid = String(s.sessionId || s.id || "").trim();
+      if (!sid) continue;
+      var dedupKey = String(h.hostId || "").toLowerCase() + "::" + sid;
+      if (seenKeys[dedupKey]) continue;
+      seenKeys[dedupKey] = true;
+
+      var rawT = String(s.title || s.name || s.workspaceName || "").trim();
+      if (isInternalNoiseSessionTitle(rawT)) continue;
+      var title = typeof sanitizeSessionDisplayTitle === "function"
+        ? sanitizeSessionDisplayTitle(rawT, h.hostId, s)
+        : (rawT || h.label);
+      if (isInternalNoiseSessionTitle(title)) continue;
+
+      var sWs = String(s.workspaceDir || "").trim();
+      var sWsLower = sWs.toLowerCase();
+      var titleLower = String(title || "").toLowerCase();
+      var preview = typeof extractSessionLastPreview === "function"
+        ? extractSessionLastPreview(s)
+        : String(s.lastMessagePreview || "").trim();
+
+      var isMatch = false;
+      if (canonWs && sWs && sameWorkspace(sWs, canonWs)) {
+        isMatch = true;
+      } else {
+        var sessionRegSpace = sWs ? findRegisteredSpaceByWorkspace(sWs) : null;
+        var belongsToOtherProject = Boolean(sessionRegSpace && (!canonWs || !sameWorkspace(sessionRegSpace.workspaceDir, canonWs)));
+        if (!belongsToOtherProject && kwList.length > 0) {
+          for (var ki = 0; ki < kwList.length; ki += 1) {
+            var kw = kwList[ki];
+            if ((sWsLower && sWsLower.indexOf(kw) >= 0) || titleLower.indexOf(kw) >= 0) {
+              isMatch = true;
+              break;
+            }
+          }
+        }
+      }
+
+      var entry = {
+        hostId: h.hostId,
+        hostLabel: h.label || friendlyHostName(h.hostId, h.hostId),
+        sessionId: sid,
+        title: title,
+        workspaceDir: sWs,
+        preview: preview,
+        busy: Boolean(s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING"),
+        updatedAt: s.updatedAt || s.lastActiveAt || ""
+      };
+      if (isMatch) matched.push(entry);
+      else others.push(entry);
+    }
+  }
+  return { matched: matched, others: others };
+}
+
+getProjectMatchedSessionsList = collectProjectScopedSessions;
+if (typeof window !== "undefined") {
+  window.__exoCollectProjectSessions = collectProjectScopedSessions;
+}
+
 function findSessionMetaInHosts(hostId, sessionId) {
   var hId = String(hostId || "").trim().toLowerCase();
   var sid = String(sessionId || "").trim();
@@ -584,10 +725,13 @@ function ensureLiveSessionCacheEntry(hostId, sessionId, hints) {
   var key = makeLiveSessionKey(hId, sid);
   var info = hints && typeof hints === "object" ? hints : {};
   var meta = findSessionMetaInHosts(hId, sid);
+  var metaWs = (meta && typeof meta.workspaceDir === "string") ? meta.workspaceDir.trim() : "";
+  var infoWs = (info && typeof info.workspaceDir === "string") ? info.workspaceDir.trim() : "";
   var resolvedTitle = info.title
     || (meta ? sanitizeSessionDisplayTitle(meta.title || meta.name || "", hId, meta) : "")
     || (sid === "__new__" ? (friendlyHostName(hId, hId) + " · 新会话") : (friendlyHostName(hId, hId) + " · 实时会话"));
-  var resolvedWs = info.workspaceDir || (meta && meta.workspaceDir) || "";
+  // Existing sessions must ALWAYS prefer real host meta.workspaceDir and NEVER inherit caller project workspaceDir
+  var resolvedWs = sid === "__new__" ? (infoWs || metaWs) : metaWs;
   var metaSig = classifyMetaRunSignal(meta);
   var initRunState = (meta && typeof meta.runState === "string" && meta.runState.trim())
     ? meta.runState.trim()
@@ -611,6 +755,7 @@ function ensureLiveSessionCacheEntry(hostId, sessionId, hints) {
       fetchingLatest: false,
       loadingEarlier: false,
       hasLoadedEarlier: false,
+      preserveEarlierScroll: false,
       nextCursor: "",
       error: "",
       notice: "",
@@ -626,15 +771,23 @@ function ensureLiveSessionCacheEntry(hostId, sessionId, hints) {
       sending: false,
       hasNewBelow: false,
       forceScrollBottom: true,
+      stickBottom: true,
       lastFetchedAt: 0
     };
     state.liveSessionCache[key] = existing;
   } else {
     if (info.title && (!existing.title || existing.title.indexOf("实时会话") >= 0)) existing.title = info.title;
-    if (resolvedWs && !existing.workspaceDir) existing.workspaceDir = resolvedWs;
+    if (sid === "__new__") {
+      if (infoWs) existing.workspaceDir = infoWs;
+    } else if (metaWs) {
+      // Calibrate cached workspaceDir from real host metadata to prevent stale cwd conflicts
+      existing.workspaceDir = metaWs;
+    }
     if (typeof existing.latestTurnStatus !== "string") existing.latestTurnStatus = "";
     if (typeof existing.hasLoadedEarlier !== "boolean") existing.hasLoadedEarlier = false;
     if (typeof existing.fetchingLatest !== "boolean") existing.fetchingLatest = false;
+    if (typeof existing.stickBottom !== "boolean") existing.stickBottom = true;
+    if (typeof existing.preserveEarlierScroll !== "boolean") existing.preserveEarlierScroll = false;
     if (meta) {
       var wasThinking = Boolean(existing.thinking);
       var metaHasStatus = typeof meta.statusText === "string";
@@ -723,37 +876,81 @@ function alignProjectForSession(entry) {
   if (!entry || !entry.workspaceDir) return;
   var targetWs = String(entry.workspaceDir).trim();
   if (!targetWs) return;
-  var matchedSpace = (state.spaces || []).find(function (s) {
-    return s && s.workspaceDir && sameWorkspace(s.workspaceDir, targetWs);
-  });
-  if (matchedSpace && matchedSpace.spaceId && state.activeSpaceId !== matchedSpace.spaceId) {
+  var matchedSpace = findRegisteredSpaceByWorkspace(targetWs);
+  // Only align global project context when the session belongs to a registered project space.
+  // Never overwrite selectedWorkspaceDir or activeSpaceId with external/ad-hoc directories!
+  if (!matchedSpace) return;
+  var changed = false;
+  if (matchedSpace.spaceId && state.activeSpaceId !== matchedSpace.spaceId) {
     state.activeSpaceId = matchedSpace.spaceId;
+    changed = true;
   }
-  if (!sameWorkspace(targetWs, state.selectedWorkspaceDir)) {
-    state.selectedWorkspaceDir = targetWs;
-    renderWorkspaceSelector();
-    renderSidebarSpaces();
-    renderSpaceTabsBar();
+  var canonicalWs = String(matchedSpace.workspaceDir || targetWs).trim();
+  if (canonicalWs && !sameWorkspace(canonicalWs, state.selectedWorkspaceDir)) {
+    state.selectedWorkspaceDir = canonicalWs;
+    changed = true;
   }
+  if (changed) {
+    if (typeof renderWorkspaceSelector === "function") renderWorkspaceSelector();
+    if (typeof renderSidebarSpaces === "function") renderSidebarSpaces();
+    if (typeof renderSpaceTabsBar === "function") renderSpaceTabsBar();
+  }
+}
+
+function syncOpenLiveTabWorkspace(sessionKey, nextWs) {
+  var ws = String(nextWs || "").trim();
+  var changed = false;
+  for (var i = 0; i < state.openLiveSessions.length; i += 1) {
+    if (state.openLiveSessions[i] && state.openLiveSessions[i].key === sessionKey && state.openLiveSessions[i].workspaceDir !== ws) {
+      state.openLiveSessions[i].workspaceDir = ws;
+      changed = true;
+    }
+  }
+  if (changed) renderSpaceTabsBar();
 }
 
 function openLiveSession(hostId, sessionId, opts) {
   var cfg = opts && typeof opts === "object" ? opts : {};
   var hId = String(hostId || "antigravity").trim().toLowerCase();
   var sid = String(sessionId || "__new__").trim();
+  var originWs = typeof getTargetWorkspaceDir === "function" ? String(getTargetWorkspaceDir() || "").trim() : "";
   var entry = ensureLiveSessionCacheEntry(hId, sid, cfg);
   var key = entry.key;
 
-  var exists = state.openLiveSessions.some(function (t) { return t && t.key === key; });
-  if (!exists) {
+  // Always snap primary slot to bottom on open/switch before rendering (without disturbing split pane scroll)
+  if (typeof getLiveSlotScrollState === "function") {
+    var priSs = getLiveSlotScrollState(entry, "primary");
+    if (priSs) {
+      priSs.forceScrollBottom = true;
+      priSs.stickBottom = true;
+      priSs.hasNewBelow = false;
+    }
+  }
+  entry.forceScrollBottom = true;
+  entry.stickBottom = true;
+  entry.hasNewBelow = false;
+
+  var existingTab = null;
+  for (var ti = 0; ti < state.openLiveSessions.length; ti += 1) {
+    if (state.openLiveSessions[ti] && state.openLiveSessions[ti].key === key) {
+      existingTab = state.openLiveSessions[ti];
+      break;
+    }
+  }
+  if (!existingTab) {
     state.openLiveSessions.push({
       key: key,
       hostId: hId,
       sessionId: sid,
       title: entry.title,
-      workspaceDir: entry.workspaceDir || ""
+      workspaceDir: entry.workspaceDir || "",
+      originWorkspaceDir: originWs
     });
     if (state.openLiveSessions.length > 8) state.openLiveSessions.shift();
+  } else {
+    existingTab.title = entry.title;
+    existingTab.workspaceDir = entry.workspaceDir || "";
+    if (!existingTab.originWorkspaceDir && originWs) existingTab.originWorkspaceDir = originWs;
   }
   state.activeLiveSessionKey = key;
   state.liveMoreMenuSlot = "";
@@ -765,7 +962,7 @@ function openLiveSession(hostId, sessionId, opts) {
   renderSidebarSessions();
   renderSpaceTabsBar();
   if (sid !== "__new__") {
-    fetchLiveSessionHistory(key, { silent: false, forceScrollBottom: true });
+    fetchLiveSessionHistory(key, { silent: false, forceScrollBottom: true, targetSlot: "primary" });
   }
   scheduleLiveSyncTick();
 }
@@ -1138,6 +1335,14 @@ function fetchLiveSessionHistory(sessionKey, opts) {
   var seqKey = sessionKey + (isCursorPage ? "::earlier" : "::latest");
   var seq = (state.liveHistoryReqSeq[seqKey] || 0) + 1;
   state.liveHistoryReqSeq[seqKey] = seq;
+  var reqTargetSlot = cfg.targetSlot === "split" ? "split" : (cfg.targetSlot === "primary" ? "primary" : "");
+  var startManualRev = { primary: 0, split: 0 };
+  if (typeof getLiveSlotScrollState === "function") {
+    var pInit = getLiveSlotScrollState(entry, "primary");
+    var sInit = getLiveSlotScrollState(entry, "split");
+    if (pInit) startManualRev.primary = pInit.manualScrollRev || 0;
+    if (sInit) startManualRev.split = sInit.manualScrollRev || 0;
+  }
   if (!isCursorPage) {
     entry.fetchingLatest = true;
     if (!cfg.silent && entry.messages.length === 0) {
@@ -1214,6 +1419,7 @@ function fetchLiveSessionHistory(sessionKey, opts) {
     }
     if (typeof d.workspaceDir === "string" && d.workspaceDir.trim()) {
       entry.workspaceDir = d.workspaceDir.trim();
+      syncOpenLiveTabWorkspace(sessionKey, entry.workspaceDir);
       if (state.activeView === "live_session" && state.activeLiveSessionKey === sessionKey) {
         alignProjectForSession(entry);
       }
@@ -1308,10 +1514,43 @@ function fetchLiveSessionHistory(sessionKey, opts) {
     var changed = nextFp !== entry.fingerprint || entry.messages.length !== merged.length;
     entry.messages = merged;
     entry.fingerprint = nextFp;
-    if (cfg.forceScrollBottom) entry.forceScrollBottom = true;
+    if (isCursorPage) {
+      entry.stickBottom = false;
+      entry.forceScrollBottom = false;
+      entry.preserveEarlierScroll = true;
+      if (typeof getLiveSlotScrollState === "function") {
+        ["primary", "split"].forEach(function (sl) {
+          var sSt = getLiveSlotScrollState(entry, sl);
+          if (sSt) {
+            sSt.stickBottom = false;
+            sSt.forceScrollBottom = false;
+            sSt.preserveEarlierScroll = true;
+          }
+        });
+      }
+    } else if (cfg.forceScrollBottom) {
+      var slotsToCheck = reqTargetSlot ? [reqTargetSlot] : ["primary", "split"];
+      for (var si = 0; si < slotsToCheck.length; si += 1) {
+        var slName = slotsToCheck[si];
+        var slSt = typeof getLiveSlotScrollState === "function" ? getLiveSlotScrollState(entry, slName) : null;
+        if (slSt) {
+          // Respect any manual upward scroll that happened while this history request was in flight
+          var userScrolledDuringFetch = (slSt.manualScrollRev || 0) !== (startManualRev[slName] || 0) || slSt.stickBottom === false;
+          if (!userScrolledDuringFetch) {
+            slSt.forceScrollBottom = true;
+            slSt.stickBottom = true;
+            if (slName === "primary") {
+              entry.forceScrollBottom = true;
+              entry.stickBottom = true;
+            }
+          }
+        }
+      }
+    }
     if (changed || !cfg.silent) {
       renderVisibleLivePanes();
     }
+    syncSafetyStopVisibility();
   }).catch(function () {
     if (state.liveHistoryReqSeq[seqKey] !== seq) return;
     if (isCursorPage) entry.loadingEarlier = false;
@@ -1379,6 +1618,83 @@ function scheduleLiveSyncTick() {
 function getLiveSessionEntryForSlot(slotId) {
   var key = slotId === "split" ? (state.splitView && state.splitView.sessionKey) : state.activeLiveSessionKey;
   return key && state.liveSessionCache ? state.liveSessionCache[key] : null;
+}
+
+// One sharing state per real host/session, including when both panes show it.
+function liveSharingBars(entry) {
+  return Array.from(document.querySelectorAll("[data-live-sharing]")).filter(function (bar) {
+    return bar._liveEntry === entry;
+  });
+}
+
+function liveSharingId(link) {
+  return JSON.stringify([link.topicId, link.sourceId]);
+}
+
+function bindLiveSharing(entry, container) {
+  if (!entry.hostId || !entry.sessionId || entry.sessionId === "__new__") return;
+  if (!container || typeof container.querySelector !== "function") return;
+  var bar = container.querySelector("[data-live-sharing]");
+  if (!bar || bar._liveEntry === entry) return;
+  bar._liveEntry = entry;
+  var sharing = entry.liveSharing || (entry.liveSharing = { links: [], stops: new Map(), revision: 0 });
+  if (liveSharingBars(entry).length === 1) {
+    sharing.unknown = true;
+    refreshLiveSharing(entry);
+  }
+  paintLiveSharing(entry);
+}
+
+function unbindLiveSharing(container) {
+  if (!container || typeof container.querySelector !== "function") return;
+  var bar = container.querySelector("[data-live-sharing]");
+  if (bar) bar._liveEntry = null;
+}
+
+function liveSharingRequest(body) {
+  return fetchJson("/api/exoskeleton/thought", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+  }).then(function (res) {
+    return res.ok && res.data && res.data.ok === true ? res.data : null;
+  });
+}
+
+function refreshLiveSharing(entry) {
+  var sharing = entry.liveSharing;
+  var revision = ++sharing.revision;
+  var source = { hostId: entry.hostId, sessionId: entry.sessionId };
+  return liveSharingRequest({ action: "sharing", source: source }).then(function (data) {
+    if (sharing.revision !== revision) return;
+    sharing.unknown = !(data && Array.isArray(data.links) && data.links.every(function (link) {
+      return link && link.topicId && link.sourceId && typeof link.title === "string";
+    }));
+    if (!sharing.unknown) {
+      sharing.links = data.links;
+      sharing.stops.forEach(function (op, id) {
+        if (!op.pending && !sharing.links.some(function (link) { return liveSharingId(link) === id; })) sharing.stops.delete(id);
+      });
+    }
+    paintLiveSharing(entry);
+  });
+}
+
+function stopLiveSharing(entry, link) {
+  var sharing = entry.liveSharing;
+  var id = liveSharingId(link);
+  var op = sharing.stops.get(id) || { requestId: makeThoughtRequestId("sharing") };
+  if (op.pending) return;
+  op.pending = true;
+  sharing.stops.set(id, op);
+  sharing.revision++;
+  paintLiveSharing(entry);
+  return liveSharingRequest({
+    action: "dialogue_stop", topicId: link.topicId, sourceId: link.sourceId, requestId: op.requestId
+  }).then(function (data) {
+    op.pending = false;
+    if (data && data.sharingStopped === true && (!data.requestId || data.requestId === op.requestId)) sharing.stops.delete(id);
+    // A receipt does not describe other links or a subsequent re-share.
+    if (liveSharingBars(entry).length) return refreshLiveSharing(entry);
+  });
 }
 
 function uploadLiveSessionFiles(slotId, fileList) {
@@ -1888,11 +2204,19 @@ function openSplitView(cfg) {
   state.splitView.open = true;
   if (next.kind === "session" && next.hostId) {
     var entry = ensureLiveSessionCacheEntry(next.hostId, next.sessionId || "__new__", { title: next.title || "", workspaceDir: next.workspaceDir || "" });
+    if (typeof getLiveSlotScrollState === "function") {
+      var spSs = getLiveSlotScrollState(entry, "split");
+      if (spSs) {
+        spSs.forceScrollBottom = true;
+        spSs.stickBottom = true;
+        spSs.hasNewBelow = false;
+      }
+    }
     state.splitView.kind = "session";
     state.splitView.sessionKey = entry.key;
     renderSplitPane();
     registerLiveSessionDraftBinding("split", entry);
-    if (entry.sessionId !== "__new__") fetchLiveSessionHistory(entry.key, { silent: false, forceScrollBottom: true });
+    if (entry.sessionId !== "__new__") fetchLiveSessionHistory(entry.key, { silent: false, forceScrollBottom: true, targetSlot: "split" });
     scheduleLiveSyncTick();
   } else if (next.kind === "preview") {
     state.splitView.kind = "preview";
@@ -2152,52 +2476,177 @@ function dispatchPreviewFeedbackToProject(payload) {
   });
 }
 
-/* ===== 7. Overridden Views: Sidebar Sessions, Space Tabs Bar, Progress Bug Fix & 4-Group Catalog ===== */
+/* ===== 7. Overridden Views: Safety Stop, Sidebar Sessions, Space Tabs Bar, Progress Bug Fix & 4-Group Catalog ===== */
+function syncSafetyStopVisibility() {
+  var stopBtn = $("safetyStopBtn");
+  if (!stopBtn || !stopBtn.classList) return;
+  var isHalted = Boolean(state.safetyStatus && (state.safetyStatus.emergencyStopped || state.safetyStatus.halted));
+  var runs = (state.workflowOverview && Array.isArray(state.workflowOverview.runs)) ? state.workflowOverview.runs : [];
+  var hasRunningWorkflow = runs.some(function (r) {
+    if (!r) return false;
+    var st = String(r.status || "").trim().toLowerCase();
+    return st === "running" || st === "active" || st === "in_progress";
+  });
+  var hasBusySession = false;
+  var hosts = typeof getUnifiedHostsList === "function" ? getUnifiedHostsList() : [];
+  for (var hi = 0; hi < hosts.length && !hasBusySession; hi += 1) {
+    var h = hosts[hi];
+    if (!h || !h.online || h.isMobile || h.isWebAi) continue;
+    var slist = Array.isArray(h.sessions) ? h.sessions : [];
+    for (var si = 0; si < slist.length; si += 1) {
+      var s = slist[si];
+      if (!s) continue;
+      var rsUp = String(s.runState || "").trim().toUpperCase();
+      var stLow = String(s.status || "").trim().toLowerCase();
+      if (s.busy === true || stLow === "running" || rsUp === "RUN_STATE_RUNNING" || rsUp === "RUNNING") {
+        hasBusySession = true;
+        break;
+      }
+    }
+  }
+  if (!hasBusySession && state.liveSessionCache && typeof state.liveSessionCache === "object") {
+    var cacheKeys = Object.keys(state.liveSessionCache);
+    for (var ci = 0; ci < cacheKeys.length; ci += 1) {
+      var ce = state.liveSessionCache[cacheKeys[ci]];
+      if (ce && (ce.thinking === true || ce.sending === true)) {
+        hasBusySession = true;
+        break;
+      }
+    }
+  }
+  // Consistent rule across Home, Project, Workflow and Live Session views: never flicker on view switch.
+  var shouldShow = isHalted || hasRunningWorkflow || hasBusySession;
+  stopBtn.classList.toggle("is-quiet-hidden", !shouldShow);
+  stopBtn.classList.toggle("hidden", !shouldShow);
+  stopBtn.classList.toggle("is-halted", isHalted);
+}
+
+if (typeof renderGlobalBadges === "function") {
+  var _baseRenderGlobalBadges = renderGlobalBadges;
+  renderGlobalBadges = function () {
+    _baseRenderGlobalBadges();
+    syncSafetyStopVisibility();
+  };
+}
+
+if (typeof moveSpaceViewTabOrder === "function") {
+  var _baseMoveSpaceViewTabOrder = moveSpaceViewTabOrder;
+  moveSpaceViewTabOrder = function (tok, delta) {
+    var ok = _baseMoveSpaceViewTabOrder(tok, delta);
+    if (ok) {
+      var sp = getActiveSpaceObject();
+      var spKey = typeof getActiveSpaceKey === "function" ? getActiveSpaceKey() : ((sp && sp.spaceId) || "default");
+      var nextViews = (sp && sp.recipe && Array.isArray(sp.recipe.views)) ? sp.recipe.views.slice() : [];
+      if (nextViews.length > 0) {
+        if (!state.spaceCustomTabOrder || typeof state.spaceCustomTabOrder !== "object") {
+          state.spaceCustomTabOrder = {};
+        }
+        state.spaceCustomTabOrder[spKey] = nextViews;
+        if (typeof writeJsonPref === "function") {
+          writeJsonPref("exo_space_custom_tab_order_v1", state.spaceCustomTabOrder);
+        }
+        if (sp && sp.recipe) sp.recipe.customViewOrder = true;
+      }
+    }
+    return ok;
+  };
+}
+
+if (typeof resetCurrentSpaceDefaultTabs === "function") {
+  var _baseResetCurrentSpaceDefaultTabs = resetCurrentSpaceDefaultTabs;
+  resetCurrentSpaceDefaultTabs = function () {
+    var sp = getActiveSpaceObject();
+    var spKey = typeof getActiveSpaceKey === "function" ? getActiveSpaceKey() : ((sp && sp.spaceId) || "default");
+    if (state.spaceCustomTabOrder && Object.prototype.hasOwnProperty.call(state.spaceCustomTabOrder, spKey)) {
+      delete state.spaceCustomTabOrder[spKey];
+      if (typeof writeJsonPref === "function") {
+        writeJsonPref("exo_space_custom_tab_order_v1", state.spaceCustomTabOrder);
+      }
+    }
+    if (sp && sp.recipe) {
+      delete sp.recipe.customViewOrder;
+      sp.recipe.views = ["blueprint", "preview", "memory", "snapshots"];
+    }
+    return _baseResetCurrentSpaceDefaultTabs();
+  };
+}
+
 renderSidebarSessions = function () {
   var box = $("sidebarSessionsBox");
   if (!box) return;
   var hosts = getUnifiedHostsList();
   if (!hosts.length) {
     box.innerHTML = '<div style="padding:6px 9px;font-size:12px;color:var(--exo-ink-tertiary)">暂无在线 AI 软件</div>';
+    syncSafetyStopVisibility();
     return;
   }
+  if (!state.expandedSessionHosts || typeof state.expandedSessionHosts !== "object") {
+    state.expandedSessionHosts = {};
+  }
+  var collapsedMap = typeof readSidebarSessionHostCollapsedMap === "function"
+    ? readSidebarSessionHostCollapsedMap()
+    : ((state && state.sidebarSessionHostCollapsed) || {});
+  var DEFAULT_LIMIT = 5;
   var splitIconSvg = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>';
+  var chevronSvg = '<svg class="ic ic-xs tree-chevron session-host-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
 
-  box.innerHTML = hosts.map(function (h) {
+  function isHostExpandedAll(hostId) {
+    if (Object.prototype.hasOwnProperty.call(state.expandedSessionHosts, hostId)) {
+      return Boolean(state.expandedSessionHosts[hostId]);
+    }
+    return typeof isSidebarSessionHostExpandedAll === "function" && Boolean(isSidebarSessionHostExpandedAll(hostId));
+  }
+
+  function renderHostGroup(h) {
     var role = resolveRoleTheme(h.hostId, h.isMobile ? "mobile" : "host");
-    var dotCls = h.online ? "status-dot" : "status-dot muted";
+    var isCollapsed = Boolean(collapsedMap[h.hostId]);
+    var onlineAttr = h.online ? "1" : "0";
     if (h.isMobile) {
-      return '<div class="session-host-group">' +
-        '<button type="button" class="session-host-row" data-open-modal="pairModal">' +
+      return '<div class="session-host-group" data-exo-session-tree="1" data-host-online="' + onlineAttr + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+        '<button type="button" class="session-host-row" style="min-height:28px" data-open-modal="pairModal">' +
           '<span class="session-host-main">' +
             '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
             '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
           '</span>' +
-          '<span class="pill-chip">' + (h.online ? '已连接' : '配对') + '</span>' +
+          '<span class="pill-chip' + (h.online ? ' ok' : '') + '">' + (h.online ? '已连接' : '配对') + '</span>' +
         '</button>' +
       '</div>';
     }
     if (h.isWebAi || h.hostId === "web-ai") {
-      var webSubs = (Array.isArray(h.sessions) ? h.sessions : []).slice(0, 4).map(function (wsItem) {
+      var allWeb = Array.isArray(h.sessions) ? h.sessions : [];
+      var showAllWeb = isHostExpandedAll(h.hostId);
+      var visibleWeb = showAllWeb ? allWeb : allWeb.slice(0, DEFAULT_LIMIT);
+      var webHidden = Math.max(0, allWeb.length - DEFAULT_LIMIT);
+      var webSubs = visibleWeb.map(function (wsItem) {
         var stLabel = wsItem.status === "ready" ? "在线" : "待验证";
         var webTitle = stripSystemCodeTokens(String(wsItem.title || wsItem.providerId || "").trim());
         if (isEmptyOrBracketOnly(webTitle) || isNoiseDisplayName(webTitle)) webTitle = "网页 AI · 活跃会话";
-        return '<button type="button" class="session-sub-item" data-open-modal="webAiModal">' +
+        return '<button type="button" class="session-sub-item" style="min-height:28px" data-open-modal="webAiModal">' +
           '<span class="session-sub-top">' +
             '<span class="session-sub-title">' + escapeHtml(webTitle) + '</span>' +
             '<span class="session-sub-state">' + escapeHtml(stLabel) + '</span>' +
           '</span>' +
         '</button>';
-      }).join("");
-      return '<div class="session-host-group">' +
-        '<button type="button" class="session-host-row" data-open-modal="webAiModal">' +
-          '<span class="session-host-main">' +
-            '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
-            '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
-          '</span>' +
-          '<span class="pill-chip">' + (h.online ? (h.sessionCount + ' 在线') : '连接') + '</span>' +
-        '</button>' +
-        webSubs +
+      }).join("") + (allWeb.length > DEFAULT_LIMIT
+        ? '<button type="button" class="session-sub-item session-sub-more-btn" style="min-height:28px" data-toggle-expand-host-sessions="' + escapeHtml(h.hostId) + '" aria-expanded="' + (showAllWeb ? 'true' : 'false') + '">' +
+            '<span class="session-sub-top"><span class="session-sub-title">' + (showAllWeb ? ('收起其余 ' + webHidden + ' 个会话') : ('展开其余 ' + webHidden + ' 个会话')) + '</span></span>' +
+          '</button>'
+        : '');
+      var hasWebKids = allWeb.length > 0;
+      return '<div class="session-host-group sidebar-tree-group' + (hasWebKids && isCollapsed ? ' is-collapsed' : ' is-open') + '" data-exo-session-tree="1" data-host-online="' + onlineAttr + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+        '<div class="session-host-head" style="display:flex;align-items:center;gap:2px;min-width:0">' +
+          (hasWebKids
+            ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话') + '">' + chevronSvg + '</button>'
+            : '') +
+          '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-modal="webAiModal">' +
+            '<span class="session-host-main">' +
+              '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
+              '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
+            '</span>' +
+            '<span class="pill-chip">' + (h.online ? (h.sessionCount + ' 在线') : '连接') + '</span>' +
+          '</button>' +
+        '</div>' +
+        (hasWebKids ? ('<div class="session-host-children tree-group-body' + (isCollapsed ? ' hidden' : '') + '">' + webSubs + '</div>') : '') +
       '</div>';
     }
 
@@ -2214,17 +2663,25 @@ renderSidebarSessions = function () {
       var rawT = String(sItem.title || sItem.name || sItem.workspaceName || "").trim();
       var cleanTitle = sanitizeSessionDisplayTitle(rawT, h.hostId, sItem);
       if (isEmptyOrBracketOnly(cleanTitle)) cleanTitle = friendlyHostName(h.hostId, h.hostId) + " 会话";
-      if (isHeartbeatSessionTitle(rawT)) {
-        if (fallbackUnique.length === 0) fallbackUnique.push({ s: sItem, sid: sKey, baseTitle: cleanTitle });
+      if (isInternalNoiseSessionTitle(rawT) || isInternalNoiseSessionTitle(cleanTitle)) {
+        if (fallbackUnique.length === 0 && !/外部路由桥接上下文|worker\.relay|^\[DSH\s*外骨骼工作台/i.test(rawT)) {
+          fallbackUnique.push({ s: sItem, sid: sKey, baseTitle: cleanTitle });
+        }
       } else {
         realUnique.push({ s: sItem, sid: sKey, baseTitle: cleanTitle });
       }
     }
     var allUnique = realUnique.length > 0 ? realUnique : fallbackUnique;
-    var deduped = allUnique.slice(0, 6);
-    var hiddenCount = Math.max(0, allUnique.length - deduped.length);
+    var showAll = isHostExpandedAll(h.hostId);
+    var visibleList = showAll ? allUnique : allUnique.slice(0, DEFAULT_LIMIT);
+    var hiddenCount = Math.max(0, allUnique.length - DEFAULT_LIMIT);
+    var hasBusy = allUnique.some(function (it) {
+      var s = it && it.s;
+      return Boolean(s && (s.busy === true || s.status === "running" || s.runState === "RUN_STATE_RUNNING"));
+    });
+    var dotCls = h.online ? (hasBusy ? "status-dot pulse" : "status-dot") : "status-dot muted";
 
-    var subsHtml = deduped.map(function (entry) {
+    var subsHtml = visibleList.map(function (entry) {
       var s = entry.s;
       var sid = entry.sid;
       var title = entry.baseTitle;
@@ -2254,7 +2711,7 @@ renderSidebarSessions = function () {
         : (title + (unknownState ? "（状态待核实，点击在主区打开实时会话）" : "（点击在主区打开实时会话）"));
 
       return '<div class="session-sub-wrap' + (isAct ? ' is-active' : '') + '">' +
-        '<button type="button" class="session-sub-item' + (subLine ? ' has-detail' : '') + '" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
+        '<button type="button" class="session-sub-item' + (subLine ? ' has-detail' : '') + '" style="min-height:28px" title="' + escapeHtml(tip) + '" data-open-session-peek="' + escapeHtml(h.hostId) + '" data-session-id="' + escapeHtml(sid) + '" data-session-title="' + escapeHtml(title) + '">' +
           '<span class="session-sub-top">' +
             '<span class="session-sub-title">' + escapeHtml(title) + '</span>' +
             statusIndicator +
@@ -2265,46 +2722,95 @@ renderSidebarSessions = function () {
           splitIconSvg +
         '</button>' +
       '</div>';
-    }).join("") + (hiddenCount > 0
-      ? '<button type="button" class="session-sub-item" data-open-host-peek="' + escapeHtml(h.hostId) + '" style="opacity:0.72">' +
-          '<span class="session-sub-top"><span class="session-sub-title">还有 ' + hiddenCount + ' 个会话…</span></span>' +
+    }).join("") + (allUnique.length > DEFAULT_LIMIT
+      ? '<button type="button" class="session-sub-item session-sub-more-btn" style="min-height:28px" data-toggle-expand-host-sessions="' + escapeHtml(h.hostId) + '" aria-expanded="' + (showAll ? 'true' : 'false') + '">' +
+          '<span class="session-sub-top">' +
+            '<span class="session-sub-title">' + (showAll ? ('收起其余 ' + hiddenCount + ' 个会话') : ('展开其余 ' + hiddenCount + ' 个会话')) + '</span>' +
+          '</span>' +
         '</button>'
       : '');
 
-    var countPill = h.online && h.sessionCount > 0
-      ? '<span class="nav-count" style="margin-right:4px">' + h.sessionCount + '</span>'
+    var visibleCountNum = allUnique.length > 0 ? allUnique.length : Number(h.sessionCount || 0);
+    var countPill = h.online && visibleCountNum > 0
+      ? '<span class="nav-count exo-num" style="margin-right:4px">' + visibleCountNum + '</span>'
       : '';
-    return '<div class="session-host-group">' +
-      '<button type="button" class="session-host-row" data-open-host-peek="' + escapeHtml(h.hostId) + '" title="打开 ' + escapeHtml(h.label) + ' 实时会话">' +
-        '<span class="session-host-main">' +
-          '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
-          '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
-        '</span>' +
-        '<span style="display:inline-flex;align-items:center;gap:4px">' + countPill + '<span class="' + dotCls + '"></span></span>' +
-      '</button>' +
-      subsHtml +
+    var hasKids = allUnique.length > 0;
+    return '<div class="session-host-group sidebar-tree-group' + (hasKids && isCollapsed ? ' is-collapsed' : ' is-open') + '" data-exo-session-tree="1" data-host-online="' + onlineAttr + '" data-host-group-id="' + escapeHtml(h.hostId) + '">' +
+      '<div class="session-host-head" style="display:flex;align-items:center;gap:2px;min-width:0">' +
+        (hasKids
+          ? '<button type="button" class="icon-btn icon-btn-compact tree-group-toggle session-host-toggle" style="flex:0 0 26px;width:26px;height:28px;padding:0;justify-content:center" data-toggle-session-host-group="' + escapeHtml(h.hostId) + '" aria-expanded="' + (isCollapsed ? 'false' : 'true') + '" title="' + escapeHtml((isCollapsed ? '展开 ' : '收起 ') + h.label + ' 会话列表') + '">' + chevronSvg + '</button>'
+          : '') +
+        '<button type="button" class="session-host-row" style="flex:1 1 auto;min-width:0;min-height:28px" data-open-host-peek="' + escapeHtml(h.hostId) + '" title="打开 ' + escapeHtml(h.label) + ' 实时会话">' +
+          '<span class="session-host-main">' +
+            '<span class="exo-avatar sm ' + role.cls + '" data-state="' + (h.online ? 'active' : 'offline') + '">' + role.abbr + '</span>' +
+            '<span class="session-host-name">' + escapeHtml(h.label) + '</span>' +
+          '</span>' +
+          '<span style="display:inline-flex;align-items:center;gap:4px">' + countPill + '<span class="' + dotCls + '"></span></span>' +
+        '</button>' +
+      '</div>' +
+      (hasKids ? ('<div class="session-host-children tree-group-body' + (isCollapsed ? ' hidden' : '') + '">' + subsHtml + '</div>') : '') +
     '</div>';
-  }).join("");
+  }
+
+  var onlineHosts = hosts.filter(function (h) { return Boolean(h && h.online); });
+  var offlineHosts = hosts.filter(function (h) { return Boolean(h && !h.online); });
+  var onlineHtml = onlineHosts.length > 0
+    ? onlineHosts.map(renderHostGroup).join("")
+    : '<div style="padding:4px 8px;font-size:11.5px;color:var(--exo-ink-tertiary)">暂无在线 AI 软件</div>';
+  var offlineOpenAttr = (state && state.sidebarOfflineHostsOpen) ? " open" : "";
+  var offlineHtml = offlineHosts.length > 0
+    ? '<details class="sidebar-offline-hosts" data-exo-offline-hosts="1"' + offlineOpenAttr + '>' +
+        '<summary style="cursor:pointer;user-select:none;font-size:11.5px;color:var(--exo-ink-tertiary);padding:5px 8px;min-height:26px;display:flex;align-items:center;justify-content:space-between;border-radius:6px">' +
+          '<span>可连接的其他 AI (' + offlineHosts.length + ')</span>' +
+        '</summary>' +
+        '<div class="sidebar-offline-hosts-body" style="padding-top:2px">' + offlineHosts.map(renderHostGroup).join("") + '</div>' +
+      '</details>'
+    : '';
+  box.innerHTML = onlineHtml + offlineHtml;
+  syncSafetyStopVisibility();
 };
 
 renderSpaceTabsBar = function () {
   var bar = $("spaceTabsBar");
   if (!bar) return;
+  var isGlobalPureStage = (state.activeView === "home" || state.activeView === "swarm") && !state.splitPaneOpen;
+  var isAllHandsRoom = state.activeView === "rooms" && state.activeSpaceId === "@all";
+  var hideOnPureStage = isGlobalPureStage || (isAllHandsRoom && !state.splitPaneOpen);
+  if (bar.classList) bar.classList.toggle("is-home-clean-hidden", hideOnPureStage);
   var sp = getActiveSpaceObject();
-  var recipe = (sp && sp.recipe) || { templateId: "research_dev", views: ["blueprint", "preview", "snapshots"], widgets: [] };
+  var spKey = typeof getActiveSpaceKey === "function" ? getActiveSpaceKey() : ((sp && sp.spaceId) || "default");
+  var recipe = (sp && sp.recipe) || { templateId: "research_dev", views: ["blueprint", "preview", "memory", "snapshots"], widgets: [] };
   var hiddenMap = getCurrentSpaceHiddenViews();
-  var rawViews = Array.isArray(recipe.views) ? recipe.views.slice() : [];
+  var CANONICAL_DEFAULTS = ["blueprint", "preview", "memory", "snapshots"];
+  var savedCustomOrder = (state.spaceCustomTabOrder && Array.isArray(state.spaceCustomTabOrder[spKey]) && state.spaceCustomTabOrder[spKey].length > 0)
+    ? state.spaceCustomTabOrder[spKey]
+    : null;
+  var hasUserCustomOrder = Boolean(savedCustomOrder || (recipe && recipe.customViewOrder === true));
+  var rawViews = Array.isArray(savedCustomOrder || recipe.views) ? (savedCustomOrder || recipe.views).slice() : [];
   var moduleViews = [];
-  for (var rv = 0; rv < rawViews.length; rv += 1) {
-    var tokRaw = String(rawViews[rv] || "").trim();
-    if (!tokRaw || tokRaw === "home" || tokRaw === "chat" || tokRaw === "local_apps") continue;
-    if (tokRaw === "extensions") tokRaw = "snapshots";
-    if (moduleViews.indexOf(tokRaw) < 0) moduleViews.push(tokRaw);
-  }
-  var defaults = ["blueprint", "preview", "memory", "snapshots"];
-  for (var di = 0; di < defaults.length; di += 1) {
-    if (moduleViews.indexOf(defaults[di]) < 0 && !hiddenMap[defaults[di]]) {
-      moduleViews.push(defaults[di]);
+  if (hasUserCustomOrder) {
+    for (var rv = 0; rv < rawViews.length; rv += 1) {
+      var tokRaw = String(rawViews[rv] || "").trim();
+      if (!tokRaw || tokRaw === "home" || tokRaw === "chat" || tokRaw === "local_apps") continue;
+      if (tokRaw === "extensions" || tokRaw === "vault") tokRaw = "snapshots";
+      if (moduleViews.indexOf(tokRaw) < 0) moduleViews.push(tokRaw);
+    }
+    for (var di = 0; di < CANONICAL_DEFAULTS.length; di += 1) {
+      if (moduleViews.indexOf(CANONICAL_DEFAULTS[di]) < 0 && !hiddenMap[CANONICAL_DEFAULTS[di]]) {
+        moduleViews.push(CANONICAL_DEFAULTS[di]);
+      }
+    }
+  } else {
+    // Unified default tab order across every project: blueprint -> preview -> memory -> snapshots
+    for (var cd = 0; cd < CANONICAL_DEFAULTS.length; cd += 1) {
+      if (!hiddenMap[CANONICAL_DEFAULTS[cd]]) moduleViews.push(CANONICAL_DEFAULTS[cd]);
+    }
+    for (var ev = 0; ev < rawViews.length; ev += 1) {
+      var extraTok = String(rawViews[ev] || "").trim();
+      if (!extraTok || extraTok === "home" || extraTok === "chat" || extraTok === "local_apps") continue;
+      if (extraTok === "extensions" || extraTok === "vault") extraTok = "snapshots";
+      if (CANONICAL_DEFAULTS.indexOf(extraTok) >= 0) continue;
+      if (moduleViews.indexOf(extraTok) < 0 && !hiddenMap[extraTok]) moduleViews.push(extraTok);
     }
   }
 
@@ -2313,25 +2819,50 @@ renderSpaceTabsBar = function () {
     (state.activeViewReplacements && typeof state.activeViewReplacements === "object") ? state.activeViewReplacements : {},
     (recipe.replacedDefaults && typeof recipe.replacedDefaults === "object") ? recipe.replacedDefaults : {}
   );
-  var stageExts = getSpaceScopedExtensions(sp).filter(function (ext) {
-    return ext.slot === "view" || (Array.isArray(ext.slotTypes) && ext.slotTypes.indexOf("stage_tab") >= 0);
+  var scopedExts = getSpaceScopedExtensions(sp);
+  var stageExts = scopedExts.filter(function (ext) {
+    return ext && (ext.slot === "view" || (Array.isArray(ext.slotTypes) && ext.slotTypes.indexOf("stage_tab") >= 0));
   });
+  var allEnabledExts = (Array.isArray(state.extensions) ? state.extensions : []).filter(function (ext) {
+    return ext && ext.enabled !== false;
+  });
+
+  function resolveReplacedExtForToken(tok) {
+    var aliases = tok === "snapshots"
+      ? ["snapshots", "vault", "extensions"]
+      : (tok === "blueprint" ? ["blueprint", "progress"] : [tok]);
+    var repId = "";
+    for (var ai = 0; ai < aliases.length; ai += 1) {
+      var val = activeReplacements[aliases[ai]];
+      if (typeof val === "string" && val.trim()) {
+        repId = val.trim();
+        break;
+      }
+    }
+    if (!repId) return null;
+    var hit = stageExts.find(function (e) { return e && e.id === repId; });
+    if (!hit) hit = scopedExts.find(function (e) { return e && e.id === repId; });
+    if (!hit) hit = allEnabledExts.find(function (e) { return e && e.id === repId; }) || null;
+    return hit;
+  }
 
   var activeTicketCnt = typeof getCurrentProjectActiveTicketCount === "function" ? getCurrentProjectActiveTicketCount() : 0;
   var tabsHtml = [];
   var seen = {};
+  var shownReplacedExtIds = {};
   for (var i = 0; i < moduleViews.length; i += 1) {
     var tok = String(moduleViews[i] || "").trim();
     if (!tok || seen[tok] || hiddenMap[tok]) continue;
     seen[tok] = true;
     var targetStage = mapSpaceViewTokenToStage(tok);
-    var replacedByExtId = activeReplacements[tok] || "";
-    var replacedExt = replacedByExtId ? stageExts.find(function (e) { return e.id === replacedByExtId; }) : null;
+    var replacedExt = resolveReplacedExtForToken(tok);
+    if (replacedExt && replacedExt.id) shownReplacedExtIds[replacedExt.id] = true;
     var isAct = replacedExt
       ? (state.activeView === "ext_stage" && state.activeStageExtensionId === replacedExt.id)
       : (state.activeView === targetStage);
     var label = SPACE_VIEW_LABELS[tok] || tok;
     if (tok === "preview" && sp.templateId === "academic_write") label = "文稿预览";
+    var tabDisplayLabel = sanitizePlainCopy(replacedExt ? (replacedExt.name || label) : label);
     var btnAttr = replacedExt
       ? ('data-open-ext-stage="' + escapeHtml(replacedExt.id) + '"')
       : ('data-space-tab-view="' + escapeHtml(tok) + '"');
@@ -2339,67 +2870,105 @@ renderSpaceTabsBar = function () {
       ? '<span class="space-tab-count exo-num">' + activeTicketCnt + '</span>'
       : '';
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn' + (isAct ? ' is-active' : '') + (replacedExt ? ' is-ext' : '') + '" ' + btnAttr + '>' +
-        '<span>' + escapeHtml(sanitizePlainCopy(replacedExt ? (replacedExt.name || label) : label)) + '</span>' +
+      '<button type="button" class="space-tab-btn' + (isAct ? ' is-active' : '') + (replacedExt ? ' is-ext' : '') + '" ' + btnAttr +
+        ' data-space-tab-ctx="view" data-space-tab-key="' + escapeHtml(tok) + '" data-space-tab-label="' + escapeHtml(tabDisplayLabel) + '"' +
+        ' title="点击切换；右键或鼠标中键可关闭此标签">' +
+        '<span>' + escapeHtml(tabDisplayLabel) + '</span>' +
         bpCountBadgeHtml +
         (replacedExt ? '<span class="ext-tag">扩展</span>' : '') +
-        '<span class="space-tab-close" data-hide-space-view="' + escapeHtml(tok) + '" title="从当前标签条隐藏">&#215;</span>' +
       '</button>'
     );
   }
 
   for (var j = 0; j < stageExts.length; j += 1) {
     var ext = stageExts[j];
-    var alreadyShown = Object.keys(activeReplacements).some(function (vk) {
-      return activeReplacements[vk] === ext.id && seen[vk] && !hiddenMap[vk];
-    });
-    if (alreadyShown || hiddenMap["ext:" + ext.id]) continue;
+    if (!ext || !ext.id || shownReplacedExtIds[ext.id] || hiddenMap["ext:" + ext.id]) continue;
     var extAct = state.activeView === "ext_stage" && state.activeStageExtensionId === ext.id;
+    var extKey = "ext:" + ext.id;
+    var extLabel = sanitizePlainCopy(ext.name || ext.id);
     tabsHtml.push(
-      '<button type="button" class="space-tab-btn is-ext' + (extAct ? ' is-active' : '') + '" data-open-ext-stage="' + escapeHtml(ext.id) + '">' +
-        '<span>' + escapeHtml(sanitizePlainCopy(ext.name || ext.id)) + '</span>' +
+      '<button type="button" class="space-tab-btn is-ext' + (extAct ? ' is-active' : '') + '" data-open-ext-stage="' + escapeHtml(ext.id) + '"' +
+        ' data-space-tab-ctx="ext" data-space-tab-key="' + escapeHtml(extKey) + '" data-space-tab-label="' + escapeHtml(extLabel) + '"' +
+        ' title="点击切换；右键或鼠标中键可关闭此标签">' +
+        '<span>' + escapeHtml(extLabel) + '</span>' +
         '<span class="ext-tag">扩展</span>' +
       '</button>'
     );
   }
 
-  // Open Multi-Harness Live Session Tabs
+  // Resolve current project scope before rendering live session tabs so tabs NEVER leak across projects
+  var isHomeOverview = state.activeView === "home";
+  var isProjModuleStage = state.activeView === "blueprint" || state.activeView === "preview" || state.activeView === "memory" || state.activeView === "vault" || state.activeView === "ext_stage";
+  var curRealWs = typeof getTargetWorkspaceDir === "function" ? getTargetWorkspaceDir() : "";
+  var matchedRealProjSp = (isProjModuleStage && sp && (sp.isCustomGroup || sp.isAllSpace) && curRealWs)
+    ? ((state.spaces || []).find(function (s) { return s && s.workspaceDir && sameWorkspace(s.workspaceDir, curRealWs); }) || null)
+    : null;
+  var effectiveSp = matchedRealProjSp || sp;
+  var dispName = isHomeOverview
+    ? "总览"
+    : (effectiveSp.isAllSpace
+      ? "全员群"
+      : (effectiveSp.isTopicSpace || effectiveSp.isCustomGroup
+        ? sanitizePlainCopy(effectiveSp.displayName || effectiveSp.name)
+        : cleanHumanWorkspaceName(effectiveSp.displayName || effectiveSp.name, effectiveSp.workspaceDir)));
+  var isRoomSpace = !isHomeOverview && Boolean(effectiveSp.isAllSpace || effectiveSp.isCustomGroup);
+  var primaryTargetView = isHomeOverview ? "home" : (isRoomSpace ? "rooms" : "home");
+  var primaryActive = isHomeOverview || (isRoomSpace && state.activeView === "rooms");
+  var primaryTitle = isHomeOverview
+    ? "全部项目总览；右键可批量管理其他标签"
+    : ("点击回到「" + dispName + "」；右键可批量管理其他标签");
+  var primaryRoomWs = effectiveSp.isAllSpace ? "@all" : (effectiveSp.workspaceDir || "");
+  var curScopeWs = (!isHomeOverview && !effectiveSp.isAllSpace)
+    ? String(curRealWs || primaryRoomWs || "").trim()
+    : "";
+
+  // Open Multi-Harness Live Session Tabs (strictly scoped to current project or currently active session)
   var openTabs = Array.isArray(state.openLiveSessions) ? state.openLiveSessions : [];
   for (var lt = 0; lt < openTabs.length; lt += 1) {
     var tab = openTabs[lt];
     if (!tab || !tab.key) continue;
-    var role = resolveRoleTheme(tab.hostId, "host");
     var tabAct = state.activeView === "live_session" && state.activeLiveSessionKey === tab.key;
+    if (!tabAct && curScopeWs) {
+      var cachedTabEntry = state.liveSessionCache ? state.liveSessionCache[tab.key] : null;
+      var tabWs = String((cachedTabEntry && cachedTabEntry.workspaceDir) || tab.workspaceDir || "").trim();
+      var tabOriginWs = String(tab.originWorkspaceDir || "").trim();
+      var belongsToCurScope = false;
+      if (tabWs) {
+        if (sameWorkspace(tabWs, curScopeWs)) {
+          belongsToCurScope = true;
+        } else {
+          var tabRegSpace = findRegisteredSpaceByWorkspace(tabWs);
+          if (!tabRegSpace && tabOriginWs && sameWorkspace(tabOriginWs, curScopeWs)) {
+            belongsToCurScope = true;
+          }
+        }
+      } else if (tabOriginWs) {
+        belongsToCurScope = sameWorkspace(tabOriginWs, curScopeWs);
+      } else {
+        belongsToCurScope = true;
+      }
+      if (!belongsToCurScope) continue;
+    }
+    var role = resolveRoleTheme(tab.hostId, "host");
+    var liveHostName = friendlyHostName(tab.hostId, tab.hostId);
+    var liveLabel = tab.title || liveHostName;
+    var liveTitle = (tab.title ? (liveHostName + " · " + tab.title) : liveHostName) + " — 点击切换；右键或鼠标中键可关闭此标签";
     tabsHtml.push(
-      '<button type="button" class="space-live-tab' + (tabAct ? ' is-active' : '') + '" data-open-live-tab="' + escapeHtml(tab.key) + '" title="' + escapeHtml(friendlyHostName(tab.hostId, tab.hostId) + " · " + (tab.title || "")) + '">' +
+      '<button type="button" class="space-live-tab' + (tabAct ? ' is-active' : '') + '" data-open-live-tab="' + escapeHtml(tab.key) + '"' +
+        ' data-space-tab-ctx="live" data-space-tab-key="' + escapeHtml(tab.key) + '" data-space-tab-label="' + escapeHtml(liveLabel) + '"' +
+        ' title="' + escapeHtml(liveTitle) + '">' +
         '<span class="space-live-tab-dot ' + role.cls + '"></span>' +
-        '<span class="space-live-tab-title">' + escapeHtml(tab.title || friendlyHostName(tab.hostId, tab.hostId)) + '</span>' +
-        '<span class="space-live-tab-close" data-close-live-tab="' + escapeHtml(tab.key) + '" title="关闭会话标签">&#215;</span>' +
+        '<span class="space-live-tab-title">' + escapeHtml(liveLabel) + '</span>' +
       '</button>'
     );
   }
 
   if (state.activeView === "compare_stage") {
-    tabsHtml.push('<button type="button" class="space-tab-btn is-active" data-jump-view="compare_stage"><span>方案对比</span></button>');
+    tabsHtml.push('<button type="button" class="space-tab-btn is-active" data-jump-view="compare_stage" data-space-tab-ctx="temp" data-space-tab-key="compare_stage" data-space-tab-label="方案对比" title="点击切换；右键或鼠标中键可关闭此标签"><span>方案对比</span></button>');
   }
   if (state.activeView === "collab") {
-    tabsHtml.push('<button type="button" class="space-tab-btn is-active" data-jump-view="collab"><span>工作流</span></button>');
+    tabsHtml.push('<button type="button" class="space-tab-btn is-active" data-jump-view="collab" data-space-tab-ctx="temp" data-space-tab-key="collab" data-space-tab-label="工作流" title="点击切换；右键或鼠标中键可关闭此标签"><span>工作流</span></button>');
   }
-
-  // Critical fix: On "home" (全部项目 overview), the first pill MUST clearly say "总览" instead of projects[0]!
-  var isHomeOverview = state.activeView === "home";
-  var dispName = isHomeOverview
-    ? "总览"
-    : (sp.isAllSpace
-      ? "全员群"
-      : (sp.isTopicSpace || sp.isCustomGroup
-        ? sanitizePlainCopy(sp.displayName || sp.name)
-        : cleanHumanWorkspaceName(sp.displayName || sp.name, sp.workspaceDir)));
-  var isRoomSpace = !isHomeOverview && Boolean(sp.isAllSpace || sp.isCustomGroup);
-  var primaryTargetView = isHomeOverview ? "home" : (isRoomSpace ? "rooms" : "home");
-  var primaryActive = isHomeOverview || (isRoomSpace && state.activeView === "rooms");
-  var primaryTitle = isHomeOverview ? "全部项目总览" : ("回到「" + dispName + "」");
-  var primaryRoomWs = sp.isAllSpace ? "@all" : (sp.workspaceDir || "");
 
   var splitActive = Boolean(state.splitView && state.splitView.open);
   var splitBtnHtml =
@@ -2418,17 +2987,44 @@ renderSpaceTabsBar = function () {
         (renderedCount > 0 ? ('<span class="exo-num">(' + renderedCount + ')</span>') : '') +
       '</button>');
 
+  var projChatActive = state.activeView === "rooms" && !isAllHandsRoom;
+  var projSessActive = state.activeView === "live_session";
+  var scopedSessions = collectProjectScopedSessions(curRealWs || primaryRoomWs, dispName);
+  var matchedSessCount = scopedSessions.matched.length;
+  var projQuickNavHtml = (!isHomeOverview && !effectiveSp.isAllSpace)
+    ? ('<div class="space-proj-quick-nav" style="flex:0 0 auto;flex-shrink:0" role="group" aria-label="项目对话与会话直达">' +
+        '<button type="button" class="space-proj-quick-btn' + (projChatActive ? ' is-active' : '') + '" id="spaceProjChatBtn" data-space-proj-chat="' + escapeHtml(curRealWs || primaryRoomWs || "") + '" title="进入「' + escapeHtml(dispName) + '」专属项目群聊">' +
+          '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 21l1.4-5.1A8.5 8.5 0 1 1 21 12Z"/></svg>' +
+          '<span>群聊</span>' +
+        '</button>' +
+        '<button type="button" class="space-proj-quick-btn' + (projSessActive ? ' is-active' : '') + '" id="spaceProjSessionsBtn" data-space-proj-sessions="' + escapeHtml(curRealWs || primaryRoomWs || "") + '" title="查找「' + escapeHtml(dispName) + '」相关的单聊会话或新建对话">' +
+          '<svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>' +
+          '<span>会话' + (matchedSessCount > 0 ? (' <em class="exo-num">' + matchedSessCount + '</em>') : '') + '</span>' +
+          '<svg class="ic ic-xs space-quick-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>' +
+        '</button>' +
+      '</div>')
+    : '';
+
   bar.innerHTML =
-    '<div class="space-tabs-badge">' +
-      '<button type="button" class="space-context-pill space-primary-tab' + (primaryActive ? ' is-active' : '') + '" data-space-primary-tab="' + escapeHtml(primaryTargetView) + '" data-space-primary-ws="' + escapeHtml(primaryRoomWs) + '" title="' + escapeHtml(primaryTitle) + '">' +
+    '<div class="space-tabs-badge" style="flex:0 0 auto;flex-shrink:0">' +
+      '<button type="button" class="space-context-pill space-primary-tab' + (primaryActive ? ' is-active' : '') + '" data-space-primary-tab="' + escapeHtml(primaryTargetView) + '" data-space-primary-ws="' + escapeHtml(primaryRoomWs) + '" data-space-tab-ctx="primary" data-space-tab-key="primary" data-space-tab-label="' + escapeHtml(dispName) + '" title="' + escapeHtml(primaryTitle) + '">' +
         '<span class="space-primary-label">' + escapeHtml(dispName) + '</span>' +
       '</button>' +
     '</div>' +
-    '<div class="space-tabs-scroll">' +
+    projQuickNavHtml +
+    '<div class="space-tabs-scroll" style="flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden">' +
       tabsHtml.join("") +
-      '<button type="button" class="space-tab-add" id="spaceTabsAddExtBtn" title="从全部功能中打开更多模块或扩展">添加</button>' +
     '</div>' +
-    '<div class="space-tabs-right">' + splitBtnHtml + rightBtnHtml + '</div>';
+    '<button type="button" class="space-tab-add" id="spaceTabsAddExtBtn" style="flex:0 0 auto;flex-shrink:0" title="添加或移除当前标签栏里的模块">添加</button>' +
+    '<div class="space-tabs-right" style="flex:0 0 auto;flex-shrink:0">' + splitBtnHtml + rightBtnHtml + '</div>';
+
+  try {
+    var scrollArea = bar.querySelector ? bar.querySelector(".space-tabs-scroll") : null;
+    var activeTabEl = scrollArea && scrollArea.querySelector ? scrollArea.querySelector(".is-active") : null;
+    if (activeTabEl && typeof activeTabEl.scrollIntoView === "function") {
+      activeTabEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
+  } catch (_scrollErr) {}
 };
 
 /* Fix 0-ticket 100% progress contradiction & unify workflow jump labels in Side Workbench */
@@ -2536,18 +3132,18 @@ renderCatalogModal = function () {
       { id: "snapshots", label: "历史版本" }
     ];
     strip.innerHTML =
-      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
-        '<span style="font-size:12.5px;font-weight:600;color:var(--exo-ink-primary)">当前项目顶部显示</span>' +
-        '<span style="font-size:11.5px;color:var(--exo-ink-tertiary)">按项目记住</span>' +
-      '</div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">' +
-        allViewChoices.map(function (vc) {
-          var active = !hiddenMap[vc.id];
-          return '<button type="button" class="filter-chip soft-chip' + (active ? ' active' : '') + '" data-toggle-space-view="' + escapeHtml(vc.id) + '">' +
-            (active ? '已开启 · ' : '+ 开启 ') + escapeHtml(vc.label) +
-          '</button>';
-        }).join("") +
-      '</div>';
+      '<details class="catalog-secondary-fold">' +
+        '<summary class="catalog-secondary-summary"><span>自定义项目内二级标签</span><span style="font-size:11.5px;color:var(--exo-ink-tertiary)">进入项目模块时生效</span></summary>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' +
+          allViewChoices.map(function (vc) {
+            var active = !hiddenMap[vc.id];
+            return '<button type="button" class="catalog-switch-chip' + (active ? ' is-on' : '') + '" data-toggle-space-view="' + escapeHtml(vc.id) + '">' +
+              '<span class="catalog-switch-dot"></span>' +
+              '<span>' + escapeHtml(vc.label) + '</span>' +
+            '</button>';
+          }).join("") +
+        '</div>' +
+      '</details>';
   }
   if (ecoBanner) ecoBanner.innerHTML = renderDetectedEcosystemsBannerHtml();
 
@@ -2555,13 +3151,25 @@ renderCatalogModal = function () {
   var remoteItems = (catData && Array.isArray(catData.items)) ? catData.items : [];
   var seenIds = {};
   var seenIntent = {};
+  var itemsByIntent = {};
   var items = [];
+  var HISTORY_KEYWORDS = ["历史", "历史版本", "历史记录", "快照", "恢复", "撤回", "撤销", "找回", "找回成果与版本", "备份", "vault", "snapshots"];
   var intentKeyOf = function (it) {
     var h = it && it.actionHint;
     if (!h || !h.kind || !h.target) return "";
-    var tgt = h.target === "extensions" ? "snapshots" : h.target;
+    var tgt = (h.target === "extensions" || h.target === "vault") ? "snapshots" : h.target;
     if (tgt === "snapshots" && (h.kind === "open_view" || h.kind === "assemble_widget")) return "semantic:snapshots";
     return h.kind + ":" + tgt;
+  };
+  var mergeKeywordsInto = function (targetItem, extraKeywords) {
+    if (!targetItem) return;
+    var cur = Array.isArray(targetItem.keywords) ? targetItem.keywords.slice() : [];
+    var add = Array.isArray(extraKeywords) ? extraKeywords : [];
+    for (var ki = 0; ki < add.length; ki += 1) {
+      var kw = String(add[ki] || "").trim();
+      if (kw && cur.indexOf(kw) < 0) cur.push(kw);
+    }
+    targetItem.keywords = cur;
   };
   for (var ri = 0; ri < remoteItems.length; ri += 1) {
     var rIt = remoteItems[ri];
@@ -2569,21 +3177,80 @@ renderCatalogModal = function () {
     var normR = normalizeCatalogItem(rIt);
     seenIds[normR.id] = true;
     var ikR = intentKeyOf(normR);
-    if (ikR) seenIntent[ikR] = true;
+    if (ikR) {
+      seenIntent[ikR] = true;
+      itemsByIntent[ikR] = normR;
+      if (ikR === "semantic:snapshots") mergeKeywordsInto(normR, HISTORY_KEYWORDS);
+    }
     items.push(normR);
   }
   for (var bi = 0; bi < BUILTIN_ALL_FEATURES.length; bi += 1) {
     var bIt = BUILTIN_ALL_FEATURES[bi];
     if (!bIt || isBannedWatchdogCatalogItem(bIt) || seenIds[bIt.id]) continue;
-    var ikB = intentKeyOf(bIt);
-    if (ikB && seenIntent[ikB]) continue;
-    seenIds[bIt.id] = true;
-    if (ikB) seenIntent[ikB] = true;
-    items.push(normalizeCatalogItem(bIt));
+    var normB = normalizeCatalogItem(bIt);
+    var ikB = intentKeyOf(normB);
+    if (ikB && seenIntent[ikB]) {
+      // Preserve builtin search keywords when remote catalog already occupied the same intent
+      if (itemsByIntent[ikB]) {
+        mergeKeywordsInto(itemsByIntent[ikB], [normB.title, normB.summary].concat(Array.isArray(normB.keywords) ? normB.keywords : []));
+      }
+      continue;
+    }
+    seenIds[normB.id] = true;
+    if (ikB) {
+      seenIntent[ikB] = true;
+      itemsByIntent[ikB] = normB;
+      if (ikB === "semantic:snapshots") mergeKeywordsInto(normB, HISTORY_KEYWORDS);
+    }
+    items.push(normB);
+  }
+  // Always include an explicit, plainly titled "历史版本与快照恢复" card so searching "历史" lands directly on History/Vault first
+  var hasExplicitHistoryTitle = items.some(function (it) {
+    return it && String(it.title || "").indexOf("历史版本") >= 0;
+  });
+  if (!hasExplicitHistoryTitle) {
+    var histEntry = normalizeCatalogItem({
+      id: "feat-history-snapshots",
+      category: "files",
+      categoryLabel: "预览与历史版本",
+      title: "历史版本与快照恢复",
+      summary: "查看文件历史记录、改动备份与恢复上一步，随时找回历史版本。",
+      keywords: HISTORY_KEYWORDS.slice(),
+      actionHint: { kind: "open_view", target: "vault", label: "打开" }
+    });
+    seenIds[histEntry.id] = true;
+    seenIntent["semantic:snapshots"] = true;
+    itemsByIntent["semantic:snapshots"] = histEntry;
+    items.unshift(histEntry);
+  }
+  // Dynamically include all mounted enabled extensions (e.g. Research Atlas) in catalog & search
+  var mountedExts = Array.isArray(state.extensions) ? state.extensions : [];
+  for (var ei = 0; ei < mountedExts.length; ei += 1) {
+    var extObj = mountedExts[ei];
+    if (!extObj || !extObj.id || extObj.enabled === false) continue;
+    var extKeyId = "ext-mounted:" + String(extObj.id);
+    var extIntent = "open_extension_view:" + String(extObj.id);
+    if (seenIds[extKeyId] || seenIds[extObj.id] || seenIntent[extIntent]) continue;
+    seenIds[extKeyId] = true;
+    seenIntent[extIntent] = true;
+    var extExtraKw = ["扩展", "插件", String(extObj.id), String(extObj.name || ""), String(extObj.replacesDefaultView || ""), String(extObj.replaces || "")];
+    if (Array.isArray(extObj.tags)) extExtraKw = extExtraKw.concat(extObj.tags);
+    if (Array.isArray(extObj.keywords)) extExtraKw = extExtraKw.concat(extObj.keywords);
+    items.push(normalizeCatalogItem({
+      id: extKeyId,
+      category: "ext",
+      categoryLabel: "开放接口与本机扩展",
+      source: "extension",
+      title: String(extObj.name || extObj.title || extObj.id),
+      summary: String(extObj.description || extObj.summary || "本机已挂载的开放扩展面板，点击直接打开。"),
+      keywords: extExtraKw,
+      actionHint: { kind: "open_extension_view", target: String(extObj.id), label: "打开" }
+    }));
   }
 
   var activeGroup = state.catalogActiveCategory || "all";
   var q = ($("catalogSearchInput") ? $("catalogSearchInput").value : "").trim().toLowerCase();
+  var qNoSpace = q.replace(/\s+/g, "");
 
   if (catTabs) {
     var groupBtns = ['<button type="button" class="filter-chip soft-chip' + (activeGroup === "all" ? ' active' : '') + '" data-catalog-cat="all">全部分组 (' + items.length + ')</button>'];
@@ -2605,20 +3272,28 @@ renderCatalogModal = function () {
     var target = hint.target || "";
     var isWidgetCap = kind === "assemble_widget" && target;
     var isInstalledWidget = isWidgetCap && Boolean(activeWidgetSet[target]);
+    var isBlindCompareItem = target === "decisions" || String(it.title || "").indexOf("交叉核对") >= 0 || String(it.title || "").indexOf("方案对比") >= 0;
+    var displayTitle = isBlindCompareItem ? "两位独立盲评" : sanitizePlainCopy(it.title || it.id);
     var srcTag = it.source === "detected_ecosystem"
       ? '<span class="pill-chip">已检测到</span>'
       : (it.source === "extension" ? '<span class="pill-chip teal">扩展</span>' : (it.source === "web_ai" ? '<span class="pill-chip webai">网页 AI</span>' : ''));
     var actionBtnHtml = "";
-    if (isWidgetCap) {
-      actionBtnHtml = '<button type="button" class="btn-mini' + (isInstalledWidget ? ' is-added' : '') + '" data-catalog-toggle-widget="' + escapeHtml(target) + '">' + (isInstalledWidget ? '移除' : '添加到右侧') + '</button>';
+    if (isBlindCompareItem) {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-start-blind="1">立即使用</button>';
+    } else if (isWidgetCap) {
+      actionBtnHtml = '<button type="button" class="btn-mini' + (isInstalledWidget ? ' is-pinned-subtle' : '') + '" data-catalog-toggle-widget="' + escapeHtml(target) + '">' + (isInstalledWidget ? '撤下卡片' : '拼到右侧') + '</button>';
     } else if (kind === "mount_ecosystem") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-mount-ecosystem="' + escapeHtml(target) + '">一键开启</button>';
     } else if (kind === "open_extension_view") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-ext-stage="' + escapeHtml(target) + '">打开</button>';
     } else if (kind === "open_panel" && target === "sessions") {
-      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-sessions="1">查看</button>';
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-sessions="1">查看会话</button>';
     } else if (kind === "open_panel" && (target === "web_ai_bridge" || target === "web_ai")) {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">打开</button>';
+    } else if (kind === "open_panel" && (target === "api_observer" || target === "open_api")) {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-settings="' + escapeHtml(target) + '">配置</button>';
+    } else if (kind === "open_panel" && target === "playbooks_new") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-action="playbooks_new">新建</button>';
     } else if (kind === "open_web_ai_session") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="webAiModal">打开</button>';
     } else if (kind === "call_organ") {
@@ -2627,21 +3302,26 @@ renderCatalogModal = function () {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="createSpaceModal">新建</button>';
     } else if (kind === "open_panel" && (target === "mobile_pair" || target === "remote_relay" || target === "mobile_files")) {
       actionBtnHtml = '<button type="button" class="btn-mini" data-open-modal="pairModal">打开</button>';
+    } else if (kind === "open_view" && target === "blueprint") {
+      var isOutlineCard = it.id === "living_blueprint" || String(it.title || "").indexOf("草稿") >= 0 || String(it.title || "").indexOf("方案") >= 0;
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="' + (isOutlineCard ? 'blueprint:outline' : 'blueprint:tickets') + '">打开</button>';
     } else if (kind === "open_view" && target) {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="' + escapeHtml(target) + '">打开</button>';
     } else if (kind === "trigger_action" && target === "handoff_pack") {
       actionBtnHtml = '<button type="button" class="btn-mini" data-copy-handoff-pack="">复制</button>';
+    } else if (kind === "trigger_action" && target === "discover_kb") {
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-action="discover_kb">立即扫描</button>';
     } else if (kind === "trigger_action" && target === "artifact_guard") {
-      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="blueprint">查看</button>';
+      actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="vault">查看</button>';
     } else {
       actionBtnHtml = '<button type="button" class="btn-mini" data-catalog-open-view="vault">打开</button>';
     }
     var shortSummary = sanitizePlainCopy(it.summary || "");
     if (shortSummary.length > 36) shortSummary = shortSummary.slice(0, 35) + "…";
-    return '<article class="catalog-item-card' + (isInstalledWidget ? ' is-active' : '') + '">' +
+    return '<article class="catalog-item-card' + (isInstalledWidget && !isBlindCompareItem ? ' is-active' : '') + '">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
         '<div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap">' +
-          '<strong style="font-size:13px;color:var(--exo-ink-primary)">' + escapeHtml(sanitizePlainCopy(it.title || it.id)) + '</strong>' +
+          '<strong style="font-size:13px;color:var(--exo-ink-primary)">' + escapeHtml(displayTitle) + '</strong>' +
           srcTag +
         '</div>' +
         actionBtnHtml +
@@ -2658,29 +3338,66 @@ renderCatalogModal = function () {
     var grpItems = items.filter(function (it) {
       if (grp.cats.indexOf(it.category) < 0) return false;
       if (!q) return true;
-      var hay = sanitizePlainCopy([it.title, it.summary, it.example, it.humanWhenToUse, grp.title].join(" ")).toLowerCase();
-      return hay.indexOf(q) >= 0;
+      var kwText = Array.isArray(it.keywords) ? it.keywords.join(" ") : String(it.keywords || "");
+      var hay = sanitizePlainCopy([
+        it.title,
+        it.summary,
+        it.example,
+        it.whenToUse,
+        it.humanWhenToUse,
+        it.categoryLabel,
+        kwText,
+        it.id,
+        grp.title,
+        grp.sub
+      ].join(" ")).toLowerCase();
+      var hayNoSpace = hay.replace(/\s+/g, "");
+      return hay.indexOf(q) >= 0 || (qNoSpace && hayNoSpace.indexOf(qNoSpace) >= 0);
     });
     if (grpItems.length === 0) continue;
+    if (q) {
+      var rankScore = function (it) {
+        var tLow = sanitizePlainCopy(String(it.title || "")).toLowerCase();
+        var tNoSp = tLow.replace(/\s+/g, "");
+        if (tLow === q || (qNoSpace && tNoSp === qNoSpace)) return 100;
+        if (tLow.indexOf(q) === 0 || (qNoSpace && tNoSp.indexOf(qNoSpace) === 0)) return 80;
+        if (tLow.indexOf(q) > 0 || (qNoSpace && tNoSp.indexOf(qNoSpace) > 0)) return 60;
+        var sLow = sanitizePlainCopy(String(it.summary || "")).toLowerCase();
+        if (sLow.indexOf(q) >= 0) return 30;
+        return 10;
+      };
+      grpItems = grpItems.slice().sort(function (a, b) { return rankScore(b) - rankScore(a); });
+    }
     var shouldOpen = Boolean(q || activeGroup !== "all" || idx === 0);
-    sectionsHtml.push(
-      '<details class="catalog-group"' + (shouldOpen ? ' open' : '') + '>' +
-        '<summary>' +
-          '<span class="catalog-group-head-left">' +
-            chevronSvg +
-            '<span class="catalog-group-title">' + escapeHtml(grp.title) + '</span>' +
-            '<span class="catalog-group-sub">' + escapeHtml(grp.sub) + '</span>' +
-          '</span>' +
-          '<span class="pill-chip">' + grpItems.length + ' 项</span>' +
-        '</summary>' +
-        '<div class="catalog-group-body"><div class="catalog-grid">' + grpItems.map(renderOneCatalogCard).join("") + '</div></div>' +
-      '</details>'
-    );
+    sectionsHtml.push({
+      bestScore: q && grpItems[0] ? (function () {
+        var t0 = sanitizePlainCopy(String(grpItems[0].title || "")).toLowerCase();
+        if (t0 === q) return 100;
+        if (t0.indexOf(q) === 0) return 80;
+        if (t0.indexOf(q) > 0) return 60;
+        return 10;
+      })() : 0,
+      html:
+        '<details class="catalog-group"' + (shouldOpen ? ' open' : '') + '>' +
+          '<summary>' +
+            '<span class="catalog-group-head-left">' +
+              chevronSvg +
+              '<span class="catalog-group-title">' + escapeHtml(grp.title) + '</span>' +
+              '<span class="catalog-group-sub">' + escapeHtml(grp.sub) + '</span>' +
+            '</span>' +
+            '<span class="pill-chip">' + grpItems.length + ' 项</span>' +
+          '</summary>' +
+          '<div class="catalog-group-body"><div class="catalog-grid">' + grpItems.map(renderOneCatalogCard).join("") + '</div></div>' +
+        '</details>'
+    });
+  }
+  if (q && sectionsHtml.length > 1) {
+    sectionsHtml.sort(function (a, b) { return b.bestScore - a.bestScore; });
   }
 
   grid.className = "catalog-groups-wrap";
   grid.innerHTML = sectionsHtml.length > 0
-    ? sectionsHtml.join("")
+    ? sectionsHtml.map(function (s) { return s.html; }).join("")
     : '<div style="font-size:12.5px;color:var(--exo-ink-tertiary);padding:12px">未匹配到对应功能，试试换个关键词。</div>';
 };
 
@@ -2722,11 +3439,14 @@ setActiveView = function (viewId, opts) {
     renderSpaceTabsBar();
     renderSidebarSessions();
     syncNarrowViewSelect();
+    syncSafetyStopVisibility();
     scheduleLiveSyncTick();
     return;
   }
+  if (state.activeView === "live_session") unbindLiveSharing($("liveSessionStage"));
   _baseSetActiveView(viewId, opts);
   syncNarrowViewSelect();
+  syncSafetyStopVisibility();
   scheduleLiveSyncTick();
 };
 
@@ -2921,6 +3641,26 @@ function bindMultiHarnessEvents() {
       return;
     }
 
+    // Toggle per-host sidebar session expand/collapse (single truth, never conflicts with host peek)
+    var expandHostSessBtn = t.closest("[data-toggle-expand-host-sessions]");
+    if (expandHostSessBtn) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      var ehId = String(expandHostSessBtn.getAttribute("data-toggle-expand-host-sessions") || "").trim();
+      if (ehId) {
+        if (!state.expandedSessionHosts || typeof state.expandedSessionHosts !== "object") {
+          state.expandedSessionHosts = {};
+        }
+        var nextExp = !Boolean(state.expandedSessionHosts[ehId]);
+        state.expandedSessionHosts[ehId] = nextExp;
+        if (typeof setSidebarSessionHostExpandedAll === "function") {
+          setSidebarSessionHostExpandedAll(ehId, nextExp);
+        }
+        renderSidebarSessions();
+      }
+      return;
+    }
+
     var retryBtn = t.closest("[data-live-retry]");
     if (retryBtn) {
       ev.preventDefault();
@@ -2928,8 +3668,18 @@ function bindMultiHarnessEvents() {
       var retryKey = retryBtn.getAttribute("data-live-retry") || "";
       var retryEntry = retryKey && state.liveSessionCache ? state.liveSessionCache[retryKey] : null;
       if (retryEntry) {
+        // Re-calibrate workspaceDir from latest host session metadata to self-heal stale cwd errors
+        var retryMeta = findSessionMetaInHosts(retryEntry.hostId, retryEntry.sessionId);
+        if (retryMeta && typeof retryMeta.workspaceDir === "string" && retryMeta.workspaceDir.trim()) {
+          retryEntry.workspaceDir = retryMeta.workspaceDir.trim();
+          syncOpenLiveTabWorkspace(retryEntry.key, retryEntry.workspaceDir);
+        } else if (retryEntry.sessionId !== "__new__" && retryEntry.error && /(?:目录|workspace|cwd|匹配|校验|不一致|mismatch)/i.test(retryEntry.error)) {
+          retryEntry.workspaceDir = "";
+        }
         retryEntry.error = "";
         retryEntry.fetchingLatest = false;
+        retryEntry.forceScrollBottom = true;
+        retryEntry.stickBottom = true;
         fetchLiveSessionHistory(retryEntry.key, { silent: false, forceScrollBottom: true });
       }
       return;
@@ -3096,11 +3846,26 @@ function bindMultiHarnessEvents() {
     if (newPill) {
       ev.preventDefault();
       ev.stopImmediatePropagation();
-      var npSlot = newPill.getAttribute("data-live-new-pill");
+      var npSlot = newPill.getAttribute("data-live-new-pill") || "primary";
       var npEntry = getLiveSessionEntryForSlot(npSlot);
-      if (npEntry) npEntry.hasNewBelow = false;
+      if (npEntry) {
+        if (typeof getLiveSlotScrollState === "function") {
+          var npSs = getLiveSlotScrollState(npEntry, npSlot);
+          if (npSs) {
+            npSs.stickBottom = true;
+            npSs.hasNewBelow = false;
+          }
+        }
+        if (npSlot === "primary") {
+          npEntry.stickBottom = true;
+          npEntry.hasNewBelow = false;
+        }
+      }
       var npFeed = document.querySelector('[data-live-feed="' + npSlot + '"]');
-      if (npFeed) npFeed.scrollTop = npFeed.scrollHeight;
+      if (npFeed) {
+        if (typeof snapLiveFeedToBottom === "function") snapLiveFeedToBottom(npFeed, npEntry, npSlot);
+        else npFeed.scrollTop = npFeed.scrollHeight;
+      }
       newPill.classList.add("hidden");
       return;
     }
@@ -3333,6 +4098,7 @@ function fetchWorkflowOverview(opts) {
       });
     }
     syncCollabNavVisibility();
+    if (typeof renderGlobalBadges === "function") renderGlobalBadges();
     renderSideWorkbench();
     if (state.activeView === "collab") renderCollabStage();
     return res;
@@ -4174,6 +4940,21 @@ function bindWorkflowEvents() {
   }, true);
 }
 
+var _baseForwardLiveSse = forwardSseToEmbeddedFrames;
+forwardSseToEmbeddedFrames = function (name, data) {
+  _baseForwardLiveSse(name, data);
+  if (name !== "thought.updated" && name !== "sse.error" && !(name === "sse.open" && data && data.reconnect)) return;
+  getActiveVisibleLiveSessionKeys().forEach(function (key) {
+    var entry = state.liveSessionCache[key];
+    if (!entry || !entry.liveSharing) return;
+    if (name === "sse.error") {
+      entry.liveSharing.revision++;
+      entry.liveSharing.unknown = true;
+      paintLiveSharing(entry);
+    } else refreshLiveSharing(entry);
+  });
+};
+
 var _baseConnectSse = connectSse;
 connectSse = function () {
   _baseConnectSse();
@@ -4259,20 +5040,22 @@ function resetApiObserverDraft(profile) {
   if (profile && typeof profile === "object") {
     ao.editingId = String(profile.id || "");
     ao.draft = {
-      name: String(profile.name || "GPT API 观察员"),
+      name: String(profile.name || "API 观察员"),
       apiKey: "",
       baseUrl: String(profile.baseUrl || "https://api.openai.com/v1"),
       model: String(profile.model || "gpt-5.4-mini"),
+      wireApi: String(profile.wireApi || ""),
       sandbox: String(profile.sandbox || "read-only") === "workspace-write" ? "workspace-write" : "read-only",
       rolePrompt: String(profile.rolePrompt || "")
     };
   } else {
     ao.editingId = "";
     ao.draft = {
-      name: "GPT API 观察员",
+      name: "API 观察员",
       apiKey: "",
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-5.4-mini",
+      wireApi: "",
       sandbox: "read-only",
       rolePrompt: ""
     };
@@ -4286,12 +5069,14 @@ function readApiObserverDraftFromDom() {
   var keyEl = $("apiObsKeyInput");
   var urlEl = $("apiObsBaseUrlInput");
   var modelEl = $("apiObsModelInput");
+  var wireEl = $("apiObsWireApiSelect");
   var sbEl = $("apiObsSandboxSelect");
   var rpEl = $("apiObsRolePromptInput");
   if (nameEl) d.name = String(nameEl.value || "");
   if (keyEl && String(keyEl.value || "")) d.apiKey = String(keyEl.value || "");
   if (urlEl) d.baseUrl = String(urlEl.value || "");
   if (modelEl) d.model = String(modelEl.value || "");
+  if (wireEl) d.wireApi = String(wireEl.value || "");
   if (sbEl) d.sandbox = String(sbEl.value || "read-only");
   if (rpEl) d.rolePrompt = String(rpEl.value || "");
   ao.draft = d;
@@ -4355,6 +5140,7 @@ function saveApiObserverProfile() {
     sandbox: sandbox,
     rolePrompt: rolePrompt
   };
+  if (d.wireApi === "chat" || d.wireApi === "responses") payload.wireApi = d.wireApi;
   if (ao.editingId) payload.id = ao.editingId;
   if (apiKey) payload.apiKey = apiKey;
 
@@ -4530,7 +5316,7 @@ function openApiObserverLiveSession(sessionId, title) {
 function buildOpenApiCliExample() {
   var url = typeof getApiObserverOpenManifestUrl === "function"
     ? getApiObserverOpenManifestUrl()
-    : "http://127.0.0.1:18956/api/exoskeleton/open-api";
+    : ((typeof window !== "undefined" && window.location && /^https?:\/\//i.test(window.location.origin) ? window.location.origin : "http://localhost:18956") + "/api/exoskeleton/open-api");
   return [
     "# 查看本机开放能力清单",
     "curl -s " + url,
@@ -4657,7 +5443,7 @@ function bindApiObserverEvents() {
       ev.preventDefault();
       var url = typeof getApiObserverOpenManifestUrl === "function"
         ? getApiObserverOpenManifestUrl()
-        : "http://127.0.0.1:18956/api/exoskeleton/open-api";
+        : ((typeof window !== "undefined" && window.location && /^https?:\/\//i.test(window.location.origin) ? window.location.origin : "http://localhost:18956") + "/api/exoskeleton/open-api");
       copyToClipboard(url, "已复制本机开放清单地址");
       return;
     }

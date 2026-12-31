@@ -20,8 +20,22 @@ export {
 export interface SetOverviewInput { title?: string; overview?: string; principles?: string[]; previewVersionId?: string; }
 export interface AdoptDraftInput { draftId: string; nodeId?: string; mode?: "merge" | "note" | "new"; title?: string; actor?: string; }
 export interface CommitDraftInput { draftId?: string; closeDraftIds?: string[]; node: BlueprintNode; whyChanged: string; actor: string; }
-export type PreviewOp = "register" | "switch" | "approve";
-export interface ManagePreviewInput { op: PreviewOp; versionId?: string; filePath?: string; label?: string; kind?: PreviewKind; items?: Array<string | PreviewItem>; }
+export type PreviewOp = "register" | "switch" | "approve" | "remove" | "prune";
+export interface ManagePreviewInput {
+  op: PreviewOp;
+  versionId?: string;
+  versionIds?: string[];
+  filePath?: string;
+  label?: string;
+  kind?: PreviewKind;
+  items?: Array<string | PreviewItem>;
+  keepVersionIds?: string[];
+  keepLatest?: number;
+  dedupeByLabel?: boolean;
+  includeApproved?: boolean;
+  replaceSameLabel?: boolean;
+  reason?: string;
+}
 
 export function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });

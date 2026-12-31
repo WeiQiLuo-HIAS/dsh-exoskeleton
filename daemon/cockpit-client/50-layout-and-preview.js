@@ -203,14 +203,45 @@ function applyTheme(nextTheme, persist) {
   broadcastToExtensionFrames("exo:theme.sync", { theme: t });
 }
 
+function isLoopbackHostName(hostname) {
+  var h = String(hostname || "").replace(/^\[|\]$/g, "").trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1";
+}
+
+function resolveLoopbackOriginFromUrl(rawUrl) {
+  var s = String(rawUrl || "").trim();
+  if (!s) return "";
+  try {
+    var base = getSameOrigin() || state.daemonOrigin || "http://localhost";
+    var u = new URL(s, base);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    if (!isLoopbackHostName(u.hostname)) return "";
+    return u.origin;
+  } catch (e) {
+    return "";
+  }
+}
+
+function isCrossOriginLoopbackUrl(rawUrl) {
+  var targetOrigin = resolveLoopbackOriginFromUrl(rawUrl);
+  if (!targetOrigin) return false;
+  var myOrigin = getSameOrigin();
+  return !myOrigin || targetOrigin !== myOrigin;
+}
+
 function broadcastToExtensionFrames(type, extra) {
-  var origin = (window.location && window.location.origin && window.location.origin !== "null") ? window.location.origin : "";
-  if (!origin) return;
   var payload = Object.assign({ channel: "exo.extension.bridge", protocol: "exo-extension-bridge/v1", type: type }, extra || {});
-  var frames = document.querySelectorAll("#extStageFrame, #workbenchWidgetsBox iframe");
+  var frames = document.querySelectorAll('#extStageFrame, #workbenchWidgetsBox iframe, iframe[data-exo-ext-frame="1"]');
+  var seen = [];
   for (var i = 0; i < frames.length; i += 1) {
+    var frame = frames[i];
+    if (!frame || !frame.contentWindow || seen.indexOf(frame) >= 0) continue;
+    seen.push(frame);
+    var frameSrc = (typeof frame.getAttribute === "function" ? (frame.getAttribute("data-loaded-src") || frame.getAttribute("src")) : "") || frame.src || "";
+    var targetOrigin = resolveLoopbackOriginFromUrl(frameSrc);
+    if (!targetOrigin) continue;
     try {
-      if (frames[i] && frames[i].contentWindow) frames[i].contentWindow.postMessage(payload, origin);
+      frame.contentWindow.postMessage(payload, targetOrigin);
     } catch (e) {}
   }
 }
@@ -237,7 +268,36 @@ function getCurrentSpaceHiddenViews() {
   return (entry && typeof entry === "object") ? entry : {};
 }
 
+var GLOBAL_SIDEBAR_PREF_KEY = "exo_global_sidebar_v4";
+
+function hydrateGlobalSidebarPrefOnce() {
+  if (state._globalSidebarHydrated) return;
+  state._globalSidebarHydrated = true;
+  if (isEmbeddedHost() || isNarrowDrawerViewport()) return;
+  var saved = typeof readJsonPref === "function" ? readJsonPref(GLOBAL_SIDEBAR_PREF_KEY, null) : null;
+  if (saved && typeof saved === "object") {
+    if (typeof saved.sidebarRail === "boolean") state.sidebarRail = saved.sidebarRail;
+    if (typeof saved.sidebarWidth === "number" && saved.sidebarWidth >= 52 && saved.sidebarWidth <= 520) {
+      state.sidebarWidth = Math.round(saved.sidebarWidth);
+    }
+  } else {
+    state.sidebarRail = true;
+  }
+}
+
+function saveGlobalSidebarPref() {
+  if (isEmbeddedHost() || isNarrowDrawerViewport()) return;
+  state._globalSidebarHydrated = true;
+  if (typeof writeJsonPref === "function") {
+    writeJsonPref(GLOBAL_SIDEBAR_PREF_KEY, {
+      sidebarRail: Boolean(state.sidebarRail),
+      sidebarWidth: Number(state.sidebarWidth) || 232
+    });
+  }
+}
+
 function applySpaceLayoutForKey(spaceKey) {
+  hydrateGlobalSidebarPrefOnce();
   var key = String(spaceKey || getActiveSpaceKey() || "default");
   var all = readAllSpaceLayouts();
   var sp = (state.spaces || []).find(function (s) { return s && s.spaceId === key; }) || getActiveSpaceObject();
@@ -252,12 +312,12 @@ function applySpaceLayoutForKey(spaceKey) {
   }
   var fallbackLast = (!saved && all && all.__last__ && typeof all.__last__ === "object") ? all.__last__ : null;
   var src = saved || fallbackLast;
-  if (src) {
-    if (typeof src.sidebarWidth === "number" && src.sidebarWidth >= 52 && src.sidebarWidth <= 520) {
-      state.sidebarWidth = Math.round(src.sidebarWidth);
-    }
-    if (typeof src.sidebarRail === "boolean") state.sidebarRail = src.sidebarRail;
-    else if (typeof src.sidebarCollapsed === "boolean") state.sidebarRail = src.sidebarCollapsed;
+  var hasStageV4Layout = Boolean(src && Number(src.stageSchemaV4 || 0) >= 4);
+  // IMPORTANT: Left sidebar expand/collapse (sidebarRail / sidebarWidth) is strictly a GLOBAL user preference.
+  // Switching between projects NEVER collapses or expands the sidebar behind the user's back!
+  if (!hasStageV4Layout && !isEmbeddedHost() && !isNarrowDrawerViewport()) {
+    state.workbenchCollapsed = true;
+  } else if (src) {
     if (typeof src.workbenchWidth === "number" && src.workbenchWidth >= 200 && src.workbenchWidth <= 760) {
       state.workbenchWidth = Math.round(src.workbenchWidth);
     }
@@ -331,8 +391,9 @@ function syncInspectorToggleButton(rightHidden) {
   if (btn.classList && typeof btn.classList.toggle === "function") {
     btn.classList.toggle("is-active", expanded);
     btn.classList.toggle("active", expanded);
+    btn.classList.toggle("hidden", !expanded);
   }
-  btn.title = expanded ? "收起右侧信息栏（进入专注态）" : "展开右侧信息栏";
+  btn.title = expanded ? "收起右侧拼装面板（还回 92% 纯净舞台）" : "展开右侧拼装面板";
 }
 
 function setBlueprintSubtab(tabName) {
@@ -375,8 +436,20 @@ function syncLayoutCssVars() {
     leftRes.classList.toggle("is-hidden", isDrawerSidebar);
     leftRes.classList.toggle("is-collapsed-edge", !state.sidebarOpen && !isDrawerSidebar);
     leftRes.title = !state.sidebarOpen
-      ? "向右拖动或双击展开左侧导航"
-      : "左右拖动调整侧栏宽度；双击切换 52px 图标轨";
+      ? "向右拖动或点击按钮展开左侧导航"
+      : "左右拖动调整侧栏宽度；点击按钮一键展开或收起";
+  }
+  var edgeBtn = $("sidebarRailEdgeToggleBtn");
+  var expandedWide = Boolean(state.sidebarOpen) && !Boolean(state.sidebarRail) && !isDrawerSidebar;
+  if (edgeBtn) {
+    if (edgeBtn.classList) edgeBtn.classList.toggle("is-expanded", expandedWide);
+    edgeBtn.setAttribute("aria-label", expandedWide ? "收起左侧栏为图标轨" : "展开左侧侧栏");
+    edgeBtn.title = expandedWide ? "收起左侧栏为紧凑图标轨" : "展开左侧栏，查看完整名称、导航与会话";
+  }
+  var topSidebarBtn = $("sidebarToggleBtn");
+  if (topSidebarBtn && typeof topSidebarBtn.setAttribute === "function") {
+    var topExpanded = isDrawerSidebar ? Boolean(state.sidebarOpen) : expandedWide;
+    topSidebarBtn.setAttribute("aria-expanded", topExpanded ? "true" : "false");
   }
   var pane = $("sideWorkbenchPane");
   var rightHidden = (isNarrow || isEmbeddedHost())
@@ -413,6 +486,7 @@ function buildCurrentSpaceLayoutSnapshot() {
     effectiveCollapsed = Boolean(state.workbenchCollapsedBeforePeek);
   }
   return {
+    stageSchemaV4: 4,
     sidebarWidth: state.sidebarWidth,
     sidebarRail: Boolean(state.sidebarRail),
     workbenchWidth: state.workbenchWidth,
@@ -432,6 +506,7 @@ function cancelPendingLayoutSync(spaceId) {
 }
 
 function persistCurrentSpaceLayout(syncBackend) {
+  saveGlobalSidebarPref();
   var key = getActiveSpaceKey();
   var all = readAllSpaceLayouts();
   var snapshot = buildCurrentSpaceLayoutSnapshot();
@@ -442,6 +517,7 @@ function persistCurrentSpaceLayout(syncBackend) {
     all["ws:" + workspaceKey(wsDir)] = snapshot;
   }
   all.__last__ = {
+    stageSchemaV4: 4,
     sidebarWidth: snapshot.sidebarWidth,
     sidebarRail: snapshot.sidebarRail,
     workbenchWidth: snapshot.workbenchWidth,
@@ -691,10 +767,46 @@ function restoreWorkbenchAfterCompare() {
   }
 }
 
+function getActiveReplacementExtensionForView(viewName) {
+  var v = String(viewName || "").trim();
+  if (v !== "vault" && v !== "memory" && v !== "preview" && v !== "blueprint" && v !== "progress") return null;
+  var sp = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
+  var recipe = (sp && sp.recipe && typeof sp.recipe === "object") ? sp.recipe : {};
+  var merged = Object.assign(
+    {},
+    (state.activeViewReplacements && typeof state.activeViewReplacements === "object") ? state.activeViewReplacements : {},
+    (recipe.replacedDefaults && typeof recipe.replacedDefaults === "object") ? recipe.replacedDefaults : {}
+  );
+  var extId = String(merged[v] || (v === "vault" ? merged["snapshots"] : "") || "").trim();
+  if (!extId) return null;
+  var scoped = typeof getSpaceScopedExtensions === "function"
+    ? getSpaceScopedExtensions(sp)
+    : (Array.isArray(state.extensions) ? state.extensions.filter(function (e) { return e && e.enabled !== false; }) : []);
+  for (var i = 0; i < scoped.length; i += 1) {
+    var e = scoped[i];
+    if (e && e.id === extId && (e.slot === "view" || (Array.isArray(e.slotTypes) && e.slotTypes.indexOf("stage_tab") >= 0))) {
+      return e;
+    }
+  }
+  return null;
+}
+
 function setActiveView(viewId, opts) {
   hideToast();
+  var cfg = opts && typeof opts === "object" ? opts : {};
   var valid = { home: 1, rooms: 1, swarm: 1, blueprint: 1, preview: 1, collab: 1, memory: 1, vault: 1, local_apps: 1, connect: 1, ext_stage: 1, compare_stage: 1, empty_stage: 1 };
   var next = valid[viewId] ? viewId : "home";
+  if ((next === "vault" || next === "memory" || next === "preview" || next === "blueprint") && cfg.forceBuiltin !== true) {
+    var replacementExt = getActiveReplacementExtensionForView(next);
+    if (replacementExt && typeof openExtensionStage === "function") {
+      openExtensionStage(replacementExt.id);
+      return;
+    }
+  }
+  if (next === "preview" && cfg.forceBuiltin === true) {
+    state.userChoseBuiltinPreview = true;
+    state.activeExtViewId = "";
+  }
   var prevView = state.activeView;
   if ((prevView === "rooms" || prevView === "swarm" || prevView === "home" || prevView === "collab") && next !== prevView && next !== "rooms" && next !== "swarm" && next !== "home" && next !== "collab") {
     var activeSpForReturn = typeof getActiveSpaceObject === "function" ? getActiveSpaceObject() : null;
@@ -790,6 +902,7 @@ function setActiveView(viewId, opts) {
   if (next === "local_apps") {
     renderLocalAppsStage();
     if (!state.localAssets) refreshLocalAssets(false);
+    if (!state.webAiStatus && typeof refreshWebAiStatus === "function") refreshWebAiStatus();
   }
   if (next === "connect") renderConnectHub();
   if (next === "blueprint") {
@@ -893,6 +1006,8 @@ function openSidePeek(mode, opts) {
   renderSideWorkbench();
   renderSpaceTabsBar();
   renderSidePeek();
+  var recallBtn = $("openRecallBtn");
+  if (recallBtn && recallBtn.classList) recallBtn.classList.toggle("is-active", state.peekMode === "recall");
   if (state.peekMode === "ticket" && typeof renderTicketSidePeek === "function") {
     renderTicketSidePeek(state.peekTicketPayload, state.peekTicketId);
   }
@@ -920,6 +1035,8 @@ function closeSidePeek() {
   renderSideWorkbench();
   renderSpaceTabsBar();
   renderSidePeek();
+  var recallBtn2 = $("openRecallBtn");
+  if (recallBtn2 && recallBtn2.classList) recallBtn2.classList.remove("is-active");
   if ($("drawerScrim")) {
     $("drawerScrim").classList.toggle("open", state.sidebarOpen && isSidebarDrawerMode());
   }
@@ -961,6 +1078,7 @@ function openModal(id) {
     refreshFrpConfig();
     refreshMobileHosts();
   } else if (id === "kitsModal") {
+    state.kitsModalMode = "guide";
     if (!state.kitsLoaded) refreshBuiltinKits();
     else renderKitsModal();
   } else if (id === "cmdkModal") {
@@ -991,7 +1109,7 @@ function closeModal(id) {
   if (el) el.classList.remove("open");
 }
 
-function openWideStandaloneUrl(viewName) {
+function openWideStandaloneUrl(viewName, extraParams) {
   var base = state.daemonUiUrl || (state.daemonOrigin ? (state.daemonOrigin + "/") : (window.location && window.location.origin ? (window.location.origin + "/") : ""));
   if (!base) { showToast("独立工作台地址暂未就绪"); return; }
   var sep = base.indexOf("?") >= 0 ? "&" : "?";
@@ -999,12 +1117,30 @@ function openWideStandaloneUrl(viewName) {
   if (viewName) params.push("viewTab=" + encodeURIComponent(viewName));
   var ws = getTargetWorkspaceDir();
   if (ws) params.push("workspaceDir=" + encodeURIComponent(ws));
+  if (extraParams && typeof extraParams === "object") {
+    var keys = Object.keys(extraParams);
+    for (var i = 0; i < keys.length; i += 1) {
+      var k = keys[i];
+      if (extraParams[k] !== undefined && extraParams[k] !== null && extraParams[k] !== "") {
+        params.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(extraParams[k])));
+      }
+    }
+  }
   var target = params.length > 0 ? (base + sep + params.join("&")) : base;
   if (typeof window.__EXO_HOST_OPEN_LINK__ === "function") {
     void window.__EXO_HOST_OPEN_LINK__(target);
   } else {
     window.open(target, "_blank", "noopener");
   }
+}
+
+function openWideStandaloneExtension(extId) {
+  var id = String(extId || "").trim();
+  if (!id) {
+    openWideStandaloneUrl("home");
+    return;
+  }
+  openWideStandaloneUrl("ext_stage", { extId: id });
 }
 
 /* ===== Workspace Selector & One-Click Project Summary for External AI ===== */
@@ -1075,6 +1211,7 @@ function switchWorkspace(wsDir, opts) {
     state.activeSpaceId = matchedSpace.spaceId;
     applySpaceLayoutForKey(matchedSpace.spaceId);
   }
+  state.stageExtViewMeta = {};
   broadcastToExtensionFrames("exo:workspace.sync", { workspaceDir: next });
   if (state.roomsFrameLoaded) {
     state.roomsFrameTargetDir = next;
@@ -1109,6 +1246,19 @@ function switchWorkspace(wsDir, opts) {
     frame.src = "about:blank";
   }
   if (!cfg.deferRender) {
+    if (state.activeView === "ext_stage" && state.activeStageExtensionId) {
+      var curExt = (Array.isArray(state.extensions) ? state.extensions : []).find(function (e) {
+        return e && e.id === state.activeStageExtensionId && e.enabled !== false;
+      }) || null;
+      var extBound = curExt && Array.isArray(curExt.boundWorkspaces) ? curExt.boundWorkspaces : [];
+      var extVisibleInNext = Boolean(curExt && (extBound.length === 0 || extBound.some(function (b) { return sameWorkspace(b, next); })));
+      if (extVisibleInNext && typeof openExtensionStage === "function") {
+        openExtensionStage(curExt.id, { workspaceDir: next });
+      } else if (curExt && !extVisibleInNext) {
+        setActiveView("blueprint");
+        if (!cfg.silentToast) showToast("当前扩展仅绑定原项目，已切回任务面板");
+      }
+    }
     renderAllVisible();
     renderUndoPanel();
   }
@@ -1353,6 +1503,10 @@ function ensurePreviewFrameLoaded(forceReload) {
   var frame = $("previewFrame");
   var fallback = $("previewFallback");
   if (!frame) return;
+  frame.removeAttribute("data-ext-id");
+  frame.removeAttribute("data-exo-ext-frame");
+  frame.removeAttribute("sandbox");
+  frame.removeAttribute("allow");
   var pSlice = state.wbState && state.wbState.previews;
   var hasVersions = Boolean(pSlice && Array.isArray(pSlice.versions) && pSlice.versions.length > 0);
   if (!hasVersions) {
@@ -1370,16 +1524,44 @@ function ensurePreviewFrameLoaded(forceReload) {
   }
 }
 
+var LOCAL_WEB_SANDBOX_ATTR = "allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-popups allow-popups-to-escape-sandbox";
+var LOCAL_WEB_ALLOW_ATTR = "clipboard-read; clipboard-write";
+var MICRO_HTML_SANDBOX_ATTR = "allow-scripts allow-same-origin allow-forms allow-downloads";
+
 function loadExtensionViewIntoPreview(ext, forceReload) {
   var frame = $("previewFrame");
   var fallback = $("previewFallback");
   if (!frame || !ext || !ext.url) return;
   var url = buildExtensionViewUrl(ext);
+  var hostKind = ext.hostKind || (ext.htmlPath ? "micro_html" : (ext.mcpApp ? "mcp_app" : "local_web"));
+  if (hostKind === "local_web" && isEmbeddedHost() && isCrossOriginLoopbackUrl(url)) {
+    var banner = $("extOfflineBanner");
+    if (banner) {
+      banner.classList.remove("hidden");
+      banner.innerHTML =
+        '<span>当前处于嵌入式侧栏，无法直接加载跨端口本地扩展「' + escapeHtml(ext.name || ext.id) + '」。</span>' +
+        '<div style="display:inline-flex;gap:6px">' +
+          '<button type="button" class="btn-mini primary" data-open-wide-ext="' + escapeHtml(ext.id) + '">在独立外骨骼窗口打开此扩展</button>' +
+          '<button type="button" class="btn-mini" data-switch-ext-view="__builtin__">切回内置预览</button>' +
+        '</div>';
+    }
+    ensurePreviewFrameLoaded(false);
+    return;
+  }
   renderExtOfflineBanner(null);
   var applyFrame = function () {
     if (state.activeExtViewId !== ext.id) return;
     frame.style.display = "block";
     if (fallback) fallback.style.display = "none";
+    frame.setAttribute("data-ext-id", ext.id);
+    frame.setAttribute("data-exo-ext-frame", "1");
+    if (hostKind === "micro_html") {
+      frame.setAttribute("sandbox", MICRO_HTML_SANDBOX_ATTR);
+      frame.removeAttribute("allow");
+    } else {
+      frame.setAttribute("sandbox", LOCAL_WEB_SANDBOX_ATTR);
+      frame.setAttribute("allow", LOCAL_WEB_ALLOW_ATTR);
+    }
     if (forceReload || frame.getAttribute("data-loaded-src") !== url) {
       frame.setAttribute("data-loaded-src", url);
       frame.onerror = function () {
@@ -1400,10 +1582,17 @@ function loadExtensionViewIntoPreview(ext, forceReload) {
   if (typeof fetch === "function") {
     var done = false;
     var timer = setTimeout(function () { if (!done) { done = true; applyFrame(); } }, 1200);
-    fetch(ext.url, { mode: "no-cors", cache: "no-store" }).then(function () {
+    fetchJson("/api/exoskeleton/extensions/health?id=" + encodeURIComponent(ext.id), { timeoutMs: 4000 }).then(function (res) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (res.ok && res.data && res.data.reachable === false) {
+        state.extOfflineMap[ext.id] = res.data.error || "本机扩展服务未启动";
+        renderPreviewSwitcher();
+        renderExtOfflineBanner(ext, res.data.error || "本机扩展服务未启动");
+        ensurePreviewFrameLoaded(true);
+        return;
+      }
       delete state.extOfflineMap[ext.id];
       renderPreviewSwitcher();
       applyFrame();
@@ -1411,10 +1600,7 @@ function loadExtensionViewIntoPreview(ext, forceReload) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      state.extOfflineMap[ext.id] = "本机扩展服务未启动";
-      renderPreviewSwitcher();
-      renderExtOfflineBanner(ext, "本机扩展服务未启动");
-      ensurePreviewFrameLoaded(true);
+      applyFrame();
     });
   } else {
     applyFrame();
@@ -1459,34 +1645,12 @@ function switchExtensionView(extId, silent) {
 }
 
 function renderExtensionWidgets() {
+  // Side widgets are rendered exclusively in the right workbench pane scoped by boundWorkspaces
+  // to avoid duplicate iframes on the home stage.
   var host = $("extWidgetsHost");
   if (!host) return;
-  var widgets = (Array.isArray(state.extensions) ? state.extensions : []).filter(function (e) {
-    return e && e.enabled !== false && e.slot === "panel_widget" && !state.hiddenWidgetIds[e.id] && (e.url || e.endpoint);
-  });
-  if (widgets.length === 0) {
-    host.classList.add("hidden");
-    host.innerHTML = "";
-    return;
-  }
-  host.classList.remove("hidden");
-  host.innerHTML = '<div class="ws-grid">' + widgets.map(function (w) {
-    var bodyHtml = w.url
-      ? '<iframe src="' + escapeHtml(buildExtensionViewUrl(w)) + '" title="' + escapeHtml(w.name || w.id) + '" style="width:100%;height:180px;border:none;border-radius:8px;background:var(--exo-bg-canvas)" loading="lazy"></iframe>'
-      : '<div style="font-size:12.5px;color:var(--exo-ink-secondary)">' + escapeHtml((state.extWidgetData[w.id] && state.extWidgetData[w.id].text) || w.description || "已挂载本地小部件") + '</div>';
-    if (!w.url && w.endpoint && !state.extWidgetData[w.id]) {
-      state.extWidgetData[w.id] = { ok: true, text: "正在读取小部件状态…" };
-      setTimeout(function () { refreshExtensionWidgetRpc(w); }, 0);
-    }
-    return '<div class="panel-card" data-panel-widget="' + escapeHtml(w.id) + '">' +
-      '<div class="section-head"><span style="font-size:13px;font-weight:560">' + escapeHtml(w.name || w.id) + '</span>' +
-      '<div style="display:inline-flex;gap:5px">' +
-        (w.endpoint ? '<button type="button" class="btn-mini" data-refresh-widget="' + escapeHtml(w.id) + '">刷新</button>' : '') +
-        '<button type="button" class="btn-mini" data-hide-widget="' + escapeHtml(w.id) + '">收起</button>' +
-      '</div></div>' +
-      bodyHtml +
-    '</div>';
-  }).join("") + '</div>';
+  host.classList.add("hidden");
+  if (host.innerHTML) host.innerHTML = "";
 }
 
 function refreshExtensionWidgetRpc(ext) {
@@ -1501,7 +1665,7 @@ function refreshExtensionWidgetRpc(ext) {
     } else {
       state.extWidgetData[ext.id] = { ok: false, text: (res.data && res.data.error) || "小部件服务暂未响应" };
     }
-    renderExtensionWidgets();
+    if (typeof renderSideWorkbench === "function") renderSideWorkbench();
   });
 }
 
