@@ -1,59 +1,11 @@
-// Isolated project and real stdio/IPC. The receiver records attempts only.
-// No installed host, plugin, desktop, network service or model is used.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { openClient } from "../shells/codex/client.mjs";
-import { startReceiver } from "../shells/antigravity/sidecars/project-inbox/receiver.mjs";
-import { startExoskeletonDaemon } from "../daemon/server.mjs";
-import { keyOf } from "../daemon/project-room-feed.mjs";
+import {withRoomClients} from "./team/room-stdio-fixture.mjs";
 const {test}=process.env.VITEST?await import("vitest"):await import("node:test");
-const file=rel=>fileURLToPath(new URL("../"+rel,import.meta.url));
 const address=(p,confirmAfter)=>({...p.address,...(confirmAfter!==undefined?{confirmAfter}:{})});
 const notify=(...recipients)=>({mode:"insert",recipients});
 async function exercise(){
-  const root=await realpath(await mkdtemp(join(tmpdir(),"exo-room-attn-")));
-  const home=join(root,"home"),a=join(root,"A","同名"),b=join(root,"B","同名");
-  const runtime=join(home,"runtime.json"),distDir=join(root,"dist");
-  const clients=[],attempts=[],shared=randomUUID(),id=randomUUID();
-  let daemon,receiver,timeout=false;
-  try{
-    for(const dir of [a,b,home])await mkdir(dir,{recursive:true});
-    await build({entryPoints:[file("core/entry.ts")],outfile:join(distDir,"kernel.mjs"),bundle:true,
-      target:"node24",platform:"node",format:"esm",external:["node:*"]});
-    const boot=()=>startExoskeletonDaemon({host:"127.0.0.1",port:0,isolated:true,homeDir:home,workspaceDir:a,distDir,
-      runtimeFilePath:runtime,legacyEndpointPath:null,discoveryPort:null,allowLiveHostDiscovery:false,
-      disableHostProcessDiscovery:true,findCloudflaredFn:()=>null,frpOptions:{findFrpcFn:()=>""}});
-    daemon=await boot();
-    assert.ok(daemon.isIsolated && daemon.liveHostDiscoveryBlocked);
-    assert.equal(new URL(daemon.origin).hostname,"127.0.0.1");
-    receiver=await startReceiver({home,command:join(home,"never-run-this-fixture"),
-      deliver:async(_,record)=>{
-        attempts.push(record);
-        return timeout?{state:"unknown",reason:"host_timeout"}:{state:"accepted",reason:"agentapi_exit_0"};
-      }});
-    async function participant(actor,sid){
-      const ag=actor==="antigravity";
-      const env={[ag?"ANTIGRAVITY_CONVERSATION_ID":"CODEX_THREAD_ID"]:sid,EXOSKELETON_HOME:home,
-        EXOSKELETON_RUNTIME_FILE:runtime,EXOSKELETON_WORKSPACE:a,EXOSKELETON_NO_AUTO_START:"1",
-        EXOSKELETON_DISABLE_LIVE_HOST_DISCOVERY:"1",EXOSKELETON_ALLOW_LIVE_HOST_DISCOVERY:"0",
-        HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,CODEX_HOME:join(home,".codex"),
-        TMP:root,TEMP:root,TMPDIR:root,NODE_ENV:"test"};
-      for(const k of ["windir","SystemRoot","SystemDrive","COMSPEC","PATHEXT"])if(process.env[k])env[k]=process.env[k];
-      const c=await openClient({cwd:root,env,...(ag?{args:[file("shells/antigravity/server/mcp-server.mjs")]}:{})});
-      clients.push(c);
-      const run=async(action,args={},workspaceDir=a)=>{
-        const result=await c.invoke("exo_organ",{op:"call",organId:"project-team",workspaceDir,action,args});
-        return result.via==="hot_organ"?result.data:result;
-      };
-      return Object.assign(run,{id:keyOf(actor,sid)});
-    }
-    const from=await participant("codex",id),peer=await participant("codex",shared);
-    const to=await participant("antigravity",shared),third=await participant("antigravity",randomUUID());
+  return withRoomClients(async({a,b,attempts,receiverState,from,peer,to,third})=>{
     const refs=new Map();
     for(const ws of [a,b]){
       const before=await from("status",{},ws);
@@ -114,19 +66,23 @@ async function exercise(){
     assert.equal(replay.replay,true);
     assert.equal(replay.message.id,first);
     await assert.rejects(send(from,"one",firstAddress,a,{text:"不同的正文"}),/请求号/);
-    await assert.rejects(send(from,"two",firstAddress),new RegExp(first));
-    for(const val of [false,null,"",[],"room-"+"-".repeat(36),"room-"+randomUUID()])
+    for(const val of [false,null,"",[],"room-"+"-".repeat(36)])
       await assert.rejects(send(from,"two",address(dest,val)));
     await assert.rejects(ack(third,first));
     assert.equal(attempts.length,1);
     // Only a full original, not the attention summary, marks the first one read.
-    timeout=true;
-    const confirmed=await send(from,"two",address(dest,first));
+    receiverState.timeout=true;
+    const confirmed=await send(from,"two",firstAddress);
+    assert.equal(confirmed.unconfirmedWarning[0].previousMessageId,first);
+    assert.equal(confirmed.unconfirmedWarning[0].participantId,to.id);
     const second=confirmed.message.id;
     assert.equal(attempts.length,2);
     assert.equal(confirmed.message.targets[0].readConfirmed,false);
     assert.equal((await pick()).recentUnconfirmed,second);
-    await assert.rejects(send(from,"three",address(dest,first)),new RegExp(second));
+    const legacy=await send(from,"legacy",address(dest,first));
+    assert.equal(legacy.unconfirmedWarning[0].previousMessageId,second);
+    await assertWaiting(to,[first,second,legacy.message.id]);
+    await ack(to,legacy.message.id);
     await assertWaiting(to,[first,second]);
     const original=(await to("room_history",{messageId:first})).room.messages[0];
     assert.equal(original.id,first);
@@ -138,7 +94,7 @@ async function exercise(){
     assert.equal(confirmed.message.targets[0].wakeState,"unknown");
     assert.equal(confirmed.message.targets[0].wakeReason,"host_timeout");
     await assertWaiting(to,[second]);
-    timeout=false;
+    receiverState.timeout=false;
     assert.equal((await ack(to,first)).acknowledged,true);
     const manual=await firstReceipt();
     assert.equal(manual.status,"已签收");
@@ -148,16 +104,18 @@ async function exercise(){
     assert.equal((await pick()).recentUnconfirmed,second);
     const answer=await send(to,"quiet",null,a,{replyTo:second,text:"仅在项目群作答"});
     assert.equal(answer.deliveryMode,"shared");
-    assert.equal(attempts.length,2);
+    assert.equal(attempts.length,3);
     await assertWaiting(to,[]);
     assert.equal((await pick()).recentUnconfirmed,undefined);
-    assert.equal((await send(from,"two",address(dest,first))).replay,true);
-    await assert.rejects(send(from,"three",address(dest,second)),/状态已变化/);
-    const follow=await send(from,"three",firstAddress);
-    const fromPeer=await send(peer,"three",address(await pick(peer)));
+    assert.equal((await send(from,"two",firstAddress)).replay,true);
+    assert.equal((await send(from,"legacy",address(dest,first))).replay,true);
+    const follow=await send(from,"three",address(dest,second));
+    assert.equal(follow.unconfirmedWarning,undefined);
+    const fromPeer=await send(peer,"three",address(await pick(peer),"room-"+randomUUID()));
+    assert.equal(fromPeer.unconfirmedWarning,undefined);
     const forThird=await send(from,"four",address(await pick(from,third)));
     const inOther=await send(from,"three",address(await pick(from,to,b)),b);
-    assert.equal(attempts.length,6);
+    assert.equal(attempts.length,7);
     assert.equal(new Set([follow,fromPeer,forThird,inOther].map(r=>r.message.id)).size,4);
     await assertWaiting(to,[follow.message.id,fromPeer.message.id]);
     await assertWaiting(third,[forThird.message.id]);
@@ -168,8 +126,13 @@ async function exercise(){
     await assertWaiting(to,[follow.message.id]);
     assert.equal((await pick(peer)).recentUnconfirmed,undefined);
     assert.equal((await pick()).recentUnconfirmed,follow.message.id);
-    await assert.rejects(send(from,"five",address(dest,inOther.message.id)));
-    assert.equal(attempts.length,6);
+    const otherHint=await send(from,"five",address(dest,inOther.message.id));
+    assert.equal(otherHint.unconfirmedWarning[0].previousMessageId,follow.message.id);
+    assert.deepEqual(otherHint.message.targets.map(t=>t.id),[to.id]);
+    await ack(to,otherHint.message.id);
+    await assertWaiting(to,[follow.message.id]);
+    await assertWaiting(to,[inOther.message.id],b);
+    assert.equal(attempts.length,8);
     const deliveryId=follow.message.targets[0].deliveryId;
     const {delivery}=await to("inbox",{deliveryId});
     assert.ok(delivery.message.includes("three"), "inbox delivery must retain complete message text");
@@ -180,14 +143,9 @@ async function exercise(){
     assert.equal((await pick()).recentUnconfirmed,undefined);
     await assertWaiting(third,[forThird.message.id]);
     await assertWaiting(to,[inOther.message.id],b);
-    assert.equal(attempts.length,6);
-  }finally{
-    for(const c of clients)await c.close();
-    receiver?.close();
-    await daemon?.close();
-    await rm(root,{recursive:true,force:true,maxRetries:3});
-  }
+    assert.equal(attempts.length,8);
+  });
 }
-const label="双端真实临时项目按原号查回、确认再次插入、超时与签收、默认安静回复及跨项目双会话隔离";
+const label="双端临时项目按原号查回、再次点名软提醒、超时与签收、默认安静回复及跨项目双会话隔离";
 if(process.env.VITEST)test(label,exercise,100000);
 else test(label,{timeout:100000},exercise);

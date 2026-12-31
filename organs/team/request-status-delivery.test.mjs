@@ -94,6 +94,25 @@ test("same-number send and reply lookup survives restart without reading, acknow
     }
   }));
 
+test("reply acknowledges just its own verified original and a retry cannot acknowledge a neighbour", () =>
+  fixture(async ({send,reply,query,restart})=>{
+    const mine=await send("first");
+    const other=await send("second");
+    await assert.rejects(reply("missing-origin","no-such-letter"));
+    const answered=await reply(mine.deliveryId,"reply-current");
+    assert.equal(answered.acknowledgedDeliveryId,mine.deliveryId);
+    restart();
+    const replay=await reply(mine.deliveryId,"reply-current");
+    assert.equal(replay.deliveryId,answered.deliveryId);
+    const current=(await query(ag,{requestId:"first"})).receipts[0];
+    const untouched=(await query(ag,{requestId:"second"})).receipts[0];
+    assert.equal(current.readConfirmed,true);
+    assert.equal(current.autoRead,true);
+    assert.equal(current.replyDeliveryId,answered.deliveryId);
+    assert.equal(untouched.deliveryId,other.deliveryId);
+    assert.equal(untouched.readConfirmed,false);
+  }));
+
 test("same ID in a plan, a send and two distinct reply threads requires disambiguation even after restart", () =>
   fixture(async ({send,reply,query,restart,events}) => {
     const first = await send("a"), second = await send("b");

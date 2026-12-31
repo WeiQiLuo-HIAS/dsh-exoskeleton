@@ -3,6 +3,7 @@
  * `adaptive-swarm`, `workflow-loop`), unified `invokeOrganCall` dispatcher,
  * and `POST /api/exoskeleton/organ/call` route (`daemon/server-organ-dispatcher.mjs`).
  */
+import { randomUUID } from "node:crypto";
 import { invokeThought } from "./thought-routes.mjs";
 import { extensionCanInvokeAiTool } from "./extension-slots.mjs";
 import { basename } from "node:path";
@@ -41,7 +42,7 @@ const WB_PLAN_FLAT_KEYS = [
   "previewHtml", "previewLabel", "previewVersionId", "previewBindings", "draftNote",
   "autoShow", "autoSwitch", "html", "filePath", "versionId", "versionIds",
   "keepVersionIds", "keepLatest", "dedupeByLabel", "includeApproved", "replaceSameLabel",
-  "label", "kind", "items",
+  "label", "kind", "items", "requestId",
 ];
 
 const WB_TICKET_FLAT_KEYS = [
@@ -51,8 +52,34 @@ const WB_TICKET_FLAT_KEYS = [
   "autoReworkOnFail", "maxReworkRounds", "autoContinueOnPass", "requireHumanDecision",
   "prefix", "text", "topic", "question", "options", "questionId", "answer", "override",
   "artifactVersion", "currentArtifactVersion", "confirmVersionChange",
-  "batches", "batchId", "status", "artifactPath", "note",
+  "batches", "batchId", "status", "artifactPath", "note", "requestId",
 ];
+
+const WB_SUBMIT_FLAT_KEYS = [
+  "ticketId", "usageGuide", "deliveryVersion", "deliverables", "dispatchStatus", "actor",
+];
+
+const WB_REVIEW_FLAT_KEYS = [
+  "ticketId", "testedVersion", "verdict", "report", "environment", "operations",
+  "blueprintCheck", "coveredScope", "uncoveredScope", "missingBlocks", "outsideScope", "actor", "evidence",
+];
+
+const TEAM_SWARM_FLAT_KEYS = [
+  "roomId", "text", "alias", "mentions", "title", "status", "owner", "assignee", "reviewer", "branch", "blocked",
+  "taskId", "url", "commitSha", "commit", "testedCommitSha", "untestedScope", "summary", "verdict", "note", "comment",
+  "prId", "eventId", "requestId", "bindingId", "inviteUri", "displayName",
+  "includeSessions", "hostId", "sessionId", "skipBind", "announce", "deliveryId",
+];
+
+function mergeFlatKeysStrict(input, args, keys) {
+  for (const k of keys) {
+    if (input[k] === undefined) continue;
+    if (args[k] !== undefined && JSON.stringify(args[k]) !== JSON.stringify(input[k])) {
+      throw new Error(`参数 ${k} 在顶层与 args 中同时提供且值不一致，请只保留一份。`);
+    }
+    if (args[k] === undefined) args[k] = input[k];
+  }
+}
 
 /**
  * Assemble the four hot-pluggable first-class organs and wire safety abort hooks.
@@ -205,6 +232,7 @@ export function createHotOrgansRegistry(ctx) {
 export function createOrganDispatcher(ctx) {
   const {
     organsRegistry,
+    writeIdempotency,
     resolveWorkspaceEntry,
     invokeKernelToolWithShortcuts,
     getSafety,
@@ -247,22 +275,83 @@ export function createOrganDispatcher(ctx) {
       }, who);
       return {ok:data.ok,via:"hot_organ",organId,action,data,...(!data.ok?{error:data.error,status:data.httpStatus}:{} )};
     }
-    if (organId === "wb_plan") {
-      for (const k of WB_PLAN_FLAT_KEYS) {
-        if (input[k] !== undefined && args[k] === undefined) {
-          args[k] = input[k];
+    if (organId === "team-swarm") {
+      try {
+        mergeFlatKeysStrict(input, args, TEAM_SWARM_FLAT_KEYS);
+      } catch (e) {
+        return { ok: false, status: 400, organId, action, reason: "arg_conflict", error: e instanceof Error ? e.message : String(e) };
+      }
+      const aliasMap = { read: "sync", reply: "ai_reply", send: "ai_reply", rooms: "list" };
+      const rawAct = action || (typeof args.action === "string" ? args.action.trim() : "") || "list";
+      const mappedAction = aliasMap[rawAct.toLowerCase()] || rawAct;
+      const callerHostId = typeof input.actor === "string" && input.actor.trim() && input.actor.trim() !== "mcp-http"
+        ? input.actor.trim()
+        : "";
+      const callerSessionId = typeof input.sessionId === "string" && input.sessionId.trim()
+        ? input.sessionId.trim()
+        : "";
+      const aiWriteActions = new Set(["ai_reply", "task", "pr", "review", "ack", "ack_delivery"]);
+      const idempotentEventActions = new Set(["ai_reply", "task", "pr", "review"]);
+      let swarmReqId = "";
+      if (idempotentEventActions.has(mappedAction)) {
+        const explicitEv = typeof args.eventId === "string" && args.eventId.trim() ? args.eventId.trim() : "";
+        const explicitReq = typeof args.requestId === "string" && args.requestId.trim() ? args.requestId.trim() : "";
+        if (explicitEv && explicitReq && explicitEv !== explicitReq) {
+          return { ok: false, status: 400, via: "hot_organ", organId, action: mappedAction, reason: "arg_conflict", error: "参数 eventId 与兼容别名 requestId 同时传入且值不一致，请只保留一份。" };
+        }
+        if (explicitEv) {
+          swarmReqId = explicitEv;
+        } else if (explicitReq) {
+          swarmReqId = explicitReq;
+        } else if (args.eventId === undefined && args.requestId === undefined) {
+          swarmReqId = `swarm-${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+          args.requestId = swarmReqId;
         }
       }
-      if (input.previewOp !== undefined && args.op === undefined) {
-        args.op = input.previewOp;
+      const body = {
+        ...args,
+        action: mappedAction,
+        ...(aiWriteActions.has(mappedAction) ? { senderKind: "ai" } : {}),
+        ...(callerHostId ? { callerHostId } : {}),
+        ...(callerSessionId ? { callerSessionId } : {}),
+        ...(typeof input.workspaceDir === "string" && input.workspaceDir.trim() && !args.workspaceDir ? { workspaceDir: input.workspaceDir.trim() } : {}),
+      };
+      const res = await dispatchInternalPostJson("/api/exoskeleton/team-swarm", body);
+      const data = res?.data || {};
+      if ((res?.status || 200) >= 400 || data.ok === false) {
+        return {
+          ok: false,
+          status: res?.status || 400,
+          via: "hot_organ",
+          organId,
+          action: mappedAction,
+          error: data.error || "团队协作群调用失败",
+          ...(swarmReqId ? { requestId: swarmReqId } : {}),
+          data,
+        };
       }
+      const resolvedReqId = swarmReqId || (typeof data?.event?.eventId === "string" ? data.event.eventId : "");
+      return {
+        ok: true,
+        via: "hot_organ",
+        organId,
+        action: mappedAction,
+        ...(resolvedReqId ? { requestId: resolvedReqId } : {}),
+        data,
+      };
     }
-    if (organId === "wb_ticket") {
-      for (const k of WB_TICKET_FLAT_KEYS) {
-        if (input[k] !== undefined && args[k] === undefined) {
-          args[k] = input[k];
+    try {
+      if (organId === "wb_plan") {
+        mergeFlatKeysStrict(input, args, WB_PLAN_FLAT_KEYS);
+        if (input.previewOp !== undefined && args.op === undefined) {
+          args.op = input.previewOp;
         }
       }
+      if (organId === "wb_ticket") mergeFlatKeysStrict(input, args, WB_TICKET_FLAT_KEYS);
+      if (organId === "wb_submit") mergeFlatKeysStrict(input, args, WB_SUBMIT_FLAT_KEYS);
+      if (organId === "wb_review") mergeFlatKeysStrict(input, args, WB_REVIEW_FLAT_KEYS);
+    } catch (e) {
+      return { ok: false, status: 400, organId, action, reason: "arg_conflict", error: e instanceof Error ? e.message : String(e) };
     }
 
     const wsHint = {
@@ -422,6 +511,58 @@ export function createOrganDispatcher(ctx) {
           ? input.role.trim()
           : (typeof toolArgs.role === "string" && toolArgs.role.trim() ? toolArgs.role.trim() : "");
         const resolvedRole = explicitRole || (toolRoles.length > 0 && !toolRoles.includes("coordinator") ? String(toolRoles[0]) : "coordinator");
+        const actLow = String(toolArgs.action || action || "").trim().toLowerCase();
+        const prevOpLow = String(toolArgs.op || toolArgs.previewOp || "").trim().toLowerCase();
+        let guardedOpKey = "";
+        if (targetToolName === "wb_plan" && ["cleanup_drafts", "discard_drafts", "discard_draft"].includes(actLow)) {
+          guardedOpKey = actLow === "discard_draft" ? "plan.discard_draft" : "plan.cleanup_drafts";
+        } else if (targetToolName === "wb_plan" && actLow === "preview" && ["remove", "prune"].includes(prevOpLow)) {
+          guardedOpKey = `preview.${prevOpLow}`;
+        } else if (targetToolName === "wb_ticket" && ["retire", "archive", "close"].includes(actLow)) {
+          guardedOpKey = "ticket.retire";
+        }
+        const rawReqId = toolArgs.requestId !== undefined ? toolArgs.requestId : input.requestId;
+        if (guardedOpKey && writeIdempotency && rawReqId !== undefined) {
+          const { requestId: _ignoredReq, ...fpPayload } = toolArgs;
+          const guarded = await writeIdempotency.execute({
+            requestId: rawReqId,
+            opKey: guardedOpKey,
+            scopeKey: resolvedWs.workspaceDir,
+            payload: fpPayload,
+            run: async () => {
+              const out = await invokeKernelToolWithShortcuts(kernel, resolvedWs.workspaceDir, targetToolName, toolArgs, {
+                actor: resolvedActor,
+                role: resolvedRole,
+                ...(wsHint.sessionId ? { sessionId: wsHint.sessionId } : {}),
+              });
+              return out;
+            },
+          });
+          if (!guarded.ok) {
+            return {
+              ok: false,
+              status: guarded.status || 409,
+              reason: guarded.reason || "request_id_rejected",
+              organId,
+              toolName: targetToolName,
+              action: action || undefined,
+              workspaceDir: resolvedWs.workspaceDir,
+              ...(guarded.requestId ? { requestId: guarded.requestId } : {}),
+              error: guarded.error || "原号保护拦截了重复写入。",
+            };
+          }
+          return {
+            ok: guarded.result?.ok !== false,
+            via: "kernel_organ",
+            organId,
+            toolName: targetToolName,
+            action: action || undefined,
+            workspaceDir: resolvedWs.workspaceDir,
+            requestId: guarded.requestId,
+            ...(guarded.replay ? { replay: true } : {}),
+            data: guarded.result,
+          };
+        }
         const data = await invokeKernelToolWithShortcuts(kernel, resolvedWs.workspaceDir, targetToolName, toolArgs, {
           actor: resolvedActor,
           role: resolvedRole,

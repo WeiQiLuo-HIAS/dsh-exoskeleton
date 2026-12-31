@@ -1,35 +1,10 @@
 import type { PartEnv, WorkbenchChassis, WorkbenchToolDef } from "../../core/contracts.ts";
-import type { BlueprintNode, BlueprintStore, PreviewOp } from "./blueprint.ts";
-import type { PreviewItem, PreviewKind } from "./preview-gallery.ts";
+import type { BlueprintNode, BlueprintStore } from "./blueprint.ts";
+import { buildPlanDirectUrls, executePlanPreviewAction } from "./plan-preview-action.ts";
 
 const VALID_PLAN_ACTIONS = [
   "overview", "draft", "commit", "remove", "annotate", "adopt_draft", "unadopt_draft", "discard_draft", "cleanup_drafts", "preview",
 ] as const;
-
-function buildPlanDirectUrls(
-  workspaceDir: string,
-  env?: PartEnv,
-  previewVersionId?: string,
-): { workspaceDir: string; workbenchUrl: string; previewUrl?: string } {
-  const getApiBase = typeof env?.config?.getApiBase === "function"
-    ? (env.config.getApiBase as () => string | null | undefined)
-    : null;
-  const rawApiBase = typeof getApiBase === "function" ? String(getApiBase() || "").trim().replace(/\/+$/, "") : "";
-  let origin = "";
-  if (rawApiBase) {
-    try { origin = new URL(rawApiBase).origin; } catch { origin = ""; }
-  }
-  const wsParam = `workspaceDir=${encodeURIComponent(workspaceDir)}`;
-  const workbenchUrl = origin ? `${origin}/?${wsParam}` : `/?${wsParam}`;
-  const cleanVid = typeof previewVersionId === "string" ? previewVersionId.trim() : "";
-  if (!cleanVid) return { workspaceDir, workbenchUrl };
-  const previewBase = rawApiBase ? `${rawApiBase}/preview` : "/api/workbench-v2/preview";
-  return {
-    workspaceDir,
-    workbenchUrl,
-    previewUrl: `${previewBase}?${wsParam}&versionId=${encodeURIComponent(cleanVid)}`,
-  };
-}
 
 export function text(args: Record<string, unknown>, key: string): string {
   const value = args[key];
@@ -194,7 +169,7 @@ export async function executePlanAction(
 
   if (action === "annotate") {
     const nodeId = text(args, "nodeId") || text(args, "id");
-    const noteText = raw(args, "text") || raw(args, "summary");
+    const noteText = raw(args, "text") || raw(args, "content") || raw(args, "note") || raw(args, "summary");
     if (!noteText.trim()) {
       throw new Error("wb_plan(annotate) 缺少批注正文，请传 text 字段");
     }
@@ -316,81 +291,7 @@ export async function executePlanAction(
   }
 
   if (action === "preview") {
-    const rawOp = (text(args, "op") || text(args, "previewOp") || "register").toLowerCase();
-    if (rawOp === "list") {
-      const state = blueprint.loadPreview();
-      const activeId = state.currentVersionId || state.approvedVersionId || state.versions.at(-1)?.versionId;
-      return { ...state, ...buildPlanDirectUrls(blueprint.workspaceDir, env, activeId) };
-    }
-    const op = rawOp as PreviewOp;
-    const beforeCount = blueprint.loadPreview().versions.length;
-    const filePath = optional(args, "filePath") || optional(args, "entryFile");
-    const explicitVersionId = optional(args, "versionId");
-    const kind = optional(args, "kind") as PreviewKind | undefined;
-    const items = Array.isArray(args.items) ? (args.items as Array<string | PreviewItem>) : undefined;
-    const versionIds = Array.isArray(args.versionIds)
-      ? args.versionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
-      : undefined;
-    const keepVersionIds = Array.isArray(args.keepVersionIds)
-      ? args.keepVersionIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
-      : undefined;
-    const keepLatest = typeof args.keepLatest === "number" ? args.keepLatest : undefined;
-    const state = blueprint.managePreview({
-      op,
-      ...(explicitVersionId ? { versionId: explicitVersionId } : {}),
-      ...(versionIds ? { versionIds } : {}),
-      filePath,
-      label: optional(args, "label"),
-      ...(kind ? { kind } : {}),
-      ...(items ? { items } : {}),
-      ...(keepVersionIds ? { keepVersionIds } : {}),
-      ...(keepLatest !== undefined ? { keepLatest } : {}),
-      ...(args.dedupeByLabel === true ? { dedupeByLabel: true } : {}),
-      ...(args.includeApproved === true ? { includeApproved: true } : {}),
-      ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
-      ...(optional(args, "reason") ? { reason: optional(args, "reason") } : {}),
-    });
-    const removedCount = Math.max(0, beforeCount - state.versions.length);
-    const resolvedVersionId = op === "register"
-      ? (explicitVersionId && state.versions.some((v) => v.versionId === explicitVersionId)
-        ? explicitVersionId
-        : (state.versions.at(-1)?.versionId ?? ""))
-      : (op === "switch" || op === "approve"
-        ? (explicitVersionId ?? "")
-        : (state.currentVersionId ?? state.approvedVersionId ?? ""));
-    if (op === "approve") {
-      chassis.emit("preview.approved", {
-        event: "preview.approved",
-        versionId: resolvedVersionId,
-        approvedVersionId: state.approvedVersionId,
-        actor,
-        at: new Date().toISOString(),
-      });
-    } else {
-      chassis.emit("preview.updated", {
-        event: "preview.updated",
-        op,
-        versionId: resolvedVersionId,
-        currentVersionId: state.currentVersionId,
-        approvedVersionId: state.approvedVersionId,
-        removedCount,
-        totalVersions: state.versions.length,
-        actor,
-        at: new Date().toISOString(),
-      });
-    }
-    const focusVersionId = resolvedVersionId || state.currentVersionId || state.approvedVersionId || undefined;
-    return {
-      ok: true,
-      action: op,
-      versionId: resolvedVersionId,
-      currentVersionId: state.currentVersionId,
-      approvedVersionId: state.approvedVersionId,
-      removedCount,
-      totalVersions: state.versions.length,
-      autoSwitched: op === "switch" || op === "approve",
-      ...buildPlanDirectUrls(blueprint.workspaceDir, env, focusVersionId),
-    };
+    return executePlanPreviewAction(chassis, blueprint, args, actor, env);
   }
 
   throw new Error(`未知的 wb_plan 操作：${action || "(空)"}（合法 action：${VALID_PLAN_ACTIONS.join(" | ")}）`);

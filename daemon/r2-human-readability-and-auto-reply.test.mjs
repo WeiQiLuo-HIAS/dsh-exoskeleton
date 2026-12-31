@@ -421,7 +421,9 @@ test("R2-3 (Codex 联验题 #2): 连收话题 A（旧）与话题 B（新）后�
     }
     if (req.url === "/api/exoskeleton/organ/call") {
       if (body.action === "help") {
-        return send(200, { ok: true, via: "hot_organ", organId: "project-team", action: "help", workspaceDir: body.workspaceDir, data: { roomProtocol: { customGroupId: true, sentRequestId: true, projectAddresses: true } } });
+        return send(200, { ok: true, via: "hot_organ", organId: "project-team", action: "help", workspaceDir: body.workspaceDir, data: {
+          roomProtocol: { customGroupId: true, sentRequestId: true, projectAddresses: true, roomDetail:true,
+            to:true,mentionTargets:true,autoReplyTarget:true,attachments:true,keepWorking:true,done:true } } });
       }
       const api = { actor: body.actor, sessionId: body.sessionId, ws: body.workspaceDir, directionRef: "d1", team: { latest: false, confirmedSessions: new Set() }, assertCurrent: () => {} };
       const out = await participantChannel(api, body.action, body.args || {}, { room: input => room.run(input) });

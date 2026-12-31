@@ -3,6 +3,7 @@
 import { digest, same } from "./common.mjs";
 const hash=value=>digest(JSON.stringify(value));
 const id=(host,session)=>"p-"+hash([host,session]).slice(0,22);
+export {id as projectParticipantId};
 export const roomMessageId=x=>typeof x==="string"&&/^room-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(x);
 const valid=x=>typeof x==="string"&&/^p-[0-9a-f]{22}$/.test(x);
 const anon=x=>typeof x==="string"&&/^anon-\d{4}$/.test(x);
@@ -92,8 +93,20 @@ export function inboxPointers(api) {
       ...(items.length?{action:"room_history",next:"按 messageId 核对本人的项目群原件，读完可用 room_ack 签收，无需回复。"}:{})};
   } catch { return {count:null,messageIds:[],unavailable:true} }
 }
-export function priorContacts(api) {
+export function priorContacts(api,exceptMessageId) {
   const map=new Map();
-  for(const row of collect(api,true))map.set(row.pid,row.messageId);
+  for(const row of collect(api,true))if(row.messageId!==exceptMessageId)map.set(row.pid,row.messageId);
   return map;
+}
+// One optional hint per actual recipient. Never turn a missing hint into a
+// failure after the room has already recorded a message.
+export function contactAdvice(api,message) {
+  if (!message?.targets?.length || !roomMessageId(message.id)) return {};
+  try {
+    const prior=priorContacts(api,message.id);
+    const unconfirmedWarning=message.targets.filter(t=>prior.has(t.id))
+      .map(t=>({participantId:t.id,name:t.name || t.id,previousMessageId:prior.get(t.id),
+        hint:"上次点名尚未签收，可用 room_history 按 messageId 查看。"}));
+    return unconfirmedWarning.length ? {unconfirmedWarning} : {};
+  } catch { return {}; }
 }

@@ -65,7 +65,7 @@ test("只列本人原件并逐收件人独立计数，先签后送、不同顺�
   assert.doesNotMatch(JSON.stringify(many),/private-|messageSha|sessionId|workspaceDir/);
 });
 
-test("仅限制最近十五分钟未确认的同一发送会话，过期后仍能核对本人旧原件",()=>{
+test("仅提示最近十五分钟未确认的同一发送会话，过期后仍能核对本人旧原件",()=>{
   const m=notice(),msg=message(m);
   msg.at=new Date(Date.now()-14*60000).toISOString();
   assert.equal(prior([m]).get(to.id),msg.id);
@@ -178,7 +178,7 @@ function roomFixture(){
   return f;
 }
 
-test("忙态不代签也不拦首件，投递未返回时同号查回、异号受限，先签的原件不再出现",async()=>{
+test("忙态不代签，投递未返回时同号查回、异号软提醒，先签的原件不再出现",async()=>{
   const f=roomFixture();
   const target=await f.to();
   assert.equal(target.busy,true);assert.ok(target.address);
@@ -192,9 +192,14 @@ test("忙态不代签也不拦首件，投递未返回时同号查回、异号�
     const original=message(f.events[0]).id;
     assert.equal((await f.to()).recentUnconfirmed,original);
     assert.equal((await f.send("first",target.address)).replay,true);
-    await assert.rejects(f.send("new",target.address),new RegExp(original));
-    assert.equal(f.attempts.length,1);
+    f.during=null;
+    const next=await f.send("independent",target.address);
+    assert.equal(next.unconfirmedWarning[0].previousMessageId,original);
+    assert.equal(next.unconfirmedWarning[0].participantId,to.id);
+    assert.equal(f.attempts.length,2);
     await assert.rejects(f.ack(original,peer));
+    await f.ack(next.message.id);
+    assert.equal((await f.to()).recentUnconfirmed,original);
     await f.ack(original);
     assert.equal((await f.to()).recentUnconfirmed,undefined);
   }finally{finish();}
@@ -211,8 +216,9 @@ test("忙态不代签也不拦首件，投递未返回时同号查回、异号�
   f.outcome="timeout";
   const unknown=await f.send("retry",idle.address);
   assert.equal((await f.to()).recentUnconfirmed,unknown.message.id);
-  await assert.rejects(f.send("next",idle.address),/未签收/);
-  assert.equal(f.attempts.length,3);
+  const another=await f.send("next",idle.address);
+  assert.equal(another.unconfirmedWarning[0].previousMessageId,unknown.message.id);
+  assert.equal(f.attempts.length,5);
 });
 
 test("旧请求号原样回读，提醒仅所属发送者能看见，机主主动发送不受代改",async()=>{
@@ -226,15 +232,17 @@ test("旧请求号原样回读，提醒仅所属发送者能看见，机主主�
   assert.equal(f.attempts.length,0);
   assert.equal((await f.to()).recentUnconfirmed,message(m).id);
   assert.equal((await f.to(peer)).recentUnconfirmed,undefined);
-  await assert.rejects(f.send("new",target.address),/未签收/);
+  const next=await f.send("new",target.address);
+  assert.equal(next.unconfirmedWarning[0].previousMessageId,message(m).id);
+  assert.equal((await f.to(peer)).recentUnconfirmed,undefined);
   const owner=await f.owner("history");
   assert.equal(owner.recipientRefsSupported,true);
   const address=owner.participants.find(p=>p.id===to.id);
   const sent=await f.owner("send",{requestId:"old",text:"机主主动选择",targets:[to.id],
     recipientRefs:{[to.id]:address.recipientRef}});
   assert.equal(sent.ok,true);
-  assert.equal(f.attempts.length,1);
-  assert.equal((await f.to()).recentUnconfirmed,message(m).id);
+  assert.equal(f.attempts.length,2);
+  assert.equal((await f.to()).recentUnconfirmed,next.message.id);
 });
 
 test("被排除的私有原件也不能从共享群历史或上下文中旁路显示",async()=>{

@@ -95,6 +95,24 @@ export async function connect(options) {
       const message = error + (String(error).includes("written=") ? "" : "\n" + JSON.stringify(artifact));
       throw Object.assign(Error(message), {structuredContent:{ok:false,error:message,...artifact,artifact}});
     }
+    if (path === "/api/exoskeleton/organ/call" && body?.organId==="project-team" &&
+        body.action==="room_send" && data?.ok===false && data.organId===body.organId &&
+        data.action===body.action && same(body.workspaceDir,data.workspaceDir) && Array.isArray(data.data?.candidates)) {
+      const candidates = data.data.candidates.map(c => ({
+        ...Object.fromEntries(["id","label","roomTitle","to","name","hostId"]
+          .filter(k=>typeof c?.[k]==="string").map(k=>[k,c[k]])),
+        ...(typeof c?.canSend==="boolean" && {canSend:c.canSend}),
+      }));
+      throw Object.assign(Error(data.error || "请从本群候选中选择收件人。"),{
+        structuredContent:{ok:false,reason:"rejected",code:data.data.reason,status:data.data.status||res.status,candidates},
+      });
+    }
+    if (path === "/api/exoskeleton/project-room" && data?.ok===false && Array.isArray(data.candidates)) {
+      const candidates=data.candidates.map(({id,name,hostId,canSend})=>({id,name,hostId,canSend}));
+      throw Object.assign(Error(data.error || "请核对本群收件人。"),{
+        structuredContent:{ok:false,reason:"rejected",code:data.reason,status:data.status||res.status,candidates},
+      });
+    }
     if (path === "/api/exoskeleton/thought" && (!res.ok || data?.ok !== true)) {
       const rejected = res.status >= 400 && res.status < 500 && data?.ok === false;
       const candidates = rejected && res.status === 409 && Array.isArray(data.candidates)
@@ -127,7 +145,7 @@ export function thoughtRequest(action, input) {
   check(requested === undefined || typeof requested === "boolean", "useBootstrap 只接受布尔值。");
   check(scope === undefined || (action === "stop" && scope === "sharing"), "仅停止共享请用 stop 并传 scope='sharing'。");
   let useBootstrap = requested === true;
-  if (["transcript","reply","post","stop"].includes(action)) {
+  if (["transcript","reply","post","stop","locate"].includes(action)) {
     check(args.topicId === undefined || args.postRef === undefined, "请只传完整帖号 postRef 或原议题编号 topicId。");
     if (args.postRef !== undefined) {
       const match = typeof args.postRef === "string" && /^(正式|试用)第 *([1-9]\d{0,15}) *帖$/u.exec(args.postRef.trim());

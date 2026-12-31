@@ -56,10 +56,17 @@ function sourceEntry(source) {
     virtualPrefix: "external/" + id + "/", ...(enabled === false ? {} : { fileCount, truncated }) };
 }
 
-async function vaultMounts(invoke) {
+async function vaultRegistry(invoke) {
   const { mounts } = await invoke({ action: "catalog" });
   if (!Array.isArray(mounts)) throw new Error("旧资料库目录不可用");
-  return mounts.map(({ id, name, kind, enabled }) => ({ id, ...vaultRef(id), name, kind, enabled }));
+  return mounts;
+}
+
+async function vaultDirectory(invoke, mountId) {
+  if (mountId === "builtin.memory") return;
+  const mounts = (await vaultRegistry(invoke)).filter(m => m.id === mountId);
+  if (mounts.length !== 1 || mounts[0].enabled === false) throw new Error("旧资料库不存在、重名或已停用");
+  return mounts[0].dir;
 }
 
 async function catalog(cortex, invoke, op, origin) {
@@ -67,7 +74,10 @@ async function catalog(cortex, invoke, op, origin) {
   const current = oldOnly ? { sources: [], totals: {} } : checked(cortex.listSources());
   let legacy = [], vaultUnavailable = false;
   if (op === "catalog" && origin !== EXTERNAL) {
-    try { legacy = await vaultMounts(invoke); }
+    try {
+      legacy = (await vaultRegistry(invoke)).map(({ id, name, kind, enabled }) =>
+        ({ id, ...vaultRef(id), name, kind, enabled }));
+    }
     catch (err) {
       if (oldOnly) throw err;
       vaultUnavailable = true;
@@ -81,15 +91,97 @@ async function catalog(cortex, invoke, op, origin) {
     ...(vaultUnavailable ? { vaultUnavailable: true } : {}) };
 }
 
-async function fromVault(invoke, op, args, { mountId, path }) {
-  if (op === "read" && (args.lineStart !== undefined || args.lineEnd !== undefined || /#L\d+(?:-\d+)?$/.test(path))) {
-    throw new Error("旧资料库不支持按行读取，请去掉行号范围，用 path 和可选的 maxChars 从文档开头读取。");
+function vaultPath(value, mountId) {
+  const raw = clean(value).replace(/\\/g, "/");
+  const parts = raw.split("/").filter(p => p && p !== ".");
+  const path = parts.join("/");
+  if (!path || raw.startsWith("/") || /[:\0]/.test(raw) || parts.some(p => /^\.\.\s*$/.test(p)) || externalPath(path)) {
+    throw new Error("旧资料库只接受库内相对路径");
   }
-  // wb_vault's file readers do not themselves check whether a mount has been disabled.
-  if (mountId !== "builtin.memory") {
-    const mount = (await vaultMounts(invoke)).find(m => m.mountId === mountId);
-    if (!mount || mount.enabled === false) throw new Error("旧资料库不存在或已停用");
+  if (mountId === "builtin.memory" && !/^(?:USER\.md|(?:wiki|lessons)\/.+)$/.test(path)) {
+    throw new Error("builtin.memory 仅允许读取 USER.md、wiki/* 或 lessons/*");
   }
+  return path;
+}
+
+function vaultReadRequest(args, mountId) {
+  let path = "", anchor;
+  for (const raw of [args.path, args.virtualPath, args.locator, args.relPath]) {
+    if (raw === undefined || raw === "") continue;
+    const value = clean(raw);
+    const loc = value.match(/#L(\d+)(?:-(\d+))?$/);
+    const file = vaultPath(loc ? value.slice(0, loc.index) : value, mountId);
+    if ((path && file !== path) || (loc && anchor && loc[0] !== anchor[0])) throw new Error("旧资料库路径或行定位符不一致");
+    path = file;
+    if (loc) anchor = loc;
+  }
+  if (!anchor && args.lineStart === undefined && args.lineEnd === undefined) return { path };
+  // Match readBoundedRange's locator precedence, inclusive 1-based lines and 120-line default.
+  const start = anchor && (args.lineStart === undefined || args.lineStart === 1) ? anchor[1] : args.lineStart;
+  const first = Math.max(1, Math.floor(Number(start) || 1));
+  const last = Math.max(first, Math.floor(Number(args.lineEnd ?? anchor?.[2]) || first + 119));
+  const cap = Math.max(200, Math.min(32000, Math.floor(Number(args.maxChars) || 8000)));
+  return { path, range: { first, last, cap } };
+}
+
+const prefix = (text, cap) => text.slice(0, cap).replace(/[\uD800-\uDBFF]$/, "");
+
+function sliceVaultDoc(doc, { first, last, cap }) {
+  const raw = doc.content.replace(/\r\n/g, "\n");
+  // Count all lines without allocating an array per document or joining an unbounded range.
+  let totalLines = 1, begin = 0, end = raw.length;
+  for (let i = raw.indexOf("\n"); i >= 0; i = raw.indexOf("\n", i + 1)) {
+    if (totalLines < first) begin = i + 1;
+    if (totalLines === last) end = i;
+    totalLines++;
+  }
+  const lineStart = Math.min(first, totalLines);
+  let lineEnd = Math.min(last, totalLines);
+  let content = raw.slice(begin, end);
+  const clipped = content.length > cap;
+  if (clipped) {
+    content = prefix(content, cap).replace(/\n$/, "");
+    lineEnd = lineStart + content.split("\n").length - 1;
+    content += "\n…（已按 maxChars=" + cap + " 截断）";
+  }
+  // A Markdown heading can itself be a very long line.
+  const title = typeof doc.title === "string" ? prefix(doc.title, cap) : undefined;
+  return { ...doc, ok: true, title, content, lineStart, lineEnd, totalLines, truncated: clipped || lineEnd < totalLines };
+}
+
+async function readVault(invoke, args, mountId, directory) {
+  const { path, range } = vaultReadRequest(args, mountId);
+  const read = async (file, maxChars) => {
+    const doc = await invoke({ action: "read", mountId, path: file, maxChars });
+    const actual = vaultPath(doc.path, mountId);
+    if (doc.mountId !== mountId || (doc.source && doc.source !== mountId) || doc.sourceId || doc.external || (doc.origin && doc.origin !== VAULT)
+        || (file && actual !== file) || typeof doc.content !== "string") {
+      throw new Error("旧资料库返回的文档与请求来源或路径不一致");
+    }
+    const { content, title, totalChars, truncated } = doc;
+    return { ...vaultRef(mountId), path: actual, title, content, totalChars, truncated };
+  };
+  const doc = await read(path, range ? undefined : args.maxChars);
+  if (!range) return doc;
+  if (/\.(png|jpe?g|webp)$/i.test(doc.path)) throw new Error("图片资产不支持按行读取");
+  // Legacy wb_vault reads prefixes. Never infer EOF or line counts from a partial result.
+  if (!Number.isSafeInteger(doc.totalChars) || doc.totalChars < doc.content.length
+      || (doc.truncated && doc.totalChars === doc.content.length)) {
+    throw new Error("旧资料库未提供有效正文总长度，无法核对行号");
+  }
+  if (!doc.truncated && doc.totalChars === doc.content.length) return sliceVaultDoc(doc, range);
+  if (await vaultDirectory(invoke, mountId) !== directory) throw new Error("旧资料库挂载已变化，请重新读取");
+  const full = await read(doc.path, doc.totalChars);
+  if (full.truncated || full.totalChars !== doc.totalChars || full.content.length !== doc.totalChars
+      || !full.content.startsWith(doc.content)) {
+    throw new Error("旧资料库正文仍被截断或已变化，无法核对行号，请重新读取");
+  }
+  return sliceVaultDoc(full, range);
+}
+
+async function fromVault(invoke, op, args, { mountId }) {
+  const directory = await vaultDirectory(invoke, mountId);
+  if (op === "read") return readVault(invoke, args, mountId, directory);
   const ref = vaultRef(mountId);
   if (op === "search") {
     const query = clean(args.query) || (Array.isArray(args.queries) && args.queries.map(clean).find(Boolean));
@@ -102,11 +194,8 @@ async function fromVault(invoke, op, args, { mountId, path }) {
     });
     return { ...result, ...ref, hits };
   }
-  const result = await invoke(op === "read"
-    ? { action: "read", mountId, path, maxChars: args.maxChars }
-    : { action: "catalog", mountId });
+  const result = await invoke({ action: "catalog", mountId });
   if (result.mountId !== mountId) throw new Error("旧资料库返回的 mountId 不一致");
-  if (op === "read") return { ...result, ...ref };
   const files = result.files.map(f => ({ ...f, ...ref }));
   return { ...result, ...ref, files, count: files.length };
 }
@@ -189,7 +278,8 @@ export async function routeMemorySources(op, args, { cortex, invokeKernelTool, w
   const text = op === "read" ? data.content : JSON.stringify(data, null, 2);
   // Never send large source text through Stage 1's persistent blob fallback.
   const external = data.external || data.sources?.length || data.hits?.some(h => h.external) || data.cortex?.some(d => d.external);
-  const display = external && text.length > 6000
-    ? text.slice(0, 6000) + "\n…（仅缩短展示，完整结果见 structuredContent.data）" : text;
+  const rangedVault = data.origin === VAULT && data.lineStart !== undefined;
+  const display = (external || rangedVault) && text.length > 6000
+    ? prefix(text, 6000) + "\n…（仅缩短展示，完整结果见 structuredContent.data）" : text;
   return okTool(display, { ok: true, op, backend, data });
 }

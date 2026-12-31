@@ -662,7 +662,7 @@
       "parameters": {
         "action": {
           "type": "string",
-          "description": "操作类型：dispatch | quick | release | start | rework | retire | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question | snapshot（retire 兼容别名 archive / close）",
+          "description": "操作类型：list | snapshot | dispatch | quick | release | start | rework | retire | intervene | batch_plan | batch_checkpoint | defer | open_question | resolve_question（list 等同 snapshot；retire 兼容别名 archive / close）",
           "required": true
         },
         "nodeId": {

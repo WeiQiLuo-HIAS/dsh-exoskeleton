@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { KernelRuntime, TimelineEvent } from "../../core/contracts.ts";
-import { createKernel } from "../../core/kernel.ts";
-import { createOrganDispatcher } from "../../daemon/server-organ-dispatcher.mjs";
-import { executeEnhancedWbPlan } from "../../daemon/plan-shortcuts.mjs";
+import type { KernelRuntime, TimelineEvent } from "../core/contracts.ts";
+import { createKernel } from "../core/kernel.ts";
+import { createOrganDispatcher } from "./server-organ-dispatcher.mjs";
+import { executeEnhancedWbPlan } from "./plan-shortcuts.mjs";
 import {
   BlueprintStore,
   blueprintBoardPart,
@@ -14,9 +14,9 @@ import {
   type RetireTicketsResult,
   type TicketMeta,
   type TicketSnapshot,
-} from "./index.ts";
-import { projectPendingQuestions } from "./ticket-questions.ts";
-import { collectOpenDrafts } from "./preview-route.ts";
+} from "../parts/blueprint-board/index.ts";
+import { projectPendingQuestions } from "../parts/blueprint-board/ticket-questions.ts";
+import { collectOpenDrafts } from "../parts/blueprint-board/preview-route.ts";
 
 const tempDirs: string[] = [];
 const kernels: KernelRuntime[] = [];

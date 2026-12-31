@@ -5,14 +5,14 @@ import { inspectDelivery, manifest, prepareDeliveryRecord, recordDelivery, stamp
 import { basis } from "./coordination.mjs";
 import { checkParticipantPass } from "../../core/participant-review/pass.mjs";
 import { restoreRecord } from "../../core/participant-review/records.mjs";
-import { receiptForReview } from "./participation.mjs";
+import { acknowledgeOriginal, receiptForReview } from "./participation.mjs";
 
 const actions = {
   dispatch: ["nodeId", "nodeRef", "title", "task", "requireHumanDecision", "requiredScope"],
   start: [],
   submit: ["deliveryVersion", "deliverables", "usageGuide", "preview"],
   rework: ["reason"],
-  review: ["testedVersion", "verdict", "report", "blueprintCheck", "environment",
+  review: ["deliveryId", "testedVersion", "verdict", "report", "blueprintCheck", "environment",
     "operations", "coveredScope", "uncoveredScope", "missingBlocks", "outsideScope"],
   open_question: ["question", "options"],
 };
@@ -120,7 +120,7 @@ async function review(api, s, t, a) {
   check(t.column === "in-review" && m.deliveryState === "delivered", "尚无待验成品");
   check(m.deliveryVersion && a.testedVersion === m.deliveryVersion, "测试版本与交付版本不符");
   check(m.deliveredBy?.trim() && m.deliveredBy.trim().toLowerCase() !== api.actor, "需独立验收者，开发者不能自签");
-  receiptForReview(api, t);
+  const invitation = receiptForReview(api, t, a.deliveryId, true);
   const verdict = a.verdict;
   check(["pass", "fail", "unverified", "blocked"].includes(verdict), "无效的验收结论");
   const required = verdict === "pass";
@@ -157,7 +157,7 @@ async function review(api, s, t, a) {
   }
   await organ(api, s, "wb_review", { ticketId: t.ticketId, testedVersion: m.deliveryVersion, verdict, report,
     environment, operations, coveredScope, uncoveredScope, missingBlocks, blueprintCheck: a.blueprintCheck }, "qa");
-  return recovered;
+  return { recovered, invitation };
 }
 
 export async function work(api, ws, input) {
@@ -178,13 +178,13 @@ export async function work(api, ws, input) {
     requireQa(s, m);
     if (!["start", "open_question"].includes(action)) check(m.executionMode === "participants",
       "此工单由原调度器管理，不能通过项目协作接管");
-    let binding, recovered;
+    let binding, recovered, invitation;
     if (action === "start") {
       check(t.column === "backlog" && !m.workerSessionId && !m.slotId && (m.executionMode === "participants" || m.held || m.actor === api.actor),
         "只允许开始未派发的协作工单，或接手已暂存或本人创建的待办工单");
       await organ(api, s, "wb_ticket", { action, ticketId, executionMode: "participants" }, "worker");
     } else if (action === "submit") binding = await submit(api, s, t, a);
-    else if (action === "review") recovered = await review(api, s, t, a);
+    else if (action === "review") ({ recovered, invitation } = await review(api, s, t, a));
     else if (action === "rework") {
       check(t.column === "in-review", "须从待验工单返工");
       await organ(api, s, "wb_ticket", { action, ticketId, reason: text(a.reason, "reason") });
@@ -214,7 +214,8 @@ export async function work(api, ws, input) {
         (after.column === "done") === (a.verdict === "pass"), "验收结果与请求不符，请先回读");
       if (recovered) restoreRecord(api, recovered);
     } else check(after.column === "in-progress" && after.meta.executionMode === "participants", "未确认进入施工中，请先回读");
-    return { workspaceDir: ws, ...summary(after), ...(binding ? { sha256: binding.sha256 } : {}),
+    return { workspaceDir: ws, ...summary(after),
+      ...acknowledgeOriginal(api, invitation, "已在原会话复核这版交付。验收结论见工单。"), ...(binding ? { sha256: binding.sha256 } : {}),
       ...(binding?.previewRef ? { previewRef: binding.previewRef } : {}) };
   }
 }

@@ -1,5 +1,7 @@
 // Shared by native shells and MCP. Keep all project-specific rules on this side
 // of the bridge. The transport supplies a host label, never an identity from args.
+import { randomUUID } from "node:crypto";
+import { createReadBasis } from "./team/read-basis.mjs";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { check, digest, exclusive, only, projectBusy, same, text } from "./team/common.mjs";
@@ -14,7 +16,7 @@ import { inboxPointers } from "./team/room-attention.mjs";
 import { seats, seatPointers } from "./team/seats.mjs";
 import { receivedRequest } from "./team/request-status.mjs";
 import { checkAssist } from "./team/assist.mjs";
-import { applyPlan, checkInvite, finding, invite, sendProjectMessage } from "./team/participation.mjs";
+import { acknowledgeOriginal, applyPlan, checkInvite, finding, invite, sendProjectMessage } from "./team/participation.mjs";
 
 
 function timelineView(timeline) {
@@ -24,36 +26,38 @@ function timelineView(timeline) {
 export const teamReadOnly = new Set(["discover", "status", "resume", "history", "state", "help", "inbox", "request_status", "seat_receipt", ...channelReads]);
 const planActions = ["overview", "commit", "annotate", "draft", "preview"];
 const help = {
-  roomProtocol: { roomDetail:true, threadHistory:true, participantsOnly:true, projectAddresses:true, customGroupId:true, sentRequestId:true },
-  firstUse: "先用 discover 找项目，将结果中的 workspaceDir 放到 JSON 顶层。resume 读方向，status 看需关注的变化。Windows 路径用正斜杠或 ConvertTo-Json。发信人 send 后用 request_status 原号回查。收件人 inbox → inbox(deliveryId) → ack，需要回复再用 reply(deliveryId,message,requestId)。回信原件同样用 inbox 查。",
+  roomProtocol: { roomDetail:true, threadHistory:true, participantsOnly:true, projectAddresses:true, customGroupId:true, sentRequestId:true,
+    to:true, mentionTargets:true, autoReplyTarget:true, attachments:true, keepWorking:true, done:true },
+  firstUse: "选项目用 discover。接手用 resume。回信只需 reply(deliveryId,message)，发群只需 room_send(text,to?)。要改哪份稿子，先在本会话读取那份原件。",
   request_status: "请求超时后在原会话查历史回执。单笔传 requestId，多笔传 requestIds 字符串数组，按首次出现顺序去重，逐笔看 results。可选 operation 对本批所有原号生效。支持工单、蓝图、协商、席位、初步发现及本会话的项目 send、桌面 reply 和项目群 room_send。群消息请按 roomLookup 回到原群核对每人签收，总群和自建群只查原群。confirmed 仅表示唯一回执，签收请看 receipts[].readConfirmed 和 autoRead，批量先选 results[]。只读，不加 directionRef。recorded 已落盘，legacy 旧回执无动作，ambiguous 同号多项，unknown 未确认。projectBusy 表示项目仍有操作未返回，未查到不代表失败，勿重发。前序操作返回后可按 lookup 回查未查到的原号。当前状态另用 resume 核对。",
-  seats:"seat_plan(roomId,seatId,targetHostId,targetSessionId,requestId,message,ticketId?,threadId?,channel?,requestedScope?,allowReply?) 预览原会话分工。明确获准后将 next.args 加 confirmed=true 交 seat_send，发起一次原会话插入。seat_receipt(planId 或 deliveryId) 读取原编号。readConfirmed 代表本人签收，工单验收只看 ticket.currentPass。",
+  seats: "同项目已有会话用 seat_send(roomId,seatId,targetHostId,targetSessionId,message,ticketId?) 一次分派。要先核对分工用 seat_plan，确认后传 next.args 加 confirmed:true。seat_receipt(planId 或 deliveryId) 查看送达和已读。不会新开会话。",
   assist:"独立纯文字试做是本机原会话能力。仅在机主允许使用相应订阅时用 node scripts/exo-assist.mjs plan，确认范围后执行 start，原号 status 回查。它不会代签、回信或变更原会话设置。assist_check 只核对项目与策略，不会启动模型。",
-  artifacts: "登记普通文件用 artifact_track(filePath,label?)。artifact_check(filePath,expectedVersion?,expectedSha256?) 仅核对此刻并登记外部改动。保存已登记的相对路径文本用 artifact_write(filePath,expectedVersion,expectedSha256,requestId,content)。三项均需 directionRef。读 artifact.written、current 与 currentSha256，冲突先回读，不自动改用新基线。",
-  rooms: "空项目在原会话 resume 核对获准方向，align 后即可参加，无需先发消息。room_context() 取同群交接材料，room_history(threadId?,cursor?) 翻本题或全群消息，仅取成员用 participantsOnly:true 不标已读，单传 messageId 查同群原件，sentRequestId 查本人原号。本人同时属于项目和自建群时可传 groupId，不能同时给 global=true。room_send(text,requestId,replyTo?,detail?) 发布讨论。长明细留在原件，用 messageId 查全文；若交卷、请求复核或需要同伴接力处理，请务必在项目群或自建群传 notify={mode:'insert',recipients:[room_history 返回的 participants[].address]} 直接点名唤醒对方原会话（或改用 send/reply 直插唤醒），避免只发无唤醒讨论让机主手动传话。room_ack(messageId,summary,requestId) 只签自己的信。默认当前项目，global=true 明确选择总群。不能代机主群发。仅纯旁白记录才不点名。机主全群权限不变。 接班看 attention.roomInbox。若参与者有 recentUnconfirmed，先核对旧件。确有独立新任务才在该收件项显式加 confirmAfter=旧消息号。",
+  artifacts: "读稿用 artifact_track(filePath)，查看改动用 artifact_check。保存用 artifact_write(filePath,content)，沿用本会话读到的原稿摘要。原件有变化就保留手改，按现稿合并。也可显式指定 expectedSha256 和 expectedVersion。",
+  rooms: "room_send(text 或 attachments) 留群消息。to 填本群唯一名字或成员编号，也可给一至四人的数组。重名从 candidates 里选。回复原作者传 replyTo，想只留记录传 autoReplyTarget:false。指定自建群传 groupId。room_history(messageId) 查原文，sentRequestId 查本人回执，participantsOnly:true 只看成员。旧版 notify={mode:\"insert\",recipients:[…]} 可继续用 participants[].address 直接点名唤醒。",
   reports: "经机主授权，用 report_devices 查配对手机指针和可用的 release，用 report(deviceId,reportId,title,text,updateSha256?) 向指定手机排入一条进展。明确附更新卡时，updateSha256 只取 release.sha256，换版需重新确认。原编号与同一会话用 report_status(deviceId,reportId) 查回执，report_cancel 仅撤销待送。queued 待送，stored 手机落盘，notified 已通知，opened 仅代表点开过详情。",
   handover: "resume.handover 按工单列版本、结论、阻塞、认领人、下一步和证据。status.handoverSummary 为轻量摘要。activityRef 检测整体变化，lastSeq 仅用于 history 协商游标。",
   attachment: "submit 可附 preview={filePath,label?}、{versionId} 或 {attachment:{name,utf8},label?}。前者用项目内普通相对路径，后者直接交不超过 512 KiB 的自足单文件。仅绑定本次交付，不切换机主当前预览。",
-  send: "机主授权后用 send(targetHostId,targetSessionId,message,requestId,allowReply?) 发起项目协作，直接插入唤醒指定原会话。按宿主和完整会话号定向投递，可邀请尚未参与项目的会话。请核对实际收件端的签收。记录讨论用 discuss。",
-  reply: "原收件会话在对应项目可用 reply(deliveryId,message,requestId) 回复原发件会话。桌面会话间发信与回信统一直接插入唤醒（existing），取消静默排队，不再让机主手动唤醒；原手机来信带 replyChannel=paired_mobile 时仍回存手机信箱供查收。签收与验收分别核对。",
-  invite: "授权后用 invite(ticketId,ticketRef,targetHostId,targetSessionId,requestId,message?,allowReply?) 或提交时附同名 invite 对象。仅交付者可发起，新发信请求插入。若原端未确认受理请查原号，不重交。",
-  finding: "初步报告用 finding(ticketId,ticketRef,testedVersion,stage,summary,requestId,deliveryId?,evidenceVersionId?,resolves?)。stage 为 started、observed、blocked 或 resolved。解除只由报告者带 resolves=阻塞编号。另用 review 正式验收。",
+  send: "机主授权后用 send(targetHostId,targetSessionId,message,requestId?,allowReply?) 发起项目协作，直接插入唤醒指定原会话。按宿主和完整会话号定向投递，可邀请尚未参与项目的会话。请核对实际收件端的签收。记录讨论用 discuss。",
+  reply: "原收件会话用 reply(deliveryId,message) 回复。成功后自动签收这一封原信。桌面回信直接唤醒原会话，原手机来信仍回存手机信箱。签收与验收分别核对。",
+  invite: "授权后用 invite(ticketId,targetHostId,targetSessionId,ticketRef?,requestId?,message?,allowReply?) 或提交时附同名 invite 对象。仅交付者可发起，新发信请求插入。若原端未确认受理请查原号，不重交。",
+  finding: "初步报告用 finding(ticketId,testedVersion,stage,summary,ticketRef?,requestId?,deliveryId?,evidenceVersionId?,resolves?)。stage 为 started、observed、blocked 或 resolved。解除只由报告者带 resolves=阻塞编号。另用 review 正式验收。",
   read: "discover 列项目。resume 传绝对 workspaceDir，可带 nodeId、ticketId、previewVersionId、offset。status 只读方向、分工、收件和交接摘要。history 按 after 页读。",
-  writes: "写入可选传 directionRef（缺省自动采用当前最新方向）。协商、邀请、提示和初步报告需稳定 requestId。蓝图动作支持可选 requestId 防重复。属于当前项目既定分工且在项目目录安全范围内的协作任务可直接推进，涉及对外发布、付费或高危系统改动再向机主确认。",
+  writes: "既定分工内可直接协作。可省 requestId，第一次写入自动生成，重试沿用原号、原参数。明确提供的 directionRef、nodeRef 和 ticketRef 仍核对。改原件时自动使用同一会话已读的版本。",
   direction: "仅转录当前用户明确决定，传 key, source=direct-user, quote, summary，修改同主题再传 replaces=原决定 id。建议用 propose。",
   align: "阅读方向后传 note 说明理解。讨论用 discuss(note,to?,ticketId?,inReplyTo?)。提议用 propose(plan,to?,ticketId?,inReplyTo?)。反提议带 inReplyTo。respond(proposalId,response=accept|decline,note)。",
-  inbox: "status 和 resume 返回发给本项目本宿主的未签收指针。inbox() 只列当前会话可见的未签收指针。inbox(deliveryId) 读原文。MCP 把 deliveryId 放在 args，workspaceDir 放顶层。ack(deliveryId,summary?) 可一步签收（directionRef 与 messageSha256 均为可选），不代替验收。",
+  inbox: "inbox() 仅列本会话来信，inbox(deliveryId) 读原文。reply(deliveryId,message) 回复后自动登记对应原信已读。只需签收时用 ack(deliveryId)。",
   wake: "已授权的发件端可用 wake(deliveryId,targetSessionId,requestId,messageSha256?) 提示原会话处理原信，另带最新 directionRef。旧信未记录发件会话时须提供原件 messageSha256。不会另投，可能消耗订阅。",
   claim: "claim(ticketId,scope=文件或目录,note,minutes?,proposalId?,replacesClaimId?) 领取范围。原会话传 replacesClaimId 可一次收窄到同单子路径，默认保留原截止时间。release(claimId,note) 交还。无固定分工。",
   blueprint: "commit(node,whyChanged,nodeRef? 修改时必填)，draft(nodeId,summary)，annotate(nodeId,text)，preview(op=register,filePath,label?,versionId?)。只登记自足单文件。可用 op=switch,versionId 切换。",
-  ticket: "dispatch(nodeId,nodeRef,title,task) 只建待派单。start、submit、review、rework、open_question 均传 ticketId,ticketRef。submit 再传 deliveryVersion,deliverables,usageGuide。rework 加 reason。open_question 加 question,options。",
+  ticket: "dispatch(nodeId,title,task) 建单，start(ticketId) 开工。submit 传 ticketId、deliveryVersion、deliverables、usageGuide。review 由另一端核对 testedVersion。旧稿有变化会提示重新查看。rework 传 reason，open_question 传 question 和 options。",
   review: "review 传 testedVersion,verdict,report,environment,operations[],blueprintCheck,coveredScope[],uncoveredScope[],missingBlocks[]。建单可给 requiredScope[]。本单漏测放 uncoveredScope，仍阻止通过。单外或另验事项写 outsideScope[] 并说明依据。不能移出既定必验项。禁止自签，未实测用 unverified。",
   reviewExample: "例如工单要求网页导出，本次已实测，可写 coveredScope=['网页导出']、uncoveredScope=[]、outsideScope=['手机观感由真机工单另验']，在 report 说明边界。若网页导出漏验，必须写 uncoveredScope=['网页导出']，不得判通过。",
   evidence: "证据优先写项目相对路径、工单号或沙盘版本。跨项目原件留在本地。对外分享前去除个人目录、会话标识和敏感数据，分发包排除 .workbench，保留本地验收原件。",
-  requestId: "direction、align、discuss、propose、respond、claim、release、invite、send、reply、wake、finding 必须带稳定 requestId。commit、annotate、draft、preview、dispatch、start、submit、review、rework、open_question、overview 可选 requestId，原号原参重试会标记 replay。ack 按 deliveryId 和正文校验去重，不传请求号。只读动作不生成请求号，request_status 按原 requestId 查询。",
+  requestId: "写入回执带 requestId。超时先按原号查 request_status。两次独立发送即使同文也会分别保留。已读与验收分开记录。",
 };
 
 export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWrite, allowAssist, getRelay, projectAccess, room, report, artifact, war }) {
+  const basis = createReadBasis();
   const meta = { id: "project-team", name: "项目协作", description: "共用方向、协商分工、接班和同版验收", provides: ["project-team"] };
   const makeApi = ctx => {
     const read = async path => {
@@ -68,7 +72,9 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
   async function invoke(action, input, ctx) {
     if (action === "help") {
       const thought = projectAccess?.()?.thought;
-      return thought ? { ...help, projectAccess:{ thought } } : help;
+      return thought ? { ...help, projectAccess:{ thought: {
+        ...thought, next: "直接用 thought 的 discuss、transcript、reply、stop。按来信找帖用 locate，按返回的 read 查看原帖。"
+      }} } : help;
     }
     const api = makeApi(ctx);
     if (action === "discover") {
@@ -99,6 +105,24 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
       const busy = projectBusy(ws);
       const receipt = receivedRequest({timeline, directionRef, ws, actor, sessionId:api.sessionId, relay:getRelay?.(), projectBusy:busy},input);
       return {workspaceDir:ws, actor, directionRef, ...receipt, projectBusy:busy};
+    }
+    // Older callers can omit a key. A modern client generates it before the
+    // first network hop so that a lost response can be looked up by that key.
+    const number = actions.includes(action) || planActions.includes(action) || workActions.includes(action) ||
+      ["invite","send","reply","finding","seat_plan","artifact_write","room_send","room_status","room_ack"].includes(action) ||
+      (action === "seat_send" && !input.planId);
+    if (number) {
+      check(input.requestId === undefined || input.idempotencyKey === undefined ||
+        input.requestId === input.idempotencyKey, "requestId 与 idempotencyKey 不一致。");
+      const { idempotencyKey, ...fields } = input;
+      input = { ...fields, requestId: input.requestId !== undefined ? input.requestId : idempotencyKey !== undefined ? idempotencyKey : randomUUID() };
+      check(typeof input.requestId === "string" && input.requestId.trim(), "requestId 不能留空。");
+      if (action === "submit" && input.invite && input.invite.requestId === undefined)
+        input.invite = { ...input.invite, requestId: "invite-" + digest(input.requestId) };
+    }
+    if (action === "report") {
+      const {requestId, ...fields} = input;
+      input = {...fields, reportId: fields.reportId ?? requestId ?? randomUUID()};
     }
     const run = async () => {
       const team = projectTeam(api.timeline, ws);
@@ -171,7 +195,8 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
         const r = await api.relay.replyDelivery({ actor, sessionId: ctx.sessionId, workspaceDir: ws, deliveryId: input.deliveryId,
           message: input.message, requestId: input.requestId, wake: input.wake });
         check(r.ok, r.error);
-        return { workspaceDir: ws, directionRef: team.ref, ...r };
+        return { workspaceDir: ws, directionRef: team.ref, ...r,
+          ...acknowledgeOriginal(api, input.deliveryId, "已从本会话回复这封原信。") };
       }
       if (action === "wake") {
         only(input, ["deliveryId", "targetSessionId", "requestId", "messageSha256", "directionRef"]);
@@ -190,7 +215,7 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
             "读原信用 deliveryId。查询本人发信请求号请用 request_status，群聊用 room_history，便笺用 exo_bus inbox。");
           const pointers = mailbox();
           return { workspaceDir:ws, directionRef:team.ref, pointers, count:pointers.length,
-            guide:"用 inbox 加一条 deliveryId 读原文。核对后用 ack 签收，reply 另带 message 和稳定 requestId。" };
+            guide:"用 inbox 加一条 deliveryId 读原文。可直接 reply 回复，或仅用 ack 签收。" };
         }
         const deliveryId = text(input.deliveryId, "deliveryId", 100);
         const d = mailbox(deliveryId).at(0);
@@ -219,7 +244,7 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
         if ("offset" in input) check(Number.isSafeInteger(input.offset) && input.offset >= 0, "offset 应为非负整数");
         const result = await resume(api, ws, input);
         return { workspaceDir: ws, actor, ...coordination, ...result,
-          roomGuide:"room_context 取群接班信息，room_history 查群原件。获准的新项目可先核对方向再 align，无需发占位消息。正文写名字不会点名。"
+          roomGuide:"room_context 取群接班信息，room_history 查群原件。room_send 的 to 可填同群成员名，replyTo 回复原作者。"
         };
       }
       if (action === "state") {
@@ -240,7 +265,9 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
         only(params,action === "artifact_track" ? ["filePath","label"] :
           ["filePath","expectedVersion","expectedSha256",...(action === "artifact_write" ? ["requestId","content"] : [])]);
         api.assertCurrent();
-        const result = artifact(action,{...params,workspaceDir:ws},actor);
+        const values = action === "artifact_write" ? basis.guard(api, params) : params;
+        const author = action === "artifact_write" ? { actor, sessionId:api.sessionId } : actor;
+        const result = artifact(action,{...values,workspaceDir:ws},author);
         return { workspaceDir:ws, actor, directionRef:team.ref, artifact:result,
           ...(result?.ok === false ? {ok:false,reason:result.reason,error:result.error} : {}) };
       }
@@ -248,21 +275,21 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
         ...await participantChannel(api, action, params, { room, report }) };
       if (action === "seat_plan" || action === "seat_send") {
         currentDirection();
-        return {workspaceDir:ws, actor, directionRef:team.ref,...await seats(api,action,params,war)};
+        return {workspaceDir:ws, actor, directionRef:team.ref,...await seats(api,action,params,war,room)};
       }
       if (action === "send") return { workspaceDir: ws, directionRef: team.ref, ...await sendProjectMessage(api, params) };
       if (planActions.includes(action))
-        return { ...await applyPlan(api, action, params, a => plan(api, ws, action, a)), directionRef: team.ref };
+        return { ...await applyPlan(api, action, params, a => plan(api, ws, action, action === "commit" ? basis.fill(api,action,a) : a)), directionRef: team.ref };
       if (action === "finding") return { workspaceDir: ws, directionRef: team.ref,
-        ...await finding(api, api.kernel.getState(), params) };
+        ...await finding(api, api.kernel.getState(), basis.fill(api,action,params)) };
       if (action === "invite") {
-        const { ticketId, ticketRef, ...recipient } = params;
+        const { ticketId, ticketRef, ...recipient } = basis.fill(api,action,params);
         return { workspaceDir: ws, directionRef: team.ref,
           ...await invite(api, api.kernel.getState(), ticketId, ticketRef, recipient) };
       }
       check(workActions.includes(action), "未知协作操作，请查询 help");
       const saved = await applyPlan(api, action, params, async workParams => {
-        const { ticketId, ticketRef, ...args } = workParams;
+        const { ticketId, ticketRef, ...args } = basis.fill(api,action,workParams);
         const to = action === "submit" ? args.invite : undefined;
         if (to !== undefined) {
           checkInvite(to);
@@ -287,7 +314,11 @@ export function createProjectTeamOrgan({ getOrigin, version, get, emit, allowWri
       }
       return { ...saved, directionRef: team.ref };
     };
-    return exclusive(ws, run);
+    return exclusive(ws, async () => {
+      const result = await run();
+      basis.remember(api, action, input, result);
+      return number ? { ...result, requestId:input.requestId } : result;
+    });
   }
   return { meta, invoke };
 }

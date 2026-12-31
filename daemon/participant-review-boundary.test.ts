@@ -136,7 +136,19 @@ async function submitted(entry: Entry, requestId?: string, p = project()) {
   // stamped guide, ticket metadata, delivery bytes or original review scope.
   function loseRecords(keep: "pre-submit" | "activity" | "neither" | "receipt" | "conflict") {
     const withReceipt = keep === "receipt" || keep === "conflict";
-    const rows = p.events().filter(e => {
+    // Current clients also issue a receipt when requestId was omitted. Rebuild
+    // the old activity-only fixture without retaining today's proof fields.
+    const rows = p.events().map((e): TimelineEvent => {
+      const d = e.data;
+      if (keep !== "activity" || e.topic !== ticketId || d?.operation !== "submit" ||
+          d.protocol !== "exo.ticket-receipt.v1") return e;
+      expect(d.requestId).toBeTruthy();
+      expect(d.result).toMatchObject({ ticketId, deliveryVersion: "v2" });
+      return { ...e, summary: "原会话提交验收", data: {
+        protocol: "exo.work-activity.v1", operation: "submit", participantSessionId: d.participantSessionId,
+        result: { ticketId, deliveryVersion: "v2" },
+      } };
+    }).filter(e => {
       if (e.topic !== ticketId) return true;
       const d = e.data;
       if (d?.protocol === delivery) return (keep === "pre-submit" || keep === "conflict") && d.phase === "pre-submit";

@@ -1455,25 +1455,57 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           sendJson(res, err?.status || 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
           return;
         }
-        const outcome = await performGitRevert(wsDir, body.hash, {
-          mode: body.mode,
-          snapshotId: body.snapshotId,
-        });
-        if (outcome.body?.ok) {
-          pushInternalEvent(
-            "已执行一键撤回",
-            outcome.body.undoKind === "local_snapshot"
-              ? (outcome.body.message || `已从本地备份恢复 ${outcome.body.restoredSnapshotId}`)
-              : outcome.body.undoKind === "worktree_dirty"
-                ? `已将 ${outcome.body.dirtyCount} 处未提交改动备份至 ${outcome.body.stashRef || "本地暂存"}`
-                : `撤回 ${outcome.body.revertedShortHash} · 新记录 ${outcome.body.newCommitHash}`,
-            "ok",
-          );
-          if (typeof opts.onUndoSuccess === "function") {
-            try { opts.onUndoSuccess(outcome.body); } catch { /* isolate */ }
+        const runRevert = async () => {
+          const outcome = await performGitRevert(wsDir, body.hash, {
+            mode: body.mode,
+            snapshotId: body.snapshotId,
+          });
+          if (outcome.body?.ok) {
+            pushInternalEvent(
+              "已执行一键撤回",
+              outcome.body.undoKind === "local_snapshot"
+                ? (outcome.body.message || `已从本地备份恢复 ${outcome.body.restoredSnapshotId}`)
+                : outcome.body.undoKind === "worktree_dirty"
+                  ? `已将 ${outcome.body.dirtyCount} 处未提交改动备份至 ${outcome.body.stashRef || "本地暂存"}`
+                  : `撤回 ${outcome.body.revertedShortHash} · 新记录 ${outcome.body.newCommitHash}`,
+              "ok",
+            );
+            if (typeof opts.onUndoSuccess === "function") {
+              try { opts.onUndoSuccess(outcome.body); } catch { /* isolate */ }
+            }
           }
+          return { ...outcome.body, status: outcome.status };
+        };
+        if (opts.writeIdempotency && body.requestId !== undefined) {
+          const guarded = await opts.writeIdempotency.execute({
+            requestId: body.requestId,
+            opKey: "undo.revert",
+            scopeKey: wsDir,
+            payload: {
+              hash: body.hash || "",
+              mode: body.mode || "",
+              snapshotId: body.snapshotId || "",
+            },
+            run: runRevert,
+          });
+          if (!guarded.ok) {
+            const failBody = guarded.result && typeof guarded.result === "object"
+              ? { ...guarded.result, ok: false, ...(guarded.reason ? { reason: guarded.reason } : {}), ...(guarded.requestId ? { requestId: guarded.requestId } : {}) }
+              : { ok: false, error: guarded.error, ...(guarded.reason ? { reason: guarded.reason } : {}), ...(guarded.requestId ? { requestId: guarded.requestId } : {}) };
+            sendJson(res, guarded.status || 400, failBody);
+            return;
+          }
+          const { status: _s, ...cleanBody } = guarded.result || {};
+          sendJson(res, 200, {
+            ...cleanBody,
+            requestId: guarded.requestId,
+            ...(guarded.replay ? { replay: true } : {}),
+          });
+          return;
         }
-        sendJson(res, outcome.status, outcome.body);
+        const rawOut = await runRevert();
+        const { status: outStatus, ...rawBody } = rawOut;
+        sendJson(res, outStatus || 200, rawBody);
       },
     }),
   );
@@ -1518,6 +1550,10 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           ? body.label.trim()
           : (typeof body.note === "string" ? body.note.trim() : "");
 
+        const runSnapshot = async () => {
+          let captured = null;
+          const sendSnap = (_res, status, data) => { captured = { ...(data && typeof data === "object" ? data : { data }), status }; };
+          await (async (sendJson) => {
         if (explicitFiles.length > 0) {
           const snapRes = captureLocalFileSnapshot(wsDir, explicitFiles, { label });
           if (!snapRes.ok) {
@@ -1676,6 +1712,36 @@ export function mountVitalsRoutes(webServer, opts = {}) {
           snapshot: emptySnap.snapshot,
           message: `当前目录暂无可备份普通文件，已记录基线快照（${emptySnap.snapshot.snapshotId}）。`,
         });
+          })(sendSnap);
+          return captured || { ok: false, status: 500, error: "创建备份快照未返回结果。" };
+        };
+
+        if (opts.writeIdempotency && body.requestId !== undefined) {
+          const guarded = await opts.writeIdempotency.execute({
+            requestId: body.requestId,
+            opKey: "undo.snapshot",
+            scopeKey: wsDir,
+            payload: { files: explicitFiles, label },
+            run: runSnapshot,
+          });
+          if (!guarded.ok) {
+            const failBody = guarded.result && typeof guarded.result === "object"
+              ? { ...guarded.result, ok: false, ...(guarded.reason ? { reason: guarded.reason } : {}), ...(guarded.requestId ? { requestId: guarded.requestId } : {}) }
+              : { ok: false, error: guarded.error, ...(guarded.reason ? { reason: guarded.reason } : {}), ...(guarded.requestId ? { requestId: guarded.requestId } : {}) };
+            sendJson(res, guarded.status || 400, failBody);
+            return;
+          }
+          const { status: _s, ...cleanBody } = guarded.result || {};
+          sendJson(res, 200, {
+            ...cleanBody,
+            requestId: guarded.requestId,
+            ...(guarded.replay ? { replay: true } : {}),
+          });
+          return;
+        }
+        const snapOut = await runSnapshot();
+        const { status: snapStatus, ...snapClean } = snapOut;
+        sendJson(res, snapStatus || 200, snapClean);
       },
     }),
   );

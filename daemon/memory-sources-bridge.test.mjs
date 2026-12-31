@@ -49,6 +49,7 @@ test("隔离中枢的目录、定向检索和行定位区分同名外部源与�
   const secondText = "# 乙章\nBetaOriginal933\n另一份第三行\n";
   const oldText = "# 旧版\nVaultOriginal933\n旧库第三行\n";
   const longText = "原件正文".repeat(2500);
+  const oldLong = "# 长文\r\n" + "前言".repeat(14001) + "\r\n🧪第三行\r\n第四行\r\n";
   await mkdir(workspaceDir);
   await put(join(memoryDir, "vault-mounts.json"), JSON.stringify({ mounts: [
     { id: "shared", name: "同名手册", dir: legacy, enabled: true },
@@ -59,6 +60,7 @@ test("隔离中枢的目录、定向检索和行定位区分同名外部源与�
   await put(join(first, "long.markdown"), longText);
   await put(join(other, rel), secondText);
   await put(join(legacy, rel), oldText);
+  await put(join(legacy, "长文.md"), "\ufeff" + oldLong);
   await put(join(box, "old-disabled", rel), "不可见的旧文档");
   const core = await startExoskeletonDaemon({
     host: "127.0.0.1", port: 0, homeDir, workspaceDir, isolated: true, runtimeFilePath: join(homeDir, "runtime.json"),
@@ -122,11 +124,22 @@ test("隔离中枢的目录、定向检索和行定位区分同名外部源与�
     const oldHits = await scoped("search", { query: "VaultOriginal933" }, true);
     assert.ok(oldHits.hits.some(h => h.source === "shared" && h.locator === rel && h.path === rel));
     assert.equal((await scoped("search", { query: "UnknownPhrase984572" }, true)).count, 0);
-    for (const range of [{ lineStart: 1 }, { lineEnd: 2 }, { path: rel + "#L2-3" }]) {
-      const result = await call("read", { ...mount, path: rel, ...range });
-      failed(result);
-      assert.match(result.content[0].text, /旧资料库不支持按行读取/);
-    }
+    const oldHit = oldHits.hits.find(h => h.path === rel);
+    const oldRead = await scoped("read", { path: oldHit.path, lineStart: 2, lineEnd: 3 }, true);
+    assert.equal(oldRead.content, "VaultOriginal933\n旧库第三行");
+    assert.deepEqual([oldRead.path, oldRead.lineStart, oldRead.lineEnd, oldRead.totalLines, oldRead.truncated], [rel, 2, 3, 4, true]);
+    assert.equal((await scoped("read", { locator: rel + "#L2-3" }, true)).content, oldRead.content);
+    assert.equal((await scoped("read", { path: rel, lineStart: 3 }, true)).content, "旧库第三行\n");
+    assert.equal((await scoped("read", { path: rel, lineEnd: 2 }, true)).content, "# 旧版\nVaultOriginal933");
+    const preview = await call("read", { ...mount, path: "长文.md" });
+    const oldPreview = success(preview, "read", "wb_vault");
+    assert.equal(oldPreview.truncated, true);
+    assert.equal(oldPreview.content, oldLong.slice(0, 24000));
+    assert.equal(preview.content[0].text, oldPreview.content);
+    const deep = await scoped("read", { path: "长文.md#L3-4", maxChars: 200 }, true);
+    assert.equal(deep.content, "🧪第三行\n第四行");
+    assert.deepEqual([deep.totalChars, deep.totalLines, deep.lineStart, deep.lineEnd, deep.truncated], [oldLong.length, 5, 3, 4, true]);
+    assert.equal((await get("read", { mountId: "builtin.memory", path: "USER.md#L1" }, "wb_vault")).content, "仅旧库的内置文档");
     const tree = await scoped("tree", { query: "甲章" });
     assert.deepEqual(tree.tape, []);
     assert.ok(tree.cortex.some(d => d.path === path));
@@ -151,12 +164,18 @@ test("隔离中枢的目录、定向检索和行定位区分同名外部源与�
     const before = await readdir(blobs);
     const long = await get("read", { path: "external/shared/long.markdown", maxChars: 20000 });
     assert.equal(long.content, longText);
+    const fullOld = await scoped("read", { path: "长文.md#L1", maxChars: 32000 }, true);
+    assert.equal(fullOld.content, oldLong.replaceAll("\r\n", "\n"));
+    assert.equal(fullOld.truncated, false);
     assert.deepEqual(await readdir(blobs), before);
 
     for (const args of [
       { ...source }, { ...source, ...mount, path: rel }, { ...source, path: "external/other/" + rel },
       { ...source, path: "../other/" + rel }, { ...source, path: rel, origin: "vault_mount" },
       { ...mount, path }, { mountId: "disabled", path: rel }, { sourceId: "", path: rel },
+      { ...mount, path: path + "#L2-3" }, { ...mount, path: rel, locator: path + "#L2" },
+      { ...mount, path: "../other/" + rel + "#L2" }, { mountId: "disabled", path: rel + "#L2" },
+      { mountId: "builtin.memory", path: "wiki/../vault-mounts.json#L1" },
       { sourceId: "unmounted", path: rel }, { origin: "external_source", path: rel },
     ]) failed(await call("read", args));
     for (const op of ["save", "propose", "mark_stale"]) {
@@ -236,4 +255,73 @@ test("旧引擎漏筛不能伪装为没有命中，保存偏好的 origin 与资
     const preference = await call({ op: "save_preference", origin: "meeting" });
     assert.equal(preference.structuredContent.id, "meeting");
   } finally { mcp.dispose(); }
+});
+
+async function legacyRead(args, responses, secondMount = {}) {
+  const mountId = "shared", reads = [];
+  const { mcp, call } = inMemoryMcp({}, async (tool, params) => {
+    assert.equal(tool, "wb_vault");
+    if (params.action === "catalog") return { mounts: [{ id: mountId, dir: "private", ...(reads.length ? secondMount : {}) }] };
+    assert.equal(params.action, "read");
+    reads.push(params);
+    const response = responses[reads.length - 1];
+    assert.ok(response, "只允许在必要时补读一次");
+    return { mountId, path: "README.md", title: "总览", ...response };
+  });
+  try { return { result: await call({ op: "read", mountId, ...args }), reads }; }
+  finally { mcp.dispose(); }
+}
+
+test("旧库用 totalChars 补读同一份总览，保留无行参的预览契约", async () => {
+  const content = "前缀\r\n" + "甲\r\n".repeat(130) + "🧪末行";
+  const first = { content: "前缀", truncated: true, totalChars: content.length };
+  const full = { content, truncated: false, totalChars: content.length };
+  const { result, reads } = await legacyRead({ lineStart: 132 }, [first, full]);
+  const data = success(result, "read", "wb_vault");
+  assert.equal(data.content, "🧪末行");
+  assert.deepEqual([data.lineStart, data.lineEnd, data.totalLines, data.truncated], [132, 132, 132, false]);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(reads[1], { action: "read", mountId: "shared", path: "README.md", maxChars: content.length });
+  const page = success((await legacyRead({ path: "./README.md#L2" }, [full])).result, "read", "wb_vault");
+  assert.deepEqual([page.lineStart, page.lineEnd, page.truncated], [2, 121, true]);
+  const preview = await legacyRead({ maxChars: 350 }, [first]);
+  assert.equal(preview.reads.length, 1);
+  assert.equal(preview.reads[0].maxChars, 350);
+  assert.equal(success(preview.result, "read", "wb_vault").content, "前缀");
+});
+
+test("旧库字符上限不切开 UTF-16 代理对，不把截掉的后文计入 lineEnd", async () => {
+  for (const cut of ["甲".repeat(199) + "🧪", "甲".repeat(199) + "\n", "甲".repeat(200)]) {
+    const content = "略\r\n" + cut + "下一段\r\n尾行";
+    const { result } = await legacyRead({ path: "README.md#L2-4", maxChars: 200 }, [
+      { content, truncated: false, totalChars: content.length },
+    ]);
+    const data = success(result, "read", "wb_vault");
+    assert.deepEqual([data.lineStart, data.lineEnd, data.totalLines, data.truncated], [2, 2, cut.endsWith("\n") ? 4 : 3, true]);
+    assert.match(data.content, /^甲{199,200}\n…（已按 maxChars=200 截断）$/);
+    assert.ok(data.content.isWellFormed());
+  }
+});
+
+test("旧库的截断、换库、换文件或停用都不能伪装为成功或空结果", async () => {
+  const args = { path: "README.md#L2" };
+  const content = "前缀\n另一份资料";
+  const full = { content, truncated: false, totalChars: content.length };
+  const partial = { ...full, content: "前缀", truncated: true };
+  for (const responses of [
+    [partial, partial], [partial, { ...partial, truncated: false }], [{ ...partial, totalChars: undefined }],
+    [{ ...full, truncated: true }, full], [{ ...full, source: "other" }],
+    [partial, { ...full, mountId: "other" }], [partial, { ...full, path: "other.md" }],
+    [partial, { ...full, content: "后缀\n另一份资料" }], [partial, { ...full, totalChars: 9 }],
+    [{ ...full, path: "other.md" }], [{ ...full, sourceId: "shared" }], [{ ...full, mountId: "other" }],
+  ]) {
+    const { result } = await legacyRead(args, responses);
+    failed(result);
+    assert.doesNotMatch(JSON.stringify(result), /另一份资料|前缀|private/);
+  }
+  for (const changed of [{ enabled: false }, { dir: "moved" }]) {
+    const { result, reads } = await legacyRead(args, [partial, full], changed);
+    failed(result);
+    assert.equal(reads.length, 1);
+  }
 });

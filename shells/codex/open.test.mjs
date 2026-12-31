@@ -82,9 +82,9 @@ test("无效字段、指定其他账号、向只读入口传写参数均在请�
   assert.equal(calls, 0);
 });
 
-test("只有资料、状态和回执查询带只读标记，蓝图保留旧调用方式", async () => {
+test("只有纯状态和回执查询带只读标记，能保存偏好的工具不冒充只读，蓝图保留旧调用方式", async () => {
   assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort(),
-    ["exo_inbox", "exo_memory", "exo_open_status", "exo_receipt", "exo_state"]);
+    ["exo_inbox", "exo_open_status", "exo_receipt", "exo_state"]);
   const { workspaceDir } = query;
   const api = async (path, body) => {
     assert.equal(body, undefined);

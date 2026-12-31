@@ -5,10 +5,74 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "./adapter.mjs";
+import { roomCall } from "./room-actions.mjs";
 import { connect, workspace } from "./runtime.mjs";
 import { hint } from "./hooks/direction.mjs";
 import { openClient } from "./client.mjs";
 const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
+
+test("旧工具复用同号回执，并发不重复、换参拒绝、丢回包不再写", async () => {
+  const input = {op:"save_preference",rule:"不用感叹号",requestId:"legacy-retry-01"};
+  let n=0;
+  const api = async (_, {id,params}) => {
+    const a=params.arguments;
+    assert.equal(a.requestId,a.idempotencyKey);
+    n++;
+    if (a.requestId==="legacy-drop-01") throw Error("连接中断");
+    return {id,jsonrpc:"2.0",result:{structuredContent:{ok:true,record:n}}};
+  };
+  const [first, second]=await Promise.all([call("exo_memory",input,api),call("exo_memory",{...input},api)]);
+  assert.equal(n,1);
+  assert.equal(first.record,second.record);
+  assert.equal(second.replay,true);
+  await assert.rejects(call("exo_memory",{...input,rule:"另一要求"},api),/同一请求号/);
+  const lost={...input,requestId:"legacy-drop-01"};
+  await assert.rejects(call("exo_memory",lost,api),/连接中断/);
+  await assert.rejects(call("exo_memory",lost,api),/未重复执行/);
+  assert.equal(n,2);
+  const again=await call("exo_memory",{...input,requestId:undefined},api);
+  assert.notEqual(again.requestId,first.requestId);
+  assert.equal(n,3);
+});
+
+test("工单允许把 action 放在 args，入口或操作写了两种值时停止", async () => {
+  await fixture(async workspaceDir => {
+    let n=0;
+    const api=async (_, {id,params}) => {
+      n++;
+      assert.equal(params.arguments.action,"list");
+      return {id,jsonrpc:"2.0",result:{structuredContent:{ok:true,workspaceDir}}};
+    };
+    const input={organId:"wb_ticket",workspaceDir,args:{action:"list"}};
+    await call("exo_organ",input,api);
+    await assert.rejects(call("exo_organ",{...input,action:"retire"},api),/冲突/);
+    await assert.rejects(call("exo_organ",{...input,args:{action:"list",organId:"wb_plan"}},api),/冲突/);
+    assert.equal(n,1);
+  });
+});
+
+test("同时重试默认回复，不得把第二封的内容贴给第一封", async () => {
+  const saved = process.env.CODEX_THREAD_ID, savedAg = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  process.env.CODEX_THREAD_ID="ba0208e4-1111-4111-8111-111111111111";
+  delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+  try {
+    const sent=[], items=["甲", "乙"].map(messageId=>({messageId,workspaceDir:"group-cc00"}));
+    const api=async (_,body)=>{
+      if(body.action==="pending")return {ok:true,items};
+      sent.push([body.replyTo,body.text]);
+      return {ok:true};
+    };
+    const reply=(index,text)=>roomCall({action:"reply",args:{index,text,requestId:"concurrent-1"}},api,
+      {confirmRoomRoute:async()=>{},confirmSentOriginal:()=>{}});
+    const replies=await Promise.allSettled([reply(1,"回甲"),reply(2,"回乙")]);
+    assert.equal(replies[0].status,"fulfilled");
+    assert.match(replies[1].reason.message,/另一封/);
+    assert.deepEqual(sent,[["甲","回甲"]]);
+  } finally {
+    if(saved===undefined)delete process.env.CODEX_THREAD_ID;else process.env.CODEX_THREAD_ID=saved;
+    if(savedAg===undefined)delete process.env.ANTIGRAVITY_CONVERSATION_ID;else process.env.ANTIGRAVITY_CONVERSATION_ID=savedAg;
+  }
+});
 
 async function fixture(run) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "exo 双端-")));
@@ -224,8 +288,8 @@ test("离线仍能握手和列能力，不将主机能力清单冒充联机成�
       assert.ok(names.has(name), "缺少原工具 " + name);
     const memory = client.tools.find(t => t.name === "exo_memory");
     assert.ok(memory, "缺少 exo_memory");
-    assert.equal(memory.annotations.readOnlyHint, true);
-    assert.deepEqual(memory.inputSchema.properties.op.enum, ["catalog","sources","tree","search","read"]);
+    assert.equal(memory.annotations.readOnlyHint, false);
+    assert.deepEqual(memory.inputSchema.properties.op.enum, ["catalog","sources","tree","search","read","save_preference","list_preferences"]);
     assert.match(client.init.instructions, /exo_memory/);
     assert.ok(client.tools.every(t=>t.inputSchema.additionalProperties===false));
     await assert.rejects(client.invoke("exo_state",{view:"discover"}),/离线/);

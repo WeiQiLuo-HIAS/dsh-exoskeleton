@@ -123,8 +123,10 @@ export async function plan(api, ws, action, a = {}) {
     let args;
     if (action === "commit") args = await revision(api, s, a);
     else if (action === "annotate") {
-      only(a, ["id", "nodeId", "text", "summary"]);
-      args = { nodeId: findNode(s, a.nodeId || a.id).id, text: text(a.text || a.summary, "text") };
+      only(a, ["id", "nodeId", "text", "content", "note", "summary"]);
+      const values = ["text", "content", "note", "summary"].filter(k => Object.hasOwn(a,k)).map(k => a[k]);
+      check(new Set(values).size <= 1, "批注正文不一致，请只保留一份 text、content 或 note。");
+      args = { nodeId: findNode(s, a.nodeId || a.id).id, text: text(values[0], "text") };
     } else if (action === "draft") {
       only(a, ["topic", "nodeId", "summary", "content", "text"]);
       if (a.nodeId) findNode(s, a.nodeId);

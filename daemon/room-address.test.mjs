@@ -104,7 +104,7 @@ group("共享讨论默认不唤醒。机主、配对设备、总群和未受邀�
   assert.equal(f.sent.length,0);
 });
 
-group("明确点两人，带真实发件者与正文，首次和重放均不得出现私聊标题。只签不回与回复不再叫醒",async f=>{
+group("点两人不暴露私聊标题，签收和静默跟帖不打扰，普通回复只提醒原作者",async f=>{
   const list=await f.read(),n=notify(peer(list,f.co),peer(list,f.ds));
   const first=await f.send(n),m=first.message;
   assert.equal(first.deliveryMode,"addressed");assert.equal(first.recipientCount,2);
@@ -132,8 +132,12 @@ group("明确点两人，带真实发件者与正文，首次和重放均不得�
   const owner=await f.run("history",{messageId:m.id});
   assert.ok(owner.messages[0].targets.every(t=>t.readConfirmed));
   assert.equal((await f.run("history")).messages.length,1);
-  const reply=await f.send(null,{replyTo:m.id,requestId:"quiet"},f.co);
+  const reply=await f.send(null,{replyTo:m.id,requestId:"quiet",autoReplyTarget:false},f.co);
   assert.equal(reply.deliveryMode,"shared");assert.equal(f.sent.length,2);
+  const addressed=await f.send(null,{replyTo:m.id,requestId:"target"},f.co);
+  assert.equal(addressed.deliveryMode,"addressed");
+  assert.deepEqual(addressed.message.targets.map(t=>t.id),[f.me.id]);
+  assert.equal(f.sent.length,3);
 });
 
 group("选择须明示 insert、一至四位不同的当前同伴，不能借用他人的选择或改作群发",async f=>{
@@ -155,11 +159,23 @@ group("选择须明示 insert、一至四位不同的当前同伴，不能借用
   assert.equal(ok.recipientCount,4);assert.equal(f.sent.length,5);
 });
 
-group("方向、成员、原生目录与发送策略必须在实际投递前核对",async f=>{
-  const list=await f.read(),dest=peer(list,f.co),n=notify(dest);
+group("已在项目的原会话不用手动对齐，旧地址与真实成员编号均可点名",async f=>{
+  const n=notify(peer(await f.read(),f.co));
   f.confirmed.delete(actorKey(f.me.actor,f.me.sessionId));
-  await assert.rejects(f.send(n),/对齐/);
-  f.confirmed.add(actorKey(f.me.actor,f.me.sessionId));
+  const first=await f.send(n,{requestId:"no-manual-align"});
+  assert.equal(first.recipientCount,1);
+  assert.equal(f.sent[0].sessionId,f.co.sessionId);
+  for(const row of [{id:f.co.id},f.co.id]) {
+    const r=await f.send(notify(row),{requestId:sid()});
+    assert.equal(r.message.targets[0].id,f.co.id);
+  }
+  for(const row of [{id:f.other.id},{id:f.me.id},{id:f.co.id,ref:""},{id:f.co.id,ref:"0".repeat(32)}])
+    await assert.rejects(f.send(notify(row),{requestId:sid()}));
+  assert.equal(f.sent.length,3);
+});
+
+group("方向、成员、原生目录与发送策略仍在投递前核对",async f=>{
+  const list=await f.read(),dest=peer(list,f.co),n=notify(dest);
   f.onRead=()=>{f.direction="direction-2";};
   await assert.rejects(f.send(n),/方向已变化/);
   f.onRead=null;
@@ -246,7 +262,7 @@ group("同号并发只有一份原件，不因无关成员加入作废已选对�
 group("普通文本不点名，不能签收共享讨论，按原请求号只查本人的群原件",async f=>{
   const plain=await f.send(null,{text:"@Codex 请看看",requestId:"shared"});
   assert.equal(plain.deliveryMode,"shared");
-  assert.match(plain.deliveryNote,/名字不会点名/);
+  assert.match(plain.deliveryNote,/未主动唤醒.*to/);
   assert.equal(f.sent.length,0);
   await assert.rejects(f.channel(f.co,"room_ack",{messageId:plain.message.id,requestId:"seen",summary:"已看"}),/普通群讨论.*reply/);
   const read=(who,args={})=>f.channel(who,"room_history",{sentRequestId:"shared",...args});
@@ -292,10 +308,9 @@ group("自建群地址绑定项目、群、本人和方向，移出或借用另�
   f.record(f.me,f.b);
   await assert.rejects(f.send(n,{groupId},f.me,f.b));
   f.confirmed.delete(actorKey(f.me.actor,f.me.sessionId));
-  await assert.rejects(f.send(n,{groupId}),/对齐/);
-  f.confirmed.add(actorKey(f.me.actor,f.me.sessionId));
   assert.equal(f.sent.length,0);
   const sent=await f.send(n,{groupId});
+  assert.equal(f.confirmed.has(actorKey(f.me.actor,f.me.sessionId)),false);
   assert.equal(sent.deliveryMode,"addressed");
   assert.equal(f.sent[0].sessionId,f.co.sessionId);
   assert.equal(f.sent[0].roomId,groupId);

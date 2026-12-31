@@ -64,7 +64,7 @@ async function run() {
     const { deliveryId } = letter;
     assert.equal((await team(ag, "status")).unread.find(d => d.deliveryId === deliveryId).allowReply, true);
     const request = { directionRef, deliveryId, message: "已经复核，仅合成回信", requestId: "return-ag-1" };
-    // A desktop letter without the legacy marker can receive a reply before ack.
+    // Replying signs only the letter actually answered, even without allowReply.
     const ordinary = await c.invoke("exo_send", { ...plain, requestId: "ordinary" });
     const ordinaryReply = await team(ag, "reply", { deliveryId: ordinary.deliveryId, requestId: "ordinary-reply-1",
       message: "兼容旧 queue 传参也统一走直插唤醒", wake: "queue" });
@@ -73,7 +73,9 @@ async function run() {
     assert.equal(ordinaryReply.replyTo, ordinary.deliveryId);
     const ordinaryReceipt = await c.invoke("exo_receipt", { deliveryId: ordinary.deliveryId, targetSessionId: to });
     assert.equal(ordinaryReceipt.replyDeliveryId, ordinaryReply.deliveryId);
-    assert.equal(ordinaryReceipt.readConfirmed, false);
+    assert.equal(ordinaryReceipt.readConfirmed, true);
+    assert.equal(ordinaryReply.readConfirmed, false);
+    assert.equal((await c.invoke("exo_receipt", { deliveryId, targetSessionId: to })).readConfirmed, false);
     const otherLetter = await team(c, "send", { targetHostId: "antigravity", targetSessionId: to,
       requestId: "project-send", message: "合成项目来信", allowReply: true });
     assert.equal(otherLetter.allowReply, true);

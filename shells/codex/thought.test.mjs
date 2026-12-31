@@ -65,7 +65,7 @@ async function fixture(env, run, {trial = false} = {}) {
       const dir = join(home,"shells","codex"), trialDir = join(home,".workbench","thought-trial");
       await mkdir(dir,{recursive:true});
       await mkdir(trialDir,{recursive:true});
-      for (const file of ["index","adapter","runtime","diagnostics","catchup",
+      for (const file of ["index","adapter","daily","room-actions","runtime","diagnostics","catchup",
         "assist-local","assist-entry","assist-host","assist-protocol"])
         await copyFile(new URL("./"+file+".mjs", import.meta.url),join(dir,file+".mjs"));
       args = [join(dir,"index.mjs")];

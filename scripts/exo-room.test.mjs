@@ -15,7 +15,8 @@ const teamScript = fileURLToPath(new URL("./exo-team.mjs", import.meta.url));
 async function check() {
   const root = await realpath(tmpdir()), home = await mkdtemp(join(root, "exo-room-cli-"));
   const runtime = join(home, "runtime.json"), codex = randomUUID(), ag = randomUUID(), seen = [];
-  const supported = {customGroupId:true,sentRequestId:true,projectAddresses:true};
+  const supported = {customGroupId:true,sentRequestId:true,projectAddresses:true,roomDetail:true,
+    to:true,mentionTargets:true,autoReplyTarget:true,attachments:true,keepWorking:true,done:true};
   let origin, protocol = supported;
   const server = createServer(async (req, res) => {
     const send = x => res.end(JSON.stringify(x));

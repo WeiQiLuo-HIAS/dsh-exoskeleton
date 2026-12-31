@@ -34,6 +34,8 @@ export const CODEX_PLUGIN_SYNC_FILES = Object.freeze([
   "adapter.mjs",
   "client.mjs",
   "runtime.mjs",
+  "daily.mjs",
+  "room-actions.mjs",
   "delivery-claim.mjs",
   join("hooks", "live-steer.mjs"),
   join("hooks", "direction.mjs"),

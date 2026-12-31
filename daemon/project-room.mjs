@@ -468,7 +468,7 @@ function validateRoomLink(input,messages,agent) {
 
 const fields = new Set(["requireAddressed","sentRequestId","sinceSeq","forceRefresh","includeImplicitSingle","threadId","refMessageId","refVersionId","placement","needsHuman","milestone","action","workspaceDir","roomId","actor","sessionId","requestId","participants","participantsOnly","targets","participantId","recipientRefs","excludeParticipantIds",
   "text","detail","index","limit","summary","broadcast","messageId","replyTo","cursor","title","memberIds","muted","reason","scope","task","etaMinutes","etaText","nextWork",
-  "attachments","autoReplyTarget","keepWorking","done","mentionTargets","waitForDeliveries","anonymous","anonymousSeat",
+  "attachments","autoReplyTarget","keepWorking","done","mentionTargets","to","waitForDeliveries","anonymous","anonymousSeat",
   "draftRevision","expectedRevision","draftClientId","draftText","draftMeta",
   "rootMessageId","includeSubReplies","note","kind","summaryMessageId","anchorId","quote","charStart","charEnd","attachmentId","attachmentIndex","fileName","name","sha256","url","mime","size","region","caption","filePath","version","lineStart","lineEnd","excerpt","topicKey","isRequirement","requirementLabel","label","supersedesAnchorIds","artifacts","effectiveAt","type","sourceMessageId","attachmentRef","supersedesPrevious","consumerKind","consumerId","consumerLabel","sectionKey","citedAtNoteSeq","citedAt","effectiveContext","citationId","reviewedUpToSeq","reviewNote","asOf"]);
 
@@ -3458,8 +3458,10 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
       ...(input.attachments?.length ? [input.attachments] : []),
       ...(detailText ? [{detail:detailText}] : []),
       ...(input.autoReplyTarget ? [{autoReplyTarget:true}] : []),
+      ...(input.keepWorking ? [{keepWorking:true}] : []),
       ...(input.done ? [{done:true}] : []),
       ...(input.mentionTargets?.length ? [{mentionTargets:input.mentionTargets}] : []),
+      ...(input.to !== undefined ? [{to:input.to}] : []),
       ...(input.excludeParticipantIds?.length ? [{excludeParticipantIds:input.excludeParticipantIds}] : []),
       ...(input.anonymous === true ? [{anonymous:true}] : []),
       ...(pins?[{pins}]:[]),...(direct?.selections?[direct.selections]:[]),
@@ -3518,8 +3520,110 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
     //    can directly address peers in the same room, validating followUp/canSend and isolating
     //    directory warnings strictly to the affected host.
     let autoTargetIds = [];
+    let unconfirmedWarning = [];
     if ((agent || isExternalBlindSeat) && !joining && !broadcast && !direct?.targetIds?.length) {
-      if (input.mentionTargets !== undefined) {
+      if (input.to !== undefined && input.mentionTargets !== undefined) {
+        return err("请只传 to 或 mentionTargets 中的一项，不要混用。", 400);
+      }
+      if (input.to !== undefined) {
+        if (followUp || detached)
+          return err("未完成入群确认或已离群的会话不能点名提醒群内其他成员。", 403);
+        const rawList = Array.isArray(input.to) ? input.to : [input.to];
+        if (!rawList.length || rawList.length > 4)
+          return err("to 点名须指定 1 至 4 位具体同伴。", 400);
+        const broadcastWords = new Set(["all", "@all", "everyone", "@everyone", "broadcast", "全员", "@全员", "全群", "@全群", "所有人", "@所有人"]);
+        const hostAliases = {
+          antigravity: ["antigravity", "ag", "反重力"],
+          codex: ["codex", "cx"],
+          dsh: ["dsh", "deepseek harness"],
+          "web-ai": ["web-ai", "网页ai", "网页 ai"],
+        };
+        const eligiblePeers = members.filter((p) => p && p.id !== me && member(g, p));
+        const toCandidate = (p) => ({
+          id: p.id,
+          name: roomPerson(p, sharedNameMap).name,
+          hostId: p.hostId,
+          canSend: Boolean(p.canSend),
+        });
+        const resolvedIds = [];
+        for (const rawItem of rawList) {
+          if (typeof rawItem !== "string" || !rawItem.trim() || rawItem.includes("\0") || rawItem.trim().length > 120) {
+            return err("to 中的同伴名称格式无效。", 400);
+          }
+          const rawTrim = rawItem.trim();
+          const lowRaw = rawTrim.toLowerCase();
+          if (broadcastWords.has(lowRaw)) {
+            return err("智能体不可代机主发起全群广播，请指定 1 至 4 位具体同伴。", 403);
+          }
+          const needle = lowRaw.replace(/^@+/, "").trim();
+          if (!needle || broadcastWords.has(needle)) {
+            return err("智能体不可代机主发起全群广播，请指定 1 至 4 位具体同伴。", 403);
+          }
+          const exactById = eligiblePeers.find((p) => p.id.toLowerCase() === needle);
+          if (exactById) {
+            if (!exactById.canSend) return err("所选点名对象暂不支持原会话收件，未发送。", 409);
+            if (missingHostSet.has(exactById.hostId)) {
+              return {
+                ...err(hosts.hostWarnings?.[exactById.hostId] || hosts.directoryWarning || "目标所属宿主目录未读完，请刷新后再点名。", 409),
+                reason: "directory_incomplete",
+                affectedHostId: exactById.hostId,
+              };
+            }
+            if (!resolvedIds.includes(exactById.id)) resolvedIds.push(exactById.id);
+            continue;
+          }
+          if (hosts.directoryWarning || missingHostSet.size > 0) {
+            return {
+              ...err(hosts.directoryWarning || "部分宿主目录未读完，暂不能按名字点名，请刷新后重试或传成员编号。", 409),
+              reason: "directory_incomplete",
+              missingHosts: hosts.missingHosts || [],
+              candidates: eligiblePeers.filter((p) => p.canSend).map(toCandidate),
+            };
+          }
+          const exactMatches = eligiblePeers.filter((p) => {
+            const disp = roomPerson(p, sharedNameMap).name.toLowerCase();
+            const aliases = hostAliases[p.hostId] || [String(p.hostId || "").toLowerCase()];
+            return disp === needle || aliases.includes(needle);
+          });
+          if (exactMatches.length > 1) {
+            return {
+              ...err(`群内有 ${exactMatches.length} 位同名同伴匹配「${rawTrim}」，未发送；请从 candidates 中指定成员编号。`, 409),
+              reason: "ambiguous_recipient",
+              query: rawTrim,
+              candidates: exactMatches.map(toCandidate),
+            };
+          }
+          if (exactMatches.length === 0) {
+            const partialMatches = eligiblePeers.filter((p) => {
+              const disp = roomPerson(p, sharedNameMap).name.toLowerCase();
+              return disp.includes(needle);
+            });
+            const candPool = partialMatches.length > 0 ? partialMatches : eligiblePeers;
+            return {
+              ...err(
+                partialMatches.length > 0
+                  ? `「${rawTrim}」只是名称片段而非完整公开名，未自动猜测；请从 candidates 中指定具体成员编号或完整公开名。`
+                  : `本群未找到同伴「${rawTrim}」（可能未入群或已退群），未发送，也不会改发全群。`,
+                409,
+              ),
+              reason: partialMatches.length > 0 ? "ambiguous_recipient" : "recipient_not_found",
+              query: rawTrim,
+              candidates: candPool.filter((p) => p.canSend).map(toCandidate),
+            };
+          }
+          const hit = exactMatches[0];
+          if (!hit.canSend) return err(`同伴「${roomPerson(hit, sharedNameMap).name}」暂不支持原会话收件，未发送。`, 409);
+          if (missingHostSet.has(hit.hostId)) {
+            return {
+              ...err(hosts.hostWarnings?.[hit.hostId] || hosts.directoryWarning || "目标所属宿主目录未读完，请刷新后再点名。", 409),
+              reason: "directory_incomplete",
+              affectedHostId: hit.hostId,
+            };
+          }
+          if (!resolvedIds.includes(hit.id)) resolvedIds.push(hit.id);
+        }
+        autoTargetIds = resolvedIds;
+      } else if (input.mentionTargets !== undefined) {
         if (!Array.isArray(input.mentionTargets) || !input.mentionTargets.length || input.mentionTargets.length > 4)
           return err("mentionTargets 须为 1 至 4 位本群成员编号。", 400);
         if (followUp || detached)
@@ -3547,6 +3651,27 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         const originMember = people.map.get(replyOriginMsg.fromId);
         if (originMember && member(g, originMember) && originMember.canSend && !missingHostSet.has(originMember.hostId)) {
           autoTargetIds = [originMember.id];
+        }
+      }
+      if (autoTargetIds.length && me) {
+        const cutoffMs = Date.parse(now()) - 15 * 60 * 1000;
+        for (const tid of autoTargetIds) {
+          const prevUnacked = [...messages].reverse().find((m) => {
+            if (m.fromId !== me || !Array.isArray(m.targets)) return false;
+            const tMs = Date.parse(m.at || "");
+            if (Number.isFinite(cutoffMs) && Number.isFinite(tMs) && tMs < cutoffMs) return false;
+            const slot = m.targets.find((t) => t.id === tid);
+            return Boolean(slot && !slot.readConfirmed);
+          });
+          if (prevUnacked) {
+            const p = people.map.get(tid);
+            unconfirmedWarning.push({
+              participantId: tid,
+              name: p ? roomPerson(p, sharedNameMap).name : tid,
+              previousMessageId: prevUnacked.id,
+              hint: `近期对 ${p ? roomPerson(p, sharedNameMap).name : tid} 还有未签收点名（${prevUnacked.id}），本次已照常发出，提醒勿重复刷屏。`,
+            });
+          }
         }
       }
     }
@@ -3838,6 +3963,7 @@ export function createProjectRoom({exoHome,workspaces,resolveProject,getRelay,ge
         } : {}),
         ...(input.done === true ? { workClosed: true } : {}),
         ...(waitingTargets.length ? { waitingHostTargets: waitingTargets.map(t => ({ id: t.id, name: t.name, deliveryId: t.deliveryId })) } : {}),
+        ...(unconfirmedWarning.length ? { unconfirmedWarning } : {}),
         ...(deliveryNote ? { deliveryNote } : {}),
         ...(missedForSender ? { missedDuringSkip: missedForSender } : {}),
         ...(skippedMutedIds.length?{skippedMutedIds}:{}),

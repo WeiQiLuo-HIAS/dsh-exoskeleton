@@ -146,6 +146,8 @@ export function receivedRequest(api,input) {
     if (d?.protocol === "exo.seat.v1" && d.action === "sent" && d.deliveryId && event.actor === api.actor &&
         d.participantSessionId === api.sessionId && same(d.workspaceDir,api.ws)) seatIds.add(d.deliveryId);
     if (operation === "send" || operation === "reply") continue;
+    // One-step delegation creates a private dispatch plan, not a second receipt.
+    if (d?.protocol === "exo.seat.v1" && d.action === "plan" && d.direct === true) continue;
     const matches = groups.get(d?.requestId);
     if (!matches || event.actor !== api.actor || d.participantSessionId !== api.sessionId || !kinds.has(d.protocol)) continue;
     // Seat receipts always carry the project, unlike historical plan records.

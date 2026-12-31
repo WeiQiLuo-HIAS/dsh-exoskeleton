@@ -1509,6 +1509,60 @@ export function createTeamSwarmManager({
     return getRoomSnapshot(cfg.roomId);
   }
 
+  function pickFieldAlias(input, primaryKey, aliasKey, maxLen) {
+    const hasPrimary = input[primaryKey] !== undefined && input[primaryKey] !== null && String(input[primaryKey]).trim() !== "";
+    const hasAlias = input[aliasKey] !== undefined && input[aliasKey] !== null && String(input[aliasKey]).trim() !== "";
+    const primaryVal = hasPrimary ? clean(input[primaryKey], maxLen) : "";
+    const aliasVal = hasAlias ? clean(input[aliasKey], maxLen) : "";
+    if (hasPrimary && hasAlias && primaryVal !== aliasVal) {
+      throw new Error(`参数 ${primaryKey} 与兼容别名 ${aliasKey} 同时传入且值不一致，请只保留一份。`);
+    }
+    return hasPrimary ? primaryVal : (hasAlias ? aliasVal : undefined);
+  }
+
+  function resolveAiIdentity(cfg, input = {}) {
+    const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
+    const callerHost = clean(input.callerHostId || "", 60).toLowerCase();
+    const callerSid = clean(input.callerSessionId || "", 160);
+    const wantBindingId = clean(input.bindingId || "", 80);
+    const wantAlias = clean(input.alias || input.senderName || input.asName || "", 40);
+
+    if (callerSid) {
+      const bySession = bindings.find(
+        (b) => b.sessionId === callerSid && (!callerHost || String(b.hostId || "").toLowerCase() === callerHost),
+      ) || null;
+      if (bySession) {
+        if (wantBindingId && wantBindingId !== bySession.bindingId) {
+          throw new Error(`当前会话绑定编号为「${bySession.bindingId}」，不能冒用「${wantBindingId}」。`);
+        }
+        if (wantAlias && normMention(wantAlias) !== normMention(bySession.alias)) {
+          throw new Error(`当前会话在本群绑定的别名为「${bySession.alias}」，不能冒用其他别名「${wantAlias}」。`);
+        }
+        return { binding: bySession, senderId: bySession.bindingId, senderName: bySession.alias };
+      }
+      if (wantBindingId) {
+        const occupied = bindings.find((b) => b.bindingId === wantBindingId && b.sessionId && b.sessionId !== callerSid);
+        if (occupied) {
+          throw new Error(`绑定编号「${wantBindingId}」归属其他会话，当前会话不可冒用。`);
+        }
+      }
+      if (wantAlias) {
+        const occupied = bindings.find((b) => normMention(b.alias) === normMention(wantAlias) && b.sessionId && b.sessionId !== callerSid);
+        if (occupied) {
+          throw new Error(`别名「${wantAlias}」已绑定给其他会话，当前会话不可冒用；请先绑定本会话。`);
+        }
+      }
+    }
+
+    const matchedBinding = bindings.find(
+      (b) => (wantBindingId && b.bindingId === wantBindingId)
+        || (wantAlias && normMention(b.alias) === normMention(wantAlias)),
+    ) || null;
+    const finalAlias = matchedBinding?.alias || wantAlias || (callerHost ? `本机 ${callerHost}` : "本机 AI");
+    const finalId = matchedBinding?.bindingId || (callerSid ? `ai:${callerHost || "agent"}:${callerSid.slice(0, 12)}` : `ai:${finalAlias}`);
+    return { binding: matchedBinding, senderId: finalId, senderName: finalAlias };
+  }
+
   async function postMessage(input = {}) {
     const cfg = findRoomConfig(input.roomId);
     if (!cfg) throw new Error("未找到该协作房间");
@@ -1538,10 +1592,9 @@ export function createTeamSwarmManager({
     let senderId = profile.memberId;
     let senderName = clean(input.asName || input.senderName, 40) || profile.displayName;
     if (isAi) {
-      const alias = clean(input.alias || input.senderName, 40) || "本机 AI";
-      const matchedBinding = bindings.find((b) => normMention(b.alias) === normMention(alias));
-      senderId = matchedBinding?.bindingId || `ai:${alias}`;
-      senderName = matchedBinding?.alias || alias;
+      const resolved = resolveAiIdentity(cfg, input);
+      senderId = resolved.senderId;
+      senderName = resolved.senderName;
     } else if (isExternalBridge) {
       // Strictly preserve external identity and NEVER fall back to local profile.memberId
       // so external IM bridges cannot spoof local owner privileges or bypass allowExternalAllWake: false.
@@ -1555,8 +1608,9 @@ export function createTeamSwarmManager({
       senderName = clean(input.senderName || input.asName, 40) || "外部成员";
     }
 
+    const eventId = pickFieldAlias(input, "eventId", "requestId", 128) || randomUUID();
     const { event, replay } = await handle.channel.append({
-      eventId: clean(input.eventId, 128) || randomUUID(),
+      eventId,
       kind: isAi ? "ai_reply" : "chat",
       senderId,
       senderName,
@@ -1579,27 +1633,40 @@ export function createTeamSwarmManager({
     const handle = await ensureActiveHandle(cfg);
     const bindings = Array.isArray(cfg.bindings) ? cfg.bindings : [];
 
+    const wantEventId = pickFieldAlias(input, "eventId", "requestId", 128) || "";
+    const wantDeliveryId = clean(input.deliveryId || "", 120);
+    if (!wantEventId && !wantDeliveryId) {
+      throw new Error("签收必须指定单条事件的 eventId 或 deliveryId，不能仅凭 alias 批量标读多条消息。");
+    }
     const wantBindingId = clean(input.bindingId || "", 80);
     const wantAlias = clean(input.alias || "", 40);
-    const wantEventId = clean(input.eventId || "", 128);
-    const wantDeliveryId = clean(input.deliveryId || "", 120);
+    const callerSid = clean(input.callerSessionId || "", 160);
+    const callerHost = clean(input.callerHostId || "", 60).toLowerCase();
     const nextState = input.verified === true || input.state === "verified" ? "verified" : "read_confirmed";
     const summary = clean(input.summary || input.evidence || "目标会话已确认读过正文", 400);
 
-    let binding = bindings.find(
-      (b) => (wantBindingId && b.bindingId === wantBindingId)
-        || (wantAlias && normMention(b.alias) === normMention(wantAlias)),
-    ) || null;
+    let binding = null;
+    if (callerSid) {
+      const resolved = resolveAiIdentity(cfg, input);
+      binding = resolved.binding;
+    } else {
+      binding = bindings.find(
+        (b) => (wantBindingId && b.bindingId === wantBindingId)
+          || (wantAlias && normMention(b.alias) === normMention(wantAlias)),
+      ) || null;
+    }
+    const scopedBindingId = binding?.bindingId || wantBindingId;
+    const scopedAlias = binding?.alias || wantAlias;
 
     const matchedEntries = handle.wakeLog.filter((w) => {
-      if (wantDeliveryId && w.deliveryId === wantDeliveryId) return true;
-      if (wantEventId && w.eventId === wantEventId) {
-        if (!wantBindingId && !wantAlias) return true;
-        return (wantBindingId && w.bindingId === wantBindingId)
-          || (wantAlias && normMention(w.alias) === normMention(wantAlias));
-      }
-      if (!wantEventId && !wantDeliveryId && binding && w.bindingId === binding.bindingId) {
+      if (wantDeliveryId && w.deliveryId === wantDeliveryId) {
+        if (callerSid && binding && w.bindingId && w.bindingId !== binding.bindingId) return false;
         return true;
+      }
+      if (wantEventId && w.eventId === wantEventId) {
+        if (!scopedBindingId && !scopedAlias) return true;
+        return (scopedBindingId && w.bindingId === scopedBindingId)
+          || (scopedAlias && normMention(w.alias) === normMention(scopedAlias));
       }
       return false;
     });
@@ -1676,23 +1743,31 @@ export function createTeamSwarmManager({
     const taskId = clean(input.taskId, 80) || `task-${randomBytes(4).toString("hex")}`;
     const title = clean(input.title, 200);
     if (!input.taskId && !title) throw new Error("请填写任务标题");
+    const ownerVal = pickFieldAlias(input, "owner", "assignee", 80);
+    const commitShaVal = pickFieldAlias(input, "commitSha", "commit", 64);
+    const noteVal = pickFieldAlias(input, "note", "comment", 600);
+    const eventId = pickFieldAlias(input, "eventId", "requestId", 128) || randomUUID();
+    const isAi = input.senderKind === "ai";
+    const sender = isAi
+      ? resolveAiIdentity(cfg, input)
+      : { senderId: profile.memberId, senderName: clean(input.asName, 40) || profile.displayName };
     const { event } = await handle.channel.append({
-      eventId: clean(input.eventId, 128) || randomUUID(),
+      eventId,
       kind: "task",
-      senderId: profile.memberId,
-      senderName: clean(input.asName, 40) || profile.displayName,
-      senderKind: input.senderKind === "ai" ? "ai" : "human",
+      senderId: sender.senderId,
+      senderName: sender.senderName,
+      senderKind: isAi ? "ai" : "human",
       mentions: [],
       payload: {
         taskId,
         ...(title ? { title } : {}),
-        ...(input.owner !== undefined ? { owner: clean(input.owner, 80) } : {}),
+        ...(ownerVal !== undefined ? { owner: ownerVal } : {}),
         ...(input.reviewer !== undefined ? { reviewer: clean(input.reviewer, 80) } : {}),
         ...(input.branch !== undefined ? { branch: clean(input.branch, 120) } : {}),
-        ...(input.commitSha !== undefined ? { commitSha: clean(input.commitSha, 64) } : {}),
+        ...(commitShaVal !== undefined ? { commitSha: commitShaVal } : {}),
         ...(input.status !== undefined ? { status: clean(input.status, 32) } : {}),
         ...(input.blocked !== undefined ? { blocked: Boolean(input.blocked) } : {}),
-        ...(input.note !== undefined ? { note: clean(input.note, 600) } : {}),
+        ...(noteVal !== undefined ? { note: noteVal } : {}),
       },
     });
     mergeEvent(cfg, handle, event, { allowTrigger: false });
@@ -1705,12 +1780,18 @@ export function createTeamSwarmManager({
     const url = clean(input.url, 300);
     if (!PR_URL_RE.test(url)) throw new Error("请填写完整的 GitHub PR 链接（https://github.com/owner/repo/pull/数字）");
     const handle = await ensureActiveHandle(cfg);
+    const commitShaVal = pickFieldAlias(input, "commitSha", "commit", 64) || "";
+    const eventId = pickFieldAlias(input, "eventId", "requestId", 128) || randomUUID();
+    const isAi = input.senderKind === "ai";
+    const sender = isAi
+      ? resolveAiIdentity(cfg, input)
+      : { senderId: profile.memberId, senderName: clean(input.asName, 40) || profile.displayName };
     const { event } = await handle.channel.append({
-      eventId: clean(input.eventId, 128) || randomUUID(),
+      eventId,
       kind: "pr",
-      senderId: profile.memberId,
-      senderName: clean(input.asName, 40) || profile.displayName,
-      senderKind: input.senderKind === "ai" ? "ai" : "human",
+      senderId: sender.senderId,
+      senderName: sender.senderName,
+      senderKind: isAi ? "ai" : "human",
       mentions: [],
       payload: {
         prId: url,
@@ -1718,7 +1799,7 @@ export function createTeamSwarmManager({
         title: clean(input.title, 200) || url.split("/").slice(-3).join("/"),
         taskId: clean(input.taskId, 80),
         reviewer: clean(input.reviewer, 80),
-        commitSha: clean(input.commitSha, 64),
+        commitSha: commitShaVal,
         untestedScope: clean(input.untestedScope, 400),
         summary: clean(input.summary, 600),
       },
@@ -1733,18 +1814,31 @@ export function createTeamSwarmManager({
     const prId = clean(input.prId || input.url, 300);
     if (!prId) throw new Error("请指定要评审的 PR");
     const handle = await ensureActiveHandle(cfg);
+    const shaFromPair = pickFieldAlias(input, "commitSha", "commit", 64);
+    const testedCommitSha = pickFieldAlias(
+      { testedCommitSha: input.testedCommitSha, shaFromPair },
+      "testedCommitSha",
+      "shaFromPair",
+      64,
+    ) || "";
+    const noteVal = pickFieldAlias(input, "note", "comment", 1000) || "";
+    const eventId = pickFieldAlias(input, "eventId", "requestId", 128) || randomUUID();
+    const isAi = input.senderKind === "ai";
+    const sender = isAi
+      ? resolveAiIdentity(cfg, input)
+      : { senderId: profile.memberId, senderName: clean(input.asName, 40) || profile.displayName };
     const { event } = await handle.channel.append({
-      eventId: clean(input.eventId, 128) || randomUUID(),
+      eventId,
       kind: "review",
-      senderId: profile.memberId,
-      senderName: clean(input.asName, 40) || profile.displayName,
-      senderKind: input.senderKind === "ai" ? "ai" : "human",
+      senderId: sender.senderId,
+      senderName: sender.senderName,
+      senderKind: isAi ? "ai" : "human",
       mentions: [],
       payload: {
         prId,
         verdict: ["pass", "changes_requested", "comment"].includes(input.verdict) ? input.verdict : "comment",
-        testedCommitSha: clean(input.testedCommitSha, 64),
-        note: clean(input.note, 1000),
+        testedCommitSha,
+        note: noteVal,
       },
     });
     mergeEvent(cfg, handle, event, { allowTrigger: false });

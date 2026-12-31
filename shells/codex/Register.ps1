@@ -81,7 +81,7 @@ if ($actual -ne $entry -or $transport.command -ne $node) {
       -not $transport.cwd -or [IO.Path]::GetFullPath($transport.cwd) -ne $bundle) {
     throw 'Existing exo_codex registration is disabled or points elsewhere. Preserved without replacement.'
   }
-  foreach ($name in @('plugin.json','mcp.json','adapter.mjs','runtime.mjs','diagnostics.mjs','client.mjs','index.mjs','hooks/hooks.json','hooks/direction.mjs')) {
+  foreach ($name in @('plugin.json','mcp.json','adapter.mjs','daily.mjs','room-actions.mjs','runtime.mjs','diagnostics.mjs','client.mjs','index.mjs','hooks/hooks.json','hooks/direction.mjs')) {
     if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $bundle $name)).Hash) {
       throw "Installed plugin differs in $name. Preserved without replacement."
     }

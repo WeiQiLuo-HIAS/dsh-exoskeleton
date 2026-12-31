@@ -611,4 +611,118 @@ describe("Wave 1 closure: F4 dead PID pruning, B1 4-stage hygiene, B3 auto-git, 
     expect(unsignedBody.ok).toBe(false);
     expect(unsignedBody.candidateSessionIds).toBeUndefined();
   }, 25_000);
+
+  it("supports debureaucratized ergonomic MCP shortcuts, strict conflict checks, team-swarm MCP, and snapshot root guard", async () => {
+    const root = makeTempDir("exo-ergo-");
+    const exoHome = join(root, "exo-home");
+    const wsDir = join(root, "ws-ergo");
+    const plainDesktopDir = join(root, "plain-desktop");
+    mkdirSync(wsDir, { recursive: true });
+    mkdirSync(plainDesktopDir, { recursive: true });
+    const daemon = await startExoskeletonDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      homeDir: exoHome,
+      workspaceDir: wsDir,
+      runtimeFilePath: join(exoHome, "runtime.json"),
+      legacyEndpointPath: null,
+    });
+    liveDaemons.push(daemon);
+
+    let seq = 1;
+    const mcpCall = async (name: string, args: Record<string, unknown>) => {
+      const r = await fetch(`${daemon.origin}/api/exoskeleton/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: seq++, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return ((await r.json()) as { result: any }).result;
+    };
+
+    // 1. undo(snapshot) auto-infers workspaceDir from absolute filePath (including binary .docx)
+    const reportPath = join(plainDesktopDir, "报告.docx");
+    writeFileSync(reportPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]));
+    const autoSnap = await mcpCall("exo_exec", { op: "undo", undoOp: "snapshot", filePath: reportPath, note: "桌面改前留底" });
+    expect(autoSnap.isError).not.toBe(true);
+    expect(autoSnap.structuredContent.ok).toBe(true);
+
+    // System root guard blocks auto-inferring protected OS paths
+    const blockedRoot = await mcpCall("exo_exec", { op: "undo", undoOp: "snapshot", filePath: "C:\\Windows\\win.ini" });
+    expect(blockedRoot.isError).toBe(true);
+    expect(blockedRoot.content[0].text).toContain("拒绝自动定位");
+
+    // 2. exo_organ infers op="call" from organId, wb_ticket accepts list, wb_plan(annotate) accepts content, wb_submit flat keys work
+    const ticketList = await mcpCall("exo_organ", { organId: "wb_ticket", action: "list", workspaceDir: wsDir });
+    expect(ticketList.isError).not.toBe(true);
+    expect(ticketList.structuredContent.ok).toBe(true);
+
+    await mcpCall("exo_organ", { organId: "wb_plan", action: "commit", workspaceDir: wsDir, id: "sec-ergo", title: "易用性验证节", summary: "验证宽容别名" });
+    const ann = await mcpCall("exo_organ", { organId: "wb_plan", action: "annotate", workspaceDir: wsDir, nodeId: "sec-ergo", content: "传 content 也能记批注" });
+    expect(ann.isError).not.toBe(true);
+
+    // Top-level vs args conflict must reject loudly rather than silently overwriting
+    const conflictAnn = await mcpCall("exo_organ", {
+      organId: "wb_plan",
+      action: "annotate",
+      workspaceDir: wsDir,
+      nodeId: "sec-ergo",
+      text: "顶层正文",
+      args: { text: "内层不同正文" },
+    });
+    expect(conflictAnn.isError).toBe(true);
+    expect(conflictAnn.content[0].text).toContain("值不一致");
+
+    const qTick = await mcpCall("exo_organ", { organId: "wb_ticket", action: "quick", workspaceDir: wsDir, title: "验证平铺交卷", goal: "检查 wb_submit 顶层平铺参数" });
+    const qTid = qTick.structuredContent.data?.ticketId;
+    expect(qTid).toBeTruthy();
+    await mcpCall("exo_organ", { organId: "wb_ticket", action: "start", workspaceDir: wsDir, ticketId: qTid });
+    const flatSub = await mcpCall("exo_organ", { organId: "wb_submit", workspaceDir: wsDir, ticketId: qTid, usageGuide: "平铺提交的使用说明" });
+    expect(flatSub.isError).not.toBe(true);
+
+    // 3. exo_bus missing op with actionable fields returns clear error instead of silent status
+    const missingBusOp = await mcpCall("exo_bus", { targetSessionId: "00000000-0000-4000-8000-000000000001", message: "测试漏传 op" });
+    expect(missingBusOp.isError).toBe(true);
+    expect(missingBusOp.content[0].text).toContain("send_session");
+
+    // 4. team-swarm directly callable via exo_organ(organId="team-swarm", action="list")
+    const swarmList = await mcpCall("exo_organ", { organId: "team-swarm", action: "list" });
+    expect(swarmList.isError).not.toBe(true);
+    expect(swarmList.structuredContent.ok).toBe(true);
+    expect(Array.isArray(swarmList.structuredContent.data?.rooms)).toBe(true);
+
+    // 5. Symmetric undo(list) via absolute filePath + multi-image preview via items[] without primary filePath + autoSwitch
+    const autoList = await mcpCall("exo_exec", { op: "undo", undoOp: "list", filePath: reportPath });
+    expect(autoList.isError).not.toBe(true);
+    expect(autoList.structuredContent.ok).toBe(true);
+
+    const fig1 = join(wsDir, "fig1.png");
+    const fig2 = join(wsDir, "fig2.png");
+    const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+    writeFileSync(fig1, tinyPng);
+    writeFileSync(fig2, tinyPng);
+    const itemsPreview = await mcpCall("exo_exec", {
+      op: "preview",
+      previewOp: "register",
+      workspaceDir: wsDir,
+      label: "多图直出验证",
+      items: [{ path: fig1, label: "图1" }, { path: "fig2.png", label: "图2" }],
+    });
+    expect(itemsPreview.isError).not.toBe(true);
+    expect(itemsPreview.structuredContent.data?.autoSwitched).toBe(true);
+    expect(itemsPreview.structuredContent.data?.currentVersionId).toBe(itemsPreview.structuredContent.data?.versionId);
+
+    // 6. tools/list schema for exo_organ omits required:["op"] and exposes flat properties (ticketId, draftId, to, roomId)
+    const listResp = await fetch(`${daemon.origin}/api/exoskeleton/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: seq++, method: "tools/list", params: {} }),
+    });
+    const toolsList = ((await listResp.json()) as any).result.tools as Array<any>;
+    const organTool = toolsList.find((t) => t.name === "exo_organ");
+    expect(organTool.inputSchema.required).toBeUndefined();
+    expect(organTool.inputSchema.properties.ticketId).toBeTruthy();
+    expect(organTool.inputSchema.properties.draftId).toBeTruthy();
+    expect(organTool.inputSchema.properties.to).toBeTruthy();
+    expect(organTool.inputSchema.properties.roomId).toBeTruthy();
+  }, 20_000);
 });

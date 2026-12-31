@@ -196,7 +196,8 @@ async function createRoomHarness() {
           organId: "project-team",
           action: "help",
           workspaceDir: body.workspaceDir,
-          data: { roomProtocol: { participantsOnly:true,threadHistory:true,customGroupId: true, sentRequestId: true, projectAddresses: true } },
+          data: { roomProtocol: { participantsOnly:true,threadHistory:true,customGroupId: true, sentRequestId: true, projectAddresses: true,
+            roomDetail:true,to:true,mentionTargets:true,autoReplyTarget:true,attachments:true,keepWorking:true,done:true } },
         });
       }
       try {

@@ -1,12 +1,15 @@
-// Seat selection is a preview. Its only external effect goes through the
-// ordinary project delivery path, which also owns wake, policy and receipts.
+// Both direct assignments and optional previews use one durable plan. Only
+// the ordinary project delivery path owns wake policy and receipts.
 import { check, digest, only, same, text } from "./common.mjs";
 import { checkInvite, checkRecipient, sendProjectMessage } from "./participation.mjs";
 import { readTicket, ticketDetail } from "./resume.mjs";
+import { projectParticipantId, sharedRoomRow } from "./room-attention.mjs";
+import { actions } from "./coordination.mjs";
 
 const protocol = "exo.seat.v1";
 const sign = value => digest(JSON.stringify(value));
 const fields = ["targetHostId","targetSessionId","requestId","allowReply"];
+const planFields = [...fields,"roomId","seatId","message","ticketId","ticketRef","deliveryVersion","channel","threadId","requestedScope"];
 const keyOf = (api,id) => "project-" + sign([api.ws,api.actor,api.sessionId,"seat-"+id]);
 const lookup = (api,requestId) => api.relay.projectOriginal?.({
   workspaceDir:api.ws,actor:api.actor,sessionId:api.sessionId,idempotencyKey:keyOf(api,requestId),
@@ -25,8 +28,8 @@ function save(api,values,label) {
 }
 
 function parsePlan(a) {
-  only(a,[...fields,"roomId","seatId","message","ticketId","channel","threadId","requestedScope"]);
-  checkInvite({targetHostId:a.targetHostId,targetSessionId:a.targetSessionId,requestId:a.requestId,
+  only(a,planFields);
+  checkInvite({targetHostId:a.targetHostId,targetSessionId:a.targetSessionId,requestId:a.requestId,wake:a.wake,
     allowReply:a.allowReply,message:a.message});
   check(a.requestId.length <= 95,"席位请求编号不能超过 95 个字符。");
   check(!a.allowReply || a.targetHostId === "antigravity","仅支持原 Codex 会话授权另一端回复一次。");
@@ -34,11 +37,37 @@ function parsePlan(a) {
   check(Array.isArray(scope) && scope.length <= 40 && scope.every(s => typeof s === "string" && s.trim() &&
     s.length <= 320 && !/^([\\/]|[A-Za-z]:)/.test(s) && !s.split(/[\\/]/).some(k => !k || k === "." || k === "..")),
     "请用项目内相对路径明确分工范围。");
+  check(a.ticketId || (a.ticketRef===undefined && a.deliveryVersion===undefined),"指定工单版本时请同时提供 ticketId。");
   return {roomId:text(a.roomId,"roomId",80),seatId:text(a.seatId,"seatId",80),
     threadId:text(a.threadId ?? "main","threadId",100),channel:text(a.channel ?? "default","channel",48).toLowerCase(),
     targetHostId:a.targetHostId,targetSessionId:a.targetSessionId,
     allowReply:a.allowReply === true,requestId:a.requestId,message:text(a.message,"message",4000),
-    requestedScope:scope,...(a.ticketId ? {ticketId:text(a.ticketId,"ticketId",100)} : {})};
+    requestedScope:scope,...(a.ticketId ? {ticketId:text(a.ticketId,"ticketId",100)} : {}),
+    ...(a.ticketRef!==undefined?{ticketRef:text(a.ticketRef,"ticketRef",100)}:{}),
+    ...(a.deliveryVersion!==undefined?{deliveryVersion:text(a.deliveryVersion,"deliveryVersion",120)}:{})};
+}
+
+// A team action by this exact session proves participation. Otherwise the
+// project's read-only directory includes native sessions and signed letters.
+// Looking up members must not open messages, sign a receipt or join a group.
+async function checkProjectPeer(api,a,room) {
+  const {targetHostId:host,targetSessionId:sid}=a;
+  const known=api.team.events?.some(e=>e.actor===host && e.data?.participantSessionId===sid &&
+    sharedRoomRow(e,api.ws) && sharedRoomRow(e.data,api.ws) &&
+    (!e.data.team || (actions.includes(e.data.team.action) && sharedRoomRow(e.data.team,api.ws))));
+  if (known) return;
+  const failure="未确认收件原会话属于本项目，席位未投递。请核对项目和会话。";
+  check(typeof room==="function",failure);
+  const roster=await room({action:"history",participantsOnly:true,workspaceDir:api.ws,actor:api.actor,sessionId:api.sessionId});
+  const id=projectParticipantId(host,sid);
+  check(roster?.ok && roster.participantsOnly===true && same(api.ws,roster.workspaceDir) &&
+    roster.participants?.some(p=>p.id===id && p.hostId===host && p.canSend===true),failure);
+}
+
+async function currentTicket(api,id) {
+  const state=api.kernel.getState();
+  check(same(api.ws,state.workspaceDir),"工单所属项目已变化，未发出。");
+  return ticketDetail(api,state,id);
 }
 
 const aligned = api => api.team.confirmedSessions?.has(JSON.stringify([api.actor,api.sessionId])) === true;
@@ -61,7 +90,7 @@ function verifyPlan(api,p) {
     "未找到本会话可核对的完整席位预览。");
 }
 
-async function prepare(api,a,war) {
+async function prepare(api,a,war,room,direct=false) {
   const input = parsePlan(a);
   checkRecipient(api,input);
   const previous = mine(api).find(e=>e.data.action === "plan" && e.data.requestId === input.requestId)?.data;
@@ -69,6 +98,11 @@ async function prepare(api,a,war) {
     verifyPlan(api,previous);
     check(previous.inputHash === sign(input) && previous.directionRef === api.directionRef,
       "原计划编号对应另一份分工或旧方向。请先按原计划编号查收件状态。");
+    if (direct) {
+      check(previous.direct===true,"该请求号已有手动预览。请核对原计划后按原 planId 确认。");
+      if (!lookup(api,input.requestId)) await checkProjectPeer(api,input,room);
+      return previous;
+    }
     const state = await seats(api,"seat_receipt",{planId:previous.planId},war);
     if (!state.dispatched) return state;
     return {...state,plan:previous.plan,previewOnly:false,
@@ -76,18 +110,21 @@ async function prepare(api,a,war) {
         note:"已有投递。请按原号核对签收与工单进度。"}};
   }
   check(!lookup(api,input.requestId),"该请求编号已有投递，请先查原投递号。");
+  if (direct) await checkProjectPeer(api,input,room);
   const plan = {...input};
   if (input.ticketId) {
-    const t = await ticketDetail(api,api.kernel.getState(),input.ticketId);
+    const t = await currentTicket(api,input.ticketId);
+    check((!input.ticketRef || input.ticketRef===t.ticketRef) &&
+      (!input.deliveryVersion || input.deliveryVersion===t.meta.deliveryVersion),"工单已更新，请核对当前版本。");
     Object.assign(plan,{ticketRef:t.ticketRef,ticketCreatedAt:t.meta.createdAt,deliveryVersion:t.meta.deliveryVersion || null});
   }
   api.assertCurrent();
   const binding = war.prepareSeat({...plan,workspaceDir:api.ws});
   const planId = "seat-" + sign([api.ws,api.actor,api.sessionId,api.directionRef,binding,plan]);
   const record = {action:"plan",planId,binding,plan,inputHash:sign(input),requestId:plan.requestId,
-    ticketId:plan.ticketId,directionRef:api.directionRef};
-  save(api,record,"席位分工预览 · " + plan.seatId + " · 未发信");
-  return preview(record,false,api);
+    ticketId:plan.ticketId,directionRef:api.directionRef,...(direct?{direct:true}:{})};
+  save(api,record,(direct?"席位分工准备 · ":"席位分工预览 · ") + plan.seatId + " · 未发信");
+  return direct ? record : preview(record,false,api);
 }
 
 function checkOriginal(api,p,d) {
@@ -149,12 +186,23 @@ export function seatPointers(api) {
   });
 }
 
-export async function seats(api,action,args,war) {
+export async function seats(api,action,args,war,room) {
   check(api.sessionId && ["codex","antigravity"].includes(api.actor) && war?.prepareSeat && api.relay?.projectOriginal,
     "请从双端原会话使用已接通的作战室。");
-  if (action === "seat_plan") return prepare(api,args,war);
+  if (action === "seat_plan") return prepare(api,args,war,room);
   const sending = action === "seat_send";
-  only(args,sending ? ["planId","confirmed",...fields] : ["planId","deliveryId"]);
+  const direct = sending && !Object.hasOwn(args,"planId");
+  const allowed = direct ? [...planFields,"confirmed","wake"] :
+    sending ? ["planId","confirmed",...fields] : ["planId","deliveryId"];
+  only(args,allowed);
+  if (sending) check(Object.keys(args).every(k=>allowed.includes(k)),
+    "请提供本项目席位分工，或按原 planId 确认。收件人及执行方式不可另行覆盖。");
+  if (direct) {
+    check(args.confirmed===undefined || args.confirmed===true,"本次未确认投递。如需只看预览，请用 seat_plan。");
+    api.assertCurrent();
+    const prepared=await prepare(api,args,war,room,true);
+    args={...args,planId:prepared.planId};
+  }
   const rows = mine(api);
   const requested = args.deliveryId === undefined ? null : text(args.deliveryId,"deliveryId",100);
   const byId = requested && rows.find(e=>e.data.action === "sent" && e.data.deliveryId === requested)?.data;
@@ -167,7 +215,7 @@ export async function seats(api,action,args,war) {
   const a = p.plan;
   const prior = rows.find(e=>e.data.action === "sent" && e.data.planId === planId)?.data;
   if (sending) {
-    check(args.confirmed === true && args.requestId === a.requestId && args.targetSessionId === a.targetSessionId &&
+    check((direct || args.confirmed === true) && args.requestId === a.requestId && args.targetSessionId === a.targetSessionId &&
       args.targetHostId === a.targetHostId && (args.allowReply ?? false) === a.allowReply,
       "仅可由拟定端明确确认原计划、原请求号与原收件人。普通事件不发送。");
     check(p.directionRef === api.directionRef,"方向已改变，请先核对席位及分工。");
@@ -182,12 +230,15 @@ export async function seats(api,action,args,war) {
   if (!sending) return describe(api,p,original,true);
   api.assertCurrent();
   if (!original) {
-    check(api.team.latest,needDirection);
-    check(aligned(api),needAlignment);
+    if (!direct) {
+      check(api.team.latest,needDirection);
+      check(aligned(api),needAlignment);
+      await checkProjectPeer(api,a,room);
+    }
     const dispatch = {requestId:"seat-"+a.requestId,targetHostId:a.targetHostId,targetSessionId:a.targetSessionId,
       message:a.message,allowReply:a.allowReply};
     if (a.ticketId) {
-      const current = await ticketDetail(api,api.kernel.getState(),a.ticketId);
+      const current = await currentTicket(api,a.ticketId);
       check(current.ticketRef === a.ticketRef,"工单已更新。请按现状重新核对席位与分工。");
     }
     api.assertCurrent();

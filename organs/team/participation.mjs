@@ -87,19 +87,42 @@ export async function invite(api, s, ticketId, ticketRef, a) {
 
 // A directed invitation belongs to one delivery, not to the entire host.
 // Older, uninvited work retains the normal independent-review protocol.
-export function receiptForReview(api, t, deliveryId) {
+export function receiptForReview(api, t, deliveryId, allowUnread = false) {
   const m = t.meta;
   const linked = api.letters().filter(d => d.ticketId === t.ticketId &&
     d.ticketCreatedAt === m.createdAt && d.deliveryVersion === m.deliveryVersion);
   if (!linked.length && deliveryId === undefined) return;
   const id = deliveryId === undefined ? undefined : text(deliveryId, "deliveryId", 100);
-  const mine = linked.findLast(d => d.readConfirmed && d.targetHostId === api.actor &&
+  const matches = linked.filter(d => (allowUnread || d.readConfirmed) && d.targetHostId === api.actor &&
     (!id || d.deliveryId === id) && api.sessionId &&
     api.relay.projectInbox({ workspaceDir: api.ws, actor: api.actor, sessionId: api.sessionId,
       deliveryId: d.deliveryId }).some(x => x.ticketId === t.ticketId && x.deliveryVersion === m.deliveryVersion &&
-        x.targetSessionId === api.sessionId && x.ackedAt));
-  check(mine, "请在本工单原收件会话先核对原文并签收本版邀请。换人时请交付端另行邀请新的收件会话。");
+        x.targetSessionId === api.sessionId && (allowUnread || x.ackedAt)));
+  const mine = matches.findLast(d => d.readConfirmed) || (matches.length === 1 && matches[0]);
+  check(mine || matches.length <= 1, "同一会话收到多封同版邀请，请用 deliveryId 选定本次邀请。");
+  check(mine, allowUnread ? "请在收到本版邀请的会话中验收，换人时请交付端另行邀请。" : "请在本工单原收件会话先核对原文并签收本版邀请。换人时请交付端另行邀请新的收件会话。");
   return mine.deliveryId;
+}
+
+// A successful reply or review is evidence that the addressee received that
+// one letter. Do not mark unrelated letters, downgrade progress or retry work
+// if only the read receipt failed.
+export function acknowledgeOriginal(api, deliveryId, summary) {
+  if (!deliveryId || !api.sessionId) return {};
+  try {
+    const [d] = api.relay.projectInbox({ workspaceDir:api.ws, actor:api.actor, sessionId:api.sessionId, deliveryId });
+    check(d?.deliveryId === deliveryId && d.targetHostId === api.actor &&
+      d.targetSessionId === api.sessionId && typeof d.message === "string" &&
+      d.messageSha256 === digest(d.message), "未核实收件原文");
+    if (!d.ackedAt) {
+      const ack = api.relay.ackDelivery({actor:api.actor, sessionId:api.sessionId,
+        workspaceDir:api.ws, deliveryId, summary, autoRead:true, status:"acknowledged"});
+      check(ack?.ok, "尚未登记已读");
+    }
+    return { acknowledgedDeliveryId:deliveryId };
+  } catch {
+    return { readReceiptPending:true, readReceiptNotice:"已办完，原信已读回执尚未核实。可查原信，请勿重复办理。" };
+  }
 }
 
 export async function finding(api, s, input) {
@@ -180,7 +203,7 @@ export async function applyPlan(api, action, params, execute, work = false) {
   const result = await execute(args);
   const receipt = {};
   for (const field of ["version", "versionId", "id", "nodeRef", "currentVersionId", "previewUrl",
-    "ticketId", "column", "ticketRef", "deliveryVersion", "questionId", "sha256", "previewRef", "invitation", "requiredScope"])
+    "ticketId", "column", "ticketRef", "deliveryVersion", "questionId", "sha256", "previewRef", "invitation", "requiredScope", "acknowledgedDeliveryId", "readReceiptPending"])
     if (result[field] !== undefined) receipt[field] = result[field];
   if (result.lastVerification) {
     const { id, verdict, testedVersion, actor } = result.lastVerification;

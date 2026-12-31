@@ -95,7 +95,7 @@ project("指定原会话首次加入无需旧参与记录，立项前后只读�
   await assert.rejects(write(ag,"send",{...agToC,targetSessionId:"not-a-uuid"}));
 });
 
-project("桌面双端只能按原会话、原项目回信，默认请求插入，显式排队和签收各自独立",async x=>{
+project("桌面双端只能按原会话、原项目回信，回复成功仅签收对应原信，回信本身仍待对方签收",async x=>{
   const {c,ag,alice,bob,b,team,write,align,ack,open,calls}=x;
   const ca=await open("codex",randomUUID()),ab=await open("antigravity",randomUUID());
   const agToC={targetHostId:"codex",targetSessionId:alice,requestId:"ag-first",message:"交给甲",allowReply:true};
@@ -143,13 +143,15 @@ project("桌面双端只能按原会话、原项目回信，默认请求插入�
     await assert.rejects(team(target,"reply",reply,b));
     await assert.rejects(write(target,"reply",{...reply,directionRef:"wrong"}));
     assert.equal(calls.length,count+Number(toAg));
+    assert.equal((await write(sender,"send",req)).readConfirmed,false);
     const answer=await team(target,"reply",reply);
+    assert.equal(answer.acknowledgedDeliveryId,deliveryId);
     assert.equal(answer.replyTo,deliveryId);
     assert.equal(answer.wake.mode,"existing");
     assert.equal(answer.wake.state,toAg?"unavailable":"accepted");
     assert.equal(answer.readConfirmed,false);
     if(!toAg) checkWake(answer.deliveryId,reply.message);
-    assert.equal((await write(sender,"send",req)).readConfirmed,false);
+    assert.equal((await write(sender,"send",req)).readConfirmed,true);
     const received=await ack(target,deliveryId);
     assert.equal(received.message,req.message);
     assert.equal(received.fromSessionId,toAg?alice:bob);
@@ -239,7 +241,8 @@ project("双向正式邀请默认指定原会话，queue 在交卷前拒绝，�
     const queued=await write(target,"reply",response);
     assert.equal(queued.wake.mode,"existing");
     assert.equal(queued.readConfirmed,false);
-    assert.equal((await write(from,"invite",follow)).readConfirmed,false);
+    assert.equal(queued.acknowledgedDeliveryId,r.deliveryId);
+    assert.equal((await write(from,"invite",follow)).readConfirmed,true);
     const original=await ack(target,r.deliveryId);
     assert.equal(original.ticketId,ticketId);
     assert.equal(original.deliveryVersion,"r1");

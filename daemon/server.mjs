@@ -59,6 +59,7 @@ import { describeDshHistory, mountHistoryAvailability } from "./history-availabi
 import { createImBridgeHub, mountImBridgeRoutes } from "./im-bridge-adapter.mjs";
 import { createRelayTransportRegistry } from "./relay-transport-adapter.mjs";
 import { mountMcpHttpRoutes } from "./mcp-http-routes.mjs";
+import { createWriteIdempotencyGuard } from "./mcp-write-idempotency.mjs";
 import { mountMobileDelegateRoute } from "./mobile-delegate.mjs";
 import { mountMobileFileShareRoutes, resolveApprovedRoots } from "./mobile-file-share.mjs";
 import { isLiveHostDiscoveryBlocked, mountMobileHostRoutes } from "./mobile-host-routes.mjs";
@@ -885,7 +886,10 @@ export async function startExoskeletonDaemon(options = {}) {
       () => resourceGovernor.dispose(),
     );
 
+    const writeIdempotency = createWriteIdempotencyGuard({ exoHome });
+
     const vitalsDispose = mountVitalsRoutes(webServer, {
+      writeIdempotency,
       startedAtMs,
       getPort: () => actualPort,
       getConnectedShells: () => snapshotShells().connectedShells,
@@ -2087,6 +2091,7 @@ export async function startExoskeletonDaemon(options = {}) {
 
     const { invokeOrganCall } = createOrganDispatcher({
       thoughts,
+      writeIdempotency,
       organsRegistry,
       resolveWorkspaceEntry,
       invokeKernelToolWithShortcuts,
@@ -3986,6 +3991,7 @@ export async function startExoskeletonDaemon(options = {}) {
 
     const mcpHttp = mountMcpHttpRoutes(webServer, {
       isArtifactWorkspaceOpen,
+      writeIdempotency,
       checkAccess: checkLocalDaemonAccess,
       cortex,
       resolveWorkspace: resolveWorkspaceEntry,
@@ -4026,6 +4032,7 @@ export async function startExoskeletonDaemon(options = {}) {
             ...(args.includeApproved === true ? { includeApproved: true } : {}),
             ...(args.replaceSameLabel === true ? { replaceSameLabel: true } : {}),
             ...(args.reason ? { reason: args.reason } : {}),
+            ...(args.requestId !== undefined ? { requestId: args.requestId } : {}),
             ...(args.label ? { label: args.label } : {}),
             ...(args.kind ? { kind: args.kind } : {}),
             ...(Array.isArray(args.items) ? { items: args.items } : {}),
