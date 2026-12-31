@@ -3,6 +3,9 @@
  * approval prompts, LLM adapter sync, and agent role confinement.
  */
 import { randomUUID } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { getHostService, toDshParameters } from "./host-config.js";
 
 const REMOTE_APPROVALS_MIRROR_KEY = Symbol.for("dsh-workbench-v2.remote-approvals");
@@ -451,6 +454,89 @@ export function createHostBridge({
     }
   }
 
+  const dshSessionMtimeCache = new Map();
+  const DSH_MTIME_CACHE_TTL_MS = 15_000;
+
+  function toValidIsoTimestamp(raw) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 946_684_800_000) {
+      return new Date(raw).toISOString();
+    }
+    if (typeof raw === "string" && raw.trim()) {
+      const parsed = Date.parse(raw.trim());
+      if (Number.isFinite(parsed) && parsed > 946_684_800_000) {
+        return new Date(parsed).toISOString();
+      }
+    }
+    return "";
+  }
+
+  function resolveDshDiskMtimeIso(sid, sessionObj) {
+    const now = Date.now();
+    const cached = dshSessionMtimeCache.get(sid);
+    if (cached && now - cached.at < DSH_MTIME_CACHE_TTL_MS) {
+      return cached.iso;
+    }
+    let iso = "";
+    const directCandidates = [
+      sessionObj?.filePath,
+      sessionObj?.sessionFile,
+      sessionObj?.storagePath,
+      sessionObj?.logPath,
+    ];
+    for (const p of directCandidates) {
+      if (typeof p === "string" && p.trim()) {
+        try {
+          const st = statSync(p.trim());
+          if (st.isFile() && st.mtimeMs > 0) {
+            iso = new Date(st.mtimeMs).toISOString();
+            break;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+    if (!iso && /^[a-zA-Z0-9_.:@-]{1,120}$/.test(sid)) {
+      try {
+        const dshSessionsRoot = join(homedir(), ".dsh", "sessions");
+        const buckets = readdirSync(dshSessionsRoot, { withFileTypes: true });
+        for (const b of buckets.slice(0, 512)) {
+          if (!b.isDirectory() || b.isSymbolicLink() || b.name.includes("..")) continue;
+          const candidate = join(dshSessionsRoot, b.name, sid, "session.v4.jsonl.zstd");
+          try {
+            const st = statSync(candidate);
+            if (st.isFile() && st.mtimeMs > 0) {
+              iso = new Date(st.mtimeMs).toISOString();
+              break;
+            }
+          } catch { /* not in this bucket */ }
+        }
+      } catch { /* ignore */ }
+    }
+    dshSessionMtimeCache.set(sid, { iso, at: now });
+    return iso;
+  }
+
+  function resolveLiveSessionUpdatedAtIso(agent, sessionObj, sid, isBusy) {
+    if (isBusy) return new Date().toISOString();
+    const fields = [
+      sessionObj?.updatedAt,
+      sessionObj?.lastActiveAt,
+      sessionObj?.lastActivityAt,
+      sessionObj?.modifiedAt,
+      sessionObj?.header?.updatedAt,
+      sessionObj?.header?.modifiedAt,
+      agent?.updatedAt,
+      agent?.lastActiveAt,
+    ];
+    for (const f of fields) {
+      const iso = toValidIsoTimestamp(f);
+      if (iso) return iso;
+    }
+    const diskIso = resolveDshDiskMtimeIso(sid, sessionObj);
+    if (diskIso) return diskIso;
+    const createdIso = toValidIsoTimestamp(sessionObj?.createdAt ?? sessionObj?.header?.createdAt);
+    return createdIso || "";
+  }
+
   function listLiveSessions() {
     const agentsSvc = resolveAgentsService();
     if (!agentsSvc || typeof agentsSvc.list !== "function") return [];
@@ -475,6 +561,7 @@ export function createHostBridge({
       const isBusy = typeof turnState === "string"
         ? (turnState === "running" || turnState === "awaiting_approval")
         : Boolean(turnState?.busy);
+      const updatedAt = resolveLiveSessionUpdatedAtIso(a, s, id, isBusy);
       out.push({
         id,
         title,
@@ -484,7 +571,7 @@ export function createHostBridge({
         turnState: typeof turnState === "string" ? turnState : (isBusy ? "running" : "idle"),
         running: isBusy,
         runState: isBusy ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
-        updatedAt: new Date().toISOString(),
+        ...(updatedAt ? { updatedAt } : {}),
       });
     }
     return out;

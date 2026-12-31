@@ -39,6 +39,42 @@ function isSafeLocalAbsolute(p) {
     !p.split(/[\\/]/).includes("..") && p.trim() === p;
 }
 
+const DSH_MTIME_CACHE_TTL_MS = 15_000;
+const CLOCK_ECHO_WINDOW_MS = 5_000;
+
+async function resolveDshSessionDiskMtimeIso(dshRoot, sessionId, cacheMap) {
+  if (!isSafeLocalAbsolute(dshRoot) || typeof sessionId !== "string" || !SAFE_DSH_SESSION_ID.test(sessionId) || /^(?:ws:|strm_)/i.test(sessionId)) {
+    return "";
+  }
+  const now = Date.now();
+  const cached = cacheMap?.get(sessionId);
+  if (cached && now - cached.at < DSH_MTIME_CACHE_TTL_MS) {
+    return cached.iso;
+  }
+  let iso = "";
+  const sessionsRoot = join(dshRoot, "sessions");
+  try {
+    const rootStat = await lstat(dshRoot);
+    const sessionsStat = await lstat(sessionsRoot);
+    if (!rootStat.isSymbolicLink() && rootStat.isDirectory() && !sessionsStat.isSymbolicLink() && sessionsStat.isDirectory()) {
+      const buckets = await readdir(sessionsRoot, { withFileTypes: true });
+      for (const bucket of buckets.slice(0, 512)) {
+        if (!bucket.isDirectory() || bucket.isSymbolicLink() || bucket.name.includes("..")) continue;
+        const logPath = join(sessionsRoot, bucket.name, sessionId, "session.v4.jsonl.zstd");
+        try {
+          const fStat = await lstat(logPath);
+          if (!fStat.isSymbolicLink() && fStat.isFile() && fStat.mtimeMs > 0) {
+            iso = new Date(fStat.mtimeMs).toISOString();
+            break;
+          }
+        } catch { /* not in this bucket */ }
+      }
+    }
+  } catch { /* ignore */ }
+  cacheMap?.set(sessionId, { iso, at: now });
+  return iso;
+}
+
 async function readVerifiedDshLocalHistory({ dshRoot, listEndpoint, sessionId, workspaceDir, through }) {
   if (!zstdDecompressAsync || !isSafeLocalAbsolute(dshRoot) || !listEndpoint) return null;
   if (typeof sessionId !== "string" || !SAFE_DSH_SESSION_ID.test(sessionId) || /^(?:ws:|strm_)/i.test(sessionId)) return null;
@@ -459,6 +495,52 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
   const insertCodex = opts.insertProjectCodex || (rec => insertProjectCodex(returnCommand, rec));
   const pendingProjects = new Set();
   const dshRoot = typeof opts.dshRoot === "string" && isSafeLocalAbsolute(opts.dshRoot) ? opts.dshRoot : "";
+  const dshMtimeCache = new Map();
+  const hostRpcUpdatedAtTracker = new Map();
+
+  async function sanitizeHostRpcUpdatedAt(hostId, sid, runState, rawUpdatedAt) {
+    const cleanRaw = clean(rawUpdatedAt, 60);
+    const isBusy = runState === "RUN_STATE_RUNNING" || runState === "RUN_STATE_WAITING_FOR_USER";
+    const key = `${hostId}::${sid}`;
+    const now = Date.now();
+    if (isBusy) {
+      const iso = cleanRaw || new Date(now).toISOString();
+      hostRpcUpdatedAtTracker.set(key, { lastRealIso: iso, lastRawMs: Date.parse(iso) || now, lastObservedMs: now, clockEchoCount: 0 });
+      return iso;
+    }
+
+    const rawMs = cleanRaw ? Date.parse(cleanRaw) : Number.NaN;
+    const looksLikeNow = Number.isFinite(rawMs) && Math.abs(now - rawMs) <= CLOCK_ECHO_WINDOW_MS;
+
+    // 对 DSH 空闲会话：若未带时间或回报时间紧贴本次查询当下，优先读取原生会话文件真实 mtime 纠偏
+    if (hostId === "dsh" && dshRoot && (!cleanRaw || looksLikeNow)) {
+      const diskIso = await resolveDshSessionDiskMtimeIso(dshRoot, sid, dshMtimeCache);
+      if (diskIso) {
+        hostRpcUpdatedAtTracker.set(key, { lastRealIso: diskIso, lastRawMs: rawMs, lastObservedMs: now, clockEchoCount: looksLikeNow ? 1 : 0 });
+        return diskIso;
+      }
+    }
+
+    if (!cleanRaw || !Number.isFinite(rawMs)) {
+      return hostRpcUpdatedAtTracker.get(key)?.lastRealIso || "";
+    }
+
+    const prev = hostRpcUpdatedAtTracker.get(key);
+    // 通用防伪：任意第三方 host_rpc 空闲会话若连续两次回报的时间都紧贴查询时刻且随系统时钟前进，拦截假「刚刚」
+    if (looksLikeNow && prev && Number.isFinite(prev.lastRawMs) && rawMs > prev.lastRawMs && (now - prev.lastObservedMs) >= 300) {
+      const nextCount = (prev.clockEchoCount || 0) + 1;
+      hostRpcUpdatedAtTracker.set(key, { lastRealIso: prev.lastRealIso || "", lastRawMs: rawMs, lastObservedMs: now, clockEchoCount: nextCount });
+      return prev.lastRealIso || "";
+    }
+
+    hostRpcUpdatedAtTracker.set(key, {
+      lastRealIso: looksLikeNow ? (prev?.lastRealIso || "") : cleanRaw,
+      lastRawMs: rawMs,
+      lastObservedMs: now,
+      clockEchoCount: looksLikeNow ? (prev?.clockEchoCount || 0) : 0,
+    });
+    return cleanRaw;
+  }
   async function readDshHistory({sessionId,workspaceDir,through}) {
     const liveDsh = (getConnectedShells() || []).filter(s=>s?.hostId==="dsh" && s.connected!==false);
     const sources = liveDsh.filter(s=>findProvideEndpoint(s,"session.history"));
@@ -724,41 +806,45 @@ export function mountSessionRelayRoutes(webServer, opts = {}) {
           if (r.status >= 200 && r.status < 300 && r.data) {
             source = "host_rpc";
             const rawList = Array.isArray(r.data.sessions) ? r.data.sessions : [];
-            sessions = rawList
+            const filteredRaw = rawList
               .filter((s) => s && typeof s === "object")
-              .filter((s) => !filterWs || !s.workspaceDir || normWs(s.workspaceDir) === filterWs)
-              .map((s) => {
-                const sid = clean(s.id || s.sessionId, 120);
-                const ws = clean(s.workspaceDir || s.cwd, 400);
-                const projectName = ws ? resolveHumanProjectName(ws, { exoHome }) : "";
-                return {
-                  id: sid,
-                  ...(sid ? { sessionId: sid } : {}),
+              .filter((s) => !filterWs || !s.workspaceDir || normWs(s.workspaceDir) === filterWs);
+            const mapped = [];
+            for (const s of filteredRaw) {
+              const sid = clean(s.id || s.sessionId, 120);
+              if (!sid) continue;
+              const ws = clean(s.workspaceDir || s.cwd, 400);
+              const projectName = ws ? resolveHumanProjectName(ws, { exoHome }) : "";
+              const runState = clean(s.runState || (s.running ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE"), 40);
+              const resolvedUpdatedAt = await sanitizeHostRpcUpdatedAt(shell.hostId, sid, runState, s.updatedAt);
+              mapped.push({
+                id: sid,
+                ...(sid ? { sessionId: sid } : {}),
+                hostId: shell.hostId,
+                title: sanitizeHumanSessionTitle(s.title || s.name || "", {
                   hostId: shell.hostId,
-                  title: sanitizeHumanSessionTitle(s.title || s.name || "", {
-                    hostId: shell.hostId,
-                    workspaceDir: ws,
-                    sessionId: sid,
-                    exoHome,
-                  }),
                   workspaceDir: ws,
-                  ...(projectName ? { projectName } : {}),
-                  runState: clean(s.runState || (s.running ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE"), 40),
-                  ...(clean(s.phase, 40) ? { phase: clean(s.phase, 40) } : {}),
-                  ...(clean(s.statusText, 120) ? { statusText: clean(s.statusText, 120) } : {}),
-                  ...(clean(s.toolName, 80) ? { toolName: clean(s.toolName, 80) } : {}),
-                  ...(typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex) ? { stepIndex: Math.floor(s.stepIndex) } : {}),
-                  ...(clean(s.phaseSince, 60) ? { phaseSince: clean(s.phaseSince, 60) } : {}),
-                  ...(s.model ? { model: clean(typeof s.model === "string" ? s.model : (s.model.model || s.model.id), 100) } : {}),
-                  ...(s.roleId ? { roleId: clean(s.roleId, 60) } : {}),
-                  ...(s.updatedAt ? { updatedAt: clean(s.updatedAt, 60) } : {}),
-                  source: "host_rpc",
-                  ...(roomLookup ? {sessionId:s.sessionId,conversationId:s.conversationId,cwd:s.cwd,
-                    reportedHost:s.hostId,reportedSource:s.source,archived:s.archived,status:s.status,
-                    sourceId:s.id,sourceDirectory:s.workspaceDir} : {}),
-                };
-              })
-              .filter((s) => s.id);
+                  sessionId: sid,
+                  exoHome,
+                }),
+                workspaceDir: ws,
+                ...(projectName ? { projectName } : {}),
+                runState,
+                ...(clean(s.phase, 40) ? { phase: clean(s.phase, 40) } : {}),
+                ...(clean(s.statusText, 120) ? { statusText: clean(s.statusText, 120) } : {}),
+                ...(clean(s.toolName, 80) ? { toolName: clean(s.toolName, 80) } : {}),
+                ...(typeof s.stepIndex === "number" && Number.isFinite(s.stepIndex) ? { stepIndex: Math.floor(s.stepIndex) } : {}),
+                ...(clean(s.phaseSince, 60) ? { phaseSince: clean(s.phaseSince, 60) } : {}),
+                ...(s.model ? { model: clean(typeof s.model === "string" ? s.model : (s.model.model || s.model.id), 100) } : {}),
+                ...(s.roleId ? { roleId: clean(s.roleId, 60) } : {}),
+                ...(resolvedUpdatedAt ? { updatedAt: resolvedUpdatedAt } : {}),
+                source: "host_rpc",
+                ...(roomLookup ? {sessionId:s.sessionId,conversationId:s.conversationId,cwd:s.cwd,
+                  reportedHost:s.hostId,reportedSource:s.source,archived:s.archived,status:s.status,
+                  sourceId:s.id,sourceDirectory:s.workspaceDir} : {}),
+              });
+            }
+            sessions = mapped;
             const rawModels = Array.isArray(r.data.models) ? r.data.models : [];
             const seenModelKey = new Set();
             for (const m of rawModels) {

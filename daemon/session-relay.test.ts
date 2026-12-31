@@ -600,4 +600,62 @@ describe("Cross-Harness Session Directory, Targeted Messaging, Model Routing, an
     expect(sendFail.data.ok).toBe(false);
     expect(sendFail.data.reason).toBe("codex_unavailable");
   });
+
+  it("replaces stale-idle DSH clock-echo updatedAt with real session file mtime and suppresses generic clock-echo", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "exo-relay-mtime-"));
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+    const dshRoot = join(tmp, ".dsh");
+    const bucketDir = join(dshRoot, "sessions", "--demo-ws--", "dsh-old-sess");
+    mkdirSync(bucketDir, { recursive: true });
+    const logFile = join(bucketDir, "session.v4.jsonl.zstd");
+    writeFileSync(logFile, Buffer.from("demo-log"));
+    const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 3600 * 1000);
+    const { utimesSync } = await import("node:fs");
+    const { createServer } = await import("node:http");
+    utimesSync(logFile, fiveDaysAgo, fiveDaysAgo);
+
+    const mockRpc = createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        ok: true,
+        sessions: [
+          {
+            id: "dsh-old-sess",
+            title: "老 DSH 对话",
+            workspaceDir: tmp,
+            running: false,
+            runState: "RUN_STATE_IDLE",
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }));
+    });
+    await new Promise<void>((resolve) => mockRpc.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => mockRpc.close(() => resolve())));
+    const rpcAddr = mockRpc.address() as { port: number };
+    const ep = `http://127.0.0.1:${rpcAddr.port}/sessions`;
+
+    const { mountSessionRelayRoutes } = await import("./session-relay.mjs");
+    const relay = mountSessionRelayRoutes({ register: () => () => {} }, {
+      exoHome: join(tmp, ".exo"),
+      dshRoot,
+      getConnectedShells: () => [
+        { hostId: "dsh", hostName: "DSH", provides: [{ id: "session.list", mode: "rpc", endpoint: ep }] },
+        { hostId: "third-party", hostName: "3P", provides: [{ id: "session.list", mode: "rpc", endpoint: ep }] },
+      ],
+    });
+
+    const res1 = await relay.listAllSessions({ hostId: "dsh" });
+    const dshSess = res1.sessions.find((s: { id: string }) => s.id === "dsh-old-sess");
+    expect(dshSess).toBeTruthy();
+    expect(Math.abs(Date.parse(dshSess.updatedAt) - fiveDaysAgo.getTime())).toBeLessThan(2000);
+
+    // 第三方空闲 host_rpc 连续两次回吐当下时间 -> 第 2 次自动拦截，不再虚报「刚刚」
+    await relay.listAllSessions({ hostId: "third-party" });
+    await new Promise((r) => setTimeout(r, 350));
+    const res3p2 = await relay.listAllSessions({ hostId: "third-party" });
+    const tpSess = res3p2.sessions.find((s: { id: string }) => s.id === "dsh-old-sess");
+    expect(tpSess).toBeTruthy();
+    expect(tpSess.updatedAt).toBeUndefined();
+  });
 });
